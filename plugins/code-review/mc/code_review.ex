@@ -590,9 +590,10 @@ defmodule HalC2Plugins.CodeReview do
       # The reviews being offered again (`reoffer/1`) when a peer started, which are
       # offered once more if that offer fails (`{:unoffered, key, thread_id}`).
       reoffer_again: MapSet.new(),
-      # The withdrawals being told (`untake/4`), as `{key, node, ask}`: one is told
-      # once at a time, however many triggers come before it is answered.
-      untaking: MapSet.new(),
+      # The withdrawals being told (`untake/4`), as `{key, node, ask}`, each with
+      # whether a trigger came meanwhile: one is told once at a time, and once more
+      # when that call failed and a trigger came while it was under way.
+      untaking: %{},
       # Whether this machine could open review sandboxes at the last look; a peer
       # hears when it comes to (`started/0`).
       sandboxes: false
@@ -1583,12 +1584,16 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # How telling `node` of the withdrawal of the take `ask` went (`untake/4`): once
-  # it answered, the review forgets the withdrawal. A machine still connected that did
-  # not answer (too busy, its answer too late) is told again a while later, as nothing
-  # else would tell it while the two stay connected; one parted, or without the
-  # plugin, is told when it connects or the plugin starts (`untake_withdrawn/2`).
+  # it answered, the review forgets the withdrawal. A call that failed was answered
+  # as `node` was when it ran, so a trigger that came while it was under way (`node`
+  # connecting, or its plugin starting) has it told again at once. Without one, a
+  # machine still connected that did not answer (too busy, its answer too late) is
+  # told again a while later, as nothing else would tell it while the two stay
+  # connected; one parted, or without the plugin, is told when it connects or the
+  # plugin starts (`untake_withdrawn/2`).
   def handle_cast({:untaken, key, node, ask, result}, state) do
-    state = %{state | untaking: MapSet.delete(state.untaking, {key, node, ask})}
+    {again, untaking} = Map.pop(state.untaking, {key, node, ask}, false)
+    state = %{state | untaking: untaking}
     entry = %{"node" => node, "ask" => ask}
 
     case {result, state.reviews[key]} do
@@ -1599,6 +1604,12 @@ defmodule HalC2Plugins.CodeReview do
         else
           {:noreply, state}
         end
+
+      {:answered, _review} ->
+        {:noreply, state}
+
+      _failed when again ->
+        {:noreply, untake_again(state, key, node, ask)}
 
       {:unanswered, _review} ->
         if connected?(node),
@@ -1859,14 +1870,8 @@ defmodule HalC2Plugins.CodeReview do
   # A connected machine did not answer a take withdrawn from it (`{:untaken, ...}`):
   # it is told again while the review keeps that withdrawal and the two stay
   # connected; one that parted is told when it connects again.
-  def handle_info({:untake_again, key, node, ask}, state) do
-    with %{"untakes" => [_ | _] = untakes} = review <- state.reviews[key],
-         true <- %{"node" => node, "ask" => ask} in untakes and connected?(node) do
-      {:noreply, tell_untake(state, key, node, untake_args(review, ask))}
-    else
-      _ -> {:noreply, state}
-    end
-  end
+  def handle_info({:untake_again, key, node, ask}, state),
+    do: {:noreply, untake_again(state, key, node, ask)}
 
   # This machine came to be able to open review sandboxes: its peers offer it what
   # failed there for want of one.
@@ -3169,16 +3174,28 @@ defmodule HalC2Plugins.CodeReview do
     :ok
   end
 
-  # Tells `node` of the withdrawal of a take (`untake/4`), off the plugin, unless that
-  # is under way already.
+  # Tells `node` of the withdrawal of a take (`untake/4`), off the plugin. One under
+  # way already is told once more if it fails (`{:untaken, ...}`): it may have run
+  # before what triggered this (`node`'s plugin starting, say).
   defp tell_untake(state, key, node, %{"ask" => ask} = args) do
     call = {key, node, ask}
 
-    if call in state.untaking do
-      state
+    if is_map_key(state.untaking, call) do
+      %{state | untaking: Map.put(state.untaking, call, true)}
     else
       spawn_link(fn -> untake(key, node, args, ask) end)
-      %{state | untaking: MapSet.put(state.untaking, call)}
+      %{state | untaking: Map.put(state.untaking, call, false)}
+    end
+  end
+
+  # Tells `node` again of the withdrawal of the take `ask`, while the review keeps it
+  # and the two are connected.
+  defp untake_again(state, key, node, ask) do
+    with %{"untakes" => [_ | _] = untakes} = review <- state.reviews[key],
+         true <- %{"node" => node, "ask" => ask} in untakes and connected?(node) do
+      tell_untake(state, key, node, untake_args(review, ask))
+    else
+      _ -> state
     end
   end
 

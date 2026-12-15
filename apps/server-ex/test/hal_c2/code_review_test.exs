@@ -3870,6 +3870,36 @@ defmodule HalC2.CodeReviewTest do
     refute_received {:untake_held, _}
   end
 
+  # #2751: the laptop's plugin was down when the withdrawal of a take the user stopped
+  # reached it, and started before that call's answer (no plugin) came back. Its start
+  # asked for the withdrawal again, behind the call still under way, and that call's
+  # answer used to end it there until some later trigger; it is told again at once.
+  @tag :laptop
+  test "a withdrawal a machine's plugin started behind is told again once the call before it fails",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: :absent],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_held, untake}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, :peer_started)
+    :sys.get_state(@server)
+    send(untake, :release)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+  end
+
   defp relay(to) do
     receive do
       message -> send(to, {:desk, message})
@@ -7159,8 +7189,9 @@ defmodule HalC2.CodeReviewTest do
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
   # refuses it otherwise (or does not answer while it is `:unanswered`), answering only
   # once released while its `:take_hold` is true, tells its `:notify` of a take held and
-  # of each `untake`, which it does not answer while its `:untakes` is false and holds
-  # until released while it is `:hold`, and has no shared starts.
+  # of each `untake`, which it does not answer while its `:untakes` is false, holds
+  # until released while it is `:hold`, and answers as a machine without the plugin
+  # once released while it is `:absent`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
   # for it too.
   defp start_laptop(prefix) do
@@ -7232,6 +7263,10 @@ defmodule HalC2.CodeReviewTest do
                 receive release -> ok end,
                 persistent_term:get(notify, self()) ! {untaken, Ask},
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            absent ->
+                persistent_term:get(notify, self()) ! {untake_held, self()},
+                receive release -> ok end,
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => none}};
             true ->
                 persistent_term:get(notify, self()) ! {untaken, Ask},
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};

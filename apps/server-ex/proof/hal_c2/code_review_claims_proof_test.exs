@@ -89,13 +89,15 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:withdrawn, _, _, _}" => ~w(offer wd try),
       # How telling a withdrawal went: answered, or lost to a machine that did not
       # answer in time (told again while the two stay connected, `{:untake_again,
-      # ...}`), or failed, the two parted or its plugin down.
+      # ...}`), or failed, the two parted or its plugin down as the call ran, and told
+      # again at once if a trigger came while it was under way.
       "HalC2Plugins.CodeReview handle_cast {:untaken, _, _, _, _}" =>
-        ~w(untake withdrawn untaken answered reply lost trying miss),
+        ~w(untake withdrawn untaken answered reply lost trying miss nk missed retold),
       "HalC2Plugins.CodeReview handle_info {:untake_again, _, _, _}" => ~w(try trying tells),
-      # One call telling each withdrawal at a time: the model's attempt (`try`) is
-      # there once (`once/2`).
-      "HalC2Plugins.CodeReview state :untaking" => ~w(try once retry),
+      # One call telling each withdrawal at a time: the model's attempt (`try`, or its
+      # failed answer on its way back, `nk`) is there once, a trigger meanwhile
+      # marking it to be made again (`ag`).
+      "HalC2Plugins.CodeReview state :untaking" => ~w(try nk ag tell rearm retry),
       "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer onceMore),
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
         ~w(connect wake reoffer offerable tells retry),
@@ -554,7 +556,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # nothing of the take left (#2723, #2725). a tells it only when its plugin starts, a
   # machine connects or a peer's plugin starts; an attempt that fails waits for the
   # next.
-  @untaken ~w(restart connect take-late withdrawn untake untaken)
+  @untaken ~w(restart connect take-late withdrawn untake untaken missed)
 
   @tag shard: :handoff
   test "a review stopped while another machine takes it is withdrawn there however long they are apart",
@@ -578,6 +580,27 @@ defmodule HalC2.CodeReviewClaimsProofTest do
        %{proof: proof} do
     assert_ltl(proof, "slow(stoppedTake(false))", "<> [] untaken", fair: ["unmute" | @untaken])
     refute_reachable(proof, "slow(stoppedTake(false))", "unsafe", [])
+  end
+
+  # b's plugin goes down as a tells it, and comes back before or after the call's
+  # failed answer reaches a: a call is answered as b was when it ran, so b's start
+  # while it was under way has a tell b again once that answer is in (#2751).
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there whether that machine's plugin is back before or after a failed call's answer",
+       %{proof: proof} do
+    init = "bounced(stoppedTake(false))"
+    assert_ltl(proof, init, "<> [] untaken", fair: @untaken)
+    refute_reachable(proof, init, "unsafe", [])
+  end
+
+  # Before the third round of #2751 a trigger that came while a call was under way
+  # was dropped, and the call's failed answer left the withdrawal to a later trigger.
+  @tag shard: :handoff
+  test "a trigger dropped behind a call under way leaves the machine with the review",
+       %{proof: proof} do
+    assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
+      assert_ltl(proof, "dropped(bounced(stoppedTake(false)))", "<> [] untaken", fair: @untaken)
+    end
   end
 
   # Before #2725 the withdrawal was in hand only: apart from b, a lost it.

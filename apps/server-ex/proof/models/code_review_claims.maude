@@ -146,11 +146,16 @@ mod CODE-REVIEW-CLAIMS is
   op wd : Id Id -> Item [ctor] .
   --- X telling Y a withdrawal it saved (untake/4): when it saves it, and again on
   --- untake_withdrawn/2's triggers (X's plugin starting, a peer's plugin starting,
-  --- {:nodeup, ...}). It fails, the withdrawal still saved, if the two part or Y's
-  --- plugin is down when it comes (Host.peer_call/5 answers :unanswered or :none). A
-  --- Y still connected that does not answer in time (mute) is told again a while
-  --- later, {:untake_again, ...}, so the attempt lasts while the two stay connected.
+  --- {:nodeup, ...}). It fails if the two part or Y's plugin is down when it comes,
+  --- Host.peer_call/5 answering :unanswered or :none: that answer is fixed then, and
+  --- reaches X later (nk), the withdrawal still saved. A Y still connected that does
+  --- not answer in time (mute) is told again a while later, {:untake_again, ...}, so
+  --- the attempt lasts while the two stay connected.
   op try : Id Id -> Item [ctor] .
+  --- The failed answer of X's call to Y on its way back to X ({:untaken, ...}), and
+  --- a trigger X had while that call was under way (state :untaking), which has X
+  --- tell Y again once the answer is in.
+  ops nk ag : Id Id -> Item [ctor] .
   --- Ghost: Y may still have the review X stopped while Y was taking it (stoppedTake),
   --- until Y answers X's withdrawal of it.
   op sp : Id Id -> Item [ctor] .
@@ -165,6 +170,9 @@ mod CODE-REVIEW-CLAIMS is
   op polls : Id Nat -> Item [ctor] .
   --- The check's switch: handed/3 left out, as before #1836.
   op unhanded : -> Item [ctor] .
+  --- The check's switch: a trigger that comes while X's call to Y is under way is
+  --- dropped, as before the third round of #2751.
+  op unmarked : -> Item [ctor] .
   --- Machines that connect wake a review that failed for want of a sandbox. Only the
   --- checks of reoffer/1 turn it on: with three machines the reviews it moves between
   --- them make the other searches unbounded in practice.
@@ -307,6 +315,7 @@ mod CODE-REVIEW-CLAIMS is
   eq answered(Y, X, wd(Y, X) C) = answered(Y, X, C) .
   eq answered(Y, X, sp(Y, X) C) = answered(Y, X, C) .
   eq answered(Y, X, try(Y, X) C) = answered(Y, X, C) .
+  eq answered(Y, X, ag(Y, X) C) = answered(Y, X, C) .
   eq answered(Y, X, C) = C [owise] .
   --- Y took X's withdrawal: X forgets it once Y answers, but an answer Y gives too
   --- late (mute) is lost, and X keeps the withdrawal and the attempt, {:untake_again,
@@ -315,14 +324,24 @@ mod CODE-REVIEW-CLAIMS is
   eq reply(Y, X, C) = if muted(Y, C) then lost(Y, X, C) else answered(Y, X, C) fi .
   op lost : Id Id Conf -> Conf .
   eq lost(Y, X, sp(Y, X) C) = lost(Y, X, C) .
+  eq lost(Y, X, ag(Y, X) C) = lost(Y, X, C) .
   eq lost(Y, X, C) = C [owise] .
   --- untake_withdrawn/2: X, its plugin running, tells each of I it is connected to
   --- again what it saved of their takes.
   op retry : Id Ids Conf -> Conf .
   eq retry(X, noids, C) = C .
   ceq retry(X, Y & I, wd(Y, X) mc(X, true, N, R) C)
-    = retry(X, I, once(try(Y, X), wd(Y, X) mc(X, true, N, R) C)) if linked(X, Y, C) .
+    = retry(X, I, tell(Y, X, wd(Y, X) mc(X, true, N, R) C)) if linked(X, Y, C) .
   eq retry(X, Y & I, C) = retry(X, I, C) [owise] .
+  --- tell_untake/4: a call, unless one is under way already, which X marks to be made
+  --- again if it fails (ag).
+  op tell : Id Id Conf -> Conf .
+  eq tell(Y, X, try(Y, X) C) = rearm(Y, X, try(Y, X) C) .
+  eq tell(Y, X, nk(Y, X) C) = rearm(Y, X, nk(Y, X) C) .
+  eq tell(Y, X, C) = try(Y, X) C [owise] .
+  op rearm : Id Id Conf -> Conf .
+  eq rearm(Y, X, unmarked C) = unmarked C .
+  eq rearm(Y, X, C) = once(ag(Y, X), C) [owise] .
   --- Each of I that runs its plugin hears :peer_started (started/0), and tells the
   --- machines it is connected to again.
   op told : Ids Conf -> Conf .
@@ -605,6 +624,9 @@ mod CODE-REVIEW-CLAIMS is
   eq lose(X, ro(X) C) = lose(X, once(sbf(X), C)) .
   eq lose(X, hi(X) C) = lose(X, C) .
   eq lose(X, ra(X) C) = lose(X, C) .
+  --- Its calls telling withdrawals go with it (linked).
+  eq lose(X, nk(Y, X) C) = lose(X, C) .
+  eq lose(X, ag(Y, X) C) = lose(X, C) .
   eq lose(X, looks(X, lk(K, Ms, Se, B) ; Ls) C) = lose(X, looks(X, Ls) C) .
   eq lose(X, C) = C [owise] .
 
@@ -809,10 +831,18 @@ mod CODE-REVIEW-CLAIMS is
   --- nothing to stop.
   crl [untaken] : { wd(Y, X) mc(Y, true, N, R) C } => { answered(Y, X, mc(Y, true, N, R) C) }
     if tells(X, Y, wd(Y, X) C) /\ not pending(Y, X, C) /\ not muted(Y, C) .
-  --- ... or the attempt fails, the two parted or Y's plugin down, and the withdrawal waits
-  --- for the next trigger. One Y did not answer in time, the two still connected, is
+  --- ... or the attempt fails, the two parted or Y's plugin down as it comes, its
+  --- answer on its way back (nk) whatever happens to Y meanwhile ...
+  crl [miss] : { try(Y, X) C } => { nk(Y, X) C } if not linked(X, Y, C) or not plugged(Y, C) .
+  --- ... and once that answer is in, the withdrawal waits for the next trigger, or is
+  --- told again at once if one came while the call was under way, X still keeping it
+  --- and the two connected. One Y did not answer in time, the two still connected, is
   --- made again ({:untake_again, ...}).
-  crl [miss] : { try(Y, X) C } => { C } if not linked(X, Y, C) or not plugged(Y, C) .
+  rl [missed] : { nk(Y, X) C } => { retold(Y, X, C) } .
+  op retold : Id Id Conf -> Conf .
+  eq retold(Y, X, ag(Y, X) C) =
+       if linked(X, Y, C) and kept(Y, X, C) and plugged(X, C) then try(Y, X) C else C fi .
+  eq retold(Y, X, C) = C [owise] .
   op pending : Id Id Conf -> Bool .
   eq pending(Y, X, lt(Y, X) C) = true .
   eq pending(Y, X, ut(Y, X) C) = true .
@@ -1313,6 +1343,14 @@ mod CODE-REVIEW-CLAIMS is
   --- meanwhile.
   op slow : Sys -> Sys .
   eq slow({ C }) = { mutes(1) C } .
+  --- The same, b's plugin going down once: a's call telling b may fail on it and its
+  --- answer reach a before or after b's plugin is back.
+  op bounced : Sys -> Sys .
+  eq bounced({ C }) = { stumbles(b) C } .
+  --- The same, as before the third round of #2751: b's plugin starting while a's
+  --- failed call was under way did not have a tell b again.
+  op dropped : Sys -> Sys .
+  eq dropped({ C }) = { unmarked C } .
   --- The same, as before #2725: a kept the withdrawal in hand only, and lost it with
   --- its plugin or its connection to b.
   op forgot : Sys -> Sys .
@@ -1492,6 +1530,8 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(wd(X, Y), Pm) = wd(X @ Pm, Y @ Pm) .
   eq renamedItem(sp(X, Y), Pm) = sp(X @ Pm, Y @ Pm) .
   eq renamedItem(try(X, Y), Pm) = try(X @ Pm, Y @ Pm) .
+  eq renamedItem(nk(X, Y), Pm) = nk(X @ Pm, Y @ Pm) .
+  eq renamedItem(ag(X, Y), Pm) = ag(X @ Pm, Y @ Pm) .
   eq renamedItem(sbf(X), Pm) = sbf(X @ Pm) .
   eq renamedItem(up(X), Pm) = up(X @ Pm) .
   eq renamedItem(ro(X), Pm) = ro(X @ Pm) .
@@ -1513,6 +1553,7 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(free, Pm) = free .
   eq renamedItem(later, Pm) = later .
   eq renamedItem(unhanded, Pm) = unhanded .
+  eq renamedItem(unmarked, Pm) = unmarked .
   eq renamedItem(rejoins, Pm) = rejoins .
   eq renamedItem(sym, Pm) = sym .
   eq renamedItem(pushes(F), Pm) = pushes(F) .
