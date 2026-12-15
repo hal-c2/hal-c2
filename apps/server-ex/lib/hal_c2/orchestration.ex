@@ -762,7 +762,8 @@ defmodule HalC2.Orchestration do
   end
 
   # Settles a thread `HalC2.Orchestration.Settlement` found idle or done, unless it was
-  # touched after the row that was judged (`snapshotAt`) or settled or unsettled by hand.
+  # touched after the row that was judged (`snapshotAt`, the row's `updatedAt`, so the
+  # stream's row time is what counts) or settled or unsettled by hand.
   def dispatch(%{"type" => "thread.auto-settle", "threadId" => thread_id} = command) do
     snapshot_at = JS.epoch_ms(command["snapshotAt"])
 
@@ -773,7 +774,7 @@ defmodule HalC2.Orchestration do
         cond do
           thread == nil or JS.get(thread, "settledOverride") != nil or
             JS.get(thread, "autoSettleDisabledAt") != nil or snapshot_at == nil or
-              (state.updated_at || 0) > snapshot_at ->
+              (state.row_updated_at || 0) > snapshot_at ->
             {[], {:error, "Thread #{thread_id} changed before automatic settlement."}}
 
           # The engine owns settle eligibility, whatever the sweep judged; and unlike a

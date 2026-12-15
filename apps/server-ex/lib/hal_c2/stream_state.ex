@@ -7,6 +7,10 @@ defmodule HalC2.StreamState do
   `created` records the seq at which each entity first appeared, which is the order
   lists such as runs and turn items are presented in. `updated_at` is the time of the
   latest event that was activity (unix ms); quiet patches such as visits do not move it.
+  `row_updated_at` is the same but for the stream's sidebar row (`HalC2.Projection.Shell`):
+  it also stays put while a transcript entry that already exists changes (a streamed
+  reply growing, an item's status), so a streaming agent does not rewrite its row on
+  every delta. A transcript entry appearing or going away still moves it.
 
   `changed` records the seq of each entity's latest change and `deleted` the seq at
   which an entity went away, so a client that is behind can be sent only the entities
@@ -38,7 +42,7 @@ defmodule HalC2.StreamState do
 
   alias HalC2.{Patch, Store}
 
-  @version 4
+  @version 5
   # Past this many, the older half of the deletions is forgotten and `since` moves up.
   @max_deleted 1_000
   @windowed ~w(turn-item message node)
@@ -49,6 +53,7 @@ defmodule HalC2.StreamState do
   defstruct v: @version,
             seq: 0,
             updated_at: nil,
+            row_updated_at: nil,
             entities: %{},
             created: %{},
             changed: %{},
@@ -68,6 +73,7 @@ defmodule HalC2.StreamState do
           v: pos_integer,
           seq: non_neg_integer,
           updated_at: integer | nil,
+          row_updated_at: integer | nil,
           entities: %{String.t() => %{String.t() => Patch.entity()}},
           created: %{key => non_neg_integer},
           changed: %{key => non_neg_integer},
@@ -132,10 +138,29 @@ defmodule HalC2.StreamState do
 
   defp apply_change(state, seq, kind, id, patch, event) do
     by_id = Map.get(state.entities, kind, %{})
-    updated_at = if patch["q"] == true, do: state.updated_at, else: event[:at] || state.updated_at
-    state = %{state | seq: seq, updated_at: updated_at}
+    was = Map.get(by_id, id)
+    next = Patch.apply(was, patch)
 
-    case Patch.apply(Map.get(by_id, id), patch) do
+    state =
+      cond do
+        patch["q"] == true ->
+          %{state | seq: seq}
+
+        kind in @windowed and was != nil and next != nil ->
+          %{state | seq: seq, updated_at: event[:at] || state.updated_at}
+
+        true ->
+          at = event[:at]
+
+          %{
+            state
+            | seq: seq,
+              updated_at: at || state.updated_at,
+              row_updated_at: at || state.row_updated_at
+          }
+      end
+
+    case next do
       nil ->
         # A deleted entity that comes back is appended again.
         forget_old_deletions(%{
@@ -888,16 +913,25 @@ defmodule HalC2.StreamState do
   @spec migrate(t) :: t
   def migrate(%__MODULE__{v: @version} = state), do: state
 
-  # v3 held every entity in memory: nothing is cold.
-  def migrate(%{v: 3} = state),
+  # v4 did not tell the row's time from the stream's: they start out the same.
+  def migrate(%{v: 4} = state),
     do: %{
       struct(__MODULE__, Map.from_struct(state))
-      | v: 4,
-        floor: nil,
-        dirty: %{},
-        tally: %{},
-        src: nil
+      | v: 5,
+        row_updated_at: Map.get(state, :row_updated_at) || state.updated_at
     }
+
+  # v3 held every entity in memory: nothing is cold.
+  def migrate(%{v: 3} = state),
+    do:
+      migrate(%{
+        struct(__MODULE__, Map.from_struct(state))
+        | v: 4,
+          floor: nil,
+          dirty: %{},
+          tally: %{},
+          src: nil
+      })
 
   # v2 did not record when entities changed: nothing is known before its seq.
   def migrate(%{v: 2} = state) do

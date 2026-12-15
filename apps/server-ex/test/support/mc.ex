@@ -1061,12 +1061,12 @@ defmodule HalC2.Test.Mc.World do
   """
   def put_entity(context, title, kind, id, patch) do
     thread = thread_id(context, title)
-    before = System.os_time(:millisecond)
     {:ok, _} = HalC2.Streams.commit(thread, :thread, [{kind, id, patch}])
     # The stream puts its row after a debounce; flushing it is the receipt that the row
-    # holds the commit, so the wait below does not depend on how long the debounce took.
+    # holds the commit. Its `updatedAt` need not move: an edit to a transcript entry
+    # leaves it be.
     :ok = HalC2.Streams.flush_shell(thread)
-    await_row(thread, &(HalC2.Projection.JS.epoch_ms(&1["updatedAt"]) >= before))
+    await_row(thread, & &1)
     context
   end
 

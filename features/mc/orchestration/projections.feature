@@ -86,7 +86,7 @@ Feature: What the engine projects for clients
 
   # Upstream #23783: 39 delegated threads streaming at once overflowed the shell subscription's
   # buffer and left every client catching up.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A subagent's transcript does not stream to the shell
     Given "t1" has many subagents streaming their replies
     Then shell subscribers get each subagent's run changes and requests for input

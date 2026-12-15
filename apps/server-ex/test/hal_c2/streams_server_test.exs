@@ -328,4 +328,27 @@ defmodule HalC2.StreamsServerTest do
     assert_receive {:hal_c2_stream, "th-1", :resync}
     assert Streams.ensure("th-1") == stream
   end
+
+  test "a stream upgraded in place comes out with its row's time, migrating or not" do
+    alias HalC2.StreamState
+
+    {:ok, 1} = Streams.commit("th-1", :thread, [{"note", "n1", %{"s" => %{"v" => 1}}}])
+    state = :sys.get_state(Streams.ensure("th-1"))
+
+    # A v4 stream had no row time of its own.
+    old =
+      state.stream
+      |> Map.delete(:row_updated_at)
+      |> Map.merge(%{v: 4, updated_at: 1_700_000_000_000})
+
+    marker = {:migrating, state.path, "th-1", self(), %{}}
+
+    for {src, kept} <- [{marker, marker}, {{state.path, "th-1"}, {state.path, "th-1"}}] do
+      {:ok, %{stream: stream}} =
+        Streams.Server.code_change(4, %{state | stream: %{old | src: src}}, nil)
+
+      assert %StreamState{v: 5, row_updated_at: 1_700_000_000_000, src: ^kept} = stream
+      assert StreamState.migration(stream) == StreamState.migration(%{old | src: src})
+    end
+  end
 end
