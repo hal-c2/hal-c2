@@ -194,9 +194,16 @@ defmodule HalC2.Vcs do
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}
     }
 
+  # How long branch status waits on a background fetch of its upstream before it
+  # answers from the refs it has (upstream #22107: within 5 s in all).
+  @status_fetch_wait 4_000
+  defp status_fetch_wait,
+    do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
+
   @doc """
   `VcsStatusRemoteResult`, or nil outside a repository. With `fetch: true` the
-  upstream is fetched first so the behind count is current; with `pr: true` the
+  upstream is fetched first so the behind count is current, waiting on that fetch
+  `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`.
@@ -209,8 +216,10 @@ defmodule HalC2.Vcs do
       branch =
         if opts[:fetch] && branch.upstream do
           # A branch tracking a local branch has no remote to fetch.
+          # A fetch still running past the wait goes on; the counts are the refs' as fetched
+          # so far (`HalC2.Vcs.Fetches`).
           with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch.head) do
-            Git.run(cwd, ["fetch", "--quiet", "--no-tags", remote], max_bytes: 64 * 1024)
+            HalC2.Vcs.Fetches.fetch(cwd, remote, opts[:fetch_wait] || status_fetch_wait())
           end
 
           {:ok, %{out: status}} = Git.run(cwd, ~w(status --porcelain=2 --branch -z))
@@ -761,7 +770,7 @@ defmodule HalC2.Vcs do
       true ->
         before = head(cwd)
 
-        with :ok <- run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed") do
+        with :ok <- pull_upstream(cwd, branch, before) do
           changed(cwd)
 
           upstream =
@@ -778,6 +787,57 @@ defmodule HalC2.Vcs do
              "upstreamRef" => upstream
            }}
         end
+    end
+  end
+
+  # The pull stands in for a background fetch of its remote queued meanwhile, and waits
+  # for one already running, which holds the remote-tracking refs' locks
+  # (`HalC2.Vcs.Fetches`). No deadline: git stopped in the middle of a checkout (a slow
+  # LFS smudge filter) leaves it half updated (upstream #35014). Output past `run`'s
+  # bound is dropped, not a failure, so a large fast-forward's diffstat still pulls
+  # (upstream #17376).
+  @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
+  defp pull_upstream(cwd, branch, before) do
+    remote =
+      with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch), do: remote
+
+    claim = if remote, do: HalC2.Vcs.Fetches.claim(cwd, remote), else: :none
+
+    {result, fetched?} =
+      case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed") do
+        :ok ->
+          {:ok, true}
+
+        {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
+          if detail =~ @ref_lock_failure,
+            do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+            else: {failed, false}
+
+        failed ->
+          {failed, false}
+      end
+
+    if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+    result
+  end
+
+  # A full fetch fails on any remote-tracking ref another git left locked, though the
+  # branch's own upstream could be fetched (upstream #22107): that one alone is pulled
+  # then, while the checkout is still where it was.
+  defp pull_upstream_only(cwd, branch, remote, before, failed) do
+    merges =
+      case Git.ok(cwd, ["config", "--get-all", "branch.#{branch}.merge"]) do
+        {:ok, out} -> String.split(out, "\n", trim: true)
+        _ -> []
+      end
+
+    with true <- is_binary(remote),
+         [merge] <- merges,
+         ^branch <- Git.current_branch(cwd),
+         ^before <- head(cwd) do
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed")
+    else
+      _ -> failed
     end
   end
 
