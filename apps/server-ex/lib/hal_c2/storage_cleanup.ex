@@ -1358,6 +1358,8 @@ defmodule HalC2.StorageCleanup do
   # yet removing them frees next to nothing; a store on another disk forces real
   # copies, which count. The virtual store to leave out, or nil. pnpm writes
   # `.modules.yaml` as JSON since 11, as YAML before.
+  # Reads a manifest inside a worktree the sweep is already measuring.
+  # sobelow_skip ["Traversal.FileModule"]
   defp shared_pnpm_store(root) do
     modules = Path.join(root, "node_modules")
 

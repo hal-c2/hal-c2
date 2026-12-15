@@ -93,6 +93,8 @@ defmodule HalC2.StoreSpace do
   held. A failure is kept for the status. Answers `:ok`, or `:none` when nothing was
   asked.
   """
+  # The reclaim files sit beside this MC's own store (`files/1`), named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   def run_requested(path, opts \\ []) do
     %{request: request, failure: failure} = files(path)
 
@@ -220,6 +222,8 @@ defmodule HalC2.StoreSpace do
     {:reply, state.status, state}
   end
 
+  # The reclaim files sit beside this MC's own store (`files/1`), named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   def handle_call(:dismiss, _from, state) do
     space = Map.get(env(), :space, &Store.space/1).(state.path)
     File.write!(files(state.path).dismissed, Integer.to_string(space.free))
@@ -267,6 +271,8 @@ defmodule HalC2.StoreSpace do
     %{state | status: status}
   end
 
+  # The reclaim files sit beside this MC's own store (`files/1`), named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   defp current(path) do
     env = env()
     space = Map.get(env, :space, &Store.space/1).(path)
@@ -284,6 +290,8 @@ defmodule HalC2.StoreSpace do
     status_of(space, context)
   end
 
+  # The reclaim files sit beside this MC's own store (`files/1`), named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   defp context(path, env) do
     %{failure: failure_file, dismissed: dismissed_file} = files(path)
 
@@ -311,6 +319,8 @@ defmodule HalC2.StoreSpace do
 
   defp env, do: Map.new(Application.get_env(:hal_c2, :store_space, []))
 
+  # The reclaim files sit beside this MC's own store (`files/1`), named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   defp request(state) do
     env = env()
     space = Map.get(env, :space, &Store.space/1).(state.path)
