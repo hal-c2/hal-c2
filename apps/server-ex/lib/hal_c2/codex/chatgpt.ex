@@ -92,6 +92,18 @@ defmodule HalC2.Codex.ChatGpt do
          else: (_ -> nil)
   end
 
+  @doc """
+  The ChatGPT account (its email) HAL-C2 has `instance` signed in to, or nil when
+  HAL-C2 does not manage its sign-in or it is signed out. A Codex started on one
+  account is replaced before its next turn once this names another.
+  """
+  def account(instance) do
+    with true <- managed?(instance),
+         %{"signedIn" => true, "email" => email} <- record(instance),
+         do: email,
+         else: (_ -> nil)
+  end
+
   defp put_record(instance, record),
     do: HalC2.Secrets.put(secret(instance), JSON.encode!(record))
 
@@ -149,6 +161,7 @@ defmodule HalC2.Codex.ChatGpt do
   """
   def login(instance, _method_id, server, flow_id) do
     first? = record(instance) == nil
+    before = account(instance)
 
     with {:ok, conn} <- open(instance),
          {:ok, %{"authUrl" => url} = started} <-
@@ -171,6 +184,11 @@ defmodule HalC2.Codex.ChatGpt do
           stop(conn)
           remember(instance, account)
           Limits.remember_account(instance, Usage.account(account))
+          # Another account: the instance's idle sessions stop now, and a running turn
+          # finishes on the account it started with; its Codex is replaced before the
+          # next (`HalC2.Codex.ThreadRuntime`). A renewal of the same account is the
+          # running Codex's own: it refreshes `auth.json` itself.
+          if before != account["email"], do: stop_sessions(instance)
           if first?, do: exit({:shutdown, {:succeeded, @first}})
 
         _ ->

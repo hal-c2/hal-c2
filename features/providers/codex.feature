@@ -1450,9 +1450,10 @@ Feature: Codex
       | is itself a Codex subagent   |
 
   # Upstream #21787: a running Codex kept its launch-time sign-in and failed with expired tokens
-  # once the saved sign-in was renewed. HAL-C2 never hands Codex a bearer; the sign-in to
-  # another account is open (hal-c2/hal-c2#2714).
-  @backlog @priority-low
+  # once the saved sign-in was renewed. HAL-C2 never hands Codex a bearer: Codex renews its own
+  # login. A sign-in to another account leaves a running turn on its account; idle sessions
+  # stop at once and a busy one's Codex is replaced before its next turn.
+  @priority-low
   Scenario: A Codex turn keeps working after its ChatGPT sign-in is renewed
     Given a Codex turn is running on a ChatGPT sign-in
     When the sign-in's token expires and is renewed

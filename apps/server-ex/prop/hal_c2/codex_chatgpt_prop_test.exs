@@ -162,7 +162,12 @@ defmodule HalC2.CodexChatGptPropTest do
     {:ok, [method]} = ChatGpt.methods(instance)
     email = with {email, _plan, _} <- model.record, do: email
 
+    # The account a Codex session starts on: a managed instance's signed-in one.
+    account =
+      with %{mode: "managed", record: {email, _plan, true}} <- model, do: email, else: (_ -> nil)
+
     record == model.record and method["accountEmail"] == email and
+      ChatGpt.account(instance) == account and
       ChatGpt.managed?(instance) == (model.mode == "managed") and
       login(instance) == model.login
   end

@@ -559,6 +559,16 @@ for line in sys.stdin:
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
             continue
+        # "say the sign-in after gate NAME" waits for the gate file NAME, then says the
+        # ChatGPT account and access token it runs on (see fake_codex_chatgpt.held).
+        signin = re.search(r"say the sign-in after gate (\S+)", text)
+        if signin:
+            def say_signin(ctx=ctx, name=signin.group(1)):
+                gate(name)
+                email, token = fake_codex_chatgpt.held(os.environ["FAKE_CODEX_GATE"])
+                say(ctx, f"say signed in as {email} with {token}")
+            threading.Thread(target=say_signin, daemon=True).start()
+            continue
         if "answer from gate" in text:
             named = re.search(r"answer from gate file (\S+)", text)
             threading.Thread(target=answer_from_gate, args=(ctx, turn_id, named.group(1) if named else "answer"), daemon=True).start()
