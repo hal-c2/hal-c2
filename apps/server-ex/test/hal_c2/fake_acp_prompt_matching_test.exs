@@ -18,7 +18,9 @@ defmodule HalC2.FakeAcpPromptMatchingTest do
     File.write!(
       Path.join(dir, "config.json"),
       JSON.encode!(%{
-        "turns" => [%{"match" => "in the background", "steps" => [%{"text" => "BACKGROUND SCRIPT"}]}]
+        "turns" => [
+          %{"match" => "in the background", "steps" => [%{"text" => "BACKGROUND SCRIPT"}]}
+        ]
       })
     )
 
@@ -30,7 +32,11 @@ defmodule HalC2.FakeAcpPromptMatchingTest do
       Enum.map_join(
         [
           %{"id" => 1, "method" => "initialize", "params" => %{}},
-          %{"id" => 2, "method" => "session/new", "params" => %{"cwd" => dir, "mcpServers" => []}},
+          %{
+            "id" => 2,
+            "method" => "session/new",
+            "params" => %{"cwd" => dir, "mcpServers" => []}
+          },
           %{
             "id" => 3,
             "method" => "session/prompt",
