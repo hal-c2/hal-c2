@@ -3,6 +3,8 @@
 // terminal client runs them through its source-control panel.
 import { expect } from "bun:test";
 
+import type { GitRunStackedActionResult, GitStackedAction } from "@hal-c2/contracts";
+
 import { step } from "../../steps.ts";
 import {
   changes,
@@ -10,6 +12,7 @@ import {
   gitState,
   hostMode,
   moveTo,
+  PR_URL,
   runAction,
   runFromPanel,
   scm,
@@ -216,6 +219,116 @@ step("the user is told where the branch was pushed", async (ctx: World) => {
   expect(statusText(ctx)).toBe("Pushed to origin/feature/tax");
   expect(screen).toContain("Pushed to origin/feature/tax");
 });
+
+// --- push destinations (upstream #24047, #36695) ---
+// A branch that tracks one remote and pushes to another: the terminal client asks
+// the MC once and shows where the work went.
+
+/** The MC's result for a push to `pushedTo`, opening a pull request from `head` when given. */
+function pushedResult(
+  action: GitStackedAction,
+  branch: string,
+  pushedTo: string,
+  head?: string,
+): GitRunStackedActionResult {
+  return {
+    action,
+    branch: { status: "skipped_not_requested" },
+    commit: { status: "skipped_not_requested" },
+    push: { status: "pushed", branch, upstreamBranch: pushedTo, setUpstream: false },
+    pr: head
+      ? { status: "created", number: 42, url: PR_URL, baseBranch: "main", headBranch: head }
+      : { status: "skipped_not_requested" },
+    toast: head
+      ? { title: "Created PR #42", cta: { kind: "open_pr", label: "View PR", url: PR_URL } }
+      : { title: `Pushed to ${pushedTo}`, cta: { kind: "none" } },
+  } as unknown as GitRunStackedActionResult;
+}
+
+/** The client asked for `action` once (no separate push first), and listed the push before the PR. */
+async function pullRequestAfterPush(ctx: World): Promise<void> {
+  await settle(ctx);
+  expect(ctx.fake!.gitCalls).toEqual([
+    { method: "runGitStackedAction", cwd: CWD, action: "create_pr" },
+  ]);
+  expect(statusText(ctx)).toBe("Created PR #42");
+  // The panel's log lists what the MC did: the push, then the pull request.
+  await focusPanel(ctx);
+  const screen = await settle(ctx);
+  const phases = gitState(ctx)
+    .log.filter((line) => line.kind === "phase")
+    .map((line) => line.text);
+  expect(phases).toEqual(["▸ Pushing", "▸ Creating pull request"]);
+  expect(screen).toContain("▸ Creating pull request");
+}
+
+step(
+  "the branch is level with its upstream in the fetch repository but absent from the push repository",
+  (ctx: World) => {
+    setCheckout(ctx, vcsStatus());
+    ctx.fake!.setGitOutcome({
+      kind: "succeed",
+      result: pushedResult("create_pr", "feature/tax", "origin/feature/tax", "forker:feature/tax"),
+    });
+  },
+);
+
+step("the user creates a pull request", (ctx: World) => runAction(ctx, "Create PR"));
+
+step(
+  "the branch is published to the push repository before the pull request opens",
+  pullRequestAfterPush,
+);
+
+step(
+  "{string} tracks {string} but Git is configured to push to {string}",
+  (ctx: World, branch: string, _upstream: string, remote: string) => {
+    setCheckout(ctx, vcsStatus({ refName: branch, aheadCount: 1 }));
+    ctx.fake!.setGitOutcome({
+      kind: "succeed",
+      result: pushedResult("push", branch, `${remote}/${branch}`),
+    });
+  },
+);
+
+step("the user pushes {string}", async (ctx: World, branch: string) => {
+  expect(scm(ctx).status?.refName).toBe(branch);
+  await runAction(ctx, "Push");
+});
+
+step(
+  "the commits go to {string} and the branch still tracks {string}",
+  async (ctx: World, destination: string) => {
+    const screen = await settle(ctx);
+    expect(ctx.fake!.gitCalls).toEqual([
+      { method: "runGitStackedAction", cwd: CWD, action: "push" },
+    ]);
+    expect(statusText(ctx)).toBe(`Pushed to ${destination}`);
+    expect(screen).toContain(`Pushed to ${destination}`);
+    // The branch keeps its upstream: the panel still measures it against one.
+    expect(gitState(ctx).syncLine).not.toBe("");
+  },
+);
+
+step(
+  "{string} matches its upstream but the configured push remote lacks the branch",
+  (ctx: World, branch: string) => {
+    setCheckout(ctx, vcsStatus({ refName: branch }));
+    ctx.fake!.setGitOutcome({
+      kind: "succeed",
+      result: pushedResult("create_pr", branch, `fork/${branch}`, `forker:${branch}`),
+    });
+  },
+);
+
+// Level with its upstream, pushing and opening a pull request is Create PR, which
+// pushes first (the MC's create_pr runs the push step).
+step("the user pushes and creates a pull request", (ctx: World) => runAction(ctx, "Create PR"));
+
+step(
+  "the new pull request uses the newly published branch on the push remote as its head",
+  pullRequestAfterPush,
+);
 
 step("the user pulls", async (ctx: World) => {
   // The server fast-forwards, then the status stream reports the new position.
