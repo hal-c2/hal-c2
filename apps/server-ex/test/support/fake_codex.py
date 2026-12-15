@@ -120,8 +120,8 @@ def answer_from_gate(ctx, turn_id, name="answer"):
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "the turn failed"}}}})
         return
     if answer:
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-gate", "text": ""}}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-gate", "text": answer}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-gate-{PROCESS_TOKEN}", "text": ""}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-gate-{PROCESS_TOKEN}", "text": answer}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
 # "stream paragraphs" writes three paragraphs and a code block in pieces; "stream a reply"
@@ -289,8 +289,8 @@ for line in sys.stdin:
     if "result" in msg and mid == "input-1":
         ctx = pending_ctx
         text = "answered " + json.dumps(msg["result"]["answers"], sort_keys=True)
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": ""}}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-ask", "text": text}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-ask-{PROCESS_TOKEN}", "text": ""}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-ask-{PROCESS_TOKEN}", "text": text}}})
         # "ask, then hold" keeps the turn running after the answer, as "wait" does.
         if globals().get("hold_after_answer"):
             waiting_ctx = ctx
@@ -454,8 +454,8 @@ for line in sys.stdin:
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-bg", "delta": "listening on 5173\n"}})
             if "wait" not in text:
-                send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-bg", "text": ""}}})
-                send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-bg", "text": "The dev server is running."}}})
+                send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": ""}}})
+                send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
                 send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
                 continue
         # "say and wait TEXT" writes partial.txt, answers TEXT, then stays running
@@ -492,8 +492,8 @@ for line in sys.stdin:
             where = f"on {thread_id} history {'<conversation_history>' in prompt} merged {'<merged_work>' in prompt}"
             if SESSIONS:
                 where += " earlier [" + " | ".join(rollout_history()[:-1]) + "]"
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-where", "text": ""}}})
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-where", "text": where}}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-where-{PROCESS_TOKEN}", "text": ""}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-where-{PROCESS_TOKEN}", "text": where}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         if text.startswith("repeat"):
@@ -564,8 +564,8 @@ for line in sys.stdin:
         if "look" in text:
             kinds = [item["type"] for item in params["input"]]
             saved = "is saved at" in text
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-look", "text": ""}}})
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-look", "text": f"input {','.join(kinds)} saved {saved}"}}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-look-{PROCESS_TOKEN}", "text": ""}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-look-{PROCESS_TOKEN}", "text": f"input {','.join(kinds)} saved {saved}"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # "spawn a subagent": the spawnAgent tool starts a thread of its own, which
@@ -587,8 +587,8 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**child, "turn": {"id": child["turnId"], "status": "completed"}}})
             send({"method": "item/completed", "params": {**ctx, "item": {**call, "status": "completed",
                   "agentsStates": {child["threadId"]: {"status": "completed", "message": "lib has three modules"}}}}})
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-sub", "text": ""}}})
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-sub", "text": "The subagent found three modules."}}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-sub-{PROCESS_TOKEN}", "text": ""}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-sub-{PROCESS_TOKEN}", "text": "The subagent found three modules."}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # "late collab": a wait call of an earlier turn ends while this one runs.
@@ -630,8 +630,8 @@ for line in sys.stdin:
                     send({"method": "item/plan/delta", "params": {**ctx, "itemId": "plan-1", "delta": delta}})
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "plan", "id": "plan-1", "text": "# Plan\n- do it"}}})
             else:
-                send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-mode", "text": ""}}})
-                send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-mode", "text": f"mode {mode}"}}})
+                send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-mode-{PROCESS_TOKEN}", "text": ""}}})
+                send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-mode-{PROCESS_TOKEN}", "text": f"mode {mode}"}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # "ask and approve" asks a question and for an approval in one turn.
@@ -702,10 +702,10 @@ for line in sys.stdin:
         send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "ls", "status": "inProgress"}}})
         send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-1", "delta": "a.txt\n"}})
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-1", "text": ""}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-1-{PROCESS_TOKEN}", "text": ""}}})
         for delta in ["Hel", "lo ", "from ", "codex"]:
-            send({"method": "item/agentMessage/delta", "params": {**ctx, "itemId": "msg-1", "delta": delta}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": "msg-1", "text": "Hello from codex"}}})
+            send({"method": "item/agentMessage/delta", "params": {**ctx, "itemId": f"msg-1-{PROCESS_TOKEN}", "delta": delta}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-1-{PROCESS_TOKEN}", "text": "Hello from codex"}}})
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
     elif method == "turn/steer":
         ctx = waiting_ctx

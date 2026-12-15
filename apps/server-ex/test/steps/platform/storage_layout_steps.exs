@@ -198,7 +198,41 @@ defmodule HalC2.Steps.Platform.StorageLayout do
   end
 
   step "a developer starts a development server", context do
-    Storage.start_checkout(context, context[:checkout_kind] || :worktree)
+    Storage.start_checkout(
+      context,
+      context[:checkout_kind] || :worktree,
+      context[:server_args] || []
+    )
+  end
+
+  step ~r/^the server is given (?<flag>--home-dir|--base-dir) "(?<dir>[^"]+)"$/,
+       %{args: [flag, dir]} = context do
+    context = Storage.user(context)
+    Map.put(context, :server_args, [flag, Storage.path(context, dir)])
+  end
+
+  # The development runner is `mix hal_c2.server` from the worktree; the server is the
+  # release's start command, which reads the flags in its shell script.
+  step ~r/^a developer starts (?<what>the development runner|the server) from a linked git worktree with (?<flag>--home-dir|--base-dir) "(?<dir>[^"]+)"$/,
+       %{args: [what, flag, dir]} = context do
+    args = [flag, Storage.path(context, dir)]
+
+    if what == "the server",
+      do: Storage.start_release(context, args),
+      else: Storage.start_checkout(context, :worktree, args)
+  end
+
+  step "every kind lives under {string}", %{args: [root]} = context do
+    root = Storage.path(context, root)
+
+    for kind <- [:config, :data, :state, :cache] do
+      dir = Map.fetch!(Paths.dirs(), kind)
+      assert String.starts_with?(dir, root <> "/"), "#{dir} is not under #{root}"
+      assert File.dir?(dir)
+    end
+
+    assert String.starts_with?(HalC2.Store.home_path(), root <> "/")
+    context
   end
 
   # --- pairing with whichever server runs -------------------------------------------------

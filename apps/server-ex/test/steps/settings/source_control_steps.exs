@@ -26,7 +26,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   # Only the tools a scenario put in place are found: the machine's own would answer.
   defp discover(context) do
-    for exe <- ~w(jj gh glab az),
+    for exe <- ~w(jj gh glab az fj tea),
         Application.get_env(:hal_c2, :"#{exe}_command") in [nil, exe],
         do: World.put_app_env(:"#{exe}_command", "hal-c2-test-no-#{exe}")
 

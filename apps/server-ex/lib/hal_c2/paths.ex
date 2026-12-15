@@ -214,6 +214,58 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  The `:home` the command-line flags in `args` choose, and the arguments left:
+  `{:ok, home | nil, rest}`, or `{:error, message}` for an unknown flag, a flag
+  with no directory, both flags, or an old home. `--home-dir <dir>` is a root for
+  the MC alone (`{:mc, dir}`, as `HAL_C2_MC_HOME`); `--base-dir <dir>` a HAL-C2
+  root (`{:root, dir}`, as `HAL_C2_HOME`). A relative `dir` is from the current
+  directory. A flag wins over both variables: the caller puts the home it returns
+  in the `:home` env over what config/runtime.exs read. The release's wrapper
+  reads the same flags (`rel/overlays/bin/hal-c2-data-dir`).
+  """
+  def home_flags(args) do
+    case OptionParser.parse(args, strict: [home_dir: :string, base_dir: :string]) do
+      {[], rest, []} ->
+        {:ok, nil, rest}
+
+      {[{flag, dir}], rest, []} ->
+        flag_home(flag, dir, rest)
+
+      {[_, _], _, []} ->
+        {:error, "Give --home-dir or --base-dir, not both."}
+
+      {_, _, [{flag, _} | _]} when flag in ~w(--home-dir --base-dir) ->
+        {:error, "#{flag} needs a directory."}
+
+      {_, _, [{flag, _} | _]} ->
+        {:error, "Unknown argument #{flag}."}
+    end
+  end
+
+  defp flag_home(flag, dir, rest) do
+    {kind, name} = if flag == :home_dir, do: {:mc, "--home-dir"}, else: {:root, "--base-dir"}
+
+    case String.trim(dir) do
+      "" ->
+        {:error, "#{name} needs a directory."}
+
+      dir ->
+        dir = Path.expand(dir)
+
+        if root?(dir, kind, user_home()),
+          do: {:ok, {kind, dir}, rest},
+          else:
+            {:error,
+             "#{name} #{dir} is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory."}
+    end
+  end
+
+  @doc "The command-line flags that choose `home` (`home_flags/1`): none for any other home."
+  def home_args({:mc, dir}), do: ["--home-dir", dir]
+  def home_args({:root, dir}), do: ["--base-dir", dir]
+  def home_args(_home), do: []
+
+  @doc """
   `dir` with a leading `~` meaning `user_home`, as a shell reads it: `~` and `~/rest`
   (`~\\rest` too). `~name`, another user's home, stays as written, so it is relative.
   """

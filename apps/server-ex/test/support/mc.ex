@@ -156,6 +156,7 @@ defmodule HalC2.Test.Mc do
     :ok = HalC2.Orchestration.Recovery.continue()
     # Threads from before the search index are indexed, as at boot.
     HalC2.Search.backfill()
+    :ok = HalC2.Projects.drop_deleted_overrides()
     :ok = HalC2.Projects.auto_pull()
     :ok = HalC2.Projects.identify_repositories()
     mc
@@ -4924,6 +4925,16 @@ defmodule HalC2.Test.Mc.Host do
       real ->
         real
     end
+  end
+
+  @doc """
+  Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
+  `GH_CONFIG_DIR`) at the scenario's `~`, so a scenario never reads the machine's
+  real `~/.codex` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
+  """
+  def provider_homes(context) do
+    put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
+    put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
   end
 
   # The fake tools a scenario runs start through `#!/usr/bin/env python3` and the like,
