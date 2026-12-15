@@ -622,7 +622,7 @@ Feature: Agents working with threads through MCP tools
   # Upstream #26642: an agent outside the app got a thread token only the app could draw; it now
   # gets a link it can open. Upstream's is a web URL; HAL-C2 has no web client, so the link opens
   # the thread in a HAL-C2 client. Agents inside HAL-C2 keep the thread link the clients draw.
-  @backlog @mc
+  @mc
   Scenario Outline: An agent outside HAL-C2 gets thread links it can open
     Given an agent outside HAL-C2 is signed in to the MC's server
     When it <calls>
@@ -848,7 +848,7 @@ Feature: Agents working with threads through MCP tools
       | sends "go on" to "t2"                  |
   # Upstream #26525: an agent outside any thread saw tools that only work for a thread and
   # failed on them unexplained, and listing threads without a project gave no way forward.
-  @backlog @mc
+  @mc
   Scenario: An agent outside any thread is told which tools need a thread and how to list threads
     Given an agent outside HAL-C2 is signed in to the MC
     When it lists threads without naming a project

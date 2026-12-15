@@ -99,6 +99,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
         "enabled" => true,
         "schedule" => %{"type" => "interval", "everyMs" => 24 * 60 * 60 * 1_000},
         "projectId" => World.project(context, "demo").id,
+        # Bound to "t2", so the run's answer names the thread it sent into; a task
+        # whose runs each start a thread of their own names none.
+        "threadId" => World.thread_id(context, "t2"),
         "workspaceStrategy" => %{"type" => "root"},
         "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
         "runtimeMode" => "full-access",
