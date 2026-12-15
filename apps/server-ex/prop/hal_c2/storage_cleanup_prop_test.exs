@@ -23,15 +23,24 @@ defmodule HalC2.StorageCleanupPropTest do
 
   @moduletag timeout: :infinity
 
-  @kinds [:tracked_edit, :untracked, :ignored, :dependency, :nested_untracked, :nested_ignored]
+  @kinds [
+    :hidden_edit,
+    :tracked_edit,
+    :untracked,
+    :ignored,
+    :dependency,
+    :nested_untracked,
+    :nested_ignored
+  ]
   @choices ["any-local-files", "uncommitted-changes", "tracked-changes", "uncommited"]
   @types ["terminal.cleanup", "attachment.cleanup", "thread-title.generate"]
   @statuses ["pending", "running", "failed", "cancelled", :done]
   # What the agent may write while the sweep is about to remove the worktree.
-  @late [nil, :tracked_edit, :untracked, :ignored]
+  @late [nil, :hidden_edit, :tracked_edit, :untracked, :ignored]
 
   # Where each kind lives, and what it holds.
   @files %{
+    hidden_edit: {"local.txt", "hidden edit\n"},
     tracked_edit: {"a.txt", "edit\n"},
     untracked: {"notes.txt", "mine\n"},
     ignored: {".env", "SECRET=1\n"},
@@ -101,6 +110,7 @@ defmodule HalC2.StorageCleanupPropTest do
     git(home, ~w(init -q -b main repo))
     File.write!(Path.join(repo, "a.txt"), "a\n")
     File.write!(Path.join(repo, ".gitignore"), ".env\nnode_modules/\ndeps/\n")
+    File.write!(Path.join(repo, "local.txt"), "default\n")
     git(repo, ~w(add .))
     git(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m first))
 
@@ -255,7 +265,7 @@ defmodule HalC2.StorageCleanupPropTest do
         _ -> [:tracked_edit, :untracked, :ignored]
       end
 
-    Enum.any?(files, &(&1 in [:nested_untracked, :nested_ignored | counted]))
+    Enum.any?(files, &(&1 in [:hidden_edit, :nested_untracked, :nested_ignored | counted]))
   end
 
   # --- commands ---------------------------------------------------------------
@@ -263,6 +273,10 @@ defmodule HalC2.StorageCleanupPropTest do
   def put(kind) do
     {name, content} = @files[kind]
     file = Path.join(Process.get(:path), name)
+
+    if kind == :hidden_edit,
+      do: git(Process.get(:path), ~w(update-index --assume-unchanged local.txt))
+
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, content)
 
@@ -339,6 +353,7 @@ defmodule HalC2.StorageCleanupPropTest do
   @doc false
   def write_at(kind, :removing, path) do
     {name, content} = @files[kind]
+    if kind == :hidden_edit, do: git(path, ~w(update-index --skip-worktree local.txt))
     File.write!(Path.join(path, name), content)
   end
 

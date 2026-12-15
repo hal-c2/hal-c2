@@ -1310,6 +1310,149 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  step "two independent threads use the same worktree through real and symlinked paths",
+       context do
+    context = idle_worktree(context, "idle work")
+    %{path: path, branch: branch} = context.worktree
+    link = Path.join(context.mc.home, "linked-parent")
+    File.ln_s!(Path.dirname(path), link)
+
+    World.worktree_thread(context, "sharing work", nil, %{
+      "branch" => branch,
+      "worktreePath" => Path.join(link, Path.basename(path))
+    })
+  end
+
+  step "one becomes eligible for storage cleanup", context do
+    context |> inspection_policy() |> World.sweep_storage()
+  end
+
+  step "the MC keeps the checkout as shared", context do
+    assert File.dir?(context.worktree.path)
+
+    assert [%{"outcome" => "kept", "reason" => "Shared by 2 threads"}] =
+             HalC2.StorageCleanup.report()
+
+    context
+  end
+
+  step "cleanup may discard untracked and ignored files in an idle worktree", context do
+    context = context |> inspection_policy() |> idle_worktree("idle work") |> submodule()
+    path = context.worktree.path
+    File.write!(Path.join(path, ".gitignore"), ".env\n")
+    World.git!(path, ~w(add .gitignore))
+    File.write!(Path.join(path, ".env"), "secret")
+    File.write!(Path.join(path, "notes.txt"), "notes")
+    context
+  end
+
+  step "the MC cannot inspect a nested submodule during cleanup", context do
+    path = context.worktree.path
+    lib = Path.join(path, "lib")
+    child = World.git_repo(context, "child")
+    World.git!(lib, ~w(-c protocol.file.allow=always submodule --quiet add) ++ [child, "child"])
+    World.git!(lib, ~w(-c user.name=t -c user.email=t@t commit -qm child))
+    World.git!(lib, ~w(push -q origin HEAD:fixture))
+    World.git!(path, ~w(add lib))
+    World.git!(path, ~w(commit -qm nested))
+    admin = World.git!(Path.join(lib, "child"), ~w(rev-parse --absolute-git-dir))
+    World.git!(lib, ~w(submodule deinit child))
+    File.write!(Path.join(admin, "HEAD"), "not a ref\n")
+    assert World.git!(path, ~w(status --porcelain --untracked-files=no)) == ""
+    World.sweep_storage(context)
+  end
+
+  step "the worktree is kept with all its untracked and ignored files", context do
+    assert kept_reason(context) =~ "could not be inspected"
+    assert File.read!(Path.join(context.worktree.path, ".env")) == "secret"
+    assert File.read!(Path.join(context.worktree.path, "notes.txt")) == "notes"
+    context
+  end
+
+  step "the project moved to another clone and an idle worktree of the old clone qualifies for removal",
+       context do
+    context = context |> inspection_policy() |> idle_worktree("idle work")
+    project = World.project(context)
+    clone = Path.join(context.mc.home, "other-clone")
+    World.git!(project.root, ["clone", "-q", project.root, clone])
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => clone
+      })
+
+    World.await_row(project.id, &(&1["workspaceRoot"] == clone))
+    context
+  end
+
+  step "the old clone no longer lists the worktree and its folder is gone", context do
+    %{path: path, root: root} = context.worktree
+    assert outcome(context)["outcome"] == "removed"
+    refute File.exists?(path)
+    refute World.git!(root, ~w(worktree list --porcelain)) =~ path
+    context
+  end
+
+  step ~r/^a thread's worktree has an edit to tracked file "(?<file>[^"]+)" marked (?<flag>assume-unchanged|skip-worktree)$/,
+       %{args: [file, flag]} = context do
+    context = context |> inspection_policy() |> idle_worktree("idle work") |> commit(file)
+    path = context.worktree.path
+    World.git!(path, ["update-index", "--" <> flag, file])
+    File.write!(Path.join(path, file), "local edit")
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    Map.put(context, :edited_file, Path.join(path, file))
+  end
+
+  step ~r/^the worktree is kept and reports "(?<reason>[^"]+)"$/, %{args: [reason]} = context do
+    assert kept_reason(context) == reason
+    assert File.read!(context.edited_file) == "local edit"
+    context
+  end
+
+  step "an idle thread's stored worktree path is below a regular file", context do
+    file = Path.join(context.mc.home, "regular")
+    File.write!(file, "file")
+
+    World.worktree_thread(context, "idle work", nil, %{
+      "worktreePath" => Path.join(file, "gone"),
+      "createdAt" => World.iso_from_now(-World.days(9))
+    })
+  end
+
+  step "the thread's worktree counts as already gone", context do
+    assert {:error, :enotdir} = File.stat(context.worktree.path)
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["path"] == context.worktree.path))
+    context
+  end
+
+  step "the sweep reports no failure for it", context do
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["outcome"] == "failed"))
+    context
+  end
+
+  step "an idle thread's worktree holds 3,000 untracked files", context do
+    context = idle_worktree(context, "idle work")
+
+    for n <- 1..3000,
+        do: File.touch!(Path.join(context.worktree.path, "untracked-local-file-#{n}.txt"))
+
+    context
+  end
+
+  step "the worktree is kept because its local changes exceed the inspection limit", context do
+    assert kept_reason(context) == "Local changes exceed the inspection limit"
+    assert File.dir?(context.worktree.path)
+    context
+  end
+
+  defp inspection_policy(context) do
+    World.update_settings(context, %{
+      "storageCleanup" => %{"worktreeAfterDays" => 8, "worktreeKeepWhen" => "tracked-changes"}
+    })
+  end
+
   # --- submodules ----------------------------------------------------------------------
 
   step "an idle thread's worktree has initialized submodules with nothing to lose", context do

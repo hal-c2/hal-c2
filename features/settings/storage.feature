@@ -61,14 +61,14 @@ Feature: Storage cleanup
       Then the sweep keeps the worktree
 
     # Upstream #25735: storage cleanup treats symlinked spellings of a worktree as one checkout.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A symlink cannot hide a shared checkout from cleanup
       Given two independent threads use the same worktree through real and symlinked paths
       When one becomes eligible for storage cleanup
       Then the MC keeps the checkout as shared
 
     # Upstream #34196: keep files when submodule checks retain a worktree.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A failed submodule check leaves untracked and ignored files intact
       Given cleanup may discard untracked and ignored files in an idle worktree
       When the MC cannot inspect a nested submodule during cleanup
@@ -84,7 +84,7 @@ Feature: Storage cleanup
       Then it removes the worktree
 
     # Upstream #33586: remove worktrees through their owning repository.
-    @backlog @mc
+    @mc
     Scenario: Cleanup removes a worktree through the clone that owns it
       Given the project moved to another clone and an idle worktree of the old clone qualifies for removal
       When the MC sweeps storage
@@ -420,7 +420,7 @@ Feature: Storage cleanup
 
     # Upstream #31069: storage cleanup deleted worktrees whose only edits were hidden from git status
     # via assume-unchanged or skip-worktree.
-    @backlog @mc
+    @mc
     Scenario Outline: A worktree with uncommitted edits hidden from git status is kept
       Given a thread's worktree has an edit to tracked file "config.local.json" marked <flag>
       When the MC sweeps storage
@@ -639,7 +639,7 @@ Feature: Storage cleanup
 
     # Upstream #26594: a thread whose stored worktree path sat under what is now a regular file
     # was reported as failed on every sweep.
-    @backlog @mc
+    @mc
     Scenario: A worktree path under a file is treated as gone
       Given the user turned on deleting worktrees idle for 8 days
       And an idle thread's stored worktree path is below a regular file
@@ -649,7 +649,7 @@ Feature: Storage cleanup
 
     # Upstream #26593: a worktree whose list of local files was over the inspection limit was
     # reported as failed instead of kept.
-    @backlog @mc
+    @mc
     Scenario: A worktree with too many local files to inspect is kept
       Given the user turned on deleting worktrees idle for 8 days
       And an idle thread's worktree holds 3,000 untracked files

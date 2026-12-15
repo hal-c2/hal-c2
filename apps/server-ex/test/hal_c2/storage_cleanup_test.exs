@@ -197,6 +197,48 @@ defmodule HalC2.StorageCleanupTest do
     refute File.exists?(path)
   end
 
+  test "an edit hidden right before removal keeps the checkout and untracked files", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1, "worktreeKeepWhen" => "tracked-changes"})
+    path = thread(repo, "late-hidden")
+    git(path, ~w(update-index --skip-worktree a.txt))
+    File.write!(Path.join(path, "notes.txt"), "mine")
+    hook({__MODULE__, :edit_at_removing, []})
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(path) == "Has uncommitted changes hidden from git status (a.txt)"
+    assert File.read!(Path.join(path, "notes.txt")) == "mine"
+    assert File.read!(Path.join(path, "a.txt")) == "edit\n"
+  end
+
+  test "unchanged flagged files and absent sparse files do not prevent removal", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1})
+    path = thread(repo, "unchanged-hidden")
+    git(path, ~w(update-index --assume-unchanged a.txt))
+    sparse = thread(repo, "absent-hidden")
+    git(sparse, ~w(update-index --skip-worktree a.txt))
+    File.rm!(Path.join(sparse, "a.txt"))
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
+    refute File.exists?(sparse)
+  end
+
+  test "a hidden symlink edit compares the target, even when both links dangle", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1})
+    path = thread(repo, "hidden-link")
+    link = Path.join(path, "link")
+    File.ln_s!("before", link)
+    git(path, ~w(add link))
+    git(path, ~w(-c user.name=t -c user.email=t@t commit -qm link))
+    git(path, ~w(update-index --assume-unchanged link))
+    File.rm!(link)
+    File.ln_s!("after", link)
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(path) == "Has uncommitted changes hidden from git status (link)"
+    assert File.read_link!(link) == "after"
+  end
+
   test "a tracked edit made just before removal keeps everything in the worktree",
        %{repo: repo} do
     settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "tracked-changes"})

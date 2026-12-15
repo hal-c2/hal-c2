@@ -432,7 +432,7 @@ defmodule HalC2.StorageCleanup do
   defp path(thread), do: Path.expand(thread["worktreePath"])
 
   # The worktree threads share: their path as the platform compares it.
-  defp key(thread), do: fold(path(thread))
+  defp key(thread), do: fold(canonical(path(thread)))
 
   defp any_policy?(settings, projects) do
     ids = [nil | Map.keys(settings["projectSettingsOverrides"] || %{}) ++ Map.keys(projects)]
@@ -622,13 +622,17 @@ defmodule HalC2.StorageCleanup do
   # thread, working in it, under either spelling of its path. Nil when nothing is.
   defp busy(path) do
     paths = Enum.uniq([path, real_or_self(path)])
-    inside? = fn other -> Enum.any?(paths, &within?(Path.expand(other), &1)) end
+
+    inside? = fn other ->
+      expanded = Path.expand(other)
+      Enum.any?(paths, &within?(expanded, &1)) or within?(canonical(expanded), List.last(paths))
+    end
 
     terminal? =
       Enum.any?(HalC2.Terminal.Hub.summaries(), fn t ->
         t["status"] in ["starting", "running"] and
           ((is_binary(t["worktreePath"]) and
-              Enum.any?(paths, &same?(&1, Path.expand(t["worktreePath"])))) or
+              inside?.(t["worktreePath"])) or
              inside?.(t["cwd"] || "/"))
       end)
 
@@ -637,7 +641,7 @@ defmodule HalC2.StorageCleanup do
         HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
         fn
           {{_mc, id}, {"thread", %{"worktreePath" => wt}}} when is_binary(wt) ->
-            inside?.(wt) and session?(id)
+            session?(id) and inside?.(wt)
 
           _ ->
             false
@@ -701,7 +705,7 @@ defmodule HalC2.StorageCleanup do
   defp holds_project?(paths, projects) do
     Enum.any?(projects, fn %{"workspaceRoot" => root} ->
       root = Path.expand(root)
-      Enum.any?(paths, &(within?(root, &1) or within?(real_or_self(root), &1)))
+      Enum.any?(paths, &(within?(root, &1) or within?(canonical(root), &1)))
     end)
   end
 
@@ -720,7 +724,7 @@ defmodule HalC2.StorageCleanup do
 
       {:ok, out} ->
         case changed_files(String.split(out, <<0>>, trim: true), 0) do
-          0 -> if keep_when == "any-local-files", do: ignored_files(path)
+          0 -> hidden_changes(path) || if keep_when == "any-local-files", do: ignored_files(path)
           1 -> "Has uncommitted changes (1 file)"
           count -> "Has uncommitted changes (#{count} files)"
         end
@@ -729,6 +733,74 @@ defmodule HalC2.StorageCleanup do
         "Local changes could not be read"
     end
   end
+
+  # Neither status nor worktree remove sees edits behind assume-unchanged or
+  # skip-worktree. Compare the files still on disk to their index blobs.
+  defp hidden_changes(path) do
+    case Git.run(path, ~w(ls-files --sparse -svz)) do
+      {:ok, %{status: 0, truncated: false, out: out}} ->
+        flags = ~r/(?:\A|\x00)[a-zS] (?!160000|040000)(\d+) ([0-9a-f]+) 0\t([^\x00]+)/
+        entries = Regex.scan(flags, out, capture: :all_but_first)
+
+        if length(entries) > 10_000 do
+          "Hidden tracked files exceed the inspection limit"
+        else
+          entries |> Enum.chunk_every(32) |> Enum.find_value(&hidden_batch(path, &1))
+        end
+
+      {:ok, %{truncated: true}} ->
+        "Hidden tracked files exceed the inspection limit"
+
+      _ ->
+        "Hidden tracked files could not be inspected"
+    end
+  end
+
+  defp hidden_batch(path, entries) do
+    files =
+      Enum.reject(entries, fn [_, _, name] ->
+        match?(
+          {:error, reason} when reason in [:enoent, :enotdir],
+          File.lstat(Path.join(path, name))
+        )
+      end)
+
+    {links, regular} = Enum.split_with(files, fn [mode, _, _] -> mode == "120000" end)
+
+    Enum.find_value(links, fn [_, id, name] ->
+      with {:ok, target} <- File.read_link(Path.join(path, name)),
+           {:ok, hash} <- Git.ok(path, ~w(hash-object --stdin), input: target),
+           true <- String.trim(hash) == id do
+        nil
+      else
+        _ -> hidden_reason(name)
+      end
+    end) || hidden_regular(path, regular)
+  end
+
+  defp hidden_regular(_path, []), do: nil
+
+  defp hidden_regular(path, entries) do
+    names = Enum.map(entries, &List.last/1)
+
+    special =
+      Enum.find(names, fn name ->
+        not match?({:ok, %{type: :regular}}, File.lstat(Path.join(path, name)))
+      end)
+
+    with nil <- special,
+         {:ok, out} <- Git.ok(path, ~w(hash-object --) ++ names),
+         hashes = String.split(out),
+         true <- length(hashes) == length(entries) do
+      Enum.zip(entries, hashes)
+      |> Enum.find_value(fn {[_, id, name], hash} -> if id != hash, do: hidden_reason(name) end)
+    else
+      name when is_binary(name) -> hidden_reason(name)
+      _ -> "Hidden tracked files could not be inspected"
+    end
+  end
+
+  defp hidden_reason(name), do: "Has uncommitted changes hidden from git status (#{name})"
 
   # A rename or copy record is followed by the path it came from.
   defp changed_files([], count), do: count
@@ -937,9 +1009,11 @@ defmodule HalC2.StorageCleanup do
              do: "Settings changed since check"
            ),
          {:ok, force} <- submodules(path, rules["worktreeKeepWhen"]),
+         {:ok, common} <- git(path, ~w(rev-parse --path-format=absolute --git-common-dir)),
          _ = hook(:removing, path),
-         nil <- last_look(path, rules["worktreeKeepWhen"]) do
-      repo = look.project["workspaceRoot"]
+         nil <- last_look(path, rules["worktreeKeepWhen"], force) do
+      # The project can move to a new clone while the original still owns this checkout.
+      repo = if Path.basename(common) == ".git", do: Path.dirname(common), else: common
 
       # Git requires force for submodules; the checks above are what keeps them safe.
       case HalC2.Vcs.remove_worktree(%{"cwd" => repo, "path" => path, "force" => force}) do
@@ -948,6 +1022,7 @@ defmodule HalC2.StorageCleanup do
       end
     else
       {:keep, reason} -> {:keep, reason}
+      {:error, _} -> {:keep, "Worktree repository could not be inspected"}
       reason when is_binary(reason) -> {:keep, reason}
     end
   end
@@ -956,10 +1031,10 @@ defmodule HalC2.StorageCleanup do
   # changes `keep_when` counts, again, then, under a choice that lets ignored files
   # go, a repository nested in the worktree, whose commits may be nowhere else, since
   # Git deletes an ignored one with the worktree. Nil when the worktree may go.
-  defp last_look(path, keep_when) do
+  defp last_look(path, keep_when, force) do
     with nil <- local_changes(path, keep_when),
          nil <- if(keep_when != "any-local-files", do: nested_repository(path)) do
-      if keep_when == "tracked-changes", do: clean_untracked(path)
+      if keep_when == "tracked-changes" and not force, do: clean_untracked(path)
     end
   end
 
@@ -1023,7 +1098,8 @@ defmodule HalC2.StorageCleanup do
   defp changed_since(%{thread: thread, group: group, path: path} = look) do
     {projects, threads} = local_rows()
     deleted = deleted?(thread)
-    latest = Enum.filter(threads, &(not deleted?(&1) and same?(path(&1), path)))
+    identity = key(thread)
+    latest = Enum.filter(threads, &(not deleted?(&1) and key(&1) == identity))
     owner = owner(if deleted, do: [thread | latest], else: latest)
     previous = Map.new(group, &{&1["id"], &1})
 
@@ -1114,7 +1190,8 @@ defmodule HalC2.StorageCleanup do
   # when it has submodules, which Git will not remove without it.
   defp submodules(path, keep_when) do
     {:ok, git_dir} = git(path, ~w(rev-parse --absolute-git-dir))
-    stored = File.dir?(Path.join(git_dir, "modules"))
+    modules = Path.join(git_dir, "modules")
+    stored = File.dir?(modules)
 
     if stored or File.exists?(Path.join(path, ".gitmodules")) do
       script = ~S(printf "%s\0" "$toplevel/$sm_path")
@@ -1123,7 +1200,7 @@ defmodule HalC2.StorageCleanup do
         {:ok, out} ->
           paths = String.split(out, <<0>>, trim: true)
 
-          case Enum.find_value(paths, &submodule_loss(&1, keep_when)) do
+          case Enum.find_value(paths, &submodule_loss(&1, keep_when)) || stored_loss(modules) do
             nil -> {:ok, stored or paths != []}
             reason -> {:keep, reason}
           end
@@ -1136,19 +1213,45 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
+  # foreach skips deinitialized submodules. Their repositories, including
+  # nested ones, disappear with the linked worktree's administration directory.
+  defp stored_loss(modules) do
+    case File.ls(modules) do
+      {:ok, names} -> Enum.find_value(names, &stored_repo_loss(Path.join(modules, &1)))
+      {:error, :enoent} -> nil
+      _ -> "Submodules could not be inspected"
+    end
+  end
+
+  defp stored_repo_loss(dir) do
+    case File.lstat(dir) do
+      {:ok, %{type: :directory}} ->
+        if File.exists?(Path.join(dir, "config")) or File.exists?(Path.join(dir, "HEAD")) do
+          unpublished(dir, ["--git-dir", dir]) || stored_loss(Path.join(dir, "modules"))
+        else
+          # A module name may itself contain directory separators.
+          stored_loss(dir)
+        end
+
+      _ ->
+        "Submodules could not be inspected"
+    end
+  end
+
+  defp unpublished(path, args) do
+    case git(path, args ++ ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
+      {:ok, ""} -> nil
+      {:ok, _} -> "Submodule has commits not on a remote-tracking ref"
+      {:error, _} -> "Submodule repository could not be inspected"
+    end
+  end
+
   defp submodule_loss(path, keep_when) do
-    case git(path, ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
-      {:ok, ""} ->
-        with reason when is_binary(reason) <- local_changes(path, keep_when),
-             do:
-               "Submodule " <>
-                 String.downcase(String.first(reason)) <> String.slice(reason, 1..-1//1)
-
-      {:ok, _} ->
-        "Submodule has commits not on a remote-tracking ref"
-
-      {:error, _} ->
-        "Submodule repository could not be inspected"
+    with nil <- unpublished(path, []) do
+      with reason when is_binary(reason) <- local_changes(path, keep_when),
+           do:
+             "Submodule " <>
+               String.downcase(String.first(reason)) <> String.slice(reason, 1..-1//1)
     end
   end
 
