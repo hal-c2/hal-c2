@@ -469,6 +469,18 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # #2732: one repository reviews every new pull request under a selective default,
+  # and the other waits to be asked.
+  test "a repository's own choice of when reviews start overrides the default" do
+    replay([
+      {:save, [{"activationByRepository", %{"acme/web" => "automatic"}}]},
+      {:refresh, []},
+      {:save, [{"activation", "automatic"}]},
+      {:save, [{"activationByRepository", %{"acme/web" => "selective"}}]},
+      {:refresh, []}
+    ])
+  end
+
   # From hal-c2/hal-c2#990: two reviews start with the gate closed.
   test "two reviews started with the gate closed both get a checkout and a thread" do
     Process.flag(:trap_exit, true)
@@ -612,6 +624,8 @@ defmodule HalC2.CodeReviewPropTest do
         publishing: "draft",
         concurrency: 2,
         activation: "selective",
+        # Each repository's own choice of when its reviews start, over `activation`.
+        activation_by: %{},
         new_pushes: false,
         # Whether a push that only rebases a reviewed change is reviewed again.
         rebases: false,
@@ -784,6 +798,14 @@ defmodule HalC2.CodeReviewPropTest do
             {"publishing", oneof(~w(local draft automatic))},
             {"concurrency", oneof([1, 2])},
             {"activation", oneof(~w(automatic selective))},
+            {"activationByRepository",
+             oneof([
+               %{},
+               %{"acme/api" => "automatic"},
+               %{"acme/api" => "selective"},
+               %{"acme/web" => "automatic"},
+               %{"acme/web" => "selective"}
+             ])},
             {"reviewNewPushes", boolean()},
             {"reviewRebases", boolean()},
             {"display", oneof(~w(page threads both))},
@@ -1219,6 +1241,7 @@ defmodule HalC2.CodeReviewPropTest do
         "publishing" => :publishing,
         "concurrency" => :concurrency,
         "activation" => :activation,
+        "activationByRepository" => :activation_by,
         "reviewNewPushes" => :new_pushes,
         "reviewRebases" => :rebases,
         "display" => :display,
@@ -1450,9 +1473,16 @@ defmodule HalC2.CodeReviewPropTest do
 
   # Whether `r` is reviewed for its label: added by someone trusted, as last read.
   defp labeled?(m, key, r) do
-    m.settings.activation == "selective" and m.prs[key].labeled and
+    activation(m, key) == "selective" and m.prs[key].labeled and
       r.trust_label == m.settings.label and
       (m.settings.label == "agent-review" or trusts?(m, r.actor))
+  end
+
+  # When reviews of `key`'s repository start: its own choice, or the one for every
+  # repository.
+  defp activation(m, key) do
+    {repo, _number} = @prs[key]
+    Map.get(m.settings.activation_by, "acme/" <> repo, m.settings.activation)
   end
 
   # Whether hubot's trusted login trusts `actor`: the account it is bound to.
@@ -1498,7 +1528,7 @@ defmodule HalC2.CodeReviewPropTest do
 
     # hubot's command asks once it is trusted, if it came after the review last started.
     asked =
-      read? and m.settings.activation == "selective" and trusts?(m, acting(m)) and
+      read? and activation(m, key) == "selective" and trusts?(m, acting(m)) and
         pr.comment != nil and (known == nil or known.started == nil or pr.comment > known.started)
 
     {facts, asked}
@@ -1567,12 +1597,12 @@ defmodule HalC2.CodeReviewPropTest do
         do: rebind(m),
         else: m
 
-    automatic = m.settings.activation == "automatic"
     reviews = Map.reject(m.reviews, fn {key, r} -> r.status == :ready and not m.prs[key].open end)
 
     m =
       Enum.reduce(@keys, %{m | reviews: reviews}, fn key, m ->
         pr = m.prs[key]
+        automatic = activation(m, key) == "automatic"
         # Who stands behind an open pull request is read with it.
         {facts, asked} =
           if pr.open, do: read(m, key, m.reviews[key], read_label), else: {%{}, false}
