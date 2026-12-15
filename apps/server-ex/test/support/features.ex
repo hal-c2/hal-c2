@@ -26,7 +26,7 @@ defmodule HalC2.Test.Features do
       hook_modules: hook_modules,
       parameter_types: parameter_types
     } =
-      Cucumber.Discovery.discover(
+      discover!(
         features: patterns,
         steps: ["test/steps/**/*_steps.exs"],
         support: ["test/steps/support/**/*.exs"]
@@ -51,6 +51,35 @@ defmodule HalC2.Test.Features do
       Application.get_env(:cucumber, :messages)
     )
   end
+
+  @doc """
+  `Cucumber.Discovery.discover/1`, except that a step or support file reading a module
+  attribute that is not set yet fails the load (#2485). Elixir only warns, and the warning
+  scrolls past while the step reads `nil`: a scenario can pass without testing anything.
+  """
+  def discover!(opts) do
+    {result, diagnostics} =
+      Code.with_diagnostics([log: true], fn -> Cucumber.Discovery.discover(opts) end)
+
+    case Enum.filter(diagnostics, &unset_attribute?/1) do
+      [] ->
+        result
+
+      unset ->
+        raise "a step file reads a module attribute before it is set (it reads nil):\n" <>
+                Enum.map_join(unset, "\n", fn %{message: message, file: file, position: position} ->
+                  "  #{Path.relative_to_cwd(to_string(file))}:#{line(position)}: #{message}"
+                end)
+    end
+  end
+
+  defp unset_attribute?(%{severity: :warning, message: message}),
+    do: String.contains?(message, "undefined module attribute")
+
+  defp unset_attribute?(_diagnostic), do: false
+
+  defp line({line, _column}), do: line
+  defp line(line), do: line
 
   @doc false
   def select_mc_scenarios(feature, backlog?) do

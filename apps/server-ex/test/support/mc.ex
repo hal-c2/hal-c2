@@ -549,31 +549,33 @@ defmodule HalC2.Test.Mc do
   Options: `bearer:`, `json:` (a body to send as JSON), `form:`, `body:`, `headers:`.
   """
   def request(%{port: port}, method, path, opts \\ []) do
-    {:ok, _} = Application.ensure_all_started(:inets)
-    url = ~c"http://127.0.0.1:#{port}#{path}"
-
+    # Mint, not `:httpc`: `:httpc` waits out a 503's `retry-after` and resends, so a step
+    # could never see that response (#2639). This returns what the MC sent.
     headers =
-      for {k, v} <-
-            (opts[:headers] || []) ++
-              if(opts[:bearer], do: [{"authorization", "Bearer #{opts[:bearer]}"}], else: []),
-          do: {to_charlist(k), to_charlist(v)}
+      (opts[:headers] || []) ++
+        if(opts[:bearer], do: [{"authorization", "Bearer #{opts[:bearer]}"}], else: [])
 
     {type, body} =
       cond do
-        opts[:json] -> {~c"application/json", JSON.encode!(opts[:json])}
-        opts[:form] -> {~c"application/x-www-form-urlencoded", URI.encode_query(opts[:form])}
-        true -> {~c"application/octet-stream", opts[:body] || ""}
+        opts[:json] -> {"application/json", JSON.encode!(opts[:json])}
+        opts[:form] -> {"application/x-www-form-urlencoded", URI.encode_query(opts[:form])}
+        true -> {"application/octet-stream", opts[:body] || ""}
       end
 
-    request =
+    {headers, body} =
       if method in [:post, :put, :patch],
-        do: {url, headers, type, body},
-        else: {url, headers}
+        do: {[{"content-type", type} | headers], body},
+        else: {headers, nil}
 
-    {:ok, {{_, status, _}, resp_headers, resp}} =
-      :httpc.request(method, request, [autoredirect: false], body_format: :binary)
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive)
 
-    resp_headers = for {k, v} <- resp_headers, do: {to_string(k), to_string(v)}
+    {:ok, conn, ref} =
+      Mint.HTTP.request(conn, method |> to_string() |> String.upcase(), path, headers, body)
+
+    {status, resp_headers, resp} = receive_response(conn, ref, {nil, [], []})
+
+    # Lowercase names, as `:httpc` gave them: steps look headers up by lowercase key.
+    resp_headers = for {k, v} <- resp_headers, do: {String.downcase(k), v}
 
     body =
       case List.keyfind(resp_headers, "content-type", 0) do
@@ -582,6 +584,28 @@ defmodule HalC2.Test.Mc do
       end
 
     {status, resp_headers, body}
+  end
+
+  defp receive_response(conn, ref, {status, headers, chunks}) do
+    {:ok, conn, parts} = Mint.HTTP.recv(conn, 0, 30_000)
+
+    acc =
+      Enum.reduce(parts, {status, headers, chunks, false}, fn
+        {:status, ^ref, code}, {_, h, c, d} -> {code, h, c, d}
+        {:headers, ^ref, hs}, {s, h, c, d} -> {s, h ++ hs, c, d}
+        {:data, ^ref, data}, {s, h, c, d} -> {s, h, [data | c], d}
+        {:done, ^ref}, {s, h, c, _} -> {s, h, c, true}
+        _other, acc -> acc
+      end)
+
+    case acc do
+      {status, headers, chunks, true} ->
+        Mint.HTTP.close(conn)
+        {status, headers, chunks |> Enum.reverse() |> IO.iodata_to_binary()}
+
+      {status, headers, chunks, false} ->
+        receive_response(conn, ref, {status, headers, chunks})
+    end
   end
 
   @doc """
