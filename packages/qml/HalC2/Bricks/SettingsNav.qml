@@ -263,24 +263,44 @@ Rectangle {
                     border.width: row.cursor ? 1 : 0
                 }
 
+                // The row's spare height goes evenly to its lines, each
+                // centred in its share.
                 contentItem: ColumnLayout {
                     spacing: 1
 
-                    Text {
+                    Item {
                         Layout.fillWidth: true
-                        text: row.isResult ? row.modelData.title : row.modelData.label
-                        color: row.emphasized ? nav.selectedForeground : nav.foreground
-                        font.pixelSize: Theme.type.body.size
-                        elide: Text.ElideRight
+                        Layout.fillHeight: true
+                        implicitHeight: rowTitle.implicitHeight
+
+                        Text {
+                            id: rowTitle
+
+                            width: parent.width
+                            y: Math.round((parent.height - height) / 2)
+                            text: row.isResult ? row.modelData.title : row.modelData.label
+                            color: row.emphasized ? nav.selectedForeground : nav.foreground
+                            font.pixelSize: Theme.type.body.size
+                            elide: Text.ElideRight
+                        }
                     }
 
-                    Text {
+                    Item {
                         Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        implicitHeight: rowSection.implicitHeight
                         visible: row.isResult
-                        text: row.isResult ? row.modelData.sectionLabel : ""
-                        color: row.emphasized ? nav.selectedForeground : nav.muted
-                        font.pixelSize: Theme.type.caption.size
-                        elide: Text.ElideRight
+
+                        Text {
+                            id: rowSection
+
+                            width: parent.width
+                            y: Math.round((parent.height - height) / 2)
+                            text: row.isResult ? row.modelData.sectionLabel : ""
+                            color: row.emphasized ? nav.selectedForeground : nav.muted
+                            font.pixelSize: Theme.type.caption.size
+                            elide: Text.ElideRight
+                        }
                     }
                 }
             }

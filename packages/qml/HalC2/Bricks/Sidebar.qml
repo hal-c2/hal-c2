@@ -468,7 +468,7 @@ Rectangle {
                     tint: sidebar.foreground
                     objectName: "search"
                     text: qsTr("Search")
-                    font.pixelSize: Theme.type.body.size
+                    fontPixelSize: Theme.type.body.size
                     onClicked: PaletteModel.show()
 
                     background: Rectangle {
@@ -585,7 +585,7 @@ Rectangle {
                     // Muted at full strength: dimmer, it falls below 4.5:1 on the sidebar.
                     tint: sidebar.muted
                     text: sidebar.scopeLabel
-                    font.pixelSize: Theme.type.body.size
+                    fontPixelSize: Theme.type.body.size
                     // Begins with what it shows, so speech control reaches it by that.
                     Accessible.name: qsTr("%1, project scope").arg(sidebar.scopeLabel)
                     onClicked: scopeMenu.open()
@@ -1327,13 +1327,15 @@ Rectangle {
                 }
             }
 
-            Column {
-                anchors.horizontalCenter: parent.horizontalCenter
+            // What an empty list says, centred under its top.
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
                 y: Theme.space.xl
-                spacing: Theme.space.sm
                 visible: list.count === 0
 
                 Text {
+                    id: emptyText
                     objectName: "emptyText"
                     anchors.horizontalCenter: parent.horizontalCenter
                     text: sidebar.model === null ? qsTr("Waiting for the app…") : sidebar.projects.length === 0 ? qsTr("No projects yet") : sidebar.projectNames[sidebar.model.scopeProjectKey ?? ""] !== undefined ? qsTr("No threads in %1 yet").arg(sidebar.scopeLabel) : qsTr("No threads yet")
@@ -1344,6 +1346,7 @@ Rectangle {
                 ShellButton {
                     objectName: "emptyAddProject"
                     anchors.horizontalCenter: parent.horizontalCenter
+                    y: emptyText.height + Theme.space.sm
                     visible: sidebar.offersAddProject && sidebar.model !== null && sidebar.projects.length === 0
                     subtle: true
                     iconName: "plus"
