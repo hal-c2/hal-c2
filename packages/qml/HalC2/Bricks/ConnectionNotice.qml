@@ -11,8 +11,22 @@ import HalC2.Shell
 // else calls the MC is slow to answer (`slowRequests`), else a server behind
 // this app. These are states, not news, so none is a toast or a banner: the
 // chip stays small until it is over. Hovering it gives a rich tooltip with
-// all of them; clicking opens a panel with what the user can do. A reconnect
-// still settling shows nothing. Children go in the panel's row of actions.
+// all of them; clicking opens a popover under (or over) it with what the user
+// can do. A reconnect still settling shows nothing. Children go in the
+// popover's row of actions.
+//
+// It is an inline item: a shell places it in its status area (a header's
+// trailing end, a status line) and it takes no room while there is nothing
+// to say. `flat` drops the pill for a line of text segments, whose font the
+// shell sets through `font`.
+//
+// The bricks carry one in each area they already have, each with a `rank`:
+// 0 the thread's header; 1 a title band (the layout's, the tabs, a TitleBar,
+// a Space's); 2 a page's own header (home's message, the pull requests',
+// usage's, flows'); 3 the sidebar's footer; 4 Settings' header. The window
+// shows the first-ranked one on screen with room for the chip (`fits`), and
+// none while a notice the shell placed itself (no `rank`) is; with none on
+// screen, none.
 Item {
     id: notice
 
@@ -29,9 +43,85 @@ Item {
     // What the chip shows: the first of these that holds.
     readonly property string source: troubled ? "connection" : computer !== null ? "computer" : slow !== null ? "slow" : warning !== null ? "version" : ""
     readonly property bool shown: source.length > 0
-    // Whether the panel is open: the user clicked the icon.
+    // Whether the popover is open: the user clicked the chip.
     property bool open: false
     default property alias actions: extra.data
+    // The chip as plain segments, without its pill: for a status line.
+    property bool flat: false
+    // The word's font.
+    property alias font: status.font
+    // The chip's widest, for a place with less room than its word's 240:
+    // the word elides further to fit. A place with less than `minimumWidth`
+    // (the icon and a letter or two) shows no chip, and the window's
+    // connection goes to the next place on screen.
+    property real maximumWidth: Infinity
+    // For a place that is the window's only one in reach (a sheet over the
+    // rest): with no room for the word the chip is its icon alone, whose
+    // tooltip and accessible name still say it all.
+    property bool compact: false
+    readonly property real wordWidth: (flat ? 8 : 20) + Theme.icon.md + Theme.space.sm + 2 * Theme.type.meta.size
+    readonly property bool bare: compact && maximumWidth < wordWidth
+    readonly property real minimumWidth: compact ? (flat ? 4 : 10) + Theme.icon.md : wordWidth
+    readonly property bool fits: maximumWidth >= minimumWidth
+
+    // A `maximumWidth` for the chip in a page's header `row`, after its
+    // `title`, which fills and elides, in `room` (what holds the row: the
+    // row is as wide as the chip makes it). It is what the row's other
+    // items and the whole title leave, and at least the chip's least, the
+    // title eliding for it, so the chip stays in reach however narrow the
+    // page. Other items that fill count at their least, the rest at their
+    // preferred width, as the layout gives them.
+    function besideTitle(row, title, room) {
+        const others = Array.from(row.children).filter(item => item.visible && item !== notice && item !== title);
+        const need = others.reduce((sum, item) => sum + (item.Layout.fillWidth ? item.Layout.minimumWidth : item.Layout.preferredWidth >= 0 ? item.Layout.preferredWidth : Math.ceil(item.implicitWidth)), 0) + (others.length + 1) * row.spacing;
+        return Math.max(room - need - Math.ceil(title.implicitWidth), Math.min(room, minimumWidth));
+    }
+    // A brick's place for the window's connection, by preference (0 first);
+    // -1, a shell's own notice, shows wherever it is.
+    property int rank: -1
+    // On screen: every item it is in visible (its own visibility follows).
+    readonly property bool onScreen: {
+        for (let item = parent; item; item = item.parent) {
+            if (!item.visible)
+                return false;
+        }
+        return true;
+    }
+    readonly property ShellWindow shellWindow: Window.window as ShellWindow
+    // The shell's own notice on screen, which the bricks stand down for.
+    readonly property bool shells: rank < 0 && onScreen && fits
+    property bool counted: false
+    // A brick's place that is the best on screen: the shell shows none of
+    // its own, and the window's place is no other or one ranked after it.
+    readonly property bool wanted: {
+        const place = shellWindow?.connectionPlace ?? null;
+        return rank >= 0 && shellWindow !== null && shellWindow.shellConnectionNotices === 0 && onScreen && fits && (place === null || place === notice || place.rank > rank);
+    }
+    readonly property bool placed: rank < 0 || (shellWindow !== null && shellWindow.connectionPlace === notice)
+    onShellsChanged: claim()
+    onWantedChanged: claim()
+    onShellWindowChanged: claim()
+    Component.onDestruction: {
+        if (!shellWindow)
+            return;
+        if (counted)
+            shellWindow.shellConnectionNotices -= 1;
+        if (shellWindow.connectionPlace === notice)
+            shellWindow.connectionPlace = null;
+    }
+
+    function claim() {
+        if (!shellWindow)
+            return;
+        if (shells !== counted) {
+            shellWindow.shellConnectionNotices += shells ? 1 : -1;
+            counted = shells;
+        }
+        if (wanted)
+            shellWindow.connectionPlace = notice;
+        else if (shellWindow.connectionPlace === notice)
+            shellWindow.connectionPlace = null;
+    }
 
     // The chip's word.
     readonly property string word: {
@@ -144,22 +234,29 @@ Item {
     readonly property string plainTip: sections.map(s => [s.title].concat(s.detail && s.detail.length > 0 ? [s.detail] : [], s.lines.map(l => l.plain)).join("\n")).join("\n\n")
 
     objectName: "connectionNotice"
-    visible: shown
+    visible: placed && shown && fits
     onVisibleChanged: if (!visible)
         open = false
-    anchors.horizontalCenter: parent.horizontalCenter
-    y: 12
-    width: open ? Math.min(parent.width - 32, 520) : chip.implicitWidth
-    height: open ? chip.height + 8 + panel.height : chip.height
+    onOpenChanged: open ? panel.show() : panel.close()
+    Component.onCompleted: {
+        claim();
+        if (open)
+            panel.show();
+    }
+    implicitWidth: chip.implicitWidth
+    implicitHeight: chip.implicitHeight
+    width: implicitWidth
+    height: implicitHeight
 
     // The icon and its word.
     AbstractButton {
         id: chip
 
         objectName: "connectionNoticeButton"
-        anchors.horizontalCenter: parent.horizontalCenter
-        implicitWidth: chipRow.implicitWidth + 20
-        implicitHeight: chipRow.implicitHeight + 10
+        anchors.fill: parent
+        // The icon alone sits in a circle.
+        implicitWidth: chipRow.implicitWidth + (notice.bare ? (notice.flat ? 4 : 10) : notice.flat ? 8 : 20)
+        implicitHeight: chipRow.implicitHeight + (notice.flat ? 4 : 10)
         hoverEnabled: true
         Accessible.name: notice.plainTip
         onClicked: notice.open = !notice.open
@@ -169,10 +266,10 @@ Item {
         ToolTip.text: notice.tip
 
         background: Rectangle {
-            radius: height / 2
-            color: Theme.palette.color("surfaceOverlay", "#18181b")
+            radius: notice.flat ? 0 : height / 2
+            color: notice.flat ? "transparent" : Theme.palette.color("surfaceOverlay", "#18181b")
             border.color: chip.visualFocus ? Theme.palette.color("focus", "#3b82f6") : chip.hovered || notice.open ? notice.tint : Theme.palette.color("border", "#27272a")
-            border.width: chip.visualFocus ? 2 : 1
+            border.width: chip.visualFocus ? 2 : notice.flat ? 0 : 1
         }
 
         contentItem: Item {
@@ -191,33 +288,68 @@ Item {
                 }
 
                 Label {
+                    id: status
+
                     objectName: "connectionNoticeStatus"
+                    visible: !notice.bare
+                    // A long word (a computer's label) elides rather than
+                    // widening the area the chip is in; the tooltip and the
+                    // accessible name keep all of it.
+                    Layout.maximumWidth: Math.max(0, Math.min(240, notice.maximumWidth - (notice.flat ? 8 : 20) - Theme.icon.md - chipRow.spacing))
                     text: notice.word
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.type.meta.size
-                    color: Theme.palette.color("text", "#e4e4e7")
+                    color: notice.flat ? notice.tint : Theme.palette.color("text", "#e4e4e7")
                 }
             }
         }
     }
 
-    Rectangle {
+    // What the user can do, over the window while they asked for it: under
+    // the chip, or over it when the chip is in the window's lower half.
+    ShellPopover {
         id: panel
 
-        anchors.top: chip.bottom
-        anchors.topMargin: 8
-        width: parent.width
-        height: content.implicitHeight + 24
-        visible: notice.open
-        radius: Theme.radiusMd
-        color: Theme.palette.color("surfaceOverlay", "#18181b")
-        border.color: notice.source === "version" ? Theme.palette.color("border", "#27272a") : notice.tint
-        border.width: 1
+        // Opens upward.
+        property bool above: false
+
+        objectName: "connectionNoticePanel"
+        scale: Shell.state.layout?.zoom ?? 1
+        transformOrigin: above ? Item.Bottom : Item.Top
+        y: above ? -height - Theme.space.xs : notice.height + Theme.space.xs
+        // Inside the window once zoomed: the room is the window's less the
+        // margins, in the popover's own unscaled units.
+        width: Math.min((Math.max(notice.Window.width, 360) - 32) / scale, 520)
+        padding: 12
+        margins: 8
+        // Escape closes it while the composer had the keys.
+        focus: true
+        // A press on the chip toggles it rather than closing and reopening it.
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+        onClosed: notice.open = false
+
+        // Opens under the chip's centre, or over it in the window's lower
+        // half, moved along to stay in the window once zoomed: the window
+        // keeps a popover to its margins at its unscaled size, so a scaled
+        // one would run past the edge. Placed before it opens, as the
+        // window takes its x then.
+        function show() {
+            // The chip's left and right in the window, the app's zoom
+            // included.
+            const start = notice.mapToItem(null, 0, 0);
+            const end = notice.mapToItem(null, notice.width, 0).x;
+            above = start.y > notice.Window.height / 2;
+            const half = width * scale / 2;
+            const centre = Math.max(margins + half, Math.min(notice.Window.width - margins - half, (start.x + end) / 2));
+            const zoom = notice.width > 0 ? (end - start.x) / notice.width : 1;
+            x = (centre - width / 2 - start.x) / zoom;
+            open();
+        }
 
         ColumnLayout {
             id: content
 
-            anchors.fill: parent
-            anchors.margins: 12
+            width: panel.availableWidth
             spacing: 8
 
             Label {

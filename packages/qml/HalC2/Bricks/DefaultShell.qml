@@ -13,8 +13,6 @@ import HalC2.Bricks
 ShellWindow {
     id: root
 
-    // DefaultLayout then shows the connection notice in its own strip.
-    connectionNotice: false
     flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
 
     // Local QML extensions can customize one brick without copying the layout.

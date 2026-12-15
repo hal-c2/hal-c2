@@ -711,11 +711,13 @@ defmodule HalC2.Orchestration.Handoff do
 
     # A source that is running has a live provider session: forking it natively fails
     # (Claude, OpenCode) or copies the run in flight (Codex), so the fork starts from
-    # the transcript instead (upstream #26901). Checked when the fork first runs.
+    # the transcript instead (upstream #26901). Pi forks a copy of the session file
+    # and cuts it before the run in flight (upstream #23052), so it keeps its
+    # native fork. Checked when the fork first runs.
     native? =
       kind in @native_forks and thread_ref != nil and thread_ref["driver"] == driver and
         (transfer["sourceProviderInstanceId"] || driver) == instance and
-        not source_running?(transfer["sourceThreadId"])
+        (kind == "pi" or not source_running?(transfer["sourceThreadId"]))
 
     boundary =
       if native? and driver in ~w(codex claudeAgent) do
