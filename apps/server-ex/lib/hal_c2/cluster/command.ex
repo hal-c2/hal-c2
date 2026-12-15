@@ -25,13 +25,17 @@ defmodule HalC2.Cluster.Command do
   end
 
   @doc "A subcommand's outcome as `{:ok, text}` or `{:error, message}`."
-  def command([]), do: command(["status"])
+  def command(args) do
+    with {:ok, args} <- HalC2.Paths.take_home_flags(args), do: dispatch(args)
+  end
 
-  def command(["status"]) do
+  defp dispatch([]), do: dispatch(["status"])
+
+  defp dispatch(["status"]) do
     with {:ok, status} <- request(:get, "/api/cluster"), do: {:ok, format(status)}
   end
 
-  def command(["invite" | args]) do
+  defp dispatch(["invite" | args]) do
     {opts, rest} = OptionParser.parse!(args, strict: [tailscale: :boolean])
     input = %{"baseUrl" => List.first(rest), "tailscale" => opts[:tailscale] == true}
 
@@ -47,12 +51,12 @@ defmodule HalC2.Cluster.Command do
     end
   end
 
-  def command(["join", link]) do
+  defp dispatch(["join", link]) do
     with {:ok, status} <- request(:post, "/api/cluster/join", %{"link" => link}),
          do: {:ok, format(status)}
   end
 
-  def command(["remove", member]) do
+  defp dispatch(["remove", member]) do
     with {:ok, %{"members" => members}} <- request(:get, "/api/cluster"),
          {:ok, id} <- find_member(members, member),
          {:ok, _} <- request(:post, "/api/cluster/remove", %{"id" => id}) do
@@ -60,7 +64,7 @@ defmodule HalC2.Cluster.Command do
     end
   end
 
-  def command(_args),
+  defp dispatch(_args),
     do:
       {:error,
        "usage: cluster [status | invite [BASE_URL] [--tailscale] | join LINK | remove MEMBER]"}
