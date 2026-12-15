@@ -807,12 +807,16 @@ defmodule HalC2.PullRequests.Checkout do
     target != nil and refresh(path, target, before)
   end
 
-  # As `refreshCheckedOutBranch`: forward when the head descends from the checkout; a
-  # rewritten head only when the tree is clean and HEAD never left the commit its
-  # upstream held, keeping that commit at `refs/worktree/hal-c2/pre-refresh`: a ref of
-  # the worktree's own, which no other worktree's refresh overwrites and which goes
-  # with the worktree.
-  defp refresh(path, target, reset_when) do
+  @doc """
+  Brings the checkout at `path` to the commit `target`, as `refreshCheckedOutBranch`:
+  forward when `target` descends from HEAD; a rewritten head only when the tree is
+  clean and HEAD is `reset_when`, the commit its upstream held, keeping that commit at
+  `refs/worktree/hal-c2/pre-refresh` (a ref of the worktree's own, which no other
+  worktree's refresh overwrites and which goes with the worktree). True once there.
+  Git runs without a deadline: a checkout stopped halfway through a slow filter such as
+  Git LFS is left half updated (upstream #35014).
+  """
+  def refresh(path, target, reset_when) do
     head = rev(path, "HEAD")
 
     cond do

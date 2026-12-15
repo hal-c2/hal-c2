@@ -165,7 +165,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #17376: git's diffstat for a large fast-forward ran past the output cap, so a
   # pull that had applied was reported as failed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A fast-forward that prints more than a megabyte is still a pull
     Given "feature/tax" is 13,000 files behind its upstream and git prints 1.5 MB while pulling
     When the user pulls, or the MC pulls it automatically
@@ -180,7 +180,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then the user sees an "error" toast "Pull failed" saying "Cannot fast-forward."
 
   # Upstream #22107: a pull recovers from a stale lock on an unrelated remote-tracking ref.
-  @backlog @mc
+  @mc
   Scenario: A stale lock on another branch's remote ref does not fail the pull
     Given the remote-tracking ref of another branch is locked by a git process that is gone
     When the user pulls "feature/tax"
@@ -188,7 +188,7 @@ Feature: Pushing, pulling and guarding the default branch
     And the pull is not reported as failed
 
   # Upstream #22107: status waits at most 5 seconds for a shared fetch that is still running.
-  @backlog @mc
+  @mc
   Scenario: The branch status does not wait long on a background fetch
     Given a background fetch of the checkout is still running
     When a client asks for the branch status
@@ -327,7 +327,7 @@ Feature: Pushing, pulling and guarding the default branch
     And "feature/base" stays the base that "child" is compared with and opens pull requests against
   # Upstream #35014: automatic pulls and pull request branch refreshes hit a hard 30-second
   # timeout in repositories with slow checkout filters such as Git LFS smudge filters.
-  @backlog @mc
+  @mc
   Scenario: Automatic pulls and pull request branch refreshes do not abort after 30 seconds
     Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
     When the MC runs an automatic pull or refreshes a pull request branch
@@ -356,7 +356,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then the MC recognizes the rejection and shows the pull-and-rebase explanation
 
   # Upstream #26568: background status fetches overwrote .git/FETCH_HEAD and caused concurrent git pull commands to fail with "Cannot fast-forward to multiple branches".
-  @backlog @mc
+  @mc
   Scenario: Background status fetches do not overwrite FETCH_HEAD
     Given a thread is open in a repository where the user runs "git pull"
     When the MC performs a background fetch to refresh upstream branch counts
@@ -364,7 +364,7 @@ Feature: Pushing, pulling and guarding the default branch
     And a concurrent "git pull" in the checkout is not disrupted
 
   # Upstream #28815: default branch detection fell back to guessing main/master whenever the sole remote was not named origin.
-  @backlog @mc
+  @mc
   Scenario: Default branch detection uses the sole remote even when it is not named origin
     Given a repository has a single remote named "github" whose default branch is "trunk"
     When the MC reads git status for the repository
@@ -372,7 +372,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #30059: clicking Pull waited behind queued background status fetches for other open
   # repositories instead of claiming its own queued fetch and starting immediately.
-  @backlog @mc
+  @mc
   Scenario: Pulling a repository does not wait behind queued background fetches for other repositories
     Given several repositories have background status fetches queued ahead of the active repository
     When the user triggers Pull on the active repository
