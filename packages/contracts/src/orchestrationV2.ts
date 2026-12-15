@@ -1299,6 +1299,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     // Whether the stop holds the queue; absent on older items.
     holdQueue: Schema.optional(Schema.Boolean),
+    // When the MC gave up waiting for the agent to answer the stop (15 s): the run is
+    // still active, so clients say "Agent not responding to Stop" and offer Force stop
+    // (`run.force-stop`).
+    unresponsiveAt: Schema.optional(IsoDateTime),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2075,6 +2079,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     holdQueue: Schema.optional(Schema.Boolean),
+    unresponsiveAt: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2757,6 +2762,17 @@ export const OrchestrationV2Command = Schema.Union([
     holdQueue: Schema.optional(Schema.Boolean),
     // The user's Stop: also stops the subagents still working on what the thread delegated.
     stopDelegated: Schema.optional(Schema.Boolean),
+  }),
+  /**
+   * The user's Force stop of a run the agent did not stop for: kills the thread's own
+   * agent and its processes and ends the run "Force stopped by user". A user command
+   * only; HAL-C2's agent tools never offer it.
+   */
+  Schema.Struct({
+    type: Schema.Literal("run.force-stop"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
   }),
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),

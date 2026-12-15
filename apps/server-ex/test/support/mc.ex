@@ -2865,6 +2865,10 @@ defmodule HalC2.Test.Mc.World do
           registry(HalC2.Codex.Registry),
           registry(HalC2.Claude.Registry),
           registry(HalC2.Acp.Registry),
+          # Each thread's programs, which a Force stop kills (`HalC2.Subprocess.kill_thread/2`).
+          Supervisor.child_spec({Registry, keys: :duplicate, name: HalC2.Subprocess.Threads},
+            id: HalC2.Subprocess.Threads
+          ),
           Supervisor.child_spec(
             {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
             id: HalC2.Codex.Supervisor
@@ -3181,6 +3185,8 @@ defmodule HalC2.Test.Mc.World do
           {HalC2.Codex.Registry, {Registry, keys: :unique, name: HalC2.Codex.Registry}},
           {HalC2.Claude.Registry, {Registry, keys: :unique, name: HalC2.Claude.Registry}},
           {HalC2.Acp.Registry, {Registry, keys: :unique, name: HalC2.Acp.Registry}},
+          {HalC2.Subprocess.Threads,
+           {Registry, keys: :duplicate, name: HalC2.Subprocess.Threads}},
           {HalC2.Codex.Supervisor,
            {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one}},
           {HalC2.Terminal.Registry, {Registry, keys: :unique, name: HalC2.Terminal.Registry}},

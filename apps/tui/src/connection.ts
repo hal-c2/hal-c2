@@ -69,6 +69,7 @@ import {
   archiveThread as archiveThreadOp,
   createProject as createProjectOp,
   deleteThread as deleteThreadOp,
+  forceStopThreadRun,
   interruptThreadTurn,
   interruptibleThreadRun,
   respondToThreadApproval,
@@ -679,6 +680,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly interrupt: (threadId: ThreadId, runId?: string) => Promise<void>;
   /** The run an interrupt would stop now: the active run, or one with background work. */
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
+  /** Force stops a run whose agent did not answer its Stop (`run.force-stop`); user only. */
+  readonly forceStop: (threadId: ThreadId, runId: string) => Promise<void>;
   /** Starts a held queue again (`queue.resume`). */
   readonly resumeQueue: (threadId: ThreadId) => Promise<void>;
   readonly approve: (
@@ -1235,6 +1238,11 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     interruptibleRun: (threadId) =>
       runtime.runPromise(
         interruptibleThreadRun(threadId).pipe(Effect.map((runId) => runId ?? null)),
+      ),
+
+    forceStop: (threadId, runId) =>
+      runtime.runPromise(
+        forceStopThreadRun({ threadId, runId: RunId.make(runId) }).pipe(Effect.asVoid),
       ),
 
     resumeQueue: (threadId) =>
