@@ -279,7 +279,11 @@ fn finish(mc: &mut FakeMc, id: i64, input: &Json) {
         // A configured push destination takes the commits; the branch keeps
         // tracking its upstream (GitVcsDriverCore pushCurrentBranch, #24047).
         let elsewhere = !git.push_remote.is_empty();
-        let remote = if elsewhere { &git.push_remote } else { &git.remote_name };
+        let remote = if elsewhere {
+            &git.push_remote
+        } else {
+            &git.remote_name
+        };
         let target = format!("{remote}/{}", git.branch_name());
         let ahead = std::mem::take(&mut git.ahead);
         git.remote.entry(target.clone()).or_default().extend(ahead);
@@ -2538,7 +2542,8 @@ fn register_push_destinations(steps: &mut Steps) {
         git.branch = Some(branch.into());
         git.ahead_of_default = Some(1);
         git.tracks = format!("origin/{branch}");
-        git.remote.insert(git.tracks.clone(), vec!["Add tax".into()]);
+        git.remote
+            .insert(git.tracks.clone(), vec!["Add tax".into()]);
     }
 
     steps.step(

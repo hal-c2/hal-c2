@@ -771,8 +771,7 @@ impl Git {
             .unwrap_or_default();
         let pending = self.pending.as_ref().map_or(Json::Null, |p| {
             let mut copy = default_branch_copy(&p.action, &p.branch, p.includes_commit, &terms(s));
-            copy["featureBranchUnavailableReason"] =
-                json!(self.feature_branch_reason(engine, p));
+            copy["featureBranchUnavailableReason"] = json!(self.feature_branch_reason(engine, p));
             copy
         });
         // The elapsed time of the running action.
