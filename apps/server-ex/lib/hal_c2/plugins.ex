@@ -2540,6 +2540,42 @@ defmodule HalC2.Plugins do
   end
 
   defp compile(file) do
+    if Application.get_env(:hal_c2, :plugin_compile_cache, false),
+      do: compile_cached(file),
+      else: compile_now(file)
+  end
+
+  # With `:plugin_compile_cache` set, a source compiled before is not compiled again: the
+  # modules it gave are loaded, unless they are the code loaded already. It is for a test
+  # suite that loads the same package afresh in every test (hal-c2/hal-c2#2679), and is
+  # off otherwise, as a source whose compile-time code reads anything besides itself
+  # (`__DIR__`, a file, the environment) would compile differently again.
+  defp compile_cached(file) do
+    case File.read(file) do
+      {:ok, source} ->
+        key = {__MODULE__, :compiled, :crypto.hash(:sha256, source)}
+
+        case :persistent_term.get(key, nil) do
+          nil ->
+            result = compile_now(file)
+            with {:ok, modules} <- result, do: :persistent_term.put(key, modules)
+            result
+
+          modules ->
+            for {module, binary} <- modules, not current?(module, binary) do
+              purge(module, file)
+              :code.load_binary(module, String.to_charlist(file), binary)
+            end
+
+            {:ok, modules}
+        end
+
+      {:error, _} ->
+        compile_now(file)
+    end
+  end
+
+  defp compile_now(file) do
     {result, diagnostics} =
       Code.with_diagnostics([log: false], fn ->
         try do

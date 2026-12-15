@@ -32,6 +32,21 @@ defmodule HalC2.CodeReviewTest do
     def send_resp(_state, _status, _headers, _body), do: raise("the connection is closed")
   end
 
+  # Every test loads the plugin afresh, whose source compiles once for the file, and
+  # starts from a copy of the one fake remote made here (hal-c2/hal-c2#2679).
+  setup_all do
+    Application.put_env(:hal_c2, :plugin_compile_cache, true)
+    fixture = Path.join(System.tmp_dir!(), "code-review-#{System.unique_integer([:positive])}")
+    shas = remote!(fixture)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :plugin_compile_cache)
+      File.rm_rf!(fixture)
+    end)
+
+    %{fixture: %{dir: fixture, shas: shas}}
+  end
+
   # Ahead of the rest, as what this MC holds is keyed by its node's name. `@tag laptop:
   # "prefix"` begins the peer node's name, which is the machine a peer error names.
   setup context do
@@ -42,7 +57,7 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir, fixture: fixture} do
     restore = [
       env(~w(PATH FAKE_GH_RULES FAKE_GH_LOG GIT_SSH_COMMAND FAKE_CODEX_GATE) ++ @git_config),
       app(~w(home gh_command codex_command settings_check_ms)a)
@@ -54,7 +69,10 @@ defmodule HalC2.CodeReviewTest do
       Enum.each(restore, & &1.())
     end)
 
-    shas = remote!(dir)
+    for copy <- ["remotes", "seed"],
+        do: File.cp_r!(Path.join(fixture.dir, copy), Path.join(dir, copy))
+
+    shas = fixture.shas
     bin = Path.join(dir, "bin")
     File.mkdir_p!(bin)
     File.ln_s!(Path.join(@support, "fake_gh.py"), Path.join(bin, "gh"))
@@ -150,6 +168,8 @@ defmodule HalC2.CodeReviewTest do
         "workspaceRoot" => root
       })
 
+    # Its row now, not after the stream's debounce.
+    :ok = HalC2.Streams.flush_shell("api")
     # Bounds only a project that never lists.
     assert_receive {:hal_c2_shell, {:rows, _, [{"api", _}]}}, Wait.ms()
     {:ok, nil} = HalC2.PullRequests.invalidate(%{})
@@ -6498,7 +6518,9 @@ defmodule HalC2.CodeReviewTest do
     FakeOpenShell.put_env(
       service_user_home: Path.join(context.tmp_dir, "user"),
       service_platform: {:unix, :linux},
-      openshell_broker: [host: "127.0.0.1", bind: "127.0.0.1", ips: ["127.0.0.1"]]
+      openshell_broker: [host: "127.0.0.1", bind: "127.0.0.1", ips: ["127.0.0.1"]],
+      # A setup call the fake gateway fails is tried again at once.
+      openshell_setup_backoff: 0
     )
 
     restore = env(~w(OPENAI_API_KEY ANTHROPIC_API_KEY))
@@ -6953,7 +6975,7 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # `remotes/acme/api.git`: `main`, and two head commits of pull request #1 off it,
-  # the first at `refs/pull/1/head`. Returns `%{1 => sha, 2 => sha}`.
+  # the first at `refs/pull/1/head`, made from `seed`. Returns `%{1 => sha, 2 => sha}`.
   defp remote!(dir) do
     bare = Path.join(dir, "remotes/acme/api.git")
     File.mkdir_p!(Path.dirname(bare))
