@@ -27,4 +27,17 @@ defmodule HalC2.Streams.Tasks do
   catch
     :exit, _ -> :stopped
   end
+
+  @doc """
+  Returns once the work running now has finished. For tests, which wait on it rather
+  than on time.
+  """
+  def drain do
+    if Process.whereis(__MODULE__) do
+      refs = for pid <- Task.Supervisor.children(__MODULE__), do: Process.monitor(pid)
+      for ref <- refs, do: receive(do: ({:DOWN, ^ref, _, _, _} -> :ok))
+    end
+
+    :ok
+  end
 end

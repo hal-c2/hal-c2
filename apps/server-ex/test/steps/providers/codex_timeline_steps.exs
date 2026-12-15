@@ -592,6 +592,10 @@ defmodule HalC2.Steps.Providers.CodexTimeline do
 
     World.await_idle(context, "Parent")
 
+    # The interrupted run's report (`Delegation.report/5`) hands any pending result to
+    # a follow-up wake; it is done before the result is held back.
+    :ok = HalC2.Streams.Tasks.drain()
+
     {:ok, _} =
       HalC2.Streams.commit(World.thread_id(context, "Parent"), :thread, [
         {"subagent", pending["id"],
