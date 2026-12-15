@@ -87,8 +87,15 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       # A take the machine asked did not answer in time, its withdrawal saved and told
       # at once (`withdraw/3`).
       "HalC2Plugins.CodeReview handle_call {:withdrawn, _, _, _}" => ~w(offer wd try),
-      "HalC2Plugins.CodeReview handle_cast {:untaken, _, _, _}" =>
-        ~w(untake withdrawn untaken answered trying miss),
+      # How telling a withdrawal went: answered, or lost to a machine that did not
+      # answer in time (told again while the two stay connected, `{:untake_again,
+      # ...}`), or failed, the two parted or its plugin down.
+      "HalC2Plugins.CodeReview handle_cast {:untaken, _, _, _, _}" =>
+        ~w(untake withdrawn untaken answered reply lost trying miss),
+      "HalC2Plugins.CodeReview handle_info {:untake_again, _, _, _}" => ~w(try trying tells),
+      # One call telling each withdrawal at a time: the model's attempt (`try`) is
+      # there once (`once/2`).
+      "HalC2Plugins.CodeReview state :untaking" => ~w(try once retry),
       "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer onceMore),
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
         ~w(connect wake reoffer offerable tells retry),
@@ -561,6 +568,16 @@ defmodule HalC2.CodeReviewClaimsProofTest do
        %{proof: proof} do
     assert_ltl(proof, "stoppedTake(false)", "<> [] untaken", fair: @untaken)
     refute_reachable(proof, "stoppedTake(false)", "unsafe", [])
+  end
+
+  # b, connected to a throughout, does not answer in time for a while: it may take the
+  # withdrawal and its answer be lost, and a tells it again ({:untake_again, ...}) until
+  # an answer comes.
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there however long that machine does not answer",
+       %{proof: proof} do
+    assert_ltl(proof, "slow(stoppedTake(false))", "<> [] untaken", fair: ["unmute" | @untaken])
+    refute_reachable(proof, "slow(stoppedTake(false))", "unsafe", [])
   end
 
   # Before #2725 the withdrawal was in hand only: apart from b, a lost it.

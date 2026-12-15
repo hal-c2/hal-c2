@@ -144,10 +144,12 @@ mod CODE-REVIEW-CLAIMS is
   --- stopped it, until Y answers. Unlike one only in hand, it outlasts their parting and
   --- X's plugin going down (#2723, #2725).
   op wd : Id Id -> Item [ctor] .
-  --- X telling Y a withdrawal it saved (untake/4): when it saves it, and again only on
+  --- X telling Y a withdrawal it saved (untake/4): when it saves it, and again on
   --- untake_withdrawn/2's triggers (X's plugin starting, a peer's plugin starting,
   --- {:nodeup, ...}). It fails, the withdrawal still saved, if the two part or Y's
-  --- plugin is down when it comes (Host.peer_call/5 answers :unanswered or :none).
+  --- plugin is down when it comes (Host.peer_call/5 answers :unanswered or :none). A
+  --- Y still connected that does not answer in time (mute) is told again a while
+  --- later, {:untake_again, ...}, so the attempt lasts while the two stay connected.
   op try : Id Id -> Item [ctor] .
   --- Ghost: Y may still have the review X stopped while Y was taking it (stoppedTake),
   --- until Y answers X's withdrawal of it.
@@ -306,6 +308,14 @@ mod CODE-REVIEW-CLAIMS is
   eq answered(Y, X, sp(Y, X) C) = answered(Y, X, C) .
   eq answered(Y, X, try(Y, X) C) = answered(Y, X, C) .
   eq answered(Y, X, C) = C [owise] .
+  --- Y took X's withdrawal: X forgets it once Y answers, but an answer Y gives too
+  --- late (mute) is lost, and X keeps the withdrawal and the attempt, {:untake_again,
+  --- ...}. Either way Y no longer has the review.
+  op reply : Id Id Conf -> Conf .
+  eq reply(Y, X, C) = if muted(Y, C) then lost(Y, X, C) else answered(Y, X, C) fi .
+  op lost : Id Id Conf -> Conf .
+  eq lost(Y, X, sp(Y, X) C) = lost(Y, X, C) .
+  eq lost(Y, X, C) = C [owise] .
   --- untake_withdrawn/2: X, its plugin running, tells each of I it is connected to
   --- again what it saved of their takes.
   op retry : Id Ids Conf -> Conf .
@@ -788,18 +798,20 @@ mod CODE-REVIEW-CLAIMS is
   crl [untake] :
     { ut(Y, X) mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) C }
     => { set(Y, rv(St, Cl, Rd, Hd, E, Ho), rv(if active(St) then failed else St fi, Cl, Rd, Hd, E, Ho),
-           mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(Y, active(St), answered(Y, X, C))) }
+           mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(Y, active(St), reply(Y, X, C))) }
     if tells(X, Y, C) .
   --- ... or after it, refusing the take when it comes. A withdrawal in hand that cannot
   --- reach Y, its connection gone, is lost; a saved one waits for them to connect.
-  crl [withdrawn] : { lt(Y, X) C } => { answered(Y, X, C) } if tells(X, Y, C) .
+  crl [withdrawn] : { lt(Y, X) C } => { reply(Y, X, C) } if tells(X, Y, C) .
   crl [untake] : { ut(Y, X) C } => { C } if not linked(X, Y, C) /\ not kept(Y, X, C) .
-  --- ... or Y never had the take (it went down with it): Y, its plugin running, answers
-  --- that it has nothing to stop.
+  --- ... or Y never had the take (it went down with it), or took the withdrawal
+  --- before, its answer lost: Y, its plugin running, answers in time that it has
+  --- nothing to stop.
   crl [untaken] : { wd(Y, X) mc(Y, true, N, R) C } => { answered(Y, X, mc(Y, true, N, R) C) }
-    if tells(X, Y, wd(Y, X) C) /\ not pending(Y, X, C) .
+    if tells(X, Y, wd(Y, X) C) /\ not pending(Y, X, C) /\ not muted(Y, C) .
   --- ... or the attempt fails, the two parted or Y's plugin down, and the withdrawal waits
-  --- for the next trigger.
+  --- for the next trigger. One Y did not answer in time, the two still connected, is
+  --- made again ({:untake_again, ...}).
   crl [miss] : { try(Y, X) C } => { C } if not linked(X, Y, C) or not plugged(Y, C) .
   op pending : Id Id Conf -> Bool .
   eq pending(Y, X, lt(Y, X) C) = true .
@@ -1297,6 +1309,10 @@ mod CODE-REVIEW-CLAIMS is
          looks(a, nolook) nosb(a) wd(b, a) lt(b, a) sp(b, a)
          mc(b, true, true, unknown) poll(b, spent) looks(b, nolook)
          (if B then empty else link(a, b) fi) gh(h1) periodic(0) free } .
+  --- The same, b not answering in time once, its answers to a's withdrawal lost
+  --- meanwhile.
+  op slow : Sys -> Sys .
+  eq slow({ C }) = { mutes(1) C } .
   --- The same, as before #2725: a kept the withdrawal in hand only, and lost it with
   --- its plugin or its connection to b.
   op forgot : Sys -> Sys .

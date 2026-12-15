@@ -116,6 +116,9 @@ defmodule HalC2Plugins.CodeReview do
   # (`{:untake, key, ask}`), and the machine withdrawing it waits for that answer: far
   # longer than a take still under way could take to land.
   @withdrawn_ms 10 * 60_000
+  # How long a machine waits to tell a connected machine again of a take withdrawn
+  # that it did not answer (`untake/4`).
+  @untake_again_ms 60_000
   # The fields a review offered again (`reoffer/1`) takes back from when it failed.
   @unoffered ~w(status held replaced trigger pushed carried following previous queuedAt
                 askedAt startedAt finishedAt threadId verdict report summary comments general
@@ -587,6 +590,9 @@ defmodule HalC2Plugins.CodeReview do
       # The reviews being offered again (`reoffer/1`) when a peer started, which are
       # offered once more if that offer fails (`{:unoffered, key, thread_id}`).
       reoffer_again: MapSet.new(),
+      # The withdrawals being told (`untake/4`), as `{key, node, ask}`: one is told
+      # once at a time, however many triggers come before it is answered.
+      untaking: MapSet.new(),
       # Whether this machine could open review sandboxes at the last look; a peer
       # hears when it comes to (`started/0`).
       sandboxes: false
@@ -604,7 +610,7 @@ defmodule HalC2Plugins.CodeReview do
     # The peers that stepped back while this plugin restarted look again, and offer
     # what failed there for want of a sandbox again (`started/0`, #2583).
     if Node.list() != [], do: tell_peers(:started)
-    untake_withdrawn(state, Node.list())
+    state = untake_withdrawn(state, Node.list())
     {:noreply, state |> list_threads() |> announce() |> sweep()}
   end
 
@@ -897,8 +903,7 @@ defmodule HalC2Plugins.CodeReview do
     case left_to(state, key, thread_id, other) do
       # The review keeps the withdrawal until that machine answers (`withdrawing/3`).
       nil ->
-        untake_withdrawn(state, List.wrap(other["node"]))
-        {:reply, :over, state}
+        {:reply, :over, untake_withdrawn(state, List.wrap(other["node"]))}
 
       state ->
         {:reply, :ok, state}
@@ -1425,13 +1430,16 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  # The run of `key` gave up on `node`'s take `ask` (`withdraw/3`): the review keeps
-  # the withdrawal until `node` answers it.
-  def handle_call({:withdrawn, key, node, ask}, _from, state) do
-    case state.reviews[key] do
-      %{} = review -> {:reply, :ok, state |> put(untaking(review, node, ask)) |> changed()}
-      nil -> {:reply, :ok, state}
-    end
+  # The run of `key` gave up on `node`'s take (`withdraw/3`): the review keeps the
+  # withdrawal until `node` answers it, and `node` is told at once.
+  def handle_call({:withdrawn, key, node, args}, _from, state) do
+    state =
+      case state.reviews[key] do
+        %{} = review -> state |> put(untaking(review, node, args["ask"])) |> changed()
+        nil -> state
+      end
+
+    {:reply, :ok, tell_untake(state, key, node, args)}
   end
 
   # The run calling has its sandbox: its start is over, and so is its deadline, unless
@@ -1574,18 +1582,29 @@ defmodule HalC2Plugins.CodeReview do
     {:noreply, state}
   end
 
-  # `node` answered the withdrawal of the take `ask` (`untake/4`).
-  def handle_cast({:untaken, key, node, ask}, state) do
+  # How telling `node` of the withdrawal of the take `ask` went (`untake/4`): once
+  # it answered, the review forgets the withdrawal. A machine still connected that did
+  # not answer (too busy, its answer too late) is told again a while later, as nothing
+  # else would tell it while the two stay connected; one parted, or without the
+  # plugin, is told when it connects or the plugin starts (`untake_withdrawn/2`).
+  def handle_cast({:untaken, key, node, ask, result}, state) do
+    state = %{state | untaking: MapSet.delete(state.untaking, {key, node, ask})}
     entry = %{"node" => node, "ask" => ask}
 
-    case state.reviews[key] do
-      %{"untakes" => untakes} = review when is_list(untakes) ->
+    case {result, state.reviews[key]} do
+      {:answered, %{"untakes" => [_ | _] = untakes} = review} ->
         if entry in untakes do
           left = with [] <- List.delete(untakes, entry), do: nil
           {:noreply, state |> put(Map.put(review, "untakes", left)) |> changed()}
         else
           {:noreply, state}
         end
+
+      {:unanswered, _review} ->
+        if connected?(node),
+          do: Process.send_after(self(), {:untake_again, key, node, ask}, untake_again_ms())
+
+        {:noreply, state}
 
       _ ->
         {:noreply, state}
@@ -1834,8 +1853,19 @@ defmodule HalC2Plugins.CodeReview do
   def handle_info(:peer_started, state) do
     offering = for {key, %{"status" => "running", "reoffer" => %{}}} <- state.reviews, do: key
     state = %{state | reoffer_again: MapSet.union(state.reoffer_again, MapSet.new(offering))}
-    untake_withdrawn(state, Node.list())
-    {:noreply, reoffer(state)}
+    {:noreply, state |> untake_withdrawn(Node.list()) |> reoffer()}
+  end
+
+  # A connected machine did not answer a take withdrawn from it (`{:untaken, ...}`):
+  # it is told again while the review keeps that withdrawal and the two stay
+  # connected; one that parted is told when it connects again.
+  def handle_info({:untake_again, key, node, ask}, state) do
+    with %{"untakes" => [_ | _] = untakes} = review <- state.reviews[key],
+         true <- %{"node" => node, "ask" => ask} in untakes and connected?(node) do
+      {:noreply, tell_untake(state, key, node, untake_args(review, ask))}
+    else
+      _ -> {:noreply, state}
+    end
   end
 
   # This machine came to be able to open review sandboxes: its peers offer it what
@@ -1847,8 +1877,7 @@ defmodule HalC2Plugins.CodeReview do
 
   def handle_info({:nodeup, node}, state) do
     back = to_string(node)
-    state = reoffer(state)
-    untake_withdrawn(state, [node])
+    state = state |> reoffer() |> untake_withdrawn([node])
 
     if Enum.any?(state.reviews, fn {_key, review} ->
          match?(%{"node" => ^back}, review["elsewhere"]) or
@@ -3131,24 +3160,49 @@ defmodule HalC2Plugins.CodeReview do
 
   defp take_ms, do: Application.get_env(:hal_c2, :code_review_take_ms, @take_ms)
 
-  # Off the run, which goes on to the next machine: a machine too slow to answer may
-  # still take the review, and is told it was withdrawn. The review keeps that
-  # withdrawal until the machine answers it (`{:withdrawn, ...}`), so one the run could
-  # not reach is told again once it is (`untake_withdrawn/2`), Stop or not.
+  # The run goes on to the next machine: a machine too slow to answer may still take
+  # the review, and is told it was withdrawn. The review keeps that withdrawal until
+  # the machine answers it (`{:withdrawn, ...}`), so one the run could not reach is
+  # told again once it is (`untake_withdrawn/2`), Stop or not.
   defp withdraw(key, node, ask) do
-    server({:withdrawn, key, node, ask["ask"]})
-    spawn(fn -> untake(key, node, Map.take(ask, ~w(repository number ask)), ask["ask"]) end)
+    server({:withdrawn, key, node, Map.take(ask, ~w(repository number ask))})
     :ok
   end
 
-  # Tells `node` to drop the review it took with `ask` (`untake/1`), and once it has
-  # answered, forgets the withdrawal the review keeps for it (`withdrawing/3`).
-  defp untake(key, node, args, ask) do
-    case Host.peer_call(@id, node, :untake, [args], @withdrawn_ms) do
-      %{"result" => {:ok, _}} -> GenServer.cast(__MODULE__, {:untaken, key, node, ask})
-      _ -> :ok
+  # Tells `node` of the withdrawal of a take (`untake/4`), off the plugin, unless that
+  # is under way already.
+  defp tell_untake(state, key, node, %{"ask" => ask} = args) do
+    call = {key, node, ask}
+
+    if call in state.untaking do
+      state
+    else
+      spawn_link(fn -> untake(key, node, args, ask) end)
+      %{state | untaking: MapSet.put(state.untaking, call)}
     end
   end
+
+  defp untake_args(review, ask),
+    do: %{"repository" => review["repository"], "number" => review["number"], "ask" => ask}
+
+  # Tells `node` to drop the review it took with `ask` (`untake/1`), and says how that
+  # went (`{:untaken, ...}`): `Host.peer_call/5` does not raise, so every call the
+  # plugin counts under way (`tell_untake/4`) ends there.
+  defp untake(key, node, args, ask) do
+    result =
+      case Host.peer_call(@id, node, :untake, [args], @withdrawn_ms) do
+        %{"result" => {:ok, _}} -> :answered
+        %{"result" => :none} -> :none
+        _ -> :unanswered
+      end
+
+    GenServer.cast(__MODULE__, {:untaken, key, node, ask, result})
+  end
+
+  defp untake_again_ms,
+    do: Application.get_env(:hal_c2, :code_review_untake_again_ms, @untake_again_ms)
+
+  defp connected?(node), do: node in Enum.map(Node.list(), &to_string/1)
 
   # A review the user stopped while its run was asking `node` to take it keeps that
   # take withdrawn (`"untakes"`) until `node` answers the withdrawal: the run tells it
@@ -3177,12 +3231,10 @@ defmodule HalC2Plugins.CodeReview do
 
     for {key, %{"untakes" => [_ | _] = untakes} = review} <- state.reviews,
         %{"node" => node, "ask" => ask} <- untakes,
-        node in nodes do
-      args = %{"repository" => review["repository"], "number" => review["number"], "ask" => ask}
-      spawn_link(fn -> untake(key, node, args, ask) end)
+        node in nodes,
+        reduce: state do
+      state -> tell_untake(state, key, node, untake_args(review, ask))
     end
-
-    :ok
   end
 
   # Counts the start under one lock across the machines connected now, with the starts

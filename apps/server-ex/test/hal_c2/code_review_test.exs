@@ -3809,6 +3809,67 @@ defmodule HalC2.CodeReviewTest do
     send(held, :release)
   end
 
+  # #2751: the laptop, connected throughout, did not answer the withdrawal of a take
+  # the user stopped (too busy, its answer too late). No plugin start, connection or
+  # peer start comes while the two stay connected, so the plugin tells it again a
+  # while later, until it answers.
+  @tag :laptop
+  test "a review stopped while a connected machine holds its take is untaken there once it answers",
+       %{laptop: laptop} = context do
+    restore = app([:code_review_untake_again_ms])
+    on_exit(restore)
+    Application.put_env(:hal_c2, :code_review_untake_again_ms, 100)
+
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: false],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+  end
+
+  # #2751: the laptop takes its time over the withdrawal of a take the user stopped,
+  # and peers' plugins start meanwhile. Each start used to tell it again, each call
+  # waiting up to ten minutes; one is told once at a time.
+  @tag :laptop
+  test "a withdrawal still being told is not told again on each trigger",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: :hold],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_held, untake}, Wait.ms()
+
+    send(@server, :peer_started)
+    send(@server, :peer_started)
+    :sys.get_state(@server)
+    send(untake, :release)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+    refute_received {:untake_held, _}
+  end
+
   defp relay(to) do
     receive do
       message -> send(to, {:desk, message})
@@ -7098,8 +7159,8 @@ defmodule HalC2.CodeReviewTest do
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
   # refuses it otherwise (or does not answer while it is `:unanswered`), answering only
   # once released while its `:take_hold` is true, tells its `:notify` of a take held and
-  # of each `untake`, which it does not answer while its `:untakes` is false, and has no
-  # shared starts.
+  # of each `untake`, which it does not answer while its `:untakes` is false and holds
+  # until released while it is `:hold`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
   # for it too.
   defp start_laptop(prefix) do
@@ -7166,6 +7227,11 @@ defmodule HalC2.CodeReviewTest do
         end;
     peer(<<"code-review">>, untake, [Ask]) ->
         case persistent_term:get(untakes, true) of
+            hold ->
+                persistent_term:get(notify, self()) ! {untake_held, self()},
+                receive release -> ok end,
+                persistent_term:get(notify, self()) ! {untaken, Ask},
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
             true ->
                 persistent_term:get(notify, self()) ! {untaken, Ask},
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
