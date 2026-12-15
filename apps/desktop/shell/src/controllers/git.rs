@@ -159,8 +159,26 @@ fn default_branch_copy(action: &str, branch: &str, includes_commit: bool, terms:
         "title": title,
         "description": description,
         "continueLabel": continue_label,
-        "featureBranchLabel": "Checkout feature branch & continue",
+        "featureBranchLabel": "Check out feature branch & continue",
     })
+}
+
+/// Why the default-branch question cannot move the action onto a feature
+/// branch, or None when it can (resolveFeatureBranchUnavailableReason): the
+/// MC names that branch from the commit it makes, so only an action that
+/// commits changes can.
+fn feature_branch_reason(action: &str, branch: &str, has_changes: bool) -> Option<String> {
+    if !has_changes {
+        return Some(format!(
+            "There are no changes to commit, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ));
+    }
+    if matches!(action, "push" | "create_pr") {
+        return Some(format!(
+            "This action doesn't commit your changes, so a feature branch can't be named. Create a branch yourself or continue on {branch}."
+        ));
+    }
+    None
 }
 
 /// What the pill's main button does.
@@ -610,14 +628,22 @@ impl Controller for Git {
                         false,
                         true,
                     ),
-                    "featureBranch" => self.run(
-                        engine,
-                        &pending.action,
-                        &pending.message,
-                        pending.file_paths,
-                        true,
-                        true,
-                    ),
+                    "featureBranch" => {
+                        // Offered only while the action commits changes.
+                        if self.feature_branch_reason(engine, &pending).is_some() {
+                            self.pending = Some(pending);
+                            self.publish(engine);
+                            return true;
+                        }
+                        self.run(
+                            engine,
+                            &pending.action,
+                            &pending.message,
+                            pending.file_paths,
+                            true,
+                            true,
+                        );
+                    }
                     _ => self.publish(engine),
                 }
             }
@@ -640,6 +666,16 @@ impl Controller for Git {
 impl Git {
     fn busy(&self) -> bool {
         self.action.is_some() || self.pulling
+    }
+
+    /// Why `pending` cannot move onto a feature branch, from the checkout as
+    /// it is now, so the question follows the tree while it is open. Until
+    /// the status is known the MC stays the judge.
+    fn feature_branch_reason(&self, engine: &Engine, pending: &Pending) -> Option<String> {
+        let has_changes = self
+            .status(engine)
+            .is_none_or(|s| flag(&s, "hasWorkingTreeChanges"));
+        feature_branch_reason(&pending.action, &pending.branch, has_changes)
     }
 
     /// The checkout's local and remote status as one (VcsStatusResult); none
@@ -734,7 +770,9 @@ impl Git {
             })
             .unwrap_or_default();
         let pending = self.pending.as_ref().map_or(Json::Null, |p| {
-            default_branch_copy(&p.action, &p.branch, p.includes_commit, &terms(s))
+            let mut copy = default_branch_copy(&p.action, &p.branch, p.includes_commit, &terms(s));
+            copy["featureBranchUnavailableReason"] = json!(self.feature_branch_reason(engine, p));
+            copy
         });
         // The elapsed time of the running action.
         let progress = match (self.action, self.started_at) {
@@ -1470,5 +1508,30 @@ mod tests {
         assert_eq!(copy["continueLabel"], "Commit, push & create PR");
         let copy = default_branch_copy("push", "main", false, &t);
         assert_eq!(copy["continueLabel"], "Push to main");
+    }
+
+    #[test]
+    fn only_an_action_that_commits_changes_moves_onto_a_feature_branch() {
+        assert!(feature_branch_reason("commit_push", "main", true).is_none());
+        assert!(feature_branch_reason("commit_push_pr", "main", true).is_none());
+        let clean = feature_branch_reason("commit_push", "main", false).unwrap();
+        assert!(clean.starts_with("There are no changes to commit"));
+        assert!(clean.ends_with("continue on main."));
+        for action in ["push", "create_pr"] {
+            let reason = feature_branch_reason(action, "main", true).unwrap();
+            assert!(reason.starts_with("This action doesn't commit your changes"));
+        }
+    }
+
+    #[test]
+    fn uncommitted_edits_do_not_block_a_push() {
+        let edited = json!({"hasWorkingTreeChanges": true, "aheadCount": 0});
+        let menu = menu_items(Some(&status(edited)), false);
+        assert_eq!(menu[1]["disabledReason"], "No local commits to push.");
+        let behind = json!({"hasWorkingTreeChanges": true, "aheadCount": 1, "behindCount": 2});
+        let menu = menu_items(Some(&status(behind)), false);
+        assert_eq!(menu[1]["disabledReason"], "Pull or rebase before pushing.");
+        let ready = json!({"hasWorkingTreeChanges": true, "aheadCount": 1});
+        assert!(menu_items(Some(&status(ready)), false)[1]["disabledReason"].is_null());
     }
 }

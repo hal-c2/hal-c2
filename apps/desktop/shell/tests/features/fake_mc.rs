@@ -419,6 +419,11 @@ impl FakeMc {
         self.shapes.insert(kind.to_owned(), Rc::new(handler));
     }
 
+    /// The handler `kind`'s shape has now, for a step that wraps it.
+    pub fn shape_handler(&self, kind: &str) -> Option<ShapeHandler> {
+        self.shapes.get(kind).cloned()
+    }
+
     pub fn on_frame(
         &mut self,
         kind: &str,

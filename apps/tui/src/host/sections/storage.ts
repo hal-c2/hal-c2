@@ -1,9 +1,12 @@
+import type { StoreSpaceStatus } from "@hal-c2/contracts";
+
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import {
   changeSettings,
   errorText,
   type Machine,
   readMachines,
+  environmentOf,
   readSettings,
   type SettingsDocument,
 } from "./shared.ts";
@@ -17,7 +20,12 @@ interface Rule {
   readonly days: boolean;
   /** The days a rule that was never set reads as; without it the rule starts off. */
   readonly unset?: number;
+  /** The fewest days it takes (1 unless said). */
+  readonly min?: number;
 }
+
+/** The most days a rule takes: ten years. */
+const MAX_DAYS = 3650;
 
 /** The MC's cleanup rules (`settings.storageCleanup`). */
 export const STORAGE_RULES: ReadonlyArray<Rule> = [
@@ -25,6 +33,12 @@ export const STORAGE_RULES: ReadonlyArray<Rule> = [
   { key: "worktreeAfterDays", label: "Delete inactive worktrees", days: true },
   { key: "worktreeOnMerge", label: "Delete merged worktrees", days: false },
   { key: "worktreeUnchanged", label: "Delete unchanged worktrees", days: false },
+  {
+    key: "worktreeSettledAfterDays",
+    label: "Delete worktrees of settled threads",
+    days: true,
+    min: 0,
+  },
   { key: "browserArtifactsAfterDays", label: "Delete old browser artifacts", days: true },
   { key: "logsAfterDays", label: "Delete old rotated logs", days: true },
   {
@@ -34,6 +48,102 @@ export const STORAGE_RULES: ReadonlyArray<Rule> = [
     unset: 7,
   },
 ];
+
+/** What local changes keep a worktree (`storageCleanup.worktreeKeepWhen`), the default first. */
+export const KEEP_WHEN: ReadonlyArray<{ readonly value: string; readonly label: string }> = [
+  { value: "any-local-files", label: "Any local files" },
+  { value: "uncommitted-changes", label: "Uncommitted changes" },
+  { value: "tracked-changes", label: "Edited tracked files" },
+];
+
+/** A machine's choice of what keeps a worktree; one this client does not know reads as the default. */
+export function keepWhenOf(document: SettingsDocument): string {
+  const { worktreeKeepWhen } = (document.settings.storageCleanup ?? {}) as {
+    worktreeKeepWhen?: string;
+  };
+  return KEEP_WHEN.some((choice) => choice.value === worktreeKeepWhen)
+    ? worktreeKeepWhen!
+    : KEEP_WHEN[0]!.value;
+}
+
+/** One row of a Delete now report (`hal-c2.deleteStorageNow`). */
+export interface CleanupEntry {
+  readonly outcome: "removed" | "kept" | "failed";
+  readonly reason?: string | null;
+  readonly path?: string | null;
+  readonly threadTitle?: string | null;
+  readonly bytes?: number | null;
+  /** The machine, its checkout and the full folder (upstream #20211). */
+  readonly machine?: string | null;
+  readonly projectPath?: string | null;
+}
+
+/** What Delete now did on one machine; null entries while it runs. */
+interface LastRun {
+  readonly label: string;
+  entries: ReadonlyArray<CleanupEntry> | null;
+  bytesRecovered: number;
+  error: string | null;
+}
+
+/** Bytes in the units a person reads: "512 B", "1.5 MB". */
+export function sizeText(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+const GIB = 1024 ** 3;
+
+/** One machine's row of the store reclaim notice. */
+export interface ReclaimRow {
+  readonly machine: Machine;
+  readonly reclaimable: number;
+  /** "2.7 GiB" */
+  readonly size: string;
+  readonly command: string;
+  readonly canReclaim: boolean;
+  /** About how many minutes its MC is away while it rewrites the store. */
+  readonly offlineMinutes: number;
+  readonly failure: string;
+}
+
+/**
+ * The reclaim notice's rows: the machines whose MC suggests reclaiming its
+ * store's space, or whose last reclaim failed, largest first (upstream #22575).
+ */
+export function reclaimRows(
+  machines: ReadonlyArray<Machine>,
+  statuses: ReadonlyMap<string, StoreSpaceStatus | null>,
+): ReclaimRow[] {
+  return machines
+    .flatMap((machine) => {
+      const status = statuses.get(machine.id);
+      const failure = status?.reclaimFailure ?? "";
+      if (!status || (!status.suggestReclaim && failure === "")) return [];
+      const live = Math.max(0, status.storeBytes - status.reclaimableBytes);
+      return [
+        {
+          machine,
+          reclaimable: status.reclaimableBytes,
+          size: `${(status.reclaimableBytes / GIB).toFixed(1)} GiB`,
+          command: status.doctorCommand,
+          canReclaim: status.canReclaim,
+          offlineMinutes: Math.max(1, Math.ceil(live / GIB / 2)),
+          failure,
+        },
+      ];
+    })
+    .sort((a, b) => b.reclaimable - a.reclaimable);
+}
+
+const RECLAIM_NOTICE =
+  "These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it, or reclaim it from here: the MC stops, rebuilds its database, and starts again.";
 
 const UPDATE_NOTICE =
   "Update the selected environments to use storage cleanup, or choose a machine that supports it.";
@@ -52,6 +162,12 @@ export function ruleValue(
   });
   const first = values[0] ?? (rule.days ? null : false);
   return { mixed: values.some((value) => value !== first), value: first };
+}
+
+/** Where new worktrees go on a machine (`settings.worktreesDirectory`); "" is the default. */
+export function worktreeLocationOf(document: SettingsDocument): string {
+  const { worktreesDirectory } = document.settings as { worktreesDirectory?: string };
+  return typeof worktreesDirectory === "string" ? worktreesDirectory : "";
 }
 
 function folderOf(document: SettingsDocument): string {
@@ -78,6 +194,108 @@ export function storageSection(host: SectionHost): SettingsSection {
   let failed: string[] = [];
   let loading = true;
   let generation = 0;
+  /** Delete now's run, one per machine in scope when it was chosen; null before. */
+  let lastRun: LastRun[] | null = null;
+  const running = () => lastRun?.some((run) => run.entries === null && run.error === null) ?? false;
+  /** Each machine's store, followed while the page is open (`storeSpace`). */
+  const stores = new Map<string, StoreSpaceStatus | null>();
+  const following = new Map<string, () => void>();
+  /** Machines whose dismiss or reclaim call is under way. */
+  const busy = new Set<string>();
+
+  /** Follow every machine's store, and stop following the ones gone. */
+  const follow = () => {
+    for (const [id, stop] of following) {
+      if (machines.some((machine) => machine.id === id)) continue;
+      stop();
+      following.delete(id);
+      stores.delete(id);
+    }
+    for (const machine of machines) {
+      if (following.has(machine.id)) continue;
+      following.set(
+        machine.id,
+        client.subscribeStoreSpace((status) => {
+          stores.set(machine.id, status);
+          host.refresh();
+        }, environmentOf(machine)),
+      );
+    }
+  };
+  const unfollow = () => {
+    for (const stop of following.values()) stop();
+    following.clear();
+    stores.clear();
+    busy.clear();
+  };
+
+  /** Dismiss or reclaim on one machine; the store's next status shows the outcome. */
+  const reclaimCall = (machine: Machine, method: string, failed: string) => {
+    if (busy.has(machine.id)) return;
+    busy.add(machine.id);
+    host.refresh();
+    void host.track(
+      client.mcCall(method, {}, environmentOf(machine)).then(
+        () => {
+          busy.delete(machine.id);
+          host.refresh();
+        },
+        (cause: unknown) => {
+          busy.delete(machine.id);
+          host.status(`${failed}: ${errorText(cause)}`, "error");
+          host.refresh();
+        },
+      ),
+    );
+  };
+
+  const reclaimItems = (): SectionItem[] => {
+    const rows = reclaimRows(machines, stores);
+    if (rows.length === 0) return [];
+    const items: SectionItem[] = [{ kind: "note", text: RECLAIM_NOTICE, tone: "warning" }];
+    for (const row of rows) {
+      const { machine } = row;
+      const working = busy.has(machine.id);
+      items.push({
+        kind: "row",
+        id: `reclaim-copy-${machine.id}`,
+        label: `${row.size} on ${machine.label}`,
+        value: "copy the command",
+        tone: "warning",
+        run: () => {
+          if (host.copyToClipboard(row.command)) host.status("Command copied.", "success");
+          else host.status("Could not reach the clipboard", "error");
+        },
+      });
+      items.push({ kind: "note", text: row.command, tone: "dim", indent: 2 });
+      if (row.failure !== "")
+        items.push({ kind: "note", text: row.failure, tone: "error", indent: 2 });
+      if (row.canReclaim) {
+        items.push({
+          kind: "row",
+          id: `reclaim-run-${machine.id}`,
+          label: `  Reclaim on ${machine.label}`,
+          value: working ? "working…" : "restarts its MC",
+          tone: "dim",
+          run: () =>
+            host.confirm(
+              `Reclaim ${row.size} on ${machine.label}? Its MC stops, rebuilds its database, and starts again. It is offline for about ${row.offlineMinutes} min. Running agents stop when it restarts.`,
+              () => reclaimCall(machine, "server.reclaimStoreSpace", "Could not reclaim space"),
+            ),
+        });
+      }
+      items.push({
+        kind: "row",
+        id: `reclaim-dismiss-${machine.id}`,
+        label: `  Dismiss ${machine.label}`,
+        value: working ? "working…" : "hide this suggestion",
+        tone: "dim",
+        run: () => reclaimCall(machine, "server.dismissStoreReclaim", "Could not dismiss"),
+      });
+    }
+    items.push({ kind: "blank" });
+    return items;
+  };
 
   const targets = () =>
     scope === null ? machines : machines.filter((machine) => machine.id === scope);
@@ -91,6 +309,7 @@ export function storageSection(host: SectionHost): SettingsSection {
       readMachines(client).then(async (next) => {
         if (asked !== generation) return;
         machines = next;
+        follow();
         if (!scopeChosen) scope = next.find((machine) => machine.local)?.id ?? null;
         error = null;
         await Promise.all(
@@ -115,18 +334,21 @@ export function storageSection(host: SectionHost): SettingsSection {
     host.refresh();
   };
 
-  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) => {
+  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) =>
+    change((settings) => ({
+      ...settings,
+      storageCleanup: {
+        ...(settings.storageCleanup as object | undefined),
+        [rule.key]: value,
+      },
+    }));
+
+  const change = (update: (settings: SettingsDocument["settings"]) => Record<string, unknown>) => {
     const asked = generation;
     void host.track(
       Promise.all(
         targets().map((machine) =>
-          changeSettings(client, machine, (settings) => ({
-            ...settings,
-            storageCleanup: {
-              ...(settings.storageCleanup as object | undefined),
-              [rule.key]: value,
-            },
-          })).then(
+          changeSettings(client, machine, update).then(
             () => null,
             () => machine.label,
           ),
@@ -143,6 +365,41 @@ export function storageSection(host: SectionHost): SettingsSection {
     );
   };
 
+  /** Delete now: each machine runs its cleanup rules once, after any sweep under way. */
+  const deleteNow = () => {
+    if (running()) return;
+    const asked = generation;
+    const runs = targets().map((machine) => ({
+      machine,
+      run: { label: machine.label, entries: null, bytesRecovered: 0, error: null } as LastRun,
+    }));
+    lastRun = runs.map(({ run }) => run);
+    host.refresh();
+    void host.track(
+      Promise.all(
+        runs.map(({ machine, run }) =>
+          client
+            .mcCall<{ entries?: CleanupEntry[]; bytesRecovered?: number }>(
+              "hal-c2.deleteStorageNow",
+              {},
+              environmentOf(machine),
+            )
+            .then(
+              (report) => {
+                run.entries = report.entries ?? [];
+                run.bytesRecovered = report.bytesRecovered ?? 0;
+              },
+              (cause: unknown) => {
+                run.error = errorText(cause);
+              },
+            ),
+        ),
+      ).then(() => {
+        if (asked === generation) host.refresh();
+      }),
+    );
+  };
+
   const scopeLabel = () =>
     scope === null
       ? "All machines"
@@ -155,7 +412,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         id: "section.storage",
         title: "Storage",
         keywords:
-          "settings cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder",
+          "settings cleanup worktrees worktree location disk logs artifacts delete temporary files tmp tmpdir folder reclaim database doctor",
         action: "section.open",
         payload: { id: "storage" },
       },
@@ -166,10 +423,13 @@ export function storageSection(host: SectionHost): SettingsSection {
       scope = null;
       scopeChosen = false;
       failed = [];
+      lastRun = null;
+      unfollow();
       load();
     },
     close: () => {
       generation += 1;
+      unfollow();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -189,6 +449,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         });
         items.push({ kind: "blank" });
       }
+      items.push(...reclaimItems());
       if (loading && machines.length === 0) {
         items.push({ kind: "note", text: "Reading storage settings…" });
         return { title: "storage", items };
@@ -224,6 +485,40 @@ export function storageSection(host: SectionHost): SettingsSection {
         kind: "note",
         text: "Cleanup errs on the side of keeping work. Rules for worktrees, artifacts and logs are off until turned on.",
       });
+      // Where new worktrees go, per machine (upstream #16231): the top of the worktree rows.
+      const location = read[0] === undefined ? "" : worktreeLocationOf(read[0]);
+      const locationMixed = read.some((document) => worktreeLocationOf(document) !== location);
+      items.push({
+        kind: "row",
+        id: "worktree-location",
+        label: "Worktree location",
+        value: locationMixed ? "mixed" : location === "" ? "default" : location,
+        tone: locationMixed ? "warning" : location === "" ? "dim" : "success",
+        run: () =>
+          host.ask(
+            {
+              label: "Folder",
+              value: locationMixed ? "" : location,
+              placeholder: "an absolute path, such as ~/worktrees, or blank for the default",
+            },
+            (text) => change((settings) => ({ ...settings, worktreesDirectory: text.trim() })),
+          ),
+      });
+      const keep = read[0] === undefined ? KEEP_WHEN[0]!.value : keepWhenOf(read[0]);
+      const keepMixed = read.some((document) => keepWhenOf(document) !== keep);
+      items.push({
+        kind: "row",
+        id: "keep-when",
+        label: "Keep worktrees with local changes",
+        value: keepMixed
+          ? "mixed"
+          : (KEEP_WHEN.find((choice) => choice.value === keep)?.label ?? keep),
+        tone: keepMixed ? "warning" : "success",
+        run: () => {
+          const at = keepMixed ? -1 : KEEP_WHEN.findIndex((choice) => choice.value === keep);
+          set({ key: "worktreeKeepWhen" }, KEEP_WHEN[(at + 1) % KEEP_WHEN.length]!.value);
+        },
+      });
       for (const rule of STORAGE_RULES) {
         const { mixed, value } = ruleValue(rule, read);
         items.push({
@@ -251,7 +546,8 @@ export function storageSection(host: SectionHost): SettingsSection {
                   (text) => {
                     const days = Number(text);
                     if (text === "") set(rule, null);
-                    else if (Number.isInteger(days) && days > 0) set(rule, days);
+                    else if (Number.isInteger(days) && days >= (rule.min ?? 1))
+                      set(rule, Math.min(days, MAX_DAYS));
                     else host.status("Enter a whole number of days", "warning");
                   },
                 )
@@ -276,6 +572,48 @@ export function storageSection(host: SectionHost): SettingsSection {
             (text) => set({ key: "temporaryFilesFolder" }, text.trim()),
           ),
       });
+      items.push({ kind: "blank" });
+      items.push({
+        kind: "row",
+        id: "delete-now",
+        label: "Delete now",
+        value: running() ? "running…" : "run the cleanup rules now",
+        tone: running() ? "warning" : "dim",
+        run: deleteNow,
+      });
+      for (const run of lastRun ?? []) {
+        if (run.error !== null) {
+          items.push({ kind: "note", text: `${run.label}: ${run.error}`, tone: "error" });
+          continue;
+        }
+        if (run.entries === null) continue;
+        items.push({
+          kind: "note",
+          text: `${run.label}: ${sizeText(run.bytesRecovered)} recovered`,
+          tone: "success",
+        });
+        for (const entry of run.entries) {
+          const size =
+            entry.outcome === "removed" && typeof entry.bytes === "number"
+              ? sizeText(entry.bytes)
+              : null;
+          items.push({
+            kind: "note",
+            text: [entry.outcome, entry.threadTitle || entry.path, size, entry.reason]
+              .filter((part) => part)
+              .join(" · "),
+            tone: entry.outcome === "failed" ? "error" : "dim",
+          });
+          // Where it was: an MC older than upstream #20211 names no machine.
+          items.push({
+            kind: "note",
+            text: `  ${[entry.machine || run.label, entry.projectPath, entry.path]
+              .filter((part) => part)
+              .join(" · ")}`,
+            tone: "dim",
+          });
+        }
+      }
       return { title: "storage", items };
     },
   };

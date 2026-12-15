@@ -100,6 +100,141 @@ defmodule HalC2.GitActionsTest do
     assert git!(origin, ~w(log -1 --format=%s topic)) == "later\n"
   end
 
+  # Upstream #29619: Commit & push takes the same path as Push.
+  test "commit and push publishes a branch again after its upstream was deleted and pruned", %{
+    repo: repo,
+    origin: origin
+  } do
+    git!(repo, ~w(checkout -q -b topic))
+    git!(repo, ~w(push -q -u origin topic))
+    git!(origin, ~w(branch -D topic))
+    git!(repo, ~w(fetch -q --prune))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+
+    assert {{:ok, %{"push" => %{"status" => "pushed", "upstreamBranch" => "origin/topic"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit_push", "commitMessage" => "later"})
+
+    assert git!(origin, ~w(log -1 --format=%s topic)) == "later\n"
+  end
+
+  # Legacy pushCurrentBranch's `remoteName`: the branch is published to the
+  # chosen remote and tracks it from then on.
+  test "push to a chosen remote publishes the branch there and tracks it", %{
+    repo: repo,
+    origin: origin
+  } do
+    fork = fork_remotes!(repo, origin)
+    git!(repo, ~w(checkout -q -b topic))
+    git!(repo, ~w(push -q -u origin topic))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m later))
+
+    assert {{:ok, %{"push" => %{"status" => "pushed", "upstreamBranch" => "fork/topic"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push", "remoteName" => "fork"})
+
+    assert git!(fork, ~w(log -1 --format=%s topic)) == "later\n"
+    assert git!(origin, ~w(log -1 --format=%s topic)) == "init\n"
+    assert git!(repo, ~w(rev-parse --abbrev-ref topic@{upstream})) == "fork/topic\n"
+
+    assert {{:error, message}, _} =
+             run(%{"cwd" => repo, "action" => "push", "remoteName" => "nowhere"})
+
+    assert message =~ "no such git remote"
+  end
+
+  # Upstream #24047: a tracked branch's commits go to `branch.<b>.pushRemote`,
+  # and it keeps tracking its upstream.
+  test "push honours a tracked branch's configured push remote", %{repo: repo, origin: origin} do
+    fork = fork_remotes!(repo, origin)
+    git!(repo, ~w(checkout -q -b topic))
+    git!(repo, ~w(push -q -u origin topic))
+    git!(repo, ~w(config branch.topic.pushRemote fork))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m later))
+
+    assert {{:ok, %{"push" => %{"status" => "pushed", "upstreamBranch" => "fork/topic"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push"})
+
+    assert git!(fork, ~w(log -1 --format=%s topic)) == "later\n"
+    assert git!(origin, ~w(log -1 --format=%s topic)) == "init\n"
+    assert git!(repo, ~w(rev-parse --abbrev-ref topic@{upstream})) == "origin/topic\n"
+  end
+
+  # Upstream #24047: a branch level with its upstream is still published to a
+  # `remote.pushDefault` that lacks it; once there, a push does nothing.
+  test "push publishes a level branch to a push default that lacks it", %{
+    repo: repo,
+    origin: origin
+  } do
+    fork = fork_remotes!(repo, origin)
+    git!(repo, ~w(checkout -q -b topic))
+    git!(repo, ~w(push -q -u origin topic))
+    git!(repo, ~w(config remote.pushDefault fork))
+
+    assert {{:ok, %{"push" => %{"status" => "pushed", "upstreamBranch" => "fork/topic"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push"})
+
+    assert git!(fork, ~w(branch --list topic)) =~ "topic"
+
+    assert {{:ok, %{"push" => %{"status" => "skipped_up_to_date"}}}, _} =
+             run(%{"cwd" => repo, "action" => "push"})
+  end
+
+  # Upstream #35386: only git's per-ref status line stays in English under a
+  # translated locale, so the rejection is recognized from it.
+  test "a rejected push explains itself under a translated git", %{
+    repo: repo,
+    origin: origin,
+    tmp_dir: dir
+  } do
+    other = Path.join(dir, "other")
+    git!(dir, ["clone", "-q", origin, other])
+    git!(other, ~w(config user.name t))
+    git!(other, ~w(config user.email t@t))
+    File.write!(Path.join(other, "up.txt"), "up\n")
+    git!(other, ~w(add up.txt))
+    git!(other, ~w(commit -q -m up))
+    git!(other, ~w(push -q origin main))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    git!(repo, ~w(commit -q -m local))
+
+    german = Path.join(dir, "git-de")
+
+    File.write!(german, """
+    #!/bin/sh
+    case " $* " in
+      *" push "*)
+        err=$(mktemp)
+        git "$@" 2>"$err"
+        status=$?
+        sed -e 's/^error: .*/Fehler: Fehler beim Versenden einiger Referenzen/' \
+            -e 's/^hint: .*/Hinweis: Aktualisierungen wurden zurückgewiesen./' "$err" >&2
+        rm -f "$err"
+        exit $status;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(german, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, german)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, :git_command, value)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+
+    assert {{:error, message}, _} = run(%{"cwd" => repo, "action" => "push"})
+
+    assert message ==
+             "The remote has commits this branch doesn't have. Pull or rebase, then push again."
+  end
+
   test "commit and push with a generated message", %{repo: repo, origin: origin} do
     File.write!(Path.join(repo, "b.txt"), "b\n")
     {{:ok, result}, events} = run(%{"cwd" => repo, "action" => "commit_push"})
@@ -489,13 +624,14 @@ defmodule HalC2.GitActionsTest do
     refute File.read!(log) =~ "pr create"
   end
 
-  # Review of #1837: a configured push remote is not a publication. A clean
-  # branch in sync with its origin upstream skips the push, so its pull
-  # request is still the origin one, however `pushRemote` is aimed.
-  test "a branch in sync with origin reuses its pull request despite a fork push remote", %{
-    repo: repo,
-    origin: origin
-  } do
+  # Review of #1837, then upstream #24047: a branch in sync with its origin
+  # upstream whose `pushRemote` lacks it is published there first, and the
+  # origin's open pull request is still found and reused.
+  test "a branch in sync with origin is published to its fork push remote and reuses its pull request",
+       %{
+         repo: repo,
+         origin: origin
+       } do
     dir = Path.dirname(repo)
     log = fake_gh!(dir, base_repo_pr_list())
     fork = fork_remotes!(repo, origin)
@@ -509,7 +645,9 @@ defmodule HalC2.GitActionsTest do
     assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
 
     assert %{"pr" => %{"status" => "opened_existing", "number" => 99}} = result
-    assert git!(fork, ~w(branch --list feature/tax)) == ""
+    assert %{"push" => %{"status" => "pushed", "upstreamBranch" => "fork/feature/tax"}} = result
+    assert git!(fork, ~w(log -1 --format=%s feature/tax)) == "tax\n"
+    assert git!(repo, ~w(rev-parse --abbrev-ref feature/tax@{upstream})) == "origin/feature/tax\n"
     refute File.read!(log) =~ "pr create"
   end
 
@@ -550,14 +688,15 @@ defmodule HalC2.GitActionsTest do
     assert create =~ "--head forker:feature/tax"
   end
 
-  # Follow-up to #1837 (#1851): the branch was published to the base
-  # repository and is in sync with it, so no push runs; `pushurl` has
-  # since been aimed at a fork. Nothing in git's refs tells the two
-  # apart, so the open pull request is looked for under both owners.
-  test "an in-sync branch reuses the base repository's pull request despite a pushurl fork", %{
-    repo: repo,
-    origin: origin
-  } do
+  # Follow-up to #1837 (#1851), then upstream #36695: the branch was
+  # published to the base repository and is in sync with it; `pushurl` has
+  # since been aimed at a fork that lacks it, so it is published there, and
+  # the base repository's open pull request is still found and reused.
+  test "an in-sync branch is published to a pushurl fork and reuses the base repository's pull request",
+       %{
+         repo: repo,
+         origin: origin
+       } do
     dir = Path.dirname(repo)
     log = fake_gh!(dir, base_repo_pr_list())
     fork = Path.join(dir, "fork.git")
@@ -575,21 +714,17 @@ defmodule HalC2.GitActionsTest do
     assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
 
     assert %{"pr" => %{"status" => "opened_existing", "number" => 99}} = result
-    assert git!(fork, ~w(branch --list feature/tax)) == ""
+    assert git!(fork, ~w(log -1 --format=%s feature/tax)) == "tax\n"
     refute File.read!(log) =~ "pr create"
   end
 
-  # #1887: an in-sync branch with no open pull request, whose remote fetches
-  # from the base repository but pushes to a fork (`pushurl`). Git's refs
-  # cannot tell where the branch lives, so the fork is asked: the head is
-  # the fork's when it holds the branch (also when both do, since that is
-  # where pushes go), the base repository's otherwise.
-  for {where, head} <- [
-        base: "feature/tax",
-        fork: "forker:feature/tax",
-        both: "forker:feature/tax"
-      ] do
-    test "an in-sync pushurl-fork branch on the #{where} repository opens its pull request from #{head}",
+  # #1887 and upstream #36695: an in-sync branch with no open pull request,
+  # whose remote fetches from the base repository but pushes to a fork
+  # (`pushurl`). Git's refs cannot tell where the branch lives, so the fork
+  # is asked; a branch it lacks is published there first. Either way the
+  # pull request opens from the fork.
+  for where <- [:base, :fork, :both] do
+    test "an in-sync pushurl-fork branch on the #{where} repository opens its pull request from the fork",
          %{repo: repo, origin: origin} do
       dir = Path.dirname(repo)
       log = fake_gh!(dir, "[]")
@@ -602,8 +737,8 @@ defmodule HalC2.GitActionsTest do
 
       assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
 
-      refute result["push"]["status"] == "pushed"
-      assert git!(fork, ~w(branch --list feature/tax)) != "" == (unquote(where) != :base)
+      assert result["push"]["status"] == "pushed" == (unquote(where) == :base)
+      assert git!(fork, ~w(log -1 --format=%s feature/tax)) == "tax\n"
 
       assert %{"pr" => %{"status" => "created", "number" => 7, "headBranch" => "feature/tax"}} =
                result
@@ -614,16 +749,16 @@ defmodule HalC2.GitActionsTest do
         |> String.split("\n", trim: true)
         |> Enum.find("", &String.starts_with?(&1, "pr create"))
 
-      assert create =~ "--head #{unquote(head)} "
+      assert create =~ "--head forker:feature/tax "
     end
   end
 
   # The Forgejo twin of the base-repository case above.
-  test "a Forgejo in-sync pushurl-fork branch on the target repository opens its pull request from the target",
+  test "a Forgejo in-sync pushurl-fork branch on the target repository is published to the fork first",
        %{repo: repo, origin: origin} do
     dir = Path.dirname(repo)
     log = fake_forgejo!(dir, [])
-    pushurl_fork!(repo, origin, "codeberg.org")
+    fork = pushurl_fork!(repo, origin, "codeberg.org")
     git!(repo, ~w(checkout -q -b feature/tax))
     File.write!(Path.join(repo, "t.txt"), "t\n")
     git!(repo, ~w(add t.txt))
@@ -633,12 +768,13 @@ defmodule HalC2.GitActionsTest do
     assert {{:ok, result}, _} = run(%{"cwd" => repo, "action" => "create_pr"})
 
     assert %{"pr" => %{"status" => "created", "number" => 43}} = result
+    assert git!(fork, ~w(log -1 --format=%s feature/tax)) == "tax\n"
     assert [post] = forgejo_posts(log)
-    assert %{"head" => "feature/tax", "base" => "main"} = JSON.decode!(post["body"])
+    assert %{"head" => "forker:feature/tax", "base" => "main"} = JSON.decode!(post["body"])
   end
 
   # The Forgejo twin of the in-sync `pushurl` case above.
-  test "a Forgejo in-sync branch reuses the target repository's pull request despite a pushurl fork",
+  test "a Forgejo in-sync branch is published to a pushurl fork and reuses the target repository's pull request",
        %{repo: repo, origin: origin} do
     dir = Path.dirname(repo)
     log = fake_forgejo!(dir, [forgejo_pull(99, "feature/tax", "acme/shop")])

@@ -9,6 +9,8 @@ defmodule HalC2.Store.Compactor do
   Options: `:after` and `:every` in ms (`nil` never runs), `:store`, `:pages` and
   `:gap` for each step of giving space back, and `:notify`, a pid sent
   `{:compacted, report}` after each run and `{:reclaimed, free_bytes}` after each step.
+  Settings hears the store's new size (`HalC2.StoreSpace.refresh/0`) after a run and
+  once a store has given its free pages back.
   """
 
   use GenServer
@@ -51,6 +53,7 @@ defmodule HalC2.Store.Compactor do
     report = Compaction.run(state.store)
     if report.events > 0, do: Compaction.log(report)
     tell(state, {:compacted, report})
+    HalC2.StoreSpace.refresh()
     later(:compact, state.every)
     if reclaims?(state, report.reclaimable), do: send(self(), :reclaim)
     {:noreply, state}
@@ -59,6 +62,7 @@ defmodule HalC2.Store.Compactor do
   def handle_info(:reclaim, state) do
     {:ok, free} = Store.reclaim(state.store, state.pages)
     tell(state, {:reclaimed, free})
+    if free == 0, do: HalC2.StoreSpace.refresh()
     if free > 0, do: later(:reclaim, state.gap)
     {:noreply, state}
   end

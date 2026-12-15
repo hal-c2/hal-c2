@@ -581,6 +581,24 @@ settings/scheduled-tasks.feature: The last weekday of a task cannot be turned of
 settings/scheduled-tasks.feature: The list follows the settings scope
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
+settings/storage.feature: A machine too old for storage cleanup asks to be updated
+settings/storage.feature: Blanking the temporary files folder goes back to the default
+settings/storage.feature: Delete now runs the cleanup rules at once and says what happened
+settings/storage.feature: Each cleanup result says which machine and folder it was
+settings/storage.feature: Settings for several machines show mixed values
+settings/storage.feature: The rule for idle threads' temporary files reads seven days until changed
+settings/storage.feature: The user chooses the folder for temporary files
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only "node_modules", removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an edited tracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an untracked file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", only an ignored ".env" file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["One this MC does not know", only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", only an ignored ".env" file, removed]
 settings/updates.feature: A desktop app's install that fails is shown and can be tried again
 settings/updates.feature: A dismissed update notice stays dismissed for that version
 settings/updates.feature: A machine that comes back after the wait ran out counts as updated
@@ -634,6 +652,10 @@ source-control/pull-request-threads.feature: Opening a linked pull request in th
 source-control/pull-request-threads.feature: Refreshing the linked pull requests reads them from the host again
 source-control/pull-request-threads.feature: Starting a pull request thread from a pasted link
 source-control/pull-request-threads.feature: The phone's git overview lists linked reviews and stacks
+source-control/push-pull-and-default-branch.feature: A tracked branch honours its configured push remote
+source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
+source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
+source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone

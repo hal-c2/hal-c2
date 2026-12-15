@@ -127,6 +127,97 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     create_worktree(context, "feature/modules")
   end
 
+  # --- the worktree location (`HalC2.WorktreeLocation`) -------------------------------
+
+  # A worktree made at the default first, then the location set to a folder outside the
+  # HAL-C2 home that does not exist yet, as a mounted drive's would.
+  step "the worktree location setting holds an absolute path, including on another drive",
+       context do
+    context = create_worktree(context, "feature/before")
+    before = context.worktree
+    location = Path.join(Mc.tmp_dir(context.mc, "other-drive"), "worktrees")
+    refute File.exists?(location)
+
+    context
+    |> World.put_settings(%{"worktreesDirectory" => location})
+    |> Map.merge(%{location: location, before: before})
+  end
+
+  step "it is at {string} and existing worktrees stay put",
+       %{args: ["<location>/<repo>/<branch>"]} = context do
+    %{path: path, root: root, branch: branch} = context.worktree
+    name = String.replace(branch, "/", "-")
+    assert path == Path.join([context.location, Path.basename(root), name])
+    assert World.git!(path, ~w(branch --show-current)) == branch
+
+    before = context.before
+
+    assert before.path ==
+             Path.join([context.mc.home, "worktrees", Path.basename(root), "feature-before"])
+
+    assert File.dir?(before.path)
+    assert Enum.sort([path, before.path]) -- World.worktrees(root) == []
+    context
+  end
+
+  # A Windows drive path synced to this (Linux or macOS) MC is not absolute here.
+  step "a path that is not absolute on the MC fails the creation, pointing to the setting",
+       context do
+    context = World.put_settings(context, %{"worktreesDirectory" => "D:\\worktrees"})
+    root = World.project(context).root
+
+    {reply, context} =
+      World.call(context, "vcs.createWorktree", %{
+        "cwd" => root,
+        "refName" => "main",
+        "newRefName" => "feature/nowhere"
+      })
+
+    assert {:error, _message, %{"detail" => detail}} = reply
+    assert detail =~ ~s(The worktree location "D:\\worktrees")
+    assert detail =~ "Settings → Storage"
+    refute World.git!(root, ~w(branch --list feature/nowhere)) =~ "feature/nowhere"
+    context
+  end
+
+  # The location has moved on (to the unusable path above), so the custom folder is one
+  # the MC remembers rather than the current one: both are swept.
+  step "storage cleanup accepts both the default and the custom folder", context do
+    old = World.iso_from_now(-World.days(9))
+
+    context =
+      for {title, worktree} <- [
+            {"At the default", context.before},
+            {"At the location", context.worktree}
+          ],
+          reduce: context do
+        context ->
+          fields = %{"worktreePath" => worktree.path, "branch" => worktree.branch}
+
+          context
+          |> World.worktree_thread(title, nil, fields)
+          |> World.patch_thread(title, %{"createdAt" => old})
+      end
+
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+      |> World.start_storage_cleanup()
+
+    paths = [context.before.path, context.worktree.path]
+    spellings = for path <- paths, {:ok, real} <- [HalC2.Paths.real(path)], do: {path, real}
+    HalC2.StorageCleanup.sweep()
+    report = HalC2.StorageCleanup.report()
+    removed = for %{"outcome" => "removed", "path" => path} <- report, do: path
+
+    for {path, real} <- spellings do
+      assert path in removed or real in removed, "#{path} was not removed: #{inspect(report)}"
+      refute File.exists?(path)
+    end
+
+    context
+  end
+
   # The project's own setting, with no hal-c2.json to fall back on.
   step "the submodule setting is {string} and the project has no worktree script of its own",
        %{args: ["skip"]} = context do
@@ -564,7 +655,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
   step "the folder for the new worktree of {string} already exists", %{args: [title]} = context do
     root = World.project(context, title).root
     branch = "feature/again"
-    path = HalC2.Vcs.worktree_path(root, branch)
+    path = elem(HalC2.Vcs.worktree_path(root, branch), 1)
     File.mkdir_p!(path)
     File.write!(Path.join(path, "notes.txt"), "mine\n")
 

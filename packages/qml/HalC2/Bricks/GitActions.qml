@@ -218,7 +218,8 @@ Item {
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
-            width: 520
+            // A phone's window is narrower than the dialog.
+            width: Math.min(520, parent.width / scale - 2 * Theme.space.md)
             // qmllint enable Quick.layout-positioning
             modal: true
             padding: 16
@@ -389,6 +390,7 @@ Item {
         // ---- Default-branch confirmation ---------------------------------
         Popup {
             id: confirmDialog
+            objectName: "defaultBranchDialog"
 
             readonly property var pending: git.ready ? git.model.pendingDefaultBranch : null
 
@@ -399,7 +401,8 @@ Item {
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
-            width: 460
+            // A phone's window is narrower than the dialog.
+            width: Math.min(460, parent.width / scale - 2 * Theme.space.md)
             // qmllint enable Quick.layout-positioning
             modal: true
             padding: 16
@@ -436,22 +439,35 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
-                    RowLayout {
+                    // Why moving the work onto a new branch is off.
+                    Text {
+                        objectName: "defaultBranchReason"
                         Layout.fillWidth: true
+                        visible: text !== ""
+                        text: confirmDialog.pending?.featureBranchUnavailableReason ?? ""
+                        color: git.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
+                    // Right to left, so the buttons wrap where the window is narrow.
+                    Flow {
+                        Layout.fillWidth: true
+                        layoutDirection: Qt.RightToLeft
                         spacing: Theme.space.sm
 
-                        Item {
-                            Layout.fillWidth: true
-                        }
-
                         ShellButton {
-                            text: qsTr("Abort")
+                            objectName: "defaultBranchContinue"
+                            primary: true
+                            text: confirmDialog.pending ? confirmDialog.pending.continueLabel : ""
                             onClicked: Shell.dispatch("git.defaultBranch", {
-                                choice: "abort"
+                                choice: "continue"
                             })
                         }
 
                         ShellButton {
+                            objectName: "defaultBranchFeature"
+                            enabled: !(confirmDialog.pending?.featureBranchUnavailableReason)
                             text: confirmDialog.pending ? confirmDialog.pending.featureBranchLabel : ""
                             onClicked: Shell.dispatch("git.defaultBranch", {
                                 choice: "featureBranch"
@@ -459,10 +475,10 @@ Item {
                         }
 
                         ShellButton {
-                            primary: true
-                            text: confirmDialog.pending ? confirmDialog.pending.continueLabel : ""
+                            objectName: "defaultBranchAbort"
+                            text: qsTr("Abort")
                             onClicked: Shell.dispatch("git.defaultBranch", {
-                                choice: "continue"
+                                choice: "abort"
                             })
                         }
                     }
@@ -499,7 +515,8 @@ Item {
             // qmllint disable Quick.layout-positioning
             x: Math.round((parent.width - width * scale) / 2)
             y: Math.round((parent.height - height * scale) / 2)
-            width: 460
+            // A phone's window is narrower than the dialog.
+            width: Math.min(460, parent.width / scale - 2 * Theme.space.md)
             // qmllint enable Quick.layout-positioning
             modal: true
             padding: 16

@@ -572,6 +572,8 @@ export const ShellGitState = Schema.Struct({
       description: Schema.String,
       continueLabel: Schema.String,
       featureBranchLabel: Schema.String,
+      /** Why the feature-branch choice is off (nothing to commit, or the action commits nothing); null when it runs. */
+      featureBranchUnavailableReason: Schema.NullOr(Schema.String),
     }),
   ),
   /** Why git is unavailable for a checkout the MC cannot reach (a linked thread's). */

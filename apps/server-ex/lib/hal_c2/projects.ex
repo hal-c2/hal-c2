@@ -530,7 +530,7 @@ defmodule HalC2.Projects do
       with %{"isRepo" => true, "isDefaultRef" => true, "hasWorkingTreeChanges" => false} <-
              local,
            %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
-             HalC2.Vcs.remote_status(root, fetch: true),
+             HalC2.Vcs.remote_status(root, fetch: true, fetch_wait: :infinity),
            {:error, error} <- HalC2.Vcs.pull(%{"cwd" => root}) do
         require Logger
         Logger.warning("automatic pull of #{root} failed: #{inspect(error)}")

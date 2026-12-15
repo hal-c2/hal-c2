@@ -69,6 +69,7 @@ mod page;
 mod palette;
 mod palette_search_prop;
 mod panel;
+mod panel_bodies;
 mod plan;
 mod plan_save_parity_prop;
 mod plugin;

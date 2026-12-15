@@ -125,6 +125,8 @@ export const GitRunStackedActionInput = Schema.Struct({
   filePaths: Schema.optional(
     Schema.Array(TrimmedNonEmptyStringSchema).check(Schema.isMinLength(1)),
   ),
+  /** Push to this remote instead of the branch's own, and track the branch there from now on. */
+  remoteName: Schema.optional(TrimmedNonEmptyStringSchema),
   /** The thread the action runs beside; a pull request it creates is linked to it. */
   threadId: Schema.optional(ThreadId),
   projectId: Schema.optional(ProjectId),

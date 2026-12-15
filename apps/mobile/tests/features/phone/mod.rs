@@ -14,6 +14,7 @@ mod composer_phone;
 mod connection;
 mod files;
 mod flows;
+mod git;
 mod home;
 pub mod maintenance;
 pub mod notifications;
@@ -52,6 +53,7 @@ pub fn register(steps: &mut Steps) {
     approvals::register(steps);
     files::register(steps);
     flows::register(steps);
+    git::register(steps);
     pairing::register(steps);
     notifications::register(steps);
     home::register(steps);
