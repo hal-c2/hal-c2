@@ -4,6 +4,7 @@
 #   packages/contracts/src/space.ts (space.search, space.page.links, space.links.dead)
 #   apps/server-ex/lib/hal_c2/space/search.ex and apps/server-ex/lib/hal_c2/space/links.ex
 #   apps/server-ex/lib/hal_c2/space/markdown.ex (a subpage is written `[Title](#pageId)`)
+#   packages/qml/HalC2/Mobile/SpacePageView.qml (keepRevealed, keepEditingInView)
 
 Feature: Searching a Space and following its links
   Search finds a Space's live pages by their title and their blocks' text. A page links to
@@ -162,6 +163,19 @@ Feature: Searching a Space and following its links
   # space.search.focus (mod+alt+shift+f) and space.links.open (mod+alt+shift+l). The terminal
   # client has the same as palette entries and chords (apps/tui/src/keymap.ts); the phone has
   # neither a palette nor keys.
+  # The phone's keyboard shrinks the page; the desktop has no such resize.
+  @mobile
+  Rule: The phone keeps the block being edited in view over a search hit's mark
+
+    Scenario: Editing a block while a search hit is marked keeps the edited block in view
+      Given the page "Runbook" has 30 paragraphs and then reads "Unique sentinel block at the bottom."
+      When the user searches the Space for "sentinel"
+      And the user opens the search result "Runbook"
+      Then the block "Unique sentinel block at the bottom." is in view and marked
+      When the user starts editing the block "Paragraph 24"
+      And the keyboard comes up
+      Then the block "Paragraph 24" is in view
+
   @desktop
   Rule: The user searches the Space and opens a page's links from the command palette and the keyboard
 

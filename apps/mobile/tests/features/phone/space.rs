@@ -258,6 +258,54 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // The page's own list, whose rows are the blocks (SpacePageView).
+    steps.surface_step(
+        &format!("the user starts editing the block {Q}"),
+        |world, c, _| {
+            let brick = crate::surface::space_page(world)?
+                .ok_or_else(|| crate::harness::Failure("no phone Space page is shown".into()))?;
+            let drawn = brick.item(world, &format!("spaceBlockText:{}", c[0]))?;
+            let (x, y) = brick.at(world, drawn, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            let row = brick.item(world, &format!("spaceBlock:{}", c[0]))?;
+            world.wait_for_with(
+                move |w| brick.flag(w, row, "editing"),
+                |_| "the block to take the keyboard".to_owned(),
+            )
+        },
+    );
+    // The soft keyboard takes the lower half of the window, in the steps
+    // a keyboard slides up in.
+    steps.surface_step("the keyboard comes up", |world, _, _| {
+        let (width, height) = crate::phone::PHONE;
+        for fraction in [0.85, 0.7, 0.55] {
+            world.resize(width, height * fraction)?;
+        }
+        Ok(())
+    });
+    steps.surface_step(&format!("the block {Q} is in view"), |world, c, _| {
+        let brick = crate::surface::space_page(world)?
+            .ok_or_else(|| crate::harness::Failure("no phone Space page is shown".into()))?;
+        let name = format!("spaceBlock:{}", c[0]);
+        world.wait_for_with(
+            move |w| {
+                let (Ok(Some(list)), Ok(Some(block))) =
+                    (brick.find(w, "spaceBlocks"), brick.find(w, &name))
+                else {
+                    return false;
+                };
+                let (Ok((_, top)), Ok((_, bottom)), Ok((_, mid))) = (
+                    brick.at(w, list, 0.5, 0.0),
+                    brick.at(w, list, 0.5, 1.0),
+                    brick.at(w, block, 0.5, 0.5),
+                ) else {
+                    return false;
+                };
+                mid >= top && mid <= bottom
+            },
+            |_| "the block to be in view".to_owned(),
+        )
+    });
     steps.surface_step(
         "only the wikilink outside the code is drawn as a link",
         |world, _, _| {
