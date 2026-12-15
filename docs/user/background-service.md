@@ -40,6 +40,23 @@ turn interrupted. A restart does interrupt terminals and remote clients, and
 `<mc> uninstall` stops the agents too. Follow [Updating HAL-C2](./updating.md) to
 match a remote client's version.
 
+## Drive threads from a script
+
+With the MC running, scripts and terminals on the same machine can start and follow
+threads. Run these in a folder of one of your projects:
+
+| Task                                  | Command                                  |
+| ------------------------------------- | ---------------------------------------- |
+| Start a thread and print its id       | `<mc> thread start "Find the slow test"` |
+| Queue a message behind a running turn | `<mc> thread send <id> "Now fix it"`     |
+| Wait for the thread's run to end      | `<mc> thread wait <id>`                  |
+
+A started thread uses the project's default model and mode, never more than the
+access `start` is given: `--access supervised`, `auto-accept` or `full` (the default).
+`wait` prints the reply and exits 0, prints the error and exits 1 when the run failed
+or was stopped, and exits 2 when the thread waits for your answer. Each command signs
+in for its own length only.
+
 ## Platform support
 
 Linux needs systemd user services. Setup enables lingering so HAL-C2 starts at

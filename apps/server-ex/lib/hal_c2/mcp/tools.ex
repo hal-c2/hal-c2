@@ -28,6 +28,15 @@ defmodule HalC2.Mcp.Tools do
   ]
 
   @delegation ~w(delegate_task task_status task_cancel)
+
+  # What an agent outside any thread (`HalC2.Mcp.outside/2`) may call: the tools that
+  # name the threads and projects they act on. The rest act as the calling thread.
+  @outside ~w(hal_c2_thread_list hal_c2_thread_read hal_c2_thread_send hal_c2_thread_wait
+              hal_c2_thread_interrupt hal_c2_thread_search hal_c2_thread_launch
+              hal_c2_environment_read hal_c2_project_list hal_c2_project_read
+              list_scheduled_tasks run_scheduled_task_now orchestrator_capabilities
+              hal_c2_page_list hal_c2_page_read hal_c2_page_search hal_c2_page_links
+              hal_c2_space_dead_links)
   @preview HalC2.Mcp.Preview.names()
   @devices HalC2.Mcp.Devices.names()
 
@@ -65,6 +74,23 @@ defmodule HalC2.Mcp.Tools do
         do: "mcp__hal-c2__" <> name
   end
 
+  @doc """
+  The advertised tools as an agent outside any thread sees them: those that act as the
+  calling thread say in their description that they need one.
+  """
+  def list_outside do
+    for tool <- list() do
+      if tool["name"] in @outside,
+        do: tool,
+        else: Map.update!(tool, "description", &(needs_thread(tool["name"]) <> " " <> &1))
+    end
+  end
+
+  defp needs_thread(name),
+    do:
+      "Needs a calling thread: #{name} acts as the thread whose agent calls it, and " <>
+        "an agent outside any thread has none."
+
   @doc "The advertised tools (MCP `tools/list`)."
   def list do
     names =
@@ -95,6 +121,35 @@ defmodule HalC2.Mcp.Tools do
   end
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
+  # An agent outside any thread acts as no thread: it reaches the tools that name what
+  # they act on, and each thread in their results carries a link it can open.
+  def call(name, args, %{thread_id: nil} = caller) do
+    known? = Enum.any?(list(), &(&1["name"] == name))
+
+    cond do
+      name == "hal_c2_thread_list" and caller.project_id == nil and
+        not is_binary(args["projectId"]) and args["allProjects"] != true ->
+        {:error, "project_required",
+         "This agent runs outside any thread, so it has no project of its own: name one " <>
+           "with projectId (hal_c2_project_list lists them), or pass allProjects: true " <>
+           "for the threads of every project."}
+
+      name in @outside ->
+        with {:ok, result} <-
+               (case area(name) do
+                  nil -> {:error, "capability_denied", "#{name} is not available on this MC."}
+                  area -> area.run(name, args, Map.put(caller, :row, outside_row(caller)))
+                end),
+             do: {:ok, with_urls(result)}
+
+      known? ->
+        {:error, "thread_required", needs_thread(name)}
+
+      true ->
+        {:error, "capability_denied", "#{name} is not available on this MC."}
+    end
+  end
+
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
   def call("delegate_task", args, caller) do
     with {:ok, me} <- caller_row(caller),
@@ -130,14 +185,49 @@ defmodule HalC2.Mcp.Tools do
     do: HalC2.Mcp.Devices.call(name, args, caller)
 
   def call(name, args, caller) do
-    area = if name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools()))
-
-    if area do
+    if area = area(name) do
       with {:ok, me} <- caller_row(caller), do: area.run(name, args, Map.put(caller, :row, me))
     else
       {:error, "capability_denied", "#{name} is not available on this MC."}
     end
   end
+
+  defp area(name),
+    do: if(name in @implemented, do: __MODULE__, else: Enum.find(@areas, &(name in &1.tools())))
+
+  @doc """
+  The row an agent outside any thread acts as: no thread of its own, its credential's
+  project (or none), and its access ceiling as its modes, so the access checks the
+  tools share hold it to what it was approved for.
+  """
+  def outside_row(caller) do
+    %{
+      "id" => nil,
+      "projectId" => caller.project_id,
+      "runtimeMode" => caller.access,
+      "interactionMode" => "default",
+      "archivedAt" => nil,
+      "providerInstanceId" => nil
+    }
+  end
+
+  @doc "Whether `caller` is an agent outside any thread (`HalC2.Mcp.outside/2`)."
+  def outside?(caller), do: Map.get(caller, :thread_id, :thread) == nil
+
+  @doc """
+  The link that opens thread `id` in a HAL-C2 client, as a plain URL: what an agent
+  outside HAL-C2 can open or hand to its user (`thread_link/2` is the Markdown link the
+  clients draw).
+  """
+  def thread_url(id), do: "hal-c2://thread/#{HalC2.Environment.id()}/#{id}"
+
+  # Each thread in a result, wherever it sits, with the URL that opens it.
+  defp with_urls(%{"threadId" => id} = map) when is_binary(id),
+    do: map |> Map.new(fn {k, v} -> {k, with_urls(v)} end) |> Map.put("threadUrl", thread_url(id))
+
+  defp with_urls(%{} = map), do: Map.new(map, fn {k, v} -> {k, with_urls(v)} end)
+  defp with_urls(list) when is_list(list), do: Enum.map(list, &with_urls/1)
+  defp with_urls(other), do: other
 
   # --- threads ---------------------------------------------------------------------
 
@@ -301,7 +391,7 @@ defmodule HalC2.Mcp.Tools do
           )
         )
 
-      if last_answer_id != nil and answer_read? do
+      if me["id"] != nil and last_answer_id != nil and answer_read? do
         observed =
           me["id"]
           |> stream()
@@ -350,19 +440,32 @@ defmodule HalC2.Mcp.Tools do
     with {:ok, row} <- project_thread(me, args["threadId"]),
          :here <- on_owner(row, "hal_c2_thread_wait", args, caller) do
       timeout = wait_limit(args["timeoutMs"], caller)
-      {run, timed_out} = wait(row["id"], args["runId"], timeout)
+      {run, timed_out, request} = wait(row["id"], args["runId"], timeout)
 
-      result = %{
-        "threadId" => row["id"],
-        "runId" => run && run["id"],
-        "status" => (run && run["status"]) || "idle",
-        "timedOut" => timed_out
-      }
+      result =
+        %{
+          "threadId" => row["id"],
+          "runId" => run && run["id"],
+          "status" => (run && run["status"]) || "idle",
+          "timedOut" => timed_out
+        }
+        |> then(&if(run["failure"], do: Map.put(&1, "failure", run["failure"]), else: &1))
+        |> then(
+          &if(request,
+            do:
+              Map.put(&1, "pendingRequest", %{
+                "requestId" => request["id"],
+                "kind" => request["kind"]
+              }),
+            else: &1
+          )
+        )
 
       # Waiting on a task of the caller's that works on: its completion wakes the caller.
-      if timed_out and HalC2.Orchestration.Delegation.working_task?(me["id"], row["id"]),
-        do: {:ok, Map.put(result, "next", HalC2.Orchestration.Delegation.running_next())},
-        else: {:ok, result}
+      if timed_out and me["id"] != nil and
+           HalC2.Orchestration.Delegation.working_task?(me["id"], row["id"]),
+         do: {:ok, Map.put(result, "next", HalC2.Orchestration.Delegation.running_next())},
+         else: {:ok, result}
     end
   end
 
@@ -404,7 +507,7 @@ defmodule HalC2.Mcp.Tools do
            "matches" =>
              for(
                match <- matches,
-               me == nil or match["projectId"] == me["projectId"],
+               me == nil or me["projectId"] == nil or match["projectId"] == me["projectId"],
                do: Map.put(match, "threadLink", link_to(match["threadId"]))
              )
          }}
@@ -570,7 +673,14 @@ defmodule HalC2.Mcp.Tools do
       case HalC2.ScheduledTasks.run_now(%{"id" => id}) do
         {:ok, %{"task" => task}} ->
           {:ok,
-           Map.take(task, ~w(threadId lastRunStatus runCount nextRunAt)) |> Map.put("taskId", id)}
+           Map.take(task, ~w(threadId lastRunStatus runCount nextRunAt))
+           |> Map.put("taskId", id)
+           |> then(
+             &if(is_binary(&1["threadId"]),
+               do: Map.put(&1, "threadLink", link_to(&1["threadId"])),
+               else: &1
+             )
+           )}
 
         {:error, %{"message" => message}} ->
           {:error, "orchestration_error", message}
@@ -624,7 +734,16 @@ defmodule HalC2.Mcp.Tools do
   end
 
   @doc "A thread of the caller's project (the caller itself for nil), as its sidebar row."
+  def project_thread(%{"id" => nil}, nil), do: no_own_thread()
   def project_thread(me, nil), do: {:ok, me}
+
+  # An outside caller with no project of its own reaches any project's threads.
+  def project_thread(%{"id" => nil, "projectId" => nil}, id) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"deletedAt" => nil} = row} -> {:ok, row}
+      _ -> {:error, "thread_not_found", "The thread was not found."}
+    end
+  end
 
   def project_thread(%{"projectId" => project}, id) do
     case HalC2.Shell.row(node(), id) do
@@ -636,6 +755,11 @@ defmodule HalC2.Mcp.Tools do
          "The thread was not found in the calling project." <> did_you_mean(id)}
     end
   end
+
+  defp no_own_thread,
+    do:
+      {:error, "invalid_request",
+       "Name the thread with threadId: this agent runs outside any thread, so it has none of its own."}
 
   # The environment tools act on this MC's preferences, so a credential another
   # environment issued — its stamp names a different environment id — is refused
@@ -660,6 +784,7 @@ defmodule HalC2.Mcp.Tools do
   finds, `hal_c2_thread_read` and `hal_c2_thread_organize` reach. The caller's
   project is only the default the list starts from, as upstream (#26442).
   """
+  def mc_thread(%{"id" => nil}, nil), do: no_own_thread()
   def mc_thread(me, nil), do: {:ok, me}
 
   def mc_thread(_me, id) do
@@ -711,6 +836,8 @@ defmodule HalC2.Mcp.Tools do
   the caller's provider instance and in the thread's current provider session.
   Delegating checks its own parent run (`HalC2.Orchestration.Delegation`).
   """
+  def live(%{row: %{"id" => nil}}), do: :ok
+
   def live(%{row: me, instance: instance}) do
     state = stream(me["id"])
     runs = StreamState.list(state, "run")
@@ -830,6 +957,9 @@ defmodule HalC2.Mcp.Tools do
   end
 
   defp rank(mode), do: Map.get(@runtime_ranks, mode, 3)
+
+  @doc "Runtime mode `mode`, or `ceiling` where `mode` is broader."
+  def clamp_mode(mode, ceiling), do: if(rank(mode) > rank(ceiling), do: ceiling, else: mode)
 
   defp own_task(me, id) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
@@ -1505,8 +1635,11 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  # Ends when the run finishes, the deadline passes, or the run stops on a request only
+  # the user can answer: `{run, timed_out, pending_request}`.
   defp wait_loop(thread_id, run_id, deadline) do
-    runs = StreamState.list(stream(thread_id), "run")
+    state = stream(thread_id)
+    runs = StreamState.list(state, "run")
 
     run =
       if run_id,
@@ -1515,12 +1648,18 @@ defmodule HalC2.Mcp.Tools do
 
     left = deadline - System.monotonic_time(:millisecond)
 
+    request =
+      run && Enum.find(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+
     cond do
       run == nil or run["status"] in @finished ->
-        {run, false}
+        {run, false, nil}
+
+      request != nil ->
+        {run, false, request}
 
       left <= 0 ->
-        {run, true}
+        {run, true, nil}
 
       true ->
         receive do

@@ -294,11 +294,10 @@ Feature: Agents working with threads through MCP tools
     Then a new thread is created by an agent through MCP with the caller's model and modes
     And its first turn starts with that message
 
-  # Needs a maintainer decision on how an agent outside any thread authenticates and what access it is
-  # approved for: hal-c2/hal-c2#1235 (this scenario and the next).
   # Upstream #22732: a launch from outside any thread ignored the model saved in settings and
-  # always took the caller's full access.
-  @backlog @mc @priority-high
+  # always took the caller's full access. An agent outside any thread signs in with a credential
+  # bound to one project and an approved access (hal-c2/hal-c2#1235).
+  @mc @priority-high
   Scenario: A thread launched from outside any thread starts with the project's defaults
     Given the project "demo" defaults to the model "gpt-5.5" in Supervised mode
     And an agent outside HAL-C2 is signed in with Full access approved
@@ -306,7 +305,7 @@ Feature: Agents working with threads through MCP tools
     Then the thread starts with "gpt-5.5" in Supervised mode
 
   # Upstream #22732: the defaults never go past what the outside caller was approved for.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A thread launched from outside any thread stays within the caller's approved access
     Given the project "demo" defaults to Full access
     And an agent outside HAL-C2 is signed in with Supervised access approved
@@ -315,7 +314,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #22732: scripts and terminals drive threads with the same thread tools, signed in
   # for the length of one command.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A thread is started and messaged from the terminal
     Given the MC is running and the terminal is in a folder of the project "demo"
     When the user starts a thread there from the terminal with "Find why the tests are slow"
@@ -324,7 +323,7 @@ Feature: Agents working with threads through MCP tools
     And the terminal's sign-in is revoked when each command ends
 
   # Upstream #22732: waiting reports that run's own outcome in the exit status.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Waiting on a thread from the terminal exits by how its run ended
     Given the user sent a message to a thread from the terminal and waits for it
     When that run <ends>
@@ -631,7 +630,7 @@ Feature: Agents working with threads through MCP tools
   # Upstream #26642: an agent outside the app got a thread token only the app could draw; it now
   # gets a link it can open. Upstream's is a web URL; HAL-C2 has no web client, so the link opens
   # the thread in a HAL-C2 client. Agents inside HAL-C2 keep the thread link the clients draw.
-  @backlog @mc
+  @mc
   Scenario Outline: An agent outside HAL-C2 gets thread links it can open
     Given an agent outside HAL-C2 is signed in to the MC's server
     When it <calls>
@@ -857,7 +856,7 @@ Feature: Agents working with threads through MCP tools
       | sends "go on" to "t2"                  |
   # Upstream #26525: an agent outside any thread saw tools that only work for a thread and
   # failed on them unexplained, and listing threads without a project gave no way forward.
-  @backlog @mc
+  @mc
   Scenario: An agent outside any thread is told which tools need a thread and how to list threads
     Given an agent outside HAL-C2 is signed in to the MC
     When it lists threads without naming a project

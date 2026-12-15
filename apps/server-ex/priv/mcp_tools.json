@@ -3313,7 +3313,7 @@
   },
   {
     "name": "hal_c2_thread_list",
-    "description": "List HAL-C2 threads newest first: the calling thread's project, another project named by projectId (an unknown one fails with invalid_request), or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor: pages hold 10 threads unless limit asks for more, up to 100 (a larger limit reads 100). A thread whose turn ended while it waits on background work is listed as waiting. Tasks delegated here from a linked environment are left out. It takes no arguments other than its own; any other fails with invalid_request. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
+    "description": "List HAL-C2 threads newest first: the calling thread's project, another project named by projectId (an unknown one fails with invalid_request; an agent outside any thread must name one or pass allProjects), or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor: pages hold 10 threads unless limit asks for more, up to 100 (a larger limit reads 100). A thread whose turn ended while it waits on background work is listed as waiting. Tasks delegated here from a linked environment are left out. It takes no arguments other than its own; any other fails with invalid_request. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3388,6 +3388,17 @@
           "anyOf": [
             {
               "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
             },
             {
               "type": "null"

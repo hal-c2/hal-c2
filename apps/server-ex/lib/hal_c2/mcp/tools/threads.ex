@@ -45,8 +45,16 @@ defmodule HalC2.Mcp.Tools.Threads do
     project_id = args["projectId"] || me["projectId"]
 
     with :ok <- live(caller),
+         # An agent outside any thread is held to its access ceiling instead.
          :ok <-
-           unrestricted(caller, "Project launches require a full-access/default calling thread."),
+           if(me["id"] == nil,
+             do: :ok,
+             else:
+               unrestricted(
+                 caller,
+                 "Project launches require a full-access/default calling thread."
+               )
+           ),
          :ok <-
            if(Enum.all?(attachments, &pending?/1),
              do: :ok,
@@ -56,14 +64,13 @@ defmodule HalC2.Mcp.Tools.Threads do
            ),
          %{} = project <-
            project_row(project_id) || {:error, "invalid_request", "The project was not found."},
-         selection = args["modelSelection"] || me["modelSelection"],
-         {:ok, runtime_mode} <-
-           offered(args["runtimeMode"] || me["runtimeMode"], args["runtimeMode"], selection),
+         {selection, runtime_mode, interaction_mode} = launch_modes(me, project, args),
+         {:ok, runtime_mode} <- offered(runtime_mode, args["runtimeMode"], selection),
          # A request key names the thread, so a retry after a lost reply finds it, and is
          # answered with it without the checks only a new launch needs.
          id =
            if(key = args["clientRequestId"],
-             do: "thread:mcp:#{me["id"]}:launch:#{key}",
+             do: "thread:mcp:#{me["id"] || "outside"}:launch:#{key}",
              else: command_id()
            ),
          retry? = args["clientRequestId"] != nil and thread(id) != nil,
@@ -77,7 +84,7 @@ defmodule HalC2.Mcp.Tools.Threads do
         "title" => args["title"],
         "modelSelection" => selection,
         "runtimeMode" => runtime_mode,
-        "interactionMode" => args["interactionMode"] || me["interactionMode"],
+        "interactionMode" => interaction_mode,
         "workspaceStrategy" => strategy,
         "createdBy" => "agent",
         "creationSource" => "mcp"
@@ -941,4 +948,27 @@ defmodule HalC2.Mcp.Tools.Threads do
   defp refusal(%{"message" => message}) when is_binary(message), do: message
   defp refusal(message) when is_binary(message), do: message
   defp refusal(other), do: inspect(other)
+
+  # What a launch runs on: what it names, else the calling thread's. A caller outside any
+  # thread has none, so the project's defaults stand in, never past its access ceiling
+  # (its row's runtime mode, `HalC2.Mcp.Tools.outside_row/1`).
+  defp launch_modes(%{"id" => nil} = me, project, args) do
+    defaults = HalC2.Orchestration.NewThread.defaults(project)
+
+    runtime =
+      if args["runtimeMode"] in [nil, "inherit"],
+        do: defaults["runtimeMode"],
+        else: args["runtimeMode"]
+
+    interaction =
+      if args["interactionMode"] in [nil, "inherit"], do: "default", else: args["interactionMode"]
+
+    {args["modelSelection"] || defaults["modelSelection"],
+     HalC2.Mcp.Tools.clamp_mode(runtime, me["runtimeMode"]), interaction}
+  end
+
+  defp launch_modes(me, _project, args),
+    do:
+      {args["modelSelection"] || me["modelSelection"], args["runtimeMode"] || me["runtimeMode"],
+       args["interactionMode"] || me["interactionMode"]}
 end

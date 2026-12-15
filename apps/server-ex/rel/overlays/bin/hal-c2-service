@@ -15,13 +15,14 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # of T3 Code or an older HAL-C2 on this machine to import (`HalC2.Import.Picker`);
 # `hal-c2-service doctor` checks and repairs a stopped MC's store (`HalC2.Doctor`).
 # `hal-c2-service project ...` adds, renames, removes and lists projects
-# (`HalC2.ProjectCommand`).
+# (`HalC2.ProjectCommand`). `hal-c2-service thread start|send|wait` drives the running
+# MC's threads from a terminal (`HalC2.ThreadCommand`).
 # `hal-c2-service openshell ...` installs and manages the OpenShell gateway review
 # sandboxes run in (`HalC2.OpenShell.Command`).
 # `--home-dir <dir>` and `--base-dir <dir>` choose the MC's home for a start and for
 # `install|status|restart|uninstall`; the release script reads them
 # (bin/hal-c2-data-dir), and an installed service keeps them.
-usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
+usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|thread|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
 case "${1:-}" in
   -h | --help)
     cat <<EOF
@@ -40,6 +41,7 @@ EOF
   install | status | restart | uninstall) exec "$here/hal_c2" eval "HalC2.Service.main(System.argv())" "$@" ;;
   cluster) shift && exec "$here/hal_c2" eval "HalC2.Cluster.Command.main(System.argv())" "$@" ;;
   pair) shift && exec "$here/hal_c2" eval "HalC2.Pair.main(System.argv())" "$@" ;;
+  thread) shift && exec "$here/hal_c2" eval "HalC2.ThreadCommand.main(System.argv())" "$@" ;;
   threads) shift && exec "$here/hal_c2" eval "HalC2.Import.Picker.main(System.argv())" "$@" ;;
   project) shift && exec "$here/hal_c2" eval "HalC2.ProjectCommand.main(System.argv())" "$@" ;;
   doctor) shift && exec "$here/hal_c2" eval "HalC2.Doctor.main(System.argv())" "$@" ;;
