@@ -228,182 +228,189 @@ ColumnLayout {
                 view.applyReveal();
         }
 
-        header: ColumnLayout {
+        header: Item {
             width: ListView.view.width
-            spacing: 0
+            implicitHeight: pageHeader.implicitHeight
 
-            Label {
-                objectName: "spacePageSource"
-                Layout.fillWidth: true
-                Layout.margins: 16
-                Layout.bottomMargin: 4
-                visible: (view.page.sourceThreadId ?? "") !== ""
-                wrapMode: Text.Wrap
-                text: qsTr("Made from the thread “%1”").arg(view.page.sourceThreadTitle ?? "")
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(13 * Theme.fontScale)
-            }
-
-            // The project file the page is: where it is, and that it is gone or won over an edit.
             ColumnLayout {
-                objectName: "spacePageFile"
-                Layout.fillWidth: true
-                Layout.margins: 16
-                Layout.bottomMargin: 4
-                visible: (view.file.path ?? "") !== ""
-                spacing: 4
+                id: pageHeader
+
+                width: parent.width
+                spacing: 0
 
                 Label {
-                    objectName: "spacePageFilePath"
+                    objectName: "spacePageSource"
                     Layout.fillWidth: true
-                    elide: Text.ElideMiddle
-                    text: qsTr("The file %1 of %2").arg(view.file.path ?? "").arg(view.file.projectTitle ?? "")
+                    Layout.margins: 16
+                    Layout.bottomMargin: 4
+                    visible: (view.page.sourceThreadId ?? "") !== ""
+                    wrapMode: Text.Wrap
+                    text: qsTr("Made from the thread “%1”").arg(view.page.sourceThreadTitle ?? "")
                     color: Theme.palette.color("textMuted", "#a1a1aa")
                     font.pixelSize: Math.round(13 * Theme.fontScale)
                 }
 
-                Label {
-                    objectName: "spacePageFileGone"
+                // The project file the page is: where it is, and that it is gone or won over an edit.
+                ColumnLayout {
+                    objectName: "spacePageFile"
                     Layout.fillWidth: true
-                    visible: view.file.missing === true
-                    wrapMode: Text.Wrap
-                    text: view.file.unwritten === true
-                        ? qsTr("The file is gone, and edits made since are on the page only. If the file comes back, it wins, and those edits stay in the page's history.")
-                        : qsTr("The file is gone. The page keeps what it last said, and if the file comes back, it wins.")
-                    color: Theme.palette.color("warning", "#f59e0b")
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
-                }
-
-                Label {
-                    objectName: "spacePageFileConflict"
-                    Layout.fillWidth: true
-                    visible: (view.file.conflictAt ?? "") !== ""
-                    wrapMode: Text.Wrap
-                    text: qsTr("The file changed while you were editing, and the page now shows the file. Your edit is in the page's history.")
-                    color: Theme.palette.color("warning", "#f59e0b")
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
-                }
-
-                Flow {
-                    Layout.fillWidth: true
+                    Layout.margins: 16
+                    Layout.bottomMargin: 4
+                    visible: (view.file.path ?? "") !== ""
                     spacing: 4
 
-                    MobileButton {
-                        objectName: "spacePageFileShow"
-                        subtle: true
-                        visible: view.file.missing !== true
-                        text: qsTr("Show file")
-                        onClicked: Shell.dispatch("space.page.showFile", { pageId: Spaces.pageId })
+                    Label {
+                        objectName: "spacePageFilePath"
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        text: qsTr("The file %1 of %2").arg(view.file.path ?? "").arg(view.file.projectTitle ?? "")
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
                     }
 
-                    MobileButton {
-                        objectName: "spacePageFileHistory"
-                        subtle: true
+                    Label {
+                        objectName: "spacePageFileGone"
+                        Layout.fillWidth: true
+                        visible: view.file.missing === true
+                        wrapMode: Text.Wrap
+                        text: view.file.unwritten === true
+                            ? qsTr("The file is gone, and edits made since are on the page only. If the file comes back, it wins, and those edits stay in the page's history.")
+                            : qsTr("The file is gone. The page keeps what it last said, and if the file comes back, it wins.")
+                        color: Theme.palette.color("warning", "#f59e0b")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                    }
+
+                    Label {
+                        objectName: "spacePageFileConflict"
+                        Layout.fillWidth: true
                         visible: (view.file.conflictAt ?? "") !== ""
-                        text: qsTr("History")
-                        onClicked: view.screen.showHistory(Spaces.pageId)
+                        wrapMode: Text.Wrap
+                        text: qsTr("The file changed while you were editing, and the page now shows the file. Your edit is in the page's history.")
+                        color: Theme.palette.color("warning", "#f59e0b")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        MobileButton {
+                            objectName: "spacePageFileShow"
+                            subtle: true
+                            visible: view.file.missing !== true
+                            text: qsTr("Show file")
+                            onClicked: Shell.dispatch("space.page.showFile", { pageId: Spaces.pageId })
+                        }
+
+                        MobileButton {
+                            objectName: "spacePageFileHistory"
+                            subtle: true
+                            visible: (view.file.conflictAt ?? "") !== ""
+                            text: qsTr("History")
+                            onClicked: view.screen.showHistory(Spaces.pageId)
+                        }
                     }
                 }
-            }
 
-            SpaceAgentStrip {
-                Layout.fillWidth: true
-                Layout.margins: 16
-                Layout.bottomMargin: 4
-                buttonHeight: 44
-                onHistoryRequested: view.screen.showHistory(Spaces.pageId)
-            }
-
-            Label {
-                objectName: "spaceTrashedNotice"
-                Layout.fillWidth: true
-                Layout.margins: 16
-                Layout.bottomMargin: 4
-                visible: view.trashed
-                wrapMode: Text.Wrap
-                text: qsTr("This page is in the trash. Restore it to edit it.")
-                color: Theme.palette.color("error", "#ef4444")
-                font.pixelSize: Math.round(13 * Theme.fontScale)
-            }
-
-            // Its actions are in the page's menu, a finger wide.
-            SpacePageUpdate {
-                Layout.fillWidth: true
-                Layout.margins: 12
-                Layout.bottomMargin: 4
-                actions: false
-            }
-
-            // The page's site: where it is, whether it is behind the page, and the ways on and back.
-            ColumnLayout {
-                objectName: "spaceSiteNotice"
-                Layout.fillWidth: true
-                Layout.margins: 16
-                Layout.bottomMargin: 4
-                visible: view.siteUrl !== ""
-                spacing: 4
+                SpaceAgentStrip {
+                    Layout.fillWidth: true
+                    Layout.margins: 16
+                    Layout.bottomMargin: 4
+                    buttonHeight: 44
+                    onHistoryRequested: view.screen.showHistory(Spaces.pageId)
+                }
 
                 Label {
-                    objectName: "spaceSiteStatus"
+                    objectName: "spaceTrashedNotice"
                     Layout.fillWidth: true
+                    Layout.margins: 16
+                    Layout.bottomMargin: 4
+                    visible: view.trashed
                     wrapMode: Text.Wrap
-                    text: view.site.behind === true
-                        ? qsTr("Published. This page has changes the site does not show until you publish again.")
-                        : qsTr("Published. The site shows this page as it is now.")
-                    color: Theme.palette.color("text", "#e4e4e7")
+                    text: qsTr("This page is in the trash. Restore it to edit it.")
+                    color: Theme.palette.color("error", "#ef4444")
                     font.pixelSize: Math.round(13 * Theme.fontScale)
                 }
 
-                Label {
-                    objectName: "spaceSiteLink"
+                // Its actions are in the page's menu, a finger wide.
+                SpacePageUpdate {
                     Layout.fillWidth: true
-                    elide: Text.ElideMiddle
-                    text: view.siteUrl
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
+                    Layout.margins: 12
+                    Layout.bottomMargin: 4
+                    actions: false
                 }
 
-                Label {
-                    objectName: "spaceSiteLocalOnly"
+                // The page's site: where it is, whether it is behind the page, and the ways on and back.
+                ColumnLayout {
+                    objectName: "spaceSiteNotice"
                     Layout.fillWidth: true
-                    visible: view.site.localOnly === true
-                    wrapMode: Text.Wrap
-                    text: qsTr("Only this machine can open this link: the MC listens on loopback.")
-                    color: Theme.palette.color("textMuted", "#a1a1aa")
-                    font.pixelSize: Math.round(13 * Theme.fontScale)
-                }
-
-                Flow {
-                    Layout.fillWidth: true
+                    Layout.margins: 16
+                    Layout.bottomMargin: 4
+                    visible: view.siteUrl !== ""
                     spacing: 4
 
-                    MobileButton {
-                        objectName: "spaceSiteCopy"
-                        subtle: true
-                        text: qsTr("Copy link")
-                        onClicked: Shell.dispatch("space.page.copySiteLink", { pageId: Spaces.pageId })
+                    Label {
+                        objectName: "spaceSiteStatus"
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: view.site.behind === true
+                            ? qsTr("Published. This page has changes the site does not show until you publish again.")
+                            : qsTr("Published. The site shows this page as it is now.")
+                        color: Theme.palette.color("text", "#e4e4e7")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
                     }
 
-                    MobileButton {
-                        objectName: "spaceSiteRepublish"
-                        subtle: true
-                        text: qsTr("Publish again")
-                        onClicked: Shell.dispatch("space.page.publish", { pageId: Spaces.pageId })
+                    Label {
+                        objectName: "spaceSiteLink"
+                        Layout.fillWidth: true
+                        elide: Text.ElideMiddle
+                        text: view.siteUrl
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
                     }
 
-                    MobileButton {
-                        objectName: "spaceSiteUnpublish"
-                        subtle: true
-                        text: qsTr("Unpublish")
-                        onClicked: Shell.dispatch("space.page.unpublish", { pageId: Spaces.pageId })
-                    }
-
-                    MobileButton {
-                        objectName: "spaceSiteTailscale"
+                    Label {
+                        objectName: "spaceSiteLocalOnly"
+                        Layout.fillWidth: true
                         visible: view.site.localOnly === true
-                        subtle: true
-                        text: qsTr("Publish over Tailscale")
-                        onClicked: Shell.dispatch("space.page.publish", { pageId: Spaces.pageId, tailscale: true })
+                        wrapMode: Text.Wrap
+                        text: qsTr("Only this machine can open this link: the MC listens on loopback.")
+                        color: Theme.palette.color("textMuted", "#a1a1aa")
+                        font.pixelSize: Math.round(13 * Theme.fontScale)
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        MobileButton {
+                            objectName: "spaceSiteCopy"
+                            subtle: true
+                            text: qsTr("Copy link")
+                            onClicked: Shell.dispatch("space.page.copySiteLink", { pageId: Spaces.pageId })
+                        }
+
+                        MobileButton {
+                            objectName: "spaceSiteRepublish"
+                            subtle: true
+                            text: qsTr("Publish again")
+                            onClicked: Shell.dispatch("space.page.publish", { pageId: Spaces.pageId })
+                        }
+
+                        MobileButton {
+                            objectName: "spaceSiteUnpublish"
+                            subtle: true
+                            text: qsTr("Unpublish")
+                            onClicked: Shell.dispatch("space.page.unpublish", { pageId: Spaces.pageId })
+                        }
+
+                        MobileButton {
+                            objectName: "spaceSiteTailscale"
+                            visible: view.site.localOnly === true
+                            subtle: true
+                            text: qsTr("Publish over Tailscale")
+                            onClicked: Shell.dispatch("space.page.publish", { pageId: Spaces.pageId, tailscale: true })
+                        }
                     }
                 }
             }
@@ -429,30 +436,37 @@ ColumnLayout {
             onCommentsRequested: view.screen.showComments(blockRow.blockId)
         }
 
-        footer: ColumnLayout {
+        footer: Item {
             width: ListView.view.width
-            spacing: 0
+            implicitHeight: pageFooter.implicitHeight
 
-            Label {
-                objectName: "spacePageEmpty"
-                Layout.fillWidth: true
-                Layout.margins: 24
-                visible: Spaces.blocks.count === 0
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.Wrap
-                text: qsTr("This page is empty.")
-                color: Theme.palette.color("textMuted", "#a1a1aa")
-                font.pixelSize: Math.round(14 * Theme.fontScale)
-            }
+            ColumnLayout {
+                id: pageFooter
 
-            MobileButton {
-                objectName: "spaceAddBlock"
-                Layout.alignment: Qt.AlignLeft
-                Layout.margins: 12
-                visible: !view.trashed
-                subtle: true
-                text: qsTr("Add block")
-                onClicked: view.screen.addBlockMenu(undefined)
+                width: parent.width
+                spacing: 0
+
+                Label {
+                    objectName: "spacePageEmpty"
+                    Layout.fillWidth: true
+                    Layout.margins: 24
+                    visible: Spaces.blocks.count === 0
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: qsTr("This page is empty.")
+                    color: Theme.palette.color("textMuted", "#a1a1aa")
+                    font.pixelSize: Math.round(14 * Theme.fontScale)
+                }
+
+                MobileButton {
+                    objectName: "spaceAddBlock"
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.margins: 12
+                    visible: !view.trashed
+                    subtle: true
+                    text: qsTr("Add block")
+                    onClicked: view.screen.addBlockMenu(undefined)
+                }
             }
         }
     }

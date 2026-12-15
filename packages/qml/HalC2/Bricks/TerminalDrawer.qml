@@ -155,7 +155,7 @@ Item {
         onContentWidthChanged: Qt.callLater(terminalTabs.revealActive)
         onWidthChanged: Qt.callLater(terminalTabs.revealActive)
 
-        Row {
+        RowLayout {
             id: tabRow
 
             height: terminalTabs.height
@@ -185,11 +185,11 @@ Item {
                     subtle: true
                     checked: tab.group === Terminals.activeGroup
                     implicitHeight: 24
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.alignment: Qt.AlignVCenter
                     iconName: tab.span <= 1 ? "terminal" : tab.vertical ? "square-split-vertical" : "square-split-horizontal"
                     iconSize: 13
                     text: tab.span > 1 ? qsTr("%1 +%2").arg(tab.label).arg(tab.span - 1) : tab.label
-                    font.pixelSize: Theme.type.meta.size
+                    fontPixelSize: Theme.type.meta.size
                     tint: tab.checked ? drawer.foreground : drawer.muted
                     toolTip: tab.span > 1 ? qsTr("%1 (%2)").arg(tab.arrangement).arg(tab.span) : ""
                     focusPolicy: Qt.NoFocus

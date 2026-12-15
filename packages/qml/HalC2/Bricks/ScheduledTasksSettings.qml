@@ -111,7 +111,7 @@ SettingsPage {
         }
 
         RowLayout {
-            Layout.alignment: task.compact ? Qt.AlignLeft : Qt.AlignVCenter
+            Layout.alignment: Qt.AlignLeft | Qt.AlignVCenter
             spacing: Theme.space.md
 
             ShellSwitch {

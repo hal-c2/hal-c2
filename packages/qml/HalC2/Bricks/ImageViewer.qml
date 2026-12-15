@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Layouts
 import HalC2.Shell
 
 // A message's images large, over the whole window: stepped through, zoomed up
@@ -293,7 +294,7 @@ Popup {
                     font.pixelSize: Theme.fontSizeCode
                 }
             }
-            Column {
+            ColumnLayout {
                 anchors.centerIn: parent
                 width: parent.width
                 spacing: 12
@@ -301,7 +302,7 @@ Popup {
 
                 Label {
                     objectName: "imageViewerProblem"
-                    width: parent.width
+                    Layout.fillWidth: true
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
                     color: viewer.foreground
@@ -309,7 +310,7 @@ Popup {
                 }
                 ShellButton {
                     objectName: "imageViewerOriginal"
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    Layout.alignment: Qt.AlignHCenter
                     visible: viewer.webAddress
                     text: qsTr("Open original")
                     onClicked: Shell.openExternal(viewer.address)
@@ -317,7 +318,7 @@ Popup {
             }
         }
 
-        Row {
+        RowLayout {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
@@ -328,8 +329,9 @@ Popup {
                 id: title
 
                 objectName: "imageViewerName"
-                width: parent.width - actions.width - 8
-                anchors.verticalCenter: parent.verticalCenter
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                verticalAlignment: Text.AlignVCenter
                 text: {
                     const name = viewer.current?.name ?? "";
                     return viewer.images.length > 1 ? qsTr("%1 (%2/%3)").arg(name).arg(viewer.index + 1).arg(viewer.images.length) : name;
@@ -338,33 +340,29 @@ Popup {
                 elide: Text.ElideMiddle
                 font.pixelSize: Theme.type.body.size
             }
-            Row {
-                id: actions
-
-                spacing: 8
-
-                Label {
-                    objectName: "imageViewerZoom"
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: viewer.zoom > 1
-                    text: viewer.announcement
-                    color: viewer.muted
-                    font.pixelSize: Theme.type.meta.size
-                }
-                ShellButton {
-                    objectName: "imageViewerAccess"
-                    visible: (viewer.current?.accessFormat ?? "").length > 0
-                    subtle: true
-                    text: viewer.reading ? qsTr("Show screenshot") : viewer.current?.accessFormat === "json" ? qsTr("Show accessibility JSON") : qsTr("Show extracted text")
-                    onClicked: viewer.reading = !viewer.reading
-                }
-                ShellButton {
-                    objectName: "imageViewerClose"
-                    subtle: true
-                    iconName: "x"
-                    Accessible.name: qsTr("Close")
-                    onClicked: viewer.close()
-                }
+            Label {
+                objectName: "imageViewerZoom"
+                Layout.fillHeight: true
+                verticalAlignment: Text.AlignVCenter
+                horizontalAlignment: Text.AlignRight
+                visible: viewer.zoom > 1
+                text: viewer.announcement
+                color: viewer.muted
+                font.pixelSize: Theme.type.meta.size
+            }
+            ShellButton {
+                objectName: "imageViewerAccess"
+                visible: (viewer.current?.accessFormat ?? "").length > 0
+                subtle: true
+                text: viewer.reading ? qsTr("Show screenshot") : viewer.current?.accessFormat === "json" ? qsTr("Show accessibility JSON") : qsTr("Show extracted text")
+                onClicked: viewer.reading = !viewer.reading
+            }
+            ShellButton {
+                objectName: "imageViewerClose"
+                subtle: true
+                iconName: "x"
+                Accessible.name: qsTr("Close")
+                onClicked: viewer.close()
             }
         }
         ShellButton {

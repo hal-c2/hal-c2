@@ -38,7 +38,7 @@ Dialog {
     }
 
     ColumnLayout {
-        anchors.fill: parent
+        width: dialog.availableWidth
         spacing: 16
 
         Label {
