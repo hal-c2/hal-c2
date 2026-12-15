@@ -152,6 +152,17 @@ function groupRows(items: ReadonlyArray<OrderedItem>): FoldableRow[] {
   return rows;
 }
 
+/**
+ * Who stopped a turn when it was not the user: the MC's stop result names a
+ * hook and its reason, an agent, or the provider (turn_writer.ex `stopped_by`).
+ */
+function otherStopper(items: ReadonlyArray<OrderedItem>): string | null {
+  const result = items.findLast((item) => item.entry?.item?.type === "run_interrupt_result");
+  const message = result?.entry?.item?.message;
+  if (typeof message !== "string" || message.trim() === "") return null;
+  return /\bby (the )?user\b/i.test(message) ? null : message.trim();
+}
+
 interface TurnFold {
   readonly turnId: string;
   readonly label: string;
@@ -227,17 +238,20 @@ function deriveTurnFolds(
               maxIso(terminalUpdatedAt, lastEnd),
             );
     const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
-    const label = interrupted
-      ? duration
-        ? `You stopped after ${duration}`
-        : "You stopped this response"
-      : failed
+    const stoppedBy = interrupted ? otherStopper(group.items) : null;
+    const label = stoppedBy
+      ? `${duration ? `Stopped after ${duration}` : "Stopped"} · ${stoppedBy}`
+      : interrupted
         ? duration
-          ? `Failed after ${duration}`
-          : "Failed"
-        : duration
-          ? `Worked for ${duration}`
-          : "Worked";
+          ? `You stopped after ${duration}`
+          : "You stopped this response"
+        : failed
+          ? duration
+            ? `Failed after ${duration}`
+            : "Failed"
+          : duration
+            ? `Worked for ${duration}`
+            : "Worked";
 
     folds.set(first.id, {
       turnId,
