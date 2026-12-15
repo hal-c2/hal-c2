@@ -121,11 +121,21 @@ defmodule HalC2.GitActions do
     # A pull request needs its head published: a branch with no upstream, commits
     # its upstream lacks, or an upstream that is its base rather than itself (cut
     # from another branch, even one it is level with) is pushed first.
+    remote_name = input["remoteName"]
+
+    # A branch level with its upstream is still published where git pushes it when
+    # that is not where its upstream lives (a `pushRemote`, or a `pushurl` beside the
+    # fetch URL) and the branch is not there yet.
+    republish =
+      if remote_name == nil and action in ~w(push create_pr) and status["hasUpstream"] and
+           status["aheadCount"] == 0 and status["behindCount"] == 0,
+         do: republish_target(cwd, branch)
+
     push? =
       action in ~w(push commit_push commit_push_pr) or
         (action == "create_pr" and
            (not status["hasUpstream"] or status["aheadCount"] > 0 or
-              not tracks_itself?(cwd, branch)))
+              not tracks_itself?(cwd, branch) or republish != nil))
 
     pr? = action in ~w(create_pr commit_push_pr)
 
@@ -141,6 +151,9 @@ defmodule HalC2.GitActions do
 
       action == "create_pr" and status["hasWorkingTreeChanges"] ->
         fail!("Commit local changes before creating a PR.")
+
+      remote_name != nil and remote_name not in Git.remotes(cwd) ->
+        fail!("Cannot push to #{remote_name}: no such git remote.")
 
       true ->
         :ok
@@ -174,7 +187,10 @@ defmodule HalC2.GitActions do
     push_step =
       if push? do
         phase!(emit, "push", "Pushing...")
-        push(cwd, branch)
+
+        if remote_name,
+          do: publish(cwd, branch, remote_name),
+          else: push(cwd, branch, republish)
       else
         %{"status" => "skipped_not_requested"}
       end
@@ -182,7 +198,7 @@ defmodule HalC2.GitActions do
     pr_step =
       if pr? do
         phase!(emit, "pr", "Preparing PR...")
-        pull_request(cwd, branch, push_step["status"] == "pushed")
+        pull_request(cwd, branch, push_step["status"] == "pushed", republish != nil)
       else
         %{"status" => "skipped_not_requested"}
       end
@@ -440,7 +456,9 @@ defmodule HalC2.GitActions do
     end
   end
 
-  defp push(cwd, branch) do
+  # `republish` (`republish_target/2`) names where a branch level with its upstream
+  # is published because git pushes it elsewhere; nil when it is not.
+  defp push(cwd, branch, republish) do
     status = Vcs.remote_status(cwd) || %{}
     upstream = Git.upstream(cwd, branch)
     # An upstream whose remote-tracking ref is gone (its branch was deleted and pruned)
@@ -453,19 +471,17 @@ defmodule HalC2.GitActions do
     same? = upstream_name && Git.same_branch?(cwd, branch, upstream_name)
 
     cond do
-      upstream && same? && status["aheadCount"] == 0 && status["behindCount"] == 0 ->
+      upstream && same? && status["aheadCount"] == 0 && status["behindCount"] == 0 &&
+          republish == nil ->
         %{"status" => "skipped_up_to_date", "branch" => branch, "upstreamBranch" => upstream.ref}
 
+      # Pushed where git's settings send it (`push_destination/3`), named
+      # explicitly: a plain push refuses an upstream of a different name
+      # (push.default simple). The branch keeps tracking its upstream.
       upstream && upstream.remote && same? ->
-        # A plain push refuses an upstream of a different name (push.default
-        # simple), so an alias pushes to its upstream branch by name.
-        args =
-          if upstream_name == branch,
-            do: ["push"],
-            else: ["push", upstream.remote, "HEAD:refs/heads/#{upstream_name}"]
-
-        push!(cwd, args, upstream.remote)
-        %{"status" => "pushed", "branch" => branch, "upstreamBranch" => upstream.ref}
+        {remote, name} = push_destination(cwd, branch, upstream)
+        push!(cwd, ["push", remote, "HEAD:refs/heads/#{name}"], remote)
+        %{"status" => "pushed", "branch" => branch, "upstreamBranch" => "#{remote}/#{name}"}
 
       # Cut from another branch: the upstream is its base, not its publish
       # target. Publish under its own name — to the configured push remote when
@@ -502,6 +518,48 @@ defmodule HalC2.GitActions do
       true ->
         fail!("Cannot push because no git remote is configured for this repository.")
     end
+  end
+
+  # Where a branch that tracks itself on a remote is pushed, as `{remote, name}`:
+  # under its upstream's name, to the configured push remote (`pushRemote`, then
+  # `remote.pushDefault`) when one is set, as a plain `git push` would, else to
+  # the upstream's remote. An alias ("upstream/effect-atom" tracking
+  # "origin/effect-atom") always goes to its upstream's remote.
+  defp push_destination(cwd, branch, upstream) do
+    name = upstream_branch_name(upstream)
+
+    remote =
+      if name == branch,
+        do: configured_push_remote(cwd, branch) || upstream.remote,
+        else: upstream.remote
+
+    {remote, name}
+  end
+
+  # Where a branch level with its upstream still has to be published, or nil:
+  # git pushes it somewhere its remote-tracking ref does not show (a configured
+  # push remote other than the upstream's, or a `pushurl` beside the remote's
+  # fetch URL) and that repository does not hold HEAD. Asked with one
+  # `git ls-remote`, only when the destination differs; an unanswered probe
+  # publishes, and the push says what went wrong.
+  defp republish_target(cwd, branch) do
+    with %{remote: remote} = upstream when is_binary(remote) <- Git.upstream(cwd, branch),
+         true <- Git.same_branch?(cwd, branch, upstream_branch_name(upstream)),
+         {push_remote, name} = destination <- push_destination(cwd, branch, upstream),
+         true <- push_remote != remote or push_url(cwd, remote) != remote_url(cwd, remote),
+         false <- remote_has_head?(cwd, push_url(cwd, push_remote), name) do
+      destination
+    else
+      _ -> nil
+    end
+  end
+
+  # Whether the repository at `url` has `refs/heads/<name>` at HEAD or ahead of it.
+  defp remote_has_head?(cwd, url, name) do
+    with {:present, sha} <- remote_holds?(cwd, url, name),
+         {:ok, _} <- Git.ok(cwd, ["merge-base", "--is-ancestor", "HEAD", sha]),
+         do: true,
+         else: (_ -> false)
   end
 
   # Whether `branch`'s upstream is the branch itself on a remote, as opposed to
@@ -575,8 +633,12 @@ defmodule HalC2.GitActions do
 
   # The open pull request for this branch, or a new one: on Forgejo through its API,
   # anywhere else through `gh`. `pushed?` says this action's push step ran and
-  # pushed, which is what makes a configured push remote the published one.
-  defp pull_request(cwd, branch, pushed?) do
+  # pushed, which is what makes a configured push remote the published one;
+  # `republished?` that the push published a branch level with its upstream
+  # (`republish_target/2`), whose open pull request may still be from where its
+  # upstream lives. Below, `pushed?` is `:republished` for that push (truthy).
+  defp pull_request(cwd, branch, pushed?, republished?) do
+    pushed? = if pushed? and republished?, do: :republished, else: pushed?
     remote = Git.primary_remote(cwd)
     url = remote && remote_url(cwd, remote)
     target = url && PullRequests.parse_remote(url)
@@ -624,10 +686,7 @@ defmodule HalC2.GitActions do
         %{"title" => title, "body" => body} =
           pr_content(cwd, base, base_qualified, branch, kind)
 
-        owner =
-          created_from(cwd, branch, head_branch, target && target.repository, pushed?, fork_owner)
-
-        head = if owner, do: "#{owner}:#{head_branch}", else: head_branch
+        head = if fork_owner, do: "#{fork_owner}:#{head_branch}", else: head_branch
 
         args =
           ["pr", "create", "--base", base, "--head", head, "--title", title] ++
@@ -745,6 +804,18 @@ defmodule HalC2.GitActions do
   # tell which repository an in-sync branch lives on; looking under
   # both finds its open pull request either way. Creating still uses
   # the push repository, as `fork_repository/4` tells it.
+  # A republished branch (`pull_request/4`) was level with its upstream, so
+  # its upstream's repository is a candidate after the push repository.
+  defp published_repositories(cwd, branch, :republished) do
+    {push_url, _fetch_url} = published_urls(cwd, branch, true) || {nil, nil}
+    upstream = Git.upstream(cwd, branch)
+    fetch_url = upstream && upstream.remote && remote_url(cwd, upstream.remote)
+
+    [repository_at(push_url), repository_at(fetch_url)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq_by(&String.downcase/1)
+  end
+
   defp published_repositories(cwd, branch, pushed?) do
     case published_urls(cwd, branch, pushed?) do
       {push_url, fetch_url} -> repositories_at(push_url, fetch_url, pushed?)
@@ -769,28 +840,7 @@ defmodule HalC2.GitActions do
       else: Enum.reject([push], &is_nil/1)
   end
 
-  # The owner a new pull request is opened from: `fork_owner` (where the
-  # branch was published, as `fork_repository/4` tells it), except for an
-  # in-sync branch whose remote pushes to another repository than it
-  # fetches from (`published_repositories/3` names both). Git's refs
-  # cannot tell which of the two holds it, so the push repository is
-  # asked — one `git ls-remote`, made only in this case: when it holds the
-  # branch (pushes go there) its owner is the head's, and when it surely
-  # does not, the fetch repository's (nil when that is the base). An
-  # unanswered probe keeps `fork_owner`.
-  defp created_from(cwd, branch, head_branch, base_repository, pushed?, fork_owner) do
-    with {push_url, fetch_url} <- published_urls(cwd, branch, pushed?),
-         [_push, fetch] <- repositories_at(push_url, fetch_url, pushed?),
-         :absent <- remote_holds?(cwd, push_url, head_branch) do
-      if same_repository?(fetch, base_repository),
-        do: nil,
-        else: fetch |> String.split("/") |> hd()
-    else
-      _ -> fork_owner
-    end
-  end
-
-  # Whether the repository at `url` has `refs/heads/<name>`: `:present`,
+  # Whether the repository at `url` has `refs/heads/<name>`: `{:present, sha}`,
   # `:absent`, or `:unknown` when it did not answer. Git stops what it
   # started (ssh, credential helpers) if the action dies mid-probe, and
   # never prompts.
@@ -801,7 +851,7 @@ defmodule HalC2.GitActions do
            env: [{"GIT_TERMINAL_PROMPT", "0"}],
            stop_children: {__MODULE__, :ls_remote, cwd}
          ) do
-      {:ok, %{status: 0}} -> :present
+      {:ok, %{status: 0, out: out}} -> {:present, out |> String.split() |> hd()}
       {:ok, %{status: 2}} -> :absent
       _ -> :unknown
     end
@@ -849,7 +899,7 @@ defmodule HalC2.GitActions do
             remote
 
           configured = configured_push_remote(cwd, branch) ->
-            if pushed? or remote_branch?(cwd, configured, branch),
+            if pushed? || remote_branch?(cwd, configured, branch),
               do: configured,
               else: remote
 
@@ -894,8 +944,6 @@ defmodule HalC2.GitActions do
       [] ->
         %{"title" => title, "body" => body} =
           pr_content(cwd, base, base_qualified, branch, target.kind)
-
-        owner = created_from(cwd, branch, head_branch, target.repository, pushed?, owner)
 
         request = %{
           "base" => base,
@@ -1223,10 +1271,14 @@ defmodule HalC2.GitActions do
   end
 
   # Why the remote turned a push away, from git's own rejection lines, said in
-  # fixed words: a hook's or the server's own output is never quoted.
+  # fixed words: a hook's or the server's own output is never quoted. Only git's
+  # per-ref status line is read ("! [rejected] a -> a (fetch first)"): its words are
+  # not translated, unlike the hints and errors around it, so a git speaking another
+  # language is understood too. "fetch first" is a non-fast-forward the checkout
+  # has not fetched yet.
   defp push_rejection(err) do
     cond do
-      err =~ "non-fast-forward" ->
+      err =~ ~r/\[rejected\].*\((non-fast-forward|fetch first)\)/ ->
         "The remote has commits this branch doesn't have. Pull or rebase, then push again."
 
       err =~ "[remote rejected]" ->

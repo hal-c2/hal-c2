@@ -170,6 +170,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.IdleSessions,
       {Registry, keys: :unique, name: HalC2.ProviderAuth.Registry},
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
+      # Background fetches for branch status, shared per repository.
+      HalC2.Vcs.Fetches,
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
       HalC2.Codex.Installation,
       Supervisor.child_spec({Task, &HalC2.Codex.Provider.boot/0}, id: :codex_models),

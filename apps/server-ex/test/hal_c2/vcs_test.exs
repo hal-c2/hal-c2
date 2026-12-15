@@ -247,6 +247,66 @@ defmodule HalC2.VcsTest do
     assert File.exists?(Path.join(repo, "b.txt"))
   end
 
+  test "a branch tracking a local branch pulls from it", %{repo: repo} do
+    git!(repo, ~w(checkout -q -b topic --track main))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    commit!(repo, "on main")
+    git!(repo, ~w(checkout -q topic))
+
+    assert {:ok, %{"status" => "pulled", "refName" => "topic"}} = Vcs.pull(%{"cwd" => repo})
+    assert File.exists?(Path.join(repo, "b.txt"))
+  end
+
+  test "a stale lock on another branch's remote-tracking ref does not fail the pull", %{
+    repo: repo,
+    other: other
+  } do
+    git!(other, ~w(push -q origin HEAD:refs/heads/elsewhere))
+    git!(repo, ~w(fetch -q))
+    File.write!(Path.join(other, "b.txt"), "b\n")
+    git!(other, ~w(add b.txt))
+    commit!(other, "from other")
+    git!(other, ~w(push -q origin HEAD:main HEAD:elsewhere))
+    File.write!(Path.join(repo, ".git/refs/remotes/origin/elsewhere.lock"), "")
+
+    assert {:ok, %{"status" => "pulled"}} = Vcs.pull(%{"cwd" => repo})
+    assert File.exists?(Path.join(repo, "b.txt"))
+  end
+
+  test "a lock failure on the branch's own upstream is still a failure", %{
+    repo: repo,
+    other: other
+  } do
+    File.write!(Path.join(other, "b.txt"), "b\n")
+    git!(other, ~w(add b.txt))
+    commit!(other, "from other")
+    git!(other, ~w(push -q))
+    File.write!(Path.join(repo, ".git/refs/remotes/origin/main.lock"), "")
+
+    assert {:error, %{"detail" => detail}} = Vcs.pull(%{"cwd" => repo})
+    assert detail =~ "lock"
+    refute File.exists?(Path.join(repo, "b.txt"))
+  end
+
+  test "a background fetch leaves FETCH_HEAD to the user's own fetches", %{
+    repo: repo,
+    other: other
+  } do
+    git!(repo, ~w(fetch -q))
+    fetch_head = Path.join(repo, ".git/FETCH_HEAD")
+    before = File.read!(fetch_head)
+
+    File.write!(Path.join(other, "b.txt"), "b\n")
+    git!(other, ~w(add b.txt))
+    commit!(other, "from other")
+    git!(other, ~w(push -q))
+
+    assert %{"behindCount" => 1} = Vcs.remote_status(repo, fetch: true)
+    assert File.read!(fetch_head) == before
+  end
+
   test "worktrees are created under the HAL-C2 home and removed again", %{
     repo: repo,
     tmp_dir: dir

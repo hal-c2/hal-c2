@@ -3,6 +3,7 @@ import type { PropertyMap } from "opentui-qml";
 
 import type { Store, StoreState } from "../store.ts";
 import type { PickRequest } from "./composerState.ts";
+import { featureBranchUnavailableReason } from "../gitActions.logic.ts";
 import { buildTuiGitState, clampIndex, planGitRun, type TuiGitState } from "./gitState.ts";
 import type { TuiMode } from "./layoutState.ts";
 
@@ -83,6 +84,11 @@ export function createSourceControl(deps: {
       return;
     }
     const branch = status.refName ?? "the default branch";
+    const featureBranchOff = featureBranchUnavailableReason({
+      action: plan.action,
+      branchName: branch,
+      hasWorkingTreeChanges: status.hasWorkingTreeChanges,
+    });
     deps.menu({
       title: `${label} on the default branch ${branch}?`,
       returnMode: deps.panel().focused ? "panel" : "compose",
@@ -94,14 +100,16 @@ export function createSourceControl(deps: {
         },
         {
           label: "Create a feature branch and continue",
-          description: `The same action, on a new branch off ${branch}.`,
+          description: featureBranchOff ?? `The same action, on a new branch off ${branch}.`,
           value: "branch",
+          disabled: featureBranchOff !== null,
         },
         { label: "Cancel", description: "Nothing is committed or pushed.", value: "cancel" },
       ],
       index: 2,
       onChoose: (choice) => {
-        if (choice !== "cancel") start(choice === "branch");
+        if (choice === "cancel" || (choice === "branch" && featureBranchOff !== null)) return;
+        start(choice === "branch");
       },
     });
   };
