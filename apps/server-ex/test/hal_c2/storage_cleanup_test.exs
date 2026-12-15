@@ -43,6 +43,9 @@ defmodule HalC2.StorageCleanupTest do
     %{repo: repo}
   end
 
+  # A thread the user's settle script marked done long ago.
+  @settled %{"settledAt" => "2026-01-02T00:00:00.000Z"}
+
   defp git(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
 
   # A changed policy sweeps inside StorageCleanup, after the put. A call queued behind
@@ -89,8 +92,8 @@ defmodule HalC2.StorageCleanupTest do
 
   test "a worktree whose branch is already in main goes; one with changes stays", %{repo: repo} do
     settings(%{"worktreeUnchanged" => true})
-    gone = thread(repo, "th-1")
-    kept = thread(repo, "th-2")
+    gone = thread(repo, "th-1", @settled)
+    kept = thread(repo, "th-2", @settled)
     File.write!(Path.join(kept, "a.txt"), "changed\n")
 
     :ok = HalC2.StorageCleanup.sweep()
@@ -103,7 +106,7 @@ defmodule HalC2.StorageCleanupTest do
 
   test "nothing goes without a rule, and ignored files other than dependencies keep a worktree",
        %{repo: repo} do
-    path = thread(repo, "th-3")
+    path = thread(repo, "th-3", @settled)
     :ok = HalC2.StorageCleanup.sweep()
     assert File.exists?(path)
 
@@ -158,7 +161,7 @@ defmodule HalC2.StorageCleanupTest do
         version
       )
 
-    path = thread(repo, "th-5")
+    path = thread(repo, "th-5", @settled)
     :ok = HalC2.StorageCleanup.sweep()
     assert File.exists?(path)
   end
@@ -466,7 +469,7 @@ defmodule HalC2.StorageCleanupTest do
        %{repo: repo} do
     # Auto-resume arms only for a reset at most a day past, so this thread is never
     # resumed and its worktree is not waiting on anything.
-    stale = thread(repo, "th-stale-limit")
+    stale = thread(repo, "th-stale-limit", @settled)
     at = DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.to_iso8601()
     reset = DateTime.utc_now() |> DateTime.add(-2, :day) |> DateTime.to_iso8601()
 
@@ -536,7 +539,7 @@ defmodule HalC2.StorageCleanupTest do
   end
 
   test "unused folders are reported after what the rules removed", %{repo: repo, tmp_dir: dir} do
-    gone = thread(repo, "th-1")
+    gone = thread(repo, "th-1", @settled)
     stray = Path.join([dir, "worktrees", Path.basename(Path.dirname(gone)), "stray"])
     File.mkdir_p!(stray)
     File.touch!(stray, System.os_time(:second) - 7_200)
@@ -549,6 +552,76 @@ defmodule HalC2.StorageCleanupTest do
            ] = HalC2.StorageCleanup.report()
 
     assert File.dir?(stray)
+  end
+
+  # Upstream #35941: a thread with no commits yet may still be about to make some.
+  test "an unchanged worktree waits until its thread settles or is archived", %{repo: repo} do
+    open = thread(repo, "th-open")
+    archived = thread(repo, "th-archived", %{"archivedAt" => "2026-01-02T00:00:00.000Z"})
+    settings(%{"worktreeUnchanged" => true})
+
+    assert kept(open) == "Not settled"
+    refute File.exists?(archived)
+  end
+
+  # Upstream #34984: a branch renamed in the worktree kept it for good, as the thread
+  # never learned the new name.
+  test "a branch renamed in the worktree is recorded, and the next sweep removes it",
+       %{repo: repo} do
+    path = thread(repo, "th-renamed", @settled)
+    git(path, ~w(branch -m hal-c2/th-renamed hal-c2/renamed))
+    settings(%{"worktreeUnchanged" => true})
+
+    assert kept(path) == "Repository or branch changed"
+
+    assert_receive {:hal_c2_shell,
+                    {:rows, _, [{"th-renamed", {"thread", %{"branch" => "hal-c2/renamed"}}}]}},
+                   2_000
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
+  end
+
+  # Upstream #30026: a subagent's thread never settles itself, so its worktree stayed.
+  test "a subagent counts as settled once the threads above it settled and are idle",
+       %{repo: repo} do
+    thread(repo, "th-parent", @settled)
+
+    middle = %{
+      "lineage" => %{
+        "parentThreadId" => "th-parent",
+        "relationshipToParent" => "subagent",
+        "rootThreadId" => "th-parent"
+      }
+    }
+
+    thread(repo, "th-middle", middle)
+
+    path =
+      thread(repo, "th-sub", %{
+        "lineage" => %{
+          "parentThreadId" => "th-middle",
+          "relationshipToParent" => "subagent",
+          "rootThreadId" => "th-parent"
+        }
+      })
+
+    pinned =
+      thread(repo, "th-pinned", %{
+        "pinnedAt" => "2026-01-03T00:00:00.000Z",
+        "lineage" => middle["lineage"]
+      })
+
+    plain =
+      thread(repo, "th-child", %{
+        "lineage" => %{middle["lineage"] | "relationshipToParent" => "fork"}
+      })
+
+    settings(%{"worktreeUnchanged" => true})
+
+    refute File.exists?(path)
+    assert kept(pinned) == "Not settled"
+    assert kept(plain) == "Not settled"
   end
 
   # hal-c2/hal-c2#2458 (upstream #21545): on Windows a terminal open at the worktree
