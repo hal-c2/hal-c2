@@ -463,6 +463,9 @@ Feature: Storage cleanup
         | auto-resume is on but nothing is scheduled yet |
 
     # Upstream #36369: cleanup removes idle No project folders.
+    # The three No project scenarios wait on the MC starting threads without a project
+    # (threads/creating.feature, "A thread can start without a project"): it has no such
+    # threads or folders yet.
     @backlog @mc @shared
     Scenario: Cleanup removes idle No project folders
       Given an empty No project folder has passed the cleanup delay and its thread has settled
@@ -838,7 +841,7 @@ Feature: Storage cleanup
       But switching the rule back off before leaving it saves nothing
 
     # Upstream #24963: doctor --fix did not hold the server ownership lock while compacting and did not name the live process holding the home.
-    @backlog @mc
+    @mc
     Scenario: Database repair holds the home ownership lock and names any existing holder
       Given the user runs database repair against a HAL-C2 home
       When another server tries to start during compaction

@@ -1618,6 +1618,86 @@ defmodule HalC2.Steps.Settings.Storage do
     }
   end
 
+  # --- database repair and the home's lock (#24963) ------------------------------------
+
+  # A home of its own, its store made before the MC gave space back as it ran, so the
+  # doctor has a repair to make.
+  step "the user runs database repair against a HAL-C2 home", context do
+    home = HalC2.Test.Mc.tmp_dir(context.mc, "repaired-home")
+    store = Path.join(home, "hal-c2.sqlite")
+    {:ok, pid} = HalC2.Store.start_link(path: store, name: nil)
+    GenServer.stop(pid)
+    {:ok, db} = Exqlite.Sqlite3.open(store)
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA auto_vacuum = NONE; VACUUM")
+    Exqlite.Sqlite3.close(db)
+
+    Map.put(context, :repair, %{
+      store: store,
+      lock: HalC2.HomeLock.path(home),
+      record: Path.join(home, "server-runtime.json")
+    })
+  end
+
+  # The MC starting is its boot taking the home's lock (`HalC2.Application`), between the
+  # doctor choosing its repairs and making them.
+  step "another server tries to start during compaction", %{repair: repair} = context do
+    choose = fn repairs ->
+      send(self(), {:started, HalC2.HomeLock.acquire(path: repair.lock)})
+      repairs
+    end
+
+    result =
+      HalC2.Doctor.command([],
+        path: repair.store,
+        lock: repair.lock,
+        record: repair.record,
+        tty?: true,
+        choose: choose
+      )
+
+    assert_received {:started, started}
+    Map.put(context, :repair, Map.merge(repair, %{result: result, started: started}))
+  end
+
+  step "the repair holds the home ownership lock so the starting server exits cleanly instead of hitting a locked database",
+       %{repair: repair} = context do
+    assert repair.started == {:error, :held}
+    assert {:ok, report} = repair.result
+    assert report =~ "Store size"
+    # Done, the home is free again for the MC.
+    assert HalC2.HomeLock.with_lock(repair.lock, fn -> :free end) == :free
+    context
+  end
+
+  # The live MC is an OS process of its own holding the lock, as an MC does, its
+  # runtime record naming it.
+  step "if a live process already owns the home when repair starts, the refusal names that process",
+       %{repair: repair} = context do
+    sqlite3 = System.find_executable("sqlite3") || flunk("these steps need sqlite3")
+    port = Port.open({:spawn_executable, sqlite3}, [:binary, :exit_status, args: [repair.lock]])
+    Port.command(port, "BEGIN EXCLUSIVE;\nSELECT 'held';\n")
+    assert_receive {^port, {:data, "held" <> _}}, 5_000
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    origin = "http://127.0.0.1:#{context.mc.port}"
+    File.write!(repair.record, JSON.encode!(%{"pid" => os_pid, "origin" => origin}))
+
+    try do
+      assert {:error, message} =
+               HalC2.Doctor.command(["--fix"],
+                 path: repair.store,
+                 lock: repair.lock,
+                 record: repair.record
+               )
+
+      assert message =~ "process #{os_pid} (#{origin})"
+      assert message =~ "Nothing was changed"
+    after
+      Port.close(port)
+    end
+
+    context
+  end
+
   defp write_log(path, at) do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, "log\n")
