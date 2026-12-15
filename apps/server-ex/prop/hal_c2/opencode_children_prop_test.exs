@@ -11,13 +11,15 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   A report can also come from outside the thread's own children (hal-c2#1316): a grandchild's
   (whose parent is a child), or one naming a child's session under a parent that is not the
-  thread's session.
+  thread's session. A turn can also run in another runtime mode, which relaunches the
+  agent: the new process loads the session the children run in.
 
   The promise: once a child's run ends, no call attached to it (the start and every steer
   that joined that run) is still running, each ends as the run did, and a steer that
   failed on its own keeps "failed". A report of a child that is not running ends nothing,
   nor does a report from outside the thread's children, and a steer of an ended child
-  starts a run of its own that the next report ends.
+  starts a run of its own that the next report ends. A relaunch ends no child: each keeps
+  running until its own report ends it.
 
   Turns run on `test/support/fake_acp_scripted.py`, which sends the `subagent` tool as
   `opencode acp` 2.2 does; the child's updates and reports go to the runtime as its
@@ -98,12 +100,14 @@ defmodule HalC2.OpencodeChildrenPropTest do
   # --- model ----------------------------------------------------------------------
 
   # children: each child's run, "running" or how it ended; calls: [{call, child, status}]
-  # in the order the turns made them; next: numbers the next call; turns: turns run.
-  def initial_state, do: %{children: %{}, calls: [], next: 1, turns: 0}
+  # in the order the turns made them; next: numbers the next call; turns: turns run;
+  # mode: the thread's runtime mode, which a relaunch flips.
+  def initial_state, do: %{children: %{}, calls: [], next: 1, turns: 0, mode: "full-access"}
 
-  def command(%{children: children, next: next}) do
+  def command(%{children: children, next: next, mode: mode}) do
     started = Map.keys(children)
     spawn = {3, {:call, __MODULE__, :spawn, ["c#{next}", map_size(children) + 1]}}
+    other = if mode == "full-access", do: "approval-required", else: "full-access"
 
     if started == [] do
       frequency([spawn])
@@ -117,7 +121,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
         {1,
          {:call, __MODULE__, :stray,
           [child, oneof(~w(completed failed interrupted)), oneof([:grandchild, :elsewhere])]}},
-        {1, {:call, __MODULE__, :says, [child]}}
+        {1, {:call, __MODULE__, :says, [child]}},
+        {1, {:call, __MODULE__, :relaunch, [other]}}
       ])
     end
   end
@@ -127,6 +132,9 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   def precondition(%{children: children, next: next}, {:call, _, :steer, [call, child, _]}),
     do: call == "c#{next}" and Map.has_key?(children, child)
+
+  def precondition(%{mode: mode}, {:call, _, :relaunch, [new_mode]}),
+    do: new_mode != mode and new_mode in ~w(full-access approval-required)
 
   def precondition(%{children: children}, {:call, _, _, [child | _]}),
     do: Map.has_key?(children, child)
@@ -161,6 +169,10 @@ defmodule HalC2.OpencodeChildrenPropTest do
 
   def next_state(state, _result, {:call, _, :says, _}), do: state
   def next_state(state, _result, {:call, _, :stray, _}), do: state
+
+  # A relaunch runs a turn but ends no child: each keeps whatever it had.
+  def next_state(state, _result, {:call, _, :relaunch, [mode]}),
+    do: %{state | mode: mode, turns: state.turns + 1}
 
   defp run(state, call, child, status) do
     %{
@@ -233,6 +245,18 @@ defmodule HalC2.OpencodeChildrenPropTest do
       "status" => status,
       "parentSessionId" => "ses_elsewhere"
     })
+  end
+
+  # A turn in another runtime mode, which relaunches the agent on a new process.
+  def relaunch(mode) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+
+    turn([])
   end
 
   # Something child `child` says, outside any turn of the thread.

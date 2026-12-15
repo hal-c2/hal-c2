@@ -1583,12 +1583,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A new agent process for `instance` in the working directory of `context` (a turn,
   # or a rewind's plan), initialized; OpenCode's serves its HTTP API.
   defp launch(state, instance, mode, %{cwd: cwd} = context) do
-    # The old process's background work ends with it: its exit no longer names
-    # this runtime's connection, so it cannot end the work later.
+    # The old process's background tool tasks end with it: their ends arrive on
+    # this runtime's connection, so the stopped process's exit can no longer name
+    # them. Its subagents are the session's children, not the process's: the new
+    # process loads the session they run in, and their ends still arrive matched
+    # by session id.
     state =
       if state.conn do
         Connection.stop(state.conn)
-        end_work(state, "interrupted")
+        end_tool_tasks(state, "interrupted")
       else
         state
       end
@@ -4049,11 +4052,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Ends all background work, running subagents with it, as `status`.
   defp end_work(state, status) do
-    state = Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
+    state = end_tool_tasks(state, status)
 
     Enum.reduce(state.subagents, state, fn {id, e}, state ->
       if e.done, do: state, else: end_subagent(state, id, status)
     end)
+  end
+
+  # Ends the process-bound background tool tasks, keeping session-bound subagents.
+  defp end_tool_tasks(state, status) do
+    Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
   end
 
   # Grok keeps background work through a cancel; only stopping its process ends it.
