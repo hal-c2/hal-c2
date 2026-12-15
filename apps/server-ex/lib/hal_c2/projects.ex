@@ -198,6 +198,28 @@ defmodule HalC2.Projects do
     end
   end
 
+  @doc """
+  Drops the settings overrides of every project that is deleted. A project removed
+  with the MC stopped (`HalC2.ProjectCommand`, or any other offline route) has no
+  Settings to drop its overrides, so the MC does it as it starts. Overrides of ids
+  that are not projects here are kept.
+  """
+  def drop_deleted_overrides do
+    ids = Map.keys(HalC2.Settings.settings()["projectSettingsOverrides"] || %{})
+
+    case Enum.filter(ids, &deleted?/1) do
+      [] ->
+        :ok
+
+      gone ->
+        HalC2.Settings.update(fn settings ->
+          Map.update(settings, "projectSettingsOverrides", %{}, &Map.drop(&1 || %{}, gone))
+        end)
+
+        :ok
+    end
+  end
+
   defp update(id, fun) do
     HalC2.Streams.transact(id, :project, fn state ->
       case StreamState.get(state, "project")[id] do

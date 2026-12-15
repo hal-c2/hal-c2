@@ -551,6 +551,110 @@ defmodule HalC2.StorageCleanupTest do
     assert File.dir?(stray)
   end
 
+  # hal-c2/hal-c2#2458 (upstream #21545): on Windows a terminal open at the worktree
+  # under another case of its path was missed, and the worktree removed.
+  for {os, kept?} <- [{{:win32, :nt}, true}, {{:unix, :linux}, false}] do
+    test "a terminal at another case of the worktree's path keeps it only on #{elem(os, 0)}",
+         %{repo: repo} do
+      Application.put_env(:hal_c2, :os_type, unquote(Macro.escape(os)))
+      on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
+      path = thread(repo, "th-case")
+      terminal = [%{"status" => "running", "worktreePath" => String.upcase(path)}]
+      start_supervised!({__MODULE__.Hub, terminal})
+
+      settings(%{"worktreeAfterDays" => 8})
+
+      if unquote(kept?) do
+        assert kept(path) == "Open terminal"
+      else
+        refute File.exists?(path)
+      end
+    end
+  end
+
+  # hal-c2/hal-c2#2459: the unused folders were walked again every sweep.
+  test "an unused folder's size is measured once while it stays unchanged",
+       %{repo: repo, tmp_dir: dir} do
+    thread(repo, "th-1")
+    stray = Path.join([dir, "worktrees", Path.basename(repo), "stray"])
+    inner = Path.join(stray, "inner")
+    File.mkdir_p!(inner)
+    File.write!(Path.join(inner, "notes.txt"), "12345")
+    File.touch!(stray, System.os_time(:second) - 7_200)
+    on_exit(fn -> File.chmod(inner, 0o700) end)
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert unused_bytes(stray) == 5
+
+    # A walk now cannot read `inner`, and would find no size.
+    File.chmod!(inner, 0o000)
+    :ok = HalC2.StorageCleanup.sweep()
+    assert unused_bytes(stray) == 5
+
+    # A change to the folder measures it again.
+    File.touch!(stray, System.os_time(:second) - 3_700)
+    :ok = HalC2.StorageCleanup.sweep()
+    assert unused_bytes(stray) == nil
+  end
+
+  # hal-c2/hal-c2#2457: a stopped session left the worktree it held for the next hourly sweep.
+  test "a stopped session sweeps only when a deleted thread's worktree waited on it",
+       %{repo: repo} do
+    settings(%{"worktreeOnDelete" => true})
+    deleted = thread(repo, "th-del", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+    other = thread(repo, "th-other")
+    name = {:via, Registry, {HalC2.Codex.Registry, "th-del"}}
+    start_supervised!(%{id: :session, start: {Agent, :start_link, [fn -> nil end, [name: name]]}})
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(deleted) == "Provider session is still open"
+
+    stop_supervised!(:session)
+
+    # Another thread's session stopping is no reason to sweep.
+    HalC2.StorageCleanup.session_stopped("th-other")
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    assert File.exists?(deleted)
+
+    HalC2.StorageCleanup.session_stopped("th-del")
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    refute File.exists?(deleted)
+    assert File.exists?(other)
+  end
+
+  test "a session stopping after a thread was deleted sweeps", %{repo: repo} do
+    settings(%{"worktreeOnDelete" => true})
+    :ok = HalC2.StorageCleanup.sweep()
+
+    now = DateTime.utc_now() |> DateTime.add(1) |> DateTime.to_iso8601()
+    deleted = thread(repo, "th-del", %{"deletedAt" => now})
+    HalC2.StorageCleanup.session_stopped("th-del")
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+
+    refute File.exists?(deleted)
+  end
+
+  defmodule Hub do
+    @moduledoc false
+    use GenServer
+
+    def start_link(summaries),
+      do: GenServer.start_link(__MODULE__, summaries, name: HalC2.Terminal.Hub)
+
+    @impl true
+    def init(summaries), do: {:ok, summaries}
+    @impl true
+    def handle_call(:summaries, _from, summaries), do: {:reply, summaries, summaries}
+  end
+
+  defp unused_bytes(path) do
+    entry =
+      Enum.find(HalC2.StorageCleanup.report(), &(&1["kind"] == "unused" and &1["path"] == path))
+
+    assert entry, inspect(HalC2.StorageCleanup.report())
+    entry["bytes"]
+  end
+
   @doc false
   def edit_at_cleaned(:cleaned, path), do: File.write!(Path.join(path, "a.txt"), "edit\n")
   def edit_at_cleaned(_stage, _path), do: :ok
