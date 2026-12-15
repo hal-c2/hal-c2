@@ -5,6 +5,8 @@ defmodule HalC2.PreviewForwardTest do
   # thread's MC is told to dial, so this MC's 127.0.0.1 and ::1 stay free.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.PreviewForward
   alias HalC2.Test.DevServer
 
@@ -244,6 +246,41 @@ defmodule HalC2.PreviewForwardTest do
     end
   end
 
+  # #2633: a pipe's write to an app that read nothing waited for as long as the app kept
+  # its socket open, and the pipe with it, though its other end was gone.
+  describe "an app that stops reading" do
+    setup do
+      HalC2.Test.Env.put_app(:preview_forward_send_timeout, 500)
+      {port, _} = DevServer.sink(@dev, 0, self(), recbuf: 4096)
+      tab(port)
+      {:ok, local} = PreviewForward.forward(node(), @thread, port)
+      %{port: port, local: local}
+    end
+
+    test "closes its connection, and says why", %{port: port, local: local} do
+      socket = connect(local)
+      assert_receive {:dev_server, :accepted, dev}
+      [accept] = Map.keys(:sys.get_state(listener(port)).pipes)
+      %{peer: dial} = :sys.get_state(accept)
+      %{writer: writer} = :sys.get_state(dial)
+      refs = for pid <- [accept, dial, writer], do: Process.monitor(pid)
+
+      log =
+        capture_log(fn ->
+          # The browser writes until every buffer on the way is full, and leaves.
+          :ok = :inet.setopts(socket, send_timeout: 100)
+          fill(socket, :binary.copy("x", 65_536))
+          :gen_tcp.close(socket)
+          for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
+        end)
+
+      assert log =~ "closing a connection whose app read nothing for 500 ms"
+      # The app's socket closed with the pipe.
+      send(dev, :read)
+      assert_receive {:dev_server, :closed, ^dev}, 5_000
+    end
+  end
+
   describe "a forward closes" do
     test "with the thread's last tab at the port, and its connections with it" do
       {port, _} = DevServer.echo(@dev, 0, self())
@@ -363,6 +400,10 @@ defmodule HalC2.PreviewForwardTest do
   defp connect(port) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
     socket
+  end
+
+  defp fill(socket, chunk) do
+    with :ok <- :gen_tcp.send(socket, chunk), do: fill(socket, chunk)
   end
 
   defp round_trip(port, data) do
