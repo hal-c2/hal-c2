@@ -1215,6 +1215,10 @@ defmodule HalC2.Settings do
     sealed = HalC2.Plugins.Host.seal_records(settings, state.settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
 
+    # Worktrees made at a location the user moved away from stay the MC's own.
+    remembered = HalC2.WorktreeLocation.remember(settings, state.settings)
+    {settings, locations_changed} = {remembered, remembered != settings}
+
     {settings, keys_changed, key_pending} =
       HalC2.UsageLimitSources.seal_keys(settings, state.settings)
 
@@ -1241,7 +1245,8 @@ defmodule HalC2.Settings do
 
     try do
       HalC2.ProviderSecrets.with_stored(pending, fn ->
-        if write? or records_changed or keys_changed or secrets_changed or password_changed or
+        if write? or records_changed or locations_changed or keys_changed or secrets_changed or
+             password_changed or
              connectors_changed,
            do: write!(state.path, settings)
       end)

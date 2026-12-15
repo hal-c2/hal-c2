@@ -846,6 +846,18 @@ export const ServerSettings = Schema.Struct({
       Effect.succeed(Schema.decodeUnknownSync(StorageCleanupSettings)({})),
     ),
   ),
+  /**
+   * Absolute folder new worktrees are created under, per machine, such as
+   * `/mnt/external/wt` or `~/worktrees`. Empty uses `<HAL-C2 home>/worktrees`.
+   */
+  worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /**
+   * Locations used before the current one, kept by the MC on every save so
+   * worktrees left there stay its own for cleanup and review diffs.
+   */
+  previousWorktreesDirectories: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   responseStreamingMode: ResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
@@ -1199,6 +1211,7 @@ export const ServerSettingsPatch = Schema.Struct({
       temporaryFilesFolder: Schema.optionalKey(Schema.String),
     }),
   ),
+  worktreesDirectory: Schema.optionalKey(TrimmedString),
   // Server settings
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   nativeSubagents: Schema.optionalKey(NativeSubagents),

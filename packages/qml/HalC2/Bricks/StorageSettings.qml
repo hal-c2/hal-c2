@@ -193,6 +193,64 @@ SettingsPage {
             text: qsTr("Worktrees")
         }
 
+        // Where new worktrees go on each machine (upstream #16231). The
+        // controller leaves it out at project scope.
+        ColumnLayout {
+            id: location
+
+            readonly property var folder: storage.settings?.worktreesDirectory ?? null
+
+            objectName: "storageWorktreesDirectory"
+            Layout.fillWidth: true
+            visible: folder !== null
+            spacing: Theme.space.xs
+
+            Label {
+                text: qsTr("Worktree location")
+                color: Theme.palette.color("ink", "#e4e4e7")
+                font.pixelSize: Theme.type.body.size
+                font.weight: Font.Medium
+            }
+
+            Label {
+                objectName: "mixed"
+                visible: location.folder?.mixed ?? false
+                text: qsTr("Mixed across selected machines")
+                color: Theme.palette.color("warningForeground", "#fbbf24")
+                font.pixelSize: Theme.type.meta.size
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Folder where new worktrees are created, on any drive, such as /mnt/external/worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the HAL-C2 home folder.")
+                color: storage.muted
+                font.pixelSize: Theme.type.meta.size
+                wrapMode: Text.Wrap
+            }
+
+            ShellTextField {
+                id: locationField
+
+                readonly property string saved: location.folder?.mixed ? "" : location.folder?.value ?? ""
+
+                objectName: "control"
+                Layout.fillWidth: true
+                enabled: storage.editable
+                placeholderText: qsTr("Default")
+                Accessible.name: qsTr("Worktree location")
+                onEditingFinished: {
+                    if (text.trim() !== saved)
+                        Shell.dispatch("storageSettings.worktreesDirectory", { folder: text });
+                }
+
+                Binding on text {
+                    when: !locationField.activeFocus
+                    value: locationField.saved
+                    restoreMode: Binding.RestoreNone
+                }
+            }
+        }
+
         RowLayout {
             objectName: "storageMode"
             Layout.fillWidth: true

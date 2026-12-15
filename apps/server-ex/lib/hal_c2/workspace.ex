@@ -825,18 +825,29 @@ defmodule HalC2.Workspace do
       for name <- HalC2.Paths.legacy_names(),
           do: real(Path.join(HalC2.Paths.user_home(), name))
 
+    roots = Enum.uniq(Enum.map(Map.values(HalC2.Paths.dirs()), &real/1) ++ legacy)
+
+    # The folders holding the MC's worktrees that sit inside its own directories (the
+    # default always does). One that holds an MC directory, such as a worktree
+    # location of `~`, must not open that directory up.
+    worktrees =
+      for dir <- HalC2.WorktreeLocation.roots(),
+          dir = real(dir),
+          Enum.any?(roots, &within?(&1, dir)),
+          do: dir
+
     %{
-      roots: Enum.uniq(Enum.map(Map.values(HalC2.Paths.dirs()), &real/1) ++ legacy),
+      roots: roots,
       legacy: legacy,
       data: real(HalC2.Paths.data_dir()),
-      worktrees: real(Path.join(HalC2.Paths.data_dir(), "worktrees")),
+      worktrees: worktrees,
       registered: registered_roots()
     }
   end
 
   defp protected_with?(resolved, ctx) do
     cond do
-      within?(ctx.worktrees, resolved) -> false
+      Enum.any?(ctx.worktrees, &within?(&1, resolved)) -> false
       hard_with?(resolved, ctx) -> true
       not Enum.any?(ctx.roots, &within?(&1, resolved)) -> false
       registered_inside_mc?(resolved, ctx) -> false

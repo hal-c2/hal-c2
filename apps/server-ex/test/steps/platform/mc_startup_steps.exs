@@ -121,7 +121,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     assert File.regular?(HalC2.Store.home_path())
     :ok = HalC2.Secrets.put("relay-token", "s3cret")
     assert File.regular?(Path.join(expected, "secrets/relay-token.bin"))
-    worktree = HalC2.Vcs.worktree_path("/code/app", "feature/login")
+    worktree = elem(HalC2.Vcs.worktree_path("/code/app", "feature/login"), 1)
     assert String.starts_with?(worktree, Path.join(expected, "worktrees") <> "/")
     context
   end

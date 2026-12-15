@@ -576,7 +576,7 @@ defmodule HalC2.Steps.Platform.StorageLayout do
         assert HalC2.Mcp.Preview.artifacts_dir() == expected
 
       "the worktrees it creates" ->
-        assert under.(HalC2.Vcs.worktree_path("/code/app", "feature/login"))
+        assert under.(elem(HalC2.Vcs.worktree_path("/code/app", "feature/login"), 1))
 
       "installed plugins" ->
         Mc.ensure(HalC2.Settings)

@@ -13,13 +13,15 @@
 //!
 //! keepWhen: {value: any-local-files | uncommitted-changes |
 //! tracked-changes, mixed} (what local changes keep a worktree), and at
-//! machine scope temporaryFilesFolder: {value, mixed} and lastRun (Delete
+//! machine scope worktreesDirectory and temporaryFilesFolder: {value,
+//! mixed} (empty for the default) and lastRun (Delete
 //! now's results): {running, machines: [{id, label, error, bytesRecovered,
 //! entries: [the MC's report rows, each with its machine and a size text]}]}.
 //!
 //! Actions: `storageSettings.set {key, value}` (a days rule takes a number
 //! of days, or null to turn it off), `storageSettings.mode {mode}`,
 //! `storageSettings.keepWhen {choice}`,
+//! `storageSettings.worktreesDirectory {folder}`,
 //! `storageSettings.temporaryFilesFolder {folder}`, `storageSettings.deleteNow`.
 //!
 //! An age is saved only once the user settles on it (upstream #22208):
@@ -316,6 +318,22 @@ impl Controller for StorageSettings {
                 }
             }
             "storageSettings.deleteNow" => self.delete_now(engine),
+            // Where new worktrees go, per machine (upstream #16231); the MC
+            // remembers the folder it replaces so worktrees left there stay its own.
+            "storageSettings.worktreesDirectory" => {
+                let folder = settings_page::text(payload, "folder").trim().to_owned();
+                if scope.project_scope() {
+                    return true;
+                }
+                scope.write(
+                    engine,
+                    move |mut settings, _| {
+                        settings.insert("worktreesDirectory".into(), json!(folder.clone()));
+                        settings
+                    },
+                    "",
+                );
+            }
             "storageSettings.temporaryFilesFolder" => {
                 let folder = settings_page::text(payload, "folder").trim().to_owned();
                 if scope.project_scope() {
@@ -599,6 +617,19 @@ impl StorageSettings {
         }
         state.insert("artifacts".into(), json!(artifacts));
         if !project {
+            let location = scope.read(|settings, _| {
+                Some(json!(
+                    settings
+                        .get("worktreesDirectory")
+                        .and_then(Json::as_str)
+                        .unwrap_or_default()
+                ))
+            });
+            state.insert(
+                "worktreesDirectory".into(),
+                json!({"value": location.value.and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+                       "mixed": location.mixed}),
+            );
             let folder = scope.read(|settings, _| {
                 Some(json!(
                     object(settings, STORAGE)

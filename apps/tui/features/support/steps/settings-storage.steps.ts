@@ -520,3 +520,29 @@ step("no reclaim notice is shown", async (ctx: SettingsWorld) => {
   expect(words(pageText(ctx))).not.toContain(RECLAIM_NOTICE);
   expect(await paneWords(ctx)).not.toContain("on This machine");
 });
+
+// Where new worktrees go (upstream #16231): a machine setting, the first
+// worktree row, empty for the default.
+step("the user opens the storage settings", openStorage);
+
+step(
+  "the worktree location is at the top of the worktrees section, empty for the default",
+  async (ctx: SettingsWorld) => {
+    const text = words(pageText(ctx));
+    expect(text).toContain("Worktree location default");
+    expect(text.indexOf("Worktree location")).toBeLessThan(
+      text.indexOf("Keep worktrees with local changes"),
+    );
+    await chooseRow(ctx, "Worktree location");
+    ctx.host!.dispatch("section.input.submit", { text: " ~/worktrees " });
+    await ctx.host!.settled();
+    expect(documentOf(ctx).settings.worktreesDirectory).toBe("~/worktrees");
+    expect(words(pageText(ctx))).toContain("Worktree location ~/worktrees");
+  },
+);
+
+// The terminal's storage page has no project scope: its rules are the
+// machines' own, so the location is never offered for a project.
+step("it is hidden at project scope", (ctx: SettingsWorld) => {
+  expect(words(pageText(ctx))).not.toMatch(/Applies to .*api/);
+});
