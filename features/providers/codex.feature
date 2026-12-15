@@ -822,7 +822,9 @@ Feature: Codex
 
   # Upstream #30322: a ChatGPT account connected through HAL-C2 has no service tier choices, and
   # the model picker did not say why Fast was missing.
-  @backlog @shared @priority-low
+  # Blocked on a maintainer question: in HAL-C2 a managed ChatGPT account is Codex's own login
+  # in its own home and Codex still offers Fast there, so rewrite this scenario or drop it?
+  @backlog @shared @priority-low @blocked
   Scenario: A ChatGPT account connected through HAL-C2 explains why Fast is not offered
     Given Codex uses a ChatGPT account connected through HAL-C2
     When the user opens the model picker
@@ -832,7 +834,9 @@ Feature: Codex
 
   # Upstream #29280: a rejected ChatGPT sign-in left a saved connection the user could reconnect
   # but never remove.
-  @backlog @mc @shared
+  # Blocked on a maintainer question: HAL-C2 keeps one ChatGPT account per instance and a
+  # rejected sign-in saves nothing, so no unfinished connection exists; rewrite or drop?
+  @backlog @mc @shared @blocked
   Scenario: A ChatGPT connection whose sign-in never finished can be removed
     Given Codex has two ChatGPT connections whose sign-in was rejected and one signed-in account
     When the user removes one of the unfinished connections
@@ -1977,7 +1981,9 @@ Feature: Codex
   # Upstream #21249: managed ChatGPT Codex installs stayed stuck on the pinned release; they
   # now offer "Update Codex" to a newer manifest-supported, checksum-verified release and do
   # not downgrade on reinstall.
-  @backlog @desktop
+  # Blocked on a maintainer question: the MC ships the pinned release's checksums built in;
+  # which trusted source supplies checksums for newer releases?
+  @backlog @desktop @blocked
   Scenario: A managed Codex install can update past its pinned version
     Given a managed Codex install signed in to ChatGPT is running the pinned version
     And a newer manifest-supported Codex release with a valid checksum is available
