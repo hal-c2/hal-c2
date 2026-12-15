@@ -20,6 +20,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     its task, so a check hands its links to its caller, with what it missed;
   - a wake tells what changed since the thread was last told (`news/2`), all of it,
     and never what it already heard, a link's first snapshot, or a restart;
+  - a merged pull request stays merged: a sync answering otherwise is a read that
+    started before the merge, which the MC drops, so the model keeps the link as
+    it was and nothing of that sync is ever told;
   - a check that finds news on an idle thread that is present wakes it, unless every
     link is done and the thread settles on its own instead;
   - what a settled or archived thread missed is told once it is back;
@@ -314,26 +317,16 @@ defmodule HalC2.PullRequestWakesPropTest do
   def next_state(state, _result, {:call, _, :unlink, [n]}),
     do: %{state | links: List.keydelete(state.links, n, 0)}
 
+  # A merged pull request stays merged: a sync answering otherwise is a read that
+  # started before the merge, which the MC drops (`HalC2.Orchestration.dispatch/1`
+  # for `thread.pull-request-link.sync`), so the model keeps the link, the clock and
+  # the run's own posts as they were. Such syncs are still generated: stale reads
+  # happen, and the drop is what the thread is promised.
   def next_state(state, _result, {:call, _, :sync, [n, snapshot]}) do
-    links =
-      Enum.map(state.links, fn
-        {^n, link} -> {n, %{link | snapshot: snapshot}}
-        other -> other
-      end)
-
-    own_new =
-      for at <- [effective(snapshot, :own_review), effective(snapshot, :own_comment)],
-          at > state.clock,
-          do: at
-
-    %{
-      state
-      | links: links,
-        upgraded: state.upgraded or snapshot.stamped,
-        clock: Enum.max([state.clock | Enum.map(@timed, &snapshot[&1])]),
-        during:
-          if(state.busy, do: MapSet.union(state.during, MapSet.new(own_new)), else: state.during)
-    }
+    case List.keyfind(state.links, n, 0) do
+      {_, %{snapshot: %{state: "merged"}}} when snapshot.state != "merged" -> state
+      _ -> synced(state, n, snapshot)
+    end
   end
 
   def next_state(state, _result, {:call, _, :wakes_off, []}), do: %{state | wakes: false}
@@ -364,6 +357,30 @@ defmodule HalC2.PullRequestWakesPropTest do
     if handed_over?(state),
       do: %{state | links: []},
       else: %{state | links: Enum.map(state.links, fn {n, link} -> {n, hear(state, link)} end)}
+  end
+
+  # A sync the MC keeps: the link shows it, the clock moves past its activity, and
+  # its own posts while a run is going are the agent's own.
+  defp synced(state, n, snapshot) do
+    links =
+      Enum.map(state.links, fn
+        {^n, link} -> {n, %{link | snapshot: snapshot}}
+        other -> other
+      end)
+
+    own_new =
+      for at <- [effective(snapshot, :own_review), effective(snapshot, :own_comment)],
+          at > state.clock,
+          do: at
+
+    %{
+      state
+      | links: links,
+        upgraded: state.upgraded or snapshot.stamped,
+        clock: Enum.max([state.clock | Enum.map(@timed, &snapshot[&1])]),
+        during:
+          if(state.busy, do: MapSet.union(state.during, MapSet.new(own_new)), else: state.during)
+    }
   end
 
   # Subscribing to a kind hears what of it is not told yet: it arrived while the link
