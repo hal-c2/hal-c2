@@ -720,7 +720,11 @@ jobs:
         if: matrix.dirs == 'rest'
         run: cargo build --locked --release --manifest-path ../../native/mermaid/Cargo.toml
 
+      # Under the job's limit and in mc-capped.sh, as the MC tests' chunks are (#2675): a
+      # shard that hangs or takes the runner down fails with its log, which the job's limit
+      # throws away. mc/platform's shard lost three main checks' logs that way (#2579).
       - name: Scenarios
+        timeout-minutes: 37
         env:
           DIRS: ${{ matrix.dirs }}
         run: |
@@ -733,7 +737,8 @@ jobs:
           echo "$globs"
           # scenario_home_test.exs runs here as well: this is the job whose `node` is
           # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
-          HAL_C2_FEATURES="$globs" mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
+          HAL_C2_FEATURES="$globs" "$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh \
+            mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
