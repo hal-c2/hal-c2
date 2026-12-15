@@ -1537,6 +1537,41 @@ defmodule HalC2.OrchestrationTest do
     assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
   end
 
+  # hal-c2#2581: link, unlink and the readers before them enumerated the stored value.
+  test "a thread whose stored links are malformed reads them as none and links anew" do
+    thread_id = launch("hello")
+    await_statuses(thread_id, ["completed"])
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"pullRequests" => "unreadable"}}}
+      ])
+
+    key = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(key, %{
+            "type" => "thread.pull-request.link",
+            "threadId" => thread_id,
+            "url" => "https://github.com/hal-c2/code/pull/7",
+            "source" => "manual"
+          })
+        )
+    end)
+
+    assert [%{"number" => 7}] =
+             StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+
+    {:ok, _} =
+      Orchestration.dispatch(
+        Map.merge(key, %{"type" => "thread.pull-request.unlink", "threadId" => thread_id})
+      )
+
+    assert [] = StreamState.get(current(thread_id), "thread")[thread_id]["pullRequests"]
+  end
+
   test "a legacy link to the pull request already linked shows the address it gives" do
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
@@ -5485,6 +5520,24 @@ defmodule HalC2.OrchestrationTest do
 
       assert [%{"status" => "consumed", "resolution" => %{"strategy" => "native_fork"}}] =
                StreamState.list(state, "context-transfer")
+    end
+
+    # hal-c2#2581: the fork muted each stored link, and a link that is not an object
+    # crashed it.
+    test "a fork of a thread with an unreadable link copies the links that are objects" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      link = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+      {:ok, _} =
+        HalC2.Streams.commit(source_id, :thread, [
+          {"thread", source_id, %{"s" => %{"pullRequests" => [link, "unreadable"]}}}
+        ])
+
+      fork_id = ExUnit.CaptureLog.with_log(fn -> fork(source_id, run["id"]) end) |> elem(0)
+
+      assert [%{"number" => 7, "notify" => []}] =
+               StreamState.get(current(fork_id), "thread")[fork_id]["pullRequests"]
     end
 
     test "a fork's first turn does not replace the reply it inherited" do

@@ -9,10 +9,8 @@ defmodule HalC2.PullRequests.Discovery do
   unarchived, and with a fresh answer when it is unsettled or a run ends. Unsettled,
   unarchived threads are swept every minute; at start, settled threads that never found
   theirs get a few sweeps to, and a settled thread discovery could not decide for (its
-  branch or its pull request's summary could not be read) is swept until it can. That
-  mark is kept in the store, so a restart during a host outage does not leave a settled
-  thread on a pull request it may have left. Only GitHub checkouts are asked, through
-  `gh`.
+  branch or its pull request's summary could not be read) is swept until it can, across
+  restarts too (`HalC2.Store` meta). Only GitHub checkouts are asked, through `gh`.
 
   Each repository is asked once for its open pull requests, which every thread,
   worktree and reader in it shares (`HalC2.PullRequests.Branches`), and branches and
@@ -41,8 +39,7 @@ defmodule HalC2.PullRequests.Discovery do
   @interval 60_000
   @backfill_attempts 5
   @watched ~w(branch worktreePath title archivedAt settledOverride latestRunCompletedAt)
-  # A store `meta` key per thread discovery could not decide.
-  @undecided "pull-requests.discovery.undecided:"
+  @retry_prefix "pr-discovery-retry:"
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -62,17 +59,9 @@ defmodule HalC2.PullRequests.Discovery do
        seen: Map.new(threads(), &{&1["id"], Map.take(&1, @watched)}),
        pending: %{},
        backfill: %{},
-       retry: undecided(),
+       retry: load_retry(),
        asked: %{}
      }}
-  end
-
-  # Undecided marks from a release that kept them only in memory are stored once the upgrade
-  # resumes this process: the store may be suspended mid-upgrade itself now.
-  @impl true
-  def code_change(_old, state, _extra) do
-    send(self(), :store_undecided)
-    {:ok, Map.put_new(state, :retry, MapSet.new())}
   end
 
   @impl true
@@ -109,12 +98,12 @@ defmodule HalC2.PullRequests.Discovery do
     {:noreply, %{state | seen: seen, pending: pending}, :hibernate}
   end
 
-  def handle_info(:store_undecided, state) do
-    store_undecided(state.retry, MapSet.new())
-    {:noreply, state}
-  end
-
   def handle_info(_other, state), do: {:noreply, state}
+
+  # A process from before the retry set (#2634) had no undecided threads to keep. The
+  # store is not read here: it may be suspended in the same release upgrade.
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :retry, MapSet.new())}
 
   defp sweep_unless_no_auto(state, backfill?) do
     if Application.get_env(:hal_c2, :auto_actions, true),
@@ -156,6 +145,12 @@ defmodule HalC2.PullRequests.Discovery do
 
   # `targets` is nil for every unsettled thread, else `%{thread_id => fresh?}`.
   defp synchronize(state, targets, backfill?) do
+    synchronized = pass(state, targets, backfill?)
+    persist_retry(state.retry, synchronized.retry)
+    synchronized
+  end
+
+  defp pass(state, targets, backfill?) do
     rows = threads()
 
     backfill =
@@ -174,11 +169,12 @@ defmodule HalC2.PullRequests.Discovery do
 
     ids = Enum.map(rows, & &1["id"])
 
-    state =
-      retry(
-        %{state | backfill: Map.take(backfill, ids), asked: Map.take(state.asked, ids)},
-        MapSet.intersection(state.retry, MapSet.new(ids))
-      )
+    state = %{
+      state
+      | backfill: Map.take(backfill, ids),
+        retry: MapSet.intersection(state.retry, MapSet.new(ids)),
+        asked: Map.take(state.asked, ids)
+    }
 
     rows
     |> Enum.filter(fn row ->
@@ -607,46 +603,45 @@ defmodule HalC2.PullRequests.Discovery do
         String.downcase(left["repository"]) == String.downcase(right["repository"]) and
         left["number"] == right["number"] and left["url"] == right["url"]
 
-  defp finish(state, row),
-    do:
-      retry(
-        %{state | backfill: Map.delete(state.backfill, row["id"])},
-        MapSet.delete(state.retry, row["id"])
-      )
-
-  # A row not decided this pass is swept again: a startup backfill one for its few
-  # attempts, any other (a settled one included) until it is decided.
-  defp fail(state, row) do
-    case state.backfill[row["id"]] do
-      nil -> retry(state, MapSet.put(state.retry, row["id"]))
-      left when left <= 1 -> %{state | backfill: Map.delete(state.backfill, row["id"])}
-      left -> %{state | backfill: Map.put(state.backfill, row["id"], left - 1)}
-    end
+  # The rows still undecided are kept in the store: a settled one is otherwise not looked
+  # at again after a restart until it changes.
+  defp load_retry do
+    if Process.whereis(HalC2.Store),
+      do:
+        HalC2.Store.path()
+        |> HalC2.Store.metas(@retry_prefix)
+        |> MapSet.new(fn {@retry_prefix <> id, _} -> id end),
+      else: MapSet.new()
   end
 
-  # The rows to sweep until they are decided become `retry`; the store learns only the
-  # marks that came and went.
-  defp retry(state, retry) do
-    store_undecided(MapSet.difference(retry, state.retry), MapSet.difference(state.retry, retry))
-    %{state | retry: retry}
-  end
+  defp persist_retry(same, same), do: :ok
 
-  defp store_undecided(added, removed) do
+  defp persist_retry(before, now) do
     if Process.whereis(HalC2.Store) do
-      for id <- added, do: :ok = HalC2.Store.put_meta(@undecided <> id, "1")
-      for id <- removed, do: :ok = HalC2.Store.delete_meta(@undecided <> id)
+      for id <- MapSet.difference(now, before),
+          do: :ok = HalC2.Store.put_meta(@retry_prefix <> id, "1")
+
+      for id <- MapSet.difference(before, now),
+          do: :ok = HalC2.Store.delete_meta(@retry_prefix <> id)
     end
 
     :ok
   end
 
-  defp undecided do
-    if Process.whereis(HalC2.Store) do
-      for {@undecided <> id, _} <- HalC2.Store.metas(HalC2.Store.path(), @undecided),
-          into: MapSet.new(),
-          do: id
-    else
-      MapSet.new()
+  defp finish(state, row),
+    do: %{
+      state
+      | backfill: Map.delete(state.backfill, row["id"]),
+        retry: MapSet.delete(state.retry, row["id"])
+    }
+
+  # A row not decided this pass is swept again: a startup backfill one for its few
+  # attempts, any other (a settled one included) until it is decided.
+  defp fail(state, row) do
+    case state.backfill[row["id"]] do
+      nil -> %{state | retry: MapSet.put(state.retry, row["id"])}
+      left when left <= 1 -> %{state | backfill: Map.delete(state.backfill, row["id"])}
+      left -> %{state | backfill: Map.put(state.backfill, row["id"], left - 1)}
     end
   end
 

@@ -14,7 +14,6 @@ defmodule HalC2.ShellProjectionPropTest do
   use PropCheck
 
   alias HalC2.{Projection, Store, StreamState}
-  alias HalC2.Projection.PullRequests
 
   @moduletag timeout: :infinity
 
@@ -81,37 +80,28 @@ defmodule HalC2.ShellProjectionPropTest do
   end
 
   # A row carries at most 20 finished links and no finished tombstone, and
-  # every link it leaves out is counted. Commands read a malformed stored value as the
-  # links that are objects; readers that need every link are told it is malformed.
+  # every link it leaves out is counted.
   defp bounded?(nil, _state), do: true
 
   defp bounded?({"thread", row}, state) do
-    thread = StreamState.get(state, "thread")[@thread]
-    lenient = PullRequests.of(thread)
-    stored = PullRequests.stored(thread)
+    all = HalC2.Projection.PullRequests.of(StreamState.get(state, "thread")[@thread])
 
-    readable? =
-      is_list(lenient) and Enum.all?(lenient, &is_map/1) and
-        lenient == if(is_list(stored), do: Enum.filter(stored, &is_map/1), else: [])
+    if is_list(all) and Enum.all?(all, &is_map/1) do
+      finished =
+        Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
 
-    readable? and bounded_row?(row, PullRequests.fetch(thread))
+      unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
+
+      length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
+        Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
+        (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
+    else
+      # A malformed stored value or link: the row carries no links but says it left one
+      # out, so readers that need every link read the thread instead of trusting
+      # an empty row.
+      row["pullRequests"] == [] and (row["pullRequestsOmitted"] || 0) == 1
+    end
   end
-
-  defp bounded_row?(row, {:ok, all}) do
-    finished =
-      Enum.filter(row["pullRequests"], &(&1["snapshot"]["state"] in ~w(merged closed)))
-
-    unfinished = Enum.reject(all, &(&1["snapshot"]["state"] in ~w(merged closed)))
-
-    length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
-      Enum.all?(unfinished, &(&1 in row["pullRequests"])) and
-      (row["pullRequestsOmitted"] || 0) == length(all) - length(row["pullRequests"])
-  end
-
-  # A malformed stored value or link: the row carries no links but says it left one out,
-  # so readers that need every link read the thread instead of trusting an empty row.
-  defp bounded_row?(row, :error),
-    do: row["pullRequests"] == [] and (row["pullRequestsOmitted"] || 0) == 1
 
   defp fold(state, events, seq) do
     events

@@ -362,8 +362,7 @@ defmodule HalC2.PullRequestSyncTest do
     assert thread(id)["branchPullRequest"] == nil
   end
 
-  # The mark that keeps an undecided settled thread swept is in the store: an MC that
-  # restarts during the outage still lets the pull request go once it can be read.
+  # hal-c2#2640: the mark that brings the settled thread back lived only in memory.
   test "a settled thread discovery could not decide is decided after a restart",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
@@ -419,77 +418,18 @@ defmodule HalC2.PullRequestSyncTest do
     :ok = HalC2.Shell.sync()
     _ = :sys.get_state(Discovery)
     _ = :sys.get_state(Discovery)
-    assert length(graphql_calls(dir, "PullRequestSummaries")) == 1
     assert thread(id)["branchPullRequest"] == kept
 
-    # The MC restarts while GitHub is still unreachable, then GitHub answers again.
-    stop_supervised!(Discovery)
-    stop_supervised!(HalC2.PullRequests.Branches)
-    start_supervised!(HalC2.PullRequests.Branches)
+    # The MC restarts before GitHub answers again.
+    :ok = stop_supervised(Discovery)
     start_supervised!({Discovery, interval: nil})
 
     rules!(dir, branch_rules ++ [summary_rule("MERGED", "2026-03-01T00:00:00Z")])
     :atomics.add(clock, 1, 5 * 60_000 + 1_000)
     :ok = Discovery.sweep()
     assert thread(id)["branchPullRequest"] == nil
-  end
-
-  # An in-place upgrade from a release that kept the undecided marks only in memory, or
-  # had none (before #2634): the process comes out with `retry` and its marks stored.
-  test "an upgraded discovery stores the undecided marks it held in memory" do
-    start_supervised!(HalC2.PullRequests.Branches)
-    start_supervised!({Discovery, interval: nil})
-    key = "pull-requests.discovery.undecided:t-held"
-
-    upgrade = fn old ->
-      :ok = :sys.suspend(Discovery)
-      :sys.replace_state(Discovery, old)
-      :ok = :sys.change_code(Discovery, Discovery, nil, nil)
-      :ok = :sys.resume(Discovery)
-      :sys.get_state(Discovery)
-    end
-
-    assert upgrade.(&Map.delete(&1, :retry)).retry == MapSet.new()
-
-    assert HalC2.Store.meta(HalC2.Store.path(), key) == nil
-    upgraded = upgrade.(&%{&1 | retry: MapSet.new(["t-held"])})
-    assert upgraded.retry == MapSet.new(["t-held"])
-    assert HalC2.Store.meta(HalC2.Store.path(), key) == "1"
-  end
-
-  # A stored record with a link that is not an object: the commands read past it, and
-  # the next link writes a list that can be read.
-  test "a thread whose stored links are malformed still links and unlinks" do
-    id = thread!("t-malformed")
-    good = %{"host" => "github.com", "repository" => "acme/widgets", "number" => 4}
-
-    {:ok, _} =
-      HalC2.Streams.commit(id, :thread, [
-        {"thread", id, %{"s" => %{"pullRequests" => [7, Map.put(good, "url", "#{@url}4")]}}}
-      ])
-
-    {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "thread.pull-request.link",
-        "threadId" => id,
-        "host" => "github.com",
-        "repository" => "acme/widgets",
-        "number" => 5,
-        "url" => "#{@url}5",
-        "source" => "manual"
-      })
-
-    assert [4, 5] = Enum.map(thread(id)["pullRequests"], & &1["number"])
-
-    {:ok, _} =
-      HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"pullRequests" => "?"}}}])
-
-    {:ok, result} =
-      Orchestration.dispatch(
-        Map.merge(good, %{"type" => "thread.pull-request.unlink", "threadId" => id})
-      )
-
-    refute result["wasLinked"]
+    # Decided, so the next start has nothing of it to retry.
+    assert HalC2.Store.metas(HalC2.Store.path(), "pr-discovery-retry:") == %{}
   end
 
   test "a fresh branch look-up asks the branch alone, not the repository's open list",
@@ -614,6 +554,36 @@ defmodule HalC2.PullRequestSyncTest do
              Enum.find(pull_requests(id), &(&1["number"] == 1))
 
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  # hal-c2#2581: the row counts an unreadable link as left out, and reading the
+  # thread's every link raised in Sync.
+  test "a thread with an unreadable link still syncs the links its row carries", %{dir: dir} do
+    id = thread!("t-damaged")
+    {:ok, _} = link(id, 1, "manual")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"thread", id, %{"s" => %{"pullRequests" => thread(id)["pullRequests"] ++ [7]}}}
+        ])
+
+      await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    end)
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert Process.alive?(pid)
   end
 
   test "a left-out link whose stack the host could not read is read again by the next sweep",

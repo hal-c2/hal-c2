@@ -28,10 +28,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   - while summaries cannot be read, a thread in the project folder keeps the pull
     request it showed, though its branch no longer finds it, and lets one of a branch it
     left go once they can be read again, settled or not;
-  - a settled thread is looked at only when it changes, or until it could be decided,
-    and the threads it could not decide stay marked across a restart;
+  - a settled thread is looked at only when it changes, or until it could be decided;
   - once the MC has restarted, every unsettled thread shows exactly what its branch
-    answers;
+    answers, and a settled one left undecided before it is still decided after;
   - automatic settlement settles a thread from the merged pull request it records once
     that pull request's summary can be read, unless its branch shows an open one, and
     holds every thread while summaries cannot be read (or have no head to give).
@@ -62,66 +61,93 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("pull-request-discovery")
-        world = :ets.new(:world, [:public])
-        clock = :atomics.new(1, signed: true)
-        :persistent_term.put({__MODULE__, :world}, {world, clock, home})
-        HalC2.Prop.put_env(:github_clock, fn -> :atomics.get(clock, 1) end)
-
-        # What reaches `gh` itself is the summaries of pull requests a thread would move
-        # off, answered from the world (`summaries/0`); anything else fails.
-        File.ln_s!(@fake_gh, Path.join(home, "gh"))
-        HalC2.Prop.put_env(:gh_command, Path.join(home, "gh"))
-        HalC2.Prop.put_system_env("FAKE_GH_RULES", Path.join(home, "rules.json"))
-        HalC2.Prop.put_system_env("FAKE_GH_LOG", Path.join(home, "gh.jsonl"))
-        summaries()
-
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Settings,
-          {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}
-        ])
-
-        setup_project(home)
-
-        for {id, branch} <- Enum.zip(@threads, @branches) do
-          {:ok, _} =
-            Orchestration.dispatch(
-              Map.merge(
-                %{
-                  "type" => "thread.create",
-                  "threadId" => id,
-                  "projectId" => "p1",
-                  "title" => id,
-                  "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-                  "branch" => branch
-                },
-                if(id in @worktrees, do: %{"worktreePath" => worktree(home, id)}, else: %{})
-              )
-            )
-        end
-
-        {:ok, _} =
-          Orchestration.dispatch(%{
-            "type" => "thread.auto-settle.set",
-            "threadId" => "t2",
-            "enabled" => false
-          })
-
-        flush()
-        {:ok, _} = Supervisor.start_child(HalC2.Prop.Services, {Discovery, interval: nil})
-
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        :ets.delete(world)
+        {history, state, result} = run(cmds)
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
         |> aggregate(command_names(cmds))
       end
     end
+  end
+
+  # The walk the random runs rarely take: a settled thread in the project folder left
+  # undecided (its branch switched while summaries could not be read) across a restart,
+  # then decided once they can be.
+  test "a settled thread left undecided before a restart is decided after it" do
+    cmds =
+      [
+        open: ["c", 1, :known],
+        sweep: [],
+        user_settle: ["t3"],
+        fail_summaries: [true],
+        switch: ["t3", "a"],
+        restart: [],
+        fail_summaries: [false],
+        sweep: []
+      ]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {{name, args}, n} -> {:set, {:var, n}, {:call, __MODULE__, name, args}} end)
+
+    {history, state, result} = run(cmds)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
+  defp run(cmds) do
+    home = HalC2.Prop.scratch_home("pull-request-discovery")
+    world = :ets.new(:world, [:public])
+    clock = :atomics.new(1, signed: true)
+    :persistent_term.put({__MODULE__, :world}, {world, clock, home})
+    HalC2.Prop.put_env(:github_clock, fn -> :atomics.get(clock, 1) end)
+
+    # What reaches `gh` itself is the summaries of pull requests a thread would move
+    # off, answered from the world (`summaries/0`); anything else fails.
+    File.ln_s!(@fake_gh, Path.join(home, "gh"))
+    HalC2.Prop.put_env(:gh_command, Path.join(home, "gh"))
+    HalC2.Prop.put_system_env("FAKE_GH_RULES", Path.join(home, "rules.json"))
+    HalC2.Prop.put_system_env("FAKE_GH_LOG", Path.join(home, "gh.jsonl"))
+    summaries()
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Shell,
+      HalC2.Settings,
+      {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}
+    ])
+
+    setup_project(home)
+
+    for {id, branch} <- Enum.zip(@threads, @branches) do
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(
+            %{
+              "type" => "thread.create",
+              "threadId" => id,
+              "projectId" => "p1",
+              "title" => id,
+              "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+              "branch" => branch
+            },
+            if(id in @worktrees, do: %{"worktreePath" => worktree(home, id)}, else: %{})
+          )
+        )
+    end
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.auto-settle.set",
+        "threadId" => "t2",
+        "enabled" => false
+      })
+
+    flush()
+    {:ok, _} = Supervisor.start_child(HalC2.Prop.Services, {Discovery, interval: nil})
+
+    outcome = run_commands(__MODULE__, cmds)
+    HalC2.Prop.stop_services()
+    :ets.delete(world)
+    outcome
   end
 
   defp setup_project(home) do
@@ -268,7 +294,9 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
       [
         {4, {:call, __MODULE__, :sweep, []}},
         {2, {:call, __MODULE__, :switch, [oneof(@threads), oneof(@branches)]}},
-        {1, {:call, __MODULE__, :restart, []}},
+        # A restart matters most while a thread in the project folder may be undecided.
+        {if(state.failing and state.stale != MapSet.new(), do: 3, else: 1),
+         {:call, __MODULE__, :restart, []}},
         {2, {:call, __MODULE__, :fail_summaries, [not state.failing]}},
         {1, {:call, __MODULE__, :user_settle, [oneof(@settleable)]}},
         {1, {:call, __MODULE__, :user_unsettle, [oneof(@settleable)]}},
@@ -476,9 +504,6 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     end)
   end
 
-  # A thread discovery could not decide is swept until it is, restart or not.
-  def postcondition(_state, {:call, _, :restart, []}, {before, now}), do: before == now
-
   def postcondition(_state, _call, _result), do: true
 
   defp number({n, _, _}), do: n
@@ -567,13 +592,11 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
   end
 
   # The MC restarts: discovery forgets which branches it has had answered, and no
-  # look-up made before is believed. The threads it could not decide, before and after.
+  # look-up made before is believed.
   def restart do
     settle()
-    before = :sys.get_state(Discovery).retry
     :ok = HalC2.Prop.restart_service(Branches)
-    :ok = HalC2.Prop.restart_service(Discovery)
-    {before, :sys.get_state(Discovery).retry}
+    HalC2.Prop.restart_service(Discovery)
   end
 
   # The user settles the thread, or makes it active again (`thread.unsettle`).
