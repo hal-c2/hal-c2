@@ -21,7 +21,10 @@
 #   rejectUnknownValues  session/set_config_option refuses a value its option does not offer
 #   keepModelOptions   a model's own options keep what was set on them across model
 #                      switches (back on a model, its variant is the one set there last)
-#   turns              [{"match": substring, "steps": [...]}], first match wins
+#   turns              [{"match": substring, "steps": [...]}], first match wins, against
+#                      what the user asked (`<user_request>` when the prompt carries
+#                      HAL-C2's instructions, else the whole prompt), never the
+#                      instructions themselves
 #   sessionId          session/new's sessionId (default: a fake one)
 #   hangMethods        methods the agent never answers (it reads on regardless)
 #   initError          initialize fails with this error object
@@ -177,13 +180,27 @@ def default_options():
              "options": [{"value": "fake/one", "name": "Fake/One"}]}]
 
 
+def user_request(text):
+    """What the prompt asks of the agent: inside `<user_request>` when HAL-C2's
+    injected instructions wrap it, else the whole prompt."""
+    start = text.find("<user_request>")
+    end = text.rfind("</user_request>")
+    if start >= 0 and end > start:
+        return text[start + len("<user_request>"):end]
+    return text
+
+
 def run_turn(mid, sid, text):
     global cancelled
     cancelled = False
     cfg = config()
     steps = None
+    # Turn scripts match what the user asked, never the injected instructions:
+    # a match phrase the shipped instructions happen to contain must not steer
+    # a turn (main check run 49373550436: "in the background" hijacked "Next").
+    asked = user_request(text)
     for turn in cfg.get("turns") or []:
-        if turn.get("match", "") in text:
+        if turn.get("match", "") in asked:
             steps = turn.get("steps") or []
             break
     if steps is None:
