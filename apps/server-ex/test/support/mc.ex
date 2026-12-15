@@ -371,14 +371,11 @@ defmodule HalC2.Test.Mc do
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
 
-    # A peer MC does not read Mix config, so it gets the MC settings directly.
-    env =
+    HalC2.Test.PeerEnv.start_mc(
+      &:erpc.call(name, &1, &2, &3),
       [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
+    )
 
-    for {key, value} <- env,
-        do: :ok = :erpc.call(name, Application, :put_env, [:hal_c2, key, value])
-
-    {:ok, _} = :erpc.call(name, Application, :ensure_all_started, [:hal_c2])
     name
   end
 
@@ -645,11 +642,12 @@ defmodule HalC2.Test.Mc do
       end
     end)
 
-    # A peer MC does not read Mix config, so it gets the MC settings directly.
-    for {key, value} <- [start_mc: true, home: home, port: 0],
-        do: :ok = :erpc.call(name, Application, :put_env, [:hal_c2, key, value])
+    HalC2.Test.PeerEnv.start_mc(&:erpc.call(name, &1, &2, &3),
+      start_mc: true,
+      home: home,
+      port: 0
+    )
 
-    {:ok, _} = :erpc.call(name, Application, :ensure_all_started, [:hal_c2])
     environment = :erpc.call(name, HalC2.Environment, :id, [])
     await_environment(name, 10_000)
     {mc, %{name: name, pid: pid, environment: environment, home: home}}

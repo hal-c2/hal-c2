@@ -260,22 +260,15 @@ defmodule HalC2.PreviewForwardTest do
           connection: :standard_io,
           args:
             Enum.flat_map(:code.get_path(), &[~c"-pa", &1]) ++
-              [~c"-setcookie", ~c"#{Node.get_cookie()}"],
-          env: HalC2.Test.PeerEnv.os_env(Path.join(dir, "user"))
+              [~c"-setcookie", ~c"#{Node.get_cookie()}"]
         })
 
-      env =
-        HalC2.Test.PeerEnv.app_env(
-          start_mc: true,
-          home: dir,
-          port: 0,
-          preview_forward_loopback: [@dev]
-        )
-
-      for {key, value} <- env,
-          do: :ok = :peer.call(peer, Application, :put_env, [:hal_c2, key, value])
-
-      {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:hal_c2])
+      HalC2.Test.PeerEnv.start_mc(&:peer.call(peer, &1, &2, &3, :infinity),
+        start_mc: true,
+        home: dir,
+        port: 0,
+        preview_forward_loopback: [@dev]
+      )
 
       {port, _} = :peer.call(peer, DevServer, :echo, [@dev, 0, self()])
       url = "http://localhost:#{port}/"

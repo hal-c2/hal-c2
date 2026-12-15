@@ -30,15 +30,15 @@ defmodule HalC2.ClusterTest do
         name: :"hal_c2_peer#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
-        args: code_path_args(),
-        env: PeerEnv.os_env(Path.join(dir, "b-user"))
+        args: code_path_args()
       })
 
-    # A peer MC does not read Mix config, so it gets the tests' settings directly.
-    for {key, value} <- PeerEnv.app_env(start_mc: true, home: Path.join(dir, "b"), port: 0),
-        do: :ok = :erpc.call(b, Application, :put_env, [:hal_c2, key, value])
+    PeerEnv.start_mc(&:erpc.call(b, &1, &2, &3),
+      start_mc: true,
+      home: Path.join(dir, "b"),
+      port: 0
+    )
 
-    {:ok, _} = :erpc.call(b, Application, :ensure_all_started, [:hal_c2])
     %{port: port, web: web, peer: peer, b: b}
   end
 
@@ -419,15 +419,16 @@ defmodule HalC2.ClusterTest do
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
-        args: code_path_args() ++ [~c"-setcookie", ~c"#{Node.get_cookie()}"],
-        env: PeerEnv.os_env(Path.join(dir, "c-user"))
+        args: code_path_args() ++ [~c"-setcookie", ~c"#{Node.get_cookie()}"]
       })
 
-    for {key, value} <- PeerEnv.app_env(start_mc: true, home: Path.join(dir, "c"), port: 0),
-        do: :ok = :peer.call(peer, Application, :put_env, [:hal_c2, key, value])
-
     # A boot on a busy machine takes longer than the call's own 5 seconds.
-    {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:hal_c2], :infinity)
+    PeerEnv.start_mc(&:peer.call(peer, &1, &2, &3, :infinity),
+      start_mc: true,
+      home: Path.join(dir, "c"),
+      port: 0
+    )
+
     {peer, c}
   end
 
