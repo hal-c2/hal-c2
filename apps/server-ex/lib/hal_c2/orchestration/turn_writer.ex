@@ -1813,6 +1813,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               failure["code"] == "compact_before_handoff" -> "Nothing to compact yet"
               failure["code"] == "goal_unsupported" -> "Goal command not supported"
               failure["code"] == "worktree_unavailable" -> "Worktree could not be made"
+              failure["code"] == "thread_state_unreadable" -> "Couldn't read thread state"
               true -> "Provider error"
             end,
           "failure" => failure
