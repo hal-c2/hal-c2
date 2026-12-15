@@ -3507,6 +3507,21 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running", "threadId" => ^thread_id, "sandboxed" => false} = review()
   end
 
+  # Found by `HalC2.CodeReviewPropTest` (#2584): the refusal marked the review to be
+  # sandboxed without saving it, so a restart lost the mark.
+  test "a review refused because it runs here unsandboxed stays to be sandboxed across a restart",
+       context do
+    sandboxed!(context)
+    rules!(context, head: 1)
+    start_review()
+
+    ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "sandbox" => true}
+    assert {:error, _} = take(ask)
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    assert %{"sandbox" => true} = :sys.get_state(@server).reviews["acme/api#1"]
+  end
+
   # #1835: the machine handing a review over gave up waiting for this one's answer
   # (`untake/1` with its ask) and went on to another.
   describe "a review handed over whose ask the machine handing it withdrew" do
@@ -3589,6 +3604,97 @@ defmodule HalC2.CodeReviewTest do
              :erpc.call(laptop.node, :persistent_term, :get, [:taken])
 
     assert is_binary(ask)
+  end
+
+  # #2583: the laptop's plugin restarted, or it came to open sandboxes, with its node
+  # connected all along: no {:nodeup, ...} comes, but its plugin says it started.
+  @tag :laptop
+  test "a review that failed for want of a sandbox is offered to a machine whose plugin starts",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    :ok = apply(@server, :started, [])
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+    assert %{"sandbox" => true} = :erpc.call(laptop.node, :persistent_term, :get, [:taken])
+  end
+
+  # ... and one being offered as the laptop's plugin started, which refused it as it
+  # restarted, is offered once more when that offer fails.
+  @tag :laptop
+  test "a review being offered as a machine's plugin starts is offered once more",
+       %{laptop: laptop} = context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn failed ->
+        Map.merge(failed, %{
+          "status" => "running",
+          "threadId" => "offer",
+          "unboxed" => nil,
+          "reoffer" => failed
+        })
+      end)
+    end)
+
+    send(@server, :peer_started)
+    row = %{"sha" => context.shas[1], "status" => "queued", "claimed" => false}
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+    assert GenServer.call(@server, {:unoffered, @key, "offer"}) == :ok
+    await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
+  end
+
+  # A review a peer took while it was marked to be offered once more keeps no mark: a
+  # later offer of it that finds no taker is not offered again.
+  @tag :laptop
+  test "a review a peer takes is no longer marked to be offered once more", context do
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn failed ->
+        Map.merge(failed, %{
+          "status" => "running",
+          "threadId" => "offer",
+          "unboxed" => nil,
+          "reoffer" => failed
+        })
+      end)
+    end)
+
+    send(@server, :peer_started)
+    assert @key in :sys.get_state(@server).reoffer_again
+
+    assert GenServer.call(
+             @server,
+             {:handed, @key, "offer", %{"handed" => true, "node" => context.laptop.node}}
+           ) == :ok
+
+    refute @key in :sys.get_state(@server).reoffer_again
+  end
+
+  # The other half of #2583: a machine that comes to open sandboxes tells its peers at
+  # its next look, once; one that could all along says so at its start.
+  @tag :laptop
+  test "a machine that comes to open review sandboxes tells its peers once",
+       %{laptop: laptop} do
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:notify, self()])
+
+    for ready <- [false, true, true, false], do: send(@server, {:sandboxes, ready})
+    assert_receive :started, Wait.ms()
+    :sys.get_state(@server)
+    refute_received :started
+
+    send(@server, {:sandboxes, true})
+    assert_receive :started, Wait.ms()
   end
 
   # Offered again when the plugin stopped, it is failed as it was, so it is offered
@@ -4653,6 +4759,42 @@ defmodule HalC2.CodeReviewTest do
     assert {:ok, _} = call("publish", seen())
     assert %{"status" => "published", "publishNote" => nil} = review()
     assert [_] = posts(context)
+  end
+
+  # #2588: GitHub refuses a whole review over one comment on a file whose diff it calls
+  # too large to show, which lost the verdict and summary too.
+  test "a comment on a file GitHub will not diff goes into the review's body", context do
+    rules!(context, head: 1)
+    file = Path.join(context.dir, "rules.json")
+
+    too_large = %{
+      "args" => ["--method POST", "pulls/1/reviews"],
+      "stdin" => [~s("path":"src/limits.ts")],
+      "exit" => 1,
+      "stderr" =>
+        "gh: Unprocessable Entity: Diff entry src/limits.ts diff is too large (HTTP 422)\n"
+    }
+
+    File.write!(file, JSON.encode!([too_large | JSON.decode!(File.read!(file))]))
+    review = start_review()
+
+    arguments = %{
+      "verdict" => "comment",
+      "summary" => "One thing.",
+      "comments" => [%{"path" => "src/limits.ts", "line" => 1, "body" => "One."}]
+    }
+
+    {:ok, _} = HalC2.Plugins.call_tool("code_review_report", arguments, review["threadId"])
+    settle()
+    assert {:ok, _} = call("publish", seen())
+    assert %{"status" => "published", "publishError" => nil} = review()
+
+    assert [refused, posted] = Enum.map(posts(context), &JSON.decode!(JSON.decode!(&1)["stdin"]))
+    assert [%{"path" => "src/limits.ts"}] = refused["comments"]
+    assert posted["comments"] == []
+    assert posted["body"] =~ "One thing."
+    assert posted["body"] =~ "`src/limits.ts:1`:\n\nOne."
+    assert posted["body"] =~ ~r/One\.\n\n<!-- hal-c2-code-review:[^\n]*-->\z/
   end
 
   # From the property model of hal-c2/hal-c2#688: a post waiting behind one GitHub still
@@ -6742,6 +6884,9 @@ defmodule HalC2.CodeReviewTest do
                 Why = <<"Review sandboxes can't run on this machine either.">>,
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
+    peer(<<"code-review">>, started, []) ->
+        persistent_term:get(notify, self()) ! started,
+        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => ok}};
     peer(<<"code-review">>, Function, _) when Function == starts; Function == count_start ->
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => []}};
     peer(_, _, _) ->

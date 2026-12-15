@@ -566,7 +566,13 @@ defmodule HalC2Plugins.CodeReview do
       runs: %{},
       # The asks another machine withdrew before their take reached this one
       # (`untake/1`), by ask, with when: a take of one comes too late and is refused.
-      withdrawn: %{}
+      withdrawn: %{},
+      # The reviews being offered again (`reoffer/1`) when a peer started, which are
+      # offered once more if that offer fails (`{:unoffered, key, thread_id}`).
+      reoffer_again: MapSet.new(),
+      # Whether this machine could open review sandboxes at the last look; a peer
+      # hears when it comes to (`started/0`).
+      sandboxes: false
     }
 
     # The tables go up with what this machine holds in them: until then a peer reads
@@ -578,8 +584,9 @@ defmodule HalC2Plugins.CodeReview do
 
   @impl GenServer
   def handle_continue(:announce, state) do
-    # The peers that stepped back while this plugin restarted look again.
-    if Node.list() != [], do: tell_peers()
+    # The peers that stepped back while this plugin restarted look again, and offer
+    # what failed there for want of a sandbox again (`started/0`, #2583).
+    if Node.list() != [], do: tell_peers(:started)
     {:noreply, state |> list_threads() |> announce() |> sweep()}
   end
 
@@ -815,9 +822,11 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:take, pr, trigger}, _from, state) do
     known = state.reviews[pr["key"]]
 
+    # Saved and shown whatever the answer, or a refused take's mark would be lost on a
+    # restart.
     state =
-      if known != nil and pr["sandbox"] == true,
-        do: put(state, Map.put(known, "sandbox", true)),
+      if known != nil and pr["sandbox"] == true and known["sandbox"] != true,
+        do: state |> put(Map.put(known, "sandbox", true)) |> changed(),
         else: state
 
     cond do
@@ -902,7 +911,12 @@ defmodule HalC2Plugins.CodeReview do
   def handle_call({:unoffered, key, thread_id}, _from, state) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running", "reoffer" => %{}} = review ->
-        {:reply, :ok, state |> put(unoffered(review)) |> pump() |> changed()}
+        state = state |> put(unoffered(review)) |> pump() |> changed()
+
+        # A peer started as it was offered, too late to take it: it is offered again.
+        if key in state.reoffer_again,
+          do: {:reply, :ok, reoffer(state)},
+          else: {:reply, :ok, state}
 
       _ ->
         {:reply, :over, state}
@@ -1601,6 +1615,7 @@ defmodule HalC2Plugins.CodeReview do
           state
           |> queue(review, review["trigger"] || "automatic")
           |> update_in([Access.key(:reviews), review["key"]], &Map.put(&1, "reoffer", review))
+          |> Map.update!(:reoffer_again, &MapSet.delete(&1, review["key"]))
         end)
         |> pump()
         |> changed()
@@ -1637,6 +1652,8 @@ defmodule HalC2Plugins.CodeReview do
 
         # The machine it stood down for may have said it let go before this landed.
         send(self(), :peer_claims)
+        # Taken, it is no longer being offered: a later offer of it starts unmarked.
+        state = Map.update!(state, :reoffer_again, &MapSet.delete(&1, key))
         state |> put(review) |> pump() |> changed()
 
       _ ->
@@ -1651,7 +1668,14 @@ defmodule HalC2Plugins.CodeReview do
     known = state.reviews
     # Linked, so turning code-review off calls off a look still waiting on GitHub.
     {_pid, ref} =
-      Process.spawn(fn -> send(server, {:polled, look(settings, known)}) end, [:link, :monitor])
+      Process.spawn(
+        fn ->
+          found = look(settings, known)
+          if Node.list() != [], do: send(server, {:sandboxes, Host.sandboxes_ready?(@id)})
+          send(server, {:polled, found})
+        end,
+        [:link, :monitor]
+      )
 
     {:noreply, %{state | polling: ref, timer: nil}}
   end
@@ -1736,6 +1760,21 @@ defmodule HalC2Plugins.CodeReview do
   # A review that failed here only for a sandbox this machine cannot open is offered
   # again (`reoffer/1`), as a machine that can may have come.
   def handle_info(:reoffer, state), do: {:noreply, reoffer(state)}
+
+  # A peer's plugin started, or it can open review sandboxes now (`started/0`). One
+  # being offered as it did may have been refused by it, and is offered once more.
+  def handle_info(:peer_started, state) do
+    offering = for {key, %{"status" => "running", "reoffer" => %{}}} <- state.reviews, do: key
+    state = %{state | reoffer_again: MapSet.union(state.reoffer_again, MapSet.new(offering))}
+    {:noreply, reoffer(state)}
+  end
+
+  # This machine came to be able to open review sandboxes: its peers offer it what
+  # failed there for want of one.
+  def handle_info({:sandboxes, ready}, state) do
+    if ready and not state.sandboxes, do: tell_peers(:started)
+    {:noreply, %{state | sandboxes: ready}}
+  end
 
   def handle_info({:nodeup, node}, state) do
     back = to_string(node)
@@ -4464,7 +4503,7 @@ defmodule HalC2Plugins.CodeReview do
   defp post_unless_posted(review, input) do
     case on_host(review) do
       {:ok, false} ->
-        Host.pull_requests(@id, "submitReview", input)
+        submit(review, input)
 
       {:ok, true} ->
         {:posted, "The review of this commit is already on the pull request."}
@@ -4472,6 +4511,36 @@ defmodule HalC2Plugins.CodeReview do
       {:error, error} ->
         {:error,
          "Could not read whether the review of this commit is on the pull request: #{message(error)}"}
+    end
+  end
+
+  # GitHub takes no comment on a file whose diff it calls too large to show, and refuses
+  # the whole review for one (#2588). That file's comments go into the body, as a comment
+  # on a line the change does not show does, and the rest is posted again. Each round
+  # moves one file's, so it ends.
+  defp submit(review, input) do
+    with {:error, error} = refused <- Host.pull_requests(@id, "submitReview", input) do
+      path =
+        case Regex.run(~r/Diff entry (.+?) diff is too large/, message(error)) do
+          [_, path] -> path
+          nil -> nil
+        end
+
+      case Enum.split_with(input["comments"], &(path && &1["path"] == path)) do
+        {[], _} ->
+          refused
+
+        {moved, kept} ->
+          marker = marker(review)
+
+          notes =
+            Enum.map_join(moved, "\n\n", fn c ->
+              "#{code("#{c["path"]}:#{c["line"]}")}:\n\n#{String.trim(String.replace_suffix(c["body"], marker, ""))}"
+            end)
+
+          body = String.replace_suffix(input["body"], marker, "#{notes}\n\n#{marker}")
+          submit(review, %{input | "body" => body, "comments" => kept})
+      end
     end
   end
 
@@ -4749,6 +4818,15 @@ defmodule HalC2Plugins.CodeReview do
     :ok
   end
 
+  @doc false
+  # Another machine's plugin started, or that machine can open review sandboxes now
+  # (`Host.peers/4` calls it on this machine): it may take what failed here for want
+  # of a sandbox (#2583).
+  def started do
+    if pid = Process.whereis(__MODULE__), do: send(pid, :peer_started)
+    :ok
+  end
+
   # Every claim goes in before a stale one goes out, so a peer never reads a
   # review missing that is still this machine's. The other machines hear of a
   # change, so where they show a review running is not left stale until they look.
@@ -4782,6 +4860,13 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   defp tell_peers, do: spawn(fn -> Host.peers(@id, :claims_changed, []) end)
+
+  defp tell_peers(:started) do
+    spawn(fn ->
+      Host.peers(@id, :claims_changed, [])
+      Host.peers(@id, :started, [])
+    end)
+  end
 
   defp put_starts(state), do: :ets.insert(@starts, {:starts, state.starts})
 

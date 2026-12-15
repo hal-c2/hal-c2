@@ -389,14 +389,16 @@ defmodule HalC2.OpenShell.Review do
              {:made, :ok} <-
                {:made, setup(&create_provider(conn, name, model, labels, &1))},
              {:ok, _} <-
-               Client.create_sandbox(conn, name,
-                 labels: labels,
-                 image: OpenShell.Manifest.images().review_workload,
-                 policy: policy,
-                 limits: @limits,
-                 driver_config: disk,
-                 providers: [name],
-                 environment: %{"HOME" => Policy.home()}
+               setup(
+                 &create_sandbox(conn, name, &1,
+                   labels: labels,
+                   image: OpenShell.Manifest.images().review_workload,
+                   policy: policy,
+                   limits: @limits,
+                   driver_config: disk,
+                   providers: [name],
+                   environment: %{"HOME" => Policy.home()}
+                 )
                ),
              :ok <- ready(conn, name, System.monotonic_time(:millisecond) + @ready_ms),
              :ok <- composed(conn, name, policy),
@@ -878,17 +880,42 @@ defmodule HalC2.OpenShell.Review do
 
   # A setup call the gateway did not answer in time, or could not take, is tried
   # again after a while, up to `@setup_tries` times: it serialises mutations behind
-  # a lock that a slow one holds for the others (#1900). `step` is told whether an
-  # earlier try's answer was lost, which may have landed.
+  # a lock that a slow one holds for the others (#1900), and Podman may be making
+  # another sandbox's storage (#2543). `step` is told whether an earlier try's answer
+  # was lost, which may have landed.
   defp setup(step, tried \\ 0) do
     case step.(tried > 0) do
-      {:error, %{status: status}} when status in @transient and tried + 1 < @setup_tries ->
-        Process.sleep(Application.get_env(:hal_c2, :openshell_setup_backoff, 2_000) * (tried + 1))
-        setup(step, tried + 1)
+      {:error, reason} = result ->
+        if transient?(reason) and tried + 1 < @setup_tries do
+          Process.sleep(
+            Application.get_env(:hal_c2, :openshell_setup_backoff, 2_000) * (tried + 1)
+          )
+
+          setup(step, tried + 1)
+        else
+          result
+        end
 
       result ->
         result
     end
+  end
+
+  # A gateway too busy to answer, or Podman refusing a sandbox's overlay mount while
+  # another sandbox's storage is being set up at the same moment (#2543): either clears.
+  defp transient?(%{status: status}) when status in @transient, do: true
+
+  defp transient?(%{status: :internal, message: message}) when is_binary(message),
+    do: message =~ "device or resource busy"
+
+  defp transient?(_reason), do: false
+
+  # Again, whatever an earlier try left under the sandbox's name goes first: a create
+  # Podman refused may leave the gateway's record, and one whose answer was lost may
+  # have made the sandbox. The name is this thread's alone.
+  defp create_sandbox(conn, name, again, opts) do
+    with :ok <- if(again, do: Client.delete_sandbox(conn, name), else: :ok),
+         do: Client.create_sandbox(conn, name, opts)
   end
 
   # Again, a provider by its name with every label this attempt gives it, its lease
@@ -1271,10 +1298,18 @@ defmodule HalC2.OpenShell.Review do
     do: "OpenShell did not answer (#{message}). Starting the review again may get through."
 
   # The gateway's cap on the mutations it remembers, a day each (#1883).
-  def why(%{message: message}) when is_binary(message) do
-    if message =~ "durable mutation admission limit",
-      do: "The review hit OpenShell's request limit; this clears within a day.",
-      else: "OpenShell refused the review sandbox: #{message}"
+  def why(%{message: message} = reason) when is_binary(message) do
+    cond do
+      message =~ "durable mutation admission limit" ->
+        "The review hit OpenShell's request limit; this clears within a day."
+
+      # Podman's storage was busy with another sandbox's, past `setup/2`'s tries.
+      transient?(reason) ->
+        "OpenShell could not make the review sandbox while another was being made (#{message}). Starting the review again may get through."
+
+      true ->
+        "OpenShell refused the review sandbox: #{message}"
+    end
   end
 
   def why(reason), do: "OpenShell refused the review sandbox: #{inspect(reason)}"
