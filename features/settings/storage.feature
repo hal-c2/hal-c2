@@ -337,7 +337,7 @@ Feature: Storage cleanup
 
     # Upstream #26038: with deleting worktrees of deleted threads on, every session that stopped
     # started a full sweep, back to back on busy machines.
-    @backlog @mc
+    @mc
     Scenario Outline: A stopped session sweeps storage only when a deleted thread's worktree waits on it
       Given the user turned on deleting worktrees of deleted threads
       And <state>
@@ -345,11 +345,11 @@ Feature: Storage cleanup
       Then the MC <sweeps>
 
       Examples:
-        | state                                                                    | sweeps                  |
-        | no deleted thread's worktree was kept by the last sweep                  | does not sweep storage  |
-        | the last sweep kept a deleted thread's worktree for its open session     | sweeps storage          |
-        | the last sweep kept a deleted thread's worktree for its local changes, and the session ran in it | sweeps storage |
-        | a thread was deleted and no sweep has finished since                     | sweeps storage          |
+        | state                                                                                            | sweeps                    |
+        | no deleted thread's worktree was kept by the last sweep                                          | does not sweep storage    |
+        | the last sweep kept a deleted thread's worktree for its open session                             | sweeps storage on its own |
+        | the last sweep kept a deleted thread's worktree for its local changes, and the session ran in it | sweeps storage on its own |
+        | a thread was deleted and no sweep has finished since                                             | sweeps storage on its own |
 
     # hal-c2#1148 review: a failed step is kept a week for diagnosis but never runs again.
     @mc

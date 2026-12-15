@@ -696,6 +696,86 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # --- a session stopping --------------------------------------------------------------
+
+  # A provider runtime as `HalC2.Orchestration.release_session/2` finds and stops one.
+  defmodule Session do
+    @moduledoc false
+    use GenServer, restart: :temporary
+
+    def start_link(thread_id),
+      do:
+        GenServer.start_link(__MODULE__, nil,
+          name: {:via, Registry, {HalC2.Codex.Registry, thread_id}}
+        )
+
+    @impl true
+    def init(nil), do: {:ok, nil}
+
+    @impl true
+    def handle_call(:release, _from, state), do: {:stop, :normal, :ok, state}
+  end
+
+  step ~r/^(?<state>no deleted thread's worktree was kept by the last sweep|the last sweep kept a deleted thread's worktree for its open session|the last sweep kept a deleted thread's worktree for its local changes, and the session ran in it|a thread was deleted and no sweep has finished since)$/,
+       %{args: [state]} = context do
+    context = World.start_storage_cleanup(context)
+    open = &ExUnit.Callbacks.start_supervised!({Session, &1})
+
+    deleted = fn context, ago ->
+      context
+      |> World.worktree_thread("deleted work")
+      |> World.patch_thread("deleted work", %{"deletedAt" => World.iso_from_now(-ago)})
+    end
+
+    {context, title} =
+      case state do
+        "no deleted thread's worktree was kept by the last sweep" ->
+          {context |> World.worktree_thread("live work") |> World.sweep_storage(), "live work"}
+
+        "the last sweep kept a deleted thread's worktree for its open session" ->
+          context = deleted.(context, World.days(1))
+          open.(World.thread_id(context, "deleted work"))
+          context = World.sweep_storage(context)
+          assert kept_reason(context) == "Provider session is still open"
+          {context, "deleted work"}
+
+        "the last sweep kept a deleted thread's worktree for its local changes" <> _ ->
+          context = deleted.(context, World.days(1))
+          File.write!(Path.join(context.worktree.path, "README.md"), "changed\n")
+          context = World.sweep_storage(context)
+          assert kept_reason(context) == "Has uncommitted changes (1 file)"
+          {context, "deleted work"}
+
+        "a thread was deleted and no sweep has finished since" ->
+          context = context |> World.worktree_thread("live work") |> World.sweep_storage()
+          {deleted.(context, 0), "deleted work"}
+      end
+
+    id = World.thread_id(context, title)
+    unless Registry.lookup(HalC2.Codex.Registry, id) != [], do: open.(id)
+    Map.put(context, :stopping, id)
+  end
+
+  # A folder no thread uses goes into the report of any sweep that runs from here on.
+  step "a thread's agent session stops", context do
+    sentinel = managed(context, "sentinel")
+    File.mkdir_p!(sentinel)
+    File.touch!(sentinel, System.os_time(:second) - 7_200)
+    :ok = HalC2.Orchestration.release_session(context.stopping)
+    # The stop's own sweep, if it started one, has finished once this returns.
+    _ = :sys.get_state(HalC2.StorageCleanup, :infinity)
+    Map.put(context, :sentinel, sentinel)
+  end
+
+  step ~r/^the MC (?<sweeps>sweeps storage on its own|does not sweep storage)$/,
+       %{args: [sweeps]} = context do
+    reported =
+      for %{"kind" => "unused", "path" => path} <- HalC2.StorageCleanup.report(), do: path
+
+    assert context.sentinel in reported == (sweeps == "sweeps storage on its own")
+    context
+  end
+
   # --- folders no thread uses ---------------------------------------------------------
 
   step ~r/^(?<kind>a linked git worktree|a plain folder) in the MC's worktrees directory that no thread, deleted or not, uses$/,

@@ -12,6 +12,14 @@ defmodule HalC2.Subprocess.Priority do
   or past #{10} is left alone; one `ps` cannot read counts as 0, and with no `nice` on
   `PATH` the program starts at the inherited nice rather than not at all.
 
+  A program the spawner could not exec still reads as one that could not be
+  started: the prelude checks that first, and reports it the way Exile's spawner
+  does (its line on stderr, exit 125), since a failed `exec` would otherwise end
+  the shell with `nice`'s or `sh`'s own report, which no caller recognises. A
+  missing program, one that is not an executable file, and a script whose
+  interpreter is gone all fail this way; what `env` runs past a script's own
+  interpreter is its run to fail.
+
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
   """
@@ -36,6 +44,47 @@ defmodule HalC2.Subprocess.Priority do
     probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
 
     """
+    c=$1
+    case $c in
+      */*) p=$c ;;
+      *)
+        # Looked up on PATH the way execvp looks it up: `command -v` would
+        # name a builtin or a function instead, which no `exec` runs. An empty
+        # entry is the current directory, and an unset PATH the usual default.
+        p=$(path=${PATH-/bin:/usr/bin}; IFS=:
+          for d in $path; do
+            if [ -z "$d" ]; then d=.; fi
+            if [ -f "$d/$c" ] && [ -x "$d/$c" ]; then printf '%s' "$d/$c"; break; fi
+          done)
+        ;;
+    esac
+    startable=1
+    case $p in
+      */*) [ -f "$p" ] && [ -x "$p" ] || startable=0 ;;
+      "") startable=0 ;;
+    esac
+    # A script names its interpreter after `#!`: when that is not there to run,
+    # the exec fails, not the run. The kernel looks a bare name up beside its
+    # caller, as `[ -x ]` does; what `env` runs past it is env's run to fail.
+    if [ "$startable" = 1 ]; then
+      case $p in
+        */*)
+          if IFS= read -r line < "$p" 2>/dev/null; then
+            case $line in
+              '#!'*)
+                line=${line#'#!'}
+                (set -f; set -- $line; [ $# -gt 0 ] && [ -f "$1" ] && [ -x "$1" ]) ||
+                  startable=0
+                ;;
+            esac
+          fi
+          ;;
+      esac
+    fi
+    if [ "$startable" = 0 ]; then
+      printf '%s\\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
+      exit 125
+    fi
     n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
     case $n in ''|-|*[!0-9-]*) n=0 ;; esac
     d=$((#{@agent_nice} - n))

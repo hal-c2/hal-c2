@@ -75,6 +75,34 @@ defmodule HalC2.SourceControl.ForgejoTest do
     end
   end
 
+  # hal-c2/hal-c2#2556: discovery ran the machine's own fj and tea.
+  describe "discover/1" do
+    test "runs the fj and tea the app env names, never the ones on PATH", %{tmp_dir: tmp} do
+      calls = Path.join(tmp, "calls")
+      path_bin = Path.join(tmp, "path-bin")
+      named_bin = Path.join(tmp, "named-bin")
+
+      for bin <- [path_bin, named_bin], exe <- ~w(fj tea) do
+        File.mkdir_p!(bin)
+        script = Path.join(bin, exe)
+        File.write!(script, "#!/bin/sh\necho \"$0\" >> '#{calls}'\necho '#{exe} 1.0'\n")
+        File.chmod!(script, 0o755)
+      end
+
+      previous = System.get_env("PATH")
+      System.put_env("PATH", path_bin <> ":" <> previous)
+      on_exit(fn -> System.put_env("PATH", previous) end)
+      put_app_env(:fj_command, Path.join(named_bin, "fj"))
+      put_app_env(:tea_command, Path.join(named_bin, "tea"))
+
+      Forgejo.discover(tmp)
+
+      ran = calls |> File.read!() |> String.split("\n", trim: true) |> Enum.uniq()
+      assert ran != []
+      assert Enum.all?(ran, &String.starts_with?(&1, named_bin)), inspect(ran)
+    end
+  end
+
   describe "through fj" do
     setup %{tmp_dir: tmp} do
       {base, log} =
