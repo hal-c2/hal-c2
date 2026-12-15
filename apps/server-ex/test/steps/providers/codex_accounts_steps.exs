@@ -98,4 +98,61 @@ defmodule HalC2.Steps.Providers.CodexAccounts do
     assert codex["message"] == "Codex CLI is not authenticated. Run `codex login` and try again."
     context
   end
+
+  # --- the standalone release channel ----------------------------------------------
+
+  # `codex update` installs the native channel's release (the fake channel has
+  # 0.163.0); npm's registry, as the MC last read it, is ahead at 0.164.0.
+  step "Codex is installed from the standalone native release channel", context do
+    context = World.fake_providers(context, codex_layout: :standalone)
+    World.put_app_env(:provider_update_checks, true)
+    :persistent_term.put({HalC2.ProviderUpdates, "codex"}, {"0.164.0", now()})
+    :ok = HalC2.Settings.watch(self())
+    channel(context, {200, %{"tag_name" => "rust-v0.163.0"}})
+  end
+
+  step "the MC checks whether a newer Codex release is available", context do
+    context |> HalC2.Steps.Settings.Updates.check() |> await_channel_read()
+  end
+
+  step "it reads the latest version from the native release channel rather than npm", context do
+    assert [_ | _] = context.channel_log.()
+
+    assert %{"latestVersion" => "0.163.0", "status" => "behind_latest"} = advisory()
+    assert advisory()["updateCommand"] =~ ~r/ update\z/
+    context
+  end
+
+  step "if the native channel cannot be reached, the latest version is reported as unknown rather than falling back to npm",
+       context do
+    :persistent_term.erase({HalC2.ProviderUpdates, :codex_channel, "latest"})
+
+    context
+    |> channel({500, "unavailable"})
+    |> HalC2.Steps.Settings.Updates.check()
+    |> await_channel_read()
+
+    assert [_ | _] = context.channel_log.()
+    assert %{"latestVersion" => nil, "status" => "unknown"} = advisory()
+    context
+  end
+
+  defp channel(context, answer) do
+    {base, log} = HalC2.Test.FakeHttp.start(%{"/codex/channels/latest" => answer})
+    World.put_app_env(:codex_release_channel_url, base <> "/codex/channels/latest")
+    Map.put(context, :channel_log, fn -> HalC2.Test.FakeHttp.requests(log) end)
+  end
+
+  # Every channel read, found or not, ends with the providers announced.
+  defp await_channel_read(context) do
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+    if :persistent_term.get({HalC2.ProviderUpdates, :codex_channel, "latest", :reading}, false),
+      do: await_channel_read(context),
+      else: context
+  end
+
+  defp advisory, do: HalC2.Test.AcpFixtures.provider("codex")["versionAdvisory"]
+
+  defp now, do: System.monotonic_time(:millisecond)
 end

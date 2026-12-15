@@ -1952,7 +1952,7 @@ Feature: Codex
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Standalone Codex checks the native release channel for updates
     Given Codex is installed from the standalone native release channel
     When the MC checks whether a newer Codex release is available
