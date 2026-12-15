@@ -62,6 +62,7 @@ pub mod source_control_settings;
 pub mod space;
 pub mod stage;
 pub mod storage_settings;
+pub mod store_reclaim;
 pub mod terminals;
 pub mod text_generation;
 pub mod theme;
@@ -276,6 +277,11 @@ pub fn registrations() -> Vec<Registration> {
         Registration::new::<storage_settings::StorageSettings>(
             "storageSettings",
             &["storageSettings"],
+            Scope::Window,
+        ),
+        Registration::new::<store_reclaim::StoreReclaim>(
+            "storeReclaim",
+            &["storeReclaim"],
             Scope::Window,
         ),
         Registration::new::<terminals::Terminals>("terminals", &[], Scope::Window),

@@ -92,4 +92,38 @@ defmodule HalC2.DoctorTest do
     assert_received {:start, {:error, :held}}
     assert HalC2.HomeLock.with_lock(lock, fn -> :free end) == :free
   end
+
+  # The command a reclaim notice copies for a store outside any home's layout.
+  test "--store names the store to repair", %{tmp_dir: dir} do
+    path = store(dir)
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "PRAGMA auto_vacuum = NONE")
+    :ok = Sqlite3.execute(db, "VACUUM")
+    :ok = Sqlite3.close(db)
+
+    assert {:ok, text} = Doctor.command(["--dry-run", "--store", path])
+    assert text =~ "Shrink the store"
+    assert Store.space(path).vacuum == :none
+
+    assert {:ok, _} = Doctor.command(["--fix", "--store", path])
+    assert Store.space(path).vacuum == :incremental
+  end
+
+  test "--store and a home together are refused", %{tmp_dir: dir} do
+    assert {:error, "Give --store or a home, not both." <> _} =
+             Doctor.command(["--fix", "--store", store(dir), "--home-dir", dir])
+  end
+
+  test "fix/1 refuses a store another connection holds open", %{tmp_dir: dir} do
+    path = store(dir)
+    {:ok, pid} = Store.start_link(path: path, name: nil)
+
+    try do
+      assert Doctor.fix(path) == {:error, :open}
+    after
+      GenServer.stop(pid)
+    end
+
+    assert {:ok, _} = Doctor.fix(path)
+  end
 end

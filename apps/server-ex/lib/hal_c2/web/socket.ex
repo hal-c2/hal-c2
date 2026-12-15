@@ -76,6 +76,7 @@ defmodule HalC2.Web.Socket do
     openshell: HalC2.OpenShell.Operations,
     scheduled_tasks: HalC2.ScheduledTasks,
     background_policy: HalC2.BackgroundPolicy,
+    store_space: HalC2.StoreSpace,
     pull_request_refreshes: HalC2.PullRequests.Refreshes,
     plugins: HalC2.Plugins
   }
@@ -86,7 +87,7 @@ defmodule HalC2.Web.Socket do
               hal_c2_auth_access hal_c2_resource_telemetry hal_c2_preview hal_c2_local_servers
               hal_c2_devices hal_c2_slack hal_c2_aws hal_c2_project_clones hal_c2_openshell
               hal_c2_scheduled_tasks
-              hal_c2_background_policy hal_c2_pull_request_refreshes hal_c2_plugins
+              hal_c2_background_policy hal_c2_store_space hal_c2_pull_request_refreshes hal_c2_plugins
               hal_c2_plugin_topic hal_c2_worktree_setup hal_c2_provider_install
               hal_c2_provider_auth hal_c2_vcs hal_c2_terminals hal_c2_space_presence)a
 
@@ -2352,6 +2353,8 @@ defmodule HalC2.Web.Socket do
   defp snapshot({:background_policy, mc}, {:ok, value}),
     do: {:hal_c2_background_policy, mc, value}
 
+  defp snapshot({:store_space, mc}, {:ok, value}), do: {:hal_c2_store_space, mc, value}
+
   defp snapshot({:pull_request_refreshes, mc}, {:ok, value}),
     do: {:hal_c2_pull_request_refreshes, mc, value}
 
@@ -2463,6 +2466,9 @@ defmodule HalC2.Web.Socket do
 
   defp watched_frame({:hal_c2_background_policy, mc, policy}, _state),
     do: {{:background_policy, mc}, "backgroundPolicy", %{"policy" => policy}}
+
+  defp watched_frame({:hal_c2_store_space, mc, status}, _state),
+    do: {{:store_space, mc}, "storeSpace", %{"status" => status}}
 
   defp watched_frame({:hal_c2_pull_request_refreshes, mc, revision}, _state),
     do: {{:pull_request_refreshes, mc}, "pullRequestRefreshes", %{"revision" => revision}}

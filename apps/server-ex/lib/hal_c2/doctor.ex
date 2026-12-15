@@ -15,7 +15,9 @@ defmodule HalC2.Doctor do
 
   Flags: `--fix` makes every recommended repair; `--dry-run` lists them and changes
   nothing, with `--fix` too. With neither, a terminal asks which to make, the
-  recommended ones chosen; anything else gets the list.
+  recommended ones chosen; anything else gets the list. `--home-dir <dir>` and
+  `--base-dir <dir>` pick the home as they do for the MC (`HalC2.Paths.home_flags/1`);
+  `--store <file>` names a store outside any home's layout, which no service runs.
   """
 
   alias Exqlite.Sqlite3
@@ -54,6 +56,48 @@ defmodule HalC2.Doctor do
   """
   @spec command([String.t()], keyword) :: {:ok, String.t()} | {:error, String.t()}
   def command(args, opts \\ []) do
+    with {:ok, args, opts} <- target(args, opts) do
+      run(args, opts)
+    end
+  end
+
+  # The home or store the flags name, as `:path`; a home's flag becomes the `:home` env
+  # every path below resolves in, as `HalC2.Service.command/1` does.
+  defp target(args, opts) do
+    {store, args} = take(args, "--store")
+    {home_dir, args} = take(args, "--home-dir")
+    {base_dir, args} = take(args, "--base-dir")
+
+    home_args =
+      if(home_dir, do: ["--home-dir", home_dir], else: []) ++
+        if(base_dir, do: ["--base-dir", base_dir], else: [])
+
+    case HalC2.Paths.home_flags(home_args) do
+      {:ok, home, []} when store == nil ->
+        if home, do: Application.put_env(:hal_c2, :home, home)
+        {:ok, args, opts}
+
+      # A store outside any home's layout has no service to pause.
+      {:ok, nil, []} ->
+        {:ok, args, Keyword.merge([service: false], Keyword.put(opts, :path, Path.expand(store)))}
+
+      {:ok, _home, _rest} ->
+        {:error, "Give --store or a home, not both.\n" <> usage()}
+
+      {:error, message} ->
+        {:error, message <> "\n" <> usage()}
+    end
+  end
+
+  # `flag <value>` taken out of `args`; a flag with no value is left for the usage.
+  defp take(args, flag) do
+    case Enum.split_while(args, &(&1 != flag)) do
+      {before, [^flag, value | rest]} -> {value, before ++ rest}
+      _ -> {nil, args}
+    end
+  end
+
+  defp run(args, opts) do
     path = Keyword.get_lazy(opts, :path, &Store.home_path/0)
     lock = Keyword.get(opts, :lock, HomeLock.path(Path.dirname(path)))
     record = Keyword.get(opts, :record, if(!opts[:path], do: RuntimeRecord.path()))
@@ -61,7 +105,10 @@ defmodule HalC2.Doctor do
     with {:ok, mode} <- mode(args, Keyword.get(opts, :tty?, false)),
          true <- File.exists?(path) || {:ok, "No store at #{path}"} do
       # A repair stops this home's background service for as long as it runs.
-      pause = if mode == :list, do: & &1.(), else: &HalC2.Service.paused/1
+      pause =
+        if mode == :list or Keyword.get(opts, :service, true) == false,
+          do: & &1.(),
+          else: &HalC2.Service.paused/1
 
       case pause.(fn -> HomeLock.with_lock(lock, fn -> doctor(path, mode, opts) end) end) do
         {:error, :held} -> {:error, held(path, record)}
@@ -79,8 +126,23 @@ defmodule HalC2.Doctor do
       ["--dry-run"] -> {:ok, :list}
       ["--dry-run", "--fix"] -> {:ok, :list}
       ["--fix"] -> {:ok, :fix}
-      _ -> {:error, "usage: hal-c2-service doctor [--fix] [--dry-run]"}
+      _ -> {:error, usage()}
     end
+  end
+
+  defp usage,
+    do:
+      "usage: hal-c2-service doctor [--fix] [--dry-run] [--home-dir <dir> | --base-dir <dir> | --store <file>]"
+
+  @doc """
+  Makes every recommended repair on the store at `path` for a caller that holds its
+  home's lock already, as an MC stopping to reclaim space does
+  (`HalC2.StoreSpace.run_requested/1`). `{:error, :open}` while another connection has
+  the store open.
+  """
+  @spec fix(String.t()) :: {:ok, String.t()} | {:error, :open | String.t()}
+  def fix(path) do
+    if open?(path), do: {:error, :open}, else: doctor(path, :fix, [])
   end
 
   defp doctor(path, mode, opts) do
