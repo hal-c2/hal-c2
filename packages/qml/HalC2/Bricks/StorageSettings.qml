@@ -349,14 +349,32 @@ SettingsPage {
                     Repeater {
                         model: machine.modelData.entries ?? []
 
-                        delegate: Label {
+                        // What happened to one worktree, then where it was:
+                        // its machine, checkout and full folder (upstream #20211).
+                        delegate: ColumnLayout {
+                            id: result
+
                             required property var modelData
 
+                            objectName: "storageResult"
                             Layout.fillWidth: true
-                            text: [modelData.outcome, modelData.threadTitle || modelData.path, modelData.reason].filter(part => !!part).join(" · ")
-                            color: modelData.outcome === "failed" ? Theme.palette.color("danger", "#f87171") : storage.muted
-                            font.pixelSize: Theme.type.meta.size
-                            elide: Text.ElideMiddle
+                            spacing: 0
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: [result.modelData.outcome, result.modelData.threadTitle, result.modelData.size, result.modelData.reason].filter(part => !!part).join(" · ")
+                                color: result.modelData.outcome === "failed" ? Theme.palette.color("danger", "#f87171") : Theme.palette.color("ink", "#e4e4e7")
+                                font.pixelSize: Theme.type.meta.size
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: [result.modelData.machine, result.modelData.projectPath, result.modelData.path].filter(part => !!part).join(" · ")
+                                color: storage.muted
+                                font.pixelSize: Theme.type.meta.size
+                                elide: Text.ElideMiddle
+                            }
                         }
                     }
                 }

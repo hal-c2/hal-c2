@@ -122,8 +122,10 @@ step("the machine's temporary files folder is {string}", (ctx: SettingsWorld, fo
 interface StorageWorld extends SettingsWorld {
   /** What the idle thread's worktree holds, as the outline says. */
   idleChanges?: string;
-  /** Delete now calls held unanswered: each one's answer. */
-  heldRuns?: Array<(report: unknown) => void>;
+  /** Delete now calls held unanswered: each one's answer and machine. */
+  heldRuns?: Array<{ answer: (report: unknown) => void; environmentId: string | undefined }>;
+  /** The worktree each of two machines kept, for results that name their machine. */
+  namedWorktree?: string;
 }
 
 const cleanupOf = (ctx: SettingsWorld) =>
@@ -138,7 +140,28 @@ function keptFor(choice: unknown, changes: string): boolean {
   return changes !== 'only "node_modules"';
 }
 
-function reportFor(ctx: StorageWorld): unknown {
+function reportFor(ctx: StorageWorld, environmentId: string | undefined): unknown {
+  if (ctx.namedWorktree !== undefined) {
+    const machine = environmentId?.replace(/^env-/, "") ?? "laptop";
+    const checkout = `/home/user/${machine}/shop`;
+    return {
+      entries: [
+        {
+          kind: "worktree",
+          outcome: "kept",
+          reason: "Has local changes",
+          machine,
+          environmentId: environmentId ?? "env-laptop",
+          projectPath: checkout,
+          path: `${checkout}/.worktrees/${ctx.namedWorktree}`,
+          threadId: `th-${machine}`,
+          threadTitle: `cart on ${machine}`,
+          bytes: null,
+        },
+      ],
+      bytesRecovered: 0,
+    };
+  }
   if (ctx.idleChanges === undefined) {
     return {
       entries: [
@@ -190,13 +213,14 @@ function holdRuns(ctx: StorageWorld): void {
   ctx.heldRuns = [];
   mc(ctx).on(
     "hal-c2.deleteStorageNow",
-    () => new Promise((resolve) => ctx.heldRuns!.push(resolve)),
+    (_payload, environmentId) =>
+      new Promise((answer) => ctx.heldRuns!.push({ answer, environmentId })),
   );
   ctx.held = (ctx.held ?? 0) + 1;
 }
 
 async function answerRuns(ctx: StorageWorld): Promise<void> {
-  for (const answer of ctx.heldRuns ?? []) answer(reportFor(ctx));
+  for (const { answer, environmentId } of ctx.heldRuns ?? []) answer(reportFor(ctx, environmentId));
   ctx.heldRuns = [];
   ctx.held = (ctx.held ?? 1) - 1;
   await settle(ctx);
@@ -287,3 +311,35 @@ step(
 step("it shows how much space was recovered", (ctx: SettingsWorld) => {
   expect(words(pageText(ctx))).toContain("This machine: 1.5 MB recovered");
 });
+
+step(
+  "two machines each kept a worktree named {string}",
+  async (ctx: StorageWorld, name: string) => {
+    ctx.namedWorktree = name;
+    linkMachine(ctx, "desktop");
+    await openStorage(ctx);
+    for (
+      let turn = 0;
+      turn < 4 && !words(pageText(ctx)).includes("Applies to All machines");
+      turn += 1
+    ) {
+      await chooseRow(ctx, "Applies to");
+    }
+    expect(words(pageText(ctx))).toContain("Applies to All machines");
+  },
+);
+
+step(
+  "each result names its machine, its checkout, its full folder and its thread",
+  async (ctx: StorageWorld) => {
+    expect(mc(ctx).callsTo("hal-c2.deleteStorageNow")).toHaveLength(2);
+    await answerRuns(ctx);
+    const text = words(pageText(ctx));
+    for (const machine of ["laptop", "desktop"]) {
+      expect(text).toContain(`kept · cart on ${machine} · Has local changes`);
+      expect(text).toContain(
+        `${machine} · /home/user/${machine}/shop · /home/user/${machine}/shop/.worktrees/${ctx.namedWorktree}`,
+      );
+    }
+  },
+);

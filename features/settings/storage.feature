@@ -260,8 +260,7 @@ Feature: Storage cleanup
         | on another disk           | includes         |
 
     # Upstream #20211: cleanup results name the machine, the checkout, the full folder and the thread.
-    # The MC's results carry them; no client lists cleanup results yet (see Delete now above).
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario: Each cleanup result says which machine and folder it was
       Given two machines each kept a worktree named "feature-cart"
       When the user chooses Delete now in Storage settings

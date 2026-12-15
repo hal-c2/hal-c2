@@ -71,6 +71,9 @@ export interface CleanupEntry {
   readonly path?: string | null;
   readonly threadTitle?: string | null;
   readonly bytes?: number | null;
+  /** The machine, its checkout and the full folder (upstream #20211). */
+  readonly machine?: string | null;
+  readonly projectPath?: string | null;
 }
 
 /** What Delete now did on one machine; null entries while it runs. */
@@ -420,6 +423,14 @@ export function storageSection(host: SectionHost): SettingsSection {
               .filter((part) => part)
               .join(" · "),
             tone: entry.outcome === "failed" ? "error" : "dim",
+          });
+          // Where it was: an MC older than upstream #20211 names no machine.
+          items.push({
+            kind: "note",
+            text: `  ${[entry.machine || run.label, entry.projectPath, entry.path]
+              .filter((part) => part)
+              .join(" · ")}`,
+            tone: "dim",
           });
         }
       }

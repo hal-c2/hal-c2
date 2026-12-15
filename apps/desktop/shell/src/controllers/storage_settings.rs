@@ -15,7 +15,7 @@
 //! tracked-changes, mixed} (what local changes keep a worktree), and at
 //! machine scope temporaryFilesFolder: {value, mixed} and lastRun (Delete
 //! now's results): {running, machines: [{id, label, error, bytesRecovered,
-//! entries: [the MC's report rows]}]}.
+//! entries: [the MC's report rows, each with its machine and a size text]}]}.
 //!
 //! Actions: `storageSettings.set {key, value}` (a days rule takes a number
 //! of days, or null to turn it off), `storageSettings.mode {mode}`,
@@ -450,11 +450,32 @@ impl StorageSettings {
             machine["done"] = json!(true);
             match &result {
                 Ok(answer) => {
-                    machine["entries"] = answer
+                    // Each result names its machine (upstream #20211); an MC
+                    // older than that gets the label the scope knows it by.
+                    let label = machine["label"].clone();
+                    let entries = answer
                         .get("entries")
-                        .filter(|e| e.is_array())
-                        .cloned()
-                        .unwrap_or_else(|| json!([]));
+                        .and_then(Json::as_array)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .map(|entry| {
+                                    let mut entry = entry.clone();
+                                    if !entry["machine"].is_string() {
+                                        entry["machine"] = label.clone();
+                                    }
+                                    let bytes = entry["bytes"].as_u64().unwrap_or(0);
+                                    entry["size"] = if bytes > 0 {
+                                        json!(size(bytes))
+                                    } else {
+                                        json!("")
+                                    };
+                                    entry
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    machine["entries"] = json!(entries);
                     let bytes = answer
                         .get("bytesRecovered")
                         .and_then(Json::as_u64)

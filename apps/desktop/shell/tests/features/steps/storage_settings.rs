@@ -177,6 +177,8 @@ fn change(world: &mut World) -> Outcome {
 #[derive(Default)]
 struct FakeStorage {
     changes: String,
+    /// The worktree each machine kept, for the results that name their machine.
+    named: String,
     held: Vec<Rpc>,
     calls: usize,
     writes_before: usize,
@@ -228,6 +230,29 @@ fn answer_delete_now(world: &mut World) -> Outcome {
     let fake = fake_storage(&mut world.mc);
     let held = std::mem::take(&mut fake.held);
     let changes = fake.changes.clone();
+    let named = fake.named.clone();
+    if !named.is_empty() {
+        for rpc in held {
+            let here = rpc.environment.is_empty() || rpc.environment == world.mc.environment_id;
+            let machine = if here {
+                "laptop".to_owned()
+            } else {
+                rpc.environment.clone()
+            };
+            let checkout = format!("/home/user/{machine}/shop");
+            let entry = json!({"kind": "worktree", "outcome": "kept", "reason": "Has local changes",
+                "machine": machine, "environmentId": if here { world.mc.environment_id.clone() } else { rpc.environment.clone() },
+                "projectPath": checkout, "path": format!("{checkout}/.worktrees/{named}"),
+                "threadId": format!("th-{machine}"), "threadTitle": format!("cart on {machine}"), "bytes": null});
+            world
+                .mc
+                .reply(&rpc, json!({"entries": [entry], "bytesRecovered": 0}));
+        }
+        return world.sync_until_with(
+            |w| storage(w)["lastRun"]["running"] == json!(false),
+            |w| format!("Delete now to finish; storage is {}", show(&storage(w))),
+        );
+    }
     let report = if changes.is_empty() {
         json!({"entries": [
             {"kind": "worktree", "outcome": "removed", "reason": "Inactive for 9 days", "path": "/work/.worktrees/removed", "threadTitle": "removed work", "bytes": 1_572_864},
@@ -909,6 +934,57 @@ fn storage_rules(steps: &mut Steps) {
             expect!(outcome("removed")["bytes"].as_u64().is_some_and(|b| b > 0), "the removed size; storage is {}", show(&storage(world)));
             expect!(outcome("kept")["reason"] == "Has local changes", "why it was kept; storage is {}", show(&storage(world)));
             expect!(outcome("failed")["reason"] == "the disk said no", "the failure's reason; storage is {}", show(&storage(world)));
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("two machines each kept a worktree named {Q}"),
+        |world, c, _| {
+            support_here(world, supported());
+            join_machine(world, "desktop");
+            fake_storage(&mut world.mc).named = c[0].clone();
+            open_storage(world)?;
+            world.sync_until_with(
+                |w| scope(w)["environments"].as_array().map(Vec::len) == Some(3),
+                |w| format!("three environments; the scope is {}", show(&scope(w))),
+            )?;
+            choose_environment(world, "")
+        },
+    );
+    steps.step(
+        "each result names its machine, its checkout, its full folder and its thread",
+        |world, _, _| {
+            answer_delete_now(world)?;
+            let named = fake_storage(&mut world.mc).named.clone();
+            let run = storage(world)["lastRun"].clone();
+            let machines = run["machines"].as_array().cloned().unwrap_or_default();
+            expect!(
+                machines.len() == 2,
+                "a result from each machine; storage is {}",
+                show(&storage(world))
+            );
+            let mut seen = Vec::new();
+            for machine in machines {
+                let entry = &machine["entries"][0];
+                let name = entry["machine"].as_str().unwrap_or("");
+                let checkout = entry["projectPath"].as_str().unwrap_or("");
+                let folder = entry["path"].as_str().unwrap_or("");
+                expect!(
+                    !name.is_empty()
+                        && checkout.starts_with('/')
+                        && folder.starts_with(checkout)
+                        && folder.ends_with(&format!("/{named}"))
+                        && entry["threadTitle"].as_str().is_some_and(|t| !t.is_empty()),
+                    "a result naming its machine, checkout, folder and thread; storage is {}",
+                    show(&storage(world))
+                );
+                seen.push(name.to_owned());
+            }
+            seen.sort();
+            expect!(
+                seen == ["desktop", "laptop"],
+                "results from laptop and desktop, got {seen:?}"
+            );
             Ok(())
         },
     );
