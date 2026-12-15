@@ -885,7 +885,7 @@ Feature: Runs and turns
 
   # Upstream #33152: a provider that announced a retry and then went silent left the turn, its
   # run and any delegated task running for good.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A turn stuck retrying fails once the provider has been silent too long
     Given the provider announced a retry in 30 seconds for the running turn of "t1"
     When the provider sends nothing more for 15 minutes and 30 seconds
@@ -894,7 +894,7 @@ Feature: Runs and turns
 
   # Upstream #33152: Claude and Pi stream long replies without other events, so a retry counts as
   # recovered as soon as the reply starts.
-  @backlog @mc @plugin-claude @plugin-pi
+  @mc @plugin-claude @plugin-pi
   Scenario: A retry counts as recovered once the reply starts
     Given Claude announced a retry for the running turn
     When Claude starts streaming its reply
@@ -1008,7 +1008,7 @@ Feature: Runs and turns
 
   # Upstream #29208: turns stuck retrying a failing provider could stay running forever, blocking
   # unattended threads, scheduled tasks and delegated children.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A turn stuck in provider retries for 10 minutes fails instead of running forever
     Given a running turn enters a provider retry loop that never recovers
     When the turn stays stuck in provider retries for 10 minutes

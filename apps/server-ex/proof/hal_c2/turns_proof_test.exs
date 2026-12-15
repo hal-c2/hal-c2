@@ -80,6 +80,10 @@ defmodule HalC2.TurnsProofTest do
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
+      # A provider retry that never recovered within its budget: the runtime's own
+      # interrupt, whose end finish/3 turns into the retry's failure.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
+      "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "interrupted",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
@@ -168,6 +172,9 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
+      "HalC2.Orchestration.TurnWriter.retrying/2" =>
+        "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
+      "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",

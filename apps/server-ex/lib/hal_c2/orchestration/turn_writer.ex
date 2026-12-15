@@ -139,7 +139,7 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
       item = %{id: item_id, node: node_id, message: message_id, plan: plan_id, kind: kind}
-      %{state | items: Map.put(state.items, native, item)}
+      recovered(%{state | items: Map.put(state.items, native, item)}, kind, opts)
     end
   end
 
@@ -340,6 +340,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   They hear it the first time it ends only, not again when it is finished again.
   """
   def finish_item(state, native, status, fun, heard \\ %{}) do
+    state = close_retry_window(state, native)
     %{id: item_id, node: node_id, message: message_id} = item = Map.fetch!(state.items, native)
     at = Entities.now()
     tail = item[:kind] == :command && CommandTail.get(state.thread_id, item_id)
@@ -748,6 +749,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   tells plugins that hear turns how each ended.
   """
   def close_open_items(state, status) do
+    {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
 
     closed =
@@ -965,6 +967,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   (`HalC2.Orchestration.start_next/1`), unless the thread was archived.
   """
   def finish(state, status, failure) do
+    {status, failure} = retry_ending(state, status, failure)
     at = Entities.now()
     failure = UserFacingErrors.sanitize_failure(failure)
 
@@ -2078,6 +2081,121 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     {binary_part(text, 0, boundary), binary_part(text, boundary, byte_size(text) - boundary)}
   end
+
+  # --- provider retries ---------------------------------------------------------------
+
+  @doc """
+  The provider is retrying a request of the turn, its running retry entry the item of
+  `native` (`terminal-failure:<provider turn>`). The first notice opens the turn's
+  retry window; later ones leave its deadline where it is. A window still open after
+  `:provider_retry_budget_ms` (10 minutes) ends the turn: the runtime gets
+  `{:retry_deadline, token}` and stops the turn as the user's Stop does, and the turn
+  fails with the retry's own failure (`retry_deadline/2`). Codex waits for the network
+  without limit, a hung request can take many minutes per attempt, and a provider can
+  announce a retry and never be heard from again: nothing else would end the turn, its
+  run, or a delegated task's caller waiting on it.
+
+  The window closes when the retry entry ends, and when the provider goes on with the
+  turn: any other item it starts (`ensure_item/5`) shows the retry recovered. A turn
+  that went on is no longer stuck, so its retry has no deadline after that, however
+  long or quiet its reply.
+  """
+  def retrying(%{turn: %{} = turn} = state, native) do
+    case turn[:retry_window] do
+      %{native: ^native} ->
+        state
+
+      _ ->
+        token = make_ref()
+        budget = Application.get_env(:hal_c2, :provider_retry_budget_ms, 600_000)
+        timer = Process.send_after(self(), {:retry_deadline, token}, budget)
+        window = %{native: native, token: token, timer: timer}
+        %{state | turn: Map.put(turn, :retry_window, window)}
+    end
+  end
+
+  def retrying(state, _native), do: state
+
+  @doc """
+  The runtime's `{:retry_deadline, token}` (`retrying/2`): `{:stop, state}` when the
+  turn is to be stopped now, its end then failing with the retry's failure, or `state`
+  as it was when that window has closed since or the turn is already stopping (a user's
+  Stop keeps its own end).
+  """
+  def retry_deadline(state, token) do
+    with %{turn: %{retry_window: %{token: ^token, native: native}} = turn} <- state,
+         false <- stopping?(state),
+         %{id: item_id} <- state.items[native],
+         %{"status" => "running"} = item <-
+           StreamState.get(HalC2.Streams.state(state.thread_id), "turn-item")[item_id] do
+      failure =
+        Map.merge(
+          %{"class" => "provider_error", "message" => "The provider kept retrying a request."},
+          item["failure"] || %{}
+        )
+
+      {:stop,
+       %{state | turn: Map.put(turn, :retry_failure, Map.put(failure, "retryable", false))}}
+    else
+      _ -> state
+    end
+  end
+
+  # A runtime asked to stop the turn already: Pi, Claude and Muse mark it
+  # `interrupted`, Codex `interrupting`.
+  defp stopping?(state),
+    do: Map.get(state, :interrupted, false) == true or Map.get(state, :interrupting) != nil
+
+  @doc """
+  Runs `fun` on `state` with the turn's retry window held aside, so the items it
+  starts do not show the retry recovered: what a provider writes for a failed attempt,
+  such as Claude's `<synthetic>` error answer, is not the provider going on.
+  """
+  def holding_retry(%{turn: %{retry_window: window} = turn} = state, fun) do
+    state = fun.(%{state | turn: Map.delete(turn, :retry_window)})
+
+    case state.turn do
+      %{} = turn -> %{state | turn: Map.put(turn, :retry_window, window)}
+      nil -> state
+    end
+  end
+
+  def holding_retry(state, fun), do: fun.(state)
+
+  # A new item other than a provider's notice or error: the provider went on with the
+  # turn, so a retry it was in recovered. Its entry reads so and closes the window; a
+  # later retry starts a new entry, and a new window.
+  defp recovered(%{turn: %{retry_window: %{native: native}}} = state, kind, opts)
+       when kind not in [:error, :notice] do
+    if Keyword.get(opts, :confirms, true) and Map.has_key?(state.items, native) do
+      state
+      |> finish_item(native, "completed", &Map.put(&1, "title", "Provider recovered"))
+      |> Map.update!(:items, &Map.delete(&1, native))
+    else
+      state
+    end
+  end
+
+  defp recovered(state, _kind, _opts), do: state
+
+  defp close_retry_window(
+         %{turn: %{retry_window: %{native: native} = window} = turn} = state,
+         native
+       ) do
+    Process.cancel_timer(window.timer)
+    %{state | turn: Map.delete(turn, :retry_window)}
+  end
+
+  defp close_retry_window(state, _native), do: state
+
+  # A turn stopped at its retry deadline (`retry_deadline/2`) fails with the retry's
+  # failure, however its provider then reports the stop; one that completed regardless
+  # stands.
+  defp retry_ending(%{turn: %{retry_failure: failure}}, status, _failure)
+       when status != "completed",
+       do: {"failed", failure}
+
+  defp retry_ending(_state, status, failure), do: {status, failure}
 
   @doc "Commits the changes `fun` builds from the thread's current state; nils are skipped."
   def commit(state, fun) do
