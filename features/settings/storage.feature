@@ -240,7 +240,7 @@ Feature: Storage cleanup
 
     # Upstream #17910: files hardlinked from a shared store were counted as recovered space; only
     # space the removal really frees is counted.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Space still held by another link is not counted as recovered
       Given a worktree about to be removed has dependencies hardlinked from a shared package store
       When the rules remove it
@@ -248,7 +248,7 @@ Feature: Storage cleanup
 
     # Upstream #22713: pnpm clones or reflinks its store's files into a worktree on the same
     # disk, and those share their space with the store.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: Dependencies cloned from a package store count only when they are copies
       Given a worktree about to be removed has pnpm dependencies from a store <where>
       When the rules remove it
@@ -260,7 +260,8 @@ Feature: Storage cleanup
         | on another disk           | includes         |
 
     # Upstream #20211: cleanup results name the machine, the checkout, the full folder and the thread.
-    @backlog @mc @shared
+    # The MC's results carry them; no client lists cleanup results yet (see Delete now above).
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Each cleanup result says which machine and folder it was
       Given two machines each kept a worktree named "feature-cart"
       When the user chooses Delete now in Storage settings
@@ -509,7 +510,7 @@ Feature: Storage cleanup
         | rotated logs     | the logs folder itself is a symbolic link         | kept    |
 
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Only numbered rotations of a log are deleted
       Given the user turned on deleting rotated logs after 30 days
       And a log file of the current name and a numbered rotation of it are both 40 days old
@@ -518,13 +519,13 @@ Feature: Storage cleanup
       Then the numbered rotation is deleted
       And the log of the current name and the other file are kept
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Turning a retention rule off during a sweep stops its deletions
       Given a sweep of browser captures is under way
       When the user turns off deleting browser captures
       Then the sweep deletes no further captures
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A failed cleanup step does not stop the others
       Given the user turned on worktree and rotated log cleanup
       And the worktree cleanup fails
@@ -602,7 +603,7 @@ Feature: Storage cleanup
         | cannot be read                                    |
 
     # Upstream #25883: a project worktree added below a plain folder was missed, and its folder reported instead.
-    @backlog @mc
+    @mc
     Scenario: A project worktree nested below a plain folder in the managed worktrees is reported
       Given a project worktree was added at "replay/1376" inside the MC's worktrees directory for that project
       And no thread uses it
@@ -610,13 +611,13 @@ Feature: Storage cleanup
       Then the report lists "replay/1376" as an unused git worktree
       And the folder "replay" is not reported as a plain folder
 
-    @backlog @mc
+    @mc
     Scenario: Unused worktree folders are listed ahead of the threads' results
       Given 300 threads' worktrees were kept and 2 unused folders were found
       When the MC sweeps storage
       Then the 200-entry report lists failed and removed entries first, then the unused folders, then the other kept entries
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Measuring unused folders has a time budget per sweep
       Given unused folders too large to measure in 30 seconds
       When the MC sweeps storage
