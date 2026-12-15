@@ -263,6 +263,10 @@ defmodule HalC2.Paths do
 
   defp split_home_flags([], flags, rest), do: {Enum.reverse(flags), Enum.reverse(rest)}
 
+  # `--` ends the options, as in `OptionParser`: what follows is left as it is.
+  defp split_home_flags(["--" | _] = tail, flags, rest),
+    do: {Enum.reverse(flags), Enum.reverse(rest, tail)}
+
   defp split_home_flags([flag, dir | tail], flags, rest)
        when flag in @home_flags and is_binary(dir) do
     if String.starts_with?(dir, "-"),
@@ -271,11 +275,9 @@ defmodule HalC2.Paths do
   end
 
   defp split_home_flags([arg | tail], flags, rest) do
+    # A `--flag=dir` stays one token, so a dir that starts with `-` is still its value.
     if arg in @home_flags or String.starts_with?(arg, ["--home-dir=", "--base-dir="]) do
-      case String.split(arg, "=", parts: 2) do
-        [flag, dir] -> split_home_flags(tail, [dir, flag | flags], rest)
-        [flag] -> split_home_flags(tail, [flag | flags], rest)
-      end
+      split_home_flags(tail, [arg | flags], rest)
     else
       split_home_flags(tail, flags, [arg | rest])
     end

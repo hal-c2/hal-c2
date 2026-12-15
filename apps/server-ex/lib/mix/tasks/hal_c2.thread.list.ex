@@ -25,8 +25,7 @@ defmodule Mix.Tasks.HalC2.Thread.List do
   defp list(json?) do
     Mix.Task.run("app.config")
 
-    path =
-      if Process.whereis(HalC2.Store), do: HalC2.Store.path(), else: HalC2.Store.home_path()
+    path = HalC2.Store.home_path()
 
     threads = if File.exists?(path), do: HalC2.ThreadArchive.exportable(path), else: []
 

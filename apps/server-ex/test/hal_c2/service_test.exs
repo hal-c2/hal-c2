@@ -259,6 +259,20 @@ defmodule HalC2.ServiceTest do
       assert {:error, "Give --home-dir or --base-dir, not both."} =
                HalC2.Paths.take_home_flags(["--home-dir", dir, "--base-dir", dir])
     end
+
+    test "leave what follows `--` alone", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, :dev)
+
+      assert HalC2.Paths.take_home_flags(["--home-dir", dir, "rename", "ID", "--", "--home-dir"]) ==
+               {:ok, ["rename", "ID", "--", "--home-dir"]}
+
+      assert Application.get_env(:hal_c2, :home) == {:mc, dir}
+    end
+
+    test "take a `--flag=dir` whose dir starts with a dash" do
+      assert HalC2.Paths.take_home_flags(["--home-dir=-scratch", "status"]) == {:ok, ["status"]}
+      assert Application.get_env(:hal_c2, :home) == {:mc, Path.expand("-scratch")}
+    end
   end
 
   describe "the other commands" do

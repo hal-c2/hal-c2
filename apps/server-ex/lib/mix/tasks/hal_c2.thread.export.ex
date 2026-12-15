@@ -46,9 +46,21 @@ defmodule Mix.Tasks.HalC2.Thread.Export do
   def start_store do
     Mix.Task.run("app.config")
 
-    unless Process.whereis(HalC2.Store) do
-      {:ok, _} = Application.ensure_all_started(:exqlite)
-      {:ok, _} = HalC2.Store.start_link(path: HalC2.Store.home_path())
+    home = HalC2.Store.home_path()
+
+    cond do
+      !Process.whereis(HalC2.Store) ->
+        {:ok, _} = Application.ensure_all_started(:exqlite)
+        {:ok, _} = HalC2.Store.start_link(path: home)
+
+      # An earlier task in this VM (`mix do`) opened another home's store.
+      Path.expand(HalC2.Store.path()) != Path.expand(home) ->
+        Mix.raise(
+          "The store open in this VM is #{HalC2.Store.path()}, not #{home}. Run each home's command on its own."
+        )
+
+      true ->
+        :ok
     end
   end
 end

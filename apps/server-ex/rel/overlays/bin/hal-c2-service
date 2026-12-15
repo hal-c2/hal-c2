@@ -19,7 +19,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # `hal-c2-service openshell ...` installs and manages the OpenShell gateway review
 # sandboxes run in (`HalC2.OpenShell.Command`).
 # `--home-dir <dir>` and `--base-dir <dir>` choose the MC's home for a start and for
-# every other command (`HalC2.Paths.take_home_flags/1`); the release script reads them
+# every other command but the ACP bridge's, which reach a running MC
+# (`HalC2.Paths.take_home_flags/1`); the release script reads them
 # for a start (bin/hal-c2-data-dir), and an installed service keeps them: `status`,
 # `restart` and `uninstall` read the home from it.
 usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
@@ -29,7 +30,8 @@ case "${1:-}" in
 $usage
 
 With no command it runs the MC in the foreground. To keep its files somewhere other
-than HAL-C2's XDG directories, give this, or any other command:
+than HAL-C2's XDG directories, give this, or any other command but acp-mcp-bridge
+and acp-mcp-call:
   --home-dir <dir>  every file of the MC's under <dir>, as HAL_C2_MC_HOME does
   --base-dir <dir>  <dir> as the HAL-C2 home, as HAL_C2_HOME does; the MC's
                     files go in its elixir level (<dir>/data/elixir and so on)
