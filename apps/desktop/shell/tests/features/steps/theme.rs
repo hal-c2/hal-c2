@@ -772,6 +772,10 @@ pub fn register(steps: &mut Steps) {
         if super::device::device_chooses(world, &c[0])? {
             return Ok(());
         }
+        // The usage-limit notice's ChatGPT action.
+        if super::codex_limits::limit_recovery_chooses(world, &c[0])? {
+            return Ok(());
+        }
         // The open thread's notice (Un-settle).
         if super::thread_settle::thread_notice_chooses(world, &c[0])? {
             return Ok(());

@@ -444,10 +444,14 @@ fn tells(world: &World, told: &str) -> bool {
         return true;
     }
     // A toast is told by its title, its description, or as "title —
-    // description".
+    // description" (or "title · description").
     for item in toasts(world) {
         let (title, description) = (text(&item["title"]), text(&item["description"]));
-        if title == told || description == told || format!("{title} — {description}") == told {
+        if title == told
+            || description == told
+            || format!("{title} — {description}") == told
+            || format!("{title} · {description}") == told
+        {
             return true;
         }
     }

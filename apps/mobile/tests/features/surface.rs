@@ -202,3 +202,36 @@ pub fn composer(world: &mut World) -> crate::harness::Outcome<Option<crate::bric
     )?;
     Ok(item(world).map(crate::brick::Brick::over))
 }
+
+/// The phone opens the thread a scenario's limit stops from its thread
+/// list, paired first if it is not.
+pub fn open_limited_thread(world: &mut World) -> crate::harness::Outcome<bool> {
+    if world
+        .mc
+        .part::<crate::steps::stream::FakeStreams>()
+        .thread
+        .is_empty()
+    {
+        phone::thread::be_in_thread(world, "Tax line")?;
+    }
+    Ok(true)
+}
+
+/// The phone's thread screen: its conversation, the notices over its
+/// composer, and the composer.
+pub fn thread_screen(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    world.wait_until(
+        |w| PhoneWorld::find(w, "threadScreen").is_some(),
+        |w| {
+            format!(
+                "the phone's thread; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    Ok(Some(crate::brick::Brick::over(PhoneWorld::item(
+        world,
+        "threadScreen",
+    )?)))
+}

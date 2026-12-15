@@ -18,6 +18,7 @@ pub mod clone;
 pub mod cluster;
 pub mod code_fence;
 pub mod code_review;
+pub mod codex_limits;
 pub mod composer;
 pub mod composer_attach;
 pub mod composer_brick;
@@ -199,6 +200,7 @@ pub fn register(steps: &mut Steps) {
     centre::register(steps);
     checkpoint_edit::register(steps);
     cliproxyapi::register(steps);
+    codex_limits::register(steps);
     clone::register(steps);
     cluster::register(steps);
     code_review::register(steps);

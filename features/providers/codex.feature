@@ -641,7 +641,7 @@ Feature: Codex
 
   # Upstream #23361: a turn stopped by a ChatGPT sharing limit showed Codex's raw error. OpenAI's
   # partner guidelines give each limit its own recovery.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-mobile
   Scenario Outline: A turn stopped by a ChatGPT plan limit says how to recover
     Given Codex is signed in with <plan>
     When a turn stops because the plan's limit for other apps is reached
@@ -654,7 +654,7 @@ Feature: Codex
 
   # Upstream #25341: Codex reports a used-up ChatGPT sharing allowance as a stream disconnect,
   # which failed the thread with no way to recover.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-mobile
   Scenario: A sharing limit reported as a disconnect leaves the thread limited, not failed
     Given Codex is signed in with a personal ChatGPT plan
     When a turn stops with "stream disconnected before completion: The ChatGPT user has reached their Subscription Sharing usage limit."
@@ -664,7 +664,7 @@ Feature: Codex
 
   # Upstream #25341: one limit showed two stacked notices on the desktop.
   # Upstream #31277: the phone showed the same two notices; it now shows one, aligned.
-  @backlog @shared
+  @shared @backlog-mobile @backlog-tui
   Scenario: A ChatGPT sharing limit shows one notice above the composer
     Given a turn stopped at a ChatGPT sharing limit
     Then one usage-limit notice shows above the composer
@@ -672,7 +672,7 @@ Feature: Codex
     And screen readers announce the notice
 
   # Upstream #23361: ChatGPT Business usage limits offer a copyable admin request.
-  @backlog @shared
+  @shared @backlog-mobile
   Scenario: Copying the request for a workspace admin confirms it
     Given a turn stopped at a ChatGPT Business workspace limit
     When the user chooses "Copy request for admin"
@@ -1939,7 +1939,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-codex @priority-high
+  @mc @shared @backlog-mobile @plugin-codex @priority-high
   Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to start a turn with a constraint error for that setting
@@ -2052,7 +2052,7 @@ Feature: Codex
     Then the search is cancelled on success and otherwise shares the turn's failed or interrupted status
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-cliproxyapi @priority-high
+  @shared @backlog-mobile @plugin-cliproxyapi @priority-high
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit
