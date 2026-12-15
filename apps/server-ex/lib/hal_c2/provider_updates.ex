@@ -92,7 +92,12 @@ defmodule HalC2.ProviderUpdates do
   # that cask would install, read from its own brew. Everything else follows
   # the npm registry (for Grok, `@xai-official/grok`, what `grok update` installs).
   defp latest_for("claudeAgent", _path, [_executable, "update"], instance),
-    do: channel_latest(claude_channel(instance))
+    do: channel_latest({:claude_channel, claude_channel(instance)})
+
+  # A standalone Codex updates through `codex update`, which installs the native
+  # release channel's release; that can lag npm's, so npm is never asked for it.
+  defp latest_for("codex", _path, [_executable, "update"], _instance),
+    do: channel_latest({:codex_channel, "latest"})
 
   defp latest_for("grok", path, _update, _instance) when is_binary(path), do: grok_latest(path)
 
@@ -108,7 +113,10 @@ defmodule HalC2.ProviderUpdates do
   # The release `latest_for/4` names, read now rather than from the hour's cache; nil
   # when its source does not answer.
   defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
-    do: read_channel(claude_channel(instance))
+    do: read_channel({:claude_channel, claude_channel(instance)})
+
+  defp reread_latest("codex", _path, [_executable, "update"], _instance),
+    do: read_channel({:codex_channel, "latest"})
 
   defp reread_latest("grok", path, update, _instance) when is_binary(path) do
     real = real_path(path)
@@ -145,11 +153,12 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # The newest version the channel offers, as last read; a channel that does not
+  # The newest version a native release channel (`{:claude_channel, name}` or
+  # `{:codex_channel, "latest"}`) offers, as last read; a channel that does not
   # answer (or answers with something unreadable) leaves it unknown rather than
   # falling back to npm's releases.
-  defp channel_latest(channel) do
-    case :persistent_term.get({__MODULE__, :claude_channel, channel}, nil) do
+  defp channel_latest({kind, name} = channel) do
+    case :persistent_term.get({__MODULE__, kind, name}, nil) do
       {version, read_at} ->
         if System.monotonic_time(:millisecond) - read_at > @ttl, do: refresh_channel(channel)
         version
@@ -160,8 +169,8 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp refresh_channel(channel) do
-    key = {__MODULE__, :claude_channel, channel, :reading}
+  defp refresh_channel({kind, name} = channel) do
+    key = {__MODULE__, kind, name, :reading}
 
     if Application.get_env(:hal_c2, :provider_update_checks, true) &&
          :persistent_term.get(key, false) == false do
@@ -169,41 +178,71 @@ defmodule HalC2.ProviderUpdates do
 
       Task.start(fn ->
         try do
-          if read_channel(channel), do: HalC2.Settings.notify_providers()
+          read_channel(channel)
         after
           :persistent_term.put(key, false)
+          # Found or not, the read ended, and open clients hear so.
+          HalC2.Settings.notify_providers()
         end
       end)
     end
   end
 
-  # Reads the channel now and keeps what it found; answers it, or nil.
-  defp read_channel(channel) do
-    if version = channel_version(channel) do
-      :persistent_term.put(
-        {__MODULE__, :claude_channel, channel},
-        {version, System.monotonic_time(:millisecond)}
-      )
+  # Reads the channel now and keeps what it found; answers it, or nil. A read that
+  # found nothing keeps what an earlier read found, and when this one tried.
+  defp read_channel({kind, name} = channel) do
+    now = System.monotonic_time(:millisecond)
 
-      version
+    case channel_version(channel) do
+      nil ->
+        {last, _} = :persistent_term.get({__MODULE__, kind, name}, {nil, now})
+        :persistent_term.put({__MODULE__, kind, name}, {last, now})
+        nil
+
+      version ->
+        :persistent_term.put({__MODULE__, kind, name}, {version, now})
+        version
     end
   end
 
-  # The channel file is the version it currently offers, as plain text.
-  defp channel_version(channel) do
-    url = ~c"https://downloads.claude.ai/claude-code-releases/#{channel}"
-
-    case :httpc.request(
-           :get,
-           {url, []},
-           [timeout: 4_000, ssl: :httpc.ssl_verify_host_options(true)],
-           body_format: :binary
-         ) do
-      {:ok, {{_, 200, _}, _, body}} -> parse_channel_version(body)
+  # Claude's channel file is the version it currently offers, as plain text.
+  defp channel_version({:claude_channel, channel}) do
+    case get_channel(~c"https://downloads.claude.ai/claude-code-releases/#{channel}") do
+      {:ok, body} -> parse_channel_version(body)
       _ -> nil
     end
+  end
+
+  # Codex's is the release `codex update` installs, tagged `rust-v<version>`
+  # (`:codex_release_channel_url` stands in for it in tests).
+  defp channel_version({:codex_channel, _}) do
+    url =
+      Application.get_env(
+        :hal_c2,
+        :codex_release_channel_url,
+        "https://releases.openai.com/codex/channels/latest"
+      )
+
+    with {:ok, body} <- get_channel(to_charlist(url)),
+         {:ok, %{"tag_name" => tag}} when is_binary(tag) <- JSON.decode(body),
+         [_, version] <- Regex.run(~r/\Arust-v(\d+\.\d+\.\d+)\z/, tag) do
+      version
+    else
+      _ -> nil
+    end
+  end
+
+  # The whole answer must arrive within four seconds.
+  defp get_channel(url) do
+    ssl =
+      if match?(~c"https:" ++ _, url), do: [ssl: :httpc.ssl_verify_host_options(true)], else: []
+
+    case :httpc.request(:get, {url, []}, [timeout: 4_000] ++ ssl, body_format: :binary) do
+      {:ok, {{_, 200, _}, _, body}} -> {:ok, body}
+      _ -> :error
+    end
   rescue
-    _ -> nil
+    _ -> :error
   end
 
   @doc false
@@ -620,6 +659,11 @@ defmodule HalC2.ProviderUpdates do
       driver == "claudeAgent" and
           (String.contains?(real, "/claude/") or
              String.ends_with?(path, "/.local/bin/claude")) ->
+        [path, "update"]
+
+      # Codex's standalone installer keeps it under its home's `packages/standalone`;
+      # `codex update` runs that installer again.
+      driver == "codex" and String.contains?(real, "/packages/standalone/") ->
         [path, "update"]
 
       # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself.

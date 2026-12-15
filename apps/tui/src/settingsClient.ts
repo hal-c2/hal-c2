@@ -10,6 +10,7 @@
 import {
   type AuthAccessStreamEvent,
   type OpenShellOperationState,
+  type ProviderAuthState,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
   type ServerProvider,
@@ -85,6 +86,16 @@ export interface TuiSettingsClient {
    */
   readonly subscribeOpenShellOperation: (
     onState: (state: OpenShellOperationState) => void,
+  ) => () => void;
+  /**
+   * A provider instance's sign-in on this machine (`provider.auth.subscribe`): its
+   * state at once, then every step of a sign-in, whichever device started it.
+   * `onError` gets the MC's refusal (an instance that does not sign in here).
+   */
+  readonly subscribeProviderAuth: (
+    instanceId: string,
+    onState: (state: ProviderAuthState) => void,
+    onError?: (message: string) => void,
   ) => () => void;
   /** This machine's resource monitor: a snapshot every few seconds while subscribed. */
   readonly subscribeResourceTelemetry: (
@@ -198,6 +209,20 @@ export function makeTuiSettingsClient(
               if (event.type === "snapshot") onSettings(event.config.settings);
               if (event.type === "settingsUpdated") onSettings(event.payload.settings);
             }),
+          ),
+        ),
+      ),
+    subscribeProviderAuth: (instanceId, onState, onError) =>
+      drain(
+        subscribe(WS_METHODS.providerAuthSubscribe, { instanceId: instanceId as never }).pipe(
+          Stream.tap((state) => Effect.sync(() => onState(state))),
+          Stream.catchCause((cause) =>
+            Stream.fromEffect(
+              Effect.sync(() => {
+                const error = Cause.squash(cause);
+                onError?.(error instanceof Error ? error.message : String(error));
+              }),
+            ),
           ),
         ),
       ),

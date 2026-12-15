@@ -108,6 +108,26 @@ defmodule HalC2.Codex.Home do
     end
   end
 
+  @doc """
+  The home `instance`'s Codex reads its login (`auth.json`) from: the connected
+  account's for a managed instance, the shadow home for another account on a shared
+  home, else the instance's own home, or nil for Codex's default. Nothing is made.
+  """
+  @spec login_home(String.t()) :: String.t() | nil
+  def login_home(instance) do
+    shadow = HalC2.Settings.instance_setting(instance, "shadowHomePath")
+
+    cond do
+      managed?(instance) -> HalC2.Codex.ChatGpt.home(instance)
+      shadow != nil -> expand(shadow)
+      true -> shared(instance)
+    end
+  end
+
+  @doc "Where `instance`'s Codex keeps `auth.json`: `login_home/1`, or Codex's default home."
+  @spec login_dir(String.t()) :: String.t()
+  def login_dir(instance), do: login_home(instance) || default_home()
+
   # Codex's own default: `$CODEX_HOME`, else `~/.codex`.
   defp default_home do
     case System.get_env("CODEX_HOME") do

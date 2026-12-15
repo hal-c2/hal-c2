@@ -869,6 +869,8 @@ fn disconnect_own_environment(world: &mut World, environment: &str) -> Outcome<b
 
 pub fn register(steps: &mut Steps) {
     steps.extension(extend);
+    register_chatgpt(steps);
+    register_chatgpt_failure(steps);
 
     steps.step(
         &format!("the user has opened the Providers settings for the environment {Q}"),
@@ -5162,4 +5164,320 @@ fn register_notice(steps: &mut Steps) {
             )
         },
     );
+}
+
+// A ChatGPT account connected to Codex through HAL-C2 (HalC2.Codex.ChatGpt), as
+// the MC reports it: the instance's `setupMode` is "managed", its sign-in
+// method names the remembered account, and the MC's first connection says
+// what it costs (features/providers/codex.feature).
+const CHATGPT_EMAIL: &str = "ada@example.com";
+const CHATGPT_FIRST: &str =
+    "Signed in with ChatGPT. Using Codex counts against your ChatGPT plan's usage limits.";
+const CHATGPT_SIGNED_OUT: &str =
+    "Codex is not signed in. Connect a ChatGPT account in its provider settings.";
+
+fn chatgpt_codex(auth: Value, message: &str) -> Value {
+    let mut fields = json!({"auth": auth, "setup": {"canAuthenticate": true}});
+    if !message.is_empty() {
+        fields["status"] = json!("error");
+        fields["message"] = json!(message);
+    }
+    provider("codex", "codex", "Codex", fields)
+}
+
+fn chatgpt_method(email: Option<&str>) -> Value {
+    let mut method = json!({"id": "chatgpt", "name": "Sign in with ChatGPT", "type": "agent"});
+    if let Some(email) = email {
+        method["accountEmail"] = json!(email);
+    }
+    method
+}
+
+/// Codex managed by HAL-C2, as `auth` says, with its sign-in state.
+fn managed_codex(world: &mut World, auth: Value, message: &str, state: Value) -> Outcome<Value> {
+    open_panel(world)?;
+    save_elsewhere(
+        &mut world.mc,
+        "providers",
+        json!({"codex": {"setupMode": "managed"}}),
+        false,
+    );
+    send_auth(&mut world.mc, "codex", state);
+    offer(world, chatgpt_codex(auth, message));
+    fake(world).instance_id = "codex".into();
+    wait_for_entry(
+        world,
+        "Codex",
+        |_, found| found["account"].is_object(),
+        "to offer its account",
+    )
+}
+
+fn connected_chatgpt(world: &mut World) -> Outcome {
+    managed_codex(
+        world,
+        json!({"status": "authenticated", "type": "chatgpt", "label": "ChatGPT Plus", "email": CHATGPT_EMAIL}),
+        "",
+        json!({"methods": [chatgpt_method(Some(CHATGPT_EMAIL))]}),
+    )?;
+    wait_for_entry(
+        world,
+        "Codex",
+        |_, found| found["email"] == json!(CHATGPT_EMAIL),
+        "to be signed in",
+    )
+    .map(|_| ())
+}
+
+fn register_chatgpt(steps: &mut Steps) {
+    steps.step(
+        "(?:Codex is connected with a ChatGPT account|a Codex instance whose ChatGPT account was connected through HAL-C2)",
+        |world, _, _| connected_chatgpt(world),
+    );
+    steps.step(
+        "its account is remembered but no longer signed in",
+        |world, _, _| {
+            offer(
+                world,
+                chatgpt_codex(json!({"status": "unauthenticated"}), CHATGPT_SIGNED_OUT),
+            );
+            wait_for_entry(
+                world,
+                "Codex",
+                |_, found| found["account"]["canUseCli"] == json!(true),
+                "to offer the Codex CLI's own login",
+            )
+            .map(|_| ())
+        },
+    );
+    steps.step(
+        "the user chooses to use the existing Codex CLI in its provider settings",
+        |world, _, _| {
+            pane(world, 900.0)?;
+            shown(world)?.click(world, "useCli")
+        },
+    );
+    steps.step(
+        "the instance uses the Codex CLI's own login from then on",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    recorded_settings(w)["providers"]["codex"]["setupMode"] == json!("existing")
+                },
+                |w| {
+                    format!(
+                        "Codex to be saved on the CLI's login; the settings are {}",
+                        show(&recorded_settings(w))
+                    )
+                },
+            )?;
+            // The MC re-reads Codex on the CLI's own account.
+            offer(
+                world,
+                chatgpt_codex(
+                    json!({"status": "authenticated", "type": "chatgpt", "email": "cli@example.com"}),
+                    "",
+                ),
+            );
+            wait_for_entry(
+                world,
+                "Codex",
+                |_, found| {
+                    found["email"] == json!("cli@example.com")
+                        && found["account"]["canUseCli"] == json!(false)
+                },
+                "to be signed in with the CLI's account and no longer offer the switch",
+            )
+            .map(|_| ())
+        },
+    );
+    steps.step("the account's email is not shown", |world, _, _| {
+        scrambled(world)?;
+        let card = entry(world, "Codex");
+        for said in [
+            &card["headline"],
+            &card["detail"],
+            &card["account"]["description"],
+        ] {
+            expect!(
+                !text(said).contains(CHATGPT_EMAIL),
+                "the card says \"{}\"",
+                text(said)
+            );
+        }
+        Ok(())
+    });
+    steps.step("the user asks to show it", |world, _, _| {
+        email(world)?;
+        shown(world)?.click(world, "email")
+    });
+    steps.step("the email is shown", |world, _, _| {
+        let said = email(world)?;
+        expect!(said == CHATGPT_EMAIL, "the card shows \"{said}\"");
+        Ok(())
+    });
+    steps.step(
+        "the user has never connected a ChatGPT account",
+        |world, _, _| {
+            let card = managed_codex(
+                world,
+                json!({"status": "unauthenticated"}),
+                CHATGPT_SIGNED_OUT,
+                json!({"methods": [chatgpt_method(None)]}),
+            )?;
+            expect!(text(&card["email"]).is_empty(), "Codex names an account");
+            Ok(())
+        },
+    );
+    steps.step("the user connects one", |world, _, _| {
+        wait_for_entry(
+            world,
+            "Codex",
+            |_, found| found["account"]["canSignIn"] == json!(true),
+            "to offer sign-in",
+        )?;
+        pane(world, 900.0)?;
+        shown(world)?.click(world, "signIn")?;
+        world.wait_for("Codex's sign-in to start", |w| {
+            !recorded(w).starts.is_empty()
+        })?;
+        // The user approves with OpenAI; Codex reads the account.
+        send_auth(
+            &mut world.mc,
+            "codex",
+            json!({"phase": "succeeded", "flowId": "flow-1", "message": CHATGPT_FIRST,
+                   "methods": [chatgpt_method(Some(CHATGPT_EMAIL))]}),
+        );
+        offer(
+            world,
+            chatgpt_codex(
+                json!({"status": "authenticated", "type": "chatgpt", "email": CHATGPT_EMAIL}),
+                "",
+            ),
+        );
+        Ok(())
+    });
+    steps.step(
+        "HAL-C2 explains that using Codex counts against the ChatGPT plan's usage",
+        |world, _, _| {
+            wait_for_entry(
+                world,
+                "Codex",
+                |_, found| {
+                    text(&found["account"]["description"])
+                        .contains("counts against your ChatGPT plan's usage")
+                },
+                "to explain what the plan connection costs",
+            )
+            .map(|_| ())
+        },
+    );
+}
+
+// The MC's own words when a ChatGPT sign-in ends badly (HalC2.Codex.ChatGpt and
+// HalC2.ProviderAuth), shown on the card as they come (upstream #36753).
+const CHATGPT_FAILED: &str = "ChatGPT sign-in failed. Start sign-in again.";
+const CHATGPT_EXPIRED: &str = "ChatGPT sign-in expired. Start sign-in again.";
+
+fn register_chatgpt_failure(steps: &mut Steps) {
+    steps.step(
+        "the user starts ChatGPT sign-in for Codex on the desktop setup card or reconnect picker",
+        |world, _, _| {
+            managed_codex(
+                world,
+                json!({"status": "unauthenticated"}),
+                CHATGPT_SIGNED_OUT,
+                json!({"methods": [chatgpt_method(None)]}),
+            )?;
+            start_chatgpt(world)
+        },
+    );
+    steps.step("desktop sign-in fails or times out", |world, _, _| {
+        let mut shown_errors = Vec::new();
+        for message in [CHATGPT_FAILED, CHATGPT_EXPIRED] {
+            send_auth(
+                &mut world.mc,
+                "codex",
+                json!({"phase": "failed", "message": message, "methods": [chatgpt_method(None)]}),
+            );
+            wait_for_entry(
+                world,
+                "Codex",
+                |_, found| found["account"]["error"] == json!(message),
+                "to show the sign-in's failure",
+            )?;
+            let brick = pane(world, 900.0)?;
+            let error = brick.item(world, "signInError")?;
+            let callback = brick.item(world, "callback")?;
+            expect!(
+                brick.flag(world, error, "visible") && !brick.flag(world, callback, "visible"),
+                "the card shows its error and no callback field"
+            );
+            shown_errors.push(brick.text_of(world, error, "text"));
+            if message == CHATGPT_FAILED {
+                start_chatgpt(world)?;
+            }
+        }
+        world.part::<SignInErrors>().0 = shown_errors;
+        Ok(())
+    });
+    steps.step(
+        "the error asks the user to try again without referring to a redirect URL input field",
+        |world, _, _| {
+            let errors = world.part::<SignInErrors>().0.clone();
+            expect!(errors.len() == 2, "the card showed {errors:?}");
+            for said in errors {
+                let lower = said.to_lowercase();
+                expect!(
+                    lower.contains("again")
+                        && !["redirect", "paste", "below", "field", "url"]
+                            .iter()
+                            .any(|word| lower.contains(word)),
+                    "the card says \"{said}\""
+                );
+            }
+            Ok(())
+        },
+    );
+}
+
+#[derive(Default)]
+struct SignInErrors(Vec<String>);
+
+/// The user signs Codex in with ChatGPT from its card; the MC opens OpenAI's page.
+fn start_chatgpt(world: &mut World) -> Outcome {
+    let started = recorded(world).starts.len();
+    wait_for_entry(
+        world,
+        "Codex",
+        |_, found| found["account"]["canSignIn"] == json!(true),
+        "to offer sign-in",
+    )?;
+    pane(world, 900.0)?;
+    shown(world)?.click(world, "signIn")?;
+    world.wait_for("Codex's sign-in to start", |w| {
+        recorded(w).starts.len() > started
+    })?;
+    send_auth(
+        &mut world.mc,
+        "codex",
+        json!({"phase": "waiting", "flowId": "flow-1",
+               "interaction": {"type": "browser", "url": "https://auth.openai.com/oauth/authorize?state=s", "acceptsCallback": true},
+               "methods": [chatgpt_method(None)]}),
+    );
+    wait_for_entry(
+        world,
+        "Codex",
+        |_, found| found["account"]["acceptsCallback"] == json!(true),
+        "to wait on OpenAI",
+    )
+    .map(|_| ())
+}
+
+fn recorded_settings(world: &World) -> Value {
+    world
+        .mc
+        .peek::<super::settings::FakeConfig>()
+        .map(|config| Value::Object(config.settings.clone()))
+        .unwrap_or(Value::Null)
 }

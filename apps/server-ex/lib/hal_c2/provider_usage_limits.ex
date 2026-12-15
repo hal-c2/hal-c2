@@ -37,6 +37,9 @@ defmodule HalC2.ProviderUsageLimits do
   @instances ["codex", "claudeAgent"]
   @kind_order %{"session" => 0, "weekly" => 1, "monthly" => 2, "other" => 3}
   @probe_timeout 30_000
+  # How often the Codex logins (`auth.json`) are looked at for a sign-in or sign-out
+  # made outside HAL-C2; a login's several writes land in one look.
+  @login_poll 2_000
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -431,10 +434,12 @@ defmodule HalC2.ProviderUsageLimits do
   @impl true
   def code_change(_old_vsn, state, _extra) do
     unless Map.has_key?(state, :providers), do: send(self(), :watch_settings)
+    unless Map.has_key?(state, :logins), do: send(self(), :watch_logins)
 
     {:ok,
      state
      |> Map.put_new(:providers, nil)
+     |> Map.put_new(:logins, %{})
      |> Map.update(:claude_names, %{}, fn
        names when is_map(names) -> names
        nil -> %{}
@@ -453,7 +458,7 @@ defmodule HalC2.ProviderUsageLimits do
   def handle_continue(:boot, state) do
     state = probe(state, all())
     schedule()
-    {:noreply, state}
+    {:noreply, state |> Map.put(:logins, logins()) |> watch_logins_later()}
   end
 
   @impl true
@@ -553,12 +558,30 @@ defmodule HalC2.ProviderUsageLimits do
     {:noreply, if(changed == [], do: state, else: probe(state, affected))}
   end
 
+  # A Codex CLI login that appeared, changed or went (`codex login`, `codex logout`)
+  # since the last look is read again at once, rather than at the next interval.
+  def handle_info(:watch_logins, state) do
+    before = Map.get(state, :logins, %{})
+    now = logins()
+    changed = for {instance, seen} <- now, Map.get(before, instance, seen) != seen, do: instance
+    state = state |> Map.put(:logins, now) |> watch_logins_later()
+    {:noreply, if(changed == [], do: state, else: probe(state, changed))}
+  end
+
   def handle_info(:watch_settings, state) do
     HalC2.Settings.watch(self())
     {:noreply, %{state | providers: provider_settings(HalC2.Settings.settings())}}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  defp login_poll, do: Application.get_env(:hal_c2, :codex_login_poll, @login_poll)
+
+  # One pending look at a time, however often one is asked for early.
+  defp watch_logins_later(state) do
+    if timer = state[:login_timer], do: Process.cancel_timer(timer)
+    Map.put(state, :login_timer, Process.send_after(self(), :watch_logins, login_poll()))
+  end
 
   defp provider_settings(settings),
     do: Map.take(settings, ["providers", "providerInstances"])
@@ -639,6 +662,27 @@ defmodule HalC2.ProviderUsageLimits do
       "codex" -> Codex.probe(checked_at, instance)
       "claudeAgent" -> Claude.probe(checked_at, instance)
       _acp -> Acp.probe(instance, checked_at)
+    end
+  end
+
+  # What each enabled Codex instance's login file looks like now (`probe/2` passes
+  # over one that is not installed). A managed instance is left out: HAL-C2 signs it
+  # in and reads its account itself (`HalC2.Codex.ChatGpt`).
+  defp logins do
+    for instance <- all(),
+        driver(instance) == "codex",
+        HalC2.Settings.instance_enabled?(instance, "codex"),
+        not HalC2.Codex.ChatGpt.managed?(instance),
+        into: %{} do
+      path = Path.join(HalC2.Codex.Home.login_dir(instance), "auth.json")
+
+      seen =
+        case File.stat(path, time: :posix) do
+          {:ok, stat} -> {stat.mtime, stat.size, stat.inode}
+          {:error, _} -> :missing
+        end
+
+      {instance, seen}
     end
   end
 

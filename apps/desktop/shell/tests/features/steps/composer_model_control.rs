@@ -94,7 +94,12 @@ fn claude() -> Value {
 
 /// The thread on `slug` of `instance_id` in its default permissions, so
 /// the toolbar leaves them to the model control.
-fn on_model(world: &mut World, providers: Vec<Value>, instance_id: &str, slug: &str) -> Outcome {
+pub(crate) fn on_model(
+    world: &mut World,
+    providers: Vec<Value>,
+    instance_id: &str,
+    slug: &str,
+) -> Outcome {
     publish_providers(&mut world.mc, providers);
     open_turn_thread(world)?;
     composer_brick(world)?;
@@ -178,7 +183,7 @@ fn control_open(world: &mut World) -> Outcome<bool> {
     Ok(brick.flag(world, popup, "opened"))
 }
 
-fn open_model_control(world: &mut World) -> Outcome<ObjectId> {
+pub(crate) fn open_model_control(world: &mut World) -> Outcome<ObjectId> {
     let (brick, item, popup) = picker(world)?;
     expect!(
         brick.flag(world, item, "controlDocked"),

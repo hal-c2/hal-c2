@@ -995,6 +995,7 @@ Rectangle {
                 }
 
                 Note {
+                    objectName: "signInError"
                     visible: !!(card.account && card.account.error)
                     text: card.account ? card.account.error : ""
                     color: page.danger
@@ -1059,6 +1060,15 @@ Rectangle {
                         subtle: true
                         text: qsTr("Sign out")
                         onClicked: page.act("signOut", card.provider)
+                    }
+
+                    // A managed Codex, signed out, back on the Codex CLI's own login.
+                    ShellButton {
+                        objectName: "useCli"
+                        visible: !!(card.account && card.account.canUseCli)
+                        subtle: true
+                        text: qsTr("Use the existing Codex CLI")
+                        onClicked: page.act("useCli", card.provider)
                     }
                 }
 

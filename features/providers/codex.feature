@@ -699,7 +699,7 @@ Feature: Codex
     When Codex's account is read
     Then Codex shows as signed in and its plan is shown by the plan's own name
 
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-mobile
   Scenario: The Ultrafast service tier is offered for a model that lists it
     Given the selected Codex model lists the "ultrafast" service tier
     When the user opens the service tier choices
@@ -723,7 +723,7 @@ Feature: Codex
     Then the models no longer list the Ultrafast tier
 
   # Upstream #15623: Codex inheriting Fast from its global config showed the catalog's Standard default.
-  @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-low @backlog-mobile
   Scenario: A Fast tier set in Codex's own config shows as selected
     Given Codex's global config sets the service tier to fast
     When the user opens the service tier choices for a model that offers Fast
@@ -798,7 +798,7 @@ Feature: Codex
     Then Codex on that environment is no longer signed in with it
 
   # Upstream #23160: a signed-out HAL-C2-managed Codex can switch to the Codex CLI's own login from Settings.
-  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @mc @backlog-mobile
   Scenario: A signed-out managed Codex can switch to the Codex CLI's own login
     Given a Codex instance whose ChatGPT account was connected through HAL-C2
     And its account is remembered but no longer signed in
@@ -807,14 +807,14 @@ Feature: Codex
 
   # The MC carries the email apart from every text a client shows as is (the account's
   # `email`, the sign-in method's `accountEmail`), so the clients can hide it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-mobile @priority-low
   Scenario: A connected ChatGPT account's email is hidden until the user reveals it
     Given Codex is connected with a ChatGPT account
     Then the account's email is not shown
     When the user asks to show it
     Then the email is shown
 
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-mobile @priority-low
   Scenario: The first ChatGPT connection explains that plan usage counts against the plan
     Given the user has never connected a ChatGPT account
     When the user connects one
@@ -1879,7 +1879,7 @@ Feature: Codex
     When Codex fails to start
     Then the thread's error shows the DNS error ahead of the generic one
   # Upstream #34320: changing Codex's auth.json on disk did not trigger a re-probe of Codex sign-in status.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex is re-probed when its auth.json changes
     Given Codex was previously probed as not signed in
     When Codex's "auth.json" changes on disk
@@ -1894,7 +1894,7 @@ Feature: Codex
 
   # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
   # aborted the sign-in instead of keeping the listener open for the real redirect.
-  @backlog @priority-high
+  @mc @plugin-codex @priority-high
   Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
     Given the user started signing in to Codex with ChatGPT
     When the local callback listener receives a request with the wrong state or an unknown path
@@ -1945,7 +1945,7 @@ Feature: Codex
 
   # Upstream #34910: standalone Codex installs had no native latest-version lookup and fell back
   # to npm, leaving an updated install reading behind_latest when npm was ahead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Standalone Codex checks the native release channel for updates
     Given Codex is installed from the standalone native release channel
     When the MC checks whether a newer Codex release is available
@@ -1954,7 +1954,7 @@ Feature: Codex
 
   # Upstream #35004: a signed-out Codex instance with its own CODEX_HOME gave the bare login hint,
   # which signed in the default home instead.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A signed-out Codex instance with its own home names CODEX_HOME in its hint
     Given a Codex instance configured with its own home directory is not signed in
     When the user checks its status
@@ -2115,7 +2115,7 @@ Feature: Codex
 
   # Upstream #36753: when desktop ChatGPT sign-in failed or timed out, the error message told the
   # user to paste a redirect URL below even though the card and reconnect picker have no such field.
-  @backlog @desktop @plugin-codex @priority-low
+  @desktop @plugin-codex @priority-low
   Scenario: Desktop ChatGPT sign-in failure does not point to a missing redirect URL field
     Given the user starts ChatGPT sign-in for Codex on the desktop setup card or reconnect picker
     When desktop sign-in fails or times out

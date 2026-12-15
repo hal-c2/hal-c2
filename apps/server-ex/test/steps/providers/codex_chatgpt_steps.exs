@@ -92,6 +92,99 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context
   end
 
+  # --- stray callbacks --------------------------------------------------------------
+
+  step "the user started signing in to Codex with ChatGPT", context do
+    context |> chatgpt() |> connect()
+  end
+
+  # Stray requests reach the login listener straight from the machine (another tab,
+  # a scanner) and through the MC, pasted: one with another sign-in's state, and one
+  # on a path that is not the callback.
+  step "the local callback listener receives a request with the wrong state or an unknown path",
+       context do
+    origin = "http://127.0.0.1:#{context.chatgpt.port}"
+
+    strays =
+      for url <- [
+            origin <> "/auth/callback?code=stray&state=not-this-sign-in",
+            origin <> "/favicon.ico"
+          ] do
+        {:ok, {{_, status, _}, _, _}} =
+          :httpc.request(:get, {String.to_charlist(url), []}, [timeout: 10_000], [])
+
+        status
+      end
+
+    pasted =
+      for url <- [
+            "http://localhost:1455/auth/callback?code=stray&state=not-this-sign-in",
+            "http://localhost:1455/favicon.ico?code=stray"
+          ] do
+        {reply, _context} =
+          World.call(context, "provider.auth.complete", %{
+            "instanceId" => @instance,
+            "flowId" => context.flow.id,
+            "callbackUrl" => url
+          })
+
+        reply
+      end
+
+    Map.merge(context, %{strays: strays, pasted: pasted})
+  end
+
+  step "the listener rejects that request without aborting sign-in", context do
+    assert context.strays == [400, 400]
+
+    assert [
+             {:error, "This callback address belongs to another ChatGPT sign-in.", _},
+             {:error, "This address is not the ChatGPT sign-in callback.", _}
+           ] = context.pasted
+
+    # Still waiting for its own callback, with nothing signed in.
+    assert %{"phase" => "waiting"} = current_auth()
+    refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    refute codex_asked?(context, "account/login/cancel")
+    context
+  end
+
+  step "the real OAuth callback still completes sign-in", context do
+    context = approve(context)
+    assert_signed_in(context, @email)
+    context
+  end
+
+  # --- a sign-in that fails or runs out ---------------------------------------------
+
+  # The MC's side of upstream #36753: a sign-in that ends badly asks the user to start
+  # again, and never sends them to a redirect URL field no client shows.
+  step "the user starts ChatGPT sign-in for Codex on the desktop setup card or reconnect picker",
+       context do
+    context |> chatgpt() |> connect()
+  end
+
+  step "desktop sign-in fails or times out", context do
+    assert browser(context, %{"error" => "server_error"}) =~ ~r/failed|error/i
+    failed = await_auth(context, "failed")
+
+    # A second sign-in no one finishes, on a short leash.
+    World.put_app_env(:provider_auth_timeout_ms, 500)
+    {state, context} = World.call!(failed, "provider.auth.start", %{"instanceId" => @instance})
+    context = context |> Map.put(:auth, state) |> await_auth("failed")
+    Map.put(context, :sign_in_errors, [failed.auth["message"], context.auth["message"]])
+  end
+
+  step "the error asks the user to try again without referring to a redirect URL input field",
+       context do
+    for message <- context.sign_in_errors do
+      assert message =~ ~r/again/i
+      refute message =~ ~r/redirect|paste|below|field|URL/i
+    end
+
+    context
+  end
+
   # --- signed in, out, and back to the CLI -------------------------------------------
 
   step ~r/^(?:Codex is connected with a ChatGPT account|a Codex instance whose ChatGPT account was connected through HAL-C2)$/,
