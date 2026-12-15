@@ -1858,6 +1858,20 @@ defmodule HalC2.Orchestration do
       refusal = Map.get(turn, :refusal) ->
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", refusal)
 
+      # A bare `/logout` to a provider the MC signs in signs it out here, never
+      # reaching the agent.
+      HalC2.ProviderAuth.logout_prompt?(Map.get(turn, :sign_out)) ->
+        sign_out(thread_id, turn)
+
+      # Its session would start on a login that is going away or not there yet.
+      HalC2.ProviderAuth.changing?(turn.ids.instance) ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+          "class" => "provider_error",
+          "code" => "provider_sign_in_changing",
+          "message" => "This provider's sign-in is changing. Try again after it finishes.",
+          "retryable" => true
+        })
+
       # A sandboxed thread whose driver cannot run there, or whose sandbox is gone.
       reason =
           Map.get(turn, :sandbox) && HalC2.OpenShell.Review.refusal(thread_id, turn.ids.driver) ->
@@ -1910,6 +1924,52 @@ defmodule HalC2.Orchestration do
   defp reseat(thread_id, turn) do
     wanted = if spec = Map.get(turn, :contain), do: spec.key, else: :off
     HalC2.AgentSandbox.Proxy.reseat(thread_id, wanted, fn -> release_runtimes(thread_id) end)
+  end
+
+  # The instance a bare `/logout` signs out: the one the thread last ran on, whatever
+  # was picked since (upstream's `ProviderTurnStartService`), else the run's own.
+  defp sign_out_instance(state, ordinal, command, instance) do
+    if maintenance(command) == "/logout" do
+      last =
+        state
+        |> StreamState.list("run")
+        |> Enum.filter(&(is_binary(&1["providerInstanceId"]) and &1["ordinal"] < ordinal))
+        |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+
+      last["providerInstanceId"] || instance
+    end
+  end
+
+  # Signs the instance out and ends the run with it: completed with the sign-out as a
+  # command, or failed saying why. The thread's own session, which the sign-out leaves
+  # while its run is active, stops once the run ended.
+  defp sign_out(thread_id, turn) do
+    instance = turn.sign_out
+
+    case HalC2.ProviderAuth.logout(%{"instanceId" => instance}) do
+      {:ok, _} ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "completed", nil,
+          item:
+            {"sign-out", "command_execution",
+             %{
+               "title" => "Provider signed out",
+               "input" => "/logout",
+               "output" => "Provider signed out",
+               "exitCode" => 0
+             }}
+        )
+
+        _ = release_session(thread_id)
+        :ok
+
+      {:error, %{"detail" => detail}} ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+          "class" => "permission_error",
+          "code" => "provider_sign_out_failed",
+          "message" => detail,
+          "retryable" => false
+        })
+    end
   end
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
@@ -6870,6 +6930,9 @@ defmodule HalC2.Orchestration do
       command_refusal:
         compact_refusal(state, ordinal, command, provider_thread, handoff) ||
           goal_refusal(command, driver),
+      # A bare `/logout`: the instance it signs out, if the MC does that itself
+      # (`begin_turn_now/2`).
+      sign_out: sign_out_instance(state, ordinal, command, instance),
       # The thread's agent runs in its review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.
       sandbox: get_in(thread, ["plugin", "sandboxed"]) == true,
