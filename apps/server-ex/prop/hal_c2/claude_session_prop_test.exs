@@ -340,10 +340,13 @@ defmodule HalC2.ClaudeSessionPropTest do
   #   transcript lost what it held; marked: whether the last prompt handed the thread
   #   over and Claude never started it; trusted: whether the project is trusted;
   #   launched_trusted: whether the thread's process launched trusted; unreadable:
-  #   whether the project's trust cannot be read now (`unreadable/1`); n: a counter.
+  #   whether the project's trust cannot be read now (`unreadable/1`); said: whether
+  #   the thread holds a message no Claude took, from a turn that could not start before
+  #   any did; n: a counter.
   def initial_state,
     do: %{
       launch: nil,
+      said: false,
       broken: false,
       trusted: false,
       launched_trusted: false,
@@ -449,14 +452,30 @@ defmodule HalC2.ClaudeSessionPropTest do
 
     cond do
       # A refused `/compact` is not quoted to the next turn: it would compact nothing.
-      refused?(state, model, fast) and text == :compact -> state
-      refused?(state, model, fast) -> %{state | missed: state.missed ++ [text]}
-      empty_compact?(state, text) -> state
+      refused?(state, model, fast) and text == :compact ->
+        state
+
+      refused?(state, model, fast) ->
+        %{state | missed: state.missed ++ [text]}
+
+      empty_compact?(state, text) ->
+        state
+
       # Nothing starts, nothing runs, and the failed message is not quoted on: the
       # turn is over, failed, before any Claude heard of it. A process up for
       # another selection is stopped first, ending the work it ran.
-      unstartable?(state, model, fast) -> %{state | session: false, background: false, missed: []}
-      true -> ran(state, model, fast, text)
+      # Its message stays in the thread, so a first session is handed it.
+      unstartable?(state, model, fast) ->
+        %{
+          state
+          | session: false,
+            background: false,
+            missed: [],
+            said: state.said or text != :compact
+        }
+
+      true ->
+        ran(state, model, fast, text)
     end
   end
 
@@ -559,8 +578,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp refused?(state, model, fast),
     do: state.background and state.launch != {model, fast == true}
 
-  # No turn has started Claude's session yet, so it has no conversation to compact.
-  defp empty_compact?(state, text), do: text == :compact and state.launch == nil
+  # No turn has started Claude's session yet, and the thread holds nothing to hand one,
+  # so it has no conversation to compact.
+  defp empty_compact?(state, text),
+    do: text == :compact and state.launch == nil and not state.said
 
   # The binary is missing and the turn needs a new process for it: the turn fails
   # before it begins. One that reuses the process up runs on it, as it would.
@@ -571,7 +592,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: state.launch == nil or starts_over?(state) or (state.lost and not state.session)
 
   # Whether it is handed the thread: a new session after earlier turns.
-  defp handed?(state), do: fresh?(state) and state.launch != nil
+  defp handed?(state), do: fresh?(state) and (state.launch != nil or state.said)
 
   # Whether history goes before its text: the whole thread, or the refused turns'.
   defp history?(state, text), do: handed?(state) or (text != :compact and state.missed != [])
@@ -584,9 +605,12 @@ defmodule HalC2.ClaudeSessionPropTest do
       empty_compact?(state, text) ->
         seen.status == "failed" and not seen.background and seen.compactions == 0
 
+      # A process up for another selection (a retrust) is stopped first, ending its
+      # background work, as next_state says.
       unstartable?(state, model, fast) ->
         seen.status == "failed" and seen.sent == [] and seen.starts == [] and
-          seen.background == state.background and is_binary(seen.failure) and
+          seen.background == next_state(state, seen, call).background and
+          is_binary(seen.failure) and
           seen.failure =~ "could not start"
 
       text in @unstarted ->
