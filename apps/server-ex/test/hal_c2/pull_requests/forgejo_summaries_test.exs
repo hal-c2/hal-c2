@@ -366,6 +366,21 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
     assert summarize(base) == nil
   end
 
+  test "a failed read is an error, not an absent pull request", %{tmp_dir: tmp} do
+    {base, _log} = serve(tmp, routes(%{"/api/v1/repos/acme/shop/pulls/7" => {500, %{}}}))
+    assert {:error, _} = summarize(base)
+
+    {base, _log} =
+      serve(tmp, routes(%{"/api/v1/repos/acme/shop/pulls/7/reviews" => {500, %{}}}))
+
+    assert {:error, _} = summarize(base)
+
+    {base, _log} =
+      serve(tmp, routes(%{"/api/v1/repos/acme/shop/collaborators" => {500, %{}}}))
+
+    assert {:error, _} = summarize(base)
+  end
+
   defp put_app_env(key, value) do
     previous = Application.get_env(:hal_c2, key)
     Application.put_env(:hal_c2, key, value)

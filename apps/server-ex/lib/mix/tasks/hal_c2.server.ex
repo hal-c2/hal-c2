@@ -3,7 +3,15 @@ defmodule Mix.Tasks.HalC2.Server do
   @moduledoc """
   Starts the MC in the foreground and prints the WebSocket URL with its token.
 
-      mix hal_c2.server
+      mix hal_c2.server [--home-dir <dir> | --base-dir <dir>]
+
+  - `--home-dir <dir>` keeps every file of the MC's under `dir`, as
+    `HAL_C2_MC_HOME` does: `<dir>/config`, `<dir>/data`, `<dir>/state`, `<dir>/cache`.
+  - `--base-dir <dir>` makes `dir` the HAL-C2 home, as `HAL_C2_HOME` does: the MC's
+    files go one `elixir` level down, `<dir>/data/elixir` and so on.
+
+  A flag wins over `HAL_C2_MC_HOME` and `HAL_C2_HOME`. Without one, the MC run from
+  a checkout uses the `hal-c2-dev` profile (`HalC2.Paths`).
 
   It clusters when the VM was booted for it (`mise run mc`, `HalC2.Cluster`).
   """
@@ -11,10 +19,31 @@ defmodule Mix.Tasks.HalC2.Server do
   use Mix.Task
 
   @impl true
-  def run(_args) do
+  def run(args) do
+    if Enum.any?(args, &(&1 in ~w(-h --help))) do
+      Mix.Task.run("help", ["hal_c2.server"])
+    else
+      case HalC2.Paths.home_flags(args) do
+        {:ok, home, []} ->
+          serve(home)
+          Process.sleep(:infinity)
+
+        {:ok, _home, [arg | _]} ->
+          Mix.raise("Unknown argument #{arg}. See `mix help hal_c2.server`.")
+
+        {:error, message} ->
+          Mix.raise(message <> " See `mix help hal_c2.server`.")
+      end
+    end
+  end
+
+  # The flag's home goes over the one config/runtime.exs read from the environment,
+  # before anything resolves a path.
+  defp serve(home) do
+    Mix.Task.run("app.config")
+    if home, do: Application.put_env(:hal_c2, :home, home)
     Mix.Task.run("app.start")
     announce()
-    Process.sleep(:infinity)
   end
 
   @doc """

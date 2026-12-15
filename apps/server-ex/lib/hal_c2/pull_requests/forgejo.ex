@@ -35,7 +35,9 @@ defmodule HalC2.PullRequests.Forgejo do
   @doc """
   Summaries of `refs` (`[{repository, number}]`) on the Forgejo server the checkout at
   `cwd` (whose remote is `remote_url`) signs in to, keyed `{downcased repository,
-  number}`. A pull request the server did not answer for is absent.
+  number}`. A pull request the server says it does not have is absent; one whose read
+  failed (the server unreachable, a refusal) is `{:error, reason}`, so a caller can tell
+  the server saying nothing from not being heard.
   """
   def summaries(cwd, remote_url, refs) do
     target = [remote_url: remote_url]
@@ -56,9 +58,9 @@ defmodule HalC2.PullRequests.Forgejo do
                 summary(cwd, target, repository, number, viewer, trusted, protections),
               do: {{String.downcase(repository), number}, summary}
 
-        {:error, reason} ->
+        {:error, reason} = error ->
           Logger.debug("Forgejo collaborators of #{repository}: #{inspect(reason)}")
-          []
+          for number <- Enum.uniq(numbers), do: {{String.downcase(repository), number}, error}
       end
     end)
     |> Map.new()
@@ -68,7 +70,7 @@ defmodule HalC2.PullRequests.Forgejo do
     base = "repos/#{Forgejo.encode_repository(repository)}"
 
     with {:ok, %{"number" => ^number, "title" => title} = pull} <-
-           get(cwd, target, "#{base}/pulls/#{number}"),
+           pull_read(get(cwd, target, "#{base}/pulls/#{number}")),
          head when is_binary(head) <- get_in(pull, ["head", "ref"]),
          base_branch when is_binary(base_branch) <- get_in(pull, ["base", "ref"]),
          {:ok, reviews} <- pages(cwd, target, "#{base}/pulls/#{number}/reviews"),
@@ -134,14 +136,22 @@ defmodule HalC2.PullRequests.Forgejo do
           else: Map.put(summary, "failedChecks", failed_checks)
       end)
     else
-      {:error, reason} ->
-        Logger.debug("Forgejo pull request #{repository}##{number}: #{inspect(reason)}")
+      :missing ->
         nil
+
+      {:error, reason} = error ->
+        Logger.debug("Forgejo pull request #{repository}##{number}: #{inspect(reason)}")
+        error
 
       _ ->
         nil
     end
   end
+
+  # Only the pull request's own 404 says it does not exist; one on any later read of it
+  # is a failed read.
+  defp pull_read({:error, {:not_found, _}}), do: :missing
+  defp pull_read(other), do: other
 
   defp state(%{"merged" => true}), do: "merged"
   defp state(%{"state" => "closed"}), do: "closed"
