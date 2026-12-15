@@ -913,6 +913,11 @@ export const OrchestrationV2Notification = Schema.Struct({
       nativeRef: Schema.optional(OrchestrationV2ProviderRef),
     }),
     Schema.Struct({
+      // The user resumed this stopped run with nothing new to say (`run.resume`).
+      kind: Schema.Literal("resume"),
+      runId: RunId,
+    }),
+    Schema.Struct({
       kind: Schema.Literal("pull_request"),
       // Link keys (`host/repository#number`) of the pull requests that changed.
       pullRequests: Schema.Array(TrimmedNonEmptyString),
@@ -933,6 +938,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   // The provider woke its own agent with this message; nobody sent it.
   providerWake: Schema.optional(Schema.Boolean),
+  /** A Resume of this stopped run (`run.resume`): empty when the provider continued natively. */
+  manualContinuationOfRunId: Schema.optional(RunId),
   ...OrchestrationV2CreationFields,
   scheduledTaskId: Schema.optional(ScheduledTaskId),
   // The sending agent's thread in this environment, separate from the receiving thread.
@@ -2769,6 +2776,17 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("queue.resume"),
     commandId: CommandId,
     threadId: ThreadId,
+  }),
+  /**
+   * Resume thread: continues the stopped latest run without a new message. A provider that
+   * resumes natively (Codex) continues its saved session; a run the provider never got
+   * sends its message again; any other refuses.
+   */
+  Schema.Struct({
+    type: Schema.Literal("run.resume"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: Schema.optional(MessageId),
   }),
   /** Send a queued message now on a thread with no turn running, ahead of the rest of the queue. */
   Schema.Struct({

@@ -791,6 +791,60 @@ defmodule HalC2.Steps.Providers.CodexSession do
     context
   end
 
+  # --- resuming a stopped turn ----------------------------------------------------
+
+  # The user stops a turn Codex had taken up, then resumes the thread with nothing new
+  # to say: the MC starts a turn with no input on the same Codex thread.
+  step "the user resumes a stopped Codex turn whose input was accepted", context do
+    context = context |> World.agents() |> World.launch_on("Resumed", "codex", "wait for it")
+
+    World.await_thread(context, "Resumed", fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, "Resumed")
+    assert running["startedAt"], "Codex never took the turn up"
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Resumed"),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, "Resumed", ["interrupted"])
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.resume",
+        "commandId" => "resume-1",
+        "threadId" => World.thread_id(context, "Resumed")
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :stopped_run, running["id"])
+  end
+
+  step "Codex continues its saved session with an empty prompt", context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+    [first, again] = World.codex_requests(context, "turn/start")
+    assert again["threadId"] == first["threadId"]
+    assert again["input"] == []
+    # No new message from the user shows in the conversation.
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["wait for it"]
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed the stopped turn")
+           )
+
+    context
+  end
+
   defp codex_models(context) do
     HalC2.Codex.Provider.load()
     {providers, _} = World.provider_list(context)

@@ -8,6 +8,12 @@
 # FAKE_CODEX_EMAIL (default me@example.com) on FAKE_CODEX_PLAN (default "pro"), and
 # ends the sign-in with account/login/completed; one with an error fails it. Nothing
 # here reaches OpenAI.
+#
+# As Codex does, the app-server holds the login it started with and refreshes its token
+# itself (`held`): the gate file "token-expired" has the held access token expire, and
+# its next use renews it, for the same account, writing the renewed login back to
+# auth.json. Codex reloads auth.json to renew only while it still holds that account: a
+# sign-in to another account in the meantime is never taken in by a running app-server.
 import http.server, json, os, threading, urllib.parse, uuid
 
 ON = bool(os.environ.get("FAKE_CODEX_CHATGPT"))
@@ -48,7 +54,8 @@ def login_server(send, login_id, state):
                 path = auth_path()
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
-                    json.dump({"auth_mode": "chatgpt", "tokens": {"refresh_token": "fake-" + query["code"][0]},
+                    json.dump({"auth_mode": "chatgpt", "tokens": {"refresh_token": "fake-" + query["code"][0],
+                                                                  "access_token": "fake-access-1"},
                                "fake_account": {"email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"),
                                                 "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}}, f)
                 self.send_response(200)
@@ -70,6 +77,37 @@ def login_server(send, login_id, state):
 
 
 SERVERS = {}
+
+
+def read_login():
+    try:
+        with open(auth_path()) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+LOADED = read_login() if ON else None
+
+
+def held(gate_dir):
+    """The account and access token the app-server uses now, renewing an expired one."""
+    global LOADED
+    if LOADED is None:
+        LOADED = read_login()
+    if LOADED is None:
+        return None, None
+    expired = os.path.join(gate_dir, "token-expired")
+    if os.path.exists(expired):
+        os.remove(expired)
+        on_disk = read_login()
+        same = on_disk and (on_disk.get("fake_account") or {}).get("email") == LOADED["fake_account"]["email"]
+        number = int(LOADED["tokens"]["access_token"].rsplit("-", 1)[1]) + 1
+        LOADED = {**LOADED, "tokens": {**LOADED["tokens"], "access_token": f"fake-access-{number}"}}
+        if same:
+            with open(auth_path(), "w") as f:
+                json.dump(LOADED, f)
+    return LOADED["fake_account"]["email"], LOADED["tokens"]["access_token"]
 
 
 def handle(method, params, mid, send):

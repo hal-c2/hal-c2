@@ -998,6 +998,33 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # `run.resume`: continues the thread's stopped latest run without a new message
+  # (upstream #36526). A run whose message the provider accepted continues its saved
+  # session where the provider resumes natively: Codex takes a turn with empty input,
+  # so the resume is an empty message naming the run it continues
+  # (`manualContinuationOfRunId`), which clients leave out of the conversation. A run
+  # the provider never got sends its message again, on any provider. Other providers
+  # cannot continue without a message (Claude Code, ACP agents and OpenCode take no
+  # empty prompt), so the user is asked to send one.
+  def dispatch(%{"type" => "run.resume", "threadId" => thread_id} = command) do
+    with :ok <- unarchived(thread_id),
+         {:ok, message} <- resume_message(HalC2.Streams.state(thread_id), thread_id) do
+      id = command["messageId"] || "resume:" <> (command["commandId"] || Entities.new_id("cmd"))
+
+      dispatch(
+        Map.merge(message, %{
+          "type" => "message.dispatch",
+          "commandId" => command["commandId"] || id,
+          "messageId" => id,
+          "threadId" => thread_id,
+          "dispatchMode" => %{"type" => "start_immediately"},
+          "createdBy" => "user",
+          "creationSource" => command["creationSource"] || "server"
+        })
+      )
+    end
+  end
+
   # An approval's decision, or answers to questions (`answers`, by question id).
   # A request that can no longer be answered (`not_resumable`) refuses with its reason,
   # before anything reaches a provider; so do answers the provider could not use.
@@ -1460,13 +1487,52 @@ defmodule HalC2.Orchestration do
     end)
   end
 
+  @resume_unsupported "This provider cannot resume without a new message. Send a message to continue."
+
+  # What resuming the thread's latest run sends (`run.resume`): the fields of its
+  # `message.dispatch`, or why there is nothing to resume.
+  defp resume_message(state, thread_id) do
+    thread = StreamState.get(state, "thread")[thread_id] || %{}
+    runs = StreamState.list(state, "run")
+    latest = Enum.max_by(runs, & &1["ordinal"], fn -> nil end)
+    message = latest && StreamState.get(state, "message")[latest["userMessageId"]]
+    instance = get_in(thread, ["modelSelection", "instanceId"]) || thread["providerInstanceId"]
+
+    cond do
+      latest == nil or latest["status"] != "interrupted" ->
+        {:error, "Thread #{thread_id} has no stopped run to resume."}
+
+      Enum.any?(runs, &(&1["status"] in @active_statuses)) ->
+        {:error, "Thread #{thread_id} is already running."}
+
+      # The provider never got it: the stopped message goes again, as written.
+      latest["startedAt"] == nil and message != nil ->
+        {:ok,
+         message
+         |> Map.take(["text", "attachments", "modelSelection"])
+         |> Map.put_new("attachments", [])
+         |> Map.put("manualContinuationOfRunId", latest["id"])}
+
+      latest["providerInstanceId"] not in [nil, instance] ->
+        {:error,
+         "Thread #{thread_id} has moved to another agent since it stopped. Send a message to continue."}
+
+      HalC2.TextGeneration.driver(instance || "codex") == "codex" ->
+        {:ok, %{"text" => "", "attachments" => [], "manualContinuationOfRunId" => latest["id"]}}
+
+      true ->
+        {:error, @resume_unsupported}
+    end
+  end
+
   # Whether the user wrote `message` (a stored message, or a `message.dispatch` command):
   # typed (`HalC2.Search.typed?/2`), and not one the MC sent as the user, such as the
   # continuation after a usage limit.
   defp user_wrote?(message, thread) do
     HalC2.Search.typed?(Map.put_new(message, "role", "user"), thread) and
       message["createdBy"] in [nil, :null, "user"] and
-      message["usageLimitContinuationOfRunId"] in [nil, :null]
+      message["usageLimitContinuationOfRunId"] in [nil, :null] and
+      message["manualContinuationOfRunId"] in [nil, :null]
   end
 
   # The changes that close the questions the agent asked in the background (answered with
@@ -4226,7 +4292,8 @@ defmodule HalC2.Orchestration do
         "delegatedCompletion",
         "providerWake",
         "notification",
-        "usageLimitContinuationOfRunId"
+        "usageLimitContinuationOfRunId",
+        "manualContinuationOfRunId"
       ])
     )
   end
@@ -4529,6 +4596,31 @@ defmodule HalC2.Orchestration do
       "completed",
       at,
       Map.take(notification, ~w(source outcome summary detail workerThreadId workerTitle))
+    )
+  end
+
+  # A resume with nothing new to say (`run.resume`) is shown as the resume it is.
+  defp message_item(
+         ids,
+         message_id,
+         ordinal,
+         at,
+         %{"manualContinuationOfRunId" => run, "text" => ""},
+         _
+       )
+       when is_binary(run) do
+    Entities.turn_item(
+      ids,
+      "turn-item:user:#{message_id}",
+      "notification",
+      ordinal,
+      "completed",
+      at,
+      %{
+        "source" => %{"kind" => "resume", "runId" => run},
+        "outcome" => "updated",
+        "summary" => "Resumed the stopped turn"
+      }
     )
   end
 

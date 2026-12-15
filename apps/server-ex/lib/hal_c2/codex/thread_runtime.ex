@@ -286,6 +286,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        conn_instance: nil,
        # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/1`).
        conn_binary: nil,
+       # The ChatGPT account HAL-C2 had signed the instance in to when the app-server
+       # started (`HalC2.Codex.ChatGpt.account/1`), nil when it signs in none.
+       conn_account: nil,
        native_thread_id: nil,
        # The settings the native thread was last opened with (`thread_params/2`): an
        # MCP app's request that finds Codex unloaded it opens it again with them.
@@ -1648,7 +1651,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: HalC2.Codex.Installation.fingerprint(cmd)
+         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         conn_account: HalC2.Codex.ChatGpt.account(instance)
        })}
     else
       {:error, reason} -> {:error, reason, state}
@@ -1662,9 +1666,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   # replaced too. So is one started from a Codex that is no longer the one the
   # instance runs (upgraded, or another earlier on the PATH): Codex's backend serves
   # each client version its own models, so an old app-server refuses models the
-  # picker, read from the new Codex, offers.
+  # picker, read from the new Codex, offers. So is one whose instance HAL-C2 has
+  # since signed in to another ChatGPT account (`HalC2.Codex.ChatGpt.login/4`): a
+  # running turn keeps the account it started with, and the next one takes the new.
   defp connect(state, %{ids: ids} = turn) do
-    if state.conn_instance == Entities.instance(ids) and current_binary?(state) do
+    if state.conn_instance == Entities.instance(ids) and current_binary?(state) and
+         current_account?(state) do
       {:ok, state}
     else
       # Pending requests are a turn's: every request handler needs a running
@@ -1708,6 +1715,16 @@ defmodule HalC2.Codex.ThreadRuntime do
         )
 
         false
+    end
+  end
+
+  # One started before the field existed, or in a sandbox, is taken as current.
+  defp current_account?(%{sandboxed: true}), do: true
+
+  defp current_account?(state) do
+    case Map.fetch(state, :conn_account) do
+      {:ok, started} -> started == HalC2.Codex.ChatGpt.account(state.conn_instance)
+      :error -> true
     end
   end
 

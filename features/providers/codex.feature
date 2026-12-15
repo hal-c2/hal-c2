@@ -1453,9 +1453,10 @@ Feature: Codex
       | is itself a Codex subagent   |
 
   # Upstream #21787: a running Codex kept its launch-time sign-in and failed with expired tokens
-  # once the saved sign-in was renewed. HAL-C2 never hands Codex a bearer; the sign-in to
-  # another account is open (hal-c2/hal-c2#2714).
-  @backlog @priority-low
+  # once the saved sign-in was renewed. HAL-C2 never hands Codex a bearer: Codex renews its own
+  # login. A sign-in to another account leaves a running turn on its account; idle sessions
+  # stop at once and a busy one's Codex is replaced before its next turn.
+  @priority-low
   Scenario: A Codex turn keeps working after its ChatGPT sign-in is renewed
     Given a Codex turn is running on a ChatGPT sign-in
     When the sign-in's token expires and is renewed
@@ -2006,16 +2007,19 @@ Feature: Codex
     Then Codex receives the answer under " choice " including the spaces
 
   # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
-  # The clients only show the usage the MC reports; no client runner carries it yet.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  # The clients only show the usage the MC reports. The TUI holds it; the desktop steps
+  # (usage.rs) are written but not yet run. The phone has no Usage screen.
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A Codex shadow home uses its instance's session directory
     Given a Codex instance specifies CODEX_HOME and uses a shadow home
     When the user runs a turn and checks usage
     Then the session and usage for that turn come from the configured CODEX_HOME
 
-  # Upstream #36526: resume stopped provider threads natively. HAL-C2 has no resume
-  # action yet (hal-c2/hal-c2#2713).
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
+  # starts a turn with no input on the saved Codex thread (hal-c2/hal-c2#2713); the
+  # other providers resume only a message they never sent. The TUI holds it; the
+  # desktop and phone steps are written (codex_resume.rs) but not yet run.
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
     Then Codex continues its saved session with an empty prompt
@@ -2085,8 +2089,8 @@ Feature: Codex
     Then text generation completes without failing on the MCP server launch arguments
 
   # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
-  # The desktop renders the Cyber Access select like any model option; its runner has no
-  # steps for this scenario yet.
+  # The desktop renders the Cyber Access select like any model option; its steps
+  # (codex_cyber_access.rs) are written but the runner has not held them yet.
   @mc @desktop @plugin-codex @backlog-desktop
   Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
     Given a catalog Codex model advertises Daybreak cyber access programs

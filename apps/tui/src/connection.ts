@@ -74,6 +74,7 @@ import {
   respondToThreadApproval,
   respondToThreadUserInput,
   resumeThreadQueue,
+  resumeThreadRun,
   setThreadAutoSettle as setThreadAutoSettleOp,
   setThreadInteractionMode,
   setThreadRuntimeMode,
@@ -681,6 +682,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly interruptibleRun: (threadId: ThreadId) => Promise<string | null>;
   /** Starts a held queue again (`queue.resume`). */
   readonly resumeQueue: (threadId: ThreadId) => Promise<void>;
+  /** Continues the thread's stopped latest run without a new message (`run.resume`). */
+  readonly resumeRun: (threadId: ThreadId) => Promise<void>;
   readonly approve: (
     threadId: ThreadId,
     requestId: string,
@@ -1239,6 +1242,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
 
     resumeQueue: (threadId) =>
       runtime.runPromise(resumeThreadQueue({ threadId }).pipe(Effect.asVoid)),
+
+    resumeRun: (threadId) => runtime.runPromise(resumeThreadRun({ threadId }).pipe(Effect.asVoid)),
 
     approve: (threadId, requestId, decision) =>
       runtime.runPromise(

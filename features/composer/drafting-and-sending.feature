@@ -358,6 +358,7 @@ Feature: Drafting and sending a message
     Then the end of the draft is visible
 
   # Upstream #27079: pressing Enter in an empty composer when the primary button was Resume thread did nothing.
+  # The desktop's steps are written (codex_resume.rs); lift once its runner holds them.
   @backlog @desktop
   Scenario: Pressing Enter in an empty prompt resumes an interrupted thread
     Given a thread's latest run was interrupted so the composer's primary action is "Resume thread"

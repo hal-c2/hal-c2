@@ -254,7 +254,7 @@ export interface TuiComposerState {
   readonly isSendBusy: boolean;
   readonly pendingApprovalCount: number;
   readonly pendingUserInputCount: number;
-  readonly primaryAction: "Send" | "Stop" | "Submit answer";
+  readonly primaryAction: "Send" | "Stop" | "Submit answer" | "Resume thread";
   readonly selectedInstanceId: string | null;
   readonly selectedModel: string | null;
   readonly effort: string | null;
@@ -971,6 +971,16 @@ export function createComposer(options: ComposerOptions): Composer {
     const page = openPage();
     const detail = newDraft || page ? null : selectedDetail();
     const working = page ? page.agentActive : !!detail && isWorking(detail);
+    // An empty prompt on a thread whose stopped turn can continue resumes it.
+    const resuming =
+      !newDraft &&
+      !page &&
+      !!detail &&
+      !working &&
+      draft.text.trim().length === 0 &&
+      draft.images.length === 0 &&
+      (draft.contexts?.length ?? 0) === 0 &&
+      resumable(detail);
     const pendingUserInputCount = detail ? derivePendingUserInputs(detail.activities).length : 0;
     const pendingApprovalCount = detail ? derivePendingApprovals(detail.activities).length : 0;
     const model = activeModel();
@@ -1012,7 +1022,9 @@ export function createComposer(options: ComposerOptions): Composer {
       : page
         ? `Write on ${page.title}, / for a kind of block, or @agent to ask an agent`
         : detail
-          ? "Ask anything, @tag files/folders, $use skills, or / for commands"
+          ? resumable(detail)
+            ? "Enter to resume the stopped turn, or ask anything"
+            : "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
             ? "Enter to expand · Alt+↑/↓ to pick a thread"
             : "Select a thread with Alt+↑/↓ or click";
@@ -1103,7 +1115,8 @@ export function createComposer(options: ComposerOptions): Composer {
         !createPending &&
         (draft.text.trim().length > 0 ||
           draft.images.length > 0 ||
-          (draft.contexts?.length ?? 0) > 0),
+          (draft.contexts?.length ?? 0) > 0 ||
+          resuming),
       isRunning: working,
       isSendBusy: replyPending || createPending,
       pendingApprovalCount,
@@ -1111,7 +1124,13 @@ export function createComposer(options: ComposerOptions): Composer {
       // The legacy footer lets Stop win, which hides Submit answer behind a
       // running turn (a question always arrives mid-turn) and labels Esc as
       // stop while Esc defers the question; the open question wins here.
-      primaryAction: answering ? "Submit answer" : working ? "Stop" : "Send",
+      primaryAction: answering
+        ? "Submit answer"
+        : working
+          ? "Stop"
+          : resuming
+            ? "Resume thread"
+            : "Send",
       selectedInstanceId: model?.instanceId ?? null,
       selectedModel: model?.model ?? null,
       effort,
@@ -1169,10 +1188,15 @@ export function createComposer(options: ComposerOptions): Composer {
             )
           : working
             ? styled(chunk("■ Stop", { fg: palette.error }), chunk(" Esc", { fg: palette.dim }))
-            : styled(
-                chunk("▸ Send", { fg: hasText ? palette.accent : palette.dim }),
-                chunk(" ⏎", { fg: palette.dim }),
-              ),
+            : resuming
+              ? styled(
+                  chunk("▸ Resume thread", { fg: palette.accent }),
+                  chunk(" ⏎", { fg: palette.dim }),
+                )
+              : styled(
+                  chunk("▸ Send", { fg: hasText ? palette.accent : palette.dim }),
+                  chunk(" ⏎", { fg: palette.dim }),
+                ),
       },
       context,
       notice,
@@ -2414,6 +2438,38 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Replies ──────────────────────────────────────────────────────────────
 
+  // The thread's stopped latest run, when it can continue without a new message: one its
+  // provider never took sends its own message again, and Codex continues one it took.
+  const resumable = (detail: OrchestrationThread) => {
+    const stopped = (detail as OrchestrationThread & TuiThreadExtras).stoppedRun;
+    if (!stopped) return false;
+    return (
+      !stopped.accepted ||
+      providers.find((provider) => provider.instanceId === stopped.instanceId)?.driver === "codex"
+    );
+  };
+
+  // Enter in an empty prompt resumes the thread's stopped turn (`run.resume`).
+  const resumeRun = (detail: OrchestrationThread) => {
+    replyPending = true;
+    store.setStatus("Resuming…", "busy");
+    publish();
+    void track(
+      client.resumeRun(detail.id).then(
+        () => {
+          replyPending = false;
+          store.setStatus("Resumed.", "success");
+          publish();
+        },
+        (error: unknown) => {
+          replyPending = false;
+          store.setStatus(`Failed to resume. ${errorText(error)}`, "error");
+          publish();
+        },
+      ),
+    );
+  };
+
   const sendReply = () => {
     if (replyPending) return;
     const detail = selectedDetail();
@@ -2421,7 +2477,10 @@ export function createComposer(options: ComposerOptions): Composer {
     const draft = draftFor(key);
     const typed = draft.text.trim();
     const contexts = draft.contexts ?? [];
-    if (typed.length === 0 && draft.images.length === 0 && contexts.length === 0) return;
+    if (typed.length === 0 && draft.images.length === 0 && contexts.length === 0) {
+      if (detail && resumable(detail) && !options.offline?.()) resumeRun(detail);
+      return;
+    }
     if (!detail || !key) {
       store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
       return;

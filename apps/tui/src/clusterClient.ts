@@ -299,6 +299,7 @@ export function makeClusterClient(
     interrupt: (threadId, runId) => clientForThread(threadId).interrupt(threadId, runId),
     interruptibleRun: (threadId) => clientForThread(threadId).interruptibleRun(threadId),
     resumeQueue: (threadId) => clientForThread(threadId).resumeQueue(threadId),
+    resumeRun: (threadId) => clientForThread(threadId).resumeRun(threadId),
     approve: (threadId, ...rest) => clientForThread(threadId).approve(threadId, ...rest),
     respondUserInput: (threadId, ...rest) =>
       clientForThread(threadId).respondUserInput(threadId, ...rest),
