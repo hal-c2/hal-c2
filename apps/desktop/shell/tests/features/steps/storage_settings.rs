@@ -424,6 +424,51 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user opens storage settings", |world, _, _| {
         open_storage(world)
     });
+    steps.step("the user opens the storage settings", |world, _, _| {
+        open_storage(world)
+    });
+    steps.step(
+        "the worktree location is at the top of the worktrees section, empty for the default",
+        |world, _, _| {
+            world.sync_until_with(
+                |w| storage(w)["status"] == "ready" && !storage(w)["worktreesDirectory"].is_null(),
+                |w| {
+                    format!(
+                        "the worktree location to show; storage is {}",
+                        show(&storage(w))
+                    )
+                },
+            )?;
+            expect!(
+                storage(world)["worktreesDirectory"] == json!({"value": "", "mixed": false}),
+                "an empty worktree location; storage is {}",
+                show(&storage(world))
+            );
+            // Typing a folder saves it on this machine's own document.
+            world.dispatch(
+                "storageSettings.worktreesDirectory",
+                json!({"folder": " /mnt/external/worktrees "}),
+            )?;
+            let saved = |w: &World| {
+                w.mc.peek::<crate::steps::settings::FakeConfig>()
+                    .and_then(|fake| fake.settings.get("worktreesDirectory").cloned())
+                    .unwrap_or_default()
+            };
+            world.sync_until_with(
+                |w| saved(w) == json!("/mnt/external/worktrees"),
+                move |w| format!("the worktree location to be saved; it is {}", saved(w)),
+            )
+        },
+    );
+    steps.step("it is hidden at project scope", |world, _, _| {
+        open_project(world, "api")?;
+        expect!(
+            storage(world)["worktreesDirectory"].is_null(),
+            "no worktree location at project scope; storage is {}",
+            show(&storage(world))
+        );
+        Ok(())
+    });
     steps.step(
         "deleting idle threads' temporary files reads 7 days",
         |world, _, _| {

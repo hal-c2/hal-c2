@@ -115,6 +115,12 @@ export function ruleValue(
   return { mixed: values.some((value) => value !== first), value: first };
 }
 
+/** Where new worktrees go on a machine (`settings.worktreesDirectory`); "" is the default. */
+export function worktreeLocationOf(document: SettingsDocument): string {
+  const { worktreesDirectory } = document.settings as { worktreesDirectory?: string };
+  return typeof worktreesDirectory === "string" ? worktreesDirectory : "";
+}
+
 function folderOf(document: SettingsDocument): string {
   const { temporaryFilesFolder } = (document.settings.storageCleanup ?? {}) as {
     temporaryFilesFolder?: string;
@@ -179,18 +185,21 @@ export function storageSection(host: SectionHost): SettingsSection {
     host.refresh();
   };
 
-  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) => {
+  const set = (rule: Pick<Rule, "key">, value: StorageValue | string) =>
+    change((settings) => ({
+      ...settings,
+      storageCleanup: {
+        ...(settings.storageCleanup as object | undefined),
+        [rule.key]: value,
+      },
+    }));
+
+  const change = (update: (settings: SettingsDocument["settings"]) => Record<string, unknown>) => {
     const asked = generation;
     void host.track(
       Promise.all(
         targets().map((machine) =>
-          changeSettings(client, machine, (settings) => ({
-            ...settings,
-            storageCleanup: {
-              ...(settings.storageCleanup as object | undefined),
-              [rule.key]: value,
-            },
-          })).then(
+          changeSettings(client, machine, update).then(
             () => null,
             () => machine.label,
           ),
@@ -254,7 +263,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         id: "section.storage",
         title: "Storage",
         keywords:
-          "settings cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder",
+          "settings cleanup worktrees worktree location disk logs artifacts delete temporary files tmp tmpdir folder",
         action: "section.open",
         payload: { id: "storage" },
       },
@@ -323,6 +332,25 @@ export function storageSection(host: SectionHost): SettingsSection {
       items.push({
         kind: "note",
         text: "Cleanup errs on the side of keeping work. Rules for worktrees, artifacts and logs are off until turned on.",
+      });
+      // Where new worktrees go, per machine (upstream #16231): the top of the worktree rows.
+      const location = read[0] === undefined ? "" : worktreeLocationOf(read[0]);
+      const locationMixed = read.some((document) => worktreeLocationOf(document) !== location);
+      items.push({
+        kind: "row",
+        id: "worktree-location",
+        label: "Worktree location",
+        value: locationMixed ? "mixed" : location === "" ? "default" : location,
+        tone: locationMixed ? "warning" : location === "" ? "dim" : "success",
+        run: () =>
+          host.ask(
+            {
+              label: "Folder",
+              value: locationMixed ? "" : location,
+              placeholder: "an absolute path, such as ~/worktrees, or blank for the default",
+            },
+            (text) => change((settings) => ({ ...settings, worktreesDirectory: text.trim() })),
+          ),
       });
       const keep = read[0] === undefined ? KEEP_WHEN[0]!.value : keepWhenOf(read[0]);
       const keepMixed = read.some((document) => keepWhenOf(document) !== keep);
