@@ -248,15 +248,15 @@ defmodule HalC2.Flows do
 
   def transact(_flow_id, _fun), do: invalid("flowId is required.")
 
-  def add_node(%{"flowId" => _flow_id, "type" => _type, "position" => _position} = input),
-    do: add_node(input, true)
+  @doc """
+  Adds a node. A new schedule is held to the minute floor (`schedule_floor/3`)
+  unless `floor: false` (a scheduled task's move carries the schedule it was
+  saved with), and is never a webhook's unless `webhook: true`
+  (`webhook_kind/4`).
+  """
+  def add_node(input, opts \\ [])
 
-  def add_node(_input), do: invalid("flowId, type and position are required.")
-
-  # A node a scheduled task's move adds (`add_migrated_node/4`) carries the
-  # schedule the task was saved with, floor or not; every other new node is
-  # held to it (`schedule_floor/3`).
-  defp add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input, floor?) do
+  def add_node(%{"flowId" => flow_id, "type" => type, "position" => position} = input, opts) do
     with :ok <- position(position),
          {:ok, spec} <- node_type(type),
          config =
@@ -264,7 +264,9 @@ defmodule HalC2.Flows do
            |> Map.merge(clean(input["config"]))
            |> edited_schedule(type, clean(input["config"])),
          :ok <- NodeTypes.validate(type, config),
-         :ok <- if(floor?, do: schedule_floor(type, nil, config), else: :ok) do
+         :ok <- webhook_kind(type, nil, config, opts),
+         :ok <-
+           if(Keyword.get(opts, :floor, true), do: schedule_floor(type, nil, config), else: :ok) do
       node = %{
         "id" => HalC2.Environment.uuid4(),
         "flowId" => flow_id,
@@ -290,7 +292,14 @@ defmodule HalC2.Flows do
   defp clean(%{} = config), do: Map.reject(config, fn {_, v} -> v == nil end)
   defp clean(_), do: %{}
 
-  def update_node(%{"flowId" => flow_id, "nodeId" => node_id} = input) do
+  @doc """
+  Edits a node's config, label or collapsed state; a key set to nil is deleted. A
+  schedule does not become a webhook's, or stop being one, unless `webhook: true`
+  (`webhook_kind/4`).
+  """
+  def update_node(input, opts \\ [])
+
+  def update_node(%{"flowId" => flow_id, "nodeId" => node_id} = input, opts) do
     transact(flow_id, fn state ->
       case graph(state).nodes[node_id] do
         nil ->
@@ -329,6 +338,7 @@ defmodule HalC2.Flows do
             )
 
           with :ok <- NodeTypes.validate(node["type"], next["config"]),
+               :ok <- webhook_kind(node["type"], node["config"], next["config"], opts),
                :ok <- schedule_floor(node["type"], node["config"] || %{}, next["config"]) do
             # An edit that changes nothing writes nothing (`Patch.diff/2` is `:unchanged`).
             if next == node,
@@ -341,7 +351,7 @@ defmodule HalC2.Flows do
     end)
   end
 
-  def update_node(_input), do: invalid("flowId and nodeId are required.")
+  def update_node(_input, _opts), do: invalid("flowId and nodeId are required.")
 
   def move_nodes(%{"flowId" => flow_id, "moves" => moves}) when is_list(moves) do
     if Enum.all?(moves, &(is_binary(&1["nodeId"]) and position(&1["position"]) == :ok)) do
@@ -931,16 +941,26 @@ defmodule HalC2.Flows do
   it again rather than count a failed run. A `Live` that stops after taking the run
   still fails it, so no run goes twice.
   """
-  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}}, fire_key) do
+  def scheduled(%{"flow" => %{"flowId" => flow_id, "nodeId" => node_id}} = task, fire_key) do
+    # A webhook delivery's prompt, filled in from its request, rides in the event.
+    {payload, summary} =
+      case task["webhookPrompt"] do
+        prompt when is_binary(prompt) ->
+          {%{"firedAt" => Entities.now(), "prompt" => prompt}, "On a webhook request"}
+
+        _ ->
+          {%{"firedAt" => Entities.now()}, "On schedule"}
+      end
+
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
            Live.take(flow_id, %{
              node_id: node_id,
-             payload: %{"firedAt" => Entities.now()},
+             payload: payload,
              key: "schedule:" <> fire_key,
-             summary: "On schedule",
+             summary: summary,
              coalesce: true,
              by_hand: String.ends_with?(fire_key, ":manual")
            }) do
@@ -1212,7 +1232,8 @@ defmodule HalC2.Flows do
           "position" => %{"x" => x, "y" => 0},
           "config" => config
         },
-        false
+        floor: false,
+        webhook: true
       )
 
     node
@@ -1228,7 +1249,8 @@ defmodule HalC2.Flows do
       "weekdays" => List.wrap(schedule["weekdays"]),
       "everyMinutes" => nil,
       "everyMs" => nil,
-      "runAt" => nil
+      "runAt" => nil,
+      "webhook" => nil
     }
   end
 
@@ -1238,7 +1260,8 @@ defmodule HalC2.Flows do
       "everyMinutes" => ms / 60_000,
       "timeOfDay" => nil,
       "weekdays" => nil,
-      "runAt" => nil
+      "runAt" => nil,
+      "webhook" => nil
     }
   end
 
@@ -1248,11 +1271,30 @@ defmodule HalC2.Flows do
       "timeOfDay" => nil,
       "weekdays" => nil,
       "everyMinutes" => nil,
-      "everyMs" => nil
+      "everyMs" => nil,
+      "webhook" => nil
     }
   end
 
-  def schedule_config(_schedule), do: %{"everyMinutes" => 60}
+  # A webhook's settings; the signature's secret is the task's, never the node's.
+  def schedule_config(%{"type" => "webhook"} = schedule) do
+    signature = schedule["signature"]
+
+    %{
+      "webhook" => %{
+        "signature" => signature && Map.take(signature, ~w(header encoding prefix)),
+        "filters" => schedule["filters"] || [],
+        "dedupe" => schedule["dedupe"] || %{}
+      },
+      "timeOfDay" => nil,
+      "weekdays" => nil,
+      "everyMinutes" => nil,
+      "everyMs" => nil,
+      "runAt" => nil
+    }
+  end
+
+  def schedule_config(_schedule), do: %{"everyMinutes" => 60, "webhook" => nil}
 
   # A task-backed schedule holds its interval as both `everyMs` and
   # `everyMinutes` (`schedule_config/1` writes the pair, and the read prefers
@@ -1311,6 +1353,20 @@ defmodule HalC2.Flows do
   end
 
   defp schedule_floor(_type, _previous, _config), do: :ok
+
+  # A schedule becomes a webhook's, or stops being one, only through its scheduled
+  # task's settings (`HalC2.ScheduledTasks.upsert/1`, which passes `webhook: true`):
+  # they make and drop the task's URL token and signing secret with it, which an
+  # edit of the node alone would leave behind or never make.
+  defp webhook_kind("trigger.schedule", previous, config, opts) do
+    if opts[:webhook] == true or is_map((previous || %{})["webhook"]) == is_map(config["webhook"]),
+      do: :ok,
+      else:
+        {:error,
+         "A schedule becomes a webhook, or stops being one, in its scheduled task's settings."}
+  end
+
+  defp webhook_kind(_type, _previous, _config, _opts), do: :ok
 
   @doc "A prompt-sending node's config for a scheduled task's destination and launch."
   def send_config(task) do

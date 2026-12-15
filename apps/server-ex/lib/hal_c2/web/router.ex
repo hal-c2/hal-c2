@@ -16,6 +16,7 @@ defmodule HalC2.Web.Router do
   ]
 
   plug :cors
+  plug :webhook
   plug :match
   plug Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"]
   plug :dispatch
@@ -26,6 +27,13 @@ defmodule HalC2.Web.Router do
     do: conn |> merge_resp_headers(@cors_headers) |> send_resp(204, "") |> halt()
 
   defp cors(conn, _opts), do: merge_resp_headers(conn, @cors_headers)
+
+  # A scheduled task's webhook (`HalC2.ScheduledTasks.WebhookEndpoint`), ahead of the
+  # body parser: a signature is made over the bytes as they were sent.
+  defp webhook(%{path_info: ["hooks", "scheduled-tasks", id, token]} = conn, _opts),
+    do: conn |> HalC2.ScheduledTasks.WebhookEndpoint.call(id, token) |> halt()
+
+  defp webhook(conn, _opts), do: conn
 
   @doc false
   # For the device hub's responses, which `HalC2.Web.Entry` serves before this router.

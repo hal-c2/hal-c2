@@ -165,7 +165,15 @@ Dialog {
             }
 
             Caption { text: qsTr("Schedule") }
+            Caption {
+                objectName: "keptSchedule"
+                Layout.fillWidth: true
+                visible: dialog.draft.scheduleMode === "kept"
+                text: qsTr("%1. This app cannot change this trigger yet; saving keeps it.").arg(dialog.editor?.scheduleLabel ?? "")
+                wrapMode: Text.Wrap
+            }
             RowLayout {
+                visible: dialog.draft.scheduleMode !== "kept"
                 spacing: 8
 
                 ShellComboBox {

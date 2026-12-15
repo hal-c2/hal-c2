@@ -84,7 +84,24 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks state :silent" =>
         "Spaces not to wait on when showing a page's task: it only puts off writing the page's view, and the model has no view; no task or run reads it",
       "HalC2.ScheduledTasks state :path" =>
-        "where the tasks are saved; the model keeps them across a crash without a file"
+        "where the tasks are saved; the model keeps them across a crash without a file",
+      # A webhook request starts a run as `run-now` does, in one call and only when
+      # the task has no run (else it answers busy), but answers at once and leaves no
+      # caller waiting on the run; the run itself is the modelled one from there on.
+      # prop/hal_c2/scheduled_task_webhooks_prop_test.exs checks what it lets through.
+      "HalC2.ScheduledTasks.deliver/3" =>
+        "starts a run under run-now's guard with no caller waiting; its checks are the webhook property's",
+      "HalC2.ScheduledTasks handle_call {:deliver, _, _}" =>
+        "the same start as deliver/3: run-now's guard, no caller waiting on the run",
+      "HalC2.ScheduledTasks.webhook/2" => "reads a task and its URL token: #{@plain}",
+      "HalC2.ScheduledTasks.webhook_deliveries/1" => @plain,
+      "HalC2.ScheduledTasks.webhook_url/1" => @plain,
+      "HalC2.ScheduledTasks.rotate_webhook_token/1" =>
+        "replaces a task's URL token among the MC's secrets: #{@plain}",
+      "HalC2.ScheduledTasks state :webhook_hits" =>
+        "counts a webhook task's requests this minute, to refuse more; no run is started or ended by it",
+      "HalC2.ScheduledTasks state :webhook_logged" =>
+        "counts a webhook task's ignored requests written this minute; no task or run reads it"
     },
     environment: %{
       "fire" => "fire/3 returns: the prompt is sent",
