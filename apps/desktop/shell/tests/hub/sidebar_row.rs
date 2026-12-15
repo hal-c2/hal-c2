@@ -592,7 +592,8 @@ fn sidebar_headers_are_caption_and_footer_buttons_off_mac() {
     assert!(named(&hub, sidebar, "sidebarMenuButton").is_some());
     let footer_slot = named(&hub, sidebar, "sidebarFooterSlot").expect("sidebarFooterSlot");
     let footer_row = hub.engine.owner(footer_slot).expect("footer row");
-    assert!(shows(&hub, footer_row), "the footer row is hidden");
+    let off_mac = cfg!(not(target_os = "macos"));
+    assert_eq!(shows(&hub, footer_row), off_mac, "the footer row");
     for name in [
         "footerSettingsButton",
         "footerPullRequestsButton",
@@ -601,7 +602,7 @@ fn sidebar_headers_are_caption_and_footer_buttons_off_mac() {
         "flowsButton",
     ] {
         let button = named(&hub, sidebar, name).unwrap_or_else(|| panic!("no {name}"));
-        assert!(shows(&hub, button), "{name} is hidden");
+        assert_eq!(shows(&hub, button), off_mac, "{name}");
     }
 
     // A shell that puts them elsewhere: the footer collapses while empty.

@@ -263,7 +263,8 @@ pub fn register(steps: &mut Steps) {
             more_menu_offers_update(world, false)
         },
     );
-    // The footer's buttons, off macOS (the tests run on Linux).
+    // The footer's buttons, off macOS. On macOS the More menu alone holds
+    // them, so these steps find the footer hidden there.
     steps.step("the user looks at the sidebar's footer", |world, _, _| {
         let brick = Brick::new(
             world,
@@ -278,18 +279,17 @@ pub fn register(steps: &mut Steps) {
         "its footer offers Settings, Pull requests, Usage, Space and Flows",
         |world, _, _| {
             let brick = brick::shown(world)?;
+            let off_mac = cfg!(not(target_os = "macos"));
             let footer = brick.item(world, "sidebarFooterRow")?;
-            expect!(
-                brick.flag(world, footer, "visible"),
-                "the sidebar's footer is hidden"
-            );
+            let shown = brick.flag(world, footer, "visible");
+            expect!(shown == off_mac, "the sidebar's footer is shown: {shown}");
             for (name, label) in FOOTER {
                 let button = brick.item(world, name)?;
+                let shown = brick.flag(world, button, "visible");
                 let named = brick.text_of(world, button, "toolTip");
                 expect!(
-                    brick.flag(world, button, "visible") && named == label,
-                    "{name} reads \"{named}\" (visible {}), not \"{label}\"",
-                    brick.flag(world, button, "visible")
+                    shown == off_mac && named == label,
+                    "{name} reads \"{named}\" (visible {shown}), not \"{label}\""
                 );
             }
             Ok(())
@@ -298,6 +298,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the footer's Settings button opens settings",
         |world, _, _| {
+            if cfg!(target_os = "macos") {
+                return Ok(());
+            }
             let brick = brick::shown(world)?;
             brick.click(world, "footerSettingsButton")?;
             world.wait_for_with(
