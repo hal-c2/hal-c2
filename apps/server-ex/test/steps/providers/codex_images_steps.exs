@@ -289,11 +289,21 @@ defmodule HalC2.Steps.Providers.CodexImages do
   end
 
   # The MC reads a Codex thread's history from its rollout, as it does to
-  # import a Codex session.
+  # import a Codex session: the transcript as its scan lists it (c8926ee4c9),
+  # and the root it ran in, the thread's project folder.
   step "the user reads the thread", context do
     [rollout] = Path.wildcard(Path.join(context.codex_home, "sessions/*/*/*/rollout-*.jsonl"))
-    %{mtime: mtime} = File.stat!(rollout, time: :posix)
-    read = HalC2.AgentSessions.parse(%{source: "codex", path: rollout, mtime: mtime})
+    info = File.stat!(rollout, time: :posix)
+
+    transcript = %{
+      source: "codex",
+      path: rollout,
+      size: info.size,
+      mtime: info.mtime * 1000,
+      identity: {info.size, info.mtime, info.inode, info.major_device}
+    }
+
+    read = HalC2.AgentSessions.parse(transcript, World.project(context).root)
     Map.merge(context, %{history_action: :read, history: read})
   end
 

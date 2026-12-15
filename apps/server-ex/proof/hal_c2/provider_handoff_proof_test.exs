@@ -218,6 +218,9 @@ defmodule HalC2.ProviderHandoffProofTest do
     )
   end
 
+  # A shard of its own: this search is the proof's biggest, and sharing the
+  # runner with the other checks it once missed its timeout.
+  @tag shard: :stuck
   test "runs never get stuck, with one fault", %{proof: proof} do
     init =
       "start(#{@design}, 8, 1, 1, todo(1, 1) on(1, a) todo(2, 2) on(2, b) poke(3, a) todo(4, 1))"

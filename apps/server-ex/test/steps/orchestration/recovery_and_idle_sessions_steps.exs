@@ -410,8 +410,15 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  # The text is how the message starts: the MC tells a continued agent what to check
+  # before repeating the cut-off turn (upstream #27836).
   step "{string} receives one {string} message", %{args: [thread, text]} = context do
-    assert [_] = Enum.filter(World.entities(context, thread, "message"), &(&1["text"] == text))
+    assert [_] =
+             Enum.filter(
+               World.entities(context, thread, "message"),
+               &String.starts_with?(&1["text"] || "", text)
+             )
+
     context
   end
 

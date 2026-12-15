@@ -31,6 +31,33 @@ defmodule HalC2.Test.ScenarioHomeTest do
     assert HalC2.GitHub.config_dir() == Path.join(home, ".config/gh")
   end
 
+  # hal-c2/hal-c2#2656: listing providers ran the machine's own `claude --version`, which
+  # read and rewrote its `~/.claude.json`, and Claude and Pi read the real homes.
+  test "no Claude check in a scenario runs a claude outside its home", %{tmp_dir: dir} do
+    calls = Path.join(dir, "calls")
+    bin = Path.join(dir, "machine-bin")
+    File.mkdir_p!(bin)
+    claude = Path.join(bin, "claude")
+    File.write!(claude, "#!/bin/sh\necho \"$@\" >> '#{calls}'\necho '2.1.0 (Claude Code)'\n")
+    File.chmod!(claude, 0o755)
+
+    previous = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> previous)
+    on_exit(fn -> System.put_env("PATH", previous) end)
+
+    context = %{mc: %{home: Path.join(dir, "mc")}}
+    HalC2.Test.Mc.World.reset_provider_caches()
+    Host.provider_homes(context)
+    home = Host.path(context, "/home/sam")
+
+    assert System.get_env("CLAUDE_CONFIG_DIR") == Path.join(home, ".claude")
+    assert System.get_env("PI_CODING_AGENT_DIR") == Path.join(home, ".pi/agent")
+    assert HalC2.Claude.Provider.config_dir() == Path.join(home, ".claude")
+
+    HalC2.Claude.Provider.entry()
+    assert File.read(calls) == {:error, :enoent}
+  end
+
   # Bounded: a shim that fetched a Node.js would otherwise hold the test for minutes.
   # On a timeout the `node` this spawned, by the pid it was spawned with, is killed too.
   defp exec_path(node, cwd) do
