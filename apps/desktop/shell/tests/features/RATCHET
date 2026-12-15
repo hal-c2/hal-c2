@@ -2976,16 +2976,24 @@ source-control/pull-request-threads.feature: The link dialog asks for a referenc
 source-control/pull-request-threads.feature: The pull request number's menu says when it could not act [Copy link, Could not copy the link]
 source-control/pull-request-threads.feature: The pull request number's menu says when it could not act [Open on GitHub, Could not open the link]
 source-control/pull-request-threads.feature: Unlinking a pull request from a thread
+source-control/push-pull-and-default-branch.feature: A disabled Push tooltip names the real blocker even with local uncommitted edits [no local commits ahead, no local commits to push]
+source-control/push-pull-and-default-branch.feature: A disabled Push tooltip names the real blocker even with local uncommitted edits [upstream commits behind, branch is behind upstream]
 source-control/push-pull-and-default-branch.feature: A finished action's result goes away by itself
 source-control/push-pull-and-default-branch.feature: A refused pull is reported
+source-control/push-pull-and-default-branch.feature: A tracked branch honours its configured push remote
 source-control/push-pull-and-default-branch.feature: Aborting on the default branch
 source-control/push-pull-and-default-branch.feature: Actions that would land on the default branch ask first [Commit & push]
 source-control/push-pull-and-default-branch.feature: Actions that would land on the default branch ask first [Create PR]
 source-control/push-pull-and-default-branch.feature: Actions that would land on the default branch ask first [Push]
 source-control/push-pull-and-default-branch.feature: Continuing on the default branch
+source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
 source-control/push-pull-and-default-branch.feature: Moving the work onto a new branch instead
 source-control/push-pull-and-default-branch.feature: Pulling fast-forwards the branch
+source-control/push-pull-and-default-branch.feature: Push and Create PR on the default branch disable "Check out feature branch & continue" [Create PR]
+source-control/push-pull-and-default-branch.feature: Push and Create PR on the default branch disable "Check out feature branch & continue" [Push]
+source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
 source-control/push-pull-and-default-branch.feature: Pushing a branch that tracks an upstream
+source-control/push-pull-and-default-branch.feature: With nothing to commit the confirmation does not offer a new branch
 source-control/refs-and-branches.feature: A long list says how much is hidden
 source-control/refs-and-branches.feature: A switch that fails keeps the branch and says why
 source-control/refs-and-branches.feature: Copying the branch name

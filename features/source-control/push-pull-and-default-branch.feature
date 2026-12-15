@@ -128,7 +128,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #36695: publish Create PR branches to split push URLs.
   # This replaces the base-only case of hal-c2#1887 above.
-  @backlog-desktop @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Create PR publishes to a separate push address
     Given the branch is level with its upstream in the fetch repository but absent from the push repository
     When the user creates a pull request
@@ -275,7 +275,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #18716: with nothing to commit, the default-branch confirmation offered a feature
   # branch it could not create.
-  @desktop @backlog-desktop
+  @desktop
   Scenario: With nothing to commit the confirmation does not offer a new branch
     Given the user was asked to confirm pushing to "main" with nothing to commit
     Then moving the work onto a new branch is not offered
@@ -340,14 +340,14 @@ Feature: Pushing, pulling and guarding the default branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog-desktop @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A tracked branch honours its configured push remote
     Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
     When the user pushes "topic"
     Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog-desktop @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Push and create PR checks the configured destination
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
@@ -395,7 +395,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #36786: when Push was disabled on a dirty worktree (either with no commits to push
   # or behind upstream), its tooltip wrongly blamed uncommitted local changes even though Push
   # works with uncommitted edits.
-  @desktop @priority-low @backlog-desktop
+  @desktop @priority-low
   Scenario Outline: A disabled Push tooltip names the real blocker even with local uncommitted edits
     Given the branch has uncommitted local edits and <branch_state>
     When the user hovers over the disabled Push action
@@ -409,7 +409,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #29845: on the default branch with unpushed commits and local edits, the confirmation
   # dialog for Push and Create PR offered "Check out feature branch & continue" even though the
   # server rejects feature-branch checkout for non-committing actions.
-  @desktop @backlog-desktop
+  @desktop
   Scenario Outline: Push and Create PR on the default branch disable "Check out feature branch & continue"
     Given the thread is on the default branch with unpushed commits and uncommitted local edits
     When the user opens the confirmation dialog for <action>
