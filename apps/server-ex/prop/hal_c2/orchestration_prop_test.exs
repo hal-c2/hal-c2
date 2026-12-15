@@ -1425,10 +1425,18 @@ defmodule HalC2.OrchestrationPropTest do
   # A stop for the latest run, which completed as the stop arrived, counts as
   # done: the provider had nothing active to stop (commands.feature).
   defp expected_reply(state, :interrupt_run, [tid, msg]) do
-    if pinned_running?(state, tid, msg) or pinned_completed?(state, tid, msg) or
-         pinned_limited?(state, tid, msg),
-       do: :ok,
-       else: {:error, "no running turn"}
+    cond do
+      pinned_running?(state, tid, msg) or pinned_completed?(state, tid, msg) or
+          pinned_limited?(state, tid, msg) ->
+        :ok
+
+      # A failed run is refused as not interruptible: it has nothing left to stop.
+      pinned_failed?(state, tid, msg) ->
+        {:error, "This run is not interruptible: it has already failed."}
+
+      true ->
+        {:error, "no running turn"}
+    end
   end
 
   defp expected_reply(_state, :interrupt_unknown, _args), do: {:error, "no running turn"}
@@ -1645,6 +1653,14 @@ defmodule HalC2.OrchestrationPropTest do
   defp pinned_limited?(state, tid, msg) do
     thread = state.threads[tid]
     thread != nil and thread.status != :deleted and match?(%{msg: ^msg}, limit_stop(thread))
+  end
+
+  # The message's first run, the one a stop pinned to it names, failed.
+  defp pinned_failed?(state, tid, msg) do
+    thread = state.threads[tid]
+
+    thread != nil and thread.status != :deleted and
+      match?(%{status: :failed}, Enum.find(thread.runs, &(&1.msg == msg)))
   end
 
   defp pinned_completed?(state, tid, msg) do

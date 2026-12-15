@@ -37,10 +37,40 @@ defmodule HalC2.Orchestration.TurnWriter do
   """
   def start_failure(_label, :closed), do: "The provider stopped while starting the turn."
 
+  # A refusal the MC knows the cause of (`UserFacingErrors.turn_failure/1`).
+  def start_failure(_label, {:refused, cause}), do: UserFacingErrors.turn_failure(cause)
+
+  # A step of starting the turn failed: the provider's own words where it gave
+  # any, and what the step's failure means otherwise.
+  def start_failure(label, {step, reason})
+      when step in [:open_session, :resume_thread, :turn_start] do
+    case explanation(reason) do
+      nil -> UserFacingErrors.turn_failure(step)
+      text -> "#{label} could not start: #{text}"
+    end
+  end
+
   def start_failure(label, reason) when is_binary(reason),
     do: "#{label} could not start: #{reason}"
 
   def start_failure(label, reason), do: "#{label} could not start: #{inspect(reason)}"
+
+  defp explanation(%{"message" => message}), do: explanation(message)
+
+  defp explanation(message) when is_binary(message) do
+    if String.trim(message) == "", do: nil, else: message
+  end
+
+  defp explanation(_reason), do: nil
+
+  # A failed turn the provider gave no reason for still says it failed.
+  defp unexplained("failed", failure) do
+    if explanation(failure) == nil and not is_map(failure),
+      do: UserFacingErrors.turn_failure(:internal),
+      else: failure
+  end
+
+  defp unexplained(_status, failure), do: failure
 
   @doc "The turn item id for a provider's native item."
   def item_id(ids, native), do: "turn-item:#{Entities.driver(ids)}:#{native}"
@@ -966,7 +996,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   """
   def finish(state, status, failure) do
     at = Entities.now()
-    failure = UserFacingErrors.sanitize_failure(failure)
+    failure = status |> unexplained(failure) |> UserFacingErrors.sanitize_failure()
 
     # Ending a run is at-least-once (a restart can ask again): a run that has
     # already ended keeps the checkpoint its first ending captured, so the

@@ -30,8 +30,10 @@ defmodule HalC2.Orchestration.Unrecorded do
   records, raises as before; a call's crash is TurnWatch's to end.
   """
 
-  alias HalC2.Orchestration.{Entities, TurnWatch}
+  alias HalC2.Orchestration.{Entities, TurnWatch, UserFacingErrors}
   alias HalC2.Streams
+
+  require Logger
 
   # The end `hand_over/3` holds until the runtime's handling returns, or `:none`.
   @handing :hal_c2_unrecorded_hand_over
@@ -77,10 +79,12 @@ defmodule HalC2.Orchestration.Unrecorded do
   # and a turn still running is stopped. TurnWatch holds the failure from here on, so
   # a runtime that crashes before the turn ends still fails the run with it.
   defp failed(module, message, state, handle, run, error) do
+    Logger.error("the store refused run #{run}'s events: #{error.message}")
+
     unrecorded = %{
       run: run,
       at: Entities.now(),
-      failure: "The turn could not be saved: #{error.message}",
+      failure: UserFacingErrors.turn_failure(:database),
       provider_turn: :pending
     }
 

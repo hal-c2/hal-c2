@@ -35,7 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
   alias HalC2.StreamState
 
   @state_version 14
@@ -1038,7 +1038,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # The MC ending its CLI on the way down leaves the run and its work for the
         # next boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
         HalC2.Orchestration.Recovery.stopping?() -> state
-        state.turn -> end_turn(state, "failed", "Claude exited")
+        state.turn -> end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
         true -> end_work(state, "failed")
       end
 
@@ -2290,7 +2290,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         state
 
       state.session == nil and (wake.open or buffer != []) ->
-        end_turn(state, "failed", "Claude exited")
+        end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
 
       wake.open ->
         state
