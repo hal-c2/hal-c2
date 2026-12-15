@@ -836,7 +836,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   def unreadable(false), do: Application.delete_env(:hal_c2, :trust_store)
 
   # Whether the `claude` a turn would start is missing: a name no PATH entry carries.
-  def break_command(true), do: Application.put_env(:hal_c2, :claude_command, ["hal-c2-no-such-claude"])
+  def break_command(true),
+    do: Application.put_env(:hal_c2, :claude_command, ["hal-c2-no-such-claude"])
 
   def break_command(false),
     do: Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
