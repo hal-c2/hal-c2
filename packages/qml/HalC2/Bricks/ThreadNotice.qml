@@ -4,9 +4,10 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // What the open thread says under its conversation (Shell.state.threadNotice,
-// ThreadNoticeController): work its finished turn left running in the
-// background, which stops from here, or that it is settled, which un-settles.
-// With neither, the provider's own goal for the thread (Codex's /goal,
+// ThreadNoticeController): a stop its agent left unanswered, which force-stops
+// from here; work its finished turn left running in the background, which
+// stops from here; or that it is settled, which un-settles. With none of
+// these, the provider's own goal for the thread (Codex's /goal,
 // Threads.timeline.goal): its state and objective, changed with /goal.
 Rectangle {
     id: notice
@@ -20,17 +21,19 @@ Rectangle {
             actionLabel: ""
         } : null)
     readonly property bool background: current?.kind === "background"
+    readonly property bool unanswered: current?.kind === "stopUnanswered"
     readonly property color info: Theme.palette.color("info", "#3b82f6")
+    readonly property color tint: unanswered ? Theme.palette.color("warning", "#f59e0b") : info
     // One notice at a time above the composer (Shell.state.noticeStack,
     // NoticeStackController); no stack published means drawn on its own.
     readonly property var stack: Shell.state.noticeStack ?? null
     // The goal is the thread's standing state: it shows when nothing else does.
-    readonly property bool inFront: stack === null || stack.expanded === true || stack.front === (goalShown ? "" : background ? "activity" : "settled")
+    readonly property bool inFront: stack === null || stack.expanded === true || stack.front === (goalShown ? "" : unanswered ? "forceStop" : background ? "activity" : "settled")
 
     objectName: "threadNotice"
     visible: current !== null && inFront
     implicitHeight: visible ? row.implicitHeight + 16 : 0
-    color: Qt.alpha(info, 0.1)
+    color: Qt.alpha(tint, 0.1)
 
     RowLayout {
         id: row
@@ -44,14 +47,14 @@ Rectangle {
         spacing: 8
 
         ShellIcon {
-            name: notice.background ? "circle-dashed" : notice.goalShown ? (notice.goal.status === "active" ? "circle-dot" : notice.goal.status === "complete" ? "circle-check" : "pause") : "circle-check"
+            name: notice.unanswered ? "circle-alert" : notice.background ? "circle-dashed" : notice.goalShown ? (notice.goal.status === "active" ? "circle-dot" : notice.goal.status === "complete" ? "circle-check" : "pause") : "circle-check"
             size: 14
-            color: notice.info
+            color: notice.tint
         }
         Label {
             objectName: "threadNoticeTitle"
             text: notice.current?.title ?? ""
-            color: notice.info
+            color: notice.tint
             font.pixelSize: Theme.type.body.size
             font.weight: Font.Medium
         }
@@ -70,7 +73,7 @@ Rectangle {
             subtle: true
             enabled: notice.current?.busy !== true
             text: notice.current?.actionLabel ?? ""
-            onClicked: Shell.dispatch(notice.background ? "threadNotice.stop" : "threadNotice.unsettle", {})
+            onClicked: Shell.dispatch(notice.unanswered ? "threadNotice.forceStop" : notice.background ? "threadNotice.stop" : "threadNotice.unsettle", {})
         }
     }
 }

@@ -132,6 +132,9 @@ providers/codex.feature:A plan Codex marked finished*
 providers/codex.feature:The Ultrafast service tier is offered*
 providers/codex.feature:A Fast tier set in Codex*
 providers/codex.feature:Codex resumes a stopped thread*
+providers/codex.feature:An unresponsive Codex startup releases later runs
+providers/codex.feature:An acknowledged Codex Stop still needs a turn completion
+providers/codex.feature:A crash while handling Codex traffic ends the session
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
 mc/platform/openshell.feature:Settings*
 settings/updates.feature

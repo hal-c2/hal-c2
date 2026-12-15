@@ -73,6 +73,7 @@ impl NoticeStack {
         }
         let notice = state("threadNotice");
         match notice.get("kind").and_then(Json::as_str) {
+            Some("stopUnanswered") => order.push("forceStop"),
             Some("background") => order.push("activity"),
             Some("settled") => order.push("settled"),
             _ => {}

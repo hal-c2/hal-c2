@@ -221,7 +221,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    * error, or the same one from a later run, shows again.
    */
   const dismissedErrors = new Map<string, string>();
-  /** The error the timeline last drew, to redraw when the shell row says another. */
+  /** The runs a Force stop is on its way for (blocks a second one). */
+  const forcing = new Set<string>();
+  /** The error and unanswered Stop the timeline last drew, to redraw when the shell row changes. */
   let shownError = "null";
   /** The code block or table just copied, and the timer that clears the mark. */
   let copied: string | null = null;
@@ -284,6 +286,30 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     };
   };
 
+  /** The active run whose acknowledged Stop went unanswered: the thread offers Force stop. */
+  const unansweredStop = () => {
+    const row = detail ? shellThread(detail.id) : null;
+    const runId = row?.session?.activeTurnId;
+    if (!row?.stopUnansweredAt || !runId) return null;
+    return { runId: String(runId), busy: forcing.has(String(runId)) };
+  };
+  const shellNotices = () => JSON.stringify([threadError(), unansweredStop()]);
+
+  const forceStop = () => {
+    const stop = unansweredStop();
+    if (!detail || !stop || stop.busy) return;
+    forcing.add(stop.runId);
+    publishTimeline();
+    client.forceStop(detail.id as never, stop.runId).then(
+      () => store.setStatus("Force stop sent.", "success"),
+      (error: unknown) => {
+        forcing.delete(stop.runId);
+        publishTimeline();
+        store.setStatus(`Failed to force stop the turn. ${errorText(error)}`, "error");
+      },
+    );
+  };
+
   const publishTimeline = () => {
     timeline = buildTimelineState({
       detail,
@@ -304,6 +330,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? `${projectHint} — Enter to expand, then Alt+↑/↓ to pick a thread.`
         : "Select a thread to view its conversation.",
       error: threadError(),
+      stopUnanswered: unansweredStop(),
       attachments: attachments.get,
       cellPixels: cellPixels(),
       diagrams: diagrams.get,
@@ -395,6 +422,16 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     ) ?? null;
 
   const paletteCommands = (): PaletteCommand[] => [
+    ...(unansweredStop()
+      ? [
+          {
+            id: "force-stop",
+            title: "Force stop the turn",
+            keywords: "force stop kill interrupt unanswered",
+            action: "timeline.forceStop",
+          },
+        ]
+      : []),
     ...(viewedThreadId !== null
       ? [
           {
@@ -1110,8 +1147,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
 
     if (prev && prev.detail === next.detail && prev.threadPage === next.threadPage) {
-      // The error comes from the shell row, which changes without the thread.
-      const error = JSON.stringify(threadError());
+      // The error and an unanswered Stop come from the shell row, which changes without the thread.
+      const error = shellNotices();
       if (error !== shownError) {
         shownError = error;
         publishTimeline();
@@ -1120,7 +1157,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     const threadChanged = (detail?.id ?? null) !== (next.detail?.id ?? null);
     detail = next.detail;
-    shownError = JSON.stringify(threadError());
+    shownError = shellNotices();
     page = next.threadPage;
     if (threadChanged) {
       view = EMPTY_TIMELINE_VIEW;
@@ -1259,6 +1296,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         }
         return true;
       }
+      case "timeline.forceStop":
+        forceStop();
+        return true;
       case "timeline.error.dismiss":
       case "timeline.error.show": {
         const error = threadError();

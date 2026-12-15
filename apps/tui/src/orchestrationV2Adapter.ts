@@ -52,6 +52,8 @@ export type TuiThreadShell = Omit<OrchestrationThreadShell, "snoozedUntil" | "sn
     /** The provider's own code for it, such as a ChatGPT plan limit's. */
     readonly lastErrorCode?: string | null;
     readonly usageLimitResetAt?: string | null;
+    /** When the active run's acknowledged Stop went unanswered: the thread offers Force stop. */
+    readonly stopUnansweredAt?: string;
     /** The machine an MC is moving the thread to, until it arrives. */
     readonly moving?: OrchestrationV2ThreadMoveTarget | null;
     /** Set on the row a machine keeps for a thread that moved away (clusterClient.ts drops it). */
@@ -199,6 +201,7 @@ export function presentTuiThreadShell(thread: OrchestrationV2ThreadShell): TuiTh
     ...(thread.lastErrorClass ? { lastErrorClass: thread.lastErrorClass } : {}),
     ...(thread.lastErrorCode ? { lastErrorCode: thread.lastErrorCode } : {}),
     ...(thread.usageLimitResetAt ? { usageLimitResetAt: thread.usageLimitResetAt } : {}),
+    ...(thread.stopUnansweredAt ? { stopUnansweredAt: iso(thread.stopUnansweredAt) } : {}),
     latestUserMessageAt: nullableIso(thread.latestUserMessageAt),
     hasPendingApprovals:
       thread.pendingRuntimeRequest !== null &&

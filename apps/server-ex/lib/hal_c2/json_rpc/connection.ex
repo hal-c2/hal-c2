@@ -156,6 +156,15 @@ defmodule HalC2.JsonRpc.Connection do
     :exit, _ -> :ok
   end
 
+  # Force stop: the program and what it ran end now (`Subprocess.kill/1`), with no
+  # polite window on closed stdin.
+  @spec kill(GenServer.server()) :: :ok
+  def kill(conn) do
+    GenServer.call(conn, :kill)
+  catch
+    :exit, _ -> :ok
+  end
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -252,6 +261,7 @@ defmodule HalC2.JsonRpc.Connection do
   end
 
   def handle_call(:os_pid, _from, state), do: {:reply, Subprocess.os_pid(state.sub), state}
+  def handle_call(:kill, _from, state), do: {:stop, :normal, :ok, Map.put(state, :killed, true)}
 
   @impl true
   # A call whose reply goes to the handler as a message. Ahead of the broken guard: on
@@ -397,7 +407,7 @@ defmodule HalC2.JsonRpc.Connection do
     for {_id, from} <- state.pending, do: reply(state, from, {:error, error})
     # The subprocess may already be gone (its exit is why this connection stops).
     try do
-      Subprocess.stop(state.sub)
+      if Map.get(state, :killed), do: Subprocess.kill(state.sub), else: Subprocess.stop(state.sub)
     catch
       :exit, _ -> :ok
     end

@@ -237,6 +237,10 @@ export interface ReorderQueuedRunInput extends ThreadCommandInput {
   readonly beforeRunId: RunId | null;
 }
 
+export interface ForceStopThreadRunInput extends ThreadCommandInput {
+  readonly runId: RunId;
+}
+
 export interface PromoteQueuedRunInput extends ThreadCommandInput {
   readonly queuedRunId: RunId;
   readonly targetRunId: RunId;
@@ -826,6 +830,18 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     threadId: input.threadId,
     runId,
     stopDelegated: true,
+  });
+});
+
+/** Ends a run whose agent acknowledged Stop but never ended its turn, killing its agent. */
+export const forceStopThreadRun = Effect.fn("EnvironmentCommands.forceStopThreadRun")(function* (
+  input: ForceStopThreadRunInput,
+) {
+  return yield* dispatch({
+    type: "run.force-stop",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
   });
 });
 

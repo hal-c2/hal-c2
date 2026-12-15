@@ -53,6 +53,8 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.kill_dir/1" =>
         ~w(dropUncheckpointed dropFails rejectSurvivor rejectFails retryStop dropFailsUnmarked
            rejectFailsUnmarked),
+      # Force stop: the session's scope and group killed at once, its dir gone after.
+      "HalC2.Subprocess.Durable.kill/1" => ~w(stopSession),
       "HalC2.Subprocess.Durable.retry_unstopped/0" => ~w(retryStop retryOpen),
       "HalC2.Subprocess.Durable.stop/2" => ~w(stopSession),
       "HalC2.Subprocess.Durable.stop_scope/2" => ~w(stopSession)

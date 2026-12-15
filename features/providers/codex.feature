@@ -1352,7 +1352,9 @@ Feature: Codex
     When the user stops the turn and 10 seconds pass
     Then the stop fails with "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
 
-  @mc
+  # Dropped for upstream #36331: a stop Codex acknowledged but never ended stays open
+  # and offers Force stop ("An acknowledged Codex Stop still needs a turn completion").
+  @mc @dropped
   Scenario: A Codex turn that does not stop within 10 seconds is settled as interrupted
     Given the user stopped a running Codex turn
     When Codex has not ended the turn after 10 seconds
@@ -2024,21 +2026,21 @@ Feature: Codex
     Then Codex continues its saved session with an empty prompt
 
   # Upstream #26555: a hung Codex app-server no longer blocks every later Codex run.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: An unresponsive Codex startup releases later runs
     When the Codex app-server fails to initialise within 30 seconds
     Then the waiting run fails
     And the next run starts a fresh app-server with the current settings
 
   # Upstream #36331: an acknowledged Codex Stop still needs a turn completion.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: An acknowledged Codex Stop still needs a turn completion
     Given Codex acknowledges Stop but never reports that the turn ended
     When the stop deadline expires
     Then the thread offers Force stop without reporting the turn as stopped
 
   # Upstream #31192: crashed handlers and transport workers no longer hang silently.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A crash while handling Codex traffic ends the session
     Given a request to Codex is pending
     When the Codex adapter crashes while reading, writing or handling a Codex message

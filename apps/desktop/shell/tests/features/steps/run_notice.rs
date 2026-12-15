@@ -191,7 +191,7 @@ fn stop_from_notice(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn error_shows(world: &mut World, message: &str) -> Outcome {
+pub(super) fn error_shows(world: &mut World, message: &str) -> Outcome {
     let view = thread_view(world)?;
     let wanted = message.to_owned();
     world.wait_for_with(

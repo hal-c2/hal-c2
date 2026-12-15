@@ -954,6 +954,24 @@ defmodule HalC2.Subprocess.Durable do
   end
 
   @doc """
+  Ends the program of `dir` now, for the user's Force stop: SIGKILL to its group and its
+  scope with no polite signal first, which a program the kernel throttles cannot hold
+  off, and returns once it is gone (a zombie runs nothing). Its dir goes with it.
+  """
+  def kill(dir) do
+    stop_recorded_scope(dir, :kill)
+
+    if (meta = meta(dir)) && running?(dir) do
+      signal("-KILL", meta["group"])
+      await_gone(dir, 200)
+    end
+
+    status = read_status(dir)
+    remove(dir)
+    if status, do: {:ok, status}, else: {:error, :killed}
+  end
+
+  @doc """
   Stops every program under `root` (this MC's by default), as `stop/2` does: no MC
   is coming back to them (the service was removed), and waiting out their watch would
   keep them working for minutes.

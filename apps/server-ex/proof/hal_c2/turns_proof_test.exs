@@ -74,9 +74,18 @@ defmodule HalC2.TurnsProofTest do
       # interrupt step is simply never taken.
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" =>
         ~w(interrupted stale-pin no-turn stop-work),
-      # The deadline after an interrupt Codex never answered: the interrupted end
-      # of that same run, arriving without Codex acknowledging it.
+      # The deadline after an interrupt Codex never answered: on a turn whose writes
+      # the store refused, the interrupted end of that same run (unrecorded_turns.maude);
+      # otherwise it only marks the stop unanswered (#36331), no run's status changing,
+      # which the interrupted step over-approximates.
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "interrupted",
+      # A stop restored across an MC restart settles at its deadline as before: the
+      # interrupted end of its run.
+      "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _, :restored}" =>
+        "interrupted",
+      # The user's Force stop: the turn stopped and ended interrupted at once, its work
+      # halted, without Codex; the runtime, idle then, leaves with its app-server.
+      "HalC2.Codex.ThreadRuntime handle_call :force_stop" => ~w(interrupted finish),
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",

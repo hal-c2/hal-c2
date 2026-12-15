@@ -7,7 +7,7 @@ import * as DateTime from "effect/DateTime";
 import type { TuiComposerState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
 import { objectRows } from "../design.ts";
-import { PROVIDERS, thread as baseThread } from "../fakeClient.ts";
+import { project, PROVIDERS, shell, thread as baseThread } from "../fakeClient.ts";
 import {
   clickText,
   hostState,
@@ -615,3 +615,135 @@ step("a new run starts from that plan", async (ctx: TurnWorld) => {
   expect(hostState(ctx, "timeline").plan).toBeNull();
   expect(await snapshot(ctx)).toContain("● Working");
 });
+
+// --- Codex sessions that fail or will not stop (providers/codex.feature) ------------------------
+
+/** The open thread's shell row as the MC sends it: `session` and the row's own fields. */
+async function emitRow(ctx: TurnWorld, fields: Record<string, unknown>) {
+  ctx.fake!.emitShell(
+    shell(
+      [
+        {
+          id: ctx.thread!.id,
+          projectId: "p1",
+          title: "Thread one",
+          updatedAt: "2026-07-13T00:00:00.000Z",
+          latestTurn: ctx.thread!.latestTurn,
+          ...fields,
+        },
+      ] as never,
+      [{ ...project, title: ctx.projectTitle ?? project.title }] as never,
+    ),
+  );
+  await settle();
+}
+
+const STARTUP_TIMEOUT = "Codex could not start: the app-server did not answer within 30 seconds.";
+const HANDLER_CRASH = "HAL-C2 failed to handle a Codex message (thread/started).";
+
+/** The MC fails the open run with `message`, as a failed session reports it. */
+async function failSession(ctx: TurnWorld, message: string) {
+  await addItem(ctx, "error", {
+    id: "session-failure",
+    status: "failed",
+    failure: { class: "provider_error", message, code: null, retryable: false },
+  });
+  await endRun(ctx, 0, "failed", 1);
+  await emitRow(ctx, { session: { status: "error", activeTurnId: null, lastError: message } });
+}
+
+/** The run is failed and nothing still works; the failure reads `message` on screen. */
+async function sessionFailed(ctx: TurnWorld, message: string) {
+  expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-1", state: "error" });
+  expect(hostState(ctx, "timeline").working).toBeNull();
+  const notices = itemsOf(ctx, "notice").flatMap(linesOf);
+  expect(notices.some((row) => row.includes(`✖ ${message}`))).toBe(true);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain(message.slice(0, 40));
+  expect(screen).not.toContain("● Working");
+}
+
+step("the Codex app-server fails to initialise within 30 seconds", async (ctx: TurnWorld) => {
+  await startRun(ctx, 30);
+  await failSession(ctx, STARTUP_TIMEOUT);
+});
+
+step("the waiting run fails", (ctx: TurnWorld) => sessionFailed(ctx, STARTUP_TIMEOUT));
+
+// Nothing on the client waits on the failed app-server: the next message goes out as a
+// new run on the thread's current model, and the MC starts it.
+step("the next run starts a fresh app-server with the current settings", async (ctx: TurnWorld) => {
+  ctx.fake!.override("sendReply", async () => {
+    await startRun(ctx);
+    await emitRow(ctx, { session: { status: "running", activeTurnId: "run-2", lastError: null } });
+  });
+  await typeText(ctx, "hello");
+  await pressKey(ctx, "Enter");
+  await settleHost(ctx);
+  const [thread, text, , model] = recorded(ctx, "sendReply").at(-1)! as [
+    { id: string; runtimeMode: string; interactionMode: string },
+    string,
+    unknown,
+    unknown,
+  ];
+  expect([thread.id, text]).toEqual([ctx.thread!.id, "hello"]);
+  // No pick of its own: the run takes the thread's current selection and modes.
+  expect(model).toBeUndefined();
+  expect(thread).toMatchObject({
+    runtimeMode: ctx.thread!.runtimeMode,
+    interactionMode: ctx.thread!.interactionMode,
+  });
+  expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-2", state: "running" });
+  expect(await snapshot(ctx)).toContain("● Working");
+});
+
+step("a request to Codex is pending", async (ctx: TurnWorld) => {
+  await startRun(ctx, 5);
+  await emitRow(ctx, { session: { status: "running", activeTurnId: "run-1", lastError: null } });
+  expect(hostState(ctx, "timeline").working).not.toBeNull();
+});
+
+step(
+  "the Codex adapter crashes while reading, writing or handling a Codex message",
+  (ctx: TurnWorld) => failSession(ctx, HANDLER_CRASH),
+);
+
+step("the session closes with an error and the pending request fails", (ctx: TurnWorld) =>
+  sessionFailed(ctx, HANDLER_CRASH),
+);
+
+step("Codex acknowledges Stop but never reports that the turn ended", async (ctx: TurnWorld) => {
+  await startRun(ctx, 20);
+  await addItem(ctx, "run_interrupt_request", {
+    id: "stop-request",
+    message: "Stop requested",
+  });
+  await emitRow(ctx, { session: { status: "running", activeTurnId: "run-1", lastError: null } });
+});
+
+// The MC marks the run's Stop unanswered once its deadline passes; the run stays open.
+step("the stop deadline expires", (ctx: TurnWorld) =>
+  emitRow(ctx, {
+    session: { status: "running", activeTurnId: "run-1", lastError: null },
+    stopUnansweredAt: new Date(NOW_MS).toISOString(),
+  }),
+);
+
+step(
+  "the thread offers Force stop without reporting the turn as stopped",
+  async (ctx: TurnWorld) => {
+    const notice = itemsOf(ctx, "notice").find((item) =>
+      linesOf(item).some((row) => row.includes("The agent has not stopped")),
+    );
+    expect(notice).toBeDefined();
+    expect(ctx.thread!.latestTurn).toMatchObject({ turnId: "run-1", state: "running" });
+    expect(hostState(ctx, "timeline").working).not.toBeNull();
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Force stop");
+    expect(screen).not.toContain("Interrupted");
+    await clickText(ctx, "Force stop");
+    await settleHost(ctx);
+    expect(recorded(ctx, "forceStop")).toEqual([[ctx.thread!.id, "run-1"]]);
+    expect(await snapshot(ctx)).toContain("Force stopping…");
+  },
+);
