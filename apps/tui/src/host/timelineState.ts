@@ -152,6 +152,16 @@ export interface CellPixels {
 /** Used until the terminal reports its pixel size (the old TUI's fallback). */
 export const FALLBACK_CELL_PIXELS: CellPixels = { width: 18, height: 35 };
 
+/** How a provider goal's state reads (`TuiThreadExtras.goal`), as the desktop says it. */
+const GOAL_TITLES: Readonly<Record<string, string>> = {
+  active: "Goal active",
+  paused: "Goal paused",
+  blocked: "Goal blocked",
+  usage_limited: "Goal paused at a usage limit",
+  budget_limited: "Goal out of budget",
+  complete: "Goal complete",
+};
+
 export interface TimelineItem {
   readonly key: string;
   readonly kind:
@@ -417,6 +427,33 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
                 task.description !== undefined &&
                   chunk(` · ${task.description}`, { fg: palette.dim }),
               ),
+            ),
+          ),
+        ],
+        { marginTop: 1 },
+      ),
+    );
+  }
+
+  // The provider's own goal for the thread (Codex's `/goal`): its state and objective.
+  const goal = (detail as OrchestrationThread & TuiThreadExtras).goal;
+  if (showingLatest && goal) {
+    const title = GOAL_TITLES[goal.status] ?? "Goal";
+    items.push(
+      item(
+        "goal",
+        "background",
+        width,
+        [
+          line(
+            styled(
+              chunk(goal.status === "active" ? "◎ " : goal.status === "complete" ? "✓ " : "⏸ ", {
+                fg: palette.accent,
+              }),
+              chunk(title, { fg: palette.text }),
+              chunk(` · ${clip(goal.objective, Math.max(8, width - Bun.stringWidth(title) - 5))}`, {
+                fg: palette.dim,
+              }),
             ),
           ),
         ],

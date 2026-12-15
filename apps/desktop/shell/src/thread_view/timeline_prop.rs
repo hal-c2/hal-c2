@@ -307,6 +307,9 @@ struct Thread {
     items: BTreeMap<String, Item>,
     /// Each subagent's model, by agent id.
     agents: BTreeMap<String, String>,
+    /// Each provider thread's goal: (objective, status, updatedAt); an
+    /// empty objective is no goal.
+    goals: BTreeMap<String, (String, String, String)>,
 }
 
 impl Thread {
@@ -448,6 +451,7 @@ fn window(thread: &Thread, floor: Option<i64>) -> Thread {
             .map(|(id, item)| (id.clone(), item.clone()))
             .collect(),
         agents: thread.agents.clone(),
+        goals: thread.goals.clone(),
     }
 }
 
@@ -978,6 +982,18 @@ impl Sut {
         prop_assert!(!self.tl.loading_earlier());
         let working = expected.held.runs.values().any(|r| r.status == "running");
         prop_assert_eq!(self.tl.working(), working);
+        let goal = self.tl.goal();
+        let shown = goal
+            .get("objective")
+            .and_then(Json::as_str)
+            .map(|objective| {
+                let status = goal
+                    .get("status")
+                    .and_then(Json::as_str)
+                    .unwrap_or_default();
+                (objective.to_string(), status.to_string())
+            });
+        prop_assert_eq!(shown, shown_goal(&expected.held));
         for row in 0..self.tl.row_count() {
             let id = self.tl.row_id(row).unwrap();
             let Some(was) = self.before.get(id) else {
@@ -1034,6 +1050,13 @@ fn entity_rows(thread: &Thread, floor: Option<i64>, runs: Option<&BTreeSet<Strin
         for (id, model) in &thread.agents {
             rows.push(json!(["subagent", id, {"id": id, "model": model}]));
         }
+        for (id, goal) in &thread.goals {
+            rows.push(json!([
+                "provider-thread",
+                id,
+                provider_thread_json(id, goal)
+            ]));
+        }
     }
     for item in thread.items.values() {
         let held = match runs {
@@ -1045,6 +1068,25 @@ fn entity_rows(thread: &Thread, floor: Option<i64>, runs: Option<&BTreeSet<Strin
         }
     }
     rows
+}
+
+fn provider_thread_json(id: &str, (objective, status, at): &(String, String, String)) -> Json {
+    let goal = if objective.is_empty() {
+        Json::Null
+    } else {
+        json!({"objective": objective, "status": status, "tokensUsed": 0})
+    };
+    json!({"id": id, "goal": goal, "updatedAt": at})
+}
+
+/// The goal the thread shows: the latest provider thread's, by update
+/// time then id, when it has an objective.
+fn shown_goal(thread: &Thread) -> Option<(String, String)> {
+    let (_, (objective, status, _)) = thread
+        .goals
+        .iter()
+        .max_by(|(a, ga), (b, gb)| (&ga.2, a).cmp(&(&gb.2, b)))?;
+    (!objective.is_empty()).then(|| (objective.clone(), status.clone()))
 }
 
 /// Splits `rows` into `parts` frames' worth.
@@ -1233,6 +1275,13 @@ enum Action {
     /// A subagent's model is learned or changes (or is set again to the
     /// same).
     AgentModel { agent: usize, opus: bool },
+    /// A provider thread's goal changes (objective 0: cleared).
+    Goal {
+        thread: usize,
+        objective: usize,
+        status: usize,
+        at: u8,
+    },
     /// The thread's `pendingBackgroundTasks` adds or drops a command's id.
     BackgroundWork(usize),
 }
@@ -1293,6 +1342,8 @@ fn action() -> impl Strategy<Value = Action> {
         1 => Just(Action::Restart),
         1 => (any::<usize>(), any::<bool>()).prop_map(|(agent, opus)| Action::AgentModel { agent, opus }),
         1 => any::<usize>().prop_map(Action::BackgroundWork),
+        1 => (any::<usize>(), any::<usize>(), any::<usize>(), 0u8..4)
+            .prop_map(|(thread, objective, status, at)| Action::Goal { thread, objective, status, at }),
     ]
 }
 
@@ -1593,6 +1644,26 @@ fn change(model: &mut Model, action: &Action) -> Option<()> {
             );
             commit(model, vec![e]);
         }
+        Action::Goal {
+            thread,
+            objective,
+            status,
+            at,
+        } => {
+            let id = pick(&["provider-thread-1", "provider-thread-2"], *thread).unwrap();
+            let objective = pick(&["", "ship the fix", "write the docs"], *objective).unwrap();
+            let status =
+                pick(&["active", "paused", "complete", "budget_limited"], *status).unwrap();
+            let goal = (
+                objective.to_string(),
+                status.to_string(),
+                format!("2026-01-01T00:00:0{at}.000Z"),
+            );
+            let patch = json!({"s": provider_thread_json(id, &goal)});
+            model.mc.goals.insert(id.into(), goal);
+            let e = event(model, "provider-thread", id, patch, "");
+            commit(model, vec![e]);
+        }
         _ => return None,
     }
     Some(())
@@ -1612,7 +1683,8 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
         | Action::DeleteItem(_)
         | Action::Settle { .. }
         | Action::RollBack(_)
-        | Action::AgentModel { .. } => {
+        | Action::AgentModel { .. }
+        | Action::Goal { .. } => {
             // The frame this change made, if any: one not sent leaves the
             // last one standing, as the model's own apply does.
             let mut sent = model.clone();

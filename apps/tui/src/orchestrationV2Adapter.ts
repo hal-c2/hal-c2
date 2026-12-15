@@ -642,6 +642,8 @@ export interface TuiThreadExtras {
   readonly queueHeld?: true;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
+  /** The provider's own goal for the thread (Codex's `/goal`), changed with `/goal`. */
+  readonly goal?: { readonly objective: string; readonly status: string };
 }
 
 /** One of a thread's workers, as the agents panel reads it. */
@@ -945,6 +947,14 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
         : []),
     ],
     ...(pendingBackgroundTasks.length > 0 ? { pendingBackgroundTasks } : {}),
+    ...(providerThread?.goal?.objective
+      ? {
+          goal: {
+            objective: providerThread.goal.objective,
+            status: providerThread.goal.status,
+          },
+        }
+      : {}),
     ...(projection.subagents.length > 0
       ? {
           subagents: projection.subagents.map((entry): TuiSubagent => ({

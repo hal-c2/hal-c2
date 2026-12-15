@@ -20,6 +20,7 @@ pub mod cluster;
 pub mod code_fence;
 pub mod code_review;
 pub mod codex_service_tier;
+pub mod codex_goal;
 pub mod composer;
 pub mod composer_attach;
 pub mod composer_brick;
@@ -206,6 +207,7 @@ pub fn register(steps: &mut Steps) {
     cluster::register(steps);
     code_review::register(steps);
     codex_service_tier::register(steps);
+    codex_goal::register(steps);
     composer::register(steps);
     composer_attach::register(steps);
     composer_brick::register(steps);

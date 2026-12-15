@@ -1350,6 +1350,47 @@ impl Timeline {
         window
     }
 
+    /// The provider's own goal for the thread (Codex's `/goal`), from the
+    /// newest of its own provider threads (a subagent's, which has an
+    /// owner node, does not count): {objective, status, title}, title
+    /// what the thread says of it ("Goal paused"); empty while it has none.
+    pub fn goal(&self) -> Obj {
+        let mut latest: Option<(String, &Obj)> = None;
+        for (id, thread) in self.entities("provider-thread") {
+            if thread
+                .get("ownerNodeId")
+                .is_some_and(|owner| !owner.is_null())
+            {
+                continue;
+            }
+            let at = format!("{}\u{0}{id}", text(thread, "updatedAt"));
+            if latest.as_ref().is_none_or(|(was, _)| at >= *was) {
+                latest = Some((at, thread));
+            }
+        }
+        let Some(goal) = latest.and_then(|(_, thread)| thread.get("goal")?.as_object()) else {
+            return Obj::new();
+        };
+        let (objective, status) = (text(goal, "objective"), text(goal, "status"));
+        if objective.is_empty() {
+            return Obj::new();
+        }
+        let title = match status {
+            "active" => "Goal active",
+            "paused" => "Goal paused",
+            "blocked" => "Goal blocked",
+            "usage_limited" => "Goal paused at a usage limit",
+            "budget_limited" => "Goal out of budget",
+            "complete" => "Goal complete",
+            _ => "Goal",
+        };
+        let mut shown = Obj::new();
+        shown.insert("objective".into(), Json::from(objective));
+        shown.insert("status".into(), Json::from(status));
+        shown.insert("title".into(), Json::from(title));
+        shown
+    }
+
     /// loading until the first snapshot lands, live, or unreachable (with
     /// the MC's reason in `problem`). Rows stay while it reloads or is
     /// unreachable.
