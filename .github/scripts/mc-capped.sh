@@ -24,11 +24,23 @@ max=${MC_MEMORY_MAX:-12G}
 tasks=4096
 root=/sys/fs/cgroup
 cg=$root/mc-capped.$$
+# Where a run notes its sentinel outside the cgroup, for a later run to stop if this one
+# never reaches its cleanup.
+notes=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 fail() {
   echo "::error::mc-capped: $*"
   exit 1
 }
 alive() { [ -e "/proc/$1" ] && ! grep -q '^State:[[:space:]]*Z' "/proc/$1/status" 2>/dev/null; }
+# Kills every process in cgroup $1, waits up to 5 s for them to go, and removes it.
+drop() {
+  echo 1 | sudo tee "$1/cgroup.kill" >/dev/null
+  for _ in $(seq 50); do
+    grep -qx 'populated 0' "$1/cgroup.events" && break
+    sleep 0.1
+  done
+  sudo rmdir "$1"
+}
 snapshot() {
   echo "mc-capped: $1: load $(cut -d' ' -f1-3 /proc/loadavg), $(ps -e --no-headers | wc -l) processes," \
     "$(free -m | awk '/^Mem:/ { print $7 "M of " $2 "M available" }')," \
@@ -39,6 +51,19 @@ echo "mc-capped: the runner's processes:"
 ps -eo pid,ppid,pgid,sid,user,rss,etimes,args --forest | cut -c1-200
 echo "mc-capped: this shell is in cgroup $(cut -d: -f3 /proc/$$/cgroup)"
 snapshot before
+
+# A run whose step ran out of time never reached its own cleanup below: the runner
+# signals the step's shell, not the run's session. What it left goes before this run.
+for old in "$root"/mc-capped.*; do
+  [ -d "$old" ] || continue
+  left=$(paste -sd, "$old/cgroup.procs")
+  echo "::warning::mc-capped: an earlier run left $old${left:+ holding $left}; killing it"
+  [ -n "$left" ] && ps -o pid,ppid,pgid,sid,etimes,rss,args -p "$left" | cut -c1-200 | head -n 60
+  drop "$old" || fail "can't remove $old"
+  apart=$(cat "$notes/${old##*/}.apart" 2>/dev/null)
+  [ -n "$apart" ] && kill "$apart" 2>/dev/null
+  rm -f "$notes/${old##*/}.apart"
+done
 
 echo "mc-capped: $root/cgroup.subtree_control: $(cat "$root/cgroup.subtree_control")"
 for c in memory cpu pids; do
@@ -65,6 +90,7 @@ limit pids.max "$tasks"
 # the user (`kill -1`) or to it by pid reaches it.
 setsid sleep 86400 &
 apart=$!
+echo "$apart" >"$notes/${cg##*/}.apart"
 pids=$(mktemp)
 
 # The shell moves itself into the cgroup, starts the run's sentinel in its own session
@@ -95,7 +121,7 @@ if ! alive "$apart"; then
   [ "$status" = 0 ] && status=1
 fi
 kill "$apart" 2>/dev/null
-rm -f "$pids"
+rm -f "$pids" "$notes/${cg##*/}.apart"
 
 peak=$(($(cat "$cg/memory.peak") / 1048576))
 ooms=$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events")
@@ -118,10 +144,5 @@ if [ -n "$left" ]; then
   echo "mc-capped: the run left these behind:"
   ps -o pid,ppid,pgid,sid,etimes,rss,args -p "$left" | cut -c1-200 | head -n 60
 fi
-echo 1 | sudo tee "$cg/cgroup.kill" >/dev/null
-for _ in $(seq 50); do
-  [ -s "$cg/cgroup.procs" ] || break
-  sleep 0.1
-done
-sudo rmdir "$cg" || echo "::warning::mc-capped: $cg still holds $(paste -sd, "$cg/cgroup.procs")"
+drop "$cg" || echo "::warning::mc-capped: $cg still holds $(paste -sd, "$cg/cgroup.procs")"
 exit "$status"
