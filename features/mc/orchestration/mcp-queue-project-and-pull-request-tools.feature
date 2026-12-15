@@ -120,18 +120,20 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     Then the queue of "t2" is no longer held
 
   # Upstream #22850: every request no longer pending was reported as not found.
+  # A restart keeps questions, asked again from the new run, and expires only
+  # approvals, so the expired row asks for one.
   @mc
-  Scenario Outline: Answering a question that is no longer pending says why
-    Given the agent of "t2" asked the user a question
+  Scenario Outline: Answering a request that is no longer pending says why
+    Given the agent of "t2" <asked>
     And <state>
     When the agent of "caller" answers it
     Then it fails saying "<message>"
 
     Examples:
-      | state                                | message                                                  |
-      | the user already answered it          | The user-input request was already answered.             |
-      | it expired                            | The user-input request is no longer pending (expired).   |
-      | it was cancelled                      | The user-input request is no longer pending (cancelled). |
+      | asked                               | state                        | message                                                  |
+      | asked the user a question           | the user already answered it | The user-input request was already answered.             |
+      | asked for approval to run a command | it expired                   | The approval request is no longer pending (expired).     |
+      | asked the user a question           | it was cancelled             | The user-input request is no longer pending (cancelled). |
 
   @mc
   Scenario: Listing and reading projects

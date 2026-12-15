@@ -471,6 +471,51 @@ defmodule HalC2.McpTest do
     assert {:ok, %{"requestIds" => []}} = tool.("hal_c2_pending_request_list", %{})
   end
 
+  test "an agent answering an approval that is over is told how it ended" do
+    {caller, tool} = caller("approve the command")
+    %{"id" => id, "kind" => "command"} = await_request(caller)
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "runtime-request.respond",
+               "threadId" => caller,
+               "requestId" => id,
+               "decision" => "accept"
+             })
+
+    assert {:error, text} =
+             tool.("hal_c2_pending_request_respond", %{
+               "requestId" => id,
+               "decision" => "decline"
+             })
+
+    assert text =~ "The approval request was already decided."
+  end
+
+  test "an agent answering an approval cancelled with its turn is told so" do
+    {asking, _} = caller("approve the command")
+    %{"id" => id} = await_request(asking)
+    {_other, tool} = caller("wait for it")
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "run.interrupt",
+               "threadId" => asking,
+               "holdQueue" => false
+             })
+
+    await_statuses(asking, ["interrupted"])
+
+    assert {:error, text} =
+             tool.("hal_c2_pending_request_respond", %{
+               "threadId" => asking,
+               "requestId" => id,
+               "decision" => "accept"
+             })
+
+    assert text =~ "The approval request is no longer pending (cancelled)."
+  end
+
   test "an agent registers and updates projects, and lists its workspace's branches", %{
     dir: dir,
     work: work
