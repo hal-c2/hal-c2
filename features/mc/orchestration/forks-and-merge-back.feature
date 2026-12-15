@@ -154,8 +154,10 @@ Feature: Forking a thread and merging work back
 
   # Upstream #26901: a native fork of a running Claude or OpenCode session failed, and a Codex one
   # forked the live session; whether the source runs is checked again when the fork first runs.
+  # Pi keeps its native fork: it copies the session file and cuts it before the run in
+  # flight (upstream #23052; pi.feature pins that).
   @mc
-  Scenario: A fork of a thread that is running starts from a transcript on every provider
+  Scenario: A fork of a thread that is running starts from a transcript except on Pi
     Given "f1" is a fork of "t1" at run 2 on "codex"
     And "t1" is running when "f1" first runs
     When the user sends "Try again" to "f1" on "codex"

@@ -151,8 +151,6 @@ ShellWindow {
             spacePageComing = "";
     }
     Component.onCompleted: Shell.dispatch("layout.desktop", { shown: layout === "desktop" })
-    // The notice is placed below, clear of the system's bars, in both layouts.
-    connectionNotice: false
 
     // The client's own controls are Material's, in the Theme's colours. This
     // is the one place that names the style's attached properties; popups
@@ -190,6 +188,9 @@ ShellWindow {
 
             ConnectionNotice {
                 id: notice
+
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 12
 
                 MobileButton {
                     objectName: "connectionForget"
@@ -245,8 +246,6 @@ ShellWindow {
                     // And so is a centre view that has touch settings (the
                     // flows' node editor).
                     centreView.touch: true
-                    // The notice is above the layouts (this shell's own).
-                    connectionNotice: false
                     // Keep the split thread list visible beside Settings so
                     // tapping another thread leaves Settings directly.
                     keepSidebarInSettings: true
