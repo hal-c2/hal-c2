@@ -1901,7 +1901,7 @@ Feature: Codex
 
   # Upstream #34533: stray or mismatched requests to the local ChatGPT OAuth callback listener
   # aborted the sign-in instead of keeping the listener open for the real redirect.
-  @backlog @priority-high
+  @mc @plugin-codex @priority-high
   Scenario: Stray requests to the ChatGPT sign-in callback do not abort sign-in
     Given the user started signing in to Codex with ChatGPT
     When the local callback listener receives a request with the wrong state or an unknown path
