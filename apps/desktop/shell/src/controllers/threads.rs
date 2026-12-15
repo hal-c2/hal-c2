@@ -903,6 +903,10 @@ fn sign_attachment(mc: &Rc<dyn Mc>, model: ObjectId, key: &str, id: &str) {
     } else if let Some(app) = id.strip_prefix("native-app-icon:") {
         let app: Json = serde_json::from_str(app).unwrap_or_else(|_| json!({}));
         json!({"_tag": "native-app-icon", "app": app})
+    } else if let Some(attachment) = id.strip_prefix("mcp-app:") {
+        // An MCP app's document, served with its sandbox and bootstraps.
+        json!({"_tag": "attachment", "attachmentId": attachment,
+               "disposition": "inline", "renderIntent": "mcp-app"})
     } else {
         json!({"_tag": "attachment", "attachmentId": id, "disposition": "inline"})
     };

@@ -575,7 +575,7 @@ impl AttachmentViewer {
     }
 }
 
-fn toast(engine: &Engine, kind: &str, title: &str, description: &str) {
+pub(crate) fn toast(engine: &Engine, kind: &str, title: &str, description: &str) {
     let (kind, title, description) = (kind.to_owned(), title.to_owned(), description.to_owned());
     Bridge::of(engine).defer(engine, move |engine| {
         controller::with::<Toasts, _>(engine, |t, e| {
@@ -585,7 +585,7 @@ fn toast(engine: &Engine, kind: &str, title: &str, description: &str) {
 }
 
 /// The first of `name`, `name (1)…` not already in `folder`.
-fn free_path(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_path(folder: &Path, name: &str) -> PathBuf {
     let mut path = folder.join(name);
     let info = Path::new(name);
     let mut copy = 1;

@@ -31,6 +31,7 @@ pub mod local_transcriber;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod mc;
+pub mod mcp_app;
 pub mod mc_launcher;
 pub mod project;
 pub mod provider;
@@ -162,6 +163,7 @@ pub fn register(engine: &Engine) {
     highlighter::register(engine);
     code_highlighter::register(engine);
     browser::register(engine);
+    mcp_app::register(engine);
     // Qt.labs.lottieqt, for a user shell's LottieAnimation (the dashboard
     // example's cat); the bricks have none of their own.
     ljos_lottie::register(engine);
