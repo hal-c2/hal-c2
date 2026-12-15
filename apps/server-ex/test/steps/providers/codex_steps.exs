@@ -3069,6 +3069,343 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # --- overloaded (upstream #25611) ----------------------------------------------------
+  #
+  # The runtime's retry timer is driven by the scenario (`:codex_overload_retry_timer`
+  # set to `:manual`): `retry_overloaded/1` fires the wait the runtime holds.
+
+  defp overloaded_turn(context) do
+    World.codex_notify(
+      context,
+      @thread,
+      "turn/completed",
+      Map.merge(ctx_params(context), %{
+        "turn" => %{
+          "id" => ctx_params(context)["turnId"],
+          "status" => "failed",
+          "error" => %{
+            "message" => "Our servers are currently overloaded. Please try again later.",
+            "codexErrorInfo" => "serverOverloaded"
+          }
+        }
+      })
+    )
+  end
+
+  defp await_overload_retry(context, attempt) do
+    item =
+      await_item(
+        context,
+        &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == attempt)
+      )
+
+    {_, runtime} = World.codex_runtime(context, @thread)
+    assert %{hold: hold} = runtime.overload
+    assert hold != nil
+    {item, hold}
+  end
+
+  defp retry_overloaded(context, hold) do
+    {pid, _} = World.codex_runtime(context, @thread)
+    send(pid, {:overload_retry, hold})
+    context
+  end
+
+  defp turn_starts(context) do
+    for %{"in" => %{"method" => "turn/start", "params" => params}} <-
+          World.provider_log(context, "codex"),
+        do: params
+  end
+
+  defp await_turn_starts(context, count) do
+    World.await_provider_log(context, "codex", fn _ -> length(turn_starts(context)) >= count end)
+    turn_starts(context)
+  end
+
+  step "Codex ends the turn because its servers are overloaded", context do
+    World.put_app_env(:codex_overload_retry_timer, :manual)
+    overloaded_turn(context)
+    {_item, hold} = await_overload_retry(context, 1)
+
+    context
+    |> Map.put(:overload_hold, hold)
+    |> Map.put(:status_while_waiting, World.latest_run(context, @thread)["status"])
+  end
+
+  step "the MC retries the turn in the same Codex conversation without resending the message",
+       context do
+    retry_overloaded(context, context.overload_hold)
+    [first, retried] = await_turn_starts(context, 2)
+    assert retried["threadId"] == first["threadId"]
+    assert [%{"text" => "wait for me"}] = first["input"]
+    assert retried["input"] == []
+    context
+  end
+
+  step "the run stays active while it waits", context do
+    assert context.status_while_waiting == "running"
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "every Codex retry ends because its servers are overloaded", context do
+    World.put_app_env(:codex_overload_retry_timer, :manual)
+    context = World.fake_providers(context)
+    overloaded = Path.join(context.mc.home, "codex-overloaded")
+    World.put_env("FAKE_CODEX_OVERLOADED", overloaded)
+    File.write!(overloaded, "")
+    World.launch_on(context, @thread, "codex", "hello")
+  end
+
+  step "the MC waits between 2 and 30 seconds before each retry", context do
+    delays =
+      for attempt <- 1..5 do
+        {item, hold} = await_overload_retry(context, attempt)
+        assert %{"maxAttempts" => 5, "retryDelayMs" => delay} = item["retry"]
+        assert delay in 2_000..30_000
+        assert %{"status" => "running"} = World.latest_run(context, @thread)
+        retry_overloaded(context, hold)
+        delay
+      end
+
+    assert delays == Enum.sort(delays)
+    context
+  end
+
+  step "after five retries the run fails", context do
+    World.await_runs(context, @thread, ["failed"])
+    assert length(turn_starts(context)) == 6
+    context
+  end
+
+  step "a Codex turn is waiting to retry after Codex was overloaded", context do
+    World.put_app_env(:codex_overload_retry_timer, :manual)
+    context = start_waiting(context)
+    overloaded_turn(context)
+    {_item, hold} = await_overload_retry(context, 1)
+    context |> Map.put(:overload_hold, hold) |> Map.put(:thread, @thread)
+  end
+
+  step "the user steers {string}", %{args: [text]} = context do
+    {{:ok, _}, context} =
+      World.send_message(context, @thread, text, %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    context
+  end
+
+  step "no retry is started and the run ends", context do
+    World.await_runs(context, @thread, ["interrupted"])
+    # The wait the runtime held has nothing left to retry.
+    retry_overloaded(context, context.overload_hold)
+    _ = World.codex_runtime(context, @thread)
+    assert length(turn_starts(context)) == 1
+    context
+  end
+
+  step "the retried turn receives {string}", %{args: [text]} = context do
+    retry_overloaded(context, context.overload_hold)
+    [first, retried] = await_turn_starts(context, 2)
+    assert retried["threadId"] == first["threadId"]
+    assert [%{"text" => ^text}] = retried["input"]
+    context
+  end
+
+  # --- Codex retries that never resume (upstream #33130, #29224) -------------------------
+
+  step "Codex said it is reconnecting after {string}", %{args: [status]} = context do
+    context = start_waiting(context)
+    context = context |> World.create_thread("Waiting agent") |> World.providers()
+    id = World.thread_id(context, @thread)
+
+    wait =
+      Task.async(fn ->
+        World.mcp_tool(context, "Waiting agent", "hal_c2_thread_wait", %{"threadId" => id})
+      end)
+
+    codex_error(
+      context,
+      %{
+        "message" => "Reconnecting... 1/5",
+        "additionalDetails" => "exceeded retry limit, last status: #{status}",
+        "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 429}}
+      },
+      true
+    )
+
+    await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 1))
+    Map.put(context, :wait, wait)
+  end
+
+  # The runtime's silence deadline (`:codex_retry_silence_ms`, ten minutes) passing.
+  step "nothing more comes from Codex for ten minutes", context do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    assert %{token: token} = runtime.retry_stall
+    send(pid, {:retry_stall, token})
+    context
+  end
+
+  step "the turn fails as out of usage", context do
+    World.await_runs(context, @thread, ["failed"])
+    assert [%{"class" => "usage_limit"}] = terminal_failures(context, 1)
+
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "turn/interrupt")
+    )
+
+    context
+  end
+
+  step "a task waiting on the thread is told it failed", context do
+    assert {:ok, %{"status" => "failed", "timedOut" => false}} = Task.await(context.wait, 10_000)
+    context
+  end
+
+  step "Codex reported {string}", %{args: [message]} = context do
+    context = start_waiting(context)
+    codex_error(context, %{"message" => message}, true)
+    item = await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 5))
+    assert item["retry"]["maxAttempts"] == 5
+    context
+  end
+
+  step "Codex keeps reporting {string}", %{args: [message]} = context do
+    for attempt <- 6..8 do
+      codex_error(context, %{"message" => message}, true)
+
+      await_item(
+        context,
+        &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == attempt)
+      )
+    end
+
+    context
+  end
+
+  step "the thread's retry count keeps climbing with no limit shown", context do
+    item = await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 8))
+    assert item["retry"]["maxAttempts"] == nil
+    context
+  end
+
+  # The failures of the thread's runs, once  of them have ended failed.
+  defp terminal_failures(context, count) do
+    World.await_value(context, @thread, fn state ->
+      failures =
+        state
+        |> StreamState.list("turn-item")
+        |> Enum.filter(&(&1["type"] == "error" and &1["id"] =~ "terminal-failure"))
+        |> Enum.map(& &1["failure"])
+
+      if length(failures) == count, do: failures
+    end)
+  end
+
+  # --- terminal transport failures (upstream #30639) --------------------------------------
+
+  defp end_turn_with(context, error) do
+    codex_error(context, error, false)
+
+    World.codex_notify(
+      context,
+      @thread,
+      "turn/completed",
+      Map.merge(ctx_params(context), %{
+        "turn" => %{"id" => ctx_params(context)["turnId"], "status" => "failed", "error" => error}
+      })
+    )
+  end
+
+  step "a Codex turn fails with a structured connection error carrying no HTTP status",
+       context do
+    context
+    |> start_waiting()
+    |> Map.put(:connection_error, %{
+      "message" => "stream disconnected before completion",
+      "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => nil}}
+    })
+  end
+
+  step "the turn ends with that error", context do
+    end_turn_with(context, context.connection_error)
+    context
+  end
+
+  step "the MC classifies the terminal failure as a transport error while preserving usage-limit precedence for 429 errors",
+       context do
+    World.await_runs(context, @thread, ["failed"])
+
+    assert [%{"class" => "transport_error", "code" => "responseStreamDisconnected"}] =
+             terminal_failures(context, 1)
+
+    # The same disconnect answered with a 429 is a usage limit.
+    World.send_turn(context, @thread, "wait for me")
+    World.await_runs(context, @thread, ["failed", "running"])
+    World.await_running(context, @thread)
+
+    end_turn_with(context, %{
+      "message" => "stream disconnected before completion",
+      "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 429}}
+    })
+
+    World.await_runs(context, @thread, ["failed", "failed"])
+
+    assert [_, %{"class" => "usage_limit", "code" => "responseStreamDisconnected"}] =
+             terminal_failures(context, 2)
+
+    context
+  end
+
+  # --- managed requirements (upstream #34871) ---------------------------------------------
+
+  step "a managed Codex policy forbids the thread's approval policy or sandbox mode", context do
+    context = World.fake_providers(context)
+    refusal = Path.join(context.mc.home, "codex-refuse-start")
+    World.put_env("FAKE_CODEX_REFUSE_START", refusal)
+
+    File.write!(
+      refusal,
+      "invalid thread settings override: invalid value for `sandbox_mode`: `DangerFullAccess` " <>
+        "is not in the allowed set [ReadOnly, WorkspaceWrite] (set by /etc/codex/requirements.toml)"
+    )
+
+    context
+  end
+
+  step "Codex refuses to start a turn with a constraint error for that setting", context do
+    context = World.launch_on(context, @thread, "codex", "hello")
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  defp start_refusal(context) do
+    state = World.stream(context, @thread)
+    assert [%{"lastError" => error}] = StreamState.list(state, "provider-session")
+    error
+  end
+
+  step "the turn fails naming the managed policy, the rejected setting and value, and advising another access mode",
+       context do
+    error = start_refusal(context)
+    assert error =~ "managed requirements"
+    assert error =~ "`sandbox_mode` `DangerFullAccess`"
+    assert error =~ "Switch the thread to an access mode the policy allows."
+    refute error =~ ~r/retry/i
+    context
+  end
+
+  step "the error hides the requirement file path and the allowed-values list", context do
+    error = start_refusal(context)
+    refute error =~ "requirements.toml"
+    refute error =~ "ReadOnly"
+    refute error =~ "allowed set"
+    context
+  end
+
   step "Codex reports twice that it will retry without saying which attempt it is on", context do
     codex_error(context, %{"message" => "Reconnecting..."}, true)
     await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 1))
@@ -3846,7 +4183,7 @@ Red"} <- StreamState.get(state, "message")[message],
   # --- usage-limit resets learned late ----------------------------------------------------------------------
 
   # A turn that stops on the weekly limit, with the snapshot the scenario gives it.
-  defp usage_stop(context, snapshot) do
+  defp usage_stop(context, snapshot, message \\ "You've hit your usage limit.") do
     context = start_waiting(context)
     {_, runtime} = World.codex_runtime(context, @thread)
 
@@ -3854,7 +4191,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
     codex_error(
       context,
-      %{"message" => "You've hit your usage limit.", "codexErrorInfo" => "usageLimitExceeded"},
+      %{"message" => message, "codexErrorInfo" => "usageLimitExceeded"},
       false
     )
 
@@ -3867,6 +4204,52 @@ Red"} <- StreamState.get(state, "message")[message],
     })
 
     World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  # --- a proxied limit's reset (upstream #32188) ------------------------------------------
+
+  # Codex prints the reset in its own zone, to the minute, as "try again at Nov 7th, 2026
+  # 3:37 PM."; a proxy in front of the ChatGPT backend strips the windows' reset times.
+  step "the proxy omits the reset from its limits but Codex reports a local retry time",
+       context do
+    World.put_env("TZ", "Asia/Dhaka")
+
+    local =
+      DateTime.utc_now()
+      |> DateTime.add(3 * 3600, :second)
+      |> DateTime.shift_zone!("Asia/Dhaka", Tz.TimeZoneDatabase)
+      |> Map.merge(%{second: 0, microsecond: {0, 0}})
+
+    day = local.day
+
+    suffix =
+      cond do
+        day in 11..13 -> "th"
+        rem(day, 10) == 1 -> "st"
+        rem(day, 10) == 2 -> "nd"
+        rem(day, 10) == 3 -> "rd"
+        true -> "th"
+      end
+
+    printed =
+      Calendar.strftime(local, "%b ") <>
+        "#{day}#{suffix}, " <> Calendar.strftime(local, "%Y %-I:%M %p")
+
+    context
+    |> Map.put(:limit_text, "You've hit your usage limit. Try again at #{printed}.")
+    |> Map.put(:local_reset, local |> DateTime.shift_zone!("Etc/UTC") |> DateTime.add(60))
+  end
+
+  step "the thread reaches that limit", context do
+    usage_stop(context, weekly_snapshot(nil), context.limit_text)
+  end
+
+  step "the user can resume at the reported time interpreted in Codex's time zone", context do
+    failure = failure_of(context)
+    assert {:ok, reset, _} = DateTime.from_iso8601(failure["resetAt"])
+    assert DateTime.compare(reset, context.local_reset) == :eq
+    assert failure["message"] =~ "The limit resets in"
     context
   end
 

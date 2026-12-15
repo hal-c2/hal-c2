@@ -2094,7 +2094,9 @@ defmodule HalC2.Test.Mc.World do
   the MC would start the real CLIs. `env` is extra OS environment for the fakes;
   the fake Codex logs every request it gets and every answer to its own requests
   (see `codex_requests/2`), refuses steers while `<home>/reject-steer` exists and
-  holds them while `<home>/hold-steer` does; the
+  holds them while `<home>/hold-steer` does, ends every turn overloaded while
+  `<home>/codex-overloaded` does, and refuses turns with the text of
+  `<home>/codex-refuse-start` while it exists; the
   fake ACP agent logs its permission answers (see `acp_requests/2`). Paced fake Codex
   replies wait for gate files in `<home>/gate`.
   """
@@ -2105,6 +2107,8 @@ defmodule HalC2.Test.Mc.World do
       |> Map.put_new("FAKE_CODEX_REJECT_STEER", Path.join(context.mc.home, "reject-steer"))
       |> Map.put_new("FAKE_CODEX_HOLD_STEER", Path.join(context.mc.home, "hold-steer"))
       |> Map.put_new("FAKE_CODEX_KEEP_TURN", Path.join(context.mc.home, "keep-turn"))
+      |> Map.put_new("FAKE_CODEX_OVERLOADED", Path.join(context.mc.home, "codex-overloaded"))
+      |> Map.put_new("FAKE_CODEX_REFUSE_START", Path.join(context.mc.home, "codex-refuse-start"))
       |> Map.put_new("FAKE_ACP_LOG", Path.join(context.mc.home, "acp-requests.log"))
       |> Map.put_new("FAKE_CLAUDE_LOG", Path.join(context.mc.home, "claude-prompts.log"))
       |> Map.put_new("FAKE_CODEX_GATE", Path.join(context.mc.home, "gate"))
@@ -4033,8 +4037,10 @@ defmodule HalC2.Test.Mc.World do
     await_value_loop(context, title, id, fun, deadline)
   end
 
+  # Reads the state without subscribing again: every subscription sends a snapshot,
+  # which would wake this loop for another, and it would never reach its deadline.
   defp await_value_loop(context, title, id, fun, deadline) do
-    state = stream(context, title)
+    state = HalC2.Streams.with_server(id, &HalC2.Streams.Server.state/1)
 
     case fun.(state) do
       result when result not in [nil, false] ->

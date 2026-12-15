@@ -398,7 +398,8 @@ for line in sys.stdin:
         turns += 1
         # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id.
         turn_id = f"{INSTANCE or 'native'}-turn-{1 if os.environ.get('FAKE_CODEX_REPEAT_TURN_ID') else turns}"
-        prompt = params["input"][0]["text"]
+        # A retried turn (an overloaded turn's, say) continues the conversation with no input.
+        prompt = params["input"][0]["text"] if params["input"] else ""
         # The script plays from the user's message, not from the context the MC hands
         # off ahead of it (`<conversation_history>`, `<imported_history>`, ...).
         text = re.sub(r"\A(?:<(\w+)>\n.*?\n</\1>\n\n)+", "", prompt, flags=re.S)
@@ -415,6 +416,11 @@ for line in sys.stdin:
         if "refuse to start" in text:
             send({"id": mid, "error": {"code": -32600, "message": "turn refused"}})
             continue
+        # While the file FAKE_CODEX_REFUSE_START names exists, turn/start is refused with its text.
+        refusal = os.environ.get("FAKE_CODEX_REFUSE_START", "/nonexistent")
+        if os.path.exists(refusal):
+            send({"id": mid, "error": {"code": -32600, "message": open(refusal).read()}})
+            continue
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
         if os.environ.get("FAKE_CODEX_HOLD_TURN_START"):
@@ -422,6 +428,11 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # While the file FAKE_CODEX_OVERLOADED names exists, every turn ends failed as
+        # Codex's turn does when its servers are overloaded.
+        if os.path.exists(os.environ.get("FAKE_CODEX_OVERLOADED", "/nonexistent")):
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": {"message": "Our servers are currently overloaded. Please try again later.", "codexErrorInfo": "serverOverloaded"}}}})
+            continue
         # 'Your report lacks "a", "b". ...', a flow's agent node sending a report back,
         # answers the report again with each field it lacks filled in.
         if text.startswith("Your report lacks "):

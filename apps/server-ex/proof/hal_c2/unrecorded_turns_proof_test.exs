@@ -98,6 +98,13 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       # nothing.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" =>
         ~w(finish hand-over unrecorded ignored-end goal-end),
+      # An overloaded turn's retry starts the run's next provider turn, or fails the run
+      # as Codex's turn end does when Codex refuses it; a stale one changes nothing. A
+      # turn Codex went silent on after a retry notice ends as a goal's grace does.
+      "HalC2.Codex.ThreadRuntime handle_info {:overload_retry, _}" =>
+        ~w(finish hand-over unrecorded ignored-end goal-end),
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_stall, _}" =>
+        ~w(finish hand-over unrecorded ignored-end goal-end),
       # Every message, the wrapper's clause included: one it does not know is ignored.
       "HalC2.Codex.ThreadRuntime handle_info _" =>
         ~w(unrecorded hand-over ignored-end held-start held-deadline leftover-retry),
