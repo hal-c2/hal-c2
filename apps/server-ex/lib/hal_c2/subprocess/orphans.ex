@@ -809,6 +809,8 @@ defmodule HalC2.Subprocess.Orphans do
   the user's Force stop (`HalC2.Subprocess.kill_thread/2`). `:killed`, `:gone`, or
   `:kept` for one that could not be proven gone.
   """
+  # Reads only a record file `record/6` wrote under `dir/0`, named from an integer OS pid.
+  # sobelow_skip ["Traversal.FileModule"]
   def kill_program(os_pid) when is_integer(os_pid) and os_pid > 1 do
     record =
       with [path | _] <- Path.wildcard(Path.join(dir(), "#{os_pid}-*.json")),
