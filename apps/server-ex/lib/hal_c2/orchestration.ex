@@ -2637,8 +2637,17 @@ defmodule HalC2.Orchestration do
         nil ->
           dispatch_once(command)
 
+        # Recorded with the thread rather than dispatched, so its command is answered
+        # from a receipt like one `dispatch_once/1` ran.
         {:in_place, command, {:ok, _} = decided} ->
-          dispatched(thread_id, command, decided)
+          outcome = dispatched(thread_id, command, decided)
+
+          with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
+            key = "command-receipt:" <> id
+            put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+          end
+
+          outcome
 
         {project, command, {:ok, {:prepared, run_id}}} ->
           :ok = HalC2.WorktreeSetup.start(thread_id, run_id, project, strategy, command["text"])
