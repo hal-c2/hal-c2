@@ -48,12 +48,12 @@ defmodule HalC2.OpenShell.Command do
   end
 
   @doc "A subcommand as `{:ok, text}` or `{:error, message}`."
-  # `--script` is the dev task's own temporary file.
-  # sobelow_skip ["Traversal.FileModule"]
   def command(args) do
     with {:ok, args} <- HalC2.Paths.take_home_flags(args), do: dispatch(args)
   end
 
+  # `--script` is the dev task's own temporary file.
+  # sobelow_skip ["Traversal.FileModule"]
   defp dispatch(args) do
     {:ok, _} = Application.ensure_all_started([:inets, :ssl, :grpc, :exile])
 
