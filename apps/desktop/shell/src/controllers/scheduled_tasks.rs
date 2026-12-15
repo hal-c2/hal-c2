@@ -843,10 +843,8 @@ impl ScheduledTasks {
             "interactionMode": match at(task, "interactionMode") { "" => "default", mode => mode },
             "creationSource": "web",
         });
-        if kept {
-            if let Some(input) = input.as_object_mut() {
-                input.remove("schedule");
-            }
+        if kept && let Some(input) = input.as_object_mut() {
+            input.remove("schedule");
         }
         if !task.is_null() {
             input["id"] = json!(at(task, "id"));
