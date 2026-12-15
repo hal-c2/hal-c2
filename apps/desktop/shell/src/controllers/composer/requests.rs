@@ -269,6 +269,7 @@ impl Composer {
                 let only = payload.get("runId").and_then(Json::as_str).unwrap_or("");
                 return self.interrupt(engine, only);
             }
+            "composer.resume" => return self.resume(engine),
             "composer.allowSandboxHost" => {
                 let item = payload.get("itemId").and_then(Json::as_str).unwrap_or("");
                 return self.allow_sandbox_host(engine, item);

@@ -728,6 +728,8 @@ export function createComposer(options: ComposerOptions): Composer {
   let replyPending = false;
   /** Why the last send to a thread was refused, by draft key, until it is sent again. */
   const sendFailures = new Map<string, string>();
+  /** Why the MC refused the last Resume of a thread, by draft key, until the thread moves on. */
+  const resumeRefusals = new Map<string, string>();
   let createPending = false;
   let switchPending = false;
   let draftCount = 0;
@@ -1056,7 +1058,12 @@ export function createComposer(options: ComposerOptions): Composer {
     const refused = key === null ? undefined : sendFailures.get(key);
     // Being offline stops explaining itself once the connection is back.
     const failure = refused === OFFLINE_REASON && !options.offline?.() ? undefined : refused;
-    const notice = failure !== undefined ? `Not sent: ${failure}` : providerNotice(model);
+    const notice =
+      failure !== undefined
+        ? `Not sent: ${failure}`
+        : ((key !== null && (detail as TuiThreadExtras | null)?.resumableRunId !== undefined
+            ? resumeRefusals.get(key)
+            : undefined) ?? providerNotice(model));
     // Wrapped to the box by word, so the way to fix it is never cut off.
     const noticeLines: string[] = [];
     if (notice) {
@@ -2474,6 +2481,7 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     const submitted = draft;
     sendFailures.delete(key);
+    resumeRefusals.delete(key);
     replyPending = true;
     store.setStatus("Sending reply…", "busy");
     publish();
@@ -2547,6 +2555,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     sendFailures.delete(key);
+    resumeRefusals.delete(key);
     replyPending = true;
     publish();
     void track(
@@ -2622,6 +2631,33 @@ export function createComposer(options: ComposerOptions): Composer {
         () => store.setStatus("Queue resumed.", "success"),
         (error: unknown) =>
           store.setStatus(`Failed to resume the queue. ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
+  // Resume a stopped run: the MC sends its unsent request again or says why it cannot.
+  // The draft is the user's next message and stays as it is.
+  const resumeRun = () => {
+    const detail = selectedDetail() as (OrchestrationThread & TuiThreadExtras) | null;
+    const runId = detail?.resumableRunId;
+    if (!detail || runId === undefined) {
+      store.setStatus("Nothing to resume.", "info");
+      return;
+    }
+    const key = target();
+    void track(
+      client.resumeRun(detail.id, runId).then(
+        () => {
+          if (key) resumeRefusals.delete(key);
+          store.setStatus("Resumed.", "success");
+          publish();
+        },
+        (error: unknown) => {
+          // The status line clips; the composer says it in full.
+          if (key) resumeRefusals.set(key, errorText(error));
+          store.setStatus(errorText(error), "error");
+          publish();
+        },
       ),
     );
   };
@@ -3179,6 +3215,9 @@ export function createComposer(options: ComposerOptions): Composer {
         return true;
       case "composer.forceStop":
         forceStop();
+        return true;
+      case "composer.run.resume":
+        resumeRun();
         return true;
       case "composer.paste": {
         const bytes = field(payload, "bytes");

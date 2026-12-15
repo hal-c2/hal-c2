@@ -287,6 +287,7 @@ export const LEADER_ACTIONS: ReadonlyArray<{
   { key: "o", title: "Flows", action: "flows.open" },
   { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
   { key: "x", title: "Force stop", action: "composer.forceStop" },
+  { key: "r", title: "Resume", action: "composer.run.resume" },
 ];
 
 const LEADER_LAYER: KeymapLayer = {

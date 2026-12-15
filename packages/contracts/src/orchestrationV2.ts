@@ -948,6 +948,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   streaming: Schema.Boolean,
   // In the running turn, and the provider can still refuse it.
   steer: Schema.optional(Schema.Literal("pending")),
+  // A Resume: the stopped run whose unsent request this message sends again.
+  resumedRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   delegatedCompletion: Schema.optional(
@@ -2700,6 +2702,11 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
+    /**
+     * Resume a stopped run: the MC sends its request again when the provider never
+     * accepted it, and refuses with the reason otherwise. `text` is ignored.
+     */
+    manualContinuationOfRunId: Schema.optional(RunId),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),

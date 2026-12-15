@@ -981,6 +981,33 @@ export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(
   });
 });
 
+export interface ResumeThreadRunInput extends ThreadCommandInput {
+  /** The stopped run to continue. */
+  readonly runId: RunId;
+  readonly messageId: MessageId;
+}
+
+/**
+ * Resume a stopped run (`message.dispatch` with `manualContinuationOfRunId`): the MC
+ * sends the run's unsent request again, or refuses with why it cannot.
+ */
+export const resumeThreadRun = Effect.fn("EnvironmentCommands.resumeThreadRun")(function* (
+  input: ResumeThreadRunInput,
+) {
+  return yield* dispatch({
+    type: "message.dispatch",
+    commandId: yield* allocateCommandId(input),
+    createdBy: "user",
+    creationSource: input.creationSource ?? "web",
+    threadId: input.threadId,
+    messageId: input.messageId,
+    text: "",
+    attachments: [],
+    manualContinuationOfRunId: input.runId,
+    dispatchMode: { type: "start_immediately" },
+  });
+});
+
 export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueue")(function* (
   input: ThreadCommandInput,
 ) {

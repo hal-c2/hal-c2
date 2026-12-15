@@ -567,7 +567,13 @@ function itemPayload(
           data: item,
         };
       }
-      return { title: "Error", detail: item.failure.message, status: "failed", data: item };
+      // The MC titles the failures it names itself ("Turn failed to start").
+      return {
+        title: item.title?.trim() || "Error",
+        detail: item.failure.message,
+        status: "failed",
+        data: item,
+      };
     default:
       return { title: itemSummary(item), status, data: item };
   }
@@ -646,6 +652,11 @@ export interface TuiThreadExtras {
    * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
    */
   readonly runStop?: TuiRunStop;
+  /**
+   * The stopped run a Resume continues: the latest run was stopped and none is active
+   * (`message.dispatch` with `manualContinuationOfRunId`).
+   */
+  readonly resumableRunId?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -782,6 +793,12 @@ function storedNoticeActivities(
     return activity === null ? [] : [activity];
   });
 }
+
+const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+  run.status === "preparing" ||
+  run.status === "starting" ||
+  run.status === "running" ||
+  run.status === "waiting";
 
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
   const thread = projection.thread;
@@ -994,6 +1011,9 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       ? { queueHeld: true as const }
       : {}),
     ...(runStop === null ? {} : { runStop }),
+    ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
+      ? { resumableRunId: latestRun.runId as string }
+      : {}),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

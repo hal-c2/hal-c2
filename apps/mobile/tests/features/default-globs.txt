@@ -130,6 +130,13 @@ threads/creating.feature:A failed thread creation is reported
 threads/creating.feature:A new thread cannot be created while the environment is offline
 providers/codex.feature:A plan Codex marked finished*
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
+mc/orchestration/runs.feature:A failed turn keeps the output*
+mc/orchestration/runs.feature:A provider retry is recorded*
+mc/orchestration/runs.feature:Resume explains when the provider*
+mc/orchestration/runs.feature:Resume uses the original unsent*
+mc/orchestration/runs.feature:A temporary database lock*
+mc/orchestration/runs.feature:A steer that restarts a turn keeps*
+mc/orchestration/runs.feature:Exhausting turn start retries*
 mc/platform/openshell.feature:Settings*
 settings/updates.feature
 settings/scheduled-tasks.feature

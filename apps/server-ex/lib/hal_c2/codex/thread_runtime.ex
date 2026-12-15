@@ -1224,7 +1224,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{
+            "status" => "running",
+            "startedAt" => run_clock(stream, ids.run, at)
+          })
         ),
         Orchestration.upsert(
           stream,
@@ -3354,7 +3357,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{
+            "status" => "running",
+            "startedAt" => run_clock(stream, ids.run, at)
+          })
         ),
         Orchestration.upsert(
           stream,

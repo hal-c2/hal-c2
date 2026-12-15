@@ -156,6 +156,8 @@ defmodule HalC2.TurnsProofTest do
         "reads whether a stop was recorded for a starting run; such a run ends interrupted before its prompt goes out, as one stopped before `started` does; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
+      "HalC2.Orchestration.TurnWriter.run_clock/3" =>
+        "the startedAt a run is marked running with; a timestamp, not a state",
       "HalC2.Orchestration.TurnWriter.commit/2" => @items,
       "HalC2.Orchestration.TurnWriter.observed_item/1" => @observe,
       "HalC2.Orchestration.TurnWriter.new_conversation?/1" => @observe,

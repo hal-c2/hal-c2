@@ -625,6 +625,7 @@ export function fakeClient({
     interruptibleRun: async (threadId: string) => `run-${threadId}`,
     resumeQueue: async () => {},
     forceStop: async () => {},
+    resumeRun: async () => {},
     renameThread,
     archiveThread,
     unarchiveThread,
