@@ -201,30 +201,42 @@ defmodule HalC2.StorageCleanup do
     settings = HalC2.Settings.settings()
     now = System.system_time(:millisecond)
 
-    # A sweep that failed has not seen the deletions since the last.
+    # Each step runs whatever another did (upstream: independent steps). A worktree
+    # sweep that failed has not seen the deletions since the last.
     {report, sizes, waiting, swept_at} =
-      try do
+      step("worktree", {[], state.sizes, state.waiting, state.swept_at}, fn ->
         {report, sizes, waiting} = worktrees(settings, now, state.sizes)
         {report, sizes, waiting, now}
-      rescue
-        error ->
-          Logger.warning("worktree cleanup failed: #{Exception.message(error)}")
-          {[], state.sizes, state.waiting, state.swept_at}
-      end
+      end)
 
-    HalC2.Scratch.clear_leftovers()
+    step("temporary files", nil, fn ->
+      HalC2.Scratch.clear_leftovers()
 
-    # An empty sidebar has not been read yet, and every folder would look like nobody's.
-    if HalC2.Shell.query(limit: 1) != [],
-      do: HalC2.Scratch.sweep(scratch_threads(), HalC2.Scratch.idle_days(settings), now)
+      # An empty sidebar has not been read yet, and every folder would look like nobody's.
+      if HalC2.Shell.query(limit: 1) != [],
+        do: HalC2.Scratch.sweep(scratch_threads(), HalC2.Scratch.idle_days(settings), now)
+    end)
 
-    for {dir, key} <- [
-          {Path.join(HalC2.Paths.data_dir(), "browser-artifacts"), "browserArtifactsAfterDays"},
-          {Path.join(HalC2.Paths.state_dir(), "logs"), "logsAfterDays"}
+    for {name, dir, key} <- [
+          {"browser capture", Path.join(HalC2.Paths.data_dir(), "browser-artifacts"),
+           "browserArtifactsAfterDays"},
+          {"rotated log", Path.join(HalC2.Paths.state_dir(), "logs"), "logsAfterDays"}
         ],
-        do: files(dir, key, get_in(settings, ["storageCleanup", key]), now)
+        do:
+          step(name, :ok, fn ->
+            files(dir, key, get_in(settings, ["storageCleanup", key]), now)
+          end)
 
     %{state | report: report, sizes: sizes, waiting: waiting, swept_at: swept_at}
+  end
+
+  # One cleanup step: its result, or `fallback` once its failure is logged.
+  defp step(name, fallback, fun) do
+    fun.()
+  rescue
+    error ->
+      Logger.warning("#{name} cleanup failed: #{Exception.message(error)}")
+      fallback
   end
 
   # This MC's threads as `HalC2.Scratch.stale/4` reads them, a live session or a
@@ -249,6 +261,7 @@ defmodule HalC2.StorageCleanup do
     {projects, threads} = local_rows()
 
     if File.dir?(root) do
+      hook(:sweeping, root)
       {:ok, root} = real(root)
 
       # An empty sidebar has not been read yet, and every folder would look unused.
@@ -267,7 +280,18 @@ defmodule HalC2.StorageCleanup do
             into: MapSet.new(),
             do: entry["path"]
 
-      report = (entries ++ unused) |> Enum.sort_by(&order/1) |> Enum.take(@report_limit)
+      # Upstream #20211: each result names the machine it is from.
+      machine = %{
+        "environmentId" => HalC2.Environment.id(),
+        "machine" => HalC2.Environment.label()
+      }
+
+      report =
+        (entries ++ unused)
+        |> Enum.sort_by(&order/1)
+        |> Enum.take(@report_limit)
+        |> Enum.map(&Map.merge(&1, machine))
+
       {report, sizes, waiting}
     else
       {[], %{}, MapSet.new()}
@@ -325,10 +349,13 @@ defmodule HalC2.StorageCleanup do
           into: MapSet.new(),
           do: fold(spelling)
 
+    registered = registered_worktrees(projects, root)
+
     paths =
       for repository <- children(root),
           match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
-          path <- unused_in(repository, used, now) do
+          folder <- unused_in(repository, used, now),
+          path <- nested_worktrees(folder, registered, used) do
         path
       end
       |> Enum.take(@report_limit)
@@ -366,7 +393,7 @@ defmodule HalC2.StorageCleanup do
   # Folders the last budget did not finish go last, so one too large to measure
   # does not keep the rest from being measured.
   defp sizes(paths, previous) do
-    deadline = System.monotonic_time(:millisecond) + @measure_ms
+    deadline = System.monotonic_time(:millisecond) + measure_ms()
 
     paths
     |> Enum.sort_by(&match?({_, nil}, previous[&1]))
@@ -382,6 +409,39 @@ defmodule HalC2.StorageCleanup do
         _ -> {path, {stamp, walk([path], 0, deadline)}}
       end
     end)
+  end
+
+  # The linked worktrees the projects' repositories list under `root`, by their real
+  # path, read once a sweep.
+  defp registered_worktrees(projects, root) do
+    for %{"workspaceRoot" => repo} when is_binary(repo) <- Map.values(projects),
+        {:ok, out} <- [Git.ok(Path.expand(repo), ~w(worktree list --porcelain -z))],
+        "worktree " <> path <- String.split(out, <<0>>, trim: true),
+        within?(path, root),
+        uniq: true,
+        do: path
+  end
+
+  # Upstream #25883: a plain folder can hold linked worktrees deeper down, like
+  # `<repository>/replay/<n>`; those are reported instead of it. The repositories
+  # are asked rather than the folder walked, as it may hold large trees. A listed
+  # worktree counts only while its path is still a worktree (a locked registration
+  # outlives its folder) and is no project's or thread's.
+  defp nested_worktrees(folder, registered, used) do
+    if File.exists?(Path.join(folder, ".git")) do
+      [folder]
+    else
+      nested =
+        for path <- registered,
+            path != folder and within?(path, folder),
+            not MapSet.member?(used, fold(path)),
+            not Enum.any?(used, &within?(path, &1)),
+            real_or_self(path) == path,
+            match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git"))),
+            do: path
+
+      if nested == [], do: [folder], else: Enum.sort(nested)
+    end
   end
 
   # A folder holding one in use is looked into instead.
@@ -1080,31 +1140,86 @@ defmodule HalC2.StorageCleanup do
   # The bytes a removal frees: files in the worktree, not those reached through a
   # link or still held by another hard link, counted for at most #{@measure_ms}ms.
   # Nil when it ran out of time or could not read a folder.
+  # pnpm's virtual store is left out when it shares its blocks with pnpm's store.
   defp measure(path) do
-    deadline = System.monotonic_time(:millisecond) + @measure_ms
-    walk([path], 0, deadline)
+    deadline = System.monotonic_time(:millisecond) + measure_ms()
+    walk([path], 0, deadline, shared_pnpm_store(path))
   end
 
-  defp walk([], bytes, _deadline), do: bytes
+  # Tests shorten the budget; scenarios use the real one.
+  defp measure_ms, do: Application.get_env(:hal_c2, :storage_cleanup_measure_ms, @measure_ms)
 
-  defp walk([path | rest], bytes, deadline) do
+  # Upstream #22713: pnpm clones or reflinks (or hardlinks) its store's files into
+  # `node_modules/.pnpm` when the store is on the same disk, so they have one link
+  # yet removing them frees next to nothing; a store on another disk forces real
+  # copies, which count. The virtual store to leave out, or nil. pnpm writes
+  # `.modules.yaml` as JSON since 11, as YAML before.
+  defp shared_pnpm_store(root) do
+    modules = Path.join(root, "node_modules")
+
+    with {:ok, text} <- File.read(Path.join(modules, ".modules.yaml")),
+         %{"storeDir" => store} = manifest when is_binary(store) <- pnpm_manifest(text),
+         virtual = Path.expand(manifest["virtualStoreDir"] || ".pnpm", modules),
+         {:ok, device} <- device(Path.expand(store, modules)),
+         {:ok, ^device} <- device(virtual) do
+      virtual
+    else
+      _ -> nil
+    end
+  end
+
+  defp pnpm_manifest(text) do
+    case JSON.decode(text) do
+      {:ok, manifest} when is_map(manifest) ->
+        manifest
+
+      _ ->
+        for key <- ~w(storeDir virtualStoreDir),
+            [_, value] <- [Regex.run(~r/^#{key}:\s*(.+?)\s*$/m, text)],
+            into: %{},
+            do: {key, String.trim(value, "'") |> String.trim("\"")}
+    end
+  end
+
+  # The disk a path is on; tests place a path on another with
+  # `:storage_cleanup_device`, `{m, f, a}` called with the path and its device.
+  defp device(path) do
+    with {:ok, %File.Stat{major_device: device}} <- File.stat(path) do
+      case Application.get_env(:hal_c2, :storage_cleanup_device) do
+        {m, f, a} -> {:ok, apply(m, f, a ++ [path, device])}
+        nil -> {:ok, device}
+      end
+    end
+  end
+
+  defp walk(paths, bytes, deadline, skip \\ nil)
+
+  defp walk([], bytes, _deadline, _skip), do: bytes
+
+  defp walk([path | rest], bytes, deadline, skip) do
     cond do
-      System.monotonic_time(:millisecond) > deadline ->
+      System.monotonic_time(:millisecond) >= deadline ->
         nil
+
+      path == skip ->
+        walk(rest, bytes, deadline, skip)
 
       true ->
         case File.lstat(path) do
           {:ok, %File.Stat{type: :directory}} ->
             case File.ls(path) do
-              {:ok, names} -> walk(Enum.map(names, &Path.join(path, &1)) ++ rest, bytes, deadline)
-              _ -> nil
+              {:ok, names} ->
+                walk(Enum.map(names, &Path.join(path, &1)) ++ rest, bytes, deadline, skip)
+
+              _ ->
+                nil
             end
 
           {:ok, %File.Stat{type: :regular, links: 1, size: size}} ->
-            walk(rest, bytes + size, deadline)
+            walk(rest, bytes + size, deadline, skip)
 
           _ ->
-            walk(rest, bytes, deadline)
+            walk(rest, bytes, deadline, skip)
         end
     end
   end
@@ -1152,8 +1267,9 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # Tests pause a sweep at a stage (`:measuring`, `:removing`) of a worktree's
-  # removal: `{module, function, args}`, called with the stage and the path.
+  # Tests pause a sweep at a stage: `:sweeping` the worktrees root, `:measuring` or
+  # `:removing` a worktree, `:deleting` an old file (before its rule is read again):
+  # `{module, function, args}`, called with the stage and the path.
   defp hook(stage, path) do
     case Application.get_env(:hal_c2, :storage_cleanup_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, path])
@@ -1197,7 +1313,7 @@ defmodule HalC2.StorageCleanup do
 
           stat.type == :regular and stat.mtime * 1000 < now - days * @day_ms and
             (key != "logsAfterDays" or Regex.match?(~r/\.(log|ndjson)\.\d+$/, name)) and
-              get_in(HalC2.Settings.settings(), ["storageCleanup", key]) == days ->
+              still?(key, days, path) ->
             File.rm(path)
 
           true ->
@@ -1207,6 +1323,12 @@ defmodule HalC2.StorageCleanup do
     end
 
     :ok
+  end
+
+  # The rule still deletes files `days` old, read again right before `path` goes.
+  defp still?(key, days, path) do
+    hook(:deleting, path)
+    get_in(HalC2.Settings.settings(), ["storageCleanup", key]) == days
   end
 
   # --- paths -----------------------------------------------------------------------

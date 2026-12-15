@@ -9,7 +9,8 @@ defmodule HalC2.StorageCleanupPropTest do
   before removal, inside the worktree's lease, and every other case with the MC's
   home reached through a symbolic link. The thread's agent session opens and stops
   between them, and a stop sweeps on its own exactly when the last sweep kept the
-  worktree (hal-c2/hal-c2#2457).
+  worktree (hal-c2/hal-c2#2457). A sweep whose worktree step fails changes none of
+  that.
 
   The worktree goes exactly when no session is open in it, no cleanup of the
   deletion waits or runs (a failed effect, or any other kind, holds nothing) and
@@ -174,6 +175,7 @@ defmodule HalC2.StorageCleanupPropTest do
       {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
       {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
       {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
+      {1, {:call, __MODULE__, :failed_sweep, []}},
       {2, {:call, __MODULE__, if(state.session, do: :stop_session, else: :open_session), []}}
     ])
   end
@@ -197,6 +199,7 @@ defmodule HalC2.StorageCleanupPropTest do
   def next_state(state, _result, {:call, _, :sweep, [choice, late]}),
     do: swept(%{state | choice: choice}, outcome(state, choice, late))
 
+  def next_state(state, _result, {:call, _, :failed_sweep, []}), do: state
   def next_state(state, _result, {:call, _, :open_session, []}), do: %{state | session: true}
 
   def next_state(state, _result, {:call, _, :stop_session, []}) do
@@ -206,6 +209,11 @@ defmodule HalC2.StorageCleanupPropTest do
 
   def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact}),
     do: holds?(outcome(state, choice, late), exists, intact)
+
+  # A sweep whose worktree step failed changed nothing, not even what a stopped
+  # session sweeps for.
+  def postcondition(state, {:call, _, :failed_sweep, []}, {exists, intact}),
+    do: exists == not state.removed and (state.removed or intact)
 
   def postcondition(state, {:call, _, :stop_session, []}, {exists, intact}) do
     state = %{state | session: false}
@@ -313,6 +321,24 @@ defmodule HalC2.StorageCleanupPropTest do
     {exists,
      exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
   end
+
+  # A sweep under the current choice whose worktree step fails as it starts; the
+  # others run on. `{worktree still there, every file in it as it was}`.
+  def failed_sweep do
+    path = Process.get(:path)
+    before = snapshot(path)
+    Application.put_env(:hal_c2, :storage_cleanup_hook, {__MODULE__, :fail_at, []})
+    :ok = HalC2.StorageCleanup.sweep()
+    Application.delete_env(:hal_c2, :storage_cleanup_hook)
+    exists = File.dir?(path)
+
+    {exists,
+     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+  end
+
+  @doc false
+  def fail_at(:sweeping, _root), do: raise("the disk said no")
+  def fail_at(_stage, _path), do: :ok
 
   # A live session of the thread, registered as the provider runtimes are.
   def open_session do

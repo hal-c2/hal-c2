@@ -597,6 +597,69 @@ defmodule HalC2.StorageCleanupTest do
     assert unused_bytes(stray) == nil
   end
 
+  # Upstream #22713: pnpm before 11 writes `.modules.yaml` as YAML, the store relative
+  # to `node_modules`; its virtual store counts only when the store is on another disk.
+  for {disk, counted?} <- [{"the same disk", false}, {"another disk", true}] do
+    test "pnpm dependencies from a store on #{disk} count #{if counted?, do: "", else: "not "}toward the space recovered",
+         %{repo: repo, tmp_dir: dir} do
+      store = Path.join(dir, "pnpm-store")
+      File.mkdir_p!(store)
+
+      if unquote(counted?),
+        do:
+          Application.put_env(
+            :hal_c2,
+            :storage_cleanup_device,
+            {__MODULE__, :other_disk, [store]}
+          )
+
+      on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_device) end)
+      path = thread(repo, "th-pnpm")
+      {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
+      exclude = Path.expand(String.trim(exclude), path)
+      File.mkdir_p!(Path.dirname(exclude))
+      File.write!(exclude, "node_modules/\n", [:append])
+      modules = Path.join(path, "node_modules")
+      package = Path.join(modules, "vstore/left-pad@1.0.0/node_modules/left-pad")
+      File.mkdir_p!(package)
+      File.write!(Path.join(package, "index.js"), :binary.copy("x", 10_000))
+
+      File.write!(Path.join(modules, ".modules.yaml"), """
+      layoutVersion: 5
+      storeDir: '#{Path.relative_to(store, modules, force: true)}'
+      virtualStoreDir: vstore
+      """)
+
+      settings(%{"worktreeUnchanged" => true})
+      refute File.exists?(path)
+
+      [%{"outcome" => "removed", "bytes" => bytes}] = HalC2.StorageCleanup.report()
+      assert bytes >= 10_000 == unquote(counted?), "#{bytes} bytes counted"
+    end
+  end
+
+  @doc false
+  def other_disk(store, path, device), do: if(path == store, do: device + 1, else: device)
+
+  # Upstream #25883: a worktree below a plain folder is reported in its place; a
+  # locked registration whose folder is gone is not.
+  test "a worktree nested in a plain folder is reported instead of the folder",
+       %{repo: repo, tmp_dir: dir} do
+    thread(repo, "th-1")
+    plain = Path.join([dir, "worktrees", Path.basename(repo), "replay"])
+    nested = Path.join(plain, "1376")
+    gone = Path.join(plain, "1377")
+    git(repo, ["worktree", "add", "-q", "-b", "replay-1376", nested])
+    git(repo, ["worktree", "add", "-q", "--lock", "-b", "replay-1377", gone])
+    File.rm_rf!(gone)
+    File.touch!(plain, System.os_time(:second) - 7_200)
+
+    :ok = HalC2.StorageCleanup.sweep()
+
+    unused = for %{"kind" => "unused"} = entry <- HalC2.StorageCleanup.report(), do: entry
+    assert [%{"path" => ^nested, "reason" => "No thread uses this worktree"}] = unused
+  end
+
   # hal-c2/hal-c2#2457: a stopped session left the worktree it held for the next hourly sweep.
   test "a stopped session sweeps only when a deleted thread's worktree waited on it",
        %{repo: repo} do

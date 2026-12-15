@@ -992,7 +992,16 @@ defmodule HalC2.Steps.Settings.Storage do
   step "the user chooses Delete now in Storage settings", context do
     context = World.start_storage_cleanup(context)
     {result, context} = World.call!(context, "hal-c2.deleteStorageNow")
-    Map.put(context, :deleted_now, result)
+
+    # The other machine's Storage settings, where it kept one too.
+    case context[:storage_peer] do
+      %{node: peer} ->
+        there = :erpc.call(peer, HalC2.StorageCleanup, :delete_now, [], 300_000)
+        Map.merge(context, %{deleted_now: result, deleted_now_peer: there})
+
+      nil ->
+        Map.put(context, :deleted_now, result)
+    end
   end
 
   step "the rule runs once", context do
@@ -1048,6 +1057,372 @@ defmodule HalC2.Steps.Settings.Storage do
     after
       0 -> Enum.reverse(stages)
     end
+  end
+
+  # --- space recovered, cleanup results across machines, and sweep steps ---------
+
+  step "a worktree about to be removed has dependencies hardlinked from a shared package store",
+       context do
+    context = removable_with_dependencies(context)
+    store = Path.join(context.mc.home, "pnpm-store")
+    File.mkdir_p!(store)
+    File.write!(Path.join(store, "index.js"), :binary.copy("x", 1_048_576))
+    dir = Path.join(context.worktree.path, "node_modules/left-pad")
+    File.mkdir_p!(dir)
+    :ok = File.ln(Path.join(store, "index.js"), Path.join(dir, "index.js"))
+    context
+  end
+
+  step ~r/^a worktree about to be removed has pnpm dependencies from a store (?<where>on the same disk|on another disk)$/,
+       %{args: [where]} = context do
+    context = removable_with_dependencies(context)
+    store = Path.join(context.mc.home, "pnpm-store")
+    File.mkdir_p!(store)
+    modules = Path.join(context.worktree.path, "node_modules")
+    package = Path.join(modules, ".pnpm/left-pad@1.0.0/node_modules/left-pad")
+    File.mkdir_p!(package)
+    # A clone or reflink of the store's file has one link, like a copy.
+    File.write!(Path.join(package, "index.js"), :binary.copy("x", 1_048_576))
+
+    File.write!(
+      Path.join(modules, ".modules.yaml"),
+      JSON.encode!(%{"storeDir" => store, "virtualStoreDir" => ".pnpm"})
+    )
+
+    if where == "on another disk",
+      do: World.put_app_env(:storage_cleanup_device, {__MODULE__, :other_disk, [store]})
+
+    context
+  end
+
+  @doc false
+  def other_disk(store, path, device), do: if(path == store, do: device + 1, else: device)
+
+  step "the rules remove it", context do
+    context = World.start_storage_cleanup(context)
+    result = HalC2.StorageCleanup.delete_now()
+    refute File.exists?(context.worktree.path), inspect(result["entries"])
+    Map.put(context, :deleted_now, result)
+  end
+
+  step ~r/^the space recovered (?<counts>leaves out|includes) (?:the hardlinked files|those dependencies)$/,
+       %{args: [counts]} = context do
+    %{"bytesRecovered" => bytes} = context.deleted_now
+    assert bytes > 0, "the worktree's own files were not counted"
+
+    case counts do
+      "leaves out" -> assert bytes < 1_048_576, "#{bytes} bytes counted"
+      "includes" -> assert bytes >= 1_048_576, "#{bytes} bytes counted"
+    end
+
+    context
+  end
+
+  step "two machines each kept a worktree named {string}", %{args: [name]} = context do
+    World.put_env("HAL_C2_LABEL", "laptop")
+    rule = %{"storageCleanup" => %{"worktreeAfterDays" => 8}}
+    # Clustering names this node, and the sidebar files rows under the node that made
+    # them: this machine's project and thread come after, as they would on a real MC.
+    peer = HalC2.Test.Mc.start_peer(context.mc)
+    context = context |> World.create_project("shop") |> World.update_settings(rule)
+    root = World.project(context, "shop").root
+    {:ok, data} = HalC2.Paths.real(HalC2.Paths.data_dir())
+    path = Path.join([data, "worktrees", Path.basename(root), name])
+    World.git!(root, ["worktree", "add", "-q", "-b", name, path])
+
+    context =
+      World.create_thread(context, "cart here", "shop", %{
+        "branch" => name,
+        "worktreePath" => path
+      })
+
+    call = &:erpc.call(peer, &1, &2, &3)
+    :ok = call.(System, :put_env, ["HAL_C2_LABEL", "desktop"])
+    repo = Path.join(context.mc.home, "peer-api")
+    File.mkdir_p!(repo)
+    World.git!(repo, ~w(init -q -b main))
+    File.write!(Path.join(repo, "README.md"), "peer\n")
+    World.git!(repo, ~w(add README.md))
+    World.git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+
+    {:ok, _} =
+      call.(HalC2.Projects, :mutate, [
+        %{
+          "type" => "project.create",
+          "projectId" => "peer-api",
+          "title" => "api",
+          "workspaceRoot" => repo
+        },
+        [trusted: true]
+      ])
+
+    {:ok, data} = call.(HalC2.Paths, :real, [call.(HalC2.Paths, :data_dir, [])])
+    peer_path = Path.join([data, "worktrees", "peer-api", name])
+    World.git!(repo, ["worktree", "add", "-q", "-b", name, peer_path])
+
+    {:ok, _} =
+      call.(HalC2.Orchestration, :dispatch, [
+        %{
+          "type" => "thread.create",
+          "threadId" => "th-cart-there",
+          "projectId" => "peer-api",
+          "title" => "cart there",
+          "branch" => name,
+          "worktreePath" => peer_path,
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+        }
+      ])
+
+    :ok = call.(HalC2.Streams, :flush_shell, ["peer-api"])
+    :ok = call.(HalC2.Streams, :flush_shell, ["th-cart-there"])
+    {settings, version} = call.(HalC2.Settings, :get, [])
+    {:ok, _} = call.(HalC2.Settings, :put, [World.deep_merge(settings, rule), version])
+
+    Map.put(context, :storage_peer, %{
+      node: peer,
+      here: %{path: path, root: root, thread: World.thread_id(context, "cart here")},
+      there: %{path: peer_path, root: repo, thread: "th-cart-there"}
+    })
+  end
+
+  step "each result names its machine, its checkout, its full folder and its thread", context do
+    %{here: here, there: there} = context.storage_peer
+
+    results = [
+      {"laptop", here, context.deleted_now["entries"]},
+      {"desktop", there, context.deleted_now_peer["entries"]}
+    ]
+
+    ids =
+      for {machine, expected, entries} <- results do
+        entry =
+          Enum.find(entries, &(&1["threadId"] == expected.thread)) ||
+            flunk("#{machine} did not report its worktree: #{inspect(entries)}")
+
+        assert entry["machine"] == machine
+        assert entry["projectPath"] == expected.root
+        assert entry["path"] == expected.path and Path.type(entry["path"]) == :absolute
+        assert Path.basename(entry["path"]) == "feature-cart"
+        assert entry["threadTitle"] in ["cart here", "cart there"]
+        assert is_binary(entry["environmentId"])
+        entry["environmentId"]
+      end
+
+    assert Enum.uniq(ids) == ids
+    context
+  end
+
+  step "a project worktree was added at {string} inside the MC's worktrees directory for that project",
+       %{args: [name]} = context do
+    context = World.create_project(context, "api")
+    path = managed(context, name)
+    File.mkdir_p!(Path.dirname(path))
+    World.git!(World.project(context).root, ["worktree", "add", "-q", "-b", "replay", path])
+    hour_ago = System.os_time(:second) - 7200
+    File.touch!(path, hour_ago)
+    File.touch!(Path.dirname(path), hour_ago)
+    Map.put(context, :unused, path)
+  end
+
+  step "no thread uses it", context do
+    # A thread elsewhere, so the sidebar has been read.
+    World.create_thread(context, "elsewhere")
+  end
+
+  step "the report lists {string} as an unused git worktree", %{args: [name]} = context do
+    entry = unused_entry(managed(context, name))
+    assert entry["outcome"] == "kept" and entry["reason"] == "No thread uses this worktree"
+    context
+  end
+
+  step "the folder {string} is not reported as a plain folder", %{args: [name]} = context do
+    path = managed(context, name)
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["path"] == path))
+    context
+  end
+
+  step "{int} threads' worktrees were kept and {int} unused folders were found",
+       %{args: [kept, unused]} = context do
+    context =
+      context
+      |> World.create_project("api")
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+
+    for n <- 1..kept do
+      path = Path.join([context.mc.home, "elsewhere", "kept-#{n}"])
+      File.mkdir_p!(path)
+      World.create_thread(context, "kept #{n}", nil, %{"worktreePath" => path})
+    end
+
+    paths =
+      for n <- 1..unused do
+        path = managed(context, "unused-#{n}")
+        File.mkdir_p!(path)
+        File.touch!(path, System.os_time(:second) - 7200)
+        path
+      end
+
+    Map.put(context, :unused_paths, paths)
+  end
+
+  step "the 200-entry report lists failed and removed entries first, then the unused folders, then the other kept entries",
+       context do
+    report = HalC2.StorageCleanup.report()
+    assert length(report) == 200
+    {unused, rest} = Enum.split(report, length(context.unused_paths))
+    assert Enum.sort(for(e <- unused, do: e["path"])) == Enum.sort(context.unused_paths)
+    assert Enum.all?(unused, &(&1["kind"] == "unused"))
+    assert Enum.all?(rest, &(&1["kind"] == "worktree" and &1["outcome"] == "kept"))
+    context
+  end
+
+  step "unused folders too large to measure in {int} seconds", context do
+    context = World.create_project(context, "api") |> World.create_thread("elsewhere")
+
+    paths =
+      for name <- ~w(big-1 big-2) do
+        path = managed(context, name)
+        File.mkdir_p!(path)
+        File.write!(Path.join(path, "data.bin"), "data")
+        File.touch!(path, System.os_time(:second) - 7200)
+        path
+      end
+
+    # No time left to measure in, the budget being what the scenario controls.
+    World.put_app_env(:storage_cleanup_measure_ms, 0)
+    Map.put(context, :unused_paths, paths)
+  end
+
+  step "the folders it did not finish measuring are reported with an unknown size", context do
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == nil)
+    context
+  end
+
+  step "they are measured again on the next sweep", context do
+    World.put_app_env(:storage_cleanup_measure_ms, 30_000)
+    context = World.sweep_storage(context)
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == 4)
+    context
+  end
+
+  step "a folder already measured is not walked again while it stays unused", context do
+    # Measuring again would find no time and report the size unknown.
+    World.put_app_env(:storage_cleanup_measure_ms, 0)
+    context = World.sweep_storage(context)
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == 4)
+    context
+  end
+
+  step "a log file of the current name and a numbered rotation of it are both 40 days old",
+       context do
+    old_at = System.os_time(:second) - 40 * 86_400
+    dir = Path.join(context.mc.home, "logs")
+
+    Map.put(context, :rotation, %{
+      rotated: write_log(Path.join(dir, "mc.log.1"), old_at),
+      kept: [write_log(Path.join(dir, "mc.log"), old_at)]
+    })
+  end
+
+  step "a file in the logs folder that is not a log is 40 days old", context do
+    old_at = System.os_time(:second) - 40 * 86_400
+    dir = Path.join(context.mc.home, "logs")
+
+    others =
+      for name <- ~w(notes.txt mc.log.old mc.log.1.txt),
+          do: write_log(Path.join(dir, name), old_at)
+
+    update_in(context.rotation.kept, &(&1 ++ others))
+  end
+
+  step "the numbered rotation is deleted", context do
+    refute File.exists?(context.rotation.rotated)
+    context
+  end
+
+  step "the log of the current name and the other file are kept", context do
+    for path <- context.rotation.kept, do: assert(File.exists?(path), "#{path} was deleted")
+    context
+  end
+
+  step "a sweep of browser captures is under way", context do
+    context =
+      World.update_settings(context, %{"storageCleanup" => %{"browserArtifactsAfterDays" => 14}})
+
+    captures = for _ <- 1..3, do: capture(context, 20)
+    context = World.start_storage_cleanup(context)
+    World.put_app_env(:storage_cleanup_hook, {__MODULE__, :pause_at, [self(), :deleting]})
+    sweep = Task.async(fn -> HalC2.StorageCleanup.sweep() end)
+    assert_receive {:paused, :deleting, sweeper}, 30_000
+    Map.put(context, :capture_sweep, %{task: sweep, sweeper: sweeper, captures: captures})
+  end
+
+  step "the user turns off deleting browser captures", context do
+    context =
+      World.update_settings(context, %{"storageCleanup" => %{"browserArtifactsAfterDays" => nil}})
+
+    World.put_app_env(:storage_cleanup_hook, nil)
+    send(context.capture_sweep.sweeper, :go)
+    :ok = Task.await(context.capture_sweep.task, 60_000)
+    context
+  end
+
+  step "the sweep deletes no further captures", context do
+    # The sweep the rule change queued has run too once this answers.
+    _ = HalC2.StorageCleanup.report()
+
+    for path <- context.capture_sweep.captures,
+        do: assert(File.exists?(path), "#{path} was deleted")
+
+    context
+  end
+
+  step "the user turned on worktree and rotated log cleanup", context do
+    context
+    |> World.capture_log()
+    |> World.create_project("api")
+    |> World.update_settings(%{
+      "storageCleanup" => %{"worktreeAfterDays" => 8, "logsAfterDays" => 30}
+    })
+    |> Map.put(:logs, logs(context, 30))
+  end
+
+  step "the worktree cleanup fails", context do
+    {:ok, data} = HalC2.Paths.real(HalC2.Paths.data_dir())
+    File.mkdir_p!(Path.join(data, "worktrees"))
+    World.put_app_env(:storage_cleanup_hook, {__MODULE__, :fail_at, [:sweeping]})
+    context
+  end
+
+  @doc false
+  def fail_at(wanted, stage, _path) do
+    if stage == wanted, do: raise("the disk said no"), else: :ok
+  end
+
+  step "rotated logs older than the limit are still deleted", context do
+    for path <- context.logs.old, do: refute(File.exists?(path), "#{path} was kept")
+    for path <- context.logs.current, do: assert(File.exists?(path), "#{path} was deleted")
+    context
+  end
+
+  step "the failure is logged", context do
+    assert World.logged(context) =~ "worktree cleanup failed: the disk said no"
+    context
+  end
+
+  # A worktree idle for 9 days under a rule removing those idle for 8, its
+  # node_modules ignored as a project's would be.
+  defp removable_with_dependencies(context) do
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+      |> idle_worktree("dependencies")
+
+    path = context.worktree.path
+    exclude = Path.expand(World.git!(path, ~w(rev-parse --git-path info/exclude)), path)
+    File.mkdir_p!(Path.dirname(exclude))
+    File.write!(exclude, "node_modules/\n", [:append])
+    context
   end
 
   # --- a repository without a remote ------------------------------------------------
