@@ -583,18 +583,7 @@ defmodule HalC2.Steps.Providers.CodexTimeline do
     # The wake that brings the results waits on the fake ("wait" is in it): stopped.
     World.await_runs(context, "Parent", ["completed", "running"])
 
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "run.interrupt",
-        "threadId" => World.thread_id(context, "Parent"),
-        "runId" => World.latest_run(context, "Parent")["id"]
-      })
-
-    World.await_idle(context, "Parent")
-
-    # The interrupted run's report (`Delegation.report/5`) hands any pending result to
-    # a follow-up wake; it is done before the result is held back.
-    :ok = HalC2.Streams.Tasks.drain()
+    interrupt_wakes(context, 2)
 
     {:ok, _} =
       HalC2.Streams.commit(World.thread_id(context, "Parent"), :thread, [
@@ -604,6 +593,43 @@ defmodule HalC2.Steps.Providers.CodexTimeline do
 
     Map.merge(context, %{delivered_child: delivered, pending_child: pending})
   end
+
+  # Stops the parent's wake run, and the follow-up wake that may carry in the result
+  # the stopped one did not (`Delegation.flush_pending/1`), until the parent is idle:
+  # whether the second result reaches the first wake or a follow-up is down to timing.
+  # Each interrupted run's report (`Delegation.report/5`) starts that follow-up; it is
+  # waited on through the delegation hook, as the run ends before the report starts.
+  defp interrupt_wakes(context, wakes) when wakes > 0 do
+    parent = World.thread_id(context, "Parent")
+    Application.put_env(:hal_c2, :delegation_hook, {__MODULE__, :reporting, [self(), parent]})
+
+    try do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => parent,
+          "runId" => World.latest_run(context, "Parent")["id"]
+        })
+
+      assert_receive {:reporting, reporter}, 10_000
+      ref = Process.monitor(reporter)
+      assert_receive {:DOWN, ^ref, _, _, _}, 30_000
+    after
+      Application.delete_env(:hal_c2, :delegation_hook)
+    end
+
+    active =
+      parent
+      |> HalC2.Streams.state()
+      |> HalC2.StreamState.list("run")
+      |> Enum.any?(&(&1["status"] in ~w(pending queued preparing starting running waiting)))
+
+    if active, do: interrupt_wakes(context, wakes - 1), else: World.await_idle(context, "Parent")
+  end
+
+  @doc false
+  def reporting(test, parent, :reporting, parent), do: send(test, {:reporting, self()})
+  def reporting(_test, _parent, _stage, _id), do: :ok
 
   step "the child's provider session goes idle and is unloaded", context do
     for task <- [context.delivered_child, context.pending_child] do
