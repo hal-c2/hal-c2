@@ -97,8 +97,8 @@ defmodule HalC2.CodexMcpAppReadTest do
     context = running_thread(dir)
     id = World.thread_id(context, @thread)
 
-    assert {:ok, {_conn, _native}} = HalC2.Codex.McpApps.session(id, "codex")
-    assert {:ok, {_conn, _native}} = HalC2.Codex.McpApps.session(id)
+    assert {:ok, {_conn, _native, _thread}} = HalC2.Codex.McpApps.session(id, "codex")
+    assert {:ok, {_conn, _native, _thread}} = HalC2.Codex.McpApps.session(id)
     assert :stopped = HalC2.Codex.McpApps.session(id, "codex-work")
   end
 
