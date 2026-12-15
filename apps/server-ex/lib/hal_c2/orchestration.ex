@@ -788,7 +788,10 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    with :ok <- result, do: {:ok, %{"sequence" => sequence(thread_id)}}
+    with :ok <- result do
+      release_settled(thread_id)
+      {:ok, %{"sequence" => sequence(thread_id)}}
+    end
   end
 
   # An agent settling its own thread during its turn (Upstream #17145): the turn asking
@@ -858,6 +861,12 @@ defmodule HalC2.Orchestration do
       # credential so its calls can be answered "the calling thread is gone"
       # (`stop_session/1` below).
       if type == "thread.archive", do: HalC2.Mcp.revoke(thread_id)
+
+      # A settled thread is done for now: its idle session stops, and the MCP servers
+      # its agent started with it, instead of waiting out an idle timeout (upstream
+      # #33767). Off the reply, since a stop may take its program's kill deadline; the
+      # next message starts a session again.
+      if type == "thread.settle", do: release_settled(thread_id)
 
       # An archived thread keeps nothing running: its terminals close with their saved
       # output, and an idle session stops, ending the background work it left (a
@@ -1664,6 +1673,24 @@ defmodule HalC2.Orchestration do
       end)
 
     if released == :ok, do: stop_session(thread_id), else: released
+  end
+
+  # Work the agent left running (a dev server, say) keeps its session, as it does
+  # against the idle timeout (`IdleSessions`): Stop must still reach that work.
+  defp release_settled(thread_id) do
+    HalC2.Streams.Tasks.start(fn ->
+      unless background_work?(thread_id), do: release_session(thread_id, "Thread settled.")
+    end)
+  end
+
+  defp background_work?(thread_id) do
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", row} ->
+        (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
+
+      _ ->
+        false
+    end
   end
 
   # A runtime runs under its provider plugin's sessions supervisor (`HalC2.Plugins`).
