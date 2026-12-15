@@ -248,6 +248,34 @@ fn the_leading_group_clears_the_window_controls() {
     assert!((middle - band / 2.0).abs() <= 1.0, "centred in the band");
 }
 
+// The thread's panel arriving after the shell has loaded, as it does from
+// the MC: the inspector's toggle shows in the trailing group, on its glass.
+#[test]
+fn the_inspector_toggle_shows_once_the_panel_arrives() {
+    let (hub, _dir, root, _window) = glass_shell();
+    let toggle = named(&hub, root, "glassInspectorToggle");
+    let trailing = named(&hub, root, "glassTrailing");
+    assert_eq!(text(&hub, toggle, "visible"), "false", "no panel yet");
+    Bridge::main(&hub.engine).publish(
+        &hub.engine,
+        "panel",
+        json!({"isOpen": false, "activeId": "", "tabs": [], "canAdd": [], "width": 540,
+               "transitionMs": 0, "floatingDevice": null}),
+    );
+    hub.advance(0);
+    assert_eq!(text(&hub, toggle, "visible"), "true", "the toggle shows");
+    let width = number(&hub, toggle, "width");
+    assert!(
+        number(&hub, trailing, "width") >= width,
+        "the trailing group makes room for it"
+    );
+    let (x, _) = scene(&hub, toggle);
+    assert!(
+        x >= scene(&hub, trailing).0 && x + width <= right(&hub, trailing),
+        "in the trailing group"
+    );
+}
+
 // The inspector's tabs share the toolbar's line: its header is the band,
 // from the window's top edge, not a strip of its own below it.
 #[test]

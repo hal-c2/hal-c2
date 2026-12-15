@@ -178,12 +178,16 @@ ShellWindow {
 
     // A run of toolbar buttons on one capsule of glass while the system
     // has Liquid Glass, and on nothing otherwise, as a Mac toolbar's are.
+    // With none of its buttons shown it takes no room and draws no glass.
+    // It never hides itself: hidden, its buttons would read as hidden too,
+    // and a button shown later (the inspector's, once the thread's panel
+    // arrives) would never bring it back.
     component ToolbarCapsule: Item {
         default property alias buttons: capsuleRow.data
+        readonly property bool empty: capsuleRow.implicitWidth <= 0
 
         implicitHeight: capsuleRow.implicitHeight + 4
-        implicitWidth: capsuleRow.implicitWidth + 4
-        visible: capsuleRow.implicitWidth > 0
+        implicitWidth: empty ? 0 : capsuleRow.implicitWidth + 4
 
         Glass {
             anchors.fill: parent
@@ -193,7 +197,7 @@ ShellWindow {
             reducedMotion: LiquidGlass.reducedMotion
             schemeDark: Theme.appearance === "dark"
             size: LiquidGlass.small
-            visible: LiquidGlass.on
+            visible: LiquidGlass.on && !parent.empty
         }
         RowLayout {
             id: capsuleRow
