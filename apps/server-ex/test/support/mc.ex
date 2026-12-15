@@ -1344,9 +1344,12 @@ defmodule HalC2.Test.Mc.World do
   Adds resource samples to `HalC2.Diagnostics` as if taken `ages` ms ago (newest
   first is not required), each a copy of the latest sample's process tree with
   `cpu` percent on the MC's own process. Test setup for history that would
-  otherwise take real minutes to collect.
+  otherwise take real minutes to collect. The MC samples only on request, so when nothing has
+  sampled yet it asks for one first, as `server.retryResourceTelemetry` does. A sample already
+  taken (a client watched before) is reused, so retained counts stay as the scenario left them.
   """
   def add_resource_samples(ages, cpu \\ 0.0) do
+    if :sys.get_state(HalC2.Diagnostics).samples == [], do: {:ok, _} = HalC2.Diagnostics.retry()
     now = System.system_time(:millisecond)
 
     :sys.replace_state(HalC2.Diagnostics, fn state ->
