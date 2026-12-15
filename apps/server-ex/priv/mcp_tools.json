@@ -1781,7 +1781,7 @@
   },
   {
     "name": "hal_c2_attachment_prepare_upload",
-    "description": "Create the app's signed upload URL. POST the exact bytes to relativeUrl on this MCP server's HTTP origin, then pass the attachment metadata and returned ID to hal_c2_thread_send_attachments. Upload is separate from sending; provider attachment support is decided by its adapter.",
+    "description": "Create the app's signed upload URL. POST the exact bytes to uploadUrl (the same path as relativeUrl, on this MCP server's HTTP origin), then pass the attachment metadata and returned ID to hal_c2_thread_send_attachments. Upload is separate from sending; provider attachment support is decided by its adapter.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3160,11 +3160,11 @@
                       ]
                     }
                   },
-                  "required": ["type", "baseRef"],
+                  "required": ["type"],
                   "additionalProperties": true
                 }
               ],
-              "description": "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef; existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied."
+              "description": "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef (omitted: the default branch of the project's remote, never the caller's branch); existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. startFromOrigin omitted follows the project's new-worktrees-start-from-origin setting. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied."
             },
             {
               "type": "null"
@@ -4059,7 +4059,7 @@
   },
   {
     "name": "task_status",
-    "description": "Read a HAL-C2-owned delegated task created by this parent thread. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to end your turn; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
+    "description": "Read a HAL-C2-owned delegated task created by this parent thread. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. model is the model the task asked for; executedModel the one the provider reported running its latest turn on. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to end your turn; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
     "inputSchema": {
       "type": "object",
       "properties": {

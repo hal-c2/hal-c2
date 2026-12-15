@@ -6028,7 +6028,8 @@ defmodule HalC2.OrchestrationTest do
       {:ok, _} = send_message(thread_id, "msg-user-2", "hello")
       state = await_statuses(thread_id, ["failed", "completed"])
       [_, run] = runs(state)
-      refute Map.has_key?(run, "appliedModel")
+      # Its own model, the one `turn/start` named, not the one the refused turn opened on.
+      assert run["appliedModel"] == "gpt-5.4"
       refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "system_notice"))
     end
 

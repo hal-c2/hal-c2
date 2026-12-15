@@ -562,8 +562,10 @@ defmodule HalC2.Steps.Files.AddingProjects do
     Map.put(context, :reply, reply)
   end
 
+  # No thread beyond those the scenario had (`:all_threads_before`) when it took note.
   step "no thread is created", context do
-    refute Enum.any?(HalC2.Shell.rows(), &match?({{_, _}, {"thread", _}}, &1))
+    threads = for {{_, id}, {"thread", _}} <- HalC2.Shell.rows(), do: id
+    assert Enum.sort(threads) == Enum.sort(Map.get(context, :all_threads_before, []))
     context
   end
 

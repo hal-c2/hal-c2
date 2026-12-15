@@ -353,7 +353,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #31819: an independent worktree inherited the caller's feature branch, which
   # stacked its pull request on unrelated work.
-  @backlog @mc
+  @mc
   Scenario: A launch in a new worktree that names no base starts from the default branch
     Given thread "caller" works in worktree "/work/x" on branch "feature/x"
     And "demo"'s default branch on its remote is "origin/main"
@@ -860,7 +860,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #26625: a launch on a model the provider does not offer made a thread that failed
   # a moment later.
-  @backlog @mc
+  @mc
   Scenario: Launching a thread on a model the provider does not offer is refused
     When the agent of "caller" launches a thread in "demo" on a model its provider does not offer
     Then it fails with code "model_unavailable"
@@ -885,7 +885,7 @@ Feature: Agents working with threads through MCP tools
     When an agent reads the orchestration instructions
     Then they say a request to settle a thread is carried out with the thread organize tool
   # Upstream #34489: only Claude set providerTurn.model, so Codex and Pi runs never reported the model they executed.
-  @backlog @mc
+  @mc
   Scenario Outline: Codex and Pi runs report the model the provider executed
     Given a parent agent delegates a task to <provider>
     When the delegated turn completes and the parent inspects it with "task_status"
@@ -1032,7 +1032,7 @@ Feature: Agents working with threads through MCP tools
     And explicit limits and pagination cursors still retrieve additional items
 
   # Upstream #35644: pending request reads stripped each question option's preview field during schema encoding.
-  @backlog @mc
+  @mc
   Scenario: Reading a pending request via MCP preserves question option previews
     Given a thread has a pending user-input question whose options include preview text
     When an agent reads the pending request with "hal_c2_pending_request_read"
@@ -1040,10 +1040,10 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #35907: hal_c2_attachment_prepare_upload returned only a relative upload path, so
   # MCP clients without the server base URL could not upload attachments directly.
-  @backlog @mc
+  @mc
   Scenario: Preparing an MCP attachment upload returns an absolute upload URL
     Given an MCP client prepares an attachment upload for a thread
-    When the client calls "hal_c2_attachment_prepare_upload"
+    When the MCP client calls "hal_c2_attachment_prepare_upload"
     Then the response includes an absolute upload URL alongside the relative upload path
 
   # Upstream #36083: when the orchestrator refused delegate_task, hal_c2_thread_interrupt,
@@ -1064,7 +1064,7 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #30226: launching a thread with a worktree strategy via MCP started from local baseRef
   # even when newWorktreesStartFromOrigin was enabled.
-  @backlog @mc
+  @mc
   Scenario: Launching a thread in a worktree via MCP honours the new-worktree origin setting
     Given the server setting to start new worktrees from origin is enabled and "origin/main" is ahead of local "main"
     When an agent calls "hal_c2_thread_launch" with a worktree strategy targeting "main"
@@ -1073,7 +1073,7 @@ Feature: Agents working with threads through MCP tools
   # Upstream #36682: launching a thread with an initial message via hal_c2_thread_launch or
   # create_threads committed the thread and its first run as two separate commands, flashing the
   # thread in Inbox before Working and leaving an empty thread if the first message was refused.
-  @backlog @mc
+  @mc
   Scenario: MCP-launched threads commit their initial run atomically without flashing in Inbox
     When an agent launches a new thread with an initial message via hal_c2_thread_launch or create_threads
     Then the thread and its initial run are committed together so clients see it in Working immediately

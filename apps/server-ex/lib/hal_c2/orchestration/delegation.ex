@@ -1846,6 +1846,9 @@ defmodule HalC2.Orchestration.Delegation do
         "title" => task["title"],
         "providerInstanceId" => task["providerInstanceId"],
         "model" => task["model"],
+        # What the provider ran, as its latest turn reported it (`AppliedModel`).
+        "executedModel" =>
+          runs |> Enum.map(& &1["appliedModel"]) |> Enum.reject(&is_nil/1) |> List.last(),
         "status" => task["status"],
         "workState" => work_state,
         "summary" => task["result"],
