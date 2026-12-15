@@ -729,7 +729,7 @@ defmodule HalC2.StorageCleanupTest do
           )
 
       on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_device) end)
-      path = thread(repo, "th-pnpm")
+      path = thread(repo, "th-pnpm", @settled)
       {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
       exclude = Path.expand(String.trim(exclude), path)
       File.mkdir_p!(Path.dirname(exclude))
