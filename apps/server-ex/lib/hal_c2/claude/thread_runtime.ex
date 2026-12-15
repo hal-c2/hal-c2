@@ -1034,12 +1034,28 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_info({:EXIT, session, _reason}, %{session: session} = state) do
     state =
       cond do
-        state.turn && state.interrupted -> end_turn(state, "interrupted", nil)
+        state.turn && state.interrupted ->
+          end_turn(state, "interrupted", nil)
+
         # The MC ending its CLI on the way down leaves the run and its work for the
         # next boot's recovery (`HalC2.Orchestration.Recovery.stopping?/0`).
-        HalC2.Orchestration.Recovery.stopping?() -> state
-        state.turn -> end_turn(state, "failed", "Claude exited")
-        true -> end_work(state, "failed")
+        HalC2.Orchestration.Recovery.stopping?() ->
+          state
+
+        # The CLI went down before it took the turn's prompt (it cannot be started,
+        # say): the prompt never reached it, so the run leaves the provider thread as
+        # it found it, as a refused turn does (`unsent/2`), and the next run resumes
+        # the conversation.
+        state.turn && prompt_unstarted?(state) ->
+          unsent(state, state.turn)
+          finish(state, "failed", "Claude exited")
+          %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
+
+        state.turn ->
+          end_turn(state, "failed", "Claude exited")
+
+        true ->
+          end_work(state, "failed")
       end
 
     # A wake waiting for its run ends there, cut short.
@@ -1978,7 +1994,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     File.Error -> true
   end
 
-  defp new_conversation(turn), do: %{turn | native_thread_id: nil} |> Map.delete(:head)
+  # A fresh conversation resumes at nothing, but a run the provider never takes puts
+  # the head back (`unsent/2`), so it is kept aside for that.
+  defp new_conversation(turn),
+    do:
+      %{turn | native_thread_id: nil}
+      |> Map.delete(:head)
+      |> Map.put(:unsent_head, turn[:head])
 
   # The trust a turn's launch asks for: a live process keeps its own when the
   # project's cannot be read (`HalC2.Projects.trusted?/2`); a new one, `start_session/2`,
@@ -4333,7 +4355,7 @@ defmodule HalC2.Claude.ThreadRuntime do
                 else: thread
             end)
             |> then(fn thread ->
-              if head = turn[:head],
+              if head = unsent_head(state, turn),
                 do:
                   Map.put(
                     thread,
@@ -4353,6 +4375,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
   end
 
+  # The head an unsent run puts back: the one its turn was to resume at, or the one
+  # set aside when the turn went fresh instead — unless a fresh process remains, whose
+  # new conversation is what the thread resumes now.
+  defp unsent_head(_state, %{head: head}) when is_binary(head), do: head
+
+  defp unsent_head(%{session: session}, turn) when is_pid(session),
+    do: if(Process.alive?(session), do: nil, else: turn[:unsent_head])
+
+  defp unsent_head(_state, turn), do: turn[:unsent_head]
+
   # Whether nothing in the turn could have been answered, its prompt unstarted: Claude
   # neither wrote nor began a message in it, ended no turn of its own, runs no wake,
   # and was sent no steer. An answer's size is otherwise never reported, as only the
@@ -4361,6 +4393,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     not Map.get(turn, :answered, false) and not match?(%{open: true}, wake) and
       Map.get(turn.prompt, :steers, []) == []
   end
+
+  # The turn's prompt went out but Claude never took it, and nothing in the turn
+  # could have been answered: as far as the conversation goes the turn never ran.
+  defp prompt_unstarted?(%{turn: %{prompt: %{started: false}}} = state),
+    do: answerless?(state)
+
+  defp prompt_unstarted?(_state), do: false
 
   defp answered(state), do: put_in(state.turn[:answered], true)
 
