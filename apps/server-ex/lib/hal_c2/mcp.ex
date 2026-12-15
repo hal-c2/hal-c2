@@ -436,7 +436,7 @@ defmodule HalC2.Mcp do
          :ok <- alive(token, caller, last_alive),
          {:ok, caller} <- scoped(token, caller) do
       case JSON.decode(body) do
-        {:ok, %{"method" => method} = request} -> answer(request, method, caller, headers)
+        {:ok, %{"method" => method} = request} -> answered(request, method, caller, headers)
         _ -> {400, %{}, rpc_error(nil, -32700, "Parse error")}
       end
     else
@@ -543,6 +543,44 @@ defmodule HalC2.Mcp do
     ArgumentError -> false
   end
 
+  # A request that raises is still answered on its id, never as an empty HTTP 500 the
+  # agent cannot read (#2729): a tool call as a failed result, anything else as a
+  # JSON-RPC error. Both carry the id the log names the failure by.
+  defp answered(request, method, caller, headers) do
+    answer(request, method, caller, headers)
+  catch
+    kind, reason ->
+      request_id = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+      tool = if method == "tools/call", do: get_in(request, ["params", "name"])
+
+      Logger.error(
+        "MCP #{method}#{if is_binary(tool), do: " #{tool}"} failed (request #{request_id}) " <>
+          "for thread #{caller.thread_id}: " <> Exception.format(kind, reason, __STACKTRACE__)
+      )
+
+      message =
+        "HAL-C2 failed while answering this request (request #{request_id}). " <>
+          "Try again; if it keeps failing, report the request id."
+
+      cond do
+        not is_map_key(request, "id") ->
+          {202, %{}, nil}
+
+        method == "tools/call" ->
+          {200, %{},
+           result(
+             request["id"],
+             failure_result("internal_error", message, %{"requestId" => request_id})
+           )}
+
+        true ->
+          {200, %{},
+           request["id"]
+           |> rpc_error(-32603, message)
+           |> put_in(["error", "data"], %{"requestId" => request_id})}
+      end
+  end
+
   # Notifications have no id and get no answer.
   defp answer(request, _method, _caller, _headers) when not is_map_key(request, "id"),
     do: {202, %{}, nil}
@@ -616,7 +654,7 @@ defmodule HalC2.Mcp do
         {:error, "capability_denied",
          "This thread has only the tools of the plugin that started it, and #{name} is not one."}
 
-    content(answer)
+    content(answer, name)
   end
 
   defp call(name, arguments, caller, tool_use) do
@@ -639,19 +677,24 @@ defmodule HalC2.Mcp do
             HalC2.Mcp.Tools.call(name, arguments, caller)
       end
 
-    content(answer)
+    content(answer, name)
   end
 
-  defp content(answer) do
+  # Text that is not UTF-8 in an answer is repaired, never a failed request
+  # (`HalC2.TextJSON`).
+  defp content(answer, name) do
     case answer do
       {:ok, value} ->
+        {value, text} = HalC2.TextJSON.checked(value, "MCP #{name} answer")
+
         %{
-          "content" => [%{"type" => "text", "text" => JSON.encode!(value)}],
+          "content" => [%{"type" => "text", "text" => text}],
           "structuredContent" => value
         }
 
       # A tool whose answer is more than JSON, such as a screenshot.
       {:ok, value, content} ->
+        {value, _text} = HalC2.TextJSON.checked(value, "MCP #{name} answer")
         %{"content" => content, "structuredContent" => value}
 
       {:error, code, message} ->

@@ -422,6 +422,47 @@ defmodule HalC2.McpTest do
     assert {200, _} = HalC2.Mcp.handle(auth, initialize)
   end
 
+  # hal-c2/hal-c2#2729: text that was not UTF-8 in an answer failed the request as
+  # an empty HTTP 500, and every call reading it with it.
+  test "an answer holding text that is not UTF-8 is repaired, not failed" do
+    {_thread_id, tool} = caller("wait for it")
+    status = {HalC2.Codex.Provider, :status}
+    kept = :persistent_term.get(status, %{})
+    on_exit(fn -> :persistent_term.put(status, kept) end)
+
+    :persistent_term.put(
+      status,
+      Map.put(kept, "codex", %{"installed" => true, "message" => <<"Codex said ", 0xE2, 0x04>>})
+    )
+
+    assert {:ok, %{"providers" => providers}} = tool.("orchestrator_capabilities", %{})
+
+    assert %{"constraints" => constraints} =
+             Enum.find(providers, &(&1["providerInstanceId"] == "codex"))
+
+    assert "Codex said \uFFFD\u0004" in constraints
+  end
+
+  test "a request that raises is answered on its id with a request id to report" do
+    {thread_id, _tool} = caller("wait for it")
+    %{authorization: auth} = HalC2.Mcp.server(thread_id, "codex")
+
+    call = %{"jsonrpc" => "2.0", "id" => 7, "method" => "tools/call", "params" => %{}}
+
+    assert {200, %{"id" => 7, "result" => %{"isError" => true, "content" => [%{"text" => text}]}}} =
+             HalC2.Mcp.handle(auth, JSON.encode!(call))
+
+    assert %{"code" => "internal_error", "requestId" => request_id, "message" => message} =
+             JSON.decode!(text)
+
+    assert message =~ request_id
+
+    listed = %{"jsonrpc" => "2.0", "id" => 8, "method" => "tools/list", "params" => %{}}
+
+    assert {200, %{"result" => %{"tools" => [_ | _]}}} =
+             HalC2.Mcp.handle(auth, JSON.encode!(listed))
+  end
+
   # hal-c2/hal-c2#2105: the credentials lived and died with the server.
   test "credentials and sessions outlive a crash of the server, and a revocation in the gap holds" do
     initialize =

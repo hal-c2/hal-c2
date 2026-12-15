@@ -811,7 +811,7 @@ defmodule HalC2.Web.Router do
     |> put_resp_content_type("application/json")
     # Tokens, tickets and links ride in these answers: no browser or proxy keeps them.
     |> put_resp_header("cache-control", "no-store")
-    |> send_resp(status, JSON.encode_to_iodata!(body))
+    |> send_resp(status, HalC2.TextJSON.encode_to_iodata!(body, "#{conn.request_path} answer"))
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()

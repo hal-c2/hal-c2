@@ -289,6 +289,39 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "the agent of {string} calls a tool without naming it", %{args: [caller]} = context do
+    Map.put(context, :mcp_response, World.mcp(context, caller, "tools/call", %{}))
+  end
+
+  step "the message names the request id it carries", context do
+    {200, %{"result" => %{"content" => [%{"text" => text}]}}} = context.mcp_response
+    assert %{"requestId" => request_id, "message" => message} = JSON.decode!(text)
+    assert is_binary(request_id) and message =~ request_id
+    context
+  end
+
+  # A check's message is what the provider's own process said, as bytes.
+  step "the last check of provider {string} failed with a message that is not UTF-8",
+       %{args: [instance]} = context do
+    status = {HalC2.Codex.Provider, :status}
+    kept = :persistent_term.get(status, %{})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.put(status, kept) end)
+    message = <<"Codex said ", 0xE2, 0x04>>
+
+    :persistent_term.put(
+      status,
+      Map.put(kept, instance, %{"installed" => true, "message" => message})
+    )
+
+    context
+  end
+
+  step "{string} is constrained by that message with its bad bytes replaced",
+       %{args: [instance]} = context do
+    assert "Codex said \uFFFD\u0004" in provider(context, instance)["constraints"]
+    context
+  end
+
   step("the agent of {string} calls a tool {string}", %{args: [caller, name]} = context,
     do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, name))
   )
