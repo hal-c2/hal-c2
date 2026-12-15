@@ -238,7 +238,7 @@ defmodule HalC2.Import.V1Thread do
       case Map.fetch(p, "linkedPullRequest") do
         {:ok, linked} ->
           linked = linked(linked)
-          kept = Enum.reject(thread["pullRequests"], &(&1["source"] == "manual"))
+          kept = Enum.reject(PullRequests.of(thread), &(&1["source"] == "manual"))
 
           added =
             if linked,
@@ -258,25 +258,28 @@ defmodule HalC2.Import.V1Thread do
     |> Map.put("updatedAt", p["updatedAt"])
   end
 
-  defp fields("thread.pull-request-linked", p, thread),
+  # A link that is not an object is a damaged event: the import skips it.
+  defp fields("thread.pull-request-linked", %{"link" => link} = p, thread) when is_map(link),
     do: %{
-      "pullRequests" => upsert_links(thread["pullRequests"], [p["link"]]),
+      "pullRequests" => upsert_links(PullRequests.of(thread), [link]),
       "updatedAt" => p["updatedAt"]
     }
 
   defp fields("thread.pull-request-unlinked", p, thread),
     do: %{
-      "pullRequests" => Enum.reject(thread["pullRequests"], &same_link?(&1, p)),
+      "pullRequests" => Enum.reject(PullRequests.of(thread), &same_link?(&1, p)),
       "updatedAt" => p["updatedAt"]
     }
 
   # A sync for a link removed in the meantime is stale.
   defp fields("thread.pull-request-synced", p, thread) do
-    if Enum.any?(thread["pullRequests"], &same_link?(&1, p)) do
+    links = PullRequests.of(thread)
+
+    if Enum.any?(links, &same_link?(&1, p)) do
       %{
         "pullRequests" =>
           Enum.map(
-            thread["pullRequests"],
+            links,
             &if(same_link?(&1, p),
               do: Map.merge(&1, %{"snapshot" => p["snapshot"], "stack" => p["stack"]}),
               else: &1

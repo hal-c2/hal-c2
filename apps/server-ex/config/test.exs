@@ -20,6 +20,10 @@ config :hal_c2,
   text_claude_command: "hal-c2-test-no-claude",
   text_codex_command: "hal-c2-test-no-codex"
 
+# No test runs this machine's `claude` (its health check reads and rewrites
+# `~/.claude.json`); tests that need one set `:claude_command` to a fake.
+config :hal_c2, claude_default_command: ["hal-c2-test-no-claude"]
+
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
 

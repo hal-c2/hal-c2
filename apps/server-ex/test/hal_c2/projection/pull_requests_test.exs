@@ -1,7 +1,34 @@
 defmodule HalC2.Projection.PullRequestsTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias HalC2.Projection.PullRequests
+
+  describe "of/1 on a malformed record" do
+    test "reads a value that is not a list as no links, and warns once per thread" do
+      thread = %{"id" => "malformed-#{System.unique_integer([:positive])}", "pullRequests" => "x"}
+
+      log = capture_log(fn -> assert PullRequests.of(thread) == [] end)
+      assert log =~ "#{inspect(thread["id"])} has malformed pull request links"
+      assert capture_log(fn -> assert PullRequests.of(thread) == [] end) == ""
+    end
+
+    test "leaves out a link that is not an object" do
+      thread = %{
+        "id" => "malformed-#{System.unique_integer([:positive])}",
+        "pullRequests" => [%{"url" => "u"}, "x", nil]
+      }
+
+      capture_log(fn -> assert PullRequests.of(thread) == [%{"url" => "u"}] end)
+    end
+
+    test "stored/1 keeps the malformed value for readers that need every link" do
+      refute PullRequests.readable?(PullRequests.stored(%{"pullRequests" => "x"}))
+      assert PullRequests.readable?(PullRequests.stored(%{"pullRequests" => []}))
+      assert PullRequests.readable?(PullRequests.stored(%{}))
+    end
+  end
 
   describe "parse_change_request_url/1 on GitCafe" do
     test "claims both /pull/ and /pulls/ on its hosts" do

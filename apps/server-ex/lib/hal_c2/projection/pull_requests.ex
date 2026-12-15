@@ -8,8 +8,49 @@ defmodule HalC2.Projection.PullRequests do
 
   import HalC2.Projection.JS, only: [get: 2, json: 1, trim: 1]
 
+  require Logger
+
+  @doc """
+  The thread's links. A stored `pullRequests` that is not a list reads as no links,
+  and a link that is not an object is left out, so no reader crashes on a malformed
+  record; the first such read of a thread logs a warning. Readers that must see every
+  link check `readable?/1` on `stored/1` instead.
+  """
   @spec of(map) :: [map]
   def of(thread) do
+    links = stored(thread)
+
+    if readable?(links) do
+      links
+    else
+      warn_malformed(thread)
+      if is_list(links), do: Enum.filter(links, &is_map/1), else: []
+    end
+  end
+
+  @doc "Whether stored links `links` are a list of objects."
+  @spec readable?(term) :: boolean
+  def readable?(links), do: is_list(links) and Enum.all?(links, &is_map/1)
+
+  # Once per thread per MC run: a malformed record is read on every row build.
+  defp warn_malformed(thread) do
+    key = {__MODULE__, :malformed, get(thread, "id")}
+
+    unless :persistent_term.get(key, false) do
+      :persistent_term.put(key, true)
+
+      Logger.warning(
+        "thread #{inspect(get(thread, "id"))} has malformed pull request links; reading them as none"
+      )
+    end
+  end
+
+  @doc """
+  The thread's links as stored, malformed or not: its `pullRequests` value, or the
+  legacy `linkedPullRequest` as a one-element list.
+  """
+  @spec stored(map) :: term
+  def stored(thread) do
     case Map.fetch(thread, "pullRequests") do
       {:ok, links} ->
         json(links)
@@ -46,14 +87,18 @@ defmodule HalC2.Projection.PullRequests do
   tombstones from the row. Returns the links in their order and how many were left out.
   """
   @spec for_row(term) :: {[map], non_neg_integer}
-  # A stored record can hold a malformed `pullRequests` value, or a list with a
-  # link that is not an object. The row carries no links but reports one left out,
-  # so readers that must see every link (`HalC2.PullRequests.linked_threads/1`)
-  # read the thread instead of trusting an empty row, and the stream server never
-  # crashes building it.
-  def for_row(links) do
-    if is_list(links) and Enum.all?(links, &is_map/1), do: bound(links), else: {[], 1}
+  # `links` are the stored ones (`stored/1`), which can be malformed: not a list, or a
+  # list with a link that is not an object. The row keeps the readable links and counts
+  # the rest as left out, so readers that must see every link
+  # (`HalC2.PullRequests.linked_threads/1`) read the thread instead of trusting the row,
+  # and the stream server never crashes building it.
+  def for_row(links) when is_list(links) do
+    {readable, unreadable} = Enum.split_with(links, &is_map/1)
+    {row, omitted} = bound(readable)
+    {row, omitted + length(unreadable)}
   end
+
+  def for_row(_links), do: {[], 1}
 
   defp bound(links) do
     indexed = Enum.with_index(links)

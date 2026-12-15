@@ -18,6 +18,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.WsClient
 
   # The session of the subagent the fake Grok spawns in the background (`fake_acp.py`).
   @grok_child_session "0f8e2a4c-5b6d-4e7f-8a9b-1c2d3e4f5a6b"
@@ -2577,8 +2578,12 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   # The wake for the result runs next, unless answering the delivery cancelled it; then a
-  # message of the user's does.
+  # message of the user's does. Without a result seen, a message of the user's runs.
   step "the next run of {string} can start", %{args: [parent]} = context do
+    if context[:seen_run], do: next_run(context, parent), else: runs_again(context, parent)
+  end
+
+  defp next_run(context, parent) do
     later = fn ->
       Enum.filter(World.runs(context, parent), &(&1["id"] != context.seen_run))
     end
@@ -3128,6 +3133,9 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     World.await_runs(context, "subagent", ["running"])
     {:ok, _} = World.mcp_tool(context, caller, "task_cancel", %{"taskId" => context.task_id})
     await_task(context, &(&1["status"] == "cancelled"))
+    # The cancel ends the task before its child's run is interrupted: the
+    # question the next step asks needs the run settled either way.
+    World.await_runs(context, "subagent", ["interrupted"])
     context
   end
 
@@ -3400,10 +3408,21 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # The state a task was left in before a held wake stopped counting as work: the
   # subagent's turn ended behind a held wake and its report never reached the task.
+  # The turn answers and is then stopped: a turn that completed would release the
+  # held wake (messages no person wrote run once the newest run completes), while
+  # a stopped one leaves it held, its answer still the task's result.
   step "a task whose subagent's turn ended and whose only queued wake is held for the user",
        context do
-    context = delegate(context, "parent", %{"mode" => "async"})
+    context = delegate(context, "parent", %{"mode" => "async", "task" => "say and wait Done"})
     child = World.thread_id(context, "subagent")
+
+    World.await_state(context, "subagent", fn state ->
+      Enum.any?(
+        StreamState.list(state, "message"),
+        &(&1["role"] == "assistant" and &1["text"] =~ "Done")
+      )
+    end)
+
     queue_pr_wake(context)
     wake = held_wake(World.state(context, "subagent"))
 
@@ -3412,13 +3431,20 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     test = self()
     World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [test, child]})
-    World.send_turn(context, "subagent", "say Done")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => child,
+        "holdQueue" => false
+      })
+
     assert_receive {:report_lost, reporter}, 15_000
     ref = Process.monitor(reporter)
     Process.exit(reporter, :kill)
     assert_receive {:DOWN, ^ref, _, _, _}
     Application.delete_env(:hal_c2, :delegation_hook)
-    World.await_runs(context, "subagent", ["completed", "queued"])
+    World.await_runs(context, "subagent", ["interrupted", "queued"])
     context
   end
 
@@ -3431,7 +3457,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   def lose_report(_test, _child, _stage, _id), do: :ok
 
   step "the task settles with its subagent's last run as its result", context do
-    await_task(context, &(&1["status"] == "completed"))
+    await_task(context, &(&1["status"] == "interrupted"))
     assert task(context)["result"] =~ "Done"
 
     assert %{"status" => "queued", "queueHeld" => true} =
@@ -3499,11 +3525,213 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     |> Enum.filter(&String.starts_with?(&1["id"], "message:delegate-request:"))
   end
 
+  # --- a stop that hangs (hal-c2#2430) ----------------------------------------------------
+
+  # The subagent's stops never answer. The MC's effects clock is the test's: each try of
+  # a stop arms its time limit with it, and the try that hangs lets that time pass.
+  step "the agent in {string} delegated a task whose subagent does not answer a stop",
+       %{args: [caller]} = context do
+    context = delegate(context, caller, %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    unanswered_stops(context)
+  end
+
+  step "the task is stopped", context do
+    caller = context.task_parent
+    instance = get_in(World.thread(context, caller), ["modelSelection", "instanceId"])
+    input = %{"taskId" => context.task_id}
+
+    stop =
+      Task.async(fn -> World.mcp_tool(context, caller, "task_cancel", input, instance) end)
+
+    Map.put(context, :stop, stop)
+  end
+
+  step "each attempt to stop it gives up after 30 seconds and is retried", context do
+    assert stop_limits() == List.duplicate(30_000, 5)
+    context
+  end
+
+  step "once the retries run out the stop fails", context do
+    assert {:ok, %{"status" => "cancelled", "interruptFailed" => reason}} =
+             Task.await(context.stop, 30_000)
+
+    assert reason =~ "gave up after 30 seconds"
+    assert_stop_failed(context)
+    context
+  end
+
+  # As the user's Stop of the caller leaves it (`Delegation.stop_delegated/1`): the task
+  # marked, its cancel cut off by the MC stopping.
+  step "a delegated task's stop was still running when the MC stopped", context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    parent_id = World.thread_id(context, "parent")
+
+    HalC2.Streams.transact(parent_id, :thread, fn state ->
+      {[
+         HalC2.Orchestration.upsert(
+           state,
+           "subagent",
+           context.task_id,
+           &Map.put(&1, "stopRequestedAt", HalC2.Orchestration.Entities.now())
+         )
+       ], :ok}
+    end)
+
+    context
+  end
+
+  step "its subagent does not answer a stop", context do
+    unanswered_stops(context)
+  end
+
+  step "the MC starts and replays the stop", context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "the stop fails once its retries run out", context do
+    assert stop_limits() == List.duplicate(30_000, 5)
+    assert task(context)["status"] == "cancelled"
+    assert_stop_failed(context)
+    context
+  end
+
+  step "later runs of that thread can start", context do
+    World.put_app_env(:effects_hook, nil)
+    runs_again(context, "subagent")
+  end
+
+  defp unanswered_stops(context) do
+    child = World.thread_id(context, "subagent")
+    World.put_app_env(:effects_hook, {__MODULE__, :unanswered_stop, [child]})
+    World.put_app_env(:effects_timer, {__MODULE__, :effects_clock, [self()]})
+    context
+  end
+
+  @doc false
+  # The hung try's time passes at once: the worker handles the limit after the try started.
+  def unanswered_stop(
+        child,
+        :execute,
+        %{"type" => "provider-turn.interrupt", "threadId" => child} = record
+      ) do
+    send(
+      Process.whereis(HalC2.Orchestration.Effects),
+      {:attempt_timeout, record["id"], record["attempts"]}
+    )
+
+    Process.sleep(:infinity)
+  end
+
+  def unanswered_stop(_child, _stage, _record), do: :ok
+
+  @doc false
+  # Retries wait no time; the limits a stop's tries arm are told to the test.
+  def effects_clock(_test, _ms, {:retry, _} = message), do: send(self(), message)
+  def effects_clock(test, ms, message), do: send(test, {:effects_timer, ms, message})
+
+  # The limits the subagent's stop armed, one per try, in order.
+  defp stop_limits(limits \\ []) do
+    receive do
+      {:effects_timer, ms, {:attempt_timeout, _id, _attempt}} -> stop_limits([ms | limits])
+    after
+      0 -> Enum.reverse(limits)
+    end
+  end
+
+  defp assert_stop_failed(context) do
+    assert [%{"status" => "failed", "attempts" => 5, "error" => error}] =
+             context
+             |> World.thread_id("subagent")
+             |> HalC2.Orchestration.Effects.effects()
+             |> Enum.filter(&(&1["type"] == "provider-turn.interrupt"))
+
+    assert error =~ "gave up after 30 seconds"
+  end
+
+  # A message of the user's to `thread` starts a run and it ends.
+  # The turn still running ends first, so what is awaited is a run that started after.
+  defp runs_again(context, thread) do
+    if Enum.any?(World.runs(context, thread), &(&1["status"] in ["queued", "running"])) do
+      World.send_turn(context, thread, "say Carrying on")
+
+      World.await_state(context, thread, fn state ->
+        not Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ["queued", "running"]))
+      end)
+    end
+
+    known = Enum.map(World.runs(context, thread), & &1["id"])
+    World.send_turn(context, thread, "say Next")
+
+    World.await_state(context, thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "run"),
+        &(&1["id"] not in known and &1["status"] == "completed")
+      )
+    end)
+
+    context
+  end
+
   # --- backlog: stopping ------------------------------------------------------------------
 
   # The caller's turn is over and its task is recorded as running, with a child thread
   # that never started a run for it: nothing will ever end that task by itself.
   step "{string} is idle and lists a delegated task as running", %{args: [parent]} = context do
+    stuck_task(context, parent)
+  end
+
+  # A client that saw the task running and resumes past its end: it holds the stream's
+  # newest offset with a copy from before it, so nothing it is sent mentions the task.
+  step "a client still shows a delegated task of {string} as running",
+       %{args: [parent]} = context do
+    stuck_task(context, parent)
+  end
+
+  step "the task already ended as {string}", %{args: [status]} = context do
+    parent_id = World.thread_id(context, context.task_parent)
+    assert {:ok, %{"status" => ^status}} = Delegation.cancel(parent_id, context.task_id)
+
+    shape = %{"type" => "stream", "mc" => Atom.to_string(node()), "stream" => parent_id}
+    client = context.mc |> Mc.connect() |> Mc.sub(1, shape)
+    {head, client} = Mc.await(client, &(&1["t"] == "live" and &1["id"] == 1))
+
+    client =
+      client
+      |> Mc.unsub(1)
+      |> WsClient.send_json(%{
+        "t" => "sub",
+        "id" => 2,
+        "shape" => shape,
+        "offset" => head["offset"],
+        "handle" => head["handle"]
+      })
+
+    {_, client} = Mc.await(client, &(&1["t"] == "live" and &1["id"] == 2))
+    Map.put(context, :stale_client, client)
+  end
+
+  step "the client shows the task as {string}", %{args: [status]} = context do
+    task_id = context.task_id
+
+    shows? = fn
+      %{"t" => "events", "id" => 2, "events" => events} ->
+        Enum.any?(
+          events,
+          &match?([_, "subagent", ^task_id, %{"s" => %{"status" => ^status}}, _], &1)
+        )
+
+      _ ->
+        false
+    end
+
+    assert {:ok, _} = context.stop_result
+    {_, _} = Mc.await(context.stale_client, shows?)
+    context
+  end
+
+  defp stuck_task(context, parent) do
     World.send_turn(context, parent, "say Carrying on")
     World.await_runs(context, parent, ["completed"])
     [%{"id" => run_id}] = World.runs(context, parent)

@@ -460,8 +460,13 @@ pub fn register(steps: &mut Steps) {
         world.part::<Shown>().0 = Some(brick);
         world.wait_for("the code block to be drawn", move |w| real(brick, w, "segmentCount") >= 1.0)?;
         let code = font_of(brick, world, "codeText")?;
+        // The shell sets code in a fixed-pitch family it has, and in the generic
+        // `monospace` when this machine lacks the named one (theme.rs
+        // `fixed_width`), so the named family reaches the code only where installed.
+        let present = ljos::font_families().iter().any(|f| f.eq_ignore_ascii_case(&family));
+        let expected = if present { family.as_str() } else { "monospace" };
         expect!(
-            code.0 == family && code.1 == points,
+            code.0 == expected && code.1 == points,
             "code is in {} at {}",
             code.0,
             code.1
