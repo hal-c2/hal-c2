@@ -3,8 +3,6 @@
 //! took the place of as null, and the pool still moves its bodies after.
 
 use hal_c2_shell::qml::Roots;
-use std::sync::Arc;
-
 use ljos::prelude::{Atom, ObjectId, Value};
 
 use crate::Hub;
@@ -16,6 +14,12 @@ import HalC2.Bricks
 Item {
     width: 360
     height: 300
+
+    // What a hot reload leaves: the pool's slots, with one nothing took the
+    // place of as null.
+    function reloadLeavesANull() {
+        pool.slots = [null].concat(pool.slots);
+    }
 
     PanelBodies {
         id: pool
@@ -59,17 +63,12 @@ fn named(hub: &Hub, obj: ObjectId, name: &str) -> ObjectId {
 fn a_slot_a_reload_left_as_null_does_not_keep_bodies_from_moving() {
     let hub = Hub::new();
     let root = probe(&hub);
-    let (pool, slot) = (named(&hub, root, "pool"), named(&hub, root, "slot"));
+    let slot = named(&hub, root, "slot");
     let e = &hub.engine;
     let hosting = || e.read_by_name(slot, "hosting") == Value::Bool(true);
     assert!(hosting(), "the slot shows its tab before the reload");
 
-    let mut slots = vec![Value::Null];
-    if let Value::List(kept) = e.read_by_name(pool, "slots") {
-        slots.extend(kept.iter().cloned());
-    }
-    e.write_by_name(pool, "slots", Value::List(Arc::new(slots)))
-        .expect("the reload's slots");
+    crate::common::call(e, root, "reloadLeavesANull", &[]);
     e.write_by_name(slot, "tabId", Value::String(Atom::from("diff")))
         .expect("another tab");
     hub.advance(0);
