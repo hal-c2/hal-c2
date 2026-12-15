@@ -468,7 +468,6 @@ Feature: Codex
     And the new run is not left running
 
   # Upstream #25611: Codex ending a turn with serverOverloaded failed work that could resume.
-  @backlog
   Scenario: Codex reporting it is overloaded is retried in the same conversation
     Given a Codex turn is running
     When Codex ends the turn because its servers are overloaded
@@ -476,14 +475,12 @@ Feature: Codex
     And the run stays active while it waits
 
   # Upstream #25611: the retries wait 2 to 30 seconds, at most five of them.
-  @backlog
   Scenario: Codex overload retries give up after five attempts
     Given every Codex retry ends because its servers are overloaded
     Then the MC waits between 2 and 30 seconds before each retry
     And after five retries the run fails
 
   # Upstream #25611: Stop and steering reach the retried turn.
-  @backlog
   Scenario Outline: A Codex turn waiting to retry an overload still takes <action>
     Given a Codex turn is waiting to retry after Codex was overloaded
     When the user <does>
@@ -1832,7 +1829,7 @@ Feature: Codex
 
   # Upstream #33130: after its last reconnect Codex could send one more retry notice and then
   # nothing, so the turn and any task waiting on it ran forever.
-  @backlog @priority-high
+  @priority-high
   Scenario: A Codex turn that goes silent after a retry notice fails
     Given Codex said it is reconnecting after "429 Too Many Requests"
     When nothing more comes from Codex for ten minutes
@@ -1856,7 +1853,7 @@ Feature: Codex
 
   # Upstream #29224: retries while Codex waited for the network kept the earlier limit, so the row
   # read "Retrying provider (272/5)".
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex waiting for the network shows a retry count with no limit
     Given Codex reported "Reconnecting... 5/5"
     When Codex keeps reporting "Reconnecting... waiting for network"
@@ -1942,7 +1939,7 @@ Feature: Codex
 
   # Upstream #34871: a Codex turn refused by an org-managed requirements policy showed a generic
   # "retry" error instead of naming the rejected setting and advising a different access mode.
-  @backlog @mc @shared @plugin-codex @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-codex @priority-high
   Scenario: A Codex turn refused by a managed access policy explains why instead of saying retry
     Given a managed Codex policy forbids the thread's approval policy or sandbox mode
     When Codex refuses to start a turn with a constraint error for that setting
@@ -2055,7 +2052,7 @@ Feature: Codex
     Then the search is cancelled on success and otherwise shares the turn's failed or interrupted status
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @backlog @shared @plugin-cliproxyapi @priority-high
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @plugin-cliproxyapi @priority-high
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit
@@ -2112,7 +2109,6 @@ Feature: Codex
   # Upstream #30639: Codex terminal connection errors without an HTTP status (such as
   # responseStreamDisconnected, responseStreamConnectionFailed, or httpConnectionFailed) were
   # misclassified instead of recorded as transport errors.
-  @backlog
   Scenario: Codex terminal connection failures without an HTTP status preserve transport error classification
     Given a Codex turn fails with a structured connection error carrying no HTTP status
     When the turn ends with that error

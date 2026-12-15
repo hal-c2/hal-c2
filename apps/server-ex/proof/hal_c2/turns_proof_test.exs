@@ -80,6 +80,11 @@ defmodule HalC2.TurnsProofTest do
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
+      # An overloaded turn's retry comes due: it starts the next turn in the run the
+      # wait kept open, as a goal's next turn does, or, stale, changes nothing.
+      "HalC2.Codex.ThreadRuntime handle_info {:overload_retry, _}" => "finish",
+      # Codex silent after a retry notice: the run ends failed as a failed turn ends it.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_stall, _}" => "finish",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
