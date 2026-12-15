@@ -1942,13 +1942,19 @@ defmodule HalC2.Orchestration do
            %{"runId" => turn.ids.run},
            turn
          ) do
+      # A store that refuses this end too already has it waiting in the turn watch
+      # (`start_or_hand_over/3`), which records it once the store takes it.
       {:error, why} when why != "cancelled" ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
-          "class" => "unknown",
-          "code" => "thread_state_unreadable",
-          "message" => "The turn could not start: #{String.slice(why, 0, 3_000)}",
-          "retryable" => true
-        })
+        try do
+          HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+            "class" => "unknown",
+            "code" => "thread_state_unreadable",
+            "message" => "The turn could not start: #{String.slice(why, 0, 3_000)}",
+            "retryable" => true
+          })
+        rescue
+          HalC2.Streams.Unrecorded -> :ok
+        end
 
       _ ->
         :ok
