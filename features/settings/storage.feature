@@ -700,7 +700,7 @@ Feature: Storage cleanup
       When the user opens storage settings
       Then the user is asked to update that machine first
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A store with much space to reclaim suggests the doctor command
       Given the machine's store cannot give space back while running
       And it has 2.7 GiB it could reclaim
@@ -710,7 +710,7 @@ Feature: Storage cleanup
       And the user can dismiss the notice
 
     # Upstream #32941: reclaiming space needed quitting and running the doctor command by hand.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: Reclaiming a store's space from settings restarts its MC
       Given the machine's MC runs as a service and its store could reclaim 2.7 GiB
       When the user chooses to reclaim the space and confirms
@@ -719,7 +719,7 @@ Feature: Storage cleanup
 
     # Upstream #22575: with several machines connected the notice is one section, explained
     # once, with a row per machine.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: Several machines with space to reclaim share one notice
       Given "Office Mac" could reclaim 1.1 GiB and "Studio" 2.4 GiB
       When the user opens storage settings
@@ -735,7 +735,7 @@ Feature: Storage cleanup
       Then only "Studio" is listed
       And "Office Mac" stays hidden after HAL-C2 restarts
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario Outline: The reclaim notice is not shown
       Given <situation>
       When the user opens storage settings

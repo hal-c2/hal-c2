@@ -2,11 +2,12 @@
 // page over one machine or all of them. Other machines are environments the MC
 // is linked to, each with its own settings document.
 import { expect } from "bun:test";
+import type { StoreSpaceStatus } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import { ruleValue, STORAGE_RULES } from "../../../src/host/sections/storage.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
-import { settle } from "../world.ts";
+import { pressKey, settle } from "../world.ts";
 import {
   chooseRow,
   connected,
@@ -343,3 +344,179 @@ step(
     }
   },
 );
+
+// The store reclaim notice (upstream #32941, #22575): each machine's MC
+// publishes its store's status (`storeSpace`); dismissing and reclaiming are
+// its calls. The MC's own runs prove what reclaiming does; here it is asked.
+
+const GIB = 1024 ** 3;
+
+function storeStatus(reclaimable: number, store: string, canReclaim: boolean): StoreSpaceStatus {
+  return {
+    storeBytes: 4 * GIB,
+    reclaimableBytes: reclaimable * GIB,
+    givesSpaceBack: false,
+    suggestReclaim: reclaimable >= 1,
+    doctorCommand: `hal-c2-mc doctor --fix --store /${store}/hal-c2.sqlite`,
+    canReclaim,
+  };
+}
+
+/** Set a machine's store ("" is this one, others are linked) and tell whoever follows it. */
+function setStore(ctx: SettingsWorld, name: string, status: StoreSpaceStatus | null): void {
+  const settings = mc(ctx);
+  const key = name === "" ? "" : linkMachine(ctx, name).id;
+  if (!settings.storeSpace.has("") && key !== "") settings.storeSpace.set("", null);
+  settings.storeSpace.set(key, status);
+  settings.emitStoreSpace(key);
+  // The MC answers dismissals by publishing the store without its suggestion.
+  settings.on("server.dismissStoreReclaim", (_payload, environmentId) => {
+    const at = environmentId ?? "";
+    const current = settings.storeSpace.get(at) ?? null;
+    const next = current === null ? null : { ...current, suggestReclaim: false };
+    settings.storeSpace.set(at, next);
+    queueMicrotask(() => settings.emitStoreSpace(at));
+    return { status: next };
+  });
+  settings.on("server.reclaimStoreSpace", () => ({}));
+}
+
+const reclaimLabel = (ctx: SettingsWorld, size: string, name: string) =>
+  `${size} on ${name === "" ? fixture(ctx).local.label : name}`;
+
+const RECLAIM_NOTICE = "These databases still hold space freed by history cleanup.";
+
+step("the machine's store cannot give space back while running", (ctx: SettingsWorld) => {
+  setStore(ctx, "", storeStatus(0, "here", false));
+});
+
+step(/^it has ([\d.]+) GiB it could reclaim$/, (ctx: SettingsWorld, gib: string) => {
+  setStore(ctx, "", storeStatus(Number(gib), "here", false));
+});
+
+step(/^a notice offers to reclaim ([\d.]+) GiB$/, async (ctx: SettingsWorld, gib: string) => {
+  const text = words(pageText(ctx));
+  expect(text).toContain(RECLAIM_NOTICE);
+  expect(text).toContain(reclaimLabel(ctx, `${gib} GiB`, ""));
+  expect(await paneWords(ctx)).toContain(reclaimLabel(ctx, `${gib} GiB`, ""));
+});
+
+step(
+  "the user can copy the doctor command that targets that machine's data",
+  async (ctx: SettingsWorld) => {
+    const status = mc(ctx).storeSpace.get("")!;
+    const command = status.doctorCommand;
+    expect(words(pageText(ctx))).toContain(command);
+    await chooseRow(
+      ctx,
+      reclaimLabel(ctx, `${(status.reclaimableBytes / GIB).toFixed(1)} GiB`, ""),
+    );
+    expect(ctx.clipboard?.at(-1)).toBe(command);
+    expect(command).toContain("/here/");
+  },
+);
+
+step("the user can dismiss the notice", async (ctx: SettingsWorld) => {
+  await chooseRow(ctx, `Dismiss ${fixture(ctx).local.label}`);
+  await settle(ctx);
+  expect(mc(ctx).callsTo("server.dismissStoreReclaim")).toHaveLength(1);
+  expect(words(pageText(ctx))).not.toContain(RECLAIM_NOTICE);
+});
+
+step(
+  /^the machine's MC runs as a service and its store could reclaim ([\d.]+) GiB$/,
+  (ctx: SettingsWorld, gib: string) => {
+    setStore(ctx, "", storeStatus(Number(gib), "here", true));
+  },
+);
+
+step("the user chooses to reclaim the space and confirms", async (ctx: SettingsWorld) => {
+  await openStorage(ctx);
+  await chooseRow(ctx, `Reclaim on ${fixture(ctx).local.label}`);
+  // Reclaiming restarts the MC, so it asks first and says for how long.
+  expect(sectionState(ctx).confirm?.lines.join(" ")).toContain("offline for about 1 min");
+  expect(mc(ctx).callsTo("server.reclaimStoreSpace")).toEqual([]);
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
+
+step(
+  "the MC checks there is enough free disk, stops, repairs its store and starts again",
+  (ctx: SettingsWorld) => {
+    // The MC does the rest (its @mc run); here it is asked to, on this machine.
+    const calls = mc(ctx).callsTo("server.reclaimStoreSpace");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.environmentId).toBeUndefined();
+  },
+);
+
+step("a repair that fails says why in storage settings", async (ctx: SettingsWorld) => {
+  const failure =
+    "Another program kept the store open. Close other HAL-C2 commands on this machine, then try again.";
+  setStore(ctx, "", { ...storeStatus(2.7, "here", true), reclaimFailure: failure });
+  await settle(ctx);
+  expect(words(pageText(ctx))).toContain(failure);
+  expect(await paneWords(ctx)).toContain("Another program kept the store open.");
+});
+
+step(
+  /^"([^"]*)" could reclaim ([\d.]+) GiB and "([^"]*)" ([\d.]+) GiB$/,
+  (ctx: SettingsWorld, first: string, firstGib: string, second: string, secondGib: string) => {
+    setStore(ctx, first, storeStatus(Number(firstGib), first, true));
+    setStore(ctx, second, storeStatus(Number(secondGib), second, true));
+  },
+);
+
+step("one notice explains reclaiming space once", (ctx: SettingsWorld) => {
+  expect(words(pageText(ctx)).split(RECLAIM_NOTICE)).toHaveLength(2);
+});
+
+step(
+  /^it lists "([^"]*)" with ([\d.]+) GiB before "([^"]*)" with ([\d.]+) GiB$/,
+  (ctx: SettingsWorld, first: string, firstGib: string, second: string, secondGib: string) => {
+    const text = words(pageText(ctx));
+    const at = text.indexOf(`${firstGib} GiB on ${first}`);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(`${secondGib} GiB on ${second}`)).toBeGreaterThan(at);
+  },
+);
+
+step(
+  "each machine's row copies the doctor command for that machine",
+  async (ctx: SettingsWorld) => {
+    for (const [key, status] of mc(ctx).storeSpace) {
+      if (key === "" || !status?.suggestReclaim) continue;
+      const name = fixture(ctx).links.find((link) => link.id === key)!.label;
+      await chooseRow(ctx, `${(status.reclaimableBytes / GIB).toFixed(1)} GiB on ${name}`);
+      expect(ctx.clipboard?.at(-1)).toBe(status.doctorCommand);
+      expect(status.doctorCommand).toContain(`/${name}/`);
+    }
+  },
+);
+
+step("the machine's store has less than 1 GiB it could reclaim", (ctx: SettingsWorld) => {
+  setStore(ctx, "", storeStatus(0.6, "here", false));
+});
+
+step("the machine's store already gives space back while running", (ctx: SettingsWorld) => {
+  setStore(ctx, "", { ...storeStatus(0, "here", false), givesSpaceBack: true });
+});
+
+step("the MC runs from a dev checkout with its own dev store", (ctx: SettingsWorld) => {
+  // A dev store is not this MC's to reclaim: it publishes null.
+  setStore(ctx, "", null);
+});
+
+step("the user dismissed the notice", async (ctx: SettingsWorld) => {
+  setStore(ctx, "", storeStatus(2.7, "here", false));
+  await openStorage(ctx);
+  await chooseRow(ctx, `Dismiss ${fixture(ctx).local.label}`);
+  await settle(ctx);
+});
+
+step("no reclaim notice is shown", async (ctx: SettingsWorld) => {
+  // The page follows this machine's store, and it answered.
+  expect(mc(ctx).storeSpaceWatchers()).toContain("");
+  expect(words(pageText(ctx))).not.toContain(RECLAIM_NOTICE);
+  expect(await paneWords(ctx)).not.toContain("on This machine");
+});

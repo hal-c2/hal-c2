@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import { fakeClient } from "../../../features/support/fakeClient.ts";
 import { createHost } from "../host.ts";
+import { reclaimRows } from "./storage.ts";
 import type { TuiSettingsSectionState } from "../settingsSections.ts";
 
 function boot() {
@@ -64,5 +65,47 @@ describe("storage settings", () => {
     await host.settled();
     expect(document.settings.storageCleanup).toEqual({ logsAfterDays: null });
     host.destroy();
+  });
+});
+
+describe("reclaimRows", () => {
+  const GIB = 1024 ** 3;
+  const machine = (id: string) => ({
+    id,
+    label: id,
+    local: false,
+    online: true,
+    version: null,
+    capabilities: null,
+    host: null,
+    scopes: null,
+  });
+  const status = (free: number, suggest: boolean) => ({
+    storeBytes: 6 * GIB,
+    reclaimableBytes: free * GIB,
+    givesSpaceBack: false,
+    suggestReclaim: suggest,
+    doctorCommand: "hal-c2-mc doctor --fix",
+    canReclaim: true,
+  });
+
+  it("lists the suggested stores and failed reclaims, largest first", () => {
+    const rows = reclaimRows(
+      ["a", "b", "c", "d", "e"].map(machine),
+      new Map([
+        ["a", status(1.1, true)],
+        ["b", status(2.4, true)],
+        ["c", status(0.5, false)],
+        ["d", null],
+        ["e", { ...status(0, false), reclaimFailure: "Not enough free disk." }],
+      ]),
+    );
+    expect(rows.map((row) => [row.machine.id, row.size, row.failure])).toEqual([
+      ["b", "2.4 GiB", ""],
+      ["a", "1.1 GiB", ""],
+      ["e", "0.0 GiB", "Not enough free disk."],
+    ]);
+    // About a minute offline for every 2 GiB the store keeps.
+    expect(rows[0]!.offlineMinutes).toBe(2);
   });
 });

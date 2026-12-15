@@ -1,3 +1,5 @@
+import type { StoreSpaceStatus } from "@hal-c2/contracts";
+
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import {
   changeSettings,
@@ -96,6 +98,53 @@ export function sizeText(bytes: number): string {
   return unit === 0 ? `${bytes} B` : `${value.toFixed(1)} ${units[unit]}`;
 }
 
+const GIB = 1024 ** 3;
+
+/** One machine's row of the store reclaim notice. */
+export interface ReclaimRow {
+  readonly machine: Machine;
+  readonly reclaimable: number;
+  /** "2.7 GiB" */
+  readonly size: string;
+  readonly command: string;
+  readonly canReclaim: boolean;
+  /** About how many minutes its MC is away while it rewrites the store. */
+  readonly offlineMinutes: number;
+  readonly failure: string;
+}
+
+/**
+ * The reclaim notice's rows: the machines whose MC suggests reclaiming its
+ * store's space, or whose last reclaim failed, largest first (upstream #22575).
+ */
+export function reclaimRows(
+  machines: ReadonlyArray<Machine>,
+  statuses: ReadonlyMap<string, StoreSpaceStatus | null>,
+): ReclaimRow[] {
+  return machines
+    .flatMap((machine) => {
+      const status = statuses.get(machine.id);
+      const failure = status?.reclaimFailure ?? "";
+      if (!status || (!status.suggestReclaim && failure === "")) return [];
+      const live = Math.max(0, status.storeBytes - status.reclaimableBytes);
+      return [
+        {
+          machine,
+          reclaimable: status.reclaimableBytes,
+          size: `${(status.reclaimableBytes / GIB).toFixed(1)} GiB`,
+          command: status.doctorCommand,
+          canReclaim: status.canReclaim,
+          offlineMinutes: Math.max(1, Math.ceil(live / GIB / 2)),
+          failure,
+        },
+      ];
+    })
+    .sort((a, b) => b.reclaimable - a.reclaimable);
+}
+
+const RECLAIM_NOTICE =
+  "These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it, or reclaim it from here: the MC stops, rebuilds its database, and starts again.";
+
 const UPDATE_NOTICE =
   "Update the selected environments to use storage cleanup, or choose a machine that supports it.";
 
@@ -142,6 +191,105 @@ export function storageSection(host: SectionHost): SettingsSection {
   /** Delete now's run, one per machine in scope when it was chosen; null before. */
   let lastRun: LastRun[] | null = null;
   const running = () => lastRun?.some((run) => run.entries === null && run.error === null) ?? false;
+  /** Each machine's store, followed while the page is open (`storeSpace`). */
+  const stores = new Map<string, StoreSpaceStatus | null>();
+  const following = new Map<string, () => void>();
+  /** Machines whose dismiss or reclaim call is under way. */
+  const busy = new Set<string>();
+
+  /** Follow every machine's store, and stop following the ones gone. */
+  const follow = () => {
+    for (const [id, stop] of following) {
+      if (machines.some((machine) => machine.id === id)) continue;
+      stop();
+      following.delete(id);
+      stores.delete(id);
+    }
+    for (const machine of machines) {
+      if (following.has(machine.id)) continue;
+      following.set(
+        machine.id,
+        client.subscribeStoreSpace((status) => {
+          stores.set(machine.id, status);
+          host.refresh();
+        }, environmentOf(machine)),
+      );
+    }
+  };
+  const unfollow = () => {
+    for (const stop of following.values()) stop();
+    following.clear();
+    stores.clear();
+    busy.clear();
+  };
+
+  /** Dismiss or reclaim on one machine; the store's next status shows the outcome. */
+  const reclaimCall = (machine: Machine, method: string, failed: string) => {
+    if (busy.has(machine.id)) return;
+    busy.add(machine.id);
+    host.refresh();
+    void host.track(
+      client.mcCall(method, {}, environmentOf(machine)).then(
+        () => {
+          busy.delete(machine.id);
+          host.refresh();
+        },
+        (cause: unknown) => {
+          busy.delete(machine.id);
+          host.status(`${failed}: ${errorText(cause)}`, "error");
+          host.refresh();
+        },
+      ),
+    );
+  };
+
+  const reclaimItems = (): SectionItem[] => {
+    const rows = reclaimRows(machines, stores);
+    if (rows.length === 0) return [];
+    const items: SectionItem[] = [{ kind: "note", text: RECLAIM_NOTICE, tone: "warning" }];
+    for (const row of rows) {
+      const { machine } = row;
+      const working = busy.has(machine.id);
+      items.push({
+        kind: "row",
+        id: `reclaim-copy-${machine.id}`,
+        label: `${row.size} on ${machine.label}`,
+        value: "copy the command",
+        tone: "warning",
+        run: () => {
+          if (host.copyToClipboard(row.command)) host.status("Command copied.", "success");
+          else host.status("Could not reach the clipboard", "error");
+        },
+      });
+      items.push({ kind: "note", text: row.command, tone: "dim", indent: 2 });
+      if (row.failure !== "")
+        items.push({ kind: "note", text: row.failure, tone: "error", indent: 2 });
+      if (row.canReclaim) {
+        items.push({
+          kind: "row",
+          id: `reclaim-run-${machine.id}`,
+          label: `  Reclaim on ${machine.label}`,
+          value: working ? "working…" : "restarts its MC",
+          tone: "dim",
+          run: () =>
+            host.confirm(
+              `Reclaim ${row.size} on ${machine.label}? Its MC stops, rebuilds its database, and starts again. It is offline for about ${row.offlineMinutes} min. Running agents stop when it restarts.`,
+              () => reclaimCall(machine, "server.reclaimStoreSpace", "Could not reclaim space"),
+            ),
+        });
+      }
+      items.push({
+        kind: "row",
+        id: `reclaim-dismiss-${machine.id}`,
+        label: `  Dismiss ${machine.label}`,
+        value: working ? "working…" : "hide this suggestion",
+        tone: "dim",
+        run: () => reclaimCall(machine, "server.dismissStoreReclaim", "Could not dismiss"),
+      });
+    }
+    items.push({ kind: "blank" });
+    return items;
+  };
 
   const targets = () =>
     scope === null ? machines : machines.filter((machine) => machine.id === scope);
@@ -155,6 +303,7 @@ export function storageSection(host: SectionHost): SettingsSection {
       readMachines(client).then(async (next) => {
         if (asked !== generation) return;
         machines = next;
+        follow();
         if (!scopeChosen) scope = next.find((machine) => machine.local)?.id ?? null;
         error = null;
         await Promise.all(
@@ -254,7 +403,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         id: "section.storage",
         title: "Storage",
         keywords:
-          "settings cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder",
+          "settings cleanup worktrees disk logs artifacts delete temporary files tmp tmpdir folder reclaim database doctor",
         action: "section.open",
         payload: { id: "storage" },
       },
@@ -266,10 +415,12 @@ export function storageSection(host: SectionHost): SettingsSection {
       scopeChosen = false;
       failed = [];
       lastRun = null;
+      unfollow();
       load();
     },
     close: () => {
       generation += 1;
+      unfollow();
     },
     page: () => {
       const items: SectionItem[] = [];
@@ -289,6 +440,7 @@ export function storageSection(host: SectionHost): SettingsSection {
         });
         items.push({ kind: "blank" });
       }
+      items.push(...reclaimItems());
       if (loading && machines.length === 0) {
         items.push({ kind: "note", text: "Reading storage settings…" });
         return { title: "storage", items };

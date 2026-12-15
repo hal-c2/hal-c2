@@ -90,6 +90,7 @@ import {
   type PreviewAutomationHost,
   type McSettingsDocument,
   type OrchestrationV2ShellStreamItem,
+  type StoreSpaceStatus,
 } from "@hal-c2/contracts";
 import {
   compileResolvedKeybindingsConfig,
@@ -585,6 +586,12 @@ export function makeV3Session(input: {
         { type: "stream", mc, stream },
         entityStreamFrame,
         (frame) => new ClusterRpcError(String(frame.reason ?? "The stream is unavailable."), frame),
+      );
+
+    // The MC's store size and the space it could reclaim (Settings → Storage).
+    const subscribeStoreSpace = () =>
+      shapeStream(socket, { type: "storeSpace", mc }, (frame) =>
+        frame.t === "storeSpace" ? [(frame.status ?? null) as StoreSpaceStatus | null] : [],
       );
 
     // Asks the MC for the turns before the open thread's window. They arrive as
@@ -1705,6 +1712,7 @@ export function makeV3Session(input: {
         }),
       mcMembers,
       subscribeStream,
+      subscribeStoreSpace,
     } satisfies RpcSession;
   });
 }
