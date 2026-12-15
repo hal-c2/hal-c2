@@ -212,7 +212,11 @@ defmodule HalC2.Application do
         :ok
 
       {:error, :held} ->
-        IO.puts(:stderr, "Another MC is already running on #{HalC2.Paths.data_dir()}.")
+        IO.puts(
+          :stderr,
+          "Another MC, or the doctor repairing its store, is using #{HalC2.Paths.data_dir()}."
+        )
+
         System.halt(@home_in_use)
     end
   end

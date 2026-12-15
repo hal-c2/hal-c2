@@ -10,7 +10,8 @@ defmodule HalC2.Doctor do
   starts it again afterwards. It changes nothing while anything else has the store
   open: it takes the home's lock
   (`HalC2.HomeLock`), so no MC starts on it meanwhile, and refuses if another
-  connection to the store is open, an MC on the same files included.
+  connection to the store is open, an MC on the same files included. Refused because an
+  MC holds the home, it names that MC from its runtime record (`HalC2.RuntimeRecord`).
 
   Flags: `--fix` makes every recommended repair; `--dry-run` lists them and changes
   nothing, with `--fix` too. With neither, a terminal asks which to make, the
@@ -18,7 +19,7 @@ defmodule HalC2.Doctor do
   """
 
   alias Exqlite.Sqlite3
-  alias HalC2.{HomeLock, Store}
+  alias HalC2.{HomeLock, RuntimeRecord, Store}
   alias HalC2.Projection.Check
   alias HalC2.Store.Compaction
 
@@ -46,7 +47,8 @@ defmodule HalC2.Doctor do
 
   @doc """
   Runs the doctor as `{:ok, report}` or `{:error, message}`. Options: `:path` the store
-  (this home's by default), `:lock` the home's lock, `:tty?` whether to ask, and
+  (this home's by default), `:lock` the home's lock, `:record` the home's runtime record
+  (this home's when `:path` is not given), `:tty?` whether to ask, and
   `:choose`, given the repairs and returning those to make (it asks on the terminal by
   default).
   """
@@ -54,6 +56,7 @@ defmodule HalC2.Doctor do
   def command(args, opts \\ []) do
     path = Keyword.get_lazy(opts, :path, &Store.home_path/0)
     lock = Keyword.get(opts, :lock, HomeLock.path(Path.dirname(path)))
+    record = Keyword.get(opts, :record, if(!opts[:path], do: RuntimeRecord.path()))
 
     with {:ok, mode} <- mode(args, Keyword.get(opts, :tty?, false)),
          true <- File.exists?(path) || {:ok, "No store at #{path}"} do
@@ -61,7 +64,7 @@ defmodule HalC2.Doctor do
       pause = if mode == :list, do: & &1.(), else: &HalC2.Service.paused/1
 
       case pause.(fn -> HomeLock.with_lock(lock, fn -> doctor(path, mode, opts) end) end) do
-        {:error, :held} -> {:error, open(path)}
+        {:error, :held} -> {:error, held(path, record)}
         result -> result
       end
     else
@@ -109,6 +112,26 @@ defmodule HalC2.Doctor do
     do:
       "The store at #{path} is open: stop the MC, or whatever else has it open, " <>
         "and run the doctor again. Nothing was changed."
+
+  # The home's lock is taken: by a live MC its runtime record names, or by something that
+  # leaves none (another repair, an MC still starting).
+  defp held(path, record) do
+    case record && live(record) do
+      %{"pid" => pid, "origin" => origin} ->
+        "The store at #{path} belongs to the MC running as process #{pid} (#{origin}): " <>
+          "stop it, or the desktop app or background service that started it, " <>
+          "and run the doctor again. Nothing was changed."
+
+      nil ->
+        open(path)
+    end
+  end
+
+  defp live(record) do
+    RuntimeRecord.live(record)
+  rescue
+    RuntimeRecord.Unreadable -> nil
+  end
 
   # Another connection to a store in WAL mode holds a lock on it that an exclusive
   # connection cannot get past, whether or not it is reading.
@@ -218,16 +241,16 @@ defmodule HalC2.Doctor do
     chosen = MapSet.new(repairs, & &1.id)
     size = size(path)
 
-    {:ok, store} = Store.start_link(path: path)
+    {:ok, store} = Store.start_link(path: path, name: nil)
 
     lines =
       try do
         problems = Check.run(path)
 
         rebuilt =
-          if :rebuild in chosen, do: Check.rebuild(Store, Check.streams(problems)), else: []
+          if :rebuild in chosen, do: Check.rebuild(store, Check.streams(problems)), else: []
 
-        report = if :compact in chosen, do: Compaction.run(Store, all: true)
+        report = if :compact in chosen, do: Compaction.run(store, all: true)
         again = Check.run(path)
 
         [

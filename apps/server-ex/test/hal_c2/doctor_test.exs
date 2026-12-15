@@ -55,4 +55,41 @@ defmodule HalC2.DoctorTest do
     # Let go, the home is the doctor's.
     assert {:ok, _} = Doctor.command(["--fix"], path: path, lock: lock)
   end
+
+  test "refused by a live MC, it names that MC's process", %{tmp_dir: dir} do
+    path = store(dir)
+    lock = Path.join(dir, "mc.lock")
+    record = Path.join(dir, "server-runtime.json")
+    pid = String.to_integer(System.pid())
+    File.write!(record, JSON.encode!(%{"pid" => pid, "origin" => "http://127.0.0.1:3773"}))
+    {:ok, holder} = Sqlite3.open(lock)
+    :ok = Sqlite3.execute(holder, "BEGIN EXCLUSIVE")
+
+    try do
+      assert {:error, message} = Doctor.command(["--fix"], path: path, lock: lock, record: record)
+      assert message =~ "process #{pid} (http://127.0.0.1:3773)"
+      assert message =~ "Nothing was changed"
+    after
+      Sqlite3.close(holder)
+    end
+  end
+
+  test "an MC starting while it repairs is refused the home, which is free after", %{tmp_dir: dir} do
+    path = store(dir)
+    lock = Path.join(dir, "mc.lock")
+
+    choose = fn repairs ->
+      send(self(), {:start, HalC2.HomeLock.acquire(path: lock)})
+      repairs
+    end
+
+    # A store made before the MC gave space back as it ran has a shrink to make.
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "PRAGMA auto_vacuum = NONE; VACUUM")
+    Sqlite3.close(db)
+
+    assert {:ok, _} = Doctor.command([], path: path, lock: lock, tty?: true, choose: choose)
+    assert_received {:start, {:error, :held}}
+    assert HalC2.HomeLock.with_lock(lock, fn -> :free end) == :free
+  end
 end
