@@ -295,18 +295,12 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.step(
-        "the footer's Settings button opens settings",
-        |world, _, _| {
-            if cfg!(target_os = "macos") {
-                return Ok(());
-            }
-            let brick = brick::shown(world)?;
-            brick.click(world, "footerSettingsButton")?;
-            world.wait_for_with(
-                |w| at(&w.state("route"), "kind") == "settings",
-                |w| format!("the route is {}", show(&w.state("route"))),
-            )
-        },
-    );
+    steps.step("the user opens settings from the sidebar", |world, _, _| {
+        // From the footer; on macOS, which has none, from the More menu.
+        if cfg!(target_os = "macos") {
+            let brick = open_more_menu(world)?;
+            return brick.click(world, "settingsMenuItem");
+        }
+        brick::shown(world)?.click(world, "footerSettingsButton")
+    });
 }

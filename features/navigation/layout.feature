@@ -112,7 +112,8 @@ Feature: Layout: sidebar, header, right panel and drawer
     Scenario: Off macOS the sidebar's footer keeps settings and the app's pages
       When the user looks at the sidebar's footer
       Then its footer offers Settings, Pull requests, Usage, Space and Flows
-      And the footer's Settings button opens settings
+      When the user opens settings from the sidebar
+      Then settings open
 
     @desktop
     Scenario: The sidebar snaps rather than animating its width
