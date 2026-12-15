@@ -2011,7 +2011,7 @@ Feature: Codex
   # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
   # starts a turn with no input on the saved Codex thread (hal-c2/hal-c2#2713); the
   # other providers resume only a message they never sent.
-  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
     Then Codex continues its saved session with an empty prompt

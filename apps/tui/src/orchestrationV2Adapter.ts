@@ -640,6 +640,15 @@ export interface TuiThreadExtras {
    * it, provider wakes included: it starts again on `queue.resume` or the user's next message.
    */
   readonly queueHeld?: true;
+  /**
+   * The thread's latest run, stopped with nothing running after it: `run.resume` continues
+   * it. `accepted` when its provider had taken the message up (a resume then sends none).
+   */
+  readonly stoppedRun?: {
+    readonly runId: string;
+    readonly instanceId: string;
+    readonly accepted: boolean;
+  };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
 }
@@ -711,7 +720,9 @@ function storedNotice(
 
 // A thread stored before the MC put the notification on them has only the older marks:
 // the delegated task a result delivers, and `providerWake` on the provider's own wake-up.
+// A resume with nothing new to say (`run.resume`) shows as the MC's notice of it.
 const isConversation = (message: ProjectedMessage) =>
+  !(message.manualContinuationOfRunId != null && message.text === "") &&
   message.notification == null &&
   message.delegatedCompletion == null &&
   message.providerWake !== true &&
@@ -755,6 +766,23 @@ function storedNoticeActivities(
     );
     return activity === null ? [] : [activity];
   });
+}
+
+function stoppedRun(
+  projection: OrchestrationV2ThreadProjection,
+): Pick<TuiThreadExtras, "stoppedRun"> {
+  const latest = projection.runs.reduce<(typeof projection.runs)[number] | undefined>(
+    (last, run) => (last === undefined || run.ordinal > last.ordinal ? run : last),
+    undefined,
+  );
+  if (latest?.status !== "interrupted") return {};
+  return {
+    stoppedRun: {
+      runId: latest.id,
+      instanceId: latest.providerInstanceId,
+      accepted: latest.startedAt !== null,
+    },
+  };
 }
 
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
@@ -966,6 +994,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...([...queuedRuns.values()].some((run) => run.queueHeld === true)
       ? { queueHeld: true as const }
       : {}),
+    ...stoppedRun(projection),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"
         ? []

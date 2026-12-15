@@ -972,6 +972,17 @@ export const resumeThreadQueue = Effect.fn("EnvironmentCommands.resumeThreadQueu
   });
 });
 
+/** Continues the thread's stopped latest run without a new message (`run.resume`). */
+export const resumeThreadRun = Effect.fn("EnvironmentCommands.resumeThreadRun")(function* (
+  input: ThreadCommandInput,
+) {
+  return yield* dispatch({
+    type: "run.resume",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+  });
+});
+
 export const reorderQueuedRun = Effect.fn("EnvironmentCommands.reorderQueuedRun")(function* (
   input: ReorderQueuedRunInput,
 ) {

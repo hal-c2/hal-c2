@@ -836,6 +836,12 @@ defmodule HalC2.Steps.Providers.CodexSession do
     messages = context |> World.stream("Resumed") |> StreamState.list("message")
     shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
     assert shown == ["wait for it"]
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed the stopped turn")
+           )
+
     context
   end
 

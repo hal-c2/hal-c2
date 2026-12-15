@@ -4572,6 +4572,31 @@ defmodule HalC2.Orchestration do
     )
   end
 
+  # A resume with nothing new to say (`run.resume`) is shown as the resume it is.
+  defp message_item(
+         ids,
+         message_id,
+         ordinal,
+         at,
+         %{"manualContinuationOfRunId" => run, "text" => ""},
+         _
+       )
+       when is_binary(run) do
+    Entities.turn_item(
+      ids,
+      "turn-item:user:#{message_id}",
+      "notification",
+      ordinal,
+      "completed",
+      at,
+      %{
+        "source" => %{"kind" => "resume", "runId" => run},
+        "outcome" => "updated",
+        "summary" => "Resumed the stopped turn"
+      }
+    )
+  end
+
   defp message_item(ids, message_id, ordinal, at, message, intent) do
     Entities.turn_item(
       ids,

@@ -913,6 +913,11 @@ export const OrchestrationV2Notification = Schema.Struct({
       nativeRef: Schema.optional(OrchestrationV2ProviderRef),
     }),
     Schema.Struct({
+      // The user resumed this stopped run with nothing new to say (`run.resume`).
+      kind: Schema.Literal("resume"),
+      runId: RunId,
+    }),
+    Schema.Struct({
       kind: Schema.Literal("pull_request"),
       // Link keys (`host/repository#number`) of the pull requests that changed.
       pullRequests: Schema.Array(TrimmedNonEmptyString),
