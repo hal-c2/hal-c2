@@ -595,8 +595,14 @@ defmodule HalC2.Orchestration do
       # The run takes this end, whatever its killed runtime would read as (`TurnWatch`).
       HalC2.Orchestration.TurnWatch.ending(run_id, {"interrupted", nil, at})
       HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
-      programs = HalC2.Subprocess.programs(thread_id)
+      plugin_runtime = plugin_runtime(thread_id, run_id)
+
+      programs =
+        HalC2.Subprocess.programs(thread_id) ++
+          if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+
       kill_runtimes(thread_id)
+      if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
       :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
@@ -1734,18 +1740,40 @@ defmodule HalC2.Orchestration do
   defp kill_runtimes(thread_id) do
     for registry <- @session_registries,
         Process.whereis(registry) != nil,
-        {pid, _} <- Registry.lookup(registry, thread_id) do
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-
-      receive do
-        {:DOWN, ^ref, :process, ^pid, _} -> :ok
-      after
-        5_000 -> Process.demonitor(ref, [:flush])
-      end
-    end
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: kill_process(pid)
 
     :ok
+  end
+
+  defp kill_process(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      5_000 -> Process.demonitor(ref, [:flush])
+    end
+  end
+
+  # A provider plugin's own runtime for run `run_id` (`HalC2.Plugins.ProviderAdapter`):
+  # the process under the plugin's sessions supervisor that the run's driver runs in
+  # (`HalC2.Plugins.Run.session_root/1`), the built-in runtimes' included. Nil for one
+  # that also drives another thread's running turn: a shared process stays.
+  defp plugin_runtime(thread_id, run_id) do
+    drivers = HalC2.Orchestration.TurnWatch.drivers()
+
+    with {_, _, driver} <- List.keyfind(drivers, run_id, 0),
+         root when is_pid(root) <- HalC2.Plugins.Run.session_root(driver),
+         false <-
+           Enum.any?(drivers, fn {_, other, pid} ->
+             other != thread_id and HalC2.Plugins.Run.session_root(pid) == root
+           end) do
+      root
+    else
+      _ -> nil
+    end
   end
 
   # Each runtime stops if it is idle. The thread was idle when its caller looked, but a

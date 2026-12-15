@@ -100,13 +100,19 @@ defmodule HalC2.Subprocess do
 
       true ->
         with {:ok, sub} <- start_owned(cmd, opts) do
-          if is_binary(durable), do: owned_by(durable, sub)
+          cond do
+            is_binary(durable) -> owned_by(durable, sub)
+            HalC2.Plugins.Run.session_root(self()) -> owned_by(:program, sub)
+            true -> :ok
+          end
+
           {:ok, sub}
         end
     end
   end
 
-  # The owner (this process) lists the program under its thread until it goes.
+  # The owner (this process) lists the program under its thread until it goes; a
+  # provider plugin's runtime (`programs_under/1`) lists one that names none as `:program`.
   defp owned_by(thread_id, sub) do
     Registry.register(@threads, thread_id, %{pid: os_pid(sub), scope: sub.scope})
   rescue
@@ -135,6 +141,30 @@ defmodule HalC2.Subprocess do
     for {_owner, program} <- Registry.lookup(@threads, thread_id), do: program
   rescue
     ArgumentError -> []
+  end
+
+  @doc """
+  The programs this MC owns that `root` or a process it started runs (by their
+  `$ancestors` and `$callers`), as `%{pid, scope}`: a provider plugin's runtime, whose
+  programs need not name their thread, for Force stop (`kill_thread/2`).
+  """
+  def programs_under(root) when is_pid(root) do
+    for {owner, program} <-
+          Registry.select(@threads, [{{:_, :"$1", :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+        owner == root or root in lineage(owner),
+        do: program
+  rescue
+    ArgumentError -> []
+  end
+
+  defp lineage(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dict} ->
+        List.wrap(dict[:"$ancestors"]) ++ List.wrap(dict[:"$callers"])
+
+      nil ->
+        []
+    end
   end
 
   defp contained(cmd, opts, nil), do: {cmd, opts}

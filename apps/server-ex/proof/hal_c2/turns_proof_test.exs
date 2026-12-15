@@ -118,6 +118,10 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.checkpointed/4" => "finish"
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.drivers/0" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Orchestration.TurnWatch handle_call :drivers" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>

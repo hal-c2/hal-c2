@@ -106,6 +106,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call _" => ~w(take hold refuse-start interrupt-driven)
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.drivers/0" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Orchestration.TurnWatch handle_call :drivers" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.TurnWatch.ending/2" => @partway,
