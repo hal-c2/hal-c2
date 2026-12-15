@@ -513,7 +513,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
         {:error, message} ->
           {:error, "orchestration_error",
-           "Unable to create thread #{index + 1}: #{if is_binary(message), do: message, else: inspect(message)}"}
+           "Unable to create thread #{index + 1}: #{refusal(message)}"}
       end
     end
   end
@@ -850,4 +850,9 @@ defmodule HalC2.Mcp.Tools.Threads do
     do:
       {:error, "invalid_request",
        "threads must hold between 1 and #{@max_batch_threads} threads."}
+
+  # The orchestrator's own reason, as a client would show it (upstream #36083).
+  defp refusal(%{"message" => message}) when is_binary(message), do: message
+  defp refusal(message) when is_binary(message), do: message
+  defp refusal(other), do: inspect(other)
 end

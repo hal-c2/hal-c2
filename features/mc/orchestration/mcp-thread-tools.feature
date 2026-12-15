@@ -189,13 +189,20 @@ Feature: Agents working with threads through MCP tools
     Then it fails with code "thread_not_sendable"
 
   # Upstream #21027: a send the orchestrator refuses reports the orchestrator's reason, the one
-  # a client would show, instead of a generic dispatch failure.
-  @backlog @mc
+  # a client would show, instead of a generic dispatch failure. Upstream's example, a restart of
+  # a turn whose provider session is gone, is not refused by the MC: it starts afresh (below).
+  @mc
   Scenario: A send the orchestrator refuses says why
-    Given "t2" has a turn running whose provider session is gone
+    Given "t2" has a turn running that the user is stopping and the provider has not stopped yet
     When the agent of "caller" sends a message to "t2" in mode "restart"
     Then it fails with the orchestrator's reason for refusing it
     And not only with the name of the command that failed
+
+  @mc
+  Scenario: Restarting a turn whose provider session is gone starts a new turn
+    Given "t2" has a turn running whose provider session is gone
+    When the agent of "caller" sends a message to "t2" in mode "restart"
+    Then the turn without a session is interrupted and the message starts a new one
 
   @mc
   Scenario: An archived thread cannot be messaged
@@ -960,35 +967,35 @@ Feature: Agents working with threads through MCP tools
     Then the request succeeds with a limit of 100 and more threads can be read on subsequent pages
 
   # Upstream #36251: a send that needs an unrecoverable worktree fails before launch.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A send that needs an unrecoverable worktree fails before launch
     Given an idle thread whose missing worktree cannot be recreated
-    When an agent sends it a new message
+    When an agent messages it to start a new turn
     Then the send reports the restore failure and no turn starts
 
   # Upstream #36251: steering a live turn needs no worktree restore.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Steering a live turn needs no worktree restore
     Given a thread still running after its worktree disappeared
     When an agent steers that turn
     Then the running provider receives the message even if the checkout cannot be recreated
 
   # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
-  @backlog @mc
+  @mc
   Scenario: A failed steer explains how to continue a finished thread
     Given a delegated thread has finished
     When the parent tries to steer or restart it
     Then the refusal explains that "auto" or "queue" starts another turn
 
   # Upstream #31908: send errors now suggest a usable mode or the exact delegated thread id.
-  @backlog @mc
+  @mc
   Scenario: A mistyped delegated thread identifier suggests a live match
     Given a delegated thread exists with escaped colons in its command identifier
-    When an agent sends to the unescaped identifier
+    When an agent messages the unescaped identifier
     Then the refusal suggests the exact stored identifier without sending anything
 
   # Upstream #36934: send and interrupt refusals distinguish the target permissions from the caller’s.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A cross-thread permission refusal explains the way forward
     Given a target thread has broader permissions than the calling agent
     When the agent tries to send to or interrupt that thread
@@ -1048,11 +1055,20 @@ Feature: Agents working with threads through MCP tools
 
   # Upstream #36083: when the orchestrator refused delegate_task, hal_c2_thread_interrupt,
   # task_cancel or create_threads, the MCP tool returned only a generic outer dispatch error.
-  @backlog @mc
-  Scenario: MCP orchestration tools report why the orchestrator refused a command
-    Given the orchestrator refuses a "delegate_task", "hal_c2_thread_interrupt", "task_cancel" or "create_threads" command with a specific reason
-    When an MCP client invokes that tool
-    Then the tool error surfaces the orchestrator's refusal reason instead of only a generic dispatch failure
+  # task_cancel cancels the task either way, so its reply carries the reason the child's stop
+  # was refused as interruptFailed.
+  @mc
+  Scenario Outline: MCP orchestration tools report why the orchestrator refused a command
+    Given the orchestrator refuses the agent's "<tool>" with a reason of its own
+    When the agent of "caller" calls "<tool>"
+    Then the reply carries the orchestrator's own reason, not only a generic dispatch failure
+
+    Examples:
+      | tool                    |
+      | delegate_task           |
+      | hal_c2_thread_interrupt |
+      | task_cancel             |
+      | create_threads          |
 
   # Upstream #36961: thread list included threads delegated from a linked environment alongside
   # ordinary user threads.
