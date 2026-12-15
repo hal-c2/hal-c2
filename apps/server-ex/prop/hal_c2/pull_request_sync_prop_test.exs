@@ -18,7 +18,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   - a read elsewhere that saw a linked pull request in another state than its link
     shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
   - a link showing a merged pull request stays merged, whatever a later read answers;
-    a link made later shows what the host answers then.
+    a link made later shows what the host answers then;
+  - a thread whose stored links gain one that is not an object (hal-c2#2581) keeps
+    its other links in the sweep, and no sweep fails over it.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -97,7 +99,8 @@ defmodule HalC2.PullRequestSyncPropTest do
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
-      {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}}
+      {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
+      {1, {:call, __MODULE__, :damage, [oneof(@threads)]}}
     ])
   end
 
@@ -130,6 +133,9 @@ defmodule HalC2.PullRequestSyncPropTest do
     do: %{state | read: Map.new(state.read, fn {n, _} -> {n, :stale} end)}
 
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | read: %{}}
+
+  # A link that is not an object leaves the thread's other links as they were.
+  def next_state(state, _result, {:call, _, :damage, [_thread]}), do: state
 
   def next_state(state, _result, {:call, _, :settle, [thread]}),
     do: %{state | settled: MapSet.put(state.settled, thread)}
@@ -272,6 +278,25 @@ defmodule HalC2.PullRequestSyncPropTest do
   def unsettle(thread) do
     asked(fn ->
       {:ok, _} = dispatch(thread, %{"type" => "thread.unsettle"})
+      settle()
+    end)
+  end
+
+  # The thread's stored links gain one that is not an object, as a damaged record
+  # carries (hal-c2#2581); its row counts it as left out.
+  def damage(thread) do
+    ensure_thread(thread)
+    settle()
+
+    asked(fn ->
+      stored = HalC2.StreamState.get(HalC2.Streams.state(thread), "thread")[thread]
+      links = HalC2.Projection.PullRequests.stored(stored)
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread, :thread, [
+          {"thread", thread, %{"s" => %{"pullRequests" => links ++ [7]}}}
+        ])
+
       settle()
     end)
   end

@@ -100,6 +100,11 @@ defmodule HalC2.PullRequests.Discovery do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # A process from before the retry set (#2634) had no undecided threads to keep. The
+  # store is not read here: it may be suspended in the same release upgrade.
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :retry, MapSet.new())}
+
   defp sweep_unless_no_auto(state, backfill?) do
     if Application.get_env(:hal_c2, :auto_actions, true),
       do: synchronize(state, nil, backfill?),

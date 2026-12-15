@@ -363,6 +363,21 @@ defmodule HalC2.PullRequestSyncTest do
   end
 
   # hal-c2#2640: the mark that brings the settled thread back lived only in memory.
+  # A release upgrade from before the retry set (#2634) takes the running process
+  # through `code_change/3`, as the release handler does.
+  test "a discovery upgraded from before its retry set starts one and still sweeps" do
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+
+    :ok = :sys.suspend(Discovery)
+    :sys.replace_state(Discovery, &Map.delete(&1, :retry))
+    :ok = :sys.change_code(Discovery, Discovery, nil, nil)
+    :ok = :sys.resume(Discovery)
+
+    assert :sys.get_state(Discovery).retry == MapSet.new()
+    assert :ok = Discovery.sweep()
+  end
+
   test "a settled thread discovery could not decide is decided after a restart",
        %{dir: dir, root: root} do
     clock = :atomics.new(1, [])
@@ -554,6 +569,36 @@ defmodule HalC2.PullRequestSyncTest do
              Enum.find(pull_requests(id), &(&1["number"] == 1))
 
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
+  end
+
+  # hal-c2#2581: the row counts an unreadable link as left out, and reading the
+  # thread's every link raised in Sync.
+  test "a thread with an unreadable link still syncs the links its row carries", %{dir: dir} do
+    id = thread!("t-damaged")
+    {:ok, _} = link(id, 1, "manual")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"thread", id, %{"s" => %{"pullRequests" => thread(id)["pullRequests"] ++ [7]}}}
+        ])
+
+      await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    end)
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+
+    # The cast, then the read it queues.
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert Process.alive?(pid)
   end
 
   test "a left-out link whose stack the host could not read is read again by the next sweep",

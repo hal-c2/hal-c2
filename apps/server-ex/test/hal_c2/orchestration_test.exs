@@ -5553,6 +5553,24 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    # hal-c2#2581: the fork muted each stored link, and a link that is not an object
+    # crashed it.
+    test "a fork of a thread with an unreadable link copies the links that are objects" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      link = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+
+      {:ok, _} =
+        HalC2.Streams.commit(source_id, :thread, [
+          {"thread", source_id, %{"s" => %{"pullRequests" => [link, "unreadable"]}}}
+        ])
+
+      fork_id = ExUnit.CaptureLog.with_log(fn -> fork(source_id, run["id"]) end) |> elem(0)
+
+      assert [%{"number" => 7, "notify" => []}] =
+               StreamState.get(current(fork_id), "thread")[fork_id]["pullRequests"]
+    end
+
     test "a fork's first turn does not replace the reply it inherited" do
       source_id = launch("say source answer")
       [run] = runs(await_statuses(source_id, ["completed"]))
