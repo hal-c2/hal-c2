@@ -51,6 +51,9 @@ server, and restart the MC.
   (`gh`'s on GitHub, `fj`'s or `tea`'s on Forgejo), adding a label
   (`agent-review` by default), or commenting a command (`/review` by default).
 
+Each watched repository can make its own choice under **When a review starts
+for** that repository; **As above** follows the choice for every repository.
+
 The plugin looks for pull requests every five minutes, or as often as you set,
 down to once a minute; **Look now** on the page looks at once. When the host
 limits its requests, the next look waits twice as long, up to eight times the

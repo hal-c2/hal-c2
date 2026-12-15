@@ -167,6 +167,7 @@ defmodule HalC2Plugins.CodeReview do
   def validate_settings(settings) do
     repos = settings["repositories"] || []
     by_repo = settings["publishingByRepository"] || %{}
+    activation_by_repo = settings["activationByRepository"] || %{}
 
     cond do
       settings["host"] not in @hosts ->
@@ -188,6 +189,18 @@ defmodule HalC2Plugins.CodeReview do
 
         {:error,
          "publishingByRepository: #{inspect(repo)} → #{inspect(mode)} needs owner/name and one of #{Enum.join(@modes, ", ")}."}
+
+      not is_map(activation_by_repo) ->
+        {:error, "activationByRepository: give it as {\"owner/name\": \"selective\"}."}
+
+      bad =
+          Enum.find(activation_by_repo, fn {repo, mode} ->
+            not repository?(repo) or mode not in @choices["activation"]
+          end) ->
+        {repo, mode} = bad
+
+        {:error,
+         "activationByRepository: #{inspect(repo)} → #{inspect(mode)} needs owner/name and one of #{Enum.join(@choices["activation"], ", ")}."}
 
       not is_map(settings["instructions"] || %{}) or
           not Enum.all?(settings["instructions"] || %{}, fn {r, t} ->
@@ -2143,7 +2156,8 @@ defmodule HalC2Plugins.CodeReview do
   defp sizes(entries, settings, known) do
     wanted =
       for pr <- entries,
-          settings["activation"] == "automatic" and settings["maxChangedLines"] > 0,
+          activation(settings, pr["repository"]) == "automatic" and
+            settings["maxChangedLines"] > 0,
           pr["changedLines"] == 0,
           known[pr["key"]] == nil or known[pr["key"]]["reviewedSha"] != pr["headSha"],
           do: Map.take(pr, ~w(projectId repository number))
@@ -2177,7 +2191,7 @@ defmodule HalC2Plugins.CodeReview do
 
   # Who stands behind each pull request updated since the last look, or never read:
   # its author, its fork, and who last added the label and asked for the review; and
-  # who commented starting with the review command, and when (`asked_at/2` tells
+  # who commented starting with the review command, and when (`asked_at/3` tells
   # which of them asks under the settings when the look is applied). A pull request
   # read is seen at this update (`seenAt`) for the trigger label then, so one left
   # unread, or read for another label, is read at the next look. The first read that
@@ -2275,15 +2289,17 @@ defmodule HalC2Plugins.CodeReview do
   # When someone trusted last asked for a review with the command, under `settings`
   # as they are when the look is applied, not as they were when it began: a login
   # taken off the trusted ones, or another command, while GitHub was read asks nothing.
-  defp asked_at(_settings, nil), do: nil
+  defp asked_at(_settings, _repository, nil), do: nil
 
   defp asked_at(
          settings,
+         repository,
          %{"command" => command, "comments" => comments} = asked
        ) do
     viewer = viewer(asked)
 
-    if settings["activation"] == "selective" and String.trim(settings["command"] || "") == command do
+    if activation(settings, repository) == "selective" and
+         String.trim(settings["command"] || "") == command do
       settings = on_host(settings, asked["host"])
 
       comments
@@ -2419,7 +2435,7 @@ defmodule HalC2Plugins.CodeReview do
         |> Map.put("sizeUnknown", pr["key"] in unknown)
 
       known = state.reviews[pr["key"]]
-      asked = asked_at(settings, found.asked[pr["key"]])
+      asked = asked_at(settings, pr["repository"], found.asked[pr["key"]])
       asked? = asked != nil and (known == nil or later?(asked, known["startedAt"]))
       # A pull request not read this look keeps what was read of it before, if nothing
       # has changed on it since; otherwise who stands behind it is not known. One read
@@ -2436,7 +2452,13 @@ defmodule HalC2Plugins.CodeReview do
       skipped = skipped(settings, pr)
       review = Map.merge(known || %{"status" => "ready"}, Map.put(pr, "elsewhere", nil))
       review = review |> Map.delete("sizeUnknown") |> moved_on(settings)
-      review = Map.put(review, "skipped", if(settings["activation"] == "automatic", do: skipped))
+
+      review =
+        Map.put(
+          review,
+          "skipped",
+          if(activation(settings, pr["repository"]) == "automatic", do: skipped)
+        )
 
       # A followed pull request was asked for once; a new push is that ask
       # still standing, where the watch's own triggers may no longer hold. The
@@ -2537,7 +2559,7 @@ defmodule HalC2Plugins.CodeReview do
     trust = pr["trust"] || %{}
     settings = on_host(settings, trust["host"])
 
-    case settings["activation"] do
+    case activation(settings, pr["repository"]) do
       "automatic" ->
         if skipped(settings, pr) == nil, do: "automatic"
 
@@ -4341,6 +4363,13 @@ defmodule HalC2Plugins.CodeReview do
   defp publish_retries(%{"publishRetries" => n}) when is_integer(n) and n >= 0, do: n
   defp publish_retries(_review), do: 0
 
+  # When reviews of `repository` start: its own choice, or the one for every repository.
+  defp activation(settings, repository) do
+    Enum.find_value(settings["activationByRepository"] || %{}, settings["activation"], fn
+      {repo, mode} -> if same?(repo, repository), do: mode
+    end)
+  end
+
   defp publishing(settings, repository) do
     Enum.find_value(settings["publishingByRepository"] || %{}, settings["publishing"], fn {repo,
                                                                                            mode} ->
@@ -4980,6 +5009,7 @@ defmodule HalC2Plugins.CodeReview do
       "trustedWarnings" => trusted_warnings(state),
       "watching" => state.settings["repositories"] || [],
       "activation" => state.settings["activation"],
+      "activationByRepository" => state.settings["activationByRepository"] || %{},
       "checkedAt" => state.checked_at
     }
   end
