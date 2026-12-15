@@ -143,7 +143,7 @@ defmodule HalC2.DelegationPropTest do
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
         {1, {:call, __MODULE__, :interrupt_caller, []}},
-        {1, {:call, __MODULE__, :read_status, []}},
+        {1, {:call, __MODULE__, :read_status, [oneof([:full, :bare])]}},
         {1, {:call, __MODULE__, :restart_stopped, []}},
         {1, {:call, __MODULE__, :stop_caller, []}}
       ] ++
@@ -418,7 +418,8 @@ defmodule HalC2.DelegationPropTest do
 
   # The cancel cancels what the child queued and interrupts its active turn, ending an
   # undriven run as interrupted along with the open commands it left (hal-c2#2108). A
-  # cancel refused (the task had ended) cancels nothing; the model takes the queue and
+  # run still preparing its workspace ends interrupted before its agent starts, and like
+  # a preparation's own end is never reported. A cancel refused (the task had ended) cancels nothing; the model takes the queue and
   # active run as ended all the same, which no check reads once the task has settled.
   def next_state(state, _result, {:call, _, :cancel, []}) do
     interrupted = MapSet.new(for %{status: "running", id: id} <- state.runs, do: id)
@@ -427,6 +428,7 @@ defmodule HalC2.DelegationPropTest do
       for run <- state.runs do
         case run.status do
           "running" -> %{run | status: "interrupted", ended_as: "interrupted"}
+          "preparing" -> %{run | status: "interrupted"}
           "queued" -> %{run | status: "cancelled"}
           "held" -> %{run | status: "discarded"}
           _ -> run
@@ -457,7 +459,7 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :interrupt_caller, []}), do: state
 
-  def next_state(state, _result, {:call, _, :read_status, []}), do: state
+  def next_state(state, _result, {:call, _, :read_status, [_]}), do: state
 
   def next_state(state, _result, {:call, _, :delegate_blank, _}), do: state
 
@@ -536,7 +538,7 @@ defmodule HalC2.DelegationPropTest do
 
   # The read changes nothing but an ended task's delivery, which it acknowledges, and
   # tells how the task ended.
-  def postcondition(_state, {:call, _, :read_status, []}, {before, task, {read, _child}}) do
+  def postcondition(_state, {:call, _, :read_status, [_]}, {before, task, {read, _child}}) do
     unread = fn task ->
       update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
     end
@@ -1112,15 +1114,22 @@ defmodule HalC2.DelegationPropTest do
   # The user presses Stop on the child thread.
   def stop_child do
     observe(fn ->
-      HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @child})
+      ended = settled?(task())
+      result = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @child})
+      # A Stop of a task that already ended has nothing left to stop, and is answered
+      # (hal-c2#2432).
+      if ended, do: assert({:ok, _} = result)
     end)
   end
 
-  # The caller's agent reads the task with `task_status`.
-  def read_status do
+  # The caller's agent reads the task with `task_status`, by its id or by the uuid in it,
+  # as an agent that lost the prefix names it (hal-c2#2612).
+  def read_status(form) do
+    id = if form == :full, do: @task, else: String.replace_prefix(@task, "node:subagent:", "")
+
     {before, task, child} =
       observe(fn ->
-        assert {:ok, read} = Delegation.task_status(@parent, @task, acknowledge: true)
+        assert {:ok, read} = Delegation.task_status(@parent, id, acknowledge: true)
         Process.put(:read, read)
       end)
 
