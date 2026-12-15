@@ -363,6 +363,9 @@ impl Composer {
         let has_extras = kept.carries();
         let plan_follow_up = !has_extras && !self.turn_state(engine)["plan"].is_null();
         if text.trim().is_empty() && !has_extras && !plan_follow_up {
+            if self.turn_state(engine)["resumable"] == json!(true) {
+                self.resume_run(engine, &target);
+            }
             return true;
         }
         if stop_for_expired(engine, &text, &kept::draft_of(engine, &target)) {
@@ -389,6 +392,32 @@ impl Composer {
             }
         }
         self.send_turn(engine, &target, &text, mode, plan_follow_up, true)
+    }
+
+    /// "Resume thread": the MC continues the thread's stopped turn with no
+    /// new message (`run.resume`); Codex goes on in its saved session.
+    fn resume_run(&mut self, engine: &Engine, target: &str) {
+        let Some(thread) = thread_of(engine, target) else {
+            return;
+        };
+        if !self.mc.is_ready() {
+            toast_error(
+                engine,
+                "Not connected: thread not resumed",
+                "Reconnecting to the environment. Try again once it is connected.",
+            );
+            return;
+        }
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            json!({"type": "run.resume", "threadId": thread.id,
+                   "commandId": uuid()}),
+            back(&self.me, |_, engine, result| {
+                if let Err(error) = result {
+                    toast_error(engine, "Failed to resume the thread.", &error.message);
+                }
+            }),
+        );
     }
 
     /// A thread's follow-up (or the plan's implementation, `from_draft`

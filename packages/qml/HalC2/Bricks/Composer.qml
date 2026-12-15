@@ -1803,13 +1803,15 @@ Rectangle {
                                 // With no connection the message waits on this device to be sent.
                                 : composer.model?.waitsForConnection === true ? qsTr("Queue")
                                 : followUp === "steer" ? qsTr("Steer") : followUp === "queue" ? qsTr("Queue")
-                                : planAction === "refine" ? qsTr("Refine") : planAction === "implement" ? qsTr("Implement") : qsTr("Send")
+                                : planAction === "refine" ? qsTr("Refine") : planAction === "implement" ? qsTr("Implement")
+                                // Enter in an empty prompt resumes the stopped turn.
+                                : composer.model?.resume === true ? qsTr("Resume thread") : qsTr("Send")
                             // Its accessible name, upstream's: what sending will do to the message.
                             readonly property string name: stopMode ? qsTr("Stop generation")
                                 : editing ? qsTr("Update queued message")
                                 : composer.model?.waitsForConnection === true || followUp === "queue" ? qsTr("Queue message")
                                 : followUp === "steer" ? qsTr("Steer message")
-                                : planAction.length > 0 ? label : qsTr("Submit message")
+                                : planAction.length > 0 || composer.model?.resume === true ? label : qsTr("Submit message")
                             Accessible.name: name
                             ToolTip.visible: hovered && followUp.length > 0
                             ToolTip.delay: 400

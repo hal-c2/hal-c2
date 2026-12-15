@@ -341,9 +341,25 @@ impl Composer {
                            "attachments": attachments, "pending": true})
                 })
                 .collect();
-            (approvals, questions, plan, tasks, queued, pending)
+            // The latest run, stopped, when it can go on without a new
+            // message (`run.resume`): one its provider never took sends its
+            // message again, and Codex continues one it took.
+            let latest = runs.values().max_by(|a, b| {
+                let ordinal = |run: &Obj| run.get("ordinal").map_or(0.0, text::number);
+                ordinal(a).total_cmp(&ordinal(b))
+            });
+            let resumable = latest.is_some_and(|run| {
+                field(run, "status") == "interrupted"
+                    && (run.get("startedAt").is_none_or(Json::is_null)
+                        || model::find(&self.catalogue, field(run, "providerInstanceId"))
+                            .is_some_and(|instance| instance.driver == "codex"))
+            });
+            (
+                approvals, questions, plan, tasks, queued, pending, resumable,
+            )
         });
-        if let Some((approvals, questions, plan, tasks, mut queued, pending)) = read {
+        if let Some((approvals, questions, plan, tasks, mut queued, pending, resumable)) = read {
+            state["resumable"] = json!(resumable && !running);
             // Why the queued messages cannot be edited now, empty when they
             // can.
             state["queueEditBlocked"] = json!(if questions.is_empty() {
@@ -523,6 +539,11 @@ impl Composer {
         } else {
             "refine"
         };
+        // Enter in an empty prompt resumes the thread's stopped turn.
+        let resume = turn["resumable"].as_bool().unwrap_or(false)
+            && text.trim().is_empty()
+            && !kept.carries()
+            && !show_plan_follow_up;
         let mut environment_id = thread
             .as_ref()
             .map(|t| t.environment_id.clone())
@@ -652,7 +673,7 @@ impl Composer {
             "citations": citations,
             "placeholder": placeholder,
             "editorDisabled": approvals > 0 || choice_only,
-            "canSend": !(busy || offline || no_provider || needs_pick) && (has_content || show_plan_follow_up),
+            "canSend": !(busy || offline || no_provider || needs_pick) && (has_content || show_plan_follow_up || resume),
             "sendDisabledReason": disabled_reason,
             "isRunning": is_running,
             // A provider that cannot take a steer is offered no other way.
@@ -674,6 +695,8 @@ impl Composer {
             // What sending does to the offered plan (ComposerPrimaryActions):
             // "implement" with nothing typed, "refine" with feedback, else empty.
             "planAction": plan_action,
+            // Sending resumes the stopped turn ("Resume thread").
+            "resume": resume,
             "selectedInstanceId": or_null(selected_instance),
             "selectedModel": or_null(selected_model),
             "options": options,

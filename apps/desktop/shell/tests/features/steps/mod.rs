@@ -18,6 +18,8 @@ pub mod clone;
 pub mod cluster;
 pub mod code_fence;
 pub mod code_review;
+pub mod codex_cyber_access;
+pub mod codex_resume;
 pub mod composer;
 pub mod composer_attach;
 pub mod composer_brick;
@@ -202,6 +204,8 @@ pub fn register(steps: &mut Steps) {
     clone::register(steps);
     cluster::register(steps);
     code_review::register(steps);
+    codex_cyber_access::register(steps);
+    codex_resume::register(steps);
     composer::register(steps);
     composer_attach::register(steps);
     composer_brick::register(steps);

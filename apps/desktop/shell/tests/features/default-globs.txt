@@ -188,6 +188,7 @@ composer/drafting-and-sending.feature:Shift+Enter*
 composer/drafting-and-sending.feature:The send shortcut*
 composer/drafting-and-sending.feature:mod+alt+Enter*
 composer/drafting-and-sending.feature:Switching threads before*
+composer/drafting-and-sending.feature:Pressing Enter in an empty prompt*
 composer/qt-scenarios.feature
 composer/drafting-and-sending.feature:One prompt starts a thread*
 composer/model-and-mode.feature:A new thread can run on a machine*

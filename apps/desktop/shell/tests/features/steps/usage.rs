@@ -42,6 +42,9 @@ struct FakeUsage {
     /// provider.consumeResetCredit: what the MC says, and what it was asked.
     credit_outcome: String,
     redeemed: Vec<Value>,
+    /// The Codex home the MC read and the output tokens it found there,
+    /// when a scenario names them.
+    codex_home: Option<(String, i64)>,
 }
 
 impl Default for FakeUsage {
@@ -60,6 +63,7 @@ impl Default for FakeUsage {
             hovered_day: String::new(),
             credit_outcome: "reset".into(),
             redeemed: Vec::new(),
+            codex_home: None,
         }
     }
 }
@@ -120,6 +124,11 @@ pub fn iso_ms(time: DateTime<Utc>) -> String {
 
 fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
     let provider = provider_of(mc, environment);
+    let (home, output) = mc
+        .peek::<FakeUsage>()
+        .and_then(|f| f.codex_home.clone())
+        .filter(|_| provider == "codex")
+        .unwrap_or_else(|| (format!("/home/sam/.{provider}"), 200));
     let mut bucket = json!({
         "day": input["untilDay"],
         "provider": provider,
@@ -128,7 +137,7 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
             "uncachedInputTokens": 1000,
             "cachedInputTokens": 500,
             "cacheCreationTokens": 0,
-            "outputTokens": 200,
+            "outputTokens": output,
             "reasoningTokens": 50,
         },
         "costUsd": 1.5,
@@ -145,7 +154,7 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
         "fingerprint": {
             "hostId": environment,
             "provider": provider,
-            "resolvedHomePath": format!("/home/sam/.{provider}"),
+            "resolvedHomePath": home,
             "volumeId": "disk",
         },
         "status": "ok",
@@ -625,6 +634,41 @@ pub fn register(steps: &mut Steps) {
                 },
                 |w| format!("only Studio's limits; the page is {}", show(&usage(w))),
             )
+        },
+    );
+    // providers/codex.feature: a shadow home's usage is the configured
+    // CODEX_HOME's, as the MC reads it (HalC2.Usage); the page shows it.
+    steps.step(
+        "a Codex instance specifies CODEX_HOME and uses a shadow home",
+        |world, _, _| {
+            fake(world).codex_home = Some(("/work/custom-codex".into(), 321));
+            Ok(())
+        },
+    );
+    steps.step("the user runs a turn and checks usage", |world, _, _| {
+        crate::steps::turn::open_turn_thread(world)?;
+        world.dispatch(
+            "composer.submit",
+            json!({"text": "hello", "intent": "foreground"}),
+        )?;
+        world.sync()?;
+        show_usage(world, "tokens", 0)
+    });
+    steps.step(
+        "the session and usage for that turn come from the configured CODEX_HOME",
+        |world, _, _| {
+            let own = world.mc.environment_id.clone();
+            expect_shown(world, &own)?;
+            let page = usage(world);
+            let output = at(&page, "summary.outputTokens").as_f64().unwrap_or(-1.0);
+            // 1,000 uncached and 500 cached input with the turn's 321 output.
+            let total = at(&page, "summary.totalTokens").as_f64().unwrap_or(-1.0);
+            expect!(
+                output == 321.0 && total == 1821.0,
+                "usage shows {output} output tokens of {total}: {}",
+                show(&page)
+            );
+            Ok(())
         },
     );
     steps.step("the user opens Usage", |world, _, _| {
