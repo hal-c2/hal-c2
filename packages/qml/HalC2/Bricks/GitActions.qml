@@ -436,6 +436,17 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
+                    // Why moving the work onto a new branch is off.
+                    Text {
+                        objectName: "defaultBranchReason"
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: confirmDialog.pending?.featureBranchUnavailableReason ?? ""
+                        color: git.muted
+                        font.pixelSize: Theme.type.meta.size
+                        wrapMode: Text.Wrap
+                    }
+
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Theme.space.sm
@@ -452,6 +463,8 @@ Item {
                         }
 
                         ShellButton {
+                            objectName: "defaultBranchFeature"
+                            enabled: !(confirmDialog.pending?.featureBranchUnavailableReason)
                             text: confirmDialog.pending ? confirmDialog.pending.featureBranchLabel : ""
                             onClicked: Shell.dispatch("git.defaultBranch", {
                                 choice: "featureBranch"
@@ -459,6 +472,7 @@ Item {
                         }
 
                         ShellButton {
+                            objectName: "defaultBranchContinue"
                             primary: true
                             text: confirmDialog.pending ? confirmDialog.pending.continueLabel : ""
                             onClicked: Shell.dispatch("git.defaultBranch", {

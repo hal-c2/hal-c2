@@ -128,7 +128,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #36695: publish Create PR branches to split push URLs.
   # This replaces the base-only case of hal-c2#1887 above.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: Create PR publishes to a separate push address
     Given the branch is level with its upstream in the fetch repository but absent from the push repository
     When the user creates a pull request
@@ -212,8 +212,9 @@ Feature: Pushing, pulling and guarding the default branch
       | is on a detached HEAD     | Cannot pull from detached HEAD.                                        |
       | has no upstream           | Current branch has no upstream configured. Push with upstream first.   |
 
-  # The desktop runs the first three rows. On the default branch it never offers "Commit, push & PR"
-  # (GitController decides as gitActions.logic.ts does), so that row has no desktop test.
+  # The desktop runs the first three rows. On the default branch it never offers "Commit, push & PR":
+  # the web it follows (apps/web GitActionsControl.logic.ts) made the quick action "Commit & push" there
+  # and had no menu entry for it, and GitController decides the same, so that row has no desktop test.
   @desktop
   Scenario Outline: Actions that would land on the default branch ask first
     Given the checkout is on the default branch "main"
@@ -269,7 +270,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #18716: with nothing to commit, the default-branch confirmation offered a feature
   # branch it could not create.
-  @backlog @desktop
+  @desktop @backlog-desktop
   Scenario: With nothing to commit the confirmation does not offer a new branch
     Given the user was asked to confirm pushing to "main" with nothing to commit
     Then moving the work onto a new branch is not offered
@@ -334,14 +335,14 @@ Feature: Pushing, pulling and guarding the default branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: A tracked branch honours its configured push remote
     Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
     When the user pushes "topic"
     Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: Push and create PR checks the configured destination
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
@@ -389,7 +390,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #36786: when Push was disabled on a dirty worktree (either with no commits to push
   # or behind upstream), its tooltip wrongly blamed uncommitted local changes even though Push
   # works with uncommitted edits.
-  @backlog @desktop @priority-low
+  @desktop @priority-low @backlog-desktop
   Scenario Outline: A disabled Push tooltip names the real blocker even with local uncommitted edits
     Given the branch has uncommitted local edits and <branch_state>
     When the user hovers over the disabled Push action
@@ -403,7 +404,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #29845: on the default branch with unpushed commits and local edits, the confirmation
   # dialog for Push and Create PR offered "Check out feature branch & continue" even though the
   # server rejects feature-branch checkout for non-committing actions.
-  @backlog @desktop
+  @desktop @backlog-desktop
   Scenario Outline: Push and Create PR on the default branch disable "Check out feature branch & continue"
     Given the thread is on the default branch with unpushed commits and uncommitted local edits
     When the user opens the confirmation dialog for <action>
