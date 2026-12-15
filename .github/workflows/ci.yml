@@ -373,49 +373,50 @@ jobs:
       # runs after one fails: a runner lost mid-run (#2675) keeps the logs of the chunks
       # before, and the chunk it died in names a few dozen files (mc-test-chunk.sh). Each
       # step has its own limit, under the job's: a step that runs out fails with its log
-      # kept, where the job's limit throws the log away. Each runs in a session and a
+      # kept, where the job's limit throws the log away. The limit is 20 minutes, not 10:
+      # CodeReviewTest alone takes 8 to 11 (#2679). Each runs in a session and a
       # memory-capped cgroup of its own, which say what a run that eats the runner's
       # memory or signals its process group did, instead of taking the runner down
       # (mc-capped.sh). Not `--slowest`: it turns on `--trace`, which runs one module at a
       # time without timeouts.
       - name: Test, chunk 1 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 1 8'
 
       - name: Test, chunk 2 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 2 8'
 
       - name: Test, chunk 3 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 3 8'
 
       - name: Test, chunk 4 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 4 8'
 
       - name: Test, chunk 5 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 5 8'
 
       - name: Test, chunk 6 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 6 8'
 
       - name: Test, chunk 7 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 7 8'
 
       - name: Test, chunk 8 of 8
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 8 8'
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
