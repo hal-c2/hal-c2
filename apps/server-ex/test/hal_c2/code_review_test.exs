@@ -3681,6 +3681,29 @@ defmodule HalC2.CodeReviewTest do
     refute @key in :sys.get_state(@server).reoffer_again
   end
 
+  # #2723: the user stopped a review while the laptop held its take, and the plugin
+  # restarted before that take was answered. Only the run waiting on it would have told
+  # the laptop to drop it, and that run is gone: the plugin coming back tells it.
+  @tag :laptop
+  test "a review stopped while another machine holds its take is untaken there after a restart",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    refute_received {:untaken, _}
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    send(held, :release)
+  end
+
   # The other half of #2583: a machine that comes to open sandboxes tells its peers at
   # its next look, once; one that could all along says so at its start.
   @tag :laptop
@@ -6826,8 +6849,10 @@ defmodule HalC2.CodeReviewTest do
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
   # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
-  # refuses it otherwise, and has no shared starts. `prefix` starts its node name. It
-  # stops with the test, and the distribution started for it too.
+  # refuses it otherwise, answering only once released while its `:take_hold` is true,
+  # tells its `:notify` of a take held and of each `untake`, and has no shared starts.
+  # `prefix` starts its node name. It stops with the test, and the distribution started
+  # for it too.
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
@@ -6876,6 +6901,10 @@ defmodule HalC2.CodeReviewTest do
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => Rows}}
         end;
     peer(<<"code-review">>, take, [Ask]) ->
+        case persistent_term:get(take_hold, false) of
+            true -> persistent_term:get(notify, self()) ! {take_held, self()}, receive release -> ok end;
+            false -> ok
+        end,
         case persistent_term:get(takes, false) of
             true ->
                 persistent_term:put(taken, Ask),
@@ -6884,6 +6913,9 @@ defmodule HalC2.CodeReviewTest do
                 Why = <<"Review sandboxes can't run on this machine either.">>,
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
+    peer(<<"code-review">>, untake, [Ask]) ->
+        persistent_term:get(notify, self()) ! {untaken, Ask},
+        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
     peer(<<"code-review">>, started, []) ->
         persistent_term:get(notify, self()) ! started,
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => ok}};

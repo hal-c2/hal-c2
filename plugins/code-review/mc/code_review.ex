@@ -587,6 +587,7 @@ defmodule HalC2Plugins.CodeReview do
     # The peers that stepped back while this plugin restarted look again, and offer
     # what failed there for want of a sandbox again (`started/0`, #2583).
     if Node.list() != [], do: tell_peers(:started)
+    untake_stopped(state, Node.list())
     {:noreply, state |> list_threads() |> announce() |> sweep()}
   end
 
@@ -1779,6 +1780,7 @@ defmodule HalC2Plugins.CodeReview do
   def handle_info({:nodeup, node}, state) do
     back = to_string(node)
     state = reoffer(state)
+    untake_stopped(state, [node])
 
     if Enum.any?(state.reviews, fn {_key, review} ->
          match?(%{"node" => ^back}, review["elsewhere"]) or
@@ -3066,6 +3068,32 @@ defmodule HalC2Plugins.CodeReview do
     end)
 
     :ok
+  end
+
+  # A review the user stopped while its run offered it to another machine is stopped
+  # there by that run once the take is answered (`{:handed, ...}`). A run the plugin
+  # went down with tells no one, so the plugin back, and a machine that connects, has
+  # the ask of each review stopped before its claim withdrawn from `nodes` for as long
+  # as a take still under way could land (`@withdrawn_ms`, #2723). With its ask, a
+  # machine that took it stops only what that take queued, one the take has not
+  # reached yet refuses it when it comes, and to one never asked it is nothing.
+  defp untake_stopped(state, nodes) do
+    since = DateTime.add(DateTime.utc_now(), -@withdrawn_ms, :millisecond)
+
+    for {_key, %{"status" => "failed", "stopped" => true, "threadId" => ask} = review} <-
+          state.reviews,
+        is_binary(ask) and review["claimed"] != true and stopped_after?(review, since),
+        node <- nodes,
+        do: withdraw(to_string(node), Map.put(review, "ask", ask))
+
+    :ok
+  end
+
+  defp stopped_after?(review, since) do
+    case DateTime.from_iso8601(review["finishedAt"] || "") do
+      {:ok, at, _} -> DateTime.after?(at, since)
+      _ -> false
+    end
   end
 
   # Counts the start under one lock across the machines connected now, with the starts
