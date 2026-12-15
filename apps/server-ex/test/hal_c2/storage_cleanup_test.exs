@@ -43,6 +43,9 @@ defmodule HalC2.StorageCleanupTest do
     %{repo: repo}
   end
 
+  # A thread the user's settle script marked done long ago.
+  @settled %{"settledAt" => "2026-01-02T00:00:00.000Z"}
+
   defp git(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
 
   # A changed policy sweeps inside StorageCleanup, after the put. A call queued behind
@@ -89,8 +92,8 @@ defmodule HalC2.StorageCleanupTest do
 
   test "a worktree whose branch is already in main goes; one with changes stays", %{repo: repo} do
     settings(%{"worktreeUnchanged" => true})
-    gone = thread(repo, "th-1")
-    kept = thread(repo, "th-2")
+    gone = thread(repo, "th-1", @settled)
+    kept = thread(repo, "th-2", @settled)
     File.write!(Path.join(kept, "a.txt"), "changed\n")
 
     :ok = HalC2.StorageCleanup.sweep()
@@ -103,7 +106,7 @@ defmodule HalC2.StorageCleanupTest do
 
   test "nothing goes without a rule, and ignored files other than dependencies keep a worktree",
        %{repo: repo} do
-    path = thread(repo, "th-3")
+    path = thread(repo, "th-3", @settled)
     :ok = HalC2.StorageCleanup.sweep()
     assert File.exists?(path)
 
@@ -158,7 +161,7 @@ defmodule HalC2.StorageCleanupTest do
         version
       )
 
-    path = thread(repo, "th-5")
+    path = thread(repo, "th-5", @settled)
     :ok = HalC2.StorageCleanup.sweep()
     assert File.exists?(path)
   end
@@ -195,6 +198,48 @@ defmodule HalC2.StorageCleanupTest do
 
     :ok = HalC2.StorageCleanup.sweep()
     refute File.exists?(path)
+  end
+
+  test "an edit hidden right before removal keeps the checkout and untracked files", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1, "worktreeKeepWhen" => "tracked-changes"})
+    path = thread(repo, "late-hidden")
+    git(path, ~w(update-index --skip-worktree a.txt))
+    File.write!(Path.join(path, "notes.txt"), "mine")
+    hook({__MODULE__, :edit_at_removing, []})
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(path) == "Has uncommitted changes hidden from git status (a.txt)"
+    assert File.read!(Path.join(path, "notes.txt")) == "mine"
+    assert File.read!(Path.join(path, "a.txt")) == "edit\n"
+  end
+
+  test "unchanged flagged files and absent sparse files do not prevent removal", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1})
+    path = thread(repo, "unchanged-hidden")
+    git(path, ~w(update-index --assume-unchanged a.txt))
+    sparse = thread(repo, "absent-hidden")
+    git(sparse, ~w(update-index --skip-worktree a.txt))
+    File.rm!(Path.join(sparse, "a.txt"))
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
+    refute File.exists?(sparse)
+  end
+
+  test "a hidden symlink edit compares the target, even when both links dangle", %{repo: repo} do
+    settings(%{"worktreeAfterDays" => 1})
+    path = thread(repo, "hidden-link")
+    link = Path.join(path, "link")
+    File.ln_s!("before", link)
+    git(path, ~w(add link))
+    git(path, ~w(-c user.name=t -c user.email=t@t commit -qm link))
+    git(path, ~w(update-index --assume-unchanged link))
+    File.rm!(link)
+    File.ln_s!("after", link)
+
+    :ok = HalC2.StorageCleanup.sweep()
+    assert kept(path) == "Has uncommitted changes hidden from git status (link)"
+    assert File.read_link!(link) == "after"
   end
 
   test "a tracked edit made just before removal keeps everything in the worktree",
@@ -466,7 +511,7 @@ defmodule HalC2.StorageCleanupTest do
        %{repo: repo} do
     # Auto-resume arms only for a reset at most a day past, so this thread is never
     # resumed and its worktree is not waiting on anything.
-    stale = thread(repo, "th-stale-limit")
+    stale = thread(repo, "th-stale-limit", @settled)
     at = DateTime.utc_now() |> DateTime.add(-3, :day) |> DateTime.to_iso8601()
     reset = DateTime.utc_now() |> DateTime.add(-2, :day) |> DateTime.to_iso8601()
 
@@ -536,7 +581,7 @@ defmodule HalC2.StorageCleanupTest do
   end
 
   test "unused folders are reported after what the rules removed", %{repo: repo, tmp_dir: dir} do
-    gone = thread(repo, "th-1")
+    gone = thread(repo, "th-1", @settled)
     stray = Path.join([dir, "worktrees", Path.basename(Path.dirname(gone)), "stray"])
     File.mkdir_p!(stray)
     File.touch!(stray, System.os_time(:second) - 7_200)
@@ -549,6 +594,76 @@ defmodule HalC2.StorageCleanupTest do
            ] = HalC2.StorageCleanup.report()
 
     assert File.dir?(stray)
+  end
+
+  # Upstream #35941: a thread with no commits yet may still be about to make some.
+  test "an unchanged worktree waits until its thread settles or is archived", %{repo: repo} do
+    open = thread(repo, "th-open")
+    archived = thread(repo, "th-archived", %{"archivedAt" => "2026-01-02T00:00:00.000Z"})
+    settings(%{"worktreeUnchanged" => true})
+
+    assert kept(open) == "Not settled"
+    refute File.exists?(archived)
+  end
+
+  # Upstream #34984: a branch renamed in the worktree kept it for good, as the thread
+  # never learned the new name.
+  test "a branch renamed in the worktree is recorded, and the next sweep removes it",
+       %{repo: repo} do
+    path = thread(repo, "th-renamed", @settled)
+    git(path, ~w(branch -m hal-c2/th-renamed hal-c2/renamed))
+    settings(%{"worktreeUnchanged" => true})
+
+    assert kept(path) == "Repository or branch changed"
+
+    assert_receive {:hal_c2_shell,
+                    {:rows, _, [{"th-renamed", {"thread", %{"branch" => "hal-c2/renamed"}}}]}},
+                   2_000
+
+    :ok = HalC2.StorageCleanup.sweep()
+    refute File.exists?(path)
+  end
+
+  # Upstream #30026: a subagent's thread never settles itself, so its worktree stayed.
+  test "a subagent counts as settled once the threads above it settled and are idle",
+       %{repo: repo} do
+    thread(repo, "th-parent", @settled)
+
+    middle = %{
+      "lineage" => %{
+        "parentThreadId" => "th-parent",
+        "relationshipToParent" => "subagent",
+        "rootThreadId" => "th-parent"
+      }
+    }
+
+    thread(repo, "th-middle", middle)
+
+    path =
+      thread(repo, "th-sub", %{
+        "lineage" => %{
+          "parentThreadId" => "th-middle",
+          "relationshipToParent" => "subagent",
+          "rootThreadId" => "th-parent"
+        }
+      })
+
+    pinned =
+      thread(repo, "th-pinned", %{
+        "pinnedAt" => "2026-01-03T00:00:00.000Z",
+        "lineage" => middle["lineage"]
+      })
+
+    plain =
+      thread(repo, "th-child", %{
+        "lineage" => %{middle["lineage"] | "relationshipToParent" => "fork"}
+      })
+
+    settings(%{"worktreeUnchanged" => true})
+
+    refute File.exists?(path)
+    assert kept(pinned) == "Not settled"
+    assert kept(plain) == "Not settled"
   end
 
   # hal-c2/hal-c2#2458 (upstream #21545): on Windows a terminal open at the worktree
@@ -595,6 +710,69 @@ defmodule HalC2.StorageCleanupTest do
     File.touch!(stray, System.os_time(:second) - 3_700)
     :ok = HalC2.StorageCleanup.sweep()
     assert unused_bytes(stray) == nil
+  end
+
+  # Upstream #22713: pnpm before 11 writes `.modules.yaml` as YAML, the store relative
+  # to `node_modules`; its virtual store counts only when the store is on another disk.
+  for {disk, counted?} <- [{"the same disk", false}, {"another disk", true}] do
+    test "pnpm dependencies from a store on #{disk} count #{if counted?, do: "", else: "not "}toward the space recovered",
+         %{repo: repo, tmp_dir: dir} do
+      store = Path.join(dir, "pnpm-store")
+      File.mkdir_p!(store)
+
+      if unquote(counted?),
+        do:
+          Application.put_env(
+            :hal_c2,
+            :storage_cleanup_device,
+            {__MODULE__, :other_disk, [store]}
+          )
+
+      on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_device) end)
+      path = thread(repo, "th-pnpm", @settled)
+      {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
+      exclude = Path.expand(String.trim(exclude), path)
+      File.mkdir_p!(Path.dirname(exclude))
+      File.write!(exclude, "node_modules/\n", [:append])
+      modules = Path.join(path, "node_modules")
+      package = Path.join(modules, "vstore/left-pad@1.0.0/node_modules/left-pad")
+      File.mkdir_p!(package)
+      File.write!(Path.join(package, "index.js"), :binary.copy("x", 10_000))
+
+      File.write!(Path.join(modules, ".modules.yaml"), """
+      layoutVersion: 5
+      storeDir: '#{Path.relative_to(store, modules, force: true)}'
+      virtualStoreDir: vstore
+      """)
+
+      settings(%{"worktreeUnchanged" => true})
+      refute File.exists?(path)
+
+      [%{"outcome" => "removed", "bytes" => bytes}] = HalC2.StorageCleanup.report()
+      assert bytes >= 10_000 == unquote(counted?), "#{bytes} bytes counted"
+    end
+  end
+
+  @doc false
+  def other_disk(store, path, device), do: if(path == store, do: device + 1, else: device)
+
+  # Upstream #25883: a worktree below a plain folder is reported in its place; a
+  # locked registration whose folder is gone is not.
+  test "a worktree nested in a plain folder is reported instead of the folder",
+       %{repo: repo, tmp_dir: dir} do
+    thread(repo, "th-1")
+    plain = Path.join([dir, "worktrees", Path.basename(repo), "replay"])
+    nested = Path.join(plain, "1376")
+    gone = Path.join(plain, "1377")
+    git(repo, ["worktree", "add", "-q", "-b", "replay-1376", nested])
+    git(repo, ["worktree", "add", "-q", "--lock", "-b", "replay-1377", gone])
+    File.rm_rf!(gone)
+    File.touch!(plain, System.os_time(:second) - 7_200)
+
+    :ok = HalC2.StorageCleanup.sweep()
+
+    unused = for %{"kind" => "unused"} = entry <- HalC2.StorageCleanup.report(), do: entry
+    assert [%{"path" => ^nested, "reason" => "No thread uses this worktree"}] = unused
   end
 
   # hal-c2/hal-c2#2457: a stopped session left the worktree it held for the next hourly sweep.

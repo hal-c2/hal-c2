@@ -1,6 +1,7 @@
 import {
   type ServerConfig,
   type ServerConfigStreamEvent,
+  type StoreSpaceStatus,
   WsSubscribeServerConfigRpc,
   WS_METHODS,
 } from "@hal-c2/contracts";
@@ -99,6 +100,12 @@ export interface RpcSession {
    * refusal. Only protocol-3 sessions have it.
    */
   readonly subscribeStream?: (stream: string) => Stream.Stream<EntityStreamFrame, Error>;
+  /**
+   * The store size of this session's MC and the space it could reclaim
+   * (`StoreSpaceStatus`, null for a development store), then again whenever it
+   * changes. Only protocol-3 sessions have it.
+   */
+  readonly subscribeStoreSpace?: () => Stream.Stream<StoreSpaceStatus | null>;
   /**
    * A session for another environment of the MC's cluster, over this session's
    * socket; it closes with this one. Only protocol-3 sessions have it.

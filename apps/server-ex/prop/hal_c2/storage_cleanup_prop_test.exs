@@ -12,7 +12,8 @@ defmodule HalC2.StorageCleanupPropTest do
   (hal-c2/hal-c2#2659), and the thread is released with no session open too. The
   sweeper restarts between them, forgetting what its last sweep kept. Each stop is
   checked exactly once, and sweeps on its own exactly when the last sweep kept the
-  worktree, or no sweep has run since the sweeper started (hal-c2/hal-c2#2457).
+  worktree, or no sweep has run since the sweeper started (hal-c2/hal-c2#2457). A
+  sweep whose worktree step fails changes none of that.
 
   The worktree goes exactly when no session is open in it, no cleanup of the
   deletion waits or runs (a failed effect, or any other kind, holds nothing) and
@@ -28,15 +29,24 @@ defmodule HalC2.StorageCleanupPropTest do
   # The runtimes told to die as they are released say so in the log.
   @moduletag :capture_log
 
-  @kinds [:tracked_edit, :untracked, :ignored, :dependency, :nested_untracked, :nested_ignored]
+  @kinds [
+    :hidden_edit,
+    :tracked_edit,
+    :untracked,
+    :ignored,
+    :dependency,
+    :nested_untracked,
+    :nested_ignored
+  ]
   @choices ["any-local-files", "uncommitted-changes", "tracked-changes", "uncommited"]
   @types ["terminal.cleanup", "attachment.cleanup", "thread-title.generate"]
   @statuses ["pending", "running", "failed", "cancelled", :done]
   # What the agent may write while the sweep is about to remove the worktree.
-  @late [nil, :tracked_edit, :untracked, :ignored]
+  @late [nil, :hidden_edit, :tracked_edit, :untracked, :ignored]
 
   # Where each kind lives, and what it holds.
   @files %{
+    hidden_edit: {"local.txt", "hidden edit\n"},
     tracked_edit: {"a.txt", "edit\n"},
     untracked: {"notes.txt", "mine\n"},
     ignored: {".env", "SECRET=1\n"},
@@ -111,6 +121,7 @@ defmodule HalC2.StorageCleanupPropTest do
     git(home, ~w(init -q -b main repo))
     File.write!(Path.join(repo, "a.txt"), "a\n")
     File.write!(Path.join(repo, ".gitignore"), ".env\nnode_modules/\ndeps/\n")
+    File.write!(Path.join(repo, "local.txt"), "default\n")
     git(repo, ~w(add .))
     git(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m first))
 
@@ -197,7 +208,8 @@ defmodule HalC2.StorageCleanupPropTest do
         {3, {:call, __MODULE__, :put, [oneof(@kinds)]}},
         {3, {:call, __MODULE__, :effect, [oneof(@types), oneof(@statuses)]}},
         {4, {:call, __MODULE__, :sweep, [oneof(@choices), oneof(@late)]}},
-        {1, {:call, __MODULE__, :restart_sweeper, []}}
+        {1, {:call, __MODULE__, :restart_sweeper, []}},
+        {1, {:call, __MODULE__, :failed_sweep, []}}
       ] ++ session
     )
   end
@@ -222,6 +234,7 @@ defmodule HalC2.StorageCleanupPropTest do
   def next_state(state, _result, {:call, _, :sweep, [choice, late]}),
     do: swept(%{state | choice: choice}, outcome(state, choice, late))
 
+  def next_state(state, _result, {:call, _, :failed_sweep, []}), do: state
   def next_state(state, _result, {:call, _, :open_session, []}), do: %{state | session: true}
 
   def next_state(state, _result, {:call, _, :restart_sweeper, []}),
@@ -235,6 +248,11 @@ defmodule HalC2.StorageCleanupPropTest do
 
   def postcondition(state, {:call, _, :sweep, [choice, late]}, {exists, intact}),
     do: holds?(outcome(state, choice, late), exists, intact)
+
+  # A sweep whose worktree step failed changed nothing, not even what a stopped
+  # session sweeps for.
+  def postcondition(state, {:call, _, :failed_sweep, []}, {exists, intact}),
+    do: exists == not state.removed and (state.removed or intact)
 
   # One receipt per stop, saying whether it swept.
   def postcondition(state, {:call, _, stop, _}, {receipts, exists, intact})
@@ -291,7 +309,7 @@ defmodule HalC2.StorageCleanupPropTest do
         _ -> [:tracked_edit, :untracked, :ignored]
       end
 
-    Enum.any?(files, &(&1 in [:nested_untracked, :nested_ignored | counted]))
+    Enum.any?(files, &(&1 in [:hidden_edit, :nested_untracked, :nested_ignored | counted]))
   end
 
   # --- commands ---------------------------------------------------------------
@@ -299,6 +317,10 @@ defmodule HalC2.StorageCleanupPropTest do
   def put(kind) do
     {name, content} = @files[kind]
     file = Path.join(Process.get(:path), name)
+
+    if kind == :hidden_edit,
+      do: git(Process.get(:path), ~w(update-index --assume-unchanged local.txt))
+
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, content)
 
@@ -349,6 +371,24 @@ defmodule HalC2.StorageCleanupPropTest do
     {exists,
      exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
   end
+
+  # A sweep under the current choice whose worktree step fails as it starts; the
+  # others run on. `{worktree still there, every file in it as it was}`.
+  def failed_sweep do
+    path = Process.get(:path)
+    before = snapshot(path)
+    Application.put_env(:hal_c2, :storage_cleanup_hook, {__MODULE__, :fail_at, []})
+    :ok = HalC2.StorageCleanup.sweep()
+    Application.delete_env(:hal_c2, :storage_cleanup_hook)
+    exists = File.dir?(path)
+
+    {exists,
+     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+  end
+
+  @doc false
+  def fail_at(:sweeping, _root), do: raise("the disk said no")
+  def fail_at(_stage, _path), do: :ok
 
   # A live session of the thread, a runtime as the built-in ones start.
   def open_session do
@@ -436,6 +476,7 @@ defmodule HalC2.StorageCleanupPropTest do
   @doc false
   def write_at(kind, :removing, path) do
     {name, content} = @files[kind]
+    if kind == :hidden_edit, do: git(path, ~w(update-index --skip-worktree local.txt))
     File.write!(Path.join(path, name), content)
   end
 

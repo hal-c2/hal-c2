@@ -65,10 +65,15 @@ defmodule HalC2.Steps.Settings.Storage do
     merged_worktree(context, "merged work")
   end
 
+  # Settled a day ago: the unchanged rule waits for settlement or archive (upstream #35941).
   step "a thread's worktree has no commits beyond the default branch", context do
     context
     |> origin()
     |> World.worktree_thread("unchanged work")
+    |> World.patch_thread("unchanged work", %{
+      "createdAt" => World.iso_from_now(-World.days(2)),
+      "settledAt" => World.iso_from_now(-World.days(1))
+    })
   end
 
   step ~r/^an idle thread's worktree (?<condition>has uncommitted changes|has an open terminal|is shared with another thread|is checked out on a different branch|holds ignored files besides node_modules)$/,
@@ -437,8 +442,8 @@ defmodule HalC2.Steps.Settings.Storage do
       |> World.patch_thread("settled work", %{"settledAt" => past, "createdAt" => past})
       |> World.sweep_storage()
 
+    assert %{"outcome" => "removed", "reason" => "Settled for 0 days"} = outcome(context)
     refute File.exists?(context.worktree.path)
-    assert outcome(context)["reason"] == "Settled for 0 days"
     context
   end
 
@@ -1006,7 +1011,16 @@ defmodule HalC2.Steps.Settings.Storage do
   step "the user chooses Delete now in Storage settings", context do
     context = World.start_storage_cleanup(context)
     {result, context} = World.call!(context, "hal-c2.deleteStorageNow")
-    Map.put(context, :deleted_now, result)
+
+    # The other machine's Storage settings, where it kept one too.
+    case context[:storage_peer] do
+      %{node: peer} ->
+        there = :erpc.call(peer, HalC2.StorageCleanup, :delete_now, [], 300_000)
+        Map.merge(context, %{deleted_now: result, deleted_now_peer: there})
+
+      nil ->
+        Map.put(context, :deleted_now, result)
+    end
   end
 
   step "the rule runs once", context do
@@ -1062,6 +1076,372 @@ defmodule HalC2.Steps.Settings.Storage do
     after
       0 -> Enum.reverse(stages)
     end
+  end
+
+  # --- space recovered, cleanup results across machines, and sweep steps ---------
+
+  step "a worktree about to be removed has dependencies hardlinked from a shared package store",
+       context do
+    context = removable_with_dependencies(context)
+    store = Path.join(context.mc.home, "pnpm-store")
+    File.mkdir_p!(store)
+    File.write!(Path.join(store, "index.js"), :binary.copy("x", 1_048_576))
+    dir = Path.join(context.worktree.path, "node_modules/left-pad")
+    File.mkdir_p!(dir)
+    :ok = File.ln(Path.join(store, "index.js"), Path.join(dir, "index.js"))
+    context
+  end
+
+  step ~r/^a worktree about to be removed has pnpm dependencies from a store (?<where>on the same disk|on another disk)$/,
+       %{args: [where]} = context do
+    context = removable_with_dependencies(context)
+    store = Path.join(context.mc.home, "pnpm-store")
+    File.mkdir_p!(store)
+    modules = Path.join(context.worktree.path, "node_modules")
+    package = Path.join(modules, ".pnpm/left-pad@1.0.0/node_modules/left-pad")
+    File.mkdir_p!(package)
+    # A clone or reflink of the store's file has one link, like a copy.
+    File.write!(Path.join(package, "index.js"), :binary.copy("x", 1_048_576))
+
+    File.write!(
+      Path.join(modules, ".modules.yaml"),
+      JSON.encode!(%{"storeDir" => store, "virtualStoreDir" => ".pnpm"})
+    )
+
+    if where == "on another disk",
+      do: World.put_app_env(:storage_cleanup_device, {__MODULE__, :other_disk, [store]})
+
+    context
+  end
+
+  @doc false
+  def other_disk(store, path, device), do: if(path == store, do: device + 1, else: device)
+
+  step "the rules remove it", context do
+    context = World.start_storage_cleanup(context)
+    result = HalC2.StorageCleanup.delete_now()
+    refute File.exists?(context.worktree.path), inspect(result["entries"])
+    Map.put(context, :deleted_now, result)
+  end
+
+  step ~r/^the space recovered (?<counts>leaves out|includes) (?:the hardlinked files|those dependencies)$/,
+       %{args: [counts]} = context do
+    %{"bytesRecovered" => bytes} = context.deleted_now
+    assert bytes > 0, "the worktree's own files were not counted"
+
+    case counts do
+      "leaves out" -> assert bytes < 1_048_576, "#{bytes} bytes counted"
+      "includes" -> assert bytes >= 1_048_576, "#{bytes} bytes counted"
+    end
+
+    context
+  end
+
+  step "two machines each kept a worktree named {string}", %{args: [name]} = context do
+    World.put_env("HAL_C2_LABEL", "laptop")
+    rule = %{"storageCleanup" => %{"worktreeAfterDays" => 8}}
+    # Clustering names this node, and the sidebar files rows under the node that made
+    # them: this machine's project and thread come after, as they would on a real MC.
+    peer = HalC2.Test.Mc.start_peer(context.mc)
+    context = context |> World.create_project("shop") |> World.update_settings(rule)
+    root = World.project(context, "shop").root
+    {:ok, data} = HalC2.Paths.real(HalC2.Paths.data_dir())
+    path = Path.join([data, "worktrees", Path.basename(root), name])
+    World.git!(root, ["worktree", "add", "-q", "-b", name, path])
+
+    context =
+      World.create_thread(context, "cart here", "shop", %{
+        "branch" => name,
+        "worktreePath" => path
+      })
+
+    call = &:erpc.call(peer, &1, &2, &3)
+    :ok = call.(System, :put_env, ["HAL_C2_LABEL", "desktop"])
+    repo = Path.join(context.mc.home, "peer-api")
+    File.mkdir_p!(repo)
+    World.git!(repo, ~w(init -q -b main))
+    File.write!(Path.join(repo, "README.md"), "peer\n")
+    World.git!(repo, ~w(add README.md))
+    World.git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+
+    {:ok, _} =
+      call.(HalC2.Projects, :mutate, [
+        %{
+          "type" => "project.create",
+          "projectId" => "peer-api",
+          "title" => "api",
+          "workspaceRoot" => repo
+        },
+        [trusted: true]
+      ])
+
+    {:ok, data} = call.(HalC2.Paths, :real, [call.(HalC2.Paths, :data_dir, [])])
+    peer_path = Path.join([data, "worktrees", "peer-api", name])
+    World.git!(repo, ["worktree", "add", "-q", "-b", name, peer_path])
+
+    {:ok, _} =
+      call.(HalC2.Orchestration, :dispatch, [
+        %{
+          "type" => "thread.create",
+          "threadId" => "th-cart-there",
+          "projectId" => "peer-api",
+          "title" => "cart there",
+          "branch" => name,
+          "worktreePath" => peer_path,
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+        }
+      ])
+
+    :ok = call.(HalC2.Streams, :flush_shell, ["peer-api"])
+    :ok = call.(HalC2.Streams, :flush_shell, ["th-cart-there"])
+    {settings, version} = call.(HalC2.Settings, :get, [])
+    {:ok, _} = call.(HalC2.Settings, :put, [World.deep_merge(settings, rule), version])
+
+    Map.put(context, :storage_peer, %{
+      node: peer,
+      here: %{path: path, root: root, thread: World.thread_id(context, "cart here")},
+      there: %{path: peer_path, root: repo, thread: "th-cart-there"}
+    })
+  end
+
+  step "each result names its machine, its checkout, its full folder and its thread", context do
+    %{here: here, there: there} = context.storage_peer
+
+    results = [
+      {"laptop", here, context.deleted_now["entries"]},
+      {"desktop", there, context.deleted_now_peer["entries"]}
+    ]
+
+    ids =
+      for {machine, expected, entries} <- results do
+        entry =
+          Enum.find(entries, &(&1["threadId"] == expected.thread)) ||
+            flunk("#{machine} did not report its worktree: #{inspect(entries)}")
+
+        assert entry["machine"] == machine
+        assert entry["projectPath"] == expected.root
+        assert entry["path"] == expected.path and Path.type(entry["path"]) == :absolute
+        assert Path.basename(entry["path"]) == "feature-cart"
+        assert entry["threadTitle"] in ["cart here", "cart there"]
+        assert is_binary(entry["environmentId"])
+        entry["environmentId"]
+      end
+
+    assert Enum.uniq(ids) == ids
+    context
+  end
+
+  step "a project worktree was added at {string} inside the MC's worktrees directory for that project",
+       %{args: [name]} = context do
+    context = World.create_project(context, "api")
+    path = managed(context, name)
+    File.mkdir_p!(Path.dirname(path))
+    World.git!(World.project(context).root, ["worktree", "add", "-q", "-b", "replay", path])
+    hour_ago = System.os_time(:second) - 7200
+    File.touch!(path, hour_ago)
+    File.touch!(Path.dirname(path), hour_ago)
+    Map.put(context, :unused, path)
+  end
+
+  step "no thread uses it", context do
+    # A thread elsewhere, so the sidebar has been read.
+    World.create_thread(context, "elsewhere")
+  end
+
+  step "the report lists {string} as an unused git worktree", %{args: [name]} = context do
+    entry = unused_entry(managed(context, name))
+    assert entry["outcome"] == "kept" and entry["reason"] == "No thread uses this worktree"
+    context
+  end
+
+  step "the folder {string} is not reported as a plain folder", %{args: [name]} = context do
+    path = managed(context, name)
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["path"] == path))
+    context
+  end
+
+  step "{int} threads' worktrees were kept and {int} unused folders were found",
+       %{args: [kept, unused]} = context do
+    context =
+      context
+      |> World.create_project("api")
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+
+    for n <- 1..kept do
+      path = Path.join([context.mc.home, "elsewhere", "kept-#{n}"])
+      File.mkdir_p!(path)
+      World.create_thread(context, "kept #{n}", nil, %{"worktreePath" => path})
+    end
+
+    paths =
+      for n <- 1..unused do
+        path = managed(context, "unused-#{n}")
+        File.mkdir_p!(path)
+        File.touch!(path, System.os_time(:second) - 7200)
+        path
+      end
+
+    Map.put(context, :unused_paths, paths)
+  end
+
+  step "the 200-entry report lists failed and removed entries first, then the unused folders, then the other kept entries",
+       context do
+    report = HalC2.StorageCleanup.report()
+    assert length(report) == 200
+    {unused, rest} = Enum.split(report, length(context.unused_paths))
+    assert Enum.sort(for(e <- unused, do: e["path"])) == Enum.sort(context.unused_paths)
+    assert Enum.all?(unused, &(&1["kind"] == "unused"))
+    assert Enum.all?(rest, &(&1["kind"] == "worktree" and &1["outcome"] == "kept"))
+    context
+  end
+
+  step "unused folders too large to measure in {int} seconds", context do
+    context = World.create_project(context, "api") |> World.create_thread("elsewhere")
+
+    paths =
+      for name <- ~w(big-1 big-2) do
+        path = managed(context, name)
+        File.mkdir_p!(path)
+        File.write!(Path.join(path, "data.bin"), "data")
+        File.touch!(path, System.os_time(:second) - 7200)
+        path
+      end
+
+    # No time left to measure in, the budget being what the scenario controls.
+    World.put_app_env(:storage_cleanup_measure_ms, 0)
+    Map.put(context, :unused_paths, paths)
+  end
+
+  step "the folders it did not finish measuring are reported with an unknown size", context do
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == nil)
+    context
+  end
+
+  step "they are measured again on the next sweep", context do
+    World.put_app_env(:storage_cleanup_measure_ms, 30_000)
+    context = World.sweep_storage(context)
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == 4)
+    context
+  end
+
+  step "a folder already measured is not walked again while it stays unused", context do
+    # Measuring again would find no time and report the size unknown.
+    World.put_app_env(:storage_cleanup_measure_ms, 0)
+    context = World.sweep_storage(context)
+    for path <- context.unused_paths, do: assert(unused_entry(path)["bytes"] == 4)
+    context
+  end
+
+  step "a log file of the current name and a numbered rotation of it are both 40 days old",
+       context do
+    old_at = System.os_time(:second) - 40 * 86_400
+    dir = Path.join(context.mc.home, "logs")
+
+    Map.put(context, :rotation, %{
+      rotated: write_log(Path.join(dir, "mc.log.1"), old_at),
+      kept: [write_log(Path.join(dir, "mc.log"), old_at)]
+    })
+  end
+
+  step "a file in the logs folder that is not a log is 40 days old", context do
+    old_at = System.os_time(:second) - 40 * 86_400
+    dir = Path.join(context.mc.home, "logs")
+
+    others =
+      for name <- ~w(notes.txt mc.log.old mc.log.1.txt),
+          do: write_log(Path.join(dir, name), old_at)
+
+    update_in(context.rotation.kept, &(&1 ++ others))
+  end
+
+  step "the numbered rotation is deleted", context do
+    refute File.exists?(context.rotation.rotated)
+    context
+  end
+
+  step "the log of the current name and the other file are kept", context do
+    for path <- context.rotation.kept, do: assert(File.exists?(path), "#{path} was deleted")
+    context
+  end
+
+  step "a sweep of browser captures is under way", context do
+    context =
+      World.update_settings(context, %{"storageCleanup" => %{"browserArtifactsAfterDays" => 14}})
+
+    captures = for _ <- 1..3, do: capture(context, 20)
+    context = World.start_storage_cleanup(context)
+    World.put_app_env(:storage_cleanup_hook, {__MODULE__, :pause_at, [self(), :deleting]})
+    sweep = Task.async(fn -> HalC2.StorageCleanup.sweep() end)
+    assert_receive {:paused, :deleting, sweeper}, 30_000
+    Map.put(context, :capture_sweep, %{task: sweep, sweeper: sweeper, captures: captures})
+  end
+
+  step "the user turns off deleting browser captures", context do
+    context =
+      World.update_settings(context, %{"storageCleanup" => %{"browserArtifactsAfterDays" => nil}})
+
+    World.put_app_env(:storage_cleanup_hook, nil)
+    send(context.capture_sweep.sweeper, :go)
+    :ok = Task.await(context.capture_sweep.task, 60_000)
+    context
+  end
+
+  step "the sweep deletes no further captures", context do
+    # The sweep the rule change queued has run too once this answers.
+    _ = HalC2.StorageCleanup.report()
+
+    for path <- context.capture_sweep.captures,
+        do: assert(File.exists?(path), "#{path} was deleted")
+
+    context
+  end
+
+  step "the user turned on worktree and rotated log cleanup", context do
+    context
+    |> World.capture_log()
+    |> World.create_project("api")
+    |> World.update_settings(%{
+      "storageCleanup" => %{"worktreeAfterDays" => 8, "logsAfterDays" => 30}
+    })
+    |> Map.put(:logs, logs(context, 30))
+  end
+
+  step "the worktree cleanup fails", context do
+    {:ok, data} = HalC2.Paths.real(HalC2.Paths.data_dir())
+    File.mkdir_p!(Path.join(data, "worktrees"))
+    World.put_app_env(:storage_cleanup_hook, {__MODULE__, :fail_at, [:sweeping]})
+    context
+  end
+
+  @doc false
+  def fail_at(wanted, stage, _path) do
+    if stage == wanted, do: raise("the disk said no"), else: :ok
+  end
+
+  step "rotated logs older than the limit are still deleted", context do
+    for path <- context.logs.old, do: refute(File.exists?(path), "#{path} was kept")
+    for path <- context.logs.current, do: assert(File.exists?(path), "#{path} was deleted")
+    context
+  end
+
+  step "the failure is logged", context do
+    assert World.logged(context) =~ "worktree cleanup failed: the disk said no"
+    context
+  end
+
+  # A worktree idle for 9 days under a rule removing those idle for 8, its
+  # node_modules ignored as a project's would be.
+  defp removable_with_dependencies(context) do
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+      |> idle_worktree("dependencies")
+
+    path = context.worktree.path
+    exclude = Path.expand(World.git!(path, ~w(rev-parse --git-path info/exclude)), path)
+    File.mkdir_p!(Path.dirname(exclude))
+    File.write!(exclude, "node_modules/\n", [:append])
+    context
   end
 
   # --- a repository without a remote ------------------------------------------------
@@ -1324,6 +1704,149 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  step "two independent threads use the same worktree through real and symlinked paths",
+       context do
+    context = idle_worktree(context, "idle work")
+    %{path: path, branch: branch} = context.worktree
+    link = Path.join(context.mc.home, "linked-parent")
+    File.ln_s!(Path.dirname(path), link)
+
+    World.worktree_thread(context, "sharing work", nil, %{
+      "branch" => branch,
+      "worktreePath" => Path.join(link, Path.basename(path))
+    })
+  end
+
+  step "one becomes eligible for storage cleanup", context do
+    context |> inspection_policy() |> World.sweep_storage()
+  end
+
+  step "the MC keeps the checkout as shared", context do
+    assert File.dir?(context.worktree.path)
+
+    assert [%{"outcome" => "kept", "reason" => "Shared by 2 threads"}] =
+             HalC2.StorageCleanup.report()
+
+    context
+  end
+
+  step "cleanup may discard untracked and ignored files in an idle worktree", context do
+    context = context |> inspection_policy() |> idle_worktree("idle work") |> submodule()
+    path = context.worktree.path
+    File.write!(Path.join(path, ".gitignore"), ".env\n")
+    World.git!(path, ~w(add .gitignore))
+    File.write!(Path.join(path, ".env"), "secret")
+    File.write!(Path.join(path, "notes.txt"), "notes")
+    context
+  end
+
+  step "the MC cannot inspect a nested submodule during cleanup", context do
+    path = context.worktree.path
+    lib = Path.join(path, "lib")
+    child = World.git_repo(context, "child")
+    World.git!(lib, ~w(-c protocol.file.allow=always submodule --quiet add) ++ [child, "child"])
+    World.git!(lib, ~w(-c user.name=t -c user.email=t@t commit -qm child))
+    World.git!(lib, ~w(push -q origin HEAD:fixture))
+    World.git!(path, ~w(add lib))
+    World.git!(path, ~w(commit -qm nested))
+    admin = World.git!(Path.join(lib, "child"), ~w(rev-parse --absolute-git-dir))
+    World.git!(lib, ~w(submodule deinit child))
+    File.write!(Path.join(admin, "HEAD"), "not a ref\n")
+    assert World.git!(path, ~w(status --porcelain --untracked-files=no)) == ""
+    World.sweep_storage(context)
+  end
+
+  step "the worktree is kept with all its untracked and ignored files", context do
+    assert kept_reason(context) =~ "could not be inspected"
+    assert File.read!(Path.join(context.worktree.path, ".env")) == "secret"
+    assert File.read!(Path.join(context.worktree.path, "notes.txt")) == "notes"
+    context
+  end
+
+  step "the project moved to another clone and an idle worktree of the old clone qualifies for removal",
+       context do
+    context = context |> inspection_policy() |> idle_worktree("idle work")
+    project = World.project(context)
+    clone = Path.join(context.mc.home, "other-clone")
+    World.git!(project.root, ["clone", "-q", project.root, clone])
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project.id,
+        "workspaceRoot" => clone
+      })
+
+    World.await_row(project.id, &(&1["workspaceRoot"] == clone))
+    context
+  end
+
+  step "the old clone no longer lists the worktree and its folder is gone", context do
+    %{path: path, root: root} = context.worktree
+    assert outcome(context)["outcome"] == "removed"
+    refute File.exists?(path)
+    refute World.git!(root, ~w(worktree list --porcelain)) =~ path
+    context
+  end
+
+  step ~r/^a thread's worktree has an edit to tracked file "(?<file>[^"]+)" marked (?<flag>assume-unchanged|skip-worktree)$/,
+       %{args: [file, flag]} = context do
+    context = context |> inspection_policy() |> idle_worktree("idle work") |> commit(file)
+    path = context.worktree.path
+    World.git!(path, ["update-index", "--" <> flag, file])
+    File.write!(Path.join(path, file), "local edit")
+    assert World.git!(path, ~w(status --porcelain)) == ""
+    Map.put(context, :edited_file, Path.join(path, file))
+  end
+
+  step ~r/^the worktree is kept and reports "(?<reason>[^"]+)"$/, %{args: [reason]} = context do
+    assert kept_reason(context) == reason
+    assert File.read!(context.edited_file) == "local edit"
+    context
+  end
+
+  step "an idle thread's stored worktree path is below a regular file", context do
+    file = Path.join(context.mc.home, "regular")
+    File.write!(file, "file")
+
+    World.worktree_thread(context, "idle work", nil, %{
+      "worktreePath" => Path.join(file, "gone"),
+      "createdAt" => World.iso_from_now(-World.days(9))
+    })
+  end
+
+  step "the thread's worktree counts as already gone", context do
+    assert {:error, :enotdir} = File.stat(context.worktree.path)
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["path"] == context.worktree.path))
+    context
+  end
+
+  step "the sweep reports no failure for it", context do
+    refute Enum.any?(HalC2.StorageCleanup.report(), &(&1["outcome"] == "failed"))
+    context
+  end
+
+  step "an idle thread's worktree holds 3,000 untracked files", context do
+    context = idle_worktree(context, "idle work")
+
+    for n <- 1..3000,
+        do: File.touch!(Path.join(context.worktree.path, "untracked-local-file-#{n}.txt"))
+
+    context
+  end
+
+  step "the worktree is kept because its local changes exceed the inspection limit", context do
+    assert kept_reason(context) == "Local changes exceed the inspection limit"
+    assert File.dir?(context.worktree.path)
+    context
+  end
+
+  defp inspection_policy(context) do
+    World.update_settings(context, %{
+      "storageCleanup" => %{"worktreeAfterDays" => 8, "worktreeKeepWhen" => "tracked-changes"}
+    })
+  end
+
   # --- submodules ----------------------------------------------------------------------
 
   step "an idle thread's worktree has initialized submodules with nothing to lose", context do
@@ -1413,6 +1936,220 @@ defmodule HalC2.Steps.Settings.Storage do
   step "the link is left in place", context do
     assert {:ok, %File.Stat{type: :symlink}} = File.lstat(context.link.path)
     assert File.read_link!(context.link.path) == context.link.target
+    context
+  end
+
+  # --- eligibility (upstream #35941, #34984, #30026, #35397, #21545) -----------------
+
+  step "only unchanged worktree cleanup is enabled for an idle thread without new commits",
+       context do
+    context
+    |> World.update_settings(%{"storageCleanup" => %{"worktreeUnchanged" => true}})
+    |> origin()
+    |> idle_worktree("unchanged work")
+  end
+
+  step "the MC sweeps before the thread is settled or archived", context do
+    row = World.row(context, "unchanged work")
+    assert row["settledAt"] == nil and row["archivedAt"] == nil
+    World.sweep_storage(context)
+  end
+
+  step "the sweep keeps the worktree", context do
+    assert File.dir?(context.worktree.path)
+    assert kept_reason(context) == "Not settled"
+    context
+  end
+
+  step "an idle worktree qualifies for removal except that its branch was renamed while nobody was watching",
+       context do
+    context =
+      context
+      |> World.update_settings(%{"storageCleanup" => %{"worktreeAfterDays" => 8}})
+      |> idle_worktree("renamed work")
+
+    %{path: path, branch: branch} = context.worktree
+    World.git!(path, ["branch", "-m", branch, "renamed-work"])
+    context
+  end
+
+  step "it keeps the worktree and records the new branch on the thread", context do
+    assert File.dir?(context.worktree.path)
+    assert kept_reason(context) == "Repository or branch changed"
+    World.await_row(World.thread_id(context, "renamed work"), &(&1["branch"] == "renamed-work"))
+    context
+  end
+
+  step "the MC next sweeps storage", context do
+    World.sweep_storage(context)
+  end
+
+  step "it removes the worktree", context do
+    assert outcome(context)["outcome"] == "removed"
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
+  step "the user turned on only deleting worktrees of threads settled for {int} days",
+       %{args: [days]} = context do
+    World.update_settings(context, %{"storageCleanup" => %{"worktreeSettledAfterDays" => days}})
+  end
+
+  step "a finished subagent of {string} has a worktree of its own", %{args: [parent]} = context do
+    context = World.create_thread(context, parent)
+
+    context
+    |> subagent_worktree("finished subagent", parent)
+    |> World.add_run("finished subagent", "completed", World.iso_from_now(-120_000))
+  end
+
+  step "{string} settles and the MC sweeps storage after the settle script's minute",
+       %{args: [parent]} = context do
+    context
+    |> settle(parent)
+    |> World.sweep_storage()
+  end
+
+  step "the subagent's worktree is removed", context do
+    assert %{"outcome" => "removed", "reason" => "Settled for 0 days"} = outcome(context)
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
+  # A subagent still at work, and one whose own parent (between it and the settled
+  # thread) is: both keep their worktrees until that work ends.
+  step "it is kept while the subagent or any thread between it and {string} is still working",
+       %{args: [parent]} = context do
+    working = subagent_worktree(context, "working subagent", parent)
+    working = World.add_run(working, "working subagent", "running")
+    assert World.row(working, "working subagent")["activeRunId"] != nil
+
+    middle =
+      working
+      |> World.create_thread("middle subagent")
+      |> World.patch_thread("middle subagent", %{"lineage" => lineage(working, parent)})
+      |> World.add_run("middle subagent", "running")
+
+    nested = subagent_worktree(middle, "nested subagent", "middle subagent")
+    World.sweep_storage(nested)
+
+    assert File.dir?(working.worktree.path)
+    assert kept_reason(working) == "Thread is running or has pending work"
+    assert File.dir?(nested.worktree.path)
+    assert kept_reason(nested) == "Not settled"
+
+    # Once the thread between them stops, the nested subagent's worktree goes too.
+    run = World.row(nested, "middle subagent")["activeRunId"]
+    nested = World.add_run(nested, "middle subagent", "completed", nil, %{"id" => run})
+
+    World.await_row(
+      World.thread_id(nested, "middle subagent"),
+      &(&1["activeRunId"] == nil and &1["status"] == "completed")
+    )
+
+    World.sweep_storage(nested)
+    refute File.exists?(nested.worktree.path)
+    context
+  end
+
+  step "auto-resume for usage-limited threads is turned on", context do
+    World.update_settings(context, %{"autoResumeLimitedThreads" => true})
+  end
+
+  step "deleting worktrees inactive for {int} day is turned on", %{args: [days]} = context do
+    World.update_settings(context, %{"storageCleanup" => %{"worktreeAfterDays" => days}})
+  end
+
+  step "an idle thread failed on a usage limit six days ago with its reset five days overdue and recovery unarmed",
+       context do
+    title = "overdue work"
+    run = "run-limit-#{System.unique_integer([:positive])}"
+    stopped = World.iso_from_now(-World.days(6))
+    reset = World.iso_from_now(-World.days(5))
+
+    context =
+      context
+      |> idle_worktree(title, 6)
+      |> World.add_run(title, "failed", stopped, %{"id" => run, "rootNodeId" => "node-#{run}"})
+      |> World.add_item(title, "error-#{run}", "error", run, %{
+        "status" => "failed",
+        "failure" => %{"class" => "usage_limit", "message" => "limit", "resetAt" => reset}
+      })
+
+    row = World.await_row(World.thread_id(context, title), &(&1["usageLimitResetAt"] == reset))
+    assert row["status"] == "failed" and row["lastErrorClass"] == "usage_limit"
+    assert row["limitRecovery"] == nil
+    context
+  end
+
+  step "the stale worktree is removed instead of being held as pending work", context do
+    assert %{"outcome" => "removed", "reason" => "Inactive for 6 days"} = outcome(context)
+    refute File.exists?(context.worktree.path)
+    context
+  end
+
+  # Linux has no Windows paths: the scenario's spellings stand for the worktree's own
+  # path and another case of it, which only a Windows MC takes as the same folder.
+  step "an idle thread's worktree is {string}", %{args: [spelling]} = context do
+    context |> idle_worktree("idle work") |> Map.put(:windows_path, spelling)
+  end
+
+  step ~r/^(?<user>a terminal|a live agent session) is open at "(?<spelling>[^"]+)"$/,
+       %{args: [user, spelling]} = context do
+    assert String.downcase(spelling) == String.downcase(context.windows_path)
+    assert spelling != context.windows_path
+    other = String.upcase(context.worktree.path)
+    assert other != context.worktree.path
+
+    context =
+      case user do
+        "a terminal" ->
+          World.start_terminals()
+
+          # Linux has no Windows shell to start, so the terminal opens as on Linux.
+          os = Application.get_env(:hal_c2, :os_type)
+          Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+
+          {:ok, %{"pid" => shell}} =
+            try do
+              HalC2.Terminal.open(%{
+                "threadId" => World.thread_id(context, "idle work"),
+                "terminalId" => "term-case",
+                "cwd" => context.mc.home,
+                "worktreePath" => other
+              })
+            after
+              Application.put_env(:hal_c2, :os_type, os)
+            end
+
+          ExUnit.Callbacks.on_exit(fn ->
+            System.cmd("kill", ["-9", "#{shell}"], stderr_to_stdout: true)
+          end)
+
+          Map.put(context, :expected_reason, "Open terminal")
+
+        # A subagent of the thread whose session works in the worktree under the other case.
+        "a live agent session" ->
+          %{worktree: worktree} = context
+
+          context =
+            context
+            |> World.worktree_thread("session work", nil, %{
+              "branch" => worktree.branch,
+              "worktreePath" => other
+            })
+            |> World.patch_thread("session work", %{
+              "lineage" => lineage(context, "idle work")
+            })
+
+          World.start_storage_cleanup(context)
+          live_session(World.thread_id(context, "session work"))
+
+          context
+          |> Map.put(:worktree, worktree)
+          |> Map.put(:expected_reason, "Provider session is still open")
+      end
+
     context
   end
 
@@ -1546,6 +2283,54 @@ defmodule HalC2.Steps.Settings.Storage do
     context
   end
 
+  # `title` on a worktree of its own, a subagent of `parent`, created two minutes ago.
+  defp subagent_worktree(context, title, parent) do
+    context
+    |> World.worktree_thread(title)
+    |> World.patch_thread(title, %{
+      "createdAt" => World.iso_from_now(-120_000),
+      "lineage" => lineage(context, parent)
+    })
+  end
+
+  defp lineage(context, parent) do
+    parent_id = World.thread_id(context, parent)
+    root = get_in(World.thread(context, parent), ["lineage", "rootThreadId"]) || parent_id
+
+    %{
+      "parentThreadId" => parent_id,
+      "relationshipToParent" => "subagent",
+      "rootThreadId" => root
+    }
+  end
+
+  # Settled just over the settle script's minute ago.
+  defp settle(context, title) do
+    past = World.iso_from_now(-61_000)
+    World.patch_thread(context, title, %{"settledAt" => past, "createdAt" => past})
+  end
+
+  # A provider session for `thread_id`, as a live runtime registers it, until the scenario ends.
+  defp live_session(thread_id) do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        {:ok, _} = Registry.register(HalC2.Codex.Registry, thread_id, nil)
+        send(test, :registered)
+        Process.sleep(:infinity)
+      end)
+
+    receive do
+      :registered -> :ok
+    after
+      5_000 -> flunk("the session did not register")
+    end
+
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
   defp idle_worktree(context, title, days \\ 9) do
     context
     |> World.worktree_thread(title)
@@ -1630,6 +2415,86 @@ defmodule HalC2.Steps.Settings.Storage do
         write.("provider/codex.log", old_at)
       ]
     }
+  end
+
+  # --- database repair and the home's lock (#24963) ------------------------------------
+
+  # A home of its own, its store made before the MC gave space back as it ran, so the
+  # doctor has a repair to make.
+  step "the user runs database repair against a HAL-C2 home", context do
+    home = HalC2.Test.Mc.tmp_dir(context.mc, "repaired-home")
+    store = Path.join(home, "hal-c2.sqlite")
+    {:ok, pid} = HalC2.Store.start_link(path: store, name: nil)
+    GenServer.stop(pid)
+    {:ok, db} = Exqlite.Sqlite3.open(store)
+    :ok = Exqlite.Sqlite3.execute(db, "PRAGMA auto_vacuum = NONE; VACUUM")
+    Exqlite.Sqlite3.close(db)
+
+    Map.put(context, :repair, %{
+      store: store,
+      lock: HalC2.HomeLock.path(home),
+      record: Path.join(home, "server-runtime.json")
+    })
+  end
+
+  # The MC starting is its boot taking the home's lock (`HalC2.Application`), between the
+  # doctor choosing its repairs and making them.
+  step "another server tries to start during compaction", %{repair: repair} = context do
+    choose = fn repairs ->
+      send(self(), {:started, HalC2.HomeLock.acquire(path: repair.lock)})
+      repairs
+    end
+
+    result =
+      HalC2.Doctor.command([],
+        path: repair.store,
+        lock: repair.lock,
+        record: repair.record,
+        tty?: true,
+        choose: choose
+      )
+
+    assert_received {:started, started}
+    Map.put(context, :repair, Map.merge(repair, %{result: result, started: started}))
+  end
+
+  step "the repair holds the home ownership lock so the starting server exits cleanly instead of hitting a locked database",
+       %{repair: repair} = context do
+    assert repair.started == {:error, :held}
+    assert {:ok, report} = repair.result
+    assert report =~ "Store size"
+    # Done, the home is free again for the MC.
+    assert HalC2.HomeLock.with_lock(repair.lock, fn -> :free end) == :free
+    context
+  end
+
+  # The live MC is an OS process of its own holding the lock, as an MC does, its
+  # runtime record naming it.
+  step "if a live process already owns the home when repair starts, the refusal names that process",
+       %{repair: repair} = context do
+    sqlite3 = System.find_executable("sqlite3") || flunk("these steps need sqlite3")
+    port = Port.open({:spawn_executable, sqlite3}, [:binary, :exit_status, args: [repair.lock]])
+    Port.command(port, "BEGIN EXCLUSIVE;\nSELECT 'held';\n")
+    assert_receive {^port, {:data, "held" <> _}}, 5_000
+    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    origin = "http://127.0.0.1:#{context.mc.port}"
+    File.write!(repair.record, JSON.encode!(%{"pid" => os_pid, "origin" => origin}))
+
+    try do
+      assert {:error, message} =
+               HalC2.Doctor.command(["--fix"],
+                 path: repair.store,
+                 lock: repair.lock,
+                 record: repair.record
+               )
+
+      assert message =~ "process #{os_pid} (#{origin})"
+      assert message =~ "Nothing was changed"
+    after
+      Port.close(port)
+    end
+
+    context
   end
 
   defp write_log(path, at) do
