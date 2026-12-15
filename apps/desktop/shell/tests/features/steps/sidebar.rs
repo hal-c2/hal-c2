@@ -264,19 +264,16 @@ pub fn register(steps: &mut Steps) {
         },
     );
     // The footer's buttons, off macOS (the tests run on Linux).
-    steps.step(
-        "the user looks at the sidebar's footer",
-        |world, _, _| {
-            let brick = Brick::new(
-                world,
-                "import QtQuick\nimport HalC2.Bricks\nSidebar { height: 600 }\n",
-                256.0,
-                600.0,
-            )?;
-            world.part::<Shown>().0 = Some(brick);
-            Ok(())
-        },
-    );
+    steps.step("the user looks at the sidebar's footer", |world, _, _| {
+        let brick = Brick::new(
+            world,
+            "import QtQuick\nimport HalC2.Bricks\nSidebar { height: 600 }\n",
+            256.0,
+            600.0,
+        )?;
+        world.part::<Shown>().0 = Some(brick);
+        Ok(())
+    });
     steps.step(
         "its footer offers Settings, Pull requests, Usage, Space and Flows",
         |world, _, _| {
