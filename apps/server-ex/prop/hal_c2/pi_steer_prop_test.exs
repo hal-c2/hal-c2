@@ -28,7 +28,10 @@ defmodule HalC2.PiSteerPropTest do
   that message reaches it: with history to hand over, the compaction it then shows
   confirms none of it); steer a turn while it compacts, which
   holds the steer until the compaction ends, or stop that turn with the steer still
-  held, which Pi must then never take; interrupt it. Send a message after whose turn
+  held, which Pi must then never take; ask for Pi's release while it compacts between
+  turns, announced (also when Pi does not answer the release's check) or only as the
+  next message reaches it, which is refused, and once
+  that message ran after the compaction, let Pi go; interrupt it. Send a message after whose turn
   a Pi extension wakes Pi, which runs as a turn of its own (or which settles before
   its run comes, and whose run is then cancelled from the queue, after which Pi's
   next wake still gets a run; or which settles while its run's delivery still tries,
@@ -436,6 +439,9 @@ defmodule HalC2.PiSteerPropTest do
       {1, {:call, __MODULE__, :send, [id(next), :persists]}},
       {2,
        {:call, __MODULE__, :send_compacted, [id(next), id(next + 1), oneof([:heard, :unheard])]}},
+      {1,
+       {:call, __MODULE__, :release_compacting,
+        [id(next), id(next + 1), oneof([:heard, :unheard, :unanswered])]}},
       {1, {:call, __MODULE__, :send_handled, [id(next)]}},
       {1, {:call, __MODULE__, :send_silent, [id(next)]}},
       {1, {:call, __MODULE__, :send_slow, [id(next), oneof(["", "/review "])]}},
@@ -519,6 +525,9 @@ defmodule HalC2.PiSteerPropTest do
       do: state.turn == nil and state.abandoned == :none
 
   def precondition(state, {:call, _, :send_compacted, _}),
+    do: state.turn == nil and state.abandoned == :none
+
+  def precondition(state, {:call, _, :release_compacting, _}),
     do: state.turn == nil and state.abandoned == :none
 
   def precondition(%{turn: turn}, {:call, _, :send, _}), do: turn == nil
@@ -816,6 +825,19 @@ defmodule HalC2.PiSteerPropTest do
         runs: state.runs ++ [{a, "completed"}, {b, "running"}],
         turn: b,
         how: :joins,
+        compactions: state.compactions ++ ["Compacted after the turn."]
+    }
+  end
+
+  # Both complete: the second waits for the compaction the first left running,
+  # which ends in its turn and shows there. The releases around it change no
+  # run: the first is refused, the second stops a Pi with nothing left to do
+  # (the next command starts it again).
+  def next_state(state, _result, {:call, _, :release_compacting, [a, b, _heard]}) do
+    %{
+      state
+      | next: state.next + 2,
+        runs: state.runs ++ [{a, "completed"}, {b, "completed"}],
         compactions: state.compactions ++ ["Compacted after the turn."]
     }
   end
@@ -1958,6 +1980,72 @@ defmodule HalC2.PiSteerPropTest do
       end
 
     {reply, projection}
+  end
+
+  # Sends `a`, after which Pi compacts between turns, and asks for Pi's release
+  # while it does: the runtime keeps Pi, announced the compaction or not (as Pi
+  # 1.4 does, `:unheard` says so only as `b`'s prompt reaches it, just before
+  # turning that prompt back). `b` then runs after the compaction, which ends in
+  # its turn, and once it ended the release lets Pi go. Without the keep, a run
+  # on another provider would stop Pi mid-compaction and lose the prompt held
+  # for it. `:unanswered` announces the compaction, but Pi does not answer the
+  # release's check: the compaction the runtime saw start keeps Pi all the same.
+  def release_compacting(a, b, heard) do
+    fake_config(&Map.put(&1, "rejectWhileCompacting", true))
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+    dir = Application.get_env(:hal_c2, :pi_prop_fake_dir)
+    text = if heard == :unheard, do: "unheard #{a}", else: "aftercompact #{a}"
+    first = Orchestration.dispatch(message(a, text, "queue_after_active", "auto"))
+    done = settled(unfinished_runs(), deadline)
+    [{pid, _}] = Registry.lookup(HalC2.Pi.Registry, @tid)
+
+    compacting =
+      if heard == :unheard,
+        do: :sys.get_state(pid).compacting,
+        else: await_until(fn -> :sys.get_state(pid).compacting end, deadline)
+
+    if heard == :unanswered, do: fake_config(&Map.put(&1, "failCommands", ["get_state"]))
+    kept = call_release(pid)
+    if heard == :unanswered, do: fake_config(&Map.delete(&1, "failCommands"))
+    alive? = Process.alive?(pid)
+    if heard == :unheard, do: File.touch!(Path.join(dir, "unheard-go"))
+    second = Orchestration.dispatch(message(b, "plain #{b}", "queue_after_active", "auto"))
+    ended = settled(unfinished_runs(), System.monotonic_time(:millisecond) + @wait_ms)
+    log = fake_log()
+    accepted = for {%{"accepted" => "plain " <> ^b}, i} <- log, do: i
+
+    compaction =
+      for {%{"compaction" => phase}, i} <- log, i < List.first(accepted, 0), do: phase
+
+    if heard == :unheard, do: File.rm(Path.join(dir, "unheard-go"))
+    fake_config(&Map.delete(&1, "rejectWhileCompacting"))
+    gone = call_release(pid)
+    released? = Registry.lookup(HalC2.Pi.Registry, @tid) == []
+
+    reply =
+      cond do
+        match?({:timeout, _}, done) -> {:error, "#{a} never ended"}
+        compacting == :timeout -> {:error, "Pi never compacted after #{a}"}
+        heard == :unheard and compacting -> {:error, "Pi announced its compaction before #{b}"}
+        kept != :busy -> {:error, "the release took Pi while it compacted: #{inspect(kept)}"}
+        not alive? -> {:error, "the release stopped Pi while it compacted"}
+        length(accepted) != 1 -> {:error, "Pi took #{b} #{length(accepted)} times"}
+        List.last(compaction) != "end" -> {:error, "Pi took #{b} while it compacted"}
+        match?({:timeout, _}, ended) -> {:error, "#{b} never ended"}
+        gone != :ok -> {:error, "the idle runtime kept Pi: #{inspect(gone)}"}
+        not released? -> {:error, "Pi stayed registered after its release"}
+        true -> answer(first) |> both(answer(second))
+      end
+
+    {reply, projection(current())}
+  end
+
+  defp call_release(pid) do
+    try do
+      GenServer.call(pid, :release)
+    catch
+      :exit, _ -> :gone
+    end
   end
 
   # Marks the history `b`'s run hands over before Pi hears of `b`, lets Pi turn `b`

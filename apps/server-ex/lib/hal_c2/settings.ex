@@ -200,6 +200,18 @@ defmodule HalC2.Settings do
     Enum.map(providers, &project_provider(settings, &1, project_id))
   end
 
+  @doc """
+  The one reason a switched-off entry from `providers_for/2` cannot run: the
+  project's own reason where the project turned it off, else that the instance
+  is disabled. nil when the entry is switched on.
+  """
+  def disabled_reason(%{"enabled" => false, "offForProject" => true, "message" => message})
+      when is_binary(message),
+      do: message
+
+  def disabled_reason(%{"enabled" => false}), do: "Provider instance is disabled."
+  def disabled_reason(_provider), do: nil
+
   defp project_provider(settings, %{"instanceId" => instance} = entry, project_id) do
     case project_switch(settings, project_id, instance) do
       true ->
@@ -209,7 +221,11 @@ defmodule HalC2.Settings do
         Map.merge(entry, %{
           "enabled" => false,
           "status" => "disabled",
-          "message" => provider_off(settings, project_id, instance)
+          "message" => provider_off(settings, project_id, instance),
+          # Tells a project switch-off from an environment-level one, which reports
+          # only that the instance is disabled. Internal: capability and environment
+          # answers rebuild their own maps from these entries.
+          "offForProject" => true
         })
 
       nil ->

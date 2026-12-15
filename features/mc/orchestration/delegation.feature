@@ -965,7 +965,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #25675: a delegated stop that never returned held its thread's work, even after a
   # restart; each attempt is now bounded at 30 seconds and retried, then fails.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A delegated task's stop that hangs gives up so later runs can start
     Given the agent in "parent" delegated a task whose subagent does not answer a stop
     When the task is stopped
@@ -974,7 +974,7 @@ Feature: Delegating tasks to subagents
     And the next run of "parent" can start
 
   # Upstream #25675: the same holds for a stop replayed when the MC starts.
-  @backlog @mc
+  @mc
   Scenario: A hung delegated stop replayed after a restart does not block later runs
     Given a delegated task's stop was still running when the MC stopped
     And its subagent does not answer a stop
@@ -992,7 +992,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #22653: Stop on a task that already ended sends its state again, so a client
   # with a stale copy stops showing it as running.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Stopping a task that already ended brings a stale client up to date
     Given a client still shows a delegated task of "parent" as running
     And the task already ended as "cancelled"
