@@ -1030,7 +1030,16 @@ defmodule HalC2.Orchestration.TurnWriter do
           changes =
             baseline_changes(stream, baselines) ++
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
-              ended(stream, state.turn.ids, status, failure, checkpoint, at)
+              ended(
+                stream,
+                state.turn.ids,
+                status,
+                failure,
+                checkpoint,
+                at,
+                nil,
+                Map.get(state.turn, :stop_reason)
+              )
 
           {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
         else
@@ -1077,7 +1086,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   # ended apart from the run (a run the store failed): `"running"` leaves it running. One
   # already recorded as ended keeps how it ended, as boot recovery leaves it (a Codex
   # goal's turn, completed while its run went on).
-  defp ended(stream, ids, status, failure, checkpoint, at, provider_turn \\ nil) do
+  defp ended(
+         stream,
+         ids,
+         status,
+         failure,
+         checkpoint,
+         at,
+         provider_turn \\ nil,
+         stop_reason \\ nil
+       ) do
     failure =
       stream
       |> queued_start_failure(ids, status, failure)
@@ -1119,7 +1137,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               if status == "completed", do: unmark(thread, ids), else: thread
             end))
         ),
-      status == "interrupted" && interrupt_result(stream, ids, at),
+      status == "interrupted" && interrupt_result(stream, ids, at, stop_reason),
       failure && status == "failed" &&
         settle.(
           "provider-session",
@@ -1823,8 +1841,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   # "Run interrupted" in the transcript, under the stop's request when there was
   # one, saying who stopped it: the user, an agent (with its reason), or the
-  # provider itself when nobody asked.
-  defp interrupt_result(stream, ids, at) do
+  # provider itself when nobody asked, with the reason it gave (`stop_reason`, the
+  # turn's `:stop_reason`: a Codex hook's) if any. Whoever asked wins over it.
+  defp interrupt_result(stream, ids, at, stop_reason) do
     item_id = "turn-item:run:#{ids.run}:signal:interrupt-result"
 
     request =
@@ -1844,7 +1863,11 @@ defmodule HalC2.Orchestration.TurnWriter do
           %{
             "title" => "Interrupted",
             "parentItemId" => "turn-item:run:#{ids.run}:signal:interrupt-request",
-            "message" => stopped_by(request)
+            "message" =>
+              if(request == nil and is_binary(stop_reason),
+                do: stop_reason,
+                else: stopped_by(request)
+              )
           }
         )
       )

@@ -395,6 +395,37 @@ defmodule HalC2.Orchestration.NativeSubagent do
   end
 
   @doc """
+  Clears the live progress (`progress/3`) the settled provider subagents of
+  `driver` in `thread_id` still show: progress a runtime that stopped did not
+  clear, seen when the thread is opened again with nothing running.
+  """
+  def clear_progress(thread_id, driver) do
+    at = Entities.now()
+    clear = &Map.merge(&1, %{"progress" => nil, "updatedAt" => at})
+
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      changes =
+        for subagent <- StreamState.list(state, "subagent"),
+            subagent["origin"] == "provider_native" and subagent["driver"] == driver,
+            subagent["status"] not in ["pending", "running"],
+            subagent["progress"] != nil,
+            change <- [
+              Orchestration.upsert(state, "subagent", subagent["id"], clear),
+              Orchestration.upsert(
+                state,
+                "turn-item",
+                "turn-item:subagent:#{subagent["id"]}",
+                clear
+              )
+            ],
+            is_tuple(change),
+            do: change
+
+      {changes, :ok}
+    end)
+  end
+
+  @doc """
   Writes the subagent's own work into its child thread, for a provider that reports
   it (Claude's messages under the subagent's tool call): a turn item of `type` for its
   `native` id, created the first time and updated with `status` and `fields` after

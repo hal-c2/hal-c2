@@ -15,6 +15,11 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   an app-server that died, an image still generating never shows. A sandboxed
   review's turn (#1412) shows none: the paths its Codex saves are in its sandbox.
 
+  Each image also shows as a tool call (upstream 5be6bc99): running while it
+  generates, then completed or failed as it ends, and cancelled when the turn ends
+  first, until an image saved or failed late reopens it to say so; a sandboxed
+  review's turn keeps it cancelled.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -133,7 +138,8 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   # may still save an image); or :gone (the app-server died). images: image n's
   # state (:running, :saved or :failed); saved: images in the order first saved;
   # late: the images still generating when the turn ended. answers: the phase of
-  # each reply sent, in order. sandboxed: the turn is a sandboxed review's.
+  # each reply sent, in order. sandboxed: the turn is a sandboxed review's. rows:
+  # the status image n's tool call shows.
   def initial_state,
     do: %{
       phase: :running,
@@ -142,7 +148,8 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
       saved: [],
       late: [],
       answers: [],
-      sandboxed: false
+      sandboxed: false,
+      rows: %{}
     }
 
   def command(%{phase: :running} = state) do
@@ -211,40 +218,60 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :start_image, [n]}),
-    do: %{state | images: Map.put(state.images, n, :running)}
+    do: %{
+      state
+      | images: Map.put(state.images, n, :running),
+        rows: Map.put(state.rows, n, "running")
+    }
+
+  def next_state(state, result, {:call, _, :save, [n]} = call),
+    do: state |> shown(result, call) |> row(n, "completed")
+
+  def next_state(state, _result, {:call, _, :fail, [n]}),
+    do: %{state | images: Map.put(state.images, n, :failed)} |> row(n, "failed")
+
+  def next_state(state, result, call), do: shown(state, result, call)
+
+  # A late image reopens its row, but for a sandboxed review's turn.
+  defp row(%{phase: :reported, sandboxed: true} = state, _n, _status), do: state
+  defp row(state, n, status), do: %{state | rows: Map.put(state.rows, n, status)}
 
   # An image saved after a stopped or failed turn ended is not shown.
-  def next_state(%{phase: :reported, ended: ended} = state, _result, {:call, _, :save, [n]})
-      when ended != :completed,
-      do: %{state | images: Map.put(state.images, n, :saved)}
+  defp shown(%{phase: :reported, ended: ended} = state, _result, {:call, _, :save, [n]})
+       when ended != :completed,
+       do: %{state | images: Map.put(state.images, n, :saved)}
 
-  def next_state(state, _result, {:call, _, :save, [n]}),
+  defp shown(state, _result, {:call, _, :save, [n]}),
     do: %{
       state
       | images: Map.put(state.images, n, :saved),
         saved: if(n in state.saved, do: state.saved, else: state.saved ++ [n])
     }
 
-  def next_state(state, _result, {:call, _, :fail, [n]}),
-    do: %{state | images: Map.put(state.images, n, :failed)}
-
-  def next_state(state, _result, {:call, _, :answer, [_k, phase]}),
+  defp shown(state, _result, {:call, _, :answer, [_k, phase]}),
     do: %{state | answers: state.answers ++ [phase]}
 
   # Codex can still report the images it was generating unless its app-server died.
-  def next_state(state, _result, {:call, _, :end_turn, [kind]}) do
+  # Image rows still running are cancelled.
+  defp shown(state, _result, {:call, _, :end_turn, [kind]}) do
     generating = for {n, :running} <- state.images, do: n
+
+    state = %{
+      state
+      | rows:
+          Map.new(state.rows, fn {n, s} -> {n, if(s == "running", do: "cancelled", else: s)} end)
+    }
 
     if kind == :stream,
       do: %{state | phase: :gone, ended: kind},
       else: %{state | phase: :reported, ended: kind, late: generating}
   end
 
-  def next_state(state, _result, _call), do: state
+  defp shown(state, _result, _call), do: state
 
   def postcondition(state, call, seen) do
     expected = next_state(state, nil, call)
-    seen.replies == replies(expected)
+    seen.replies == replies(expected) and seen.rows == expected.rows
   end
 
   # The replies the thread shows: Codex's own, and once the turn ended, the saved
@@ -360,7 +387,14 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
     %{
       run: run && run["status"],
       replies:
-        for(m <- StreamState.list(state, "message"), m["role"] == "assistant", do: m["text"])
+        for(m <- StreamState.list(state, "message"), m["role"] == "assistant", do: m["text"]),
+      rows:
+        for(
+          %{"toolName" => "image_gen.imagegen", "id" => id, "status" => status} <-
+            StreamState.list(state, "turn-item"),
+          into: %{},
+          do: {id |> String.split("image-") |> List.last() |> String.to_integer(), status}
+        )
     }
   end
 

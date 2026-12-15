@@ -7,6 +7,8 @@
 #   $CODEX_HOME/generated_images (the working directory without a home).
 # - "draw slowly" answers while its image is still generating, ends the turn, and
 #   saves the image once the test creates the gate file "image".
+# - "draw without words" generates one image Codex names by its fileId, with no inline
+#   data (upstream #35883), and answers with nothing else.
 # - "use a tool with an image" calls a dynamic tool and an MCP tool that each return
 #   an image as base64 data.
 # - "answer in parts" sends a partial answer and then a final answer with the same
@@ -133,6 +135,14 @@ def turn(ctx, text, send):
             event(send, ctx, "item/completed", saved(native, save(ctx["threadId"], f"{native}.png")))
 
         threading.Thread(target=finish, daemon=True).start()
+        return True
+    if "draw without words" in text:
+        native = f"image-{turn_id}-file"
+        event(send, ctx, "item/started", generating(native))
+        done = saved(native, save(ctx["threadId"], f"{native}.png"))
+        del done["result"]
+        event(send, ctx, "item/completed", {**done, "fileId": f"file-{turn_id}"})
+        end(send, ctx)
         return True
     if "use a tool with an image" in text:
         dynamic = {"type": "dynamicToolCall", "id": f"tool-{turn_id}", "tool": "screenshot",
