@@ -456,6 +456,62 @@ defmodule HalC2.Projection.ShellTest do
     assert shell["pullRequestsOmitted"] == 1
   end
 
+  describe "the row's time" do
+    # One more event to the folded state, `at` seconds after the first.
+    defp follow(state, kind, id, patch, at) do
+      StreamState.apply_event(state, %{
+        seq: state.seq + 1,
+        kind: kind,
+        entity: id,
+        patch: patch,
+        at: 1_788_256_800_000 + at * 1000
+      })
+    end
+
+    # #2453: every delta of a streaming reply used to move `updatedAt`, so the
+    # stream pushed its row to the shell about four times a second.
+    test "a reply streaming into the transcript leaves the row as it was" do
+      started =
+        state([
+          {"thread", @thread},
+          {"run", run("run-1", 1, "running")},
+          {"turn-item", item("reply", "run-1", %{"status" => "inProgress", "text" => ""})}
+        ])
+
+      streamed =
+        Enum.reduce(10..20, started, fn at, state ->
+          follow(state, "turn-item", "reply", %{"a" => %{"text" => "word "}}, at)
+        end)
+
+      done = follow(streamed, "turn-item", "reply", %{"s" => %{"status" => "completed"}}, 21)
+
+      assert Shell.thread_shell(done) == Shell.thread_shell(started)
+      # The stream still knows it was active.
+      assert done.updated_at > started.updated_at
+    end
+
+    test "a transcript entry appearing or going away, or a run changing, moves it" do
+      started = state([{"thread", @thread}, {"run", run("run-1", 1, "running")}])
+      row = &Shell.thread_shell(&1)["updatedAt"]
+
+      added = follow(started, "turn-item", "reply", %{"s" => item("reply", "run-1")}, 10)
+      assert row.(added) == "2026-09-01T10:00:10.000Z"
+
+      gone = follow(added, "turn-item", "reply", %{"d" => true}, 11)
+      assert row.(gone) == "2026-09-01T10:00:11.000Z"
+
+      ended = follow(gone, "run", "run-1", %{"s" => %{"status" => "completed"}}, 12)
+      assert row.(ended) == "2026-09-01T10:00:12.000Z"
+    end
+
+    test "a stream folded before the row had its own time starts from the stream's" do
+      v4 = state([{"thread", @thread}]) |> Map.put(:v, 4) |> Map.delete(:row_updated_at)
+
+      assert %StreamState{v: 5, row_updated_at: at} = StreamState.migrate(v4)
+      assert at == v4.updated_at
+    end
+  end
+
   describe "visible items" do
     test "rolled-back runs and superseded interrupts are not counted" do
       shell =

@@ -98,7 +98,10 @@ defmodule HalC2.Orchestration.Fork do
   # A fork keeps its source's pull request links, but their news wakes the source
   # only (upstream #16623): each copy is subscribed to nothing until the fork asks.
   defp unwatched(%{"pullRequests" => links} = thread) when is_list(links),
-    do: %{thread | "pullRequests" => Enum.map(links, &Map.put(&1, "notify", []))}
+    do: %{
+      thread
+      | "pullRequests" => for(link <- links, is_map(link), do: Map.put(link, "notify", []))
+    }
 
   defp unwatched(thread), do: thread
 

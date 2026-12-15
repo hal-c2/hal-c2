@@ -76,6 +76,16 @@ defmodule HalC2.Flows.Nodes.Schedule do
     run_at = text(config, "runAt")
 
     cond do
+      # Checked as written, so a signature holding its secret is refused, not
+      # read past (`schedule/1` reads only what a signature is).
+      is_map(config["webhook"]) ->
+        written = Map.put(schedule(config), "signature", config["webhook"]["signature"])
+
+        case HalC2.ScheduledTasks.Webhook.refused(written) do
+          nil -> :ok
+          message -> {:error, message}
+        end
+
       run_at != nil and run_at(run_at) == nil ->
         {:error,
          "The run time must be a date and time with an offset, such as 2026-11-03T09:00Z."}
@@ -104,7 +114,25 @@ defmodule HalC2.Flows.Nodes.Schedule do
     end
   end
 
-  @doc "The node's schedule, as a timer record and the scheduled tasks form hold it."
+  @doc """
+  The node's schedule, as a timer record and the scheduled tasks form hold it. A
+  `webhook` in the config makes it a webhook's (`HalC2.ScheduledTasks.Webhook`), which
+  a request to the task's URL runs rather than the timer.
+  """
+  def schedule(%{"webhook" => %{} = hook}) do
+    %{
+      "type" => "webhook",
+      # Only what a signature is: its secret is never read from a node.
+      "signature" =>
+        case hook["signature"] do
+          %{} = signature -> Map.take(signature, ~w(header encoding prefix))
+          other -> other
+        end,
+      "filters" => hook["filters"] || [],
+      "dedupe" => hook["dedupe"] || %{}
+    }
+  end
+
   def schedule(config) do
     case {text(config, "runAt"), text(config, "timeOfDay")} do
       {nil, nil} ->

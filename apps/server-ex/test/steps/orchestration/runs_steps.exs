@@ -1726,7 +1726,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
     items =
       for i <- HalC2.StreamState.list(state, "turn-item"), i["runId"] == context.running, do: i
 
-    assert Enum.any?(items, &(&1["id"] == "turn-item:codex:cmd-1"))
+    assert Enum.any?(items, &String.starts_with?(&1["id"], "turn-item:codex:cmd-1-"))
     assert Enum.all?(items, &(&1["status"] != "running"))
     context
   end

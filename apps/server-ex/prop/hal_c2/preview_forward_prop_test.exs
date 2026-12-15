@@ -4,14 +4,20 @@ defmodule HalC2.PreviewForwardPropTest do
   thread's tabs and the ports they name, the forwards listening, and the
   connections open through them. Commands open, navigate and close tabs, ask
   for forwards (at a dev server's port, a port nothing listens on, a port no
-  tab names, the MC's own cluster port), connect through them, carry bytes,
-  close a connection from either end, kill a forward's grant or listener, and
-  restart `HalC2.Preview`, which holds the tabs.
+  tab names, the MC's own cluster port), connect through them, carry bytes
+  (a round trip, or a stream far bigger than the buffers sent while it is
+  read), close a connection from either end, kill a forward's grant or listener, and
+  restart `HalC2.Preview`, which holds the tabs. A browser also leaves a dev
+  server that reads nothing with every buffer on the way full.
 
   The promise: a port is forwarded exactly while one of the thread's tabs
   names it and it is not the MC's own; asked again it is the same forward on
   the same port; and a forward that ends, however it ends, closes every
-  connection through it.
+  connection through it. A connection whose dev server stops reading closes
+  once the forward's write to it times out (#2633).
+
+  The `:api` dev server has small buffers, so its echo waits in its writes
+  until the forward reads them, while the forward writes to it (#2621).
 
   As in `test/hal_c2/preview_forward_test.exs`, the forward goes to this MC
   itself, and the dev servers listen on 127.0.0.2, where the thread's MC is
@@ -32,8 +38,8 @@ defmodule HalC2.PreviewForwardPropTest do
   @dev {127, 0, 0, 2}
   @registry HalC2.PreviewForward.Registry
   @threads ["th-a", "th-b"]
-  # Ports by name (`port/1`): two dev servers, one nothing listens on, and
-  # the MC's cluster port.
+  # Ports by name (`port/1`): two dev servers, one that reads nothing, one
+  # nothing listens on, and the MC's cluster port.
 
   property "a port is forwarded while a tab names it, and its connections end with it",
     numtests: HalC2.Prop.numtests(100),
@@ -42,12 +48,14 @@ defmodule HalC2.PreviewForwardPropTest do
       trap_exit do
         HalC2.Prop.scratch_home("preview-forward")
         Application.put_env(:hal_c2, :preview_forward_loopback, [@dev])
+        Application.put_env(:hal_c2, :preview_forward_send_timeout, 1_000)
         servers = start_dev_servers()
         HalC2.Prop.start_services([HalC2.Preview, PreviewForward])
         {history, state, result} = run_commands(__MODULE__, cmds)
         HalC2.Prop.stop_services()
         for server <- servers, do: DevServer.stop(server)
         Application.delete_env(:hal_c2, :preview_forward_loopback)
+        Application.delete_env(:hal_c2, :preview_forward_send_timeout)
         flush()
 
         (result == :ok)
@@ -83,15 +91,23 @@ defmodule HalC2.PreviewForwardPropTest do
         if(state.forwards == %{},
           do: [],
           else: [
-            {6, {:call, __MODULE__, :connect, [state.next, forward(state)]}},
             {1, {:call, __MODULE__, :kill_grant, [forward(state)]}},
             {1, {:call, __MODULE__, :kill_listener, [forward(state)]}}
           ]
+        ) ++
+        if(connectable(state) == [],
+          do: [],
+          else: [{6, {:call, __MODULE__, :connect, [state.next, oneof(connectable(state))]}}]
+        ) ++
+        if(stalls(state) == [],
+          do: [],
+          else: [{2, {:call, __MODULE__, :stall, [oneof(stalls(state))]}}]
         ) ++
         if(state.conns == %{},
           do: [],
           else: [
             {5, {:call, __MODULE__, :round_trip, [conn(state)]}},
+            {2, {:call, __MODULE__, :stream, [conn(state)]}},
             {2, {:call, __MODULE__, :close_conn, [conn(state), oneof([:browser, :dev_server])]}}
           ]
         )
@@ -99,7 +115,7 @@ defmodule HalC2.PreviewForwardPropTest do
   end
 
   # Mostly the dev servers, which connections stay open through.
-  defp port, do: frequency([{3, :web}, {2, :api}, {1, :dead}, {1, :reserved}])
+  defp port, do: frequency([{3, :web}, {2, :api}, {1, :stall}, {1, :dead}, {1, :reserved}])
 
   defp tab(state), do: oneof(Map.keys(state.tabs))
 
@@ -110,20 +126,30 @@ defmodule HalC2.PreviewForwardPropTest do
   end
 
   defp forward(state), do: oneof(Map.keys(state.forwards))
+
+  defp connectable(state),
+    do: for({_, port} = key <- Map.keys(state.forwards), port != :stall, do: key)
+
+  defp stalls(state), do: for({_, :stall} = key <- Map.keys(state.forwards), do: key)
   defp conn(state), do: oneof(Map.keys(state.conns))
 
   def precondition(state, {:call, _, :navigate_tab, [slot, _]}), do: is_map_key(state.tabs, slot)
   def precondition(state, {:call, _, :close_tab, [slot]}), do: is_map_key(state.tabs, slot)
 
-  def precondition(state, {:call, _, :connect, [slot, key]}),
-    do: slot == state.next and is_map_key(state.forwards, key)
+  def precondition(state, {:call, _, :connect, [slot, {_, port} = key]}),
+    do: slot == state.next and port != :stall and is_map_key(state.forwards, key)
+
+  def precondition(state, {:call, _, :stall, [{_, port} = key]}),
+    do: port == :stall and is_map_key(state.forwards, key)
 
   def precondition(state, {:call, _, :open_tab, [slot | _]}), do: slot == state.next
 
   def precondition(state, {:call, _, kill, [key]}) when kill in [:kill_grant, :kill_listener],
     do: is_map_key(state.forwards, key)
 
-  def precondition(state, {:call, _, :round_trip, [slot]}), do: is_map_key(state.conns, slot)
+  def precondition(state, {:call, _, call, [slot]}) when call in [:round_trip, :stream],
+    do: is_map_key(state.conns, slot)
+
   def precondition(state, {:call, _, :close_conn, [slot, _]}), do: is_map_key(state.conns, slot)
   def precondition(_state, _call), do: true
 
@@ -196,8 +222,14 @@ defmodule HalC2.PreviewForwardPropTest do
     do: result == {:error, :closed} and listening_as_modelled?(state)
 
   def postcondition(_state, {:call, _, :connect, _}, result), do: result == :ok
-  def postcondition(_state, {:call, _, :round_trip, _}, result), do: result == :ok
+
+  def postcondition(_state, {:call, _, call, _}, result) when call in [:round_trip, :stream],
+    do: result == :ok
+
   def postcondition(_state, {:call, _, :close_conn, _}, result), do: result == :ok
+
+  def postcondition(state, {:call, _, :stall, _}, result),
+    do: result == :ok and listening_as_modelled?(state)
 
   # Every call that can end forwards: the ones the model ends have stopped
   # listening, and each connection through them is closed.
@@ -275,6 +307,23 @@ defmodule HalC2.PreviewForwardPropTest do
     end
   end
 
+  # A megabyte sent while its echo is read, as a browser uploads while the
+  # response comes: the forward writes to the dev server while the dev server
+  # writes back.
+  def stream(slot) do
+    {socket, _} = Process.get({:conn, slot})
+    data = :crypto.strong_rand_bytes(1_000_000)
+    sender = Task.async(fn -> :gen_tcp.send(socket, data) end)
+    echoed = :gen_tcp.recv(socket, byte_size(data), 10_000)
+    sent = Task.yield(sender, 1_000) || Task.shutdown(sender, :brutal_kill)
+
+    case {sent, echoed} do
+      {{:ok, :ok}, {:ok, ^data}} -> :ok
+      {{:ok, :ok}, other} -> other
+      {other, _} -> {:send, other}
+    end
+  end
+
   def close_conn(slot, :browser) do
     {socket, dev} = Process.get({:conn, slot})
     :gen_tcp.close(socket)
@@ -294,6 +343,50 @@ defmodule HalC2.PreviewForwardPropTest do
       {:error, :closed} -> :ok
       other -> other
     end
+  end
+
+  # A browser that writes until every buffer on the way is full, to a dev server
+  # that reads nothing, and leaves. The forward's write to the dev server times
+  # out, which ends the connection's pipes while the dev server still reads
+  # nothing, and closes the connection there.
+  def stall(key) do
+    listener = listener(key)
+    {:ok, local} = Listener.port(listener)
+    opts = [:binary, active: false, send_timeout: 100]
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, local, opts)
+
+    with {:ok, dev} <- accepted() do
+      # The browser's pipe, and the dev server's (its peer). An earlier
+      # connection's may still be listed, though gone.
+      [pipe] = Enum.filter(Map.keys(:sys.get_state(listener).pipes), &Process.alive?/1)
+      refs = for pid <- [pipe, :sys.get_state(pipe).peer], do: Process.monitor(pid)
+      fill(socket, :binary.copy("x", 65_536))
+      :gen_tcp.close(socket)
+
+      if Enum.all?(refs, &down?/1) do
+        send(dev, :read)
+
+        receive do
+          {:dev_server, :closed, ^dev} -> :ok
+        after
+          5_000 -> {:error, :dev_server_open}
+        end
+      else
+        {:error, :pipe_open}
+      end
+    end
+  end
+
+  defp down?(ref) do
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> true
+    after
+      5_000 -> false
+    end
+  end
+
+  defp fill(socket, chunk) do
+    with :ok <- :gen_tcp.send(socket, chunk), do: fill(socket, chunk)
   end
 
   def kill_grant(key) do
@@ -369,8 +462,12 @@ defmodule HalC2.PreviewForwardPropTest do
   # The dev servers' ports, and one nothing listens on, for this case.
   defp start_dev_servers do
     servers =
-      for name <- [:web, :api] do
-        {port, server} = DevServer.echo(@dev, 0, self())
+      for {name, start, opts} <- [
+            {:web, &DevServer.echo/4, []},
+            {:api, &DevServer.echo/4, [recbuf: 4096, sndbuf: 4096]},
+            {:stall, &DevServer.sink/4, [recbuf: 4096]}
+          ] do
+        {port, server} = start.(@dev, 0, self(), opts)
         Process.put({:port, name}, port)
         server
       end

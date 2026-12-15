@@ -539,10 +539,8 @@ defmodule HalC2.Attachments do
   @doc """
   A turn's text with where each attachment is saved, so agents can open files (and
   images they cannot take natively), then what each Snap Shot read from its window, as
-  untrusted data. Where a file is saved always goes in, since the agent cannot open it
-  otherwise. A window note that would take the text past the longest message a client
-  sends (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`) is left out, so captured window text
-  cannot grow a turn past it; that cap is on the message, not on the prompt built here.
+  untrusted data (`with_window_notes/2`). Where a file is saved always goes in, since
+  the agent cannot open it otherwise.
   """
   def prompt_text(text, attachments) do
     saved =
@@ -557,7 +555,18 @@ defmodule HalC2.Attachments do
           text
       end)
 
-    Enum.reduce(window_notes(attachments), saved, fn note, text ->
+    with_window_notes(saved, attachments)
+  end
+
+  @doc """
+  `text` followed by what each Snap Shot among `attachments` read from its window
+  (`window_notes/1`), leaving out a note that would take the text past the longest
+  message a client sends (`PROVIDER_SEND_TURN_MAX_INPUT_CHARS`), so captured window
+  text cannot grow a turn past it; that cap is on the message, not on the whole
+  prompt a provider builds around it.
+  """
+  def with_window_notes(text, attachments) do
+    Enum.reduce(window_notes(attachments), text, fn note, text ->
       next = join_note(text, note)
       if String.length(next) <= @long_text_chars, do: next, else: text
     end)
@@ -606,7 +615,7 @@ defmodule HalC2.Attachments do
   end
 
   defp prompt_accessibility(%{"format" => "element-tree", "root" => root} = tree) do
-    root = prompt_node(root, tree["imageSize"], true)
+    [root] = prompt_nodes(root, tree["imageSize"], nil, true)
 
     %{"format" => "element-tree", "root" => root}
     |> then(&if tree["truncated"] == true, do: Map.put(&1, "truncated", true), else: &1)
@@ -624,19 +633,56 @@ defmodule HalC2.Attachments do
 
   defp prompt_accessibility(_), do: nil
 
-  # A node without the bounds it lacks (or the root's, the whole image) and without
-  # empty fields: nothing in the prompt says where it is unless the window said so.
-  defp prompt_node(node, size, root?) do
+  # A node as the agent reads it, as upstream compacts it: without the bounds it lacks
+  # (or the root's, the whole image), so nothing says where it is unless the window
+  # did, and without what repeats. A name its nearest named ancestor already gives
+  # goes (a group keeps its own), as do a window button's "Close the window" and a
+  # button's "press". A group with nothing of its own gives way to its children, and
+  # an empty separator or tab group, or a label repeating its parent's name, goes.
+  # `parent` is the nearest named ancestor's name. A list: none, one, or the children.
+  defp prompt_nodes(node, size, parent, root?) do
+    named = node["name"] || parent
+    children = Enum.flat_map(node["children"] || [], &prompt_nodes(&1, size, named, false))
     whole = %{"x" => 0, "y" => 0, "width" => size["width"], "height" => size["height"]}
-    children = for child <- node["children"] || [], do: prompt_node(child, size, false)
 
-    node
-    |> Map.take(~w(role name value description bounds state actions))
-    |> Map.put("children", children)
-    |> Map.reject(fn {key, value} ->
-      value in [nil, [], %{}] or (root? and key == "bounds" and value == whole)
-    end)
+    compact =
+      node
+      |> Map.take(~w(role name value description bounds state actions))
+      |> Map.merge(%{
+        "name" =>
+          if(node["role"] != "group" and node["name"] == parent, do: nil, else: node["name"]),
+        "description" => unless(window_button?(node), do: node["description"]),
+        "actions" =>
+          if(node["role"] == "button",
+            do: (node["actions"] || []) -- ["press"],
+            else: node["actions"]
+          ),
+        "children" => children
+      })
+      |> Map.reject(fn {key, value} ->
+        value in [nil, [], %{}] or (root? and key == "bounds" and value == whole)
+      end)
+
+    bare? = Map.keys(compact) -- ["role", "children"] == []
+
+    cond do
+      root? or not bare? -> [compact]
+      node["role"] == "group" -> children
+      children != [] -> [compact]
+      node["role"] in ["separator", "tab_group"] -> []
+      node["role"] == "static_text" and node["name"] == parent -> []
+      true -> [compact]
+    end
   end
+
+  # A window button whose description only says what its name does to the window.
+  defp window_button?(%{"role" => "button", "name" => name, "description" => description})
+       when is_binary(name) and is_binary(description),
+       do: label(description) == label(name) <> " the window"
+
+  defp window_button?(_node), do: false
+
+  defp label(text), do: text |> String.trim() |> String.replace(~r/\s+/, " ") |> String.downcase()
 
   defp bounded?(node),
     do: is_map_key(node, "bounds") or Enum.any?(node["children"] || [], &bounded?/1)

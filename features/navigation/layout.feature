@@ -99,14 +99,21 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the thread list stays as it was
       And the settings sections are shown beside the settings page
 
-    # #2467: the footer's Settings and Space buttons moved into the sidebar's top
-    # "More" menu, as a Mac source list keeps its actions in the toolbar.
+    # #2467: the sidebar's top "More" menu holds the footer's buttons too, as a
+    # Mac source list keeps its actions in the toolbar.
     @desktop
     Scenario: The sidebar's More menu holds the app's pages and settings
       When the user opens the sidebar's More menu
       Then it offers Space, Flows, Pull requests, Usage, Add project and Settings
-      And the sidebar has no footer of buttons
       And the More menu offers the desktop update while one is shown
+
+    # On macOS they are in the More menu only, and settings in the app menu.
+    @desktop
+    Scenario: Off macOS the sidebar's footer keeps settings and the app's pages
+      When the user looks at the sidebar's footer
+      Then its footer offers Settings, Pull requests, Usage, Space and Flows
+      When the user opens settings from the sidebar
+      Then settings open
 
     @desktop
     Scenario: The sidebar snaps rather than animating its width

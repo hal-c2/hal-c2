@@ -176,79 +176,86 @@ Pane {
                 }
             }
         }
-        // Nothing to browse yet: what to do, in the tree's place.
+        // The folder tree, or, with nothing to browse yet, what to do in its place.
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: explorer.choosing
 
-            ShellEmptyState {
-                objectName: "folderExplorerEmpty"
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.round(parent.height / 4)
-                iconName: "folder-open"
-                title: qsTr("No folder open")
-                description: qsTr("Choose a folder to browse it here and open it as a project.")
-                actionText: qsTr("Choose Folder…")
-                onActionTriggered: browse.open()
-            }
-        }
-        RowLayout {
-            Layout.fillWidth: true
-            visible: !explorer.choosing
-            ShellButton { objectName: "newFolderButton"; text: qsTr("New folder"); iconName: "folder-plus"; enabled: explorer.directorySelected; onClicked: explorer.beginOperation("create") }
-            Item { Layout.fillWidth: true }
-            Label { text: qsTr("Local"); color: Theme.palette.color("inkTertiary", "#a1a1aa"); font.pixelSize: Theme.type.meta.size }
-        }
-        TreeView {
-            id: tree
-            objectName: "folderTree"
-            visible: !explorer.choosing
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            // Qt 6.11 can retain a recycled delegate's old filesystem roles
-            // when expansion shifts visible rows. Keep each row's own delegate.
-            reuseItems: false
-            model: folders.enabled && explorer.rootPath.length > 0 ? folders : null
-            rootIndex: folders.rootIndex
-            columnWidthProvider: column => column === 0 ? tree.width : 0
-            selectionModel: ItemSelectionModel {
-                model: tree.model
-                onCurrentChanged: explorer.selectedPath = folders.pathForIndex(currentIndex)
-            }
-            editTriggers: TableView.NoEditTriggers
-            ScrollBar.vertical: ScrollBar {
-                Accessible.name: qsTr("Scroll folders")
-            }
-            delegate: TreeViewDelegate {
-                id: folderRow
-                required property string fileName
-                required property string filePath
-                required property bool isDirectory
-                readonly property bool emphasized: highlighted && folderRow.Window.active
-                readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
-                implicitWidth: tree.width
-                // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
-                implicitHeight: Theme.control.md
-                text: fileName
-                highlighted: explorer.selectedPath === filePath
-                palette: explorer.palette
-                contentItem: RowLayout {
-                    spacing: 8
-                    ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: 16; color: folderRow.emphasized ? folderRow.selectedForeground : Theme.palette.color("accent", "#346bf1") }
-                    Label { Layout.fillWidth: true; text: folderRow.fileName; color: folderRow.emphasized ? folderRow.selectedForeground : explorer.palette.text; font.pixelSize: Theme.type.body.size; elide: Text.ElideRight }
+            Item {
+                anchors.fill: parent
+                visible: explorer.choosing
+
+                ShellEmptyState {
+                    objectName: "folderExplorerEmpty"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: Math.round(parent.height / 4)
+                    iconName: "folder-open"
+                    title: qsTr("No folder open")
+                    description: qsTr("Choose a folder to browse it here and open it as a project.")
+                    actionText: qsTr("Choose Folder…")
+                    onActionTriggered: browse.open()
                 }
-                background: Rectangle {
-                    radius: 6
-                    color: folderRow.highlighted ? (folderRow.Window.active ? Theme.palette.color("selectedContentBackground", Theme.palette.color("accent", "#346bf1")) : Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#25314d"))) : folderRow.hovered ? Theme.palette.color("sidebarRowHover", "#18181b") : "transparent"
+            }
+            ColumnLayout {
+                anchors.fill: parent
+                visible: !explorer.choosing
+                spacing: 12
+                RowLayout {
+                    Layout.fillWidth: true
+                    ShellButton { objectName: "newFolderButton"; text: qsTr("New folder"); iconName: "folder-plus"; enabled: explorer.directorySelected; onClicked: explorer.beginOperation("create") }
+                    Item { Layout.fillWidth: true }
+                    Label { text: qsTr("Local"); color: Theme.palette.color("inkTertiary", "#a1a1aa"); font.pixelSize: Theme.type.meta.size }
                 }
-                onClicked: explorer.selectedPath = filePath
-                TapHandler {
-                    acceptedButtons: Qt.RightButton
-                    onTapped: {
-                        explorer.selectedPath = folderRow.filePath;
-                        contextMenu.popup(folderRow, 0, folderRow.height);
+                TreeView {
+                    id: tree
+                    objectName: "folderTree"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    // Qt 6.11 can retain a recycled delegate's old filesystem roles
+                    // when expansion shifts visible rows. Keep each row's own delegate.
+                    reuseItems: false
+                    model: folders.enabled && explorer.rootPath.length > 0 ? folders : null
+                    rootIndex: folders.rootIndex
+                    columnWidthProvider: column => column === 0 ? tree.width : 0
+                    selectionModel: ItemSelectionModel {
+                        model: tree.model
+                        onCurrentChanged: explorer.selectedPath = folders.pathForIndex(currentIndex)
+                    }
+                    editTriggers: TableView.NoEditTriggers
+                    ScrollBar.vertical: ScrollBar {
+                        Accessible.name: qsTr("Scroll folders")
+                    }
+                    delegate: TreeViewDelegate {
+                        id: folderRow
+                        required property string fileName
+                        required property string filePath
+                        required property bool isDirectory
+                        readonly property bool emphasized: highlighted && folderRow.Window.active
+                        readonly property color selectedForeground: Theme.palette.color("selectedText", Theme.palette.color("accentForeground", "#ffffff"))
+                        implicitWidth: tree.width
+                        // TODO(hal-c2/ljos-ui#1303): follow macOS NSTableViewDefaultSizeMode (24 / 28 / 32) once exposed.
+                        implicitHeight: Theme.control.md
+                        text: fileName
+                        highlighted: explorer.selectedPath === filePath
+                        palette: explorer.palette
+                        contentItem: RowLayout {
+                            spacing: 8
+                            ShellIcon { name: folderRow.isDirectory ? (folderRow.expanded ? "folder-open" : "folder") : "file-text"; size: 16; color: folderRow.emphasized ? folderRow.selectedForeground : Theme.palette.color("accent", "#346bf1") }
+                            Label { Layout.fillWidth: true; text: folderRow.fileName; color: folderRow.emphasized ? folderRow.selectedForeground : explorer.palette.text; font.pixelSize: Theme.type.body.size; elide: Text.ElideRight }
+                        }
+                        background: Rectangle {
+                            radius: 6
+                            color: folderRow.highlighted ? (folderRow.Window.active ? Theme.palette.color("selectedContentBackground", Theme.palette.color("accent", "#346bf1")) : Theme.palette.color("unemphasizedSelectedContentBackground", Theme.palette.color("sidebarRowSelected", "#25314d"))) : folderRow.hovered ? Theme.palette.color("sidebarRowHover", "#18181b") : "transparent"
+                        }
+                        onClicked: explorer.selectedPath = filePath
+                        TapHandler {
+                            acceptedButtons: Qt.RightButton
+                            onTapped: {
+                                explorer.selectedPath = folderRow.filePath;
+                                contextMenu.popup(folderRow, 0, folderRow.height);
+                            }
+                        }
                     }
                 }
             }

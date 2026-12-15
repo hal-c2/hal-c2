@@ -101,7 +101,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     drain_wakes()
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
     File.write!(path, JSON.encode!(%{"pullRequestWakesEnabled" => true}))
-    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    :ok = start_settings()
     drain_wakes()
 
     assert [wake] = wakes()
@@ -194,7 +194,7 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
     assert [%{"heard" => %{"checksState" => "passing"}}] = pull_requests()
 
     # The settings Settings pushes when it is back wake nothing more.
-    {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    :ok = start_settings()
     drain_wakes()
 
     assert [_, _] = wakes()
@@ -223,7 +223,15 @@ defmodule HalC2.PullRequests.WakesSettingsRestartTest do
   # after a crash; both calls return once it is done.
   defp restart_settings do
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    start_settings()
+  end
+
+  # Settings brought back, returning once it has pushed what it read to its
+  # watchers: `restart_child/2` returns after `init/1`, before the push in its
+  # `handle_continue/2`, so a drain right after it could beat the push.
+  defp start_settings do
     {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, HalC2.Settings)
+    _ = :sys.get_state(HalC2.Settings)
     :ok
   end
 

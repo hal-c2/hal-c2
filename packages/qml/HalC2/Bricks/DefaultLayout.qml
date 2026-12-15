@@ -121,284 +121,307 @@ Item {
             leadingInset: layout.leading === "tabs" ? layout.lightsInset : 0
         }
 
-        RowLayout {
+        Item {
             id: body
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
 
-            GridLayout {
-                id: navigation
-                Layout.fillHeight: true
-                Layout.fillWidth: false
-                Layout.preferredWidth: columns === 2 ? sidebarView.shownWidth + sidebarExtension.implicitWidth : sidebarExtension.active ? Math.max(300, sidebarView.shownWidth) : sidebarView.shownWidth
-                Layout.maximumWidth: Layout.preferredWidth
-                Layout.minimumWidth: 0
-                // Over the thread, it takes no room from it.
-                Layout.rightMargin: layout.sidebarOverlay ? -Layout.preferredWidth : 0
-                z: layout.sidebarOverlay ? 2 : 0
-                columns: sidebarExtension.active && layout.window.width >= 1100 ? 2 : 1
-                rowSpacing: 0
-                columnSpacing: 0
-                visible: (!layout.window.settingsActive || layout.sidebarInSettings) && !layout.window.sidebarCollapsed
+            RowLayout {
+                id: bodyRow
 
-                Sidebar {
-                    id: sidebarView
-                    objectName: "threadSidebar"
-                    // The width while its edge is dragged, else the layout's.
-                    property int dragWidth: -1
-                    readonly property int shownWidth: dragWidth >= 0 ? dragWidth : layout.window.sidebarWidth
-
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: shownWidth
-                    Layout.minimumWidth: 0
-                    showBrand: true
-                    window: layout.framesWindow ? layout.window : null
-                    titleBand: layout.titleBand
-                    leadingInset: layout.leading === "sidebar" ? layout.lightsInset : 0
-                    topInset: layout.leading === "sidebar" ? layout.titleBarHeight : 0
-
-                    // The right edge: drag to resize, double click for the default
-                    // width. From the keyboard it is a Tab stop: the arrows move it,
-                    // Enter puts the default width back.
-                    MouseArea {
-                        id: sidebarEdge
-                        objectName: "sidebarEdge"
-
-                        property real pressX: 0
-                        property int pressWidth: 0
-
-                        function step(by: int) {
-                            Shell.dispatch("sidebar.resize", { width: Math.max(208, sidebarView.shownWidth + by) });
-                        }
-
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.bottom: parent.bottom
-                        width: 6
-                        // The rail keeps its width.
-                        visible: !sidebarView.rail
-                        cursorShape: Qt.SplitHCursor
-                        preventStealing: true
-                        activeFocusOnTab: true
-                        Accessible.role: Accessible.Splitter
-                        Accessible.name: qsTr("Resize thread list")
-                        Accessible.onPressAction: Shell.dispatch("sidebar.resize", {})
-                        Keys.onLeftPressed: step(-16)
-                        Keys.onRightPressed: step(16)
-                        Keys.onReturnPressed: Shell.dispatch("sidebar.resize", {})
-                        Keys.onEnterPressed: Shell.dispatch("sidebar.resize", {})
-                        onPressed: mouse => {
-                            pressX = mapToItem(navigation.parent, mouse.x, 0).x;
-                            pressWidth = sidebarView.shownWidth;
-                        }
-                        onPositionChanged: mouse => {
-                            if (pressed)
-                                sidebarView.dragWidth = Math.max(208, Math.round(pressWidth + mapToItem(navigation.parent, mouse.x, 0).x - pressX));
-                        }
-                        onReleased: {
-                            const width = sidebarView.dragWidth;
-                            sidebarView.dragWidth = -1;
-                            if (width >= 0 && width !== layout.window.sidebarWidth)
-                                Shell.dispatch("sidebar.resize", { width: width });
-                        }
-                        onCanceled: sidebarView.dragWidth = -1
-                        onDoubleClicked: Shell.dispatch("sidebar.resize", {})
-
-                        Rectangle {
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            width: 2
-                            visible: sidebarEdge.activeFocus
-                            color: Theme.palette.color("focus", "#3b82f6")
-                        }
-                    }
-                }
-
-                Loader {
-                    id: sidebarExtension
-                    Layout.fillHeight: true
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
-                    // Under the thread list, it starts under the title band
-                    // where the list above leaves less than the band's height.
-                    Layout.topMargin: layout.leading === "sidebar" && navigation.columns === 1 ? Math.max(0, layout.titleBarHeight - (sidebarView.visible ? sidebarView.height : 0)) : 0
-                    active: sourceComponent !== null
-                    visible: active
-                }
-            }
-
-            // The folder explorer (folders.toggle), beside the thread list.
-            Loader {
-                id: folderExplorer
-                objectName: "folderExplorerHost"
-                Layout.fillHeight: true
-                Layout.preferredWidth: active ? 340 : 0
-                active: (Shell.state.folders?.open ?? false) && !layout.window.settingsActive && !layout.pluginTab
-                visible: active
-                sourceComponent: FolderExplorer {}
-            }
-
-            SettingsNav {
-                id: settingsNav
-                objectName: "settingsNav"
-                Layout.fillHeight: true
-                Layout.preferredWidth: 256
-                visible: layout.window.settingsActive
-                topInset: layout.leading === "settings" ? layout.titleBarHeight : 0
-            }
-
-            ColumnLayout {
-                id: centre
-
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: !layout.pluginTab
+                anchors.fill: parent
                 spacing: 0
 
-                // Away from a thread (home, pull requests, usage, settings)
-                // there is no header: a band in its place, for a frameless
-                // window to be dragged by and for its buttons to lie over,
-                // unless the route's view draws its own header line (a Space).
-                Rectangle {
-                    id: chromeBand
-                    objectName: "chromeBand"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: Math.max(36, layout.titleBarHeight)
-                    visible: layout.framesWindow && (Theme.frameless || layout.titleBand) && !workspaceView.visible && !tabsView.visible && !layout.centreTitleBar
-                    color: Theme.palette.color("canvas", "#0f0f12")
-                    Accessible.role: Accessible.TitleBar
-                    Accessible.name: qsTr("Title bar")
+                // The thread list and the navigation extension, beside or under it.
+                Item {
+                    id: navigation
+                    Layout.fillHeight: true
+                    Layout.fillWidth: false
+                    Layout.preferredWidth: navigationGrid.columns === 2 ? sidebarView.shownWidth + sidebarExtension.implicitWidth : sidebarExtension.active ? Math.max(300, sidebarView.shownWidth) : sidebarView.shownWidth
+                    Layout.maximumWidth: Layout.preferredWidth
+                    Layout.minimumWidth: 0
+                    // Over the thread, it takes no room from it.
+                    Layout.rightMargin: layout.sidebarOverlay ? -Layout.preferredWidth : 0
+                    z: layout.sidebarOverlay ? 2 : 0
+                    visible: (!layout.window.settingsActive || layout.sidebarInSettings) && !layout.window.sidebarCollapsed
 
-                    DragHandler {
-                        target: null
-                        grabPermissions: PointerHandler.CanTakeOverFromAnything
-                        onActiveChanged: if (active)
-                            layout.window.startSystemMove()
-                    }
+                    GridLayout {
+                        id: navigationGrid
+                        anchors.fill: parent
+                        columns: sidebarExtension.active && layout.window.width >= 1100 ? 2 : 1
+                        rowSpacing: 0
+                        columnSpacing: 0
 
-                    TapHandler {
-                        // ljos-allow(focus-pointer-only): a double click on the title bar is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
-                        onDoubleTapped: layout.window.visibility === Window.Maximized ? layout.window.showNormal() : layout.window.showMaximized()
-                    }
+                        Sidebar {
+                            id: sidebarView
+                            objectName: "threadSidebar"
+                            // The width while its edge is dragged, else the layout's.
+                            property int dragWidth: -1
+                            readonly property int shownWidth: dragWidth >= 0 ? dragWidth : layout.window.sidebarWidth
 
-                    // The window's connection, where the header would show
-                    // it: in what the band leaves beside the window's
-                    // buttons and traffic lights, else at its next place.
-                    ConnectionNotice {
-                        rank: 1
-                        anchors.right: parent.right
-                        anchors.rightMargin: (layout.corner === "centre" ? layout.windowButtonsInset : 0) + Theme.space.md
-                        anchors.verticalCenter: parent.verticalCenter
-                        maximumWidth: chromeBand.width - anchors.rightMargin - (layout.leading === "centre" ? layout.lightsInset : 0) - Theme.space.md
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: shownWidth
+                            Layout.minimumWidth: 0
+                            showBrand: true
+                            window: layout.framesWindow ? layout.window : null
+                            titleBand: layout.titleBand
+                            leadingInset: layout.leading === "sidebar" ? layout.lightsInset : 0
+                            topInset: layout.leading === "sidebar" ? layout.titleBarHeight : 0
+
+                            // The right edge: drag to resize, double click for the default
+                            // width. From the keyboard it is a Tab stop: the arrows move it,
+                            // Enter puts the default width back.
+                            MouseArea {
+                                id: sidebarEdge
+                                objectName: "sidebarEdge"
+
+                                property real pressX: 0
+                                property int pressWidth: 0
+
+                                function step(by: int) {
+                                    Shell.dispatch("sidebar.resize", { width: Math.max(208, sidebarView.shownWidth + by) });
+                                }
+
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: 6
+                                // The rail keeps its width.
+                                visible: !sidebarView.rail
+                                cursorShape: Qt.SplitHCursor
+                                preventStealing: true
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Splitter
+                                Accessible.name: qsTr("Resize thread list")
+                                Accessible.onPressAction: Shell.dispatch("sidebar.resize", {})
+                                Keys.onLeftPressed: step(-16)
+                                Keys.onRightPressed: step(16)
+                                Keys.onReturnPressed: Shell.dispatch("sidebar.resize", {})
+                                Keys.onEnterPressed: Shell.dispatch("sidebar.resize", {})
+                                onPressed: mouse => {
+                                    pressX = mapToItem(navigation.parent, mouse.x, 0).x;
+                                    pressWidth = sidebarView.shownWidth;
+                                }
+                                onPositionChanged: mouse => {
+                                    if (pressed)
+                                        sidebarView.dragWidth = Math.max(208, Math.round(pressWidth + mapToItem(navigation.parent, mouse.x, 0).x - pressX));
+                                }
+                                onReleased: {
+                                    const width = sidebarView.dragWidth;
+                                    sidebarView.dragWidth = -1;
+                                    if (width >= 0 && width !== layout.window.sidebarWidth)
+                                        Shell.dispatch("sidebar.resize", { width: width });
+                                }
+                                onCanceled: sidebarView.dragWidth = -1
+                                onDoubleClicked: Shell.dispatch("sidebar.resize", {})
+
+                                Rectangle {
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
+                                    width: 2
+                                    visible: sidebarEdge.activeFocus
+                                    color: Theme.palette.color("focus", "#3b82f6")
+                                }
+                            }
+                        }
+
+                        Loader {
+                            id: sidebarExtension
+                            Layout.fillHeight: true
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: status === Loader.Ready ? (item as Item)?.implicitWidth ?? 0 : 0
+                            // Under the thread list, it starts under the title band
+                            // where the list above leaves less than the band's height.
+                            Layout.topMargin: layout.leading === "sidebar" && navigationGrid.columns === 1 ? Math.max(0, layout.titleBarHeight - (sidebarView.visible ? sidebarView.height : 0)) : 0
+                            active: sourceComponent !== null
+                            visible: active
+                        }
                     }
                 }
 
-                Workspace {
-                    id: workspaceView
-                    objectName: "workspace"
-
-                    Layout.fillWidth: true
-                    visible: ready
-                    sidebarToggle: layout.window.sidebarCollapsed
-                    panelToggle: panelView.available ? panelView.open : null
-                    detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
-                    window: layout.framesWindow ? layout.window : null
-                    windowControls: false
-                    trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
-                    titleBand: layout.titleBand
-                    leadingInset: layout.leading === "centre" ? layout.lightsInset : 0
-                }
-
+                // The folder explorer (folders.toggle), beside the thread list.
                 Loader {
-                    id: toolbarLoader
-                    objectName: "extensionToolbar"
-
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: status === Loader.Ready ? (item as Item)?.implicitHeight ?? 0 : 0
-                    active: sourceComponent !== null
+                    id: folderExplorer
+                    objectName: "folderExplorerHost"
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: active ? 340 : 0
+                    active: (Shell.state.folders?.open ?? false) && !layout.window.settingsActive && !layout.pluginTab
                     visible: active
+                    sourceComponent: FolderExplorer {}
                 }
 
-                // The settings section showing.
-                SettingsHost {
-                    Layout.fillWidth: true
+                SettingsNav {
+                    id: settingsNav
+                    objectName: "settingsNav"
                     Layout.fillHeight: true
-                    section: layout.window.settingsSection
+                    Layout.preferredWidth: 256
                     visible: layout.window.settingsActive
+                    topInset: layout.leading === "settings" ? layout.titleBarHeight : 0
                 }
 
-                // The route's centre, with a thread's stage beside or over it.
-                ThreadArea {
-                    id: threadArea
+                // The route's column, or a plugin's page in its place.
+                Item {
+                    id: centre
 
-                    objectName: "threadArea"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    visible: !layout.window.settingsActive
-                    routeKind: layout.window.route?.kind ?? ""
+
+                    ColumnLayout {
+                        id: centreColumn
+
+                        anchors.fill: parent
+                        visible: !layout.pluginTab
+                        spacing: 0
+
+                        // Away from a thread (home, pull requests, usage, settings)
+                        // there is no header: a band in its place, for a frameless
+                        // window to be dragged by and for its buttons to lie over,
+                        // unless the route's view draws its own header line (a Space).
+                        Rectangle {
+                            id: chromeBand
+                            objectName: "chromeBand"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.max(36, layout.titleBarHeight)
+                            visible: layout.framesWindow && (Theme.frameless || layout.titleBand) && !workspaceView.visible && !tabsView.visible && !layout.centreTitleBar
+                            color: Theme.palette.color("canvas", "#0f0f12")
+                            Accessible.role: Accessible.TitleBar
+                            Accessible.name: qsTr("Title bar")
+
+                            DragHandler {
+                                target: null
+                                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                                onActiveChanged: if (active)
+                                    layout.window.startSystemMove()
+                            }
+
+                            TapHandler {
+                                // ljos-allow(focus-pointer-only): a double click on the title bar is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
+                                onDoubleTapped: layout.window.visibility === Window.Maximized ? layout.window.showNormal() : layout.window.showMaximized()
+                            }
+
+                            // The window's connection, where the header would show
+                            // it: in what the band leaves beside the window's
+                            // buttons and traffic lights, else at its next place.
+                            ConnectionNotice {
+                                rank: 1
+                                anchors.right: parent.right
+                                anchors.rightMargin: (layout.corner === "centre" ? layout.windowButtonsInset : 0) + Theme.space.md
+                                anchors.verticalCenter: parent.verticalCenter
+                                maximumWidth: chromeBand.width - anchors.rightMargin - (layout.leading === "centre" ? layout.lightsInset : 0) - Theme.space.md
+                            }
+                        }
+
+                        Workspace {
+                            id: workspaceView
+                            objectName: "workspace"
+
+                            Layout.fillWidth: true
+                            visible: ready
+                            sidebarToggle: layout.window.sidebarCollapsed
+                            panelToggle: panelView.available ? panelView.open : null
+                            detailsToggle: Shell.state.panel ? Shell.state.panel.detailsOpen === true : null
+                            window: layout.framesWindow ? layout.window : null
+                            windowControls: false
+                            trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
+                            titleBand: layout.titleBand
+                            leadingInset: layout.leading === "centre" ? layout.lightsInset : 0
+                        }
+
+                        Loader {
+                            id: toolbarLoader
+                            objectName: "extensionToolbar"
+
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: status === Loader.Ready ? (item as Item)?.implicitHeight ?? 0 : 0
+                            active: sourceComponent !== null
+                            visible: active
+                        }
+
+                        // The settings section showing, or the route's centre.
+                        Item {
+                            id: routeArea
+
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            SettingsHost {
+                                anchors.fill: parent
+                                section: layout.window.settingsSection
+                                visible: layout.window.settingsActive
+                            }
+
+                            // The route's centre, with a thread's stage beside or over it.
+                            ThreadArea {
+                                id: threadArea
+
+                                objectName: "threadArea"
+                                anchors.fill: parent
+                                visible: !layout.window.settingsActive
+                                routeKind: layout.window.route?.kind ?? ""
+                                bodies: layout.window.panelBodies
+                                threadMinimumWidth: layout.threadMinimumWidth
+                                trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
+                            }
+                        }
+
+                        // The terminal drawer, in a build that has a terminal: the
+                        // brick draws with the Ghostty module, which is then there.
+                        Loader {
+                            id: terminalView
+
+                            Layout.fillWidth: true
+                            // The drawer's own height, bound: Qt's layout keeps the
+                            // Loader at the drawer's last height when the drawer
+                            // closes, a blank band under the thread.
+                            Layout.preferredHeight: (item as Item)?.implicitHeight ?? 0
+                            active: Terminals.supported
+                            source: active ? "TerminalDrawer.qml" : ""
+                        }
+                    }
+
+                    PluginPages {
+                        objectName: "pluginPages"
+                        anchors.fill: parent
+                        visible: layout.pluginTab
+                    }
+                }
+
+                // The thread details column (threadPanel.toggle), beside the thread.
+                ThreadDetailsPanel {
+                    id: detailsView
+                    Layout.fillHeight: true
+                    trailingInset: layout.corner === "details" ? layout.windowButtonsInset : 0
+                    Layout.preferredWidth: implicitWidth
+                    // Over the thread, it takes no room from it.
+                    Layout.leftMargin: layout.detailsSheet ? -implicitWidth : 0
+                    Layout.topMargin: layout.detailsSheet ? layout.headerHeight : 0
+                    z: layout.detailsSheet ? 2 : 0
+                    details: Shell.state.panel?.details ?? null
+                    visible: details !== null && !layout.pluginTab
+                }
+
+                RightPanel {
+                    id: panelView
+                    objectName: "rightPanel"
+
+                    Layout.fillHeight: true
+                    // A sheet takes no room from the thread either.
+                    Layout.leftMargin: layout.panelSheet ? -implicitWidth - layout.panelSheetShift : 0
+                    Layout.rightMargin: layout.panelSheet ? layout.panelSheetShift : 0
+                    Layout.topMargin: layout.panelSheet ? layout.headerHeight : 0
+                    z: layout.panelSheet ? 2 : 0
+                    ownToggle: false
                     bodies: layout.window.panelBodies
-                    threadMinimumWidth: layout.threadMinimumWidth
-                    trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
+                    resizable: !layout.panelSheet
+                    trailingInset: layout.corner === "panel" ? layout.windowButtonsInset : 0
+                    Layout.preferredWidth: implicitWidth
+                    // The thread keeps room of its own.
+                    maximumWidth: layout.panelSheet ? Math.min(layout.panelSheetWidth, layout.besideList - layout.detailsShown) : layout.besidePanel
+                    visible: available && !layout.pluginTab
                 }
-
-                // The terminal drawer, in a build that has a terminal: the
-                // brick draws with the Ghostty module, which is then there.
-                Loader {
-                    id: terminalView
-
-                    Layout.fillWidth: true
-                    // The drawer's own height, bound: Qt's layout keeps the
-                    // Loader at the drawer's last height when the drawer
-                    // closes, a blank band under the thread.
-                    Layout.preferredHeight: (item as Item)?.implicitHeight ?? 0
-                    active: Terminals.supported
-                    source: active ? "TerminalDrawer.qml" : ""
-                }
-            }
-
-            PluginPages {
-                objectName: "pluginPages"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: layout.pluginTab
-            }
-
-            // The thread details column (threadPanel.toggle), beside the thread.
-            ThreadDetailsPanel {
-                id: detailsView
-                Layout.fillHeight: true
-                trailingInset: layout.corner === "details" ? layout.windowButtonsInset : 0
-                Layout.preferredWidth: implicitWidth
-                // Over the thread, it takes no room from it.
-                Layout.leftMargin: layout.detailsSheet ? -implicitWidth : 0
-                Layout.topMargin: layout.detailsSheet ? layout.headerHeight : 0
-                z: layout.detailsSheet ? 2 : 0
-                details: Shell.state.panel?.details ?? null
-                visible: details !== null && !layout.pluginTab
-            }
-
-            RightPanel {
-                id: panelView
-                objectName: "rightPanel"
-
-                Layout.fillHeight: true
-                // A sheet takes no room from the thread either.
-                Layout.leftMargin: layout.panelSheet ? -implicitWidth - layout.panelSheetShift : 0
-                Layout.rightMargin: layout.panelSheet ? layout.panelSheetShift : 0
-                Layout.topMargin: layout.panelSheet ? layout.headerHeight : 0
-                z: layout.panelSheet ? 2 : 0
-                ownToggle: false
-                bodies: layout.window.panelBodies
-                resizable: !layout.panelSheet
-                trailingInset: layout.corner === "panel" ? layout.windowButtonsInset : 0
-                Layout.preferredWidth: implicitWidth
-                // The thread keeps room of its own.
-                maximumWidth: layout.panelSheet ? Math.min(layout.panelSheetWidth, layout.besideList - layout.detailsShown) : layout.besidePanel
-                visible: available && !layout.pluginTab
             }
         }
 
@@ -421,7 +444,7 @@ Item {
         objectName: "sidebarScrim"
         visible: layout.sidebarOverlay && navigation.visible
         x: navigation.width
-        y: navigation.parent.y
+        y: body.y
         width: parent.width - x
         height: navigation.height
         color: Theme.palette.color("scrim", "#52000000")
@@ -463,66 +486,11 @@ Item {
         }
     }
 
-    // A device floated over the chat: it keeps streaming and taking touches
-    // while the right panel shows something else, or is closed.
-    Rectangle {
-        id: floatingDevice
-
-        objectName: "floatingDevice"
-        visible: (Shell.state.panel?.floatingDevice ?? null) !== null && !panelView.open
-        width: 224
-        height: 452
+    // A device floated over the chat, in the window's corner.
+    FloatingDevice {
+        panelOpen: panelView.open
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.rightMargin: 16
-        anchors.bottomMargin: 16
-        radius: Theme.radiusMd
-        color: Theme.palette.color("surface", "#0f0f11")
-        border.color: Theme.palette.color("border", "#27272a")
-        z: 3
-
-        DragHandler {
-            target: floatingDevice
-            xAxis.enabled: true
-            yAxis.enabled: true
-            onActiveChanged: {
-                if (active) {
-                    floatingDevice.anchors.right = undefined;
-                    floatingDevice.anchors.bottom = undefined;
-                }
-            }
-        }
-
-        DevicePanel {
-            anchors.fill: parent
-            anchors.topMargin: 24
-            source: Panel.device
-            tabId: Shell.state.panel?.floatingDevice ?? ""
-        }
-
-        Item {
-            width: parent.width
-            height: 24
-
-            Text {
-                anchors.left: parent.left
-                anchors.leftMargin: 8
-                anchors.verticalCenter: parent.verticalCenter
-                text: qsTr("Device")
-                color: Theme.palette.color("textMuted", "#8b8b93")
-                font.pixelSize: Theme.type.caption.size
-            }
-            ShellButton {
-                objectName: "floatingDeviceOpen"
-                anchors.right: parent.right
-                anchors.rightMargin: 4
-                anchors.verticalCenter: parent.verticalCenter
-                subtle: true
-                iconName: "panel-right"
-                Accessible.name: qsTr("Open in right panel")
-                onClicked: Shell.dispatch("rightPanel.unfloat")
-            }
-        }
     }
 
     // In the window's corner, level with the buttons of the band under it.
@@ -550,11 +518,11 @@ Item {
     // sheet, and is away while a list or panel over the thread has its
     // scrim: drops there are theirs (a thread row's attaches to that thread).
     ConversationDrop {
-        x: body.x + centre.x + threadArea.x
-        y: body.y + centre.y + threadArea.y + threadArea.conversationTop
-        width: detailsView.visible && layout.detailsSheet ? Math.min(threadArea.conversationWidth, Math.max(0, detailsView.x - centre.x - threadArea.x)) : threadArea.conversationWidth
+        x: body.x + centre.x + routeArea.x + threadArea.x
+        y: body.y + centre.y + routeArea.y + threadArea.y + threadArea.conversationTop
+        width: detailsView.visible && layout.detailsSheet ? Math.min(threadArea.conversationWidth, Math.max(0, detailsView.x - centre.x - routeArea.x - threadArea.x)) : threadArea.conversationWidth
         height: threadArea.height - threadArea.conversationTop
-        visible: centre.visible && threadArea.visible && threadArea.composer?.visible === true && !sidebarScrim.visible && !panelScrim.visible
+        visible: centreColumn.visible && threadArea.visible && threadArea.composer?.visible === true && !sidebarScrim.visible && !panelScrim.visible
         composer: threadArea.composer
     }
 

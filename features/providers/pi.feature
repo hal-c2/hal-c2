@@ -832,6 +832,11 @@ Feature: Pi
     When the user attaches a Snap Shot of the "Inbox" window to a Pi message
     Then Pi receives the window's title as untrusted data after the message
 
+  # #2503: Pi built its own prompt, so a large window's data overflowed its input.
+  Scenario: A Snap Shot's window data is left out when it would overflow Pi's input
+    When the user attaches a Snap Shot whose window data would take a Pi message past 120,000 characters
+    Then Pi receives the message and where the image is saved, without the window data
+
   # Upstream #21356: Pi silently skipped an attachment whose saved copy could not be found.
   @mc @plugin-pi
   Scenario: Pi is told when an attachment's saved copy cannot be found

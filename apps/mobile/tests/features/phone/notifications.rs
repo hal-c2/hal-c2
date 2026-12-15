@@ -772,7 +772,7 @@ fn due_alert(world: &mut World, thread: &str, kind: &str) -> Json {
         "kind": kind,
         "title": text(&world.mc.threads[thread]["title"]),
         "body": body,
-        "link": format!("hal-c2://threads/{environment}/{thread}"),
+        "link": format!("hal-c2://thread/{environment}/{thread}"),
         "environmentId": environment,
         "threadId": thread,
     })

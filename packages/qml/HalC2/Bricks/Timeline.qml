@@ -1528,13 +1528,21 @@ Item {
                             }
                             onClicked: root.revertRequested(row.rowId)
                         }
-                        Pill {
-                            visible: text.length > 0 && text !== "completed"
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: row.status ?? ""
-                            textColor: root.mutedColor
-                            mono: root.monoFamily
-                            border.color: Qt.alpha(root.borderColor, 0.7)
+                        // The pill and the time take the buttons' height, so
+                        // the Row puts all of them under its top padding
+                        // alike; centring on the Row would count the padding.
+                        Item {
+                            visible: statusPill.text.length > 0 && statusPill.text !== "completed"
+                            width: statusPill.width
+                            height: Theme.control.sm
+                            Pill {
+                                id: statusPill
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: row.status ?? ""
+                                textColor: root.mutedColor
+                                mono: root.monoFamily
+                                border.color: Qt.alpha(root.borderColor, 0.7)
+                            }
                         }
                         LinkPullRequestButton {
                             url: row.model.pullRequestUrl ?? ""
@@ -1543,7 +1551,8 @@ Item {
                             rowId: row.rowId
                         }
                         Stamp {
-                            anchors.verticalCenter: parent.verticalCenter
+                            height: Theme.control.sm
+                            verticalAlignment: Text.AlignVCenter
                             rowId: row.rowId
                             text: row.time ?? ""
                         }

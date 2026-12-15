@@ -72,9 +72,10 @@ defmodule HalC2.ImportV1ThreadPropTest do
   defp readable_thread?(t) do
     blank? = &(is_binary(&1) and String.trim(&1) == "")
 
-    keys = Enum.map(t["pullRequests"], &PullRequests.key/1)
+    links = t["pullRequests"]
+    keys = for link <- links, is_map(link), do: PullRequests.key(link)
 
-    String.trim(t["title"]) != "" and
+    Enum.all?(links, &is_map/1) and String.trim(t["title"]) != "" and
       match?(
         %{"instanceId" => i, "model" => m} when is_binary(i) and is_binary(m),
         t["modelSelection"]
@@ -113,7 +114,11 @@ defmodule HalC2.ImportV1ThreadPropTest do
          mode <- oneof(["plan", "default", "chat", nil]),
          do: {"thread.interaction-mode-set", %{"interactionMode" => mode}}
        )},
-      {1, let(link <- pr_link(), do: {"thread.pull-request-linked", %{"link" => link}})},
+      {1,
+       let(
+         link <- oneof([pr_link(), pr_link(), "broken", nil]),
+         do: {"thread.pull-request-linked", %{"link" => link}}
+       )},
       {1, let(link <- pr_link(), do: {"thread.pull-request-unlinked", link})},
       {1, exactly({"thread.deleted", %{"deletedAt" => "2026-09-01T00:00:00Z"}})},
       {1,

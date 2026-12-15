@@ -53,8 +53,6 @@ ShellWindow {
     width: 1360
     height: 860
     flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Theme.frameless ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
-    // AppKit would draw the title over the status line (hal-c2/ljos-ui#1285).
-    title: underTitleBar ? "" : route !== null && route.title ? qsTr("%1 — %2").arg(route.title).arg(appName) : appName
 
     // The clock ticks only while it is shown and the window can be seen,
     // and catches up as it starts.
@@ -84,7 +82,7 @@ ShellWindow {
         property alias text: label.text
 
         Layout.fillHeight: true
-        Layout.preferredWidth: label.implicitWidth + 24
+        implicitWidth: label.implicitWidth + 24
         color: root.yellow
         // Read as the block, once: its label is not read again.
         Accessible.role: Accessible.StaticText
@@ -93,7 +91,10 @@ ShellWindow {
         Segment {
             id: label
 
-            anchors.fill: parent
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            // The block's own width, before its row rounds it up.
+            width: parent.implicitWidth
             horizontalAlignment: Text.AlignHCenter
             color: root.chrome
             font.bold: true

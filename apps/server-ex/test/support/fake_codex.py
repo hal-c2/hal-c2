@@ -37,6 +37,9 @@ def steer_item_id():
 # Message ids are unique across fake processes too (a fork's own process numbers its turns
 # from 1 again, and the same id would replace the message it inherited).
 PROCESS_TOKEN = uuid.uuid4().hex[:8]
+# The command and question item ids get the same suffix, for the same reason; tests match them by prefix.
+CMD_ID = f"cmd-1-{PROCESS_TOKEN}"
+ASK_ID = f"ask-1-{PROCESS_TOKEN}"
 
 def trace(entry):
     if TRACE:
@@ -303,12 +306,12 @@ for line in sys.stdin:
         ctx = pending_ctx
         status = "completed" if decision in ("accept", "acceptForSession") else "declined"
         if decision == "cancel":
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "interrupted"}}})
             continue
         if status == "completed":
             open("x", "w").write("approved\n")
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     # An answer to a request a test delivered to the MC as if from Codex: while a turn
@@ -643,20 +646,20 @@ for line in sys.stdin:
         # "ask and approve" asks a question and for an approval in one turn.
         if "ask and approve" in text:
             pending_ctx = ctx
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": "color", "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": "cmd-1", "command": "touch x"}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
+            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
             continue
         # "ask nothing" asks with no question to answer, which no client shows.
         if "ask nothing" in text:
             pending_ctx = ctx
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": []}})
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": []}})
             continue
         if "ask" in text:
             pending_ctx = ctx
             hold_after_answer = "then hold" in text
-            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": "ask-1", "questions": [
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
                 {"id": "color", "header": "Color", "question": text.split("ask: ", 1)[1] if "ask: " in text else "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
         # "capped" stops the turn on a rate limit Codex names no reset for.
@@ -683,8 +686,8 @@ for line in sys.stdin:
         # "approve file" asks to change a file, "approve permissions" to widen the sandbox.
         if "approve file" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": "cmd-1", "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": "cmd-1", "reason": "write x"}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": CMD_ID, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
+            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": CMD_ID, "reason": "write x"}})
             continue
         if "approve permissions" in text:
             pending_ctx = ctx
@@ -692,22 +695,22 @@ for line in sys.stdin:
             continue
         # In auto, Codex's own reviewer approves the command instead of asking the client.
         if "approve" in text and params.get("approvalsReviewer") == "auto_review":
-            review = {**ctx, "reviewId": "review-1", "targetItemId": "cmd-1", "action": {"type": "command", "command": "touch x"}, "startedAtMs": 0}
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "inProgress"}}})
+            review = {**ctx, "reviewId": "review-1", "targetItemId": CMD_ID, "action": {"type": "command", "command": "touch x"}, "startedAtMs": 0}
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
             send({"method": "item/autoApprovalReview/started", "params": {**review, "review": {"status": "inProgress"}}})
             send({"method": "item/autoApprovalReview/completed", "params": {**review, "review": {"status": "approved"}, "decisionSource": "agent", "completedAtMs": 0}})
             open("x", "w").write("approved\n")
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "completed", "aggregatedOutput": "", "exitCode": 0}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "completed", "aggregatedOutput": "", "exitCode": 0}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         if "approve" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": "cmd-1", "command": "touch x"}})
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
+            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
             continue
-        send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "ls", "status": "inProgress"}}})
-        send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-1", "delta": "a.txt\n"}})
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
+        send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "ls", "status": "inProgress"}}})
+        send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": CMD_ID, "delta": "a.txt\n"}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
         send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-1-{PROCESS_TOKEN}", "text": ""}}})
         for delta in ["Hel", "lo ", "from ", "codex"]:
             send({"method": "item/agentMessage/delta", "params": {**ctx, "itemId": f"msg-1-{PROCESS_TOKEN}", "delta": delta}})

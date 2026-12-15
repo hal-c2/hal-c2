@@ -43,6 +43,14 @@ ColumnLayout {
         { value: "bitbucket", label: qsTr("%1 (coming later)").arg(qsTr("Bitbucket")), disabled: true },
         { value: "azure-devops", label: qsTr("%1 (coming later)").arg(qsTr("Azure DevOps")), disabled: true }
     ]
+    readonly property var activations: [
+        { value: "automatic", label: qsTr("Every new pull request") },
+        { value: "selective", label: qsTr("Only when asked") }
+    ]
+    // Every choice of when a review starts in use, for every repository and per repository.
+    readonly property var activationsInUse: [values.activation].concat(Object.values(values.activationByRepository ?? {}))
+    readonly property bool anyAutomatic: activationsInUse.includes("automatic")
+    readonly property bool anySelective: activationsInUse.some(each => each !== "automatic")
     readonly property var modes: [
         { value: "local", label: qsTr("Keep in HAL-C2") },
         { value: "draft", label: qsTr("Wait for me to publish") },
@@ -314,18 +322,35 @@ ColumnLayout {
             ShellChoice {
                 objectName: "codeReviewActivation"
                 Layout.fillWidth: true
-                options: [
-                    { value: "automatic", label: qsTr("Every new pull request") },
-                    { value: "selective", label: qsTr("Only when asked") }
-                ]
+                options: settings.activations
                 value: settings.values.activation
                 onPicked: value => settings.set("activation", value)
             }
         }
 
+        Repeater {
+            model: settings.watched
+
+            delegate: SettingsField {
+                id: activation
+
+                required property string modelData
+
+                title: qsTr("When a review starts for %1").arg(modelData)
+
+                ShellChoice {
+                    objectName: "codeReviewActivation:" + activation.modelData
+                    Layout.fillWidth: true
+                    options: [{ value: "", label: qsTr("As above") }].concat(settings.activations)
+                    value: (settings.values.activationByRepository ?? {})[activation.modelData] ?? ""
+                    onPicked: value => settings.setFor("activationByRepository", activation.modelData, value === "" ? undefined : value)
+                }
+            }
+        }
+
         ColumnLayout {
             Layout.fillWidth: true
-            visible: settings.values.activation !== "automatic"
+            visible: settings.anySelective
             spacing: Theme.space.lg
 
             Toggle {
@@ -365,7 +390,7 @@ ColumnLayout {
 
         ColumnLayout {
             Layout.fillWidth: true
-            visible: settings.values.activation === "automatic"
+            visible: settings.anyAutomatic
             spacing: Theme.space.lg
 
             Toggle {

@@ -79,9 +79,14 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
         ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
       "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn halt),
-      "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer),
+      "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer onceMore),
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" => ~w(connect wake reoffer offerable),
       "HalC2Plugins.CodeReview handle_info :reoffer" => ~w(reoffer offerable boot),
+      "HalC2Plugins.CodeReview.started/0" => ~w(hello his peer-started),
+      "HalC2Plugins.CodeReview handle_info :peer_started" => ~w(peer-started mark wake reoffer),
+      "HalC2Plugins.CodeReview handle_info {:sandboxes, _}" => ~w(mend hello),
+      "HalC2Plugins.CodeReview state :reoffer_again" => ~w(ra mark onceMore unra),
+      "HalC2Plugins.CodeReview state :sandboxes" => ~w(mend nosb),
       "HalC2Plugins.CodeReview state :withdrawn" => ~w(withdrawn take-late),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
       "HalC2Plugins.CodeReview handle_info {:polled, _}" => ~w(polled pump away orAway),
@@ -276,6 +281,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A review that needs a sandbox fails when no machine of the cluster can run it",
         "A review handed over to be sandboxed is refused by a machine that cannot open one",
         "A review handed over too late to be waited for is stopped",
+        "A review handed over is still reviewed when code review restarts before its run begins",
         "A review handed to a machine still running another commit stays shown there",
         "A review that failed for want of a sandbox moves to a machine that can run it once they meet"
       ]
@@ -480,6 +486,37 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       assert_ltl(proof, init, "<> [] boxed", fair: ~w(restart reoffer unoffered) ++ @handing)
       refute_reachable(proof, init, "unsafe", [])
     end
+  end
+
+  # The same with a's plugin running throughout as b's restarts, or as b comes to open
+  # review sandboxes: b tells a it started, and a offers it the review again, once more
+  # if b started while a offered it, too late to take it (#2583).
+  @tag shard: :handoff
+  test "a review that failed for want of a sandbox gets done when a connected machine's plugin restarts or comes to open sandboxes",
+       %{proof: proof} do
+    for init <- ~w[peerRestarted peerOffered] do
+      assert_ltl(proof, init, "<> [] boxed",
+        fair: ~w(restart peer-started reoffer unoffered) ++ @handing
+      )
+
+      refute_reachable(proof, init, "unsafe", [])
+    end
+
+    assert_ltl(proof, "mended", "<> [] boxed",
+      fair: ~w(mend peer-started reoffer unoffered) ++ @handing
+    )
+
+    refute_reachable(proof, "mended", "unsafe", [])
+  end
+
+  # b took the review from a, which cannot open review sandboxes, and its plugin
+  # restarted before the run claimed the commit: some machine that can open them still
+  # runs it, rather than b failing it there and refusing a's next take (#2661).
+  @tag shard: :handoff
+  test "a review taken by a machine whose plugin restarts before it claims the commit gets done there",
+       %{proof: proof} do
+    assert_ltl(proof, "takeRestarted", "<> [] boxed", fair: ~w(restart turn-finished) ++ @handing)
+    refute_reachable(proof, "takeRestarted", "unsafe", [])
   end
 
   # A take that comes after a stopped waiting for it is stopped, or refused if the

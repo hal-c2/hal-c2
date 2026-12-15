@@ -110,8 +110,9 @@ defmodule HalC2.StreamsParallelPropTest do
   defp fold(state, id), do: Map.get(state.folds, id, StreamState.new())
 
   # The stream as anyone reading it sees it: where it keeps its older runs
-  # (`HalC2.StreamState`, "Hot and cold") is its own business.
-  defp comparable(st), do: %{st | updated_at: nil, src: nil}
+  # (`HalC2.StreamState`, "Hot and cold") is its own business, and its clocks
+  # (`updated_at`, `row_updated_at`) are the wall time of the commit.
+  defp comparable(st), do: %{st | updated_at: nil, row_updated_at: nil, src: nil}
 
   # --- what everyone holds once it settles ---------------------------------------
 

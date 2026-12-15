@@ -37,14 +37,22 @@ defmodule HalC2.StreamsPropTest do
   socket mints them. Its messages come under that tag, and the subscription it
   replaced is told so once under the old one, and is sent nothing else. Its own tag
   pages and ends it; a tag it replaced, or one no subscription ever had, does neither.
+
+  A stream with a thread has a sidebar row, which it puts to the shell (here
+  `HalC2.Prop.ShellRecorder`, standing in for `HalC2.Shell`) a moment after each
+  commit. A reply streaming into the transcript (text appended to an entry already
+  there) changes nothing the row shows: until something else changes, every row the
+  stream puts is the one it put before, so the shell has nothing to send
+  (hal-c2/hal-c2#2453), whether the stream stayed up, restarted or went cold since.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.Prop.ShellRecorder
   alias HalC2.Prop.StreamsCollector, as: Collector
-  alias HalC2.{Store, Streams, StreamState}
+  alias HalC2.{Projection, Store, Streams, StreamState}
   alias HalC2.Streams.View
 
   @moduletag timeout: :infinity
@@ -113,6 +121,8 @@ defmodule HalC2.StreamsPropTest do
     max_legacy = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
     Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
 
+    Process.put(:shell, ShellRecorder.start())
+
     HalC2.Prop.start_services([
       {Store, path: Store.home_path()},
       Streams.Migrations,
@@ -131,6 +141,7 @@ defmodule HalC2.StreamsPropTest do
           do: Process.exit(pid, :kill)
 
       HalC2.Prop.stop_services()
+      Process.exit(Process.delete(:shell), :kill)
 
       if hot,
         do: Application.put_env(:hal_c2, :stream_hot_items, hot),
@@ -151,11 +162,14 @@ defmodule HalC2.StreamsPropTest do
   #   they were followed, oldest first}
   # tags: the last tag minted. A tag only goes up, so none is ever used twice.
   # reads: reader => %{id: stream, fold: the stream as the reader took it}
-  def initial_state, do: %{seq: 0, streams: %{}, subs: %{}, tags: 0, reads: %{}}
+  # shell: stream => what `shell_row/1` last saw of its row, while nothing but streamed
+  #   deltas (`delta?/1`) were committed to it since
+  def initial_state, do: %{seq: 0, streams: %{}, subs: %{}, tags: 0, reads: %{}, shell: %{}}
 
   def command(state) do
     base = [
       {8, changes_call(state, :commit)},
+      {6, reply_call(state)},
       {3, changes_call(state, :transact)},
       {2, changes_call(state, :write_behind)},
       {3, {:call, __MODULE__, :subscribe_plain, [name(), stream(), oneof([:fresh, :bogus])]}},
@@ -183,7 +197,8 @@ defmodule HalC2.StreamsPropTest do
       {1, {:call, __MODULE__, :restart_streams, []}},
       {1, {:call, __MODULE__, :restart_store, []}},
       {2, {:call, __MODULE__, :bulk, [stream(), oneof([600, @max_replay + 1])]}},
-      {6, {:call, __MODULE__, :open_read, [oneof(@readers), stream()]}}
+      {6, {:call, __MODULE__, :open_read, [oneof(@readers), stream()]}},
+      {3, {:call, __MODULE__, :shell_row, [stream()]}}
     ]
 
     reads = Map.keys(state.reads)
@@ -245,9 +260,31 @@ defmodule HalC2.StreamsPropTest do
   # (`HalC2.Streams.View`); text is appended only to text.
   defp changes_call(state, call) do
     let [id <- stream(), intents <- resize(5, list(intent()))] do
-      {:call, __MODULE__, call, [id, resolve(intents, fold(state, id))]}
+      changes = intents |> resolve(fold(state, id)) |> Enum.map(&own_thread(&1, id))
+      {:call, __MODULE__, call, [id, changes]}
     end
   end
+
+  # A reply streaming in and nothing else: appends to the transcript's text, as the
+  # turn writer flushes them (those to an entry without the text fall away).
+  defp reply_call(state) do
+    delta =
+      oneof([
+        {:append, oneof(@items), oneof(["a", "bc", "é"])},
+        {:grow, oneof(@items), cut_key(), oneof(["x", "é"])},
+        {:tool_grow, oneof(@items), tool_suffix()}
+      ])
+
+    let [id <- stream(), intents <- resize(4, non_empty(list(delta)))] do
+      {:call, __MODULE__, :stream_reply, [id, resolve(intents, fold(state, id))]}
+    end
+  end
+
+  # The stream's own thread, which gives it a sidebar row.
+  defp own_thread({"thread", :own, %{"s" => thread}}, id),
+    do: {"thread", id, %{"s" => Map.put(thread, "id", id)}}
+
+  defp own_thread(change, _id), do: change
 
   # What a resumed subscription asks for again: the one before it's.
   defp asked(sub), do: {sub.mode, sub.kinds, sub.window != nil}
@@ -271,6 +308,7 @@ defmodule HalC2.StreamsPropTest do
        {:tool_stream, oneof(@items), oneof([:held, ~s({"threadId":), ~s({"messageId":)]),
         resize(4, non_empty(list(tool_suffix())))}},
       {1, {:message, oneof(@messages)}},
+      {2, {:thread, oneof(["T", "U"])}},
       {1,
        {:delete, oneof(Enum.map(@items, &{"turn-item", &1}) ++ Enum.map(@notes, &{"note", &1}))}},
       {1, {:delete, oneof(Enum.map(@messages, &{"message", &1}))}},
@@ -460,6 +498,9 @@ defmodule HalC2.StreamsPropTest do
     with %{} = message <- with_run(message, st), do: {"message", id, %{"s" => message}}
   end
 
+  # Its id is the stream's, which `changes_call/2` knows (`own_thread/2`).
+  defp change({:thread, title}, _st), do: {"thread", :own, %{"s" => %{"title" => title}}}
+
   defp change({:delete, {kind, id}}, _st), do: {kind, id, %{"d" => true}}
 
   defp change({:note, id, value, quiet}, _st) do
@@ -615,6 +656,12 @@ defmodule HalC2.StreamsPropTest do
   def next_state(state, _result, {:call, _, :finish_read, [reader]}),
     do: %{state | reads: Map.delete(state.reads, reader)}
 
+  def next_state(state, result, {:call, _, :shell_row, [id]}),
+    do: put_in(state.shell[id], result)
+
+  def next_state(state, result, {:call, _, :stream_reply, [id, changes]}),
+    do: state |> append(id, changes) |> put_in([:shell, id], result)
+
   def next_state(state, _result, _call), do: state
 
   defp append(state, _id, []), do: state
@@ -622,8 +669,18 @@ defmodule HalC2.StreamsPropTest do
   defp append(state, id, changes) do
     # The server drops `:unchanged` patches before appending.
     changes = Enum.reject(changes, &match?({_, _, :unchanged}, &1))
-    if changes == [], do: state, else: append_changes(state, id, changes)
+
+    cond do
+      changes == [] -> state
+      Enum.all?(changes, &delta?/1) -> append_changes(state, id, changes)
+      true -> state |> append_changes(id, changes) |> Map.update!(:shell, &Map.delete(&1, id))
+    end
   end
+
+  # A reply streaming in: text appended to a transcript entry already there. The
+  # generators append only to an entry that has the text.
+  defp delta?({kind, _id, patch}),
+    do: kind in StreamState.windowed() and Map.keys(patch) == ["a"]
 
   defp append_changes(state, id, changes) do
     stream = Map.get(state.streams, id, %{events: [], fold: StreamState.new(), commits: []})
@@ -755,6 +812,21 @@ defmodule HalC2.StreamsPropTest do
       end
 
     postcondition(next_state(state, got, c), {:call, __MODULE__, :check, [key]}, got)
+  end
+
+  # Only deltas since the row was last seen: the stream put that row again or nothing,
+  # and it is still the row.
+  def postcondition(state, {:call, _, :shell_row, [id]}, got) do
+    case state.shell do
+      %{^id => %{now: seen}} -> tagged(:row_kept, kept?(seen, got))
+      _ -> true
+    end
+  end
+
+  # The reply changed nothing the row shows, nor did anything since it was last seen.
+  def postcondition(state, {:call, _, :stream_reply, [id, _]}, got) do
+    postcondition(state, {:call, __MODULE__, :shell_row, [id]}, got.before) and
+      tagged(:reply_kept_row, kept?(got.before.now, got))
   end
 
   def postcondition(_state, {:call, _, :bulk, _}, {:ok, _}), do: true
@@ -913,6 +985,29 @@ defmodule HalC2.StreamsPropTest do
   end
 
   def bulk(id, n), do: Streams.commit(id, :thread, bulk_changes(n))
+
+  defp kept?(seen, got), do: got.now == seen and Enum.all?(got.pushed, &(&1 == seen))
+
+  # The row before and after a reply streams in: the deltas, committed one flush apart
+  # as the turn writer's throttle has them, each with its chance to reach the shell.
+  def stream_reply(id, changes) do
+    before = shell_row(id)
+
+    for change <- changes do
+      {:ok, _} = Streams.commit(id, :thread, [change])
+      :ok = Streams.flush_shell(id)
+    end
+
+    Map.put(shell_row(id), :before, before)
+  end
+
+  # The rows the stream put to the shell since the last look, its pending one
+  # included, and its row now.
+  def shell_row(id) do
+    :ok = Streams.flush_shell(id)
+    pushed = ShellRecorder.take(Process.get(:shell), id)
+    %{pushed: pushed, now: Streams.read(id, &Projection.row(Store.path(), id, &1))}
+  end
 
   # Deletions of entities that never were: each one is recorded, so enough of them
   # also move the point before which the stream forgets what changed.

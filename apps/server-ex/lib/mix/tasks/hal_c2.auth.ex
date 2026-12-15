@@ -27,7 +27,7 @@ defmodule Mix.Tasks.HalC2.Auth do
 
   @impl true
   def run(args) do
-    Mix.Task.run("app.config")
+    args = Mix.Tasks.HalC2.Home.take_flags!(args)
     {:ok, _} = Application.ensure_all_started(:exqlite)
     store = HalC2.Store.home_path()
     {opts, rest, invalid} = OptionParser.parse(args, strict: [token: :boolean, json: :boolean])

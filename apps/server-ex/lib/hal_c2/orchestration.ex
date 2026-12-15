@@ -848,7 +848,8 @@ defmodule HalC2.Orchestration do
   end
 
   # Settles a thread `HalC2.Orchestration.Settlement` found idle or done, unless it was
-  # touched after the row that was judged (`snapshotAt`) or settled or unsettled by hand.
+  # touched after the row that was judged (`snapshotAt`, the row's `updatedAt`, so the
+  # stream's row time is what counts) or settled or unsettled by hand.
   def dispatch(%{"type" => "thread.auto-settle", "threadId" => thread_id} = command) do
     snapshot_at = JS.epoch_ms(command["snapshotAt"])
 
@@ -859,7 +860,7 @@ defmodule HalC2.Orchestration do
         cond do
           thread == nil or JS.get(thread, "settledOverride") != nil or
             JS.get(thread, "autoSettleDisabledAt") != nil or snapshot_at == nil or
-              (state.updated_at || 0) > snapshot_at ->
+              (state.row_updated_at || 0) > snapshot_at ->
             {[], {:error, "Thread #{thread_id} changed before automatic settlement."}}
 
           # The engine owns settle eligibility, whatever the sweep judged; and unlike a
@@ -1812,20 +1813,25 @@ defmodule HalC2.Orchestration do
 
   # Each runtime stops if it is idle. The thread was idle when its caller looked, but a
   # message may have started a turn since; that runtime keeps it (`:busy`).
-  defp release_runtimes(thread_id) do
-    kept =
-      for registry <- @session_registries,
-          Process.whereis(registry) != nil,
-          {pid, _} <- Registry.lookup(registry, thread_id),
-          release(pid) == :busy,
-          do: pid
+  defp release_runtimes(thread_id), do: release_all(runtime_pids(thread_id))
 
+  defp release_all(pids) do
+    kept = for pid <- pids, release(pid) in [:busy, :kept], do: pid
     if kept == [], do: :ok, else: :busy
+  end
+
+  defp runtime_pids(thread_id) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: pid
   end
 
   # A runtime replies to its release before it stops: it is gone once this returns,
   # as it was when the release was a supervisor's stop. One that does not answer in
   # time is still there, and may be driving a turn: it is kept, like a busy one.
+  # One that left only its session (`:kept`, a Claude runtime holding a wake for a
+  # queued run) goes on running.
   defp release(pid) do
     ref = Process.monitor(pid)
 
@@ -1864,9 +1870,15 @@ defmodule HalC2.Orchestration do
   # deterministic test cannot pin); and not revoking extends the dying
   # session's own use of the shared token until the next release, since the
   # token cannot tell the two sessions apart.
+  #
+  # A runtime found here tells the storage sweep it stopped by exiting, released or
+  # already dead (`HalC2.StorageCleanup.watch_session/1`); only a stop that found
+  # none tells it here, so a crash racing the release is still one stop.
   defp stop_session(thread_id) do
-    with :ok <- release_runtimes(thread_id) do
-      HalC2.StorageCleanup.session_stopped(thread_id)
+    pids = runtime_pids(thread_id)
+
+    with :ok <- release_all(pids) do
+      if pids == [], do: HalC2.StorageCleanup.session_stopped(thread_id)
       if session_running?(thread_id), do: :ok, else: HalC2.Mcp.revoke(thread_id)
     end
   end
@@ -2352,8 +2364,9 @@ defmodule HalC2.Orchestration do
 
   # The built-in runtimes keep their conversation for as long as they run; a provider
   # plugin starts a new one for a turn with `new_conversation: true`. The session is
-  # idle (the handoff found no background work in it), so it stops; one that is busy
-  # after all keeps its work, and the run fails.
+  # idle (the handoff found no background work in it), so it stops, or leaves only its
+  # session when it holds a wake for a queued run (`:kept`); one that is busy after
+  # all keeps its work, and the run fails.
   defp leave_conversation(thread_id, %{new_conversation: true} = turn) do
     case session_registry(runtime(turn.ids.instance)) do
       nil ->

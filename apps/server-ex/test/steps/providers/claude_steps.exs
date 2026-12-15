@@ -7300,13 +7300,19 @@ defmodule HalC2.Steps.Providers.Claude do
     |> List.last()
   end
 
-  # Until the held runtime has `count` turns to start. The calls are in its mailbox, not
-  # on the stream, so there is nothing to wake on.
+  # Until `count` turns have reached the held runtime. The calls are in its mailbox,
+  # not on the stream, so there is nothing to wake on. A turn that starts a new
+  # conversation reaches it as a release first (`Orchestration.leave_conversation/2`),
+  # which stops the runtime once it is let go, before the fresh runtime takes the turn.
   defp held(pid, count, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
     {:messages, messages} = Process.info(pid, :messages)
 
     cond do
-      Enum.count(messages, &match?({:"$gen_call", _, {:start_turn, _}}, &1)) >= count ->
+      Enum.count(
+        messages,
+        &(match?({:"$gen_call", _, {:start_turn, _}}, &1) or
+              match?({:"$gen_call", _, :release}, &1))
+      ) >= count ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline ->

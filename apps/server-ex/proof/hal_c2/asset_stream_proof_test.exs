@@ -34,6 +34,7 @@ defmodule HalC2.AssetStreamProofTest do
       "HalC2.Attachments.valid_id?/1" => @storage,
       "HalC2.Attachments.prompt_text/2" => @storage,
       "HalC2.Attachments.window_notes/1" => @storage,
+      "HalC2.Attachments.with_window_notes/2" => @storage,
       "HalC2.Attachments.native_images/1" => @storage,
       "HalC2.Attachments.create_url/2" => @storage,
       "HalC2.Attachments.issuer/1" => @storage,

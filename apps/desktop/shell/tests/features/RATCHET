@@ -1414,6 +1414,7 @@ navigation/layout.feature: Closing a right panel tab
 navigation/layout.feature: Hiding the sidebar
 navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
+navigation/layout.feature: Off macOS the sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: Opening and closing the right panel
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
 navigation/layout.feature: Resetting the sidebar width
@@ -2331,6 +2332,7 @@ settings/scheduled-tasks.feature: An open editor says when its task was deleted 
 settings/scheduled-tasks.feature: Each task shows when it runs next and how it last went
 settings/scheduled-tasks.feature: Editing a one-time task keeps it one-time
 settings/scheduled-tasks.feature: Editing a task with a sub-minute interval says saving raises it
+settings/scheduled-tasks.feature: Editing a webhook task from a client without webhook forms keeps its trigger
 settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment offer to reconnect
 settings/scheduled-tasks.feature: Scheduled tasks that are closed are never shown again
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
@@ -4085,6 +4087,7 @@ timeline/plans-and-subagents.feature: A result waiting to wake the parent names 
 timeline/plans-and-subagents.feature: A subagent row shows its latest word while it works and its answer when it ends
 timeline/plans-and-subagents.feature: A subagent shows the model it runs on
 timeline/plans-and-subagents.feature: A subagent that only ended is not given a note instead of an answer
+timeline/plans-and-subagents.feature: A subagent without a summary still shows its status
 timeline/plans-and-subagents.feature: A subagent without a thread cannot be opened
 timeline/plans-and-subagents.feature: A subagent's approval request shows up in the parent thread
 timeline/plans-and-subagents.feature: A subagent's elapsed time moves only while the Agents tab shows

@@ -174,10 +174,9 @@ defmodule HalC2.ProviderUsageLimits.Claude do
         # The initialize reply came first; it names the account.
         receive do
           {:claude, ^session, {:initialized, {:ok, init}}} ->
-            Limits.remember_account(
-              instance,
-              account(init["account"], HalC2.Claude.Provider.effective_env(instance))
-            )
+            env = HalC2.Claude.Provider.effective_env(instance)
+            account = account(init["account"], env)
+            Limits.remember_account(instance, account, key(account, env))
 
             Limits.remember_commands(instance, commands(init["commands"]))
         after
@@ -228,6 +227,16 @@ defmodule HalC2.ProviderUsageLimits.Claude do
   end
 
   def account(_, _env), do: %{}
+
+  @doc false
+  # Tells one API key from another (#2326): a short hash of the keys the instance runs
+  # under, nil for an account that is not an API key.
+  def key(%{"type" => "apiKey"}, env) do
+    keys = {env["ANTHROPIC_AUTH_TOKEN"], env["ANTHROPIC_API_KEY"], env["ANTHROPIC_BASE_URL"]}
+    binary_part(:crypto.hash(:sha256, :erlang.term_to_binary(keys)), 0, 8)
+  end
+
+  def key(_account, _env), do: nil
 
   defp custom_endpoint?(env) do
     case env["ANTHROPIC_BASE_URL"] do

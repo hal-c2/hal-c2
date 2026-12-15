@@ -803,9 +803,10 @@ defmodule HalC2.Streams.Server do
      |> Map.put_new(:pins, [])
      |> Map.merge(%{
        v: @state_version,
+       # A stream still migrating keeps its marker: its cold rows are not all written.
        stream:
          if(StreamState.migration(state.stream),
-           do: state.stream,
+           do: %{StreamState.migrate(state.stream) | src: state.stream.src},
            else: %{StreamState.migrate(state.stream) | src: {state.path, state.id}}
          ),
        subscribers: subscribers

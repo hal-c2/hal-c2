@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 
-import { localDateTime, parseLocalDateTime } from "./scheduledTasks.ts";
+import type { ScheduledTask } from "@hal-c2/contracts";
+
+import { draftToUpsert, localDateTime, parseLocalDateTime, taskToDraft } from "./scheduledTasks.ts";
 
 describe("one-time run dates", () => {
   it("round-trips a date and time through the editor's text", () => {
@@ -42,5 +44,29 @@ describe("one-time run dates", () => {
       const text = wall.toISOString().slice(0, 16).replace("T", " ");
       expect(parseLocalDateTime(text)).toBeNull();
     }
+  });
+});
+
+describe("saving a task whose trigger has no form here", () => {
+  // The trigger as read when the editor opened would undo a signature or filter another
+  // client set since.
+  it("leaves the webhook out so the MC keeps the one it has", () => {
+    const task = {
+      id: "hook",
+      title: "Triage",
+      prompt: "Triage it",
+      enabled: true,
+      schedule: { type: "webhook", signature: null, filters: [], dedupe: {} },
+      projectId: "api",
+      threadId: null,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: "codex", model: "gpt-x" },
+    } as unknown as ScheduledTask;
+    const draft = { ...taskToDraft(task), title: "Triage pull requests" };
+    const saved = draftToUpsert(draft);
+    expect("input" in saved).toBe(true);
+    const input = "input" in saved ? saved.input : {};
+    expect(input.title).toBe("Triage pull requests");
+    expect("schedule" in input).toBe(false);
   });
 });

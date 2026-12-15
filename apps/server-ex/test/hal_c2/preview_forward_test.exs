@@ -5,6 +5,8 @@ defmodule HalC2.PreviewForwardTest do
   # thread's MC is told to dial, so this MC's 127.0.0.1 and ::1 stay free.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias HalC2.PreviewForward
   alias HalC2.Test.DevServer
 
@@ -196,12 +198,86 @@ defmodule HalC2.PreviewForwardTest do
       {:ok, port} = :inet.port(listen)
       {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
       :ok = :gen_tcp.close(socket)
-      state = %{side: :dial, socket: socket, peer: self(), unacked: 0, armed: true}
+      me = self()
+      writer = HalC2.Pump.spawn_link(HalC2.PreviewForward.Pipe, {socket, me, me})
 
-      assert {:noreply, ^state} =
-               HalC2.PreviewForward.Pipe.handle_info({:preview_forward, :data, "x"}, state)
+      send(writer, {:write, "x"})
+      assert_receive {:preview_forward, :ack}
+      send(writer, :close)
+      assert_receive {:preview_forward, :flushed}
+    end
+  end
 
-      assert_received {:preview_forward, :ack}
+  # One pipe, the test playing its other end: an app that writes before it reads (an
+  # echo, a big response) leaves the pipe's write waiting until the pipe reads, so
+  # a pipe that waited in its own `:gen_tcp.send` read nothing and took no acks,
+  # and the pair stalled for good (#2621).
+  describe "a pipe" do
+    setup do
+      # Small buffers, so a write waits after a few KiB whatever the machine's are.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, ip: @dev, active: false, recbuf: 4096])
+      {:ok, port} = :inet.port(listen)
+      pipe = start_supervised!({HalC2.PreviewForward.Pipe, {:dial, port, self()}})
+      {:ok, app} = :gen_tcp.accept(listen, 5_000)
+      :gen_tcp.close(listen)
+      :ok = :inet.setopts(:sys.get_state(pipe).socket, sndbuf: 4096)
+      %{pipe: pipe, app: app}
+    end
+
+    test "reads its app and takes acks while a write to it waits", %{pipe: pipe, app: app} do
+      # The window full of the app's chunks, each read before the next is written.
+      for chunk <- ~w(a b c d) do
+        :ok = :gen_tcp.send(app, chunk)
+        assert_receive {:preview_forward, :data, ^chunk}, 5_000
+      end
+
+      # Far more than the buffers hold, which the app does not read yet.
+      chunk = :binary.copy("x", 65_536)
+      for _ <- 1..4, do: send(pipe, {:preview_forward, :data, chunk})
+      :ok = :gen_tcp.send(app, "ping")
+      send(pipe, {:preview_forward, :ack})
+      assert_receive {:preview_forward, :data, "ping"}, 5_000
+
+      # What waited is all written, in order, each chunk acked once.
+      assert {:ok, written} = :gen_tcp.recv(app, 4 * 65_536, 5_000)
+      assert written == :binary.copy(chunk, 4)
+      for _ <- 1..4, do: assert_receive({:preview_forward, :ack}, 5_000)
+      refute_received {:preview_forward, :ack}
+    end
+  end
+
+  # #2633: a pipe's write to an app that read nothing waited for as long as the app kept
+  # its socket open, and the pipe with it, though its other end was gone.
+  describe "an app that stops reading" do
+    setup do
+      HalC2.Test.Env.put_app(:preview_forward_send_timeout, 500)
+      {port, _} = DevServer.sink(@dev, 0, self(), recbuf: 4096)
+      tab(port)
+      {:ok, local} = PreviewForward.forward(node(), @thread, port)
+      %{port: port, local: local}
+    end
+
+    test "closes its connection, and says why", %{port: port, local: local} do
+      socket = connect(local)
+      assert_receive {:dev_server, :accepted, dev}
+      [accept] = Map.keys(:sys.get_state(listener(port)).pipes)
+      %{peer: dial} = :sys.get_state(accept)
+      %{writer: writer} = :sys.get_state(dial)
+      refs = for pid <- [accept, dial, writer], do: Process.monitor(pid)
+
+      log =
+        capture_log(fn ->
+          # The browser writes until every buffer on the way is full, and leaves.
+          :ok = :inet.setopts(socket, send_timeout: 100)
+          fill(socket, :binary.copy("x", 65_536))
+          :gen_tcp.close(socket)
+          for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, 5_000)
+        end)
+
+      assert log =~ "closing a connection whose app read nothing for 500 ms"
+      # The app's socket closed with the pipe.
+      send(dev, :read)
+      assert_receive {:dev_server, :closed, ^dev}, 5_000
     end
   end
 
@@ -324,6 +400,10 @@ defmodule HalC2.PreviewForwardTest do
   defp connect(port) do
     {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
     socket
+  end
+
+  defp fill(socket, chunk) do
+    with :ok <- :gen_tcp.send(socket, chunk), do: fill(socket, chunk)
   end
 
   defp round_trip(port, data) do

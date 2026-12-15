@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod agents_panel;
 mod alerts;
 mod alerts_parity_prop;
 mod archived_threads;
@@ -43,6 +44,7 @@ mod draft_cluster_regression_parity;
 mod file_actions;
 mod flows_parity_prop;
 mod git;
+mod glass_shell;
 mod identity;
 mod kept_models_prop;
 mod keybindings;
@@ -70,6 +72,7 @@ mod panel;
 mod plan;
 mod plan_save_parity_prop;
 mod plugin;
+mod plugin_part;
 mod project_actions;
 mod project_clone;
 mod project_favicon_parity_prop;

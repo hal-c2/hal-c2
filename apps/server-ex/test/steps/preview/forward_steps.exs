@@ -195,6 +195,50 @@ defmodule HalC2.Steps.Preview.Forward do
     context
   end
 
+  # --- a page that stops reading --------------------------------------------------------------
+
+  # The page's socket is a bare one, so nothing reads it: it upgrades to a
+  # websocket and sends frames the dev server echoes until every buffer on the
+  # way is full. The client's MC gives up on a page after half a second here.
+  step "a page from the forward writes to a websocket of the dev server and stops reading",
+       context do
+    World.put_app_env(:preview_forward_send_timeout, 500)
+    opts = [:binary, active: false, send_timeout: 100]
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, context.local_port, opts)
+    key = Base.encode64(:crypto.strong_rand_bytes(16))
+
+    :ok =
+      :gen_tcp.send(
+        socket,
+        "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" <>
+          "Connection: Upgrade\r\nSec-WebSocket-Key: #{key}\r\n" <>
+          "Sec-WebSocket-Version: 13\r\n\r\n"
+      )
+
+    "HTTP/1.1 101" <> _ = upgraded(socket, "")
+    assert_receive {:dev_server, :ws_open, conn}, 5_000
+    [{listener, _}] = Registry.lookup(HalC2.PreviewForward.Registry, forward_key(context))
+    [pipe] = Map.keys(:sys.get_state(listener).pipes)
+    # A text frame of 65,535 bytes, masked with a zero key.
+    fill(socket, <<0x81, 0xFE, 65_535::16, 0::32>> <> :binary.copy("x", 65_535))
+    Map.merge(context, %{page: socket, ws_conn: conn, page_pipe: Process.monitor(pipe)})
+  end
+
+  # Waited for before the page reads: a page that reads is no longer stalled.
+  step "the client's MC closes the page's connection once the page has read nothing for a while",
+       context do
+    ref = context.page_pipe
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    assert drained(context.page) in [:closed, :econnreset]
+    context
+  end
+
+  step "the dev server's websocket closes with it", context do
+    conn = context.ws_conn
+    assert_receive {:dev_server, :ws_closed, ^conn}, 5_000
+    context
+  end
+
   # --- this MC's own threads -----------------------------------------------------------------
 
   step "the client opens a browser tab at {string} for a thread on its own MC",
@@ -271,6 +315,27 @@ defmodule HalC2.Steps.Preview.Forward do
     {:ok, client} = WsClient.connect(port, "/ws", "127.0.0.1", exit_on_close: false)
     assert_receive {:dev_server, :ws_open, conn}, 5_000
     {client, conn}
+  end
+
+  defp upgraded(socket, read) do
+    if String.contains?(read, "\r\n\r\n") do
+      read
+    else
+      {:ok, data} = :gen_tcp.recv(socket, 0, 5_000)
+      upgraded(socket, read <> data)
+    end
+  end
+
+  defp fill(socket, frame) do
+    with :ok <- :gen_tcp.send(socket, frame), do: fill(socket, frame)
+  end
+
+  # What is left to read, then why the socket ended.
+  defp drained(socket) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, _} -> drained(socket)
+      {:error, reason} -> reason
+    end
   end
 
   # The peer's environment id, once this MC's shell has it (RPCs route by it).

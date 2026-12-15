@@ -68,9 +68,18 @@ defmodule HalC2.Secrets do
     end
   end
 
+  @doc "Deletes a secret, whether or not it was there or could be removed."
   def delete(name) do
-    File.rm(path(name))
+    _ = remove(name)
     :ok
+  end
+
+  @doc "Deletes a secret: `:ok` once it is gone (or was never there), else `{:error, reason}`."
+  def remove(name) do
+    case File.rm(path(name)) do
+      {:error, :enoent} -> :ok
+      result -> result
+    end
   end
 
   @doc "Deletes every secret whose name starts with `prefix`."

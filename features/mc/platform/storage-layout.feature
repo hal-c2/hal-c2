@@ -174,6 +174,19 @@ Feature: Where HAL-C2 keeps its files
         | the development runner | --home-dir |
         | the server             | --base-dir |
 
+    # `status`, `restart`, `uninstall`, `pair`, `cluster`, `threads`, `doctor`, `project` and
+    # `openshell` take the same flags, so they act on the home the MC runs with.
+    @mc
+    Scenario Outline: The other MC commands act on the home named on the command line
+      Given HAL_C2_HOME is "/srv/hal-c2" in the developer's shell
+      When an operator runs "doctor" with <flag> "/tmp/sandbox"
+      Then the command looks only in "/tmp/sandbox"
+
+      Examples:
+        | flag       |
+        | --home-dir |
+        | --base-dir |
+
     @desktop
     Scenario: The desktop app's home directory outranks the worktree and HAL_C2_HOME
       Given HAL_C2_HOME is "/srv/hal-c2" in the developer's shell

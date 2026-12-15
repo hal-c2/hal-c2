@@ -1072,6 +1072,33 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     Map.put(context, :mcp_result, result)
   end
 
+  # How a caller names its task: the id it was given, that id without its prefix (what a
+  # compacted context may keep of it), or the subagent's thread (hal-c2#2612).
+  step "the agent in {string} asks for the status of the task by {string}",
+       %{args: [caller, name]} = context do
+    result =
+      World.mcp_tool(context, caller, "task_status", %{"taskId" => task_ref(context, name)})
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "it is the task, and the work state is {string}", %{args: [state]} = context do
+    task_id = context.task_id
+
+    assert {:ok, %{"taskId" => ^task_id, "status" => "running", "workState" => ^state}} =
+             context.mcp_result
+
+    context
+  end
+
+  step "the agent in {string} cancels the task by {string}", %{args: [caller, name]} = context do
+    result =
+      World.mcp_tool(context, caller, "task_cancel", %{"taskId" => task_ref(context, name)})
+
+    assert {:ok, %{"status" => "cancelled"}} = result
+    Map.put(context, :mcp_result, result)
+  end
+
   step "the agent cancels the task", context do
     result = World.mcp_tool(context, "parent", "task_cancel", %{"taskId" => context.task_id})
     Map.put(context, :mcp_result, result)
@@ -5368,6 +5395,13 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       task != nil and fun.(task)
     end)
   end
+
+  defp task_ref(context, "its id"), do: context.task_id
+
+  defp task_ref(context, "its id without a prefix"),
+    do: String.replace_prefix(context.task_id, "node:subagent:", "")
+
+  defp task_ref(context, "its subagent's thread"), do: World.thread_id(context, "subagent")
 
   defp status(context),
     do:
