@@ -840,8 +840,13 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     token = token(context.peer_url)
     assert {:error, 403, _} = HalC2.Attachments.serve(token)
 
+    # The URL answers only to the signed file's name, so the issuer is asked by it.
     assert {:ok, 200, _, _} =
-             :erpc.call(context.peer.name, HalC2.Attachments, :serve, [token, %{}])
+             :erpc.call(context.peer.name, HalC2.Attachments, :serve, [
+               token,
+               %{},
+               "peer-chart.png"
+             ])
 
     context
   end

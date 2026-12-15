@@ -204,19 +204,24 @@ Feature: CLIProxyAPI
       When the user saves Connect to "https://proxy.example/gateway?tenant=blue" with the management key "their-secret"
       Then the save is refused saying "without a query (?) or fragment (#)"
 
+    # A package that never ran has no code to check a save with, so turning it on is
+    # refused instead and the settings are never used (hal-c2/hal-c2#1674): the refusal
+    # is what proves the next two scenarios.
     @mc
     Scenario: Connect over http to a proxy elsewhere, saved while the plugin was off, is not used
       Given the user saves Connect to "http://192.0.2.10:8317" with the management key "their-secret"
-      When the user turns the CLIProxyAPI plugin on
-      Then the page shows the proxy "failed" saying "use https for one elsewhere"
+      When the user tries to turn the CLIProxyAPI plugin on
+      Then turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
+      And no proxy has run
+      And the fake CLIProxyAPI was asked nothing
 
     @mc
     Scenario: Connect over http to a proxy elsewhere, saved while the plugin was off, routes no agents there
       Given the user saves Connect to "http://192.0.2.10:8317" with the management key "their-secret"
-      When the user turns the CLIProxyAPI plugin on
-      Then Settings → Providers has no "plugin_cliproxyapi_claude"
+      When the user tries to turn the CLIProxyAPI plugin on
+      Then turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
+      And Settings → Providers has no "plugin_cliproxyapi_claude"
       And Settings → Providers has no "plugin_cliproxyapi_codex"
-      And the page shows "Claude via CLIProxyAPI" as not added, saying "use https for one elsewhere"
 
     @mc
     Scenario: An instance the MC could not take out under refused Connect settings says so
@@ -231,16 +236,20 @@ Feature: CLIProxyAPI
     @mc
     Scenario: Connect put right after it was refused routes agents through the proxy
       Given the user saves Connect to "http://192.0.2.10:8317" with the management key "their-secret"
-      And the user turns the CLIProxyAPI plugin on
+      And the user tries to turn the CLIProxyAPI plugin on
+      And turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
       When the user saves Connect to the fake CLIProxyAPI with the management key "their-secret"
+      And the user turns the CLIProxyAPI plugin on
       Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
 
     @mc
     Scenario: Run put in place of a refused Connect routes agents through the proxy it runs
       Given the user saves Connect to "http://192.0.2.10:8317" with the management key "their-secret"
-      And the user turns the CLIProxyAPI plugin on
+      And the user tries to turn the CLIProxyAPI plugin on
+      And turning the CLIProxyAPI plugin on is refused saying "use https for one elsewhere"
       When the user switches the CLIProxyAPI plugin to run the fake binary
+      And the user turns the CLIProxyAPI plugin on
       Then Settings → Providers has "plugin_cliproxyapi_claude" named "Claude via CLIProxyAPI"
       And Settings → Providers has "plugin_cliproxyapi_codex" named "Codex via CLIProxyAPI"
       And the page shows the proxy "running"

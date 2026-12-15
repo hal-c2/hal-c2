@@ -78,6 +78,7 @@ defmodule HalC2.Prop.ThreadMoveCluster do
       for {key, value} <- [
             {"HAL_C2_LABEL", label},
             {"FAKE_SESSIONS", "1"},
+            {"GH_CONFIG_DIR", Path.join(user, ".config/gh")},
             {"CLAUDE_CONFIG_DIR", Path.join(user, ".claude")},
             {"CODEX_HOME", Path.join(user, ".codex")},
             {"PI_CODING_AGENT_DIR", Path.join(user, ".pi/agent")}
@@ -93,19 +94,21 @@ defmodule HalC2.Prop.ThreadMoveCluster do
         env: env
       })
 
-    app_env = [
-      start_mc: true,
-      home: home,
-      port: 0,
-      agent_sessions_home: user,
-      codex_command: [
-        "env",
-        "FAKE_CODEX_LOG=" <> Path.join(home, "codex-requests.log"),
-        "python3",
-        "-u",
-        Path.join(@support, "fake_codex.py")
-      ]
-    ]
+    # The tests' settings, not a user's: a peer reads no Mix config.
+    app_env =
+      HalC2.Test.PeerEnv.app_env(
+        start_mc: true,
+        home: home,
+        port: 0,
+        agent_sessions_home: user,
+        codex_command: [
+          "env",
+          "FAKE_CODEX_LOG=" <> Path.join(home, "codex-requests.log"),
+          "python3",
+          "-u",
+          Path.join(@support, "fake_codex.py")
+        ]
+      )
 
     # Loaded first, so its own defaults do not replace these.
     :ok = :erpc.call(mc, __MODULE__, :load_mc, [])

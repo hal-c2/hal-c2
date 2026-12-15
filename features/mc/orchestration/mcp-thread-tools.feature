@@ -488,7 +488,7 @@ Feature: Agents working with threads through MCP tools
   Scenario: A failed thread in a batch stops the rest
     When the agent of "caller" creates 3 threads and the second cannot be created
     Then the first exists, the third was not attempted
-    And the error names thread 2
+    And the error is the model the second thread asked for not being offered
 
   @mc
   Scenario: Forking the caller
