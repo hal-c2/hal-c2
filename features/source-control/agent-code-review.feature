@@ -1868,6 +1868,22 @@ Feature: Agent code review
       And "laptop" shows #12 stopped
 
     @mc
+    Scenario: A review the user stops while it is handed over is stopped on the machine that took it however long the machine that handed it over was away
+      Given "code-review" watches "acme/api" selectively with the trigger "comment command"
+      And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for
+      And review sandboxes can run on this MC
+      And "code-review" keeps its default of sandboxing every review
+      And the pull request #12 is opened on "acme/api"
+      And this machine is slow to read #12 when it is handed the review
+      When the user asks "laptop" to review #12
+      And the user stops the review of #12 on "laptop" while this machine takes it, and "laptop" goes offline before it is answered
+      And this machine takes #12 all the same
+      And "laptop" stays away longer than a machine remembers a withdrawn take
+      And "laptop" comes back
+      Then this machine stops its review of #12
+      And "laptop" shows #12 stopped
+
+    @mc
     Scenario: A review that needs a sandbox fails when no machine of the cluster can run it
       Given "code-review" watches "acme/api" automatically
       And the user's machine "laptop" in the cluster, which cannot run review sandboxes, watches "acme/api" too, reviewing what the user asks for

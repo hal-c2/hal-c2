@@ -58,7 +58,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_call {:started, _, _, _}" => "started",
       "HalC2Plugins.CodeReview handle_cast {:turn_finished, _, _, _}" => "turn-finished",
       "HalC2Plugins.CodeReview handle_cast {:elsewhere, _, _, _}" => ~w(elsewhere peer-claims),
-      "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" => ~w(offer elsewhere peer-claims),
+      # Stopped while offered, it tells the machine that took it at once.
+      "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" =>
+        ~w(offer elsewhere peer-claims take-late),
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
       # The same failure, taking back an approval the checkout found stale (which the
@@ -78,12 +80,31 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
         ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
-      "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn halt),
+      "HalC2Plugins.CodeReview handle_call {:untake, _, _}" => ~w(untake withdrawn untaken halt),
+      # The machine a run asks to take its review, which a Stop then withdraws the take
+      # from, saved until that machine answers (`"untakes"`).
+      "HalC2Plugins.CodeReview handle_call {:offer, _, _, _}" => ~w(offer wd kept),
+      # A take the machine asked did not answer in time, its withdrawal saved and told
+      # at once (`withdraw/3`).
+      "HalC2Plugins.CodeReview handle_call {:withdrawn, _, _, _}" => ~w(offer wd try),
+      # How telling a withdrawal went: answered, or lost to a machine that did not
+      # answer in time (told again while the two stay connected, `{:untake_again,
+      # ...}`), or failed, the two parted or its plugin down as the call ran, and told
+      # again at once if a trigger came while it was under way.
+      "HalC2Plugins.CodeReview handle_cast {:untaken, _, _, _, _}" =>
+        ~w(untake withdrawn untaken answered reply lost trying miss nk missed retold),
+      "HalC2Plugins.CodeReview handle_info {:untake_again, _, _, _}" => ~w(try trying tells),
+      # One call telling each withdrawal at a time: the model's attempt (`try`, or its
+      # failed answer on its way back, `nk`) is there once, a trigger meanwhile
+      # marking it to be made again (`ag`).
+      "HalC2Plugins.CodeReview state :untaking" => ~w(try nk ag tell rearm retry),
       "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer onceMore),
-      "HalC2Plugins.CodeReview handle_info {:nodeup, _}" => ~w(connect wake reoffer offerable),
+      "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
+        ~w(connect wake reoffer offerable tells retry),
       "HalC2Plugins.CodeReview handle_info :reoffer" => ~w(reoffer offerable boot),
-      "HalC2Plugins.CodeReview.started/0" => ~w(hello his peer-started),
-      "HalC2Plugins.CodeReview handle_info :peer_started" => ~w(peer-started mark wake reoffer),
+      "HalC2Plugins.CodeReview.started/0" => ~w(hello his peer-started told),
+      "HalC2Plugins.CodeReview handle_info :peer_started" =>
+        ~w(peer-started mark wake reoffer tells told retry),
       "HalC2Plugins.CodeReview handle_info {:sandboxes, _}" => ~w(mend hello),
       "HalC2Plugins.CodeReview state :reoffer_again" => ~w(ra mark onceMore unra),
       "HalC2Plugins.CodeReview state :sandboxes" => ~w(mend nosb),
@@ -527,5 +548,86 @@ defmodule HalC2.CodeReviewClaimsProofTest do
     init = "boxless(0,0,0,0,0,0,0,1)"
     assert_reachable(proof, init, "lateTake")
     refute_deadlock(proof, init, "settledTake", besides: proof.rules -- ["untake"])
+  end
+
+  # The user stopped a's review while b's take of it was on its way, and a went down,
+  # apart from b or only its plugin, for as long as it takes: b may take the review
+  # meanwhile, and a tells b once they are back, so b ends with the review stopped and
+  # nothing of the take left (#2723, #2725). a tells it only when its plugin starts, a
+  # machine connects or a peer's plugin starts; an attempt that fails waits for the
+  # next.
+  @untaken ~w(restart connect take-late withdrawn untake untaken missed)
+
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there however long they are apart",
+       %{proof: proof} do
+    assert_ltl(proof, "stoppedTake(true)", "<> [] untaken", fair: @untaken)
+    refute_reachable(proof, "stoppedTake(true)", "unsafe", [])
+  end
+
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there however long its plugin is down",
+       %{proof: proof} do
+    assert_ltl(proof, "stoppedTake(false)", "<> [] untaken", fair: @untaken)
+    refute_reachable(proof, "stoppedTake(false)", "unsafe", [])
+  end
+
+  # b, connected to a throughout, does not answer in time for a while: it may take the
+  # withdrawal and its answer be lost, and a tells it again ({:untake_again, ...}) until
+  # an answer comes.
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there however long that machine does not answer",
+       %{proof: proof} do
+    assert_ltl(proof, "slow(stoppedTake(false))", "<> [] untaken", fair: ["unmute" | @untaken])
+    refute_reachable(proof, "slow(stoppedTake(false))", "unsafe", [])
+  end
+
+  # b's plugin goes down as a tells it, and comes back before or after the call's
+  # failed answer reaches a: a call is answered as b was when it ran, so b's start
+  # while it was under way has a tell b again once that answer is in (#2751).
+  @tag shard: :handoff
+  test "a review stopped while another machine takes it is withdrawn there whether that machine's plugin is back before or after a failed call's answer",
+       %{proof: proof} do
+    init = "bounced(stoppedTake(false))"
+    assert_ltl(proof, init, "<> [] untaken", fair: @untaken)
+    refute_reachable(proof, init, "unsafe", [])
+  end
+
+  # Before the third round of #2751 a trigger that came while a call was under way
+  # was dropped, and the call's failed answer left the withdrawal to a later trigger.
+  @tag shard: :handoff
+  test "a trigger dropped behind a call under way leaves the machine with the review",
+       %{proof: proof} do
+    assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
+      assert_ltl(proof, "dropped(bounced(stoppedTake(false)))", "<> [] untaken", fair: @untaken)
+    end
+  end
+
+  # Before #2725 the withdrawal was in hand only: apart from b, a lost it.
+  @tag shard: :handoff
+  test "a stopped review's withdrawal kept only in hand is lost while the machines are apart",
+       %{proof: proof} do
+    assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
+      assert_ltl(proof, "forgot(stoppedTake(true))", "<> [] untaken", fair: @untaken)
+    end
+  end
+
+  # b did not answer a's take in time, so a went on to c, and the user stopped the
+  # review as c was asked: both may still take it, and both are told.
+  @tag shard: :handoff
+  test "a review stopped after an earlier machine did not answer its take is withdrawn from both",
+       %{proof: proof} do
+    assert_ltl(proof, "stoppedTwo(true)", "<> [] untaken", fair: @untaken)
+    refute_reachable(proof, "stoppedTwo(true)", "unsafe", [])
+  end
+
+  # Before the fix a Stop saved only the take its run was asking for: b's, in hand only,
+  # was lost while a was apart.
+  @tag shard: :handoff
+  test "a stop that saves only the last take's withdrawal leaves the earlier machine with the review",
+       %{proof: proof} do
+    assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
+      assert_ltl(proof, "firstForgot(stoppedTwo(true))", "<> [] untaken", fair: @untaken)
+    end
   end
 end

@@ -3724,6 +3724,190 @@ defmodule HalC2.CodeReviewTest do
     send(held, :release)
   end
 
+  # #2725: the plugin was away far longer than a machine remembers a withdrawn take,
+  # and the laptop's take was answered meanwhile, to no one. The stopped review keeps
+  # the laptop's withdrawal until the laptop answers it, so the plugin coming back
+  # however late tells it, and once answered never again.
+  @tag :laptop
+  test "a review stopped while another machine holds its take is untaken there after a long absence",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+
+    pid = Process.whereis(@server)
+    {:parent, sup} = Process.info(pid, :parent)
+    :ok = :sys.suspend(sup)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, Wait.ms()
+
+    # The take answers to no one, and the laptop keeps the review.
+    answered = Process.monitor(held)
+    send(held, :release)
+    assert_receive {:DOWN, ^answered, :process, ^held, _}, Wait.ms()
+    assert :erpc.call(laptop.node, :persistent_term, :get, [:taken])["ask"] == ask
+
+    file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+    saved = file |> File.read!() |> JSON.decode!()
+    long_ago = DateTime.utc_now() |> DateTime.add(-11, :minute) |> DateTime.to_iso8601()
+    File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key, "finishedAt"], long_ago)))
+    refute_received {:untaken, _}
+    :ok = :sys.resume(sup)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    # The stub answers after it tells this test: the plugin forgets the withdrawal once
+    # the call that told it exits (linked to the plugin), not before.
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    refute_received {:untaken, _}
+  end
+
+  # #2751: the desk did not answer its take, nor the withdrawal of it, so the run went
+  # on to the laptop, and the user stopped the review while the laptop held its take.
+  # Remembering only the take Stop interrupted, the plugin never told the desk again,
+  # which could still take the review late and run it. Both are told on the next
+  # trigger (here a peer's plugin starting).
+  @tag :laptop
+  test "a review stopped after a machine did not answer its take is withdrawn from that machine too",
+       %{laptop: laptop} = context do
+    desk = start_laptop("hal_c2_desk")
+    test = self()
+    relay = spawn_link(fn -> relay(test) end)
+
+    for {key, value} <- [notify: relay, takes: :unanswered, untakes: false],
+        do: :ok = :erpc.call(desk.node, :persistent_term, :put, [key, value])
+
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    # The desk sorts first: its take and its withdrawal went unanswered.
+    assert_receive {:desk, {:untake_unanswered, %{"ask" => ask}}}, Wait.ms()
+    assert_receive {:take_held, held}, Wait.ms()
+    assert %{"status" => "running", "threadId" => ^ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+
+    :ok = :erpc.call(desk.node, :persistent_term, :put, [:untakes, true])
+    send(@server, :peer_started)
+
+    assert_receive {:desk,
+                    {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}}},
+                   Wait.ms()
+
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    send(held, :release)
+  end
+
+  # #2751: the laptop, connected throughout, did not answer the withdrawal of a take
+  # the user stopped (too busy, its answer too late). No plugin start, connection or
+  # peer start comes while the two stay connected, so the plugin tells it again a
+  # while later, until it answers.
+  @tag :laptop
+  test "a review stopped while a connected machine holds its take is untaken there once it answers",
+       %{laptop: laptop} = context do
+    restore = app([:code_review_untake_again_ms])
+    on_exit(restore)
+    Application.put_env(:hal_c2, :code_review_untake_again_ms, 100)
+
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: false],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_unanswered, %{"ask" => ^ask}}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+  end
+
+  # #2751: the laptop takes its time over the withdrawal of a take the user stopped,
+  # and peers' plugins start meanwhile. Each start used to tell it again, each call
+  # waiting up to ten minutes; one is told once at a time.
+  @tag :laptop
+  test "a withdrawal still being told is not told again on each trigger",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: :hold],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_held, untake}, Wait.ms()
+
+    send(@server, :peer_started)
+    send(@server, :peer_started)
+    :sys.get_state(@server)
+    send(untake, :release)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+    refute_received {:untake_held, _}
+  end
+
+  # #2751: the laptop's plugin was down when the withdrawal of a take the user stopped
+  # reached it, and started before that call's answer (no plugin) came back. Its start
+  # asked for the withdrawal again, behind the call still under way, and that call's
+  # answer used to end it there until some later trigger; it is told again at once.
+  @tag :laptop
+  test "a withdrawal a machine's plugin started behind is told again once the call before it fails",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: :absent],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untake_held, untake}, Wait.ms()
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, :peer_started)
+    :sys.get_state(@server)
+    send(untake, :release)
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^ask}},
+                   Wait.ms()
+
+    settle()
+    assert :sys.get_state(@server).reviews[@key]["untakes"] == nil
+  end
+
+  defp relay(to) do
+    receive do
+      message -> send(to, {:desk, message})
+    end
+
+    relay(to)
+  end
+
   # The other half of #2583: a machine that comes to open sandboxes tells its peers at
   # its next look, once; one that could all along says so at its start.
   @tag :laptop
@@ -7003,8 +7187,11 @@ defmodule HalC2.CodeReviewTest do
   # A bare node connected to this one (`@tag :laptop`), with no MC: only a `HalC2.Plugins.Host` whose
   # `peer/3` answers the code-review claims in its `:claims` persistent term, takes a
   # review handed to it while its `:takes` is true (keeping the ask as `:taken`) and
-  # refuses it otherwise, answering only once released while its `:take_hold` is true,
-  # tells its `:notify` of a take held and of each `untake`, and has no shared starts.
+  # refuses it otherwise (or does not answer while it is `:unanswered`), answering only
+  # once released while its `:take_hold` is true, tells its `:notify` of a take held and
+  # of each `untake`, which it does not answer while its `:untakes` is false, holds
+  # until released while it is `:hold`, and answers as a machine without the plugin
+  # once released while it is `:absent`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
   # for it too.
   defp start_laptop(prefix) do
@@ -7063,13 +7250,30 @@ defmodule HalC2.CodeReviewTest do
             true ->
                 persistent_term:put(taken, Ask),
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            unanswered ->
+                error(unanswered);
             false ->
                 Why = <<"Review sandboxes can't run on this machine either.">>,
                 {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {error, Why}}}
         end;
     peer(<<"code-review">>, untake, [Ask]) ->
-        persistent_term:get(notify, self()) ! {untaken, Ask},
-        {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+        case persistent_term:get(untakes, true) of
+            hold ->
+                persistent_term:get(notify, self()) ! {untake_held, self()},
+                receive release -> ok end,
+                persistent_term:get(notify, self()) ! {untaken, Ask},
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            absent ->
+                persistent_term:get(notify, self()) ! {untake_held, self()},
+                receive release -> ok end,
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => none}};
+            true ->
+                persistent_term:get(notify, self()) ! {untaken, Ask},
+                {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => {ok, nil}}};
+            false ->
+                persistent_term:get(notify, self()) ! {untake_unanswered, Ask},
+                error(unanswered)
+        end;
     peer(<<"code-review">>, started, []) ->
         persistent_term:get(notify, self()) ! started,
         {ok, #{<<"machine">> => <<"laptop">>, <<"result">> => ok}};
