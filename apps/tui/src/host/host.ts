@@ -1133,6 +1133,10 @@ export function createHost(options: HostOptions): Host {
           context.threadId !== null &&
           detail?.id === context.threadId &&
           (detail as typeof detail & TuiThreadExtras).queueHeld === true,
+        resumable:
+          context.threadId !== null &&
+          detail?.id === context.threadId &&
+          (detail as typeof detail & TuiThreadExtras).resumableRunId !== undefined,
       };
     },
     // After the composer's own entries: thread lifecycle and scope, then the

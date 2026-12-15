@@ -56,6 +56,8 @@ export interface PaletteContext {
   readonly hasProposedPlan: boolean;
   /** A Stop held the selected thread's queue. */
   readonly queueHeld: boolean;
+  /** The selected thread's latest run was stopped and nothing runs. */
+  readonly resumable: boolean;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -170,6 +172,15 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       hint: "^X q",
       keywords: "held queued messages continue",
       action: "composer.queue.resume",
+    });
+  }
+  if (context.threadId !== null && context.resumable) {
+    list.push({
+      id: "resume-run",
+      title: "Resume",
+      hint: "^X r",
+      keywords: "stopped turn continue run",
+      action: "composer.run.resume",
     });
   }
   if (composing && context.referenceCount > 0) {

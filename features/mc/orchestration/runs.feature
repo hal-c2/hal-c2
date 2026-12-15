@@ -489,7 +489,7 @@ Feature: Runs and turns
     Then the plugin opens the session again
     And the run fails only once the plugin gives up
 
-  @mc @shared @backlog-mobile @priority-high
+  @mc @shared @priority-high
   Scenario: A failed turn keeps the output it had already produced
     Given the provider streamed part of its answer to "t1" and then failed
     When the failure is recorded
@@ -503,7 +503,7 @@ Feature: Runs and turns
     Then the run keeps following the new attempt
     And the provider conversation the new attempt claimed is not changed
 
-  @mc @shared @backlog-mobile
+  @mc @shared
   Scenario: A provider retry is recorded as a retry
     Given the provider retries a failed request during a turn of "t1"
     When the retry is recorded
@@ -934,28 +934,28 @@ Feature: Runs and turns
     Then the follow-up keeps running on that session
 
   # Upstream #36526: resume stopped provider threads natively.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Resume explains when the provider cannot continue natively
     Given a stopped thread has no unsent request and its provider lacks native resume
     When the user chooses Resume
     Then the user sees why resume is unavailable and no message is added
 
   # Upstream #36526: resume stopped provider threads natively.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Resume uses the original unsent request
     Given a provider never accepted the request before the user stopped the turn
     When the user chooses Resume
     Then the composer retains the original request and the provider receives it
 
   # Upstream #36635: a locked database no longer leaves a thread stuck in "starting".
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A temporary database lock cannot strand a turn in startup
     Given a database lock prevented recording the outcome of a failed turn start
     When the lock clears
     Then the MC can retry or report failure and the thread leaves "starting"
 
   # Upstream #31640: preserve run start time when steering restarts a turn.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A steer that restarts a turn keeps the run clock
     Given a run started five minutes ago
     When a steer starts a replacement attempt
@@ -982,7 +982,7 @@ Feature: Runs and turns
       | rolled back |
 
   # Upstream #14424: a failed turn start no longer leaves the thread stuck starting.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Exhausting turn start retries releases the thread once storage recovers
     Given the MC exhausted its attempts to start a turn while storage was unavailable
     When storage recovers

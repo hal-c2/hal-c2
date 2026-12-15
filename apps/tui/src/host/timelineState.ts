@@ -206,6 +206,8 @@ export interface TimelineState {
   } | null;
   /** The MC holds the queue: what it says, and the keys that resume it (`composer.queue.resume`). */
   readonly queueHeld: { readonly text: StyledText; readonly hint: string } | null;
+  /** The latest run was stopped and nothing runs: the way back in (`composer.run.resume`). */
+  readonly stopped: { readonly text: StyledText; readonly hint: string } | null;
 }
 
 export interface TimelineInput {
@@ -298,6 +300,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
       working: null,
       plan: null,
       queueHeld: null,
+      stopped: null,
     };
   }
 
@@ -531,6 +534,16 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
               chunk("  Messages stay saved until you resume.", { fg: palette.dim }),
             ),
             hint: "^X q resume",
+          }
+        : null,
+    stopped:
+      showingLatest && (detail as OrchestrationThread & TuiThreadExtras).resumableRunId
+        ? {
+            text: styled(
+              chunk("■ Stopped", { fg: palette.warning, bold: true }),
+              chunk("  Resume continues the turn.", { fg: palette.dim }),
+            ),
+            hint: "^X r resume",
           }
         : null,
   };

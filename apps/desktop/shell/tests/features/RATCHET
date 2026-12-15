@@ -985,6 +985,11 @@ flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry
+mc/orchestration/runs.feature: A steer that restarts a turn keeps the run clock
+mc/orchestration/runs.feature: A temporary database lock cannot strand a turn in startup
+mc/orchestration/runs.feature: Exhausting turn start retries releases the thread once storage recovers
+mc/orchestration/runs.feature: Resume explains when the provider cannot continue natively
+mc/orchestration/runs.feature: Resume uses the original unsent request
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
 mc/platform/openshell.feature: Settings installs OpenShell and shows each step

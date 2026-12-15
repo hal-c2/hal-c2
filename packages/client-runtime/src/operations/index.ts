@@ -7,6 +7,7 @@ export {
   interruptibleThreadRun,
   respondToThreadApproval,
   resumeThreadQueue,
+  resumeThreadRun,
   respondToThreadUserInput,
   revertThreadCheckpoint,
   setThreadInteractionMode,

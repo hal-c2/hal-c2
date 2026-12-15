@@ -362,6 +362,7 @@ static COMMANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     list.extend(
         [
             "thread.stop",
+            "thread.resume",
             "thread.steerQueuedMessage",
             "thread.editQueuedMessage",
             "thread.previous",
