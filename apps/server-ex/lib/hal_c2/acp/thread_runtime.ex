@@ -1585,15 +1585,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A new agent process for `instance` in the working directory of `context` (a turn,
   # or a rewind's plan), initialized; OpenCode's serves its HTTP API.
   defp launch(state, instance, mode, %{cwd: cwd} = context) do
-    # The old process's background tool tasks end with it: their ends arrive on
-    # this runtime's connection, so the stopped process's exit can no longer name
-    # them. Its subagents are the session's children, not the process's: the new
-    # process loads the session they run in, and their ends still arrive matched
-    # by session id.
+    # The old process's background work ends with it: its ends arrive on this
+    # runtime's connection, so the stopped process's exit can no longer name it.
+    # OpenCode's subagents are the exception: they are child sessions, not the
+    # process's, so the new process loads the session they run in and their ends
+    # still arrive matched by session id (`opencode_child/2`). Grok's and Kimi's run
+    # in the process that spawned them and stop with it.
     state =
       if state.conn do
         Connection.stop(state.conn)
-        end_tool_tasks(state, "interrupted")
+
+        if opencode?(state),
+          do: end_tool_tasks(state, "interrupted"),
+          else: end_work(state, "interrupted")
       else
         state
       end
@@ -4070,7 +4074,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  # A relaunch keeps the running subagents (`launch/4`) for the session they run
+  # A relaunch keeps OpenCode's running subagents (`launch/4`) for the session they run
   # in. Those of another session than the one it opened (a load that failed and
   # fell back to a new session, or a rewind onto a fork) are ended: their ends name
   # a parent that is no longer the thread's session, so nothing else would.

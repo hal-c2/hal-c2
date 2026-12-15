@@ -3848,6 +3848,37 @@ defmodule HalC2.OrchestrationTest do
       assert [%{"status" => "interrupted"}] = StreamState.list(current(thread_id), "subagent")
     end
 
+    # Grok's background subagent runs in its process, not its session: a new process
+    # loading the same session does not bring it back, and nothing would end it.
+    test "a new process for another mode ends the work the old one ran" do
+      thread_id = launch("work in the background", "grok")
+      _ = await_run(thread_id, "completed")
+      await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 2))
+      %{conn: conn, session_id: session} = :sys.get_state(runtime_pid(thread_id))
+      ref = Process.monitor(conn)
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.runtime-mode.set",
+                 "threadId" => thread_id,
+                 "runtimeMode" => "approval-required"
+               })
+
+      assert {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+      _ = await_runs(thread_id, 2)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+      assert %{session_id: ^session} = :sys.get_state(runtime_pid(thread_id))
+
+      assert [%{"status" => "interrupted", "completedAt" => at}] =
+               StreamState.list(current(thread_id), "subagent")
+
+      assert is_binary(at)
+      await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
+
+      assert ["interrupted", "interrupted"] =
+               Enum.map(background_items(thread_id), & &1["status"])
+    end
+
     test "releasing the agent ends the work it ran" do
       thread_id = launch("work in the background", "grok")
       _ = await_run(thread_id, "completed")
