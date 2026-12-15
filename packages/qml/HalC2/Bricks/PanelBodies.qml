@@ -39,6 +39,10 @@ Item {
 
     // A body shows in the slot whose tab shows first (Shell.state.panel.shownTabs).
     function rehost() {
+        // A hot reload carries `slots` across, a slot nothing took the place
+        // of as null (Ljós's reload): drop those, or no body would move again.
+        if (slots.some(slot => !slot))
+            slots = slots.filter(slot => !!slot);
         const shown = panel?.shownTabs ?? [];
         const rank = id => {
             const at = shown.indexOf(id);
