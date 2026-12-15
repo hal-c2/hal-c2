@@ -20,9 +20,10 @@ mix hal_c2.pair                                      # one-time pairing URL for 
 During development the MC keeps its files in the XDG `hal-c2-dev` profile, in the
 `elixir` directory of each kind (`~/.local/share/hal-c2-dev/elixir`,
 `~/.local/state/hal-c2-dev/elixir/logs`), apart from the installed app's, whichever checkout
-or worktree it runs from. It ignores `HAL_C2_HOME`; set `HAL_C2_MC_HOME` to put them
-elsewhere. The MC
-listens on loopback port 3780 from a checkout and 3790 as a release; `HAL_C2_MC_PORT` and
+or worktree it runs from. It ignores `HAL_C2_HOME`; set `HAL_C2_MC_HOME` or pass
+`mix hal_c2.server --home-dir <dir>` to put them elsewhere (`--base-dir <dir>` takes a
+HAL-C2 root, as `HAL_C2_HOME` does). A flag wins over both variables. The MC listens
+on loopback port 3780 from a checkout and 3790 as a release; `HAL_C2_MC_PORT` and
 `HAL_C2_MC_HOST` (a LAN or tailnet address, for pairing other devices; `HAL_C2_HOST` also
 works) change that.
 
@@ -38,8 +39,10 @@ A release shares the XDG directories with earlier installs
 keeps its own files one `elixir` level down in each, such as `~/.local/share/hal-c2/elixir`
 for its database and `~/.local/state/hal-c2/elixir/logs`; `HAL_C2_HOME` moves all four under
 one root. `HAL_C2_MC_HOME` is a root for the MC alone, with no `elixir` level, and
-outranks `HAL_C2_HOME`. On first start with no data, an MC copies its files once from an old
-home's `elixir` directory (`T3CODE_HOME` or `T3_HOME`, else `~/.hal-c2`, else `~/.t3`), turning
+outranks `HAL_C2_HOME`. `bin/hal_c2 start` and `bin/hal-c2-service` take `--base-dir <dir>`
+and `--home-dir <dir>` for the same roots, winning over both variables
+(`bin/hal-c2-data-dir` reads them). On first start with no data, an MC copies its files once
+from an old home's `elixir` directory (`T3CODE_HOME` or `T3_HOME`, else `~/.hal-c2`, else `~/.t3`), turning
 `t3.sqlite` into `hal-c2.sqlite`, and never reads the old home again
 ([storage-migration.feature](../../features/mc/platform/storage-migration.feature)).
 

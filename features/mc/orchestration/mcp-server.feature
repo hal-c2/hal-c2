@@ -193,13 +193,13 @@ Feature: The HAL-C2 MCP server agents receive
     Then <result>
 
     Examples:
-      | arguments                                    | result                                                           |
-      | providerInstanceId "codex"                   | "codex" is the only provider and lists all 600 models            |
-      | model "bulk-model-7"                         | only "bulk-model-7" is listed, with its option descriptors       |
-      | query "MODEL 12"                             | the listed models are those whose id or label contains the text  |
-      | providerInstanceId "codex" and includeOptions | every listed model carries its option descriptors                |
-      | providerInstanceId "nowhere"                 | it fails with code "invalid_request"                             |
-      | model 7                                      | each provider lists at most 25 models, each with an id and a label |
+      | arguments                                    | result                                                                                |
+      | providerInstanceId "codex"                   | "codex" is the only provider and lists all 600 models                             |
+      | model "bulk-model-7"                         | only "bulk-model-7" is listed, with its option descriptors                        |
+      | query "MODEL 12"                             | the listed models are those whose id or label contains every word of "MODEL 12" |
+      | providerInstanceId "codex" and includeOptions | every listed model carries its option descriptors                                 |
+      | providerInstanceId "nowhere"                 | it fails with code "invalid_request"                                              |
+      | model 7                                      | each provider lists at most 25 models, each with an id and a label                |
 
   # Upstream #26502: a search word found inside a provider's name was dropped, so "code" on Codex
   # gave the default listing instead of filtering models.

@@ -256,6 +256,14 @@ Feature: Removing and updating projects
       When the operator runs "hal-c2 project add ~/code/api"
       Then "api" is listed once the MC starts
 
+    @mc
+    Scenario: A project removed with the MC stopped loses its settings overrides
+      Given "shop" has automatic pull on
+      And the MC is not running
+      When the operator runs "hal-c2 project remove shop"
+      And the MC is started again
+      Then "shop" has no settings overrides
+
     # Upstream #34529: CLI project commands treated a stale server-runtime.json from a dead server
     # as live instead of ignoring it and operating on stored projects.
     @backlog @mc
