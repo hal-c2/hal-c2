@@ -39,6 +39,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # steer call's default above it. See `steer_call/3`.
   @steer_call_timeout_ms 30_000
   @steer_timeout_ms @steer_call_timeout_ms + 5_000
+  # The largest message Codex may send; a larger one ends the session (upstream #19733).
+  @max_message 134_217_728
 
   # runtimeMode -> {approvalPolicy, approvalsReviewer, sandboxPolicy type}. Auto lets Codex's own reviewer answer what it would ask the user.
   @runtime_policies %{
@@ -325,7 +327,8 @@ defmodule HalC2.Codex.ThreadRuntime do
              handler: self(),
              log: snapshot.state.thread_id,
              program: "Codex App Server",
-             stderr_tail: true
+             stderr_tail: true,
+             max_line: @max_message
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
       # A stop that was out when the MC went keeps its deadline.
@@ -642,162 +645,14 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_info({:json_rpc, conn, _message}, %{conn: current} = state) when conn != current,
     do: {:noreply, state}
 
-  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state) do
-    params = params || %{}
-    if method == "thread/tokenUsage/updated", do: spent(state, params)
-    {:noreply, notification(method, params, state)}
-  end
-
-  # A turn held for a left-over one (`stop_leftover/1`) has not started: what Codex asks
-  # meanwhile is the left-over turn's, and is answered as between turns.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, method, params}},
-        %{turn: %{} = turn, leftover: %{hold: _}} = state
-      ) do
-    message = {:json_rpc, conn, {:request, id, method, params}}
-    {:noreply, state} = handle_info(message, %{state | turn: nil})
-    {:noreply, %{state | turn: turn}}
-  end
-
-  # Codex may not pile up requests on the user: with 32 already waiting, another
-  # is refused at once and the waiting ones are unaffected.
-  def handle_info({:json_rpc, conn, {:request, id, method, _params}}, state)
-      when method in [
-             "item/commandExecution/requestApproval",
-             "item/fileChange/requestApproval",
-             "item/permissions/requestApproval",
-             "execCommandApproval",
-             "applyPatchApproval",
-             "item/tool/requestUserInput",
-             "mcpServer/elicitation/request"
-           ] and map_size(state.requests) >= 32 do
-    Connection.respond(
-      conn,
-      id,
-      {:error, %{"code" => -32001, "message" => "Too many Codex requests are already active."}}
-    )
-
-    {:noreply, state}
-  end
-
-  def handle_info({:json_rpc, _conn, {:request, id, method, params}}, %{turn: turn} = state)
-      when turn != nil and
-             method in [
-               "item/commandExecution/requestApproval",
-               "item/fileChange/requestApproval",
-               "item/permissions/requestApproval",
-               "execCommandApproval",
-               "applyPatchApproval"
-             ] do
-    {kind, prompt} =
-      case method do
-        "item/commandExecution/requestApproval" ->
-          {"command", reason_or(params, params["command"])}
-
-        "item/fileChange/requestApproval" ->
-          {"file-change", file_change_prompt(state, params)}
-
-        # An older Codex's approvals: its command is a list of words, and its patch
-        # lists the files the way `file_change_prompt/1` reads them.
-        "execCommandApproval" ->
-          command =
-            case params["command"] do
-              words when is_list(words) -> Enum.join(words, " ")
-              command -> command
-            end
-
-          {"command", reason_or(params, command)}
-
-        "applyPatchApproval" ->
-          {"file-change", file_change_prompt(state, params)}
-
-        _ ->
-          {permissions_kind(params["permissions"]), params["reason"]}
-      end
-
-    native =
-      params["approvalId"] || params["itemId"] || params["callId"] || "request-#{id}"
-
-    {state, request_id} = open_request(flush(state), native, kind, prompt)
-
-    answer =
-      if method in ["execCommandApproval", "applyPatchApproval"], do: {:legacy, id}, else: id
-
-    {:noreply, %{state | requests: Map.put(state.requests, request_id, answer)}}
-  end
-
-  def handle_info(
-        {:json_rpc, _conn, {:request, id, "item/tool/requestUserInput", params}},
-        %{turn: turn} = state
-      )
-      when turn != nil do
-    questions =
-      (params["questions"] || [])
-      |> Enum.with_index(1)
-      |> Enum.map(fn {question, index} ->
-        %{
-          "id" => text(question["id"], "question-#{index}"),
-          "header" => text(question["header"], "Question"),
-          "question" => text(question["question"], "Choose an answer."),
-          "options" =>
-            for {option, n} <- Enum.with_index(question["options"] || [], 1) do
-              label = text(option["label"], "Option #{n}")
-              %{"label" => label, "description" => text(option["description"], label)}
-            end
-        }
-      end)
-
-    native = params["itemId"] || "request-#{id}"
-    {state, request_id} = open_question(flush(state), native, questions)
-    ids = Enum.map(questions, & &1["id"])
-    {:noreply, %{state | requests: Map.put(state.requests, request_id, {:question, id, ids})}}
-  end
-
-  # A tool asking for access to another app: an approval naming the app, with the
-  # scopes the request offers. One the user's decision could not answer is declined.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "mcpServer/elicitation/request", params}},
-        %{turn: turn} = state
-      ) do
-    if turn == nil or HalC2.Codex.Elicitation.response(params, "accept")["action"] != "accept" do
-      Connection.respond(conn, id, {:ok, %{"action" => "decline"}})
-      {:noreply, state}
-    else
-      native =
-        if params["mode"] == "url",
-          do: params["elicitationId"] || "request-#{id}",
-          else: "mcp-elicitation:#{params["serverName"]}"
-
-      %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
-
-      {state, request_id} =
-        open_request(flush(state), native, "mcp-elicitation", params["message"])
-
-      commit(state, fn stream ->
-        [
-          Orchestration.upsert(
-            stream,
-            "turn-item",
-            "turn-item:approval:#{native}",
-            &Map.merge(&1, %{"appName" => app, "options" => options})
-          )
-        ]
-      end)
-
-      request = {:elicitation, id, params}
-      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
-    end
-  end
-
-  # Other requests are not wired up yet; refuse rather than hang the turn.
-  def handle_info({:json_rpc, conn, {:request, id, method, _params}}, state) do
-    Connection.respond(
-      conn,
-      id,
-      {:error, %{"code" => -32601, "message" => "Method not found: #{method}"}}
-    )
-
-    {:noreply, state}
+  # Codex traffic, handled by `codex_message/2`. A failure handling a request answers
+  # Codex with an error and the session goes on; a failure handling anything else ends
+  # the session with that error, so the turn and every request waiting on Codex fail
+  # instead of waiting on a runtime that stopped reading.
+  def handle_info({:json_rpc, conn, message} = traffic, %{conn: conn} = state) do
+    codex_message(traffic, state)
+  catch
+    kind, reason -> {:noreply, codex_failed(message, kind, reason, __STACKTRACE__, state)}
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
@@ -812,8 +667,15 @@ defmodule HalC2.Codex.ThreadRuntime do
     # A connection that could no longer write to the app-server says why.
     message =
       case reason do
-        {:shutdown, {:write_failed, %{"message" => message}}} -> message
-        _ -> "Codex exited unexpectedly"
+        {:shutdown, {kind, %{"message" => message}}} when kind in [:write_failed, :too_long] ->
+          message
+
+        # The connection itself failed reading or writing.
+        {%{__exception__: true} = error, _stack} ->
+          "The Codex connection failed: #{Exception.message(error)}"
+
+        _ ->
+          "Codex exited unexpectedly"
       end
 
     # A stream the MC itself ends while shutting down is not the provider failing the
@@ -892,29 +754,207 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_info({:goal_grace, _hold}, state), do: {:noreply, state}
 
-  # Output that is not a protocol message at all ends the session: the turn fails
-  # rather than waits on a connection HAL-C2 can no longer read. A message that
-  # decodes but is not one HAL-C2 knows is `{:invalid, decoded}` and is skipped.
-  def handle_info({:json_rpc, conn, {:invalid, line}}, %{conn: conn} = state)
-      when is_binary(line) do
-    Process.unlink(conn)
-    stop_conn(conn)
+  def handle_info(:flush, state),
+    do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  defp codex_failed({:request, id, method, _params}, kind, reason, stack, state) do
+    Logger.error("codex #{method} failed: " <> Exception.format(kind, reason, stack))
+    message = "HAL-C2 failed to handle #{method}."
+    Connection.respond(state.conn, id, {:error, %{"code" => -32603, "message" => message}})
+    state
+  end
+
+  defp codex_failed(message, kind, reason, stack, state) do
+    Logger.error("codex message failed: " <> Exception.format(kind, reason, stack))
+    what = with {:notification, method, _} <- message, do: method
+    what = if is_binary(what), do: " (#{what})", else: ""
+    end_session(state, "HAL-C2 failed to handle a Codex message#{what}.")
+  end
+
+  # The app-server is stopped (its waiting requests fail) and the turn fails with `error`.
+  defp end_session(state, error) do
+    Process.unlink(state.conn)
+    stop_conn(state.conn)
     state = %{state | conn: nil, native_thread_id: nil}
 
     # As when the app-server exits, subagents an earlier turn left running end
     # with the stream even when no turn is active.
     state =
       if state.turn,
-        do: end_turn(state, "failed", "Codex sent output that is not a protocol message", :ended),
+        do: end_turn(state, "failed", error, :ended),
         else: finish_subagents(state, "failed")
 
-    {:noreply, state |> end_background("failed") |> GeneratedImages.forget()}
+    state |> end_background("failed") |> GeneratedImages.forget()
   end
 
-  def handle_info(:flush, state),
-    do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
+  defp codex_message({:json_rpc, _conn, {:notification, method, params}}, state) do
+    params = params || %{}
+    if method == "thread/tokenUsage/updated", do: spent(state, params)
+    {:noreply, notification(method, params, state)}
+  end
 
-  def handle_info(_other, state), do: {:noreply, state}
+  # A turn held for a left-over one (`stop_leftover/1`) has not started: what Codex asks
+  # meanwhile is the left-over turn's, and is answered as between turns.
+  defp codex_message(
+         {:json_rpc, conn, {:request, id, method, params}},
+         %{turn: %{} = turn, leftover: %{hold: _}} = state
+       ) do
+    message = {:json_rpc, conn, {:request, id, method, params}}
+    {:noreply, state} = codex_message(message, %{state | turn: nil})
+    {:noreply, %{state | turn: turn}}
+  end
+
+  # Codex may not pile up requests on the user: with 32 already waiting, another
+  # is refused at once and the waiting ones are unaffected.
+  defp codex_message({:json_rpc, conn, {:request, id, method, _params}}, state)
+       when method in [
+              "item/commandExecution/requestApproval",
+              "item/fileChange/requestApproval",
+              "item/permissions/requestApproval",
+              "execCommandApproval",
+              "applyPatchApproval",
+              "item/tool/requestUserInput",
+              "mcpServer/elicitation/request"
+            ] and map_size(state.requests) >= 32 do
+    Connection.respond(
+      conn,
+      id,
+      {:error, %{"code" => -32001, "message" => "Too many Codex requests are already active."}}
+    )
+
+    {:noreply, state}
+  end
+
+  defp codex_message({:json_rpc, _conn, {:request, id, method, params}}, %{turn: turn} = state)
+       when turn != nil and
+              method in [
+                "item/commandExecution/requestApproval",
+                "item/fileChange/requestApproval",
+                "item/permissions/requestApproval",
+                "execCommandApproval",
+                "applyPatchApproval"
+              ] do
+    {kind, prompt} =
+      case method do
+        "item/commandExecution/requestApproval" ->
+          {"command", reason_or(params, params["command"])}
+
+        "item/fileChange/requestApproval" ->
+          {"file-change", file_change_prompt(state, params)}
+
+        # An older Codex's approvals: its command is a list of words, and its patch
+        # lists the files the way `file_change_prompt/1` reads them.
+        "execCommandApproval" ->
+          command =
+            case params["command"] do
+              words when is_list(words) -> Enum.join(words, " ")
+              command -> command
+            end
+
+          {"command", reason_or(params, command)}
+
+        "applyPatchApproval" ->
+          {"file-change", file_change_prompt(state, params)}
+
+        _ ->
+          {permissions_kind(params["permissions"]), params["reason"]}
+      end
+
+    native =
+      params["approvalId"] || params["itemId"] || params["callId"] || "request-#{id}"
+
+    {state, request_id} = open_request(flush(state), native, kind, prompt)
+
+    answer =
+      if method in ["execCommandApproval", "applyPatchApproval"], do: {:legacy, id}, else: id
+
+    {:noreply, %{state | requests: Map.put(state.requests, request_id, answer)}}
+  end
+
+  defp codex_message(
+         {:json_rpc, _conn, {:request, id, "item/tool/requestUserInput", params}},
+         %{turn: turn} = state
+       )
+       when turn != nil do
+    questions =
+      (params["questions"] || [])
+      |> Enum.with_index(1)
+      |> Enum.map(fn {question, index} ->
+        %{
+          "id" => text(question["id"], "question-#{index}"),
+          "header" => text(question["header"], "Question"),
+          "question" => text(question["question"], "Choose an answer."),
+          "options" =>
+            for {option, n} <- Enum.with_index(question["options"] || [], 1) do
+              label = text(option["label"], "Option #{n}")
+              %{"label" => label, "description" => text(option["description"], label)}
+            end
+        }
+      end)
+
+    native = params["itemId"] || "request-#{id}"
+    {state, request_id} = open_question(flush(state), native, questions)
+    ids = Enum.map(questions, & &1["id"])
+    {:noreply, %{state | requests: Map.put(state.requests, request_id, {:question, id, ids})}}
+  end
+
+  # A tool asking for access to another app: an approval naming the app, with the
+  # scopes the request offers. One the user's decision could not answer is declined.
+  defp codex_message(
+         {:json_rpc, conn, {:request, id, "mcpServer/elicitation/request", params}},
+         %{turn: turn} = state
+       ) do
+    if turn == nil or HalC2.Codex.Elicitation.response(params, "accept")["action"] != "accept" do
+      Connection.respond(conn, id, {:ok, %{"action" => "decline"}})
+      {:noreply, state}
+    else
+      native =
+        if params["mode"] == "url",
+          do: params["elicitationId"] || "request-#{id}",
+          else: "mcp-elicitation:#{params["serverName"]}"
+
+      %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
+
+      {state, request_id} =
+        open_request(flush(state), native, "mcp-elicitation", params["message"])
+
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(
+            stream,
+            "turn-item",
+            "turn-item:approval:#{native}",
+            &Map.merge(&1, %{"appName" => app, "options" => options})
+          )
+        ]
+      end)
+
+      request = {:elicitation, id, params}
+      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+    end
+  end
+
+  # Output that is not a protocol message at all ends the session: the turn fails
+  # rather than waits on a connection HAL-C2 can no longer read. A message that
+  # decodes but is not one HAL-C2 knows is `{:invalid, decoded}` and is skipped.
+  defp codex_message({:json_rpc, _conn, {:invalid, line}}, state) when is_binary(line),
+    do: {:noreply, end_session(state, "Codex sent output that is not a protocol message")}
+
+  # Other requests are not wired up yet; refuse rather than hang the turn.
+  defp codex_message({:json_rpc, conn, {:request, id, method, _params}}, state) do
+    Connection.respond(
+      conn,
+      id,
+      {:error, %{"code" => -32601, "message" => "Method not found: #{method}"}}
+    )
+
+    {:noreply, state}
+  end
+
+  # Replies the connection hands the handler belong to no clause above.
+  defp codex_message(_message, state), do: {:noreply, state}
 
   # A turn the store fails to record fails, and stops (`HalC2.Orchestration.Unrecorded`).
   defoverridable handle_info: 2, handle_call: 3
@@ -1429,7 +1469,8 @@ defmodule HalC2.Codex.ThreadRuntime do
              log: ids.thread,
              program: "Codex App Server",
              stderr_tail: true,
-             eof_grace: 250
+             eof_grace: 250,
+             max_line: @max_message
            ),
          {:ok, _} <- initialize(conn) do
       Connection.notify(conn, "initialized", nil)
@@ -1474,7 +1515,8 @@ defmodule HalC2.Codex.ThreadRuntime do
              program: "Codex App Server",
              stderr_tail: true,
              # One that closes its output and runs on fails its calls now (upstream #24600).
-             eof_grace: 250
+             eof_grace: 250,
+             max_line: @max_message
            ),
          {:ok, _} <- initialize(conn) do
       Connection.notify(conn, "initialized", nil)
@@ -1551,21 +1593,42 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # An app-server that dies at once can stop its connection before this call reaches
   # it; the call then fails with its exit and what it printed (`Connection.gone/2`).
+  # An app-server that does not answer initialize in time is stopped, and the turn
+  # waiting on it fails; the next starts a fresh one (upstream #26555).
   defp initialize(conn) do
-    Connection.call(conn, "initialize", %{
-      "clientInfo" => %{
-        "name" => "hal_c2_desktop",
-        "title" => "HAL-C2 Desktop",
-        "version" => "0.1.0"
+    timeout = Application.get_env(:hal_c2, :codex_initialize_timeout_ms, 30_000)
+
+    Connection.call(
+      conn,
+      "initialize",
+      %{
+        "clientInfo" => %{
+          "name" => "hal_c2_desktop",
+          "title" => "HAL-C2 Desktop",
+          "version" => "0.1.0"
+        },
+        "capabilities" => %{
+          "experimentalApi" => true,
+          "optOutNotificationMethods" => ["turn/diff/updated"],
+          "extensions" => HalC2.McpApps.client_extensions()
+        }
       },
-      "capabilities" => %{
-        "experimentalApi" => true,
-        "optOutNotificationMethods" => ["turn/diff/updated"],
-        "extensions" => HalC2.McpApps.client_extensions()
-      }
-    })
+      timeout
+    )
   catch
-    :exit, reason -> Connection.gone(conn, reason)
+    :exit, {:timeout, {GenServer, :call, _}} ->
+      stop_conn(conn)
+      {:error, "the app-server did not answer within #{initialize_wait()}."}
+
+    :exit, reason ->
+      Connection.gone(conn, reason)
+  end
+
+  defp initialize_wait do
+    case Application.get_env(:hal_c2, :codex_initialize_timeout_ms, 30_000) do
+      ms when rem(ms, 1000) == 0 -> "#{div(ms, 1000)} seconds"
+      ms -> "#{ms} ms"
+    end
   end
 
   # An app-server that has just exited (its `:EXIT` not handled yet) is already stopped.

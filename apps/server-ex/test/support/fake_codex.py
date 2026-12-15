@@ -25,6 +25,17 @@ WILL_NOT_EXIT = os.path.exists("will-not-exit")
 if WILL_NOT_EXIT:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
+# An "mcp-server" file in the working directory has it start a stdio MCP server, as
+# Codex does for a configured one: a child that runs until its stdin closes, its pid in
+# "mcp-server.pid".
+if os.path.exists("mcp-server"):
+    import subprocess
+    MCP_SERVER = subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE
+    )
+    with open("mcp-server.pid", "w") as f:
+        f.write(str(MCP_SERVER.pid))
+
 # With FAKE_CODEX_TRACE set, every message read is appended to it as a JSON line.
 # FAKE_CODEX_MODELS is the JSON `data` model/list answers with.
 TRACE = os.environ.get("FAKE_CODEX_TRACE")
@@ -246,6 +257,9 @@ for line in sys.stdin:
     # not a protocol message at all.
     if method == "test/hang":
         continue
+    # A "hang-initialize" file in the working directory leaves initialize unanswered.
+    if method == "initialize" and os.path.exists("hang-initialize"):
+        continue
     if method == "test/exit":
         sys.exit(1)
     if method == "test/garbage":
@@ -269,6 +283,18 @@ for line in sys.stdin:
             os._exit(3)
         while True:
             time.sleep(1)
+    # "test/huge" writes one notification just over 128 MiB, a mebibyte at a time.
+    if method == "test/huge":
+        try:
+            sys.stdout.write('{"method":"test/huge","params":{"pad":"')
+            chunk = "x" * (1 << 20)
+            for _ in range(129):
+                sys.stdout.write(chunk)
+            sys.stdout.write('"}}\n')
+            sys.stdout.flush()
+        except BrokenPipeError:
+            os._exit(0)
+        continue
     if method == "test/flood":
         sys.stderr.write("x" * 300_000 + "\n")
         sys.stderr.flush()

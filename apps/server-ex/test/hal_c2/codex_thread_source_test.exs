@@ -3,7 +3,7 @@ defmodule HalC2.CodexThreadSourceTest do
   alias HalC2.Codex.ThreadRuntime
 
   test "ordinary thread sources preserve the active runtime" do
-    state = %{memory_threads: %{}, turn: %{id: "active"}}
+    state = %{conn: self(), memory_threads: %{}, turn: %{id: "active"}}
 
     for source <- ["vscode", "cli", nil, %{}, %{"subAgent" => "other"}] do
       message =
@@ -25,7 +25,7 @@ defmodule HalC2.CodexThreadSourceTest do
          {:notification, "thread/started", %{"thread" => Map.put(fields, "id", "memory")}}}
 
       assert {:noreply, %{memory_threads: %{"memory" => true}}} =
-               ThreadRuntime.handle_info(message, %{memory_threads: %{}})
+               ThreadRuntime.handle_info(message, %{conn: self(), memory_threads: %{}})
     end
   end
 end

@@ -92,7 +92,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_ended, _, _}" => "leftover-retry",
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:notification, _, _}}" =>
+      # Codex traffic (`codex_message/2`): its notifications drive these rules. Output
+      # that is not the protocol, or a notification the runtime fails on, closes the
+      # app-server as it exiting does (turns.maude); what Codex asks changes no run.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, _} = _" =>
         ~w(finish hand-over leftover-end held-start ignored-end unrecorded goal-hold),
       # A Codex goal's grace ends its run as Codex's turn end does; a stale one changes
       # nothing.
@@ -114,8 +117,6 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "starts the process TurnWatch's rules run in",
       "HalC2.Codex.ThreadRuntime handle_info {:EXIT, _, _}" =>
         "the app-server exiting under a turn is turns.maude's; one left over goes with it, its provider turn recorded as interrupted, and a turn held for it fails, as [crash] kills it; one whose writes the store refuses takes the runtime with it, an idle one's [crash]",
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:invalid, _}}" =>
-        "closes the app-server, as it exiting does (turns.maude)",
       "HalC2.Codex.ThreadRuntime handle_call {:steer, _, _}" => @steer,
       "HalC2.Codex.ThreadRuntime handle_call {:respond, _, _}" => @items,
       "HalC2.Codex.ThreadRuntime handle_call {:rollback, _}" =>
@@ -129,12 +130,6 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "stops an idle session; turns.maude holds it, and a dry runtime is never idle",
       "HalC2.Codex.ThreadRuntime handle_call {:adopt, %{dir: _, snapshot: _}}" =>
         "programs here stop with the MC; a failed adoption settles as restart does",
-      # A turn held for a left-over one is between turns for what Codex asks meanwhile.
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
-        @items,
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"mcpServer/elicitation/request\", _}}" =>
-        @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, _}" =>
         "drops what an app-server it stopped for another instance sent; the model has one",
       "HalC2.Codex.ThreadRuntime handle_info :flush" => @items,
