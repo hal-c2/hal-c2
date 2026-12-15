@@ -370,12 +370,23 @@ defmodule HalC2.Pi.ThreadRuntime do
   # that is gone. `terminate/2` runs after that, with the key free: a turn may start a
   # new runtime meanwhile, so for a moment two run for the thread, and nothing in
   # `terminate/2` may count on having the thread to itself. Pi at work by itself (an
-  # open wake) keeps it too; a settled wake whose run never came does not, and a run
-  # that comes after all shows nothing.
+  # open wake, or streaming or compacting between turns) keeps it too; a settled wake
+  # whose run never came does not, and a run that comes after all shows nothing. Pi is
+  # asked: it may compact unannounced (its start reaches the runtime only with the
+  # next prompt), and a compaction the release stopped would take the next turn's
+  # held prompt with it, and the history that prompt hands over would lose the wait
+  # that keeps it unconfirmed. A check Pi does not answer falls back on what the
+  # runtime knows: a compaction it saw start keeps Pi, and otherwise Pi goes, so a
+  # hung or dead Pi is still let go. An unannounced compaction whose check fails is
+  # released all the same.
   def handle_call(:release, _from, %{turn: nil, wake: wake} = state)
       when wake == nil or not wake.open do
-    Registry.unregister(@registry, state.thread_id)
-    {:stop, {:shutdown, :released}, :ok, state}
+    if release_kept?(state) do
+      {:reply, :busy, state}
+    else
+      Registry.unregister(@registry, state.thread_id)
+      {:stop, {:shutdown, :released}, :ok, state}
+    end
   end
 
   def handle_call(:release, _from, state), do: {:reply, :busy, state}
@@ -800,6 +811,15 @@ defmodule HalC2.Pi.ThreadRuntime do
     end
   catch
     :exit, _ -> :error
+  end
+
+  defp release_kept?(%{conn: nil}), do: false
+
+  defp release_kept?(state) do
+    case pi_working(state) do
+      {:ok, working} -> working
+      :error -> compaction_out?(state)
+    end
   end
 
   # Whether a compaction is still running in Pi as far as this runtime

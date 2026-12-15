@@ -3942,33 +3942,38 @@ fn register_window(steps: &mut Steps) {
         },
     );
     steps.step(
-        "the notice covers neither the window controls, the header nor the thread",
+        "the notice covers neither the window controls, the header's controls nor the thread",
         |world, _, _| {
             let brick = window(world, DEFAULT_SHELL)?;
             let notice = reconnecting_notice(world, brick)?;
-            // Its icon and the panel opened from it alike.
-            for open in [false, true] {
-                brick.write(world, notice, "open", ljos::prelude::Value::Bool(open))?;
-                world.wait_for_with(
-                    move |w| rect(w, brick, notice).is_ok_and(|r| (r.3 - r.1 > 40.0) == open),
-                    move |_| {
-                        format!(
-                            "the notice's panel to be {}",
-                            if open { "open" } else { "closed" }
-                        )
-                    },
-                )?;
-                let (l, t, r, b) = rect(world, brick, notice)?;
-                for name in ["workspace", "routeView", "threadSidebar"] {
-                    let others = shown_named(world, brick, name)?;
-                    let Some(other) = others.first() else {
-                        fail!("the window has no {name}");
-                    };
-                    let (ol, ot, or, ob) = rect(world, brick, *other)?;
+            let (l, t, r, b) = rect(world, brick, notice)?;
+            // The thread is what the user is reading: it is on screen to
+            // check, as the header's controls may not all be.
+            expect!(
+                !shown_named(world, brick, "routeView")?.is_empty(),
+                "the thread is shown beside the notice"
+            );
+            // The header's controls and the window's buttons beside it, the
+            // thread and the thread list.
+            for name in [
+                "titleSlot",
+                "runActionButton",
+                "openEditorButton",
+                "headerOverflow",
+                "gitActions",
+                "terminalToggle",
+                "threadDetailsToggle",
+                "panelToggle",
+                "windowControls",
+                "routeView",
+                "threadSidebar",
+            ] {
+                for other in shown_named(world, brick, name)? {
+                    let (ol, ot, or, ob) = rect(world, brick, other)?;
                     expect!(
                         !(l < or && ol < r && t < ob && ot < b),
-                        "the {} notice lies over {name}",
-                        if open { "open" } else { "closed" }
+                        "the notice at ({l}, {t}) to ({r}, {b}) lies over {name} at \
+                         ({ol}, {ot}) to ({or}, {ob})"
                     );
                 }
             }

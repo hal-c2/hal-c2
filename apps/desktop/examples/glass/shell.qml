@@ -33,6 +33,20 @@ ShellWindow {
     // A page an MC plugin added is showing: it takes the place of the thread.
     readonly property bool pluginTab: (root.route?.tab ?? "threads") !== "threads" && !root.settingsActive
     readonly property bool inspectorShown: rightPanel.available && rightPanel.open && !root.settingsActive && !root.pluginTab
+    // The inspector is a sheet over the content, its toolbar included.
+    readonly property bool inspectorSheet: root.inspectorOverlay && inspector.visible
+    // Where the window's connection shows while it is not live: where the
+    // user can press it. The toolbar, until an overlay asked for puts it
+    // under the scrim; then the overlay's own band, all through its slide in
+    // (the chip comes into view with it). The sheet keeps its chip, at the
+    // window's edge and narrowing with what is left of the sheet, while it
+    // slides out over the toolbar's place, until the toolbar's chip would
+    // show whole; the chip there shrinks to its icon where a long tab leaves
+    // no room for its word. The list, which never covers the toolbar's chip,
+    // hands it back as it goes.
+    readonly property string noticeAt: root.inspectorSheet && notice.fits && (root.inspectorShown || inspector.x < root.toolbarNoticeEnd - 0.5) ? "sheet" : root.sidebarOverlay && root.sidebarVisible ? "sidebar" : "toolbar"
+    // Where the toolbar's chip ends: its gap before the toolbar's buttons.
+    readonly property real toolbarNoticeEnd: body.width - 16 - toolbarButtons.width
     readonly property bool overlayActive: !root.settingsActive && ((root.sidebarOverlay && root.sidebarVisible) || (root.inspectorOverlay && root.inspectorShown))
     // The sidebar slides unless the system or the "Reduce motion" setting
     // asks for less motion; the inspector moves as the app's right panel
@@ -174,6 +188,7 @@ ShellWindow {
                 spacing: 0
 
                 TitleBand {
+                    objectName: "glassTitleBand"
                     Layout.fillWidth: true
 
                     // The traffic lights land here whenever the sidebar is away.
@@ -208,20 +223,42 @@ ShellWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
 
-                        ToolbarButton {
-                            glyph: "panel-right"
-                            objectName: "glassInspectorToggle"
-                            text: rightPanel.open ? qsTr("Hide Inspector") : qsTr("Show Inspector")
-                            visible: rightPanel.available && !root.settingsActive && !root.pluginTab
+                        // The connection while it is not live, where a Mac
+                        // toolbar shows activity; elsewhere while an overlay
+                        // lies over the toolbar (`noticeAt`).
+                        Item {
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.rightMargin: toolbarNotice.visible ? 6 : 0
+                            implicitHeight: toolbarNotice.implicitHeight
+                            implicitWidth: toolbarNotice.visible ? toolbarNotice.implicitWidth : 0
+                            visible: root.noticeAt === "toolbar"
 
-                            onClicked: Shell.dispatch("rightPanel.toggle")
+                            ConnectionNotice {
+                                id: toolbarNotice
+
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
                         }
-                        ToolbarButton {
-                            enabled: !root.settingsActive
-                            glyph: "settings"
-                            text: qsTr("Settings…")
+                        RowLayout {
+                            id: toolbarButtons
 
-                            onClicked: Shell.dispatch("settings.open")
+                            spacing: 2
+
+                            ToolbarButton {
+                                glyph: "panel-right"
+                                objectName: "glassInspectorToggle"
+                                text: rightPanel.open ? qsTr("Hide Inspector") : qsTr("Show Inspector")
+                                visible: rightPanel.available && !root.settingsActive && !root.pluginTab
+
+                                onClicked: Shell.dispatch("rightPanel.toggle")
+                            }
+                            ToolbarButton {
+                                enabled: !root.settingsActive
+                                glyph: "settings"
+                                text: qsTr("Settings…")
+
+                                onClicked: Shell.dispatch("settings.open")
+                            }
                         }
                     }
                 }
@@ -358,6 +395,8 @@ ShellWindow {
                     Layout.fillWidth: true
 
                     ToolbarButton {
+                        id: hideSidebar
+
                         anchors.verticalCenter: parent.verticalCenter
                         enabled: !root.settingsActive
                         glyph: "panel-left"
@@ -370,10 +409,31 @@ ShellWindow {
                     // The build's stage ("Dev", "Nightly") at the band's
                     // trailing edge, rather than a row of its own.
                     StagePill {
+                        id: stagePill
+
                         anchors.right: parent.right
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         visible: !!stage && (!!stage.artwork || !!stage.pill)
+                    }
+                    // The connection while the list lies over the content,
+                    // before the stage.
+                    Item {
+                        anchors.right: stagePill.visible ? stagePill.left : parent.right
+                        anchors.rightMargin: stagePill.visible ? 8 : 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: sidebarNotice.implicitHeight
+                        objectName: "glassSidebarNotice"
+                        visible: root.noticeAt === "sidebar"
+                        width: sidebarNotice.visible ? sidebarNotice.implicitWidth : 0
+
+                        ConnectionNotice {
+                            id: sidebarNotice
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            // What the band leaves between the toggle and the stage.
+                            maximumWidth: navigation.openWidth - hideSidebar.x - hideSidebar.width - 8 - (stagePill.visible ? stagePill.width + 20 : 12)
+                        }
                     }
                 }
                 Sidebar {
@@ -454,7 +514,43 @@ ShellWindow {
                 ownToggle: false
                 // As a sheet its width is the sheet's, not the panel's own.
                 resizable: !root.inspectorOverlay
+                // Room for the connection at the tab row's end while the
+                // sheet shows its chip; none while the chip is in the
+                // toolbar or the connection is live.
+                trailingInset: root.noticeAt === "sheet" && sheetNotice.width > 0 ? sheetNotice.width + 8 : 0
                 width: inspector.openWidth - 1
+            }
+            // The connection while the sheet covers the toolbar's, at the
+            // end of the sheet's tab row; at the window's edge while the
+            // sheet is sliding.
+            Item {
+                id: sheetNotice
+
+                anchors.right: parent.right
+                anchors.rightMargin: 8 + Math.max(0, inspector.x + inspector.width - body.width)
+                height: rightPanel.headerHeight
+                objectName: "glassSheetNotice"
+                visible: root.noticeAt === "sheet"
+                width: root.inspectorSheet && notice.shown && notice.fits ? notice.implicitWidth : 0
+                y: rightPanel.y
+
+                ConnectionNotice {
+                    id: notice
+
+                    anchors.verticalCenter: parent.verticalCenter
+                    // The only place in reach while the sheet's scrim lies
+                    // over the toolbar: the icon alone beside a long tab.
+                    compact: true
+                    // What the tab row leaves: its margin, the shown tab
+                    // whole, the scroll, "Open in centre" and add buttons,
+                    // and the gaps either side of the chip. Never less than
+                    // the icon: in a sheet too narrow for a long tab (a
+                    // zoomed window) the tab gives up the icon's width, as
+                    // the toolbar is out of reach under the scrim. Sliding
+                    // out, no more than what is left of the sheet in the
+                    // window.
+                    maximumWidth: Math.min(Math.max(notice.minimumWidth, rightPanel.width - Theme.space.sm - rightPanel.activeTabWidth - 2 * Theme.control.md - 2 * rightPanel.stripHeight - 16), root.inspectorShown ? Infinity : body.width - inspector.x - 16)
+                }
             }
             Rectangle {
                 anchors.bottom: parent.bottom
