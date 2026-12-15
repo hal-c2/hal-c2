@@ -1793,13 +1793,32 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
-  step "the listed models are those whose id or label contains the text", context do
+  # A capabilities query matches every word on its own against a model's id and
+  # label, so the expectation is computed with those semantics over the catalog
+  # the query ran against — not a hard count from the old substring behavior.
+  step "the listed models are those whose id or label contains every word of {string}",
+       %{args: [query]} = context do
     provider = provider(context, "codex")
-    assert provider["modelCount"] == 11
-    assert length(provider["models"]) == 11
+    words = String.split(String.downcase(query))
 
-    for model <- provider["models"],
-        do: assert(String.contains?(String.downcase(model["label"]), "model 12"))
+    expected =
+      HalC2.Environment.providers()
+      |> Enum.find(&(&1["instanceId"] == "codex"))
+      |> Map.fetch!("models")
+      |> Enum.filter(fn model ->
+        text = String.downcase("#{model["slug"]} #{model["name"]}")
+        Enum.all?(words, &String.contains?(text, &1))
+      end)
+      |> Enum.map(& &1["slug"])
+
+    assert expected != []
+    assert provider["modelCount"] == length(expected)
+    assert Enum.sort(Enum.map(provider["models"], & &1["id"])) == Enum.sort(expected)
+
+    for model <- provider["models"] do
+      text = String.downcase("#{model["id"]} #{model["label"]}")
+      assert Enum.all?(words, &String.contains?(text, &1))
+    end
 
     context
   end
