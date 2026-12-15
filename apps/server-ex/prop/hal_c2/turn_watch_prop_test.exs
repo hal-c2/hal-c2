@@ -825,8 +825,17 @@ defmodule HalC2.TurnWatchPropTest do
            Map.merge(open, %{"type" => "subagent", "nodeId" => "del-#{id}"})}
         ]
     end
-    |> Enum.map(fn {kind, id, entity} ->
-      Orchestration.create(kind, id, Map.put(entity, "id", id))
+    # Turn-items carry their place in the thread, as every recorded one does.
+    |> Enum.map(fn
+      {"turn-item", item, entity} ->
+        Orchestration.create(
+          "turn-item",
+          item,
+          Map.merge(entity, %{"id" => item, "ordinal" => id})
+        )
+
+      {kind, id, entity} ->
+        Orchestration.create(kind, id, Map.put(entity, "id", id))
     end)
   end
 
@@ -932,21 +941,24 @@ defmodule HalC2.TurnWatchPropTest do
 
   # Waits until no try at recording a held end is running; with the store taking writes,
   # until every held end is recorded, its retries asked for at once.
-  defp drain do
+  # A store that takes everything records an end within a few tries; one that still
+  # fails says why rather than trying forever.
+  defp drain(tries \\ 0) do
     watch = Process.whereis(TurnWatch)
     state = watch_state(watch)
     accepting? = Application.get_env(:hal_c2, :store_hook) == nil
 
     case Enum.find(state.pending, fn {_, ending} -> ending.trying end) do
       {run, _} ->
-        await_trace(watch, &match?({:attempted, ^run, _}, &1))
-        if accepting?, do: drain(), else: :ok
+        {:attempted, ^run, result} = await_trace(watch, &match?({:attempted, ^run, _}, &1))
+        if tries > 20, do: raise("the end of #{run} never records: #{inspect(result)}")
+        if accepting?, do: drain(tries + 1), else: :ok
 
       nil ->
         case accepting? and Map.keys(state.pending) do
           [run | _] ->
             send(watch, {:retry, run})
-            drain()
+            drain(tries + 1)
 
           _ ->
             :ok
