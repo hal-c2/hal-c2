@@ -21,8 +21,6 @@ ShellWindow {
     // A frameless window elsewhere draws its own title bar and buttons.
     readonly property bool ownTitleBar: Theme.frameless && Qt.platform.os !== "osx"
 
-    // Its notice sits under the title bar (below), not over the title.
-    connectionNotice: !ownTitleBar && !underTitleBar
     flags: Qt.platform.os === "osx" ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : root.ownTitleBar ? Qt.Window | Qt.FramelessWindowHint : Qt.Window
 
     ColumnLayout {
@@ -33,7 +31,8 @@ ShellWindow {
 
         // The window's title, its drag handle and its buttons. On macOS it is
         // the system title bar's height, so the lights and the title share a
-        // centre; WindowControls draws nothing there.
+        // centre; WindowControls draws nothing there. While no thread's header
+        // shows, the window's connection chip sits at its trailing end.
         TitleBar {
             id: titleBar
 
@@ -160,11 +159,5 @@ ShellWindow {
         anchors.right: parent.right
         anchors.bottomMargin: 180
         anchors.rightMargin: 16
-    }
-
-    ConnectionNotice {
-        objectName: "minimalConnectionNotice"
-        visible: !root.connectionNotice && shown
-        y: titleBar.visible ? titleBar.height + Theme.space.sm : 12
     }
 }

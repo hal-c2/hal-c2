@@ -15,6 +15,10 @@ Loader {
     // Whether the view is under a finger (a tablet), for a view with a `touch`
     // property of its own (FlowsPage's node editor).
     property bool touch: false
+    // How much of the view's top line, at its right end, the window's
+    // buttons cover, for a view with a `trailingInset` of its own that draws
+    // the window's title line (`titleBar`): a Space.
+    property real trailingInset: 0
     // Whether the loaded view is a conversation scrolled away from its latest output.
     readonly property bool conversationScrolled: status === Loader.Ready && (item as ThreadView)?.scrolledAway === true
     // Whether the loaded view draws its own header line at its top (a view's
@@ -47,6 +51,8 @@ Loader {
         item.radius = Qt.binding(() => host.radius);
         if ("touch" in item)
             item.touch = Qt.binding(() => host.touch);
+        if ("trailingInset" in item)
+            item.trailingInset = Qt.binding(() => host.trailingInset);
     }
 
     Component {

@@ -23,6 +23,9 @@ Item {
     // The corner radius of layouts that round the centre: the route view's
     // corners, and the stage's outer ones.
     property real radius: 0
+    // How much of the route view's top line, at its right end, a layout's
+    // window buttons cover, for a view that draws the window's title line.
+    property real trailingInset: 0
     // Whether the route's view is a conversation scrolled away from its latest output.
     readonly property bool conversationScrolled: centreHost.conversationScrolled
     // The narrowest the conversation goes beside the stage.
@@ -69,6 +72,7 @@ Item {
                 anchors.fill: parent
                 kind: threadArea.routeKind
                 radius: threadArea.radius
+                trailingInset: threadArea.trailingInset
                 visible: threadArea.timelineShown
             }
 
