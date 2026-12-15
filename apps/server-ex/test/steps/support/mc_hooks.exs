@@ -16,6 +16,8 @@ defmodule HalC2.Test.McHooks do
     # A provider CLI check an earlier scenario cached (Codex "not installed", say)
     # is not this MC's.
     HalC2.Test.Mc.World.reset_provider_caches()
+    # The MC reads provider sign-ins from the scenario's `~`, not the machine's.
+    HalC2.Test.Mc.Host.provider_homes(%{mc: %{home: dir}})
     mc = HalC2.Test.Mc.start(dir)
 
     ExUnit.Callbacks.on_exit(fn ->

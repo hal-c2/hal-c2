@@ -452,6 +452,31 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
+  # `graphql/3` for a document whose fields may fail one by one: `{:ok, data, errors}`
+  # with the answer's own `errors`, `[]` when there were none.
+  defp graphql_partial(ctx, query) do
+    input = JSON.encode!(%{"query" => query, "variables" => %{}})
+
+    case gh_json(ctx.cwd, ["api", "graphql", "--hostname", ctx.host, "--input", "-"],
+           input: input,
+           partial: true
+         ) do
+      {:ok, %{"data" => %{} = data} = body} -> {:ok, data, List.wrap(body["errors"])}
+      {:ok, _} -> decoded(:error)
+      error -> error
+    end
+  end
+
+  # The answer's errors that are not a pull request GitHub no longer has: none means
+  # every field that failed is a missing pull request (`NOT_FOUND`), which is an answer.
+  defp other_errors(errors) do
+    case Enum.reject(errors, &(is_map(&1) and &1["type"] == "NOT_FOUND")) do
+      [] -> nil
+      [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
+      _ -> {:failed, "GitHub answered the summaries with an error."}
+    end
+  end
+
   @doc "A REST call against the repository's own API root (`method`, `input`)."
   def rest_api(ctx, path, opts \\ []), do: rest(ctx, path, opts)
 
@@ -1060,11 +1085,12 @@ defmodule HalC2.PullRequests.GitHub do
       end
 
     with true <- selections != [],
-         {:ok, data} <-
-           graphql(
+         {:ok, data, errors} <-
+           graphql_partial(
              ctx,
              "query PullRequestSummaries {\nviewer { login }\n#{Enum.join(selections, "\n")}\n}"
-           ) do
+           ),
+         nil <- other_errors(errors) do
       viewer = get_in(data, ["viewer", "login"])
 
       {:ok,
@@ -1112,6 +1138,7 @@ defmodule HalC2.PullRequests.GitHub do
        end}
     else
       false -> {:ok, %{}}
+      {:failed, _} = reason -> {:error, reason}
       error -> error
     end
   end

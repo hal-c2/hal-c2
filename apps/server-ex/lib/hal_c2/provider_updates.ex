@@ -692,7 +692,7 @@ defmodule HalC2.ProviderUpdates do
         else:
           HalC2.Settings.instance_command(
             instance,
-            Application.get_env(:hal_c2, :claude_command, ["claude"])
+            HalC2.Claude.Provider.default_command()
           )
 
     case command do
