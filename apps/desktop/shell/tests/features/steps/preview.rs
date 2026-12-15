@@ -25,7 +25,7 @@ use crate::world::{OTHER_MACHINE, World};
 use crate::{expect, fail};
 
 mod automation;
-mod browser;
+pub mod browser;
 mod device;
 mod history;
 mod navigation;

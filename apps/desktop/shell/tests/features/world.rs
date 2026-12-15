@@ -548,6 +548,13 @@ impl World {
             .expect("a part of its own type")
     }
 
+    /// A domain's state, if it made any, for what reads it.
+    pub fn part_ref<T: 'static>(&self) -> Option<&T> {
+        self.parts
+            .get(&std::any::TypeId::of::<T>())
+            .and_then(|part| part.downcast_ref::<T>())
+    }
+
     pub fn brick_actions(&self) -> Vec<BrickAction> {
         self.recorded.brick_actions.borrow().clone()
     }

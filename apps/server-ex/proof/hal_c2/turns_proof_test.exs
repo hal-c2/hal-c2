@@ -207,6 +207,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
+        "opens an unloaded native thread again for an MCP app's request; no run changes",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, _}" =>
         "drops what an app-server it stopped for another instance sent; the model has one",
       "HalC2.Codex.ThreadRuntime handle_info :flush" => @items,

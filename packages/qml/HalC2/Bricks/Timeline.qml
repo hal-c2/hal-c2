@@ -154,6 +154,10 @@ Item {
     // the phone's activity log (TimelineModel::phone).
     readonly property bool holdToCopy: root.model !== null && root.model.phone === true
 
+    // Whether MCP apps run in the thread: the desktop's web engine runs
+    // them; the phone has none yet.
+    readonly property bool mcpAppsShown: root.model !== null && root.model.phone !== true
+
     // Whether the model can put a message on the clipboard (copy(rowId)).
     readonly property bool canCopy: root.model !== null && typeof root.model.copy === "function"
 
@@ -1595,7 +1599,9 @@ Item {
                                 diffPath: entry.diffPath ?? "",
                                 viewedPath: entry.viewedPath ?? "",
                                 imageId: entry.imageId ?? "",
-                                imageUrl: String(entry.imageUrl ?? "")
+                                imageUrl: String(entry.imageUrl ?? ""),
+                                // An MCP app the call returned (McpAppView).
+                                mcpApp: entry.mcpApp ?? null
                             })
                         };
                     }
@@ -1922,6 +1928,24 @@ Item {
                                                 rotation: call.open ? 90 : 0
                                             }
                                         }
+                                    }
+                                    // An MCP app the call returned runs under it, where
+                                    // the shell has a web engine.
+                                    Loader {
+                                        id: mcpApp
+                                        objectName: "mcpApp"
+                                        readonly property var app: call.extra.mcpApp ?? null
+                                        x: root.workInset
+                                        width: parent.width - root.workInset
+                                        active: app !== null && root.mcpAppsShown
+                                        visible: active
+                                        source: "McpAppView.qml"
+                                        onLoaded: item.app = Qt.binding(() => mcpApp.app)
+                                        // Its document's address is the environment's to sign.
+                                        readonly property string appId: app?.appId ?? ""
+                                        onAppIdChanged: if (active && appId.length > 0 && (app?.appUrl ?? "").length === 0 && root.model !== null && typeof root.model.loadAttachment === "function")
+                                            root.model.loadAttachment(appId)
+                                        Component.onCompleted: appIdChanged()
                                     }
                                     Item {
                                         visible: call.open

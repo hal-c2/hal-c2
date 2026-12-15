@@ -441,6 +441,9 @@ for line in sys.stdin:
         hold = os.environ.get("FAKE_CODEX_HOLD_OPEN")
         while hold and os.path.exists(hold):
             time.sleep(0.02)
+        # Resuming a thread Codex unloaded ("thread-unloaded") loads it again.
+        if method == "thread/resume" and os.path.exists("thread-unloaded"):
+            os.remove("thread-unloaded")
         # FAKE_CODEX_SESSION_LOG collects each thread/start and thread/resume's params.
         if os.environ.get("FAKE_CODEX_SESSION_LOG"):
             with open(os.environ["FAKE_CODEX_SESSION_LOG"], "a") as f:

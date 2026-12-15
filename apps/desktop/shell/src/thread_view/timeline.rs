@@ -3433,7 +3433,8 @@ impl Timeline {
             },
         );
         let icon = id.starts_with("native-app-icon:");
-        if icon || id.starts_with("workspace-file:") {
+        let app = id.starts_with("mcp-app:");
+        if icon || app || id.starts_with("workspace-file:") {
             // An app's icon or an image a call viewed: the work groups with
             // a call on screen that shows it, unless its address is the one
             // they already show.
@@ -3447,9 +3448,15 @@ impl Timeline {
                 .filter(|&at| {
                     self.rows[at].kind == "work"
                         && self.data(at, Role::Entries).is_some_and(|entries| {
-                            entries
-                                .as_array()
-                                .is_some_and(|all| all.iter().any(|e| e[key] == id))
+                            entries.as_array().is_some_and(|all| {
+                                all.iter().any(|e| {
+                                    if app {
+                                        e["mcpApp"]["appId"] == id
+                                    } else {
+                                        e[key] == id
+                                    }
+                                })
+                            })
                         })
                 })
                 .collect();
@@ -3853,6 +3860,32 @@ impl Timeline {
         }
         entry.insert("label".into(), Json::from(label));
         entry.insert("detail".into(), Json::from(detail));
+        // An MCP app the call returned (McpAppView): its document's address,
+        // signed like an image's (`appId`), and what the app is handed.
+        if let Some(Json::Object(app)) = item.get("mcpApp") {
+            let attachment = text(app, "attachmentId");
+            if !attachment.is_empty() {
+                let id = format!("mcp-app:{attachment}");
+                let url = self
+                    .attachment_urls
+                    .get(&id)
+                    .filter(|known| known.expires_at.is_none_or(|e| e > self.clock.now()))
+                    .map_or("", |known| known.url.as_str());
+                entry.insert(
+                    "mcpApp".into(),
+                    json!({
+                        "appId": id,
+                        "appUrl": url,
+                        "server": text(app, "server"),
+                        "tool": text(app, "tool"),
+                        "toolInput": item.get("input").filter(|i| i.is_object()).cloned().unwrap_or(json!({})),
+                        "toolResult": app.get("toolResult").cloned().unwrap_or(Json::Null),
+                        "itemId": text(item, "id"),
+                        "threadKey": self.thread_key,
+                    }),
+                );
+            }
+        }
         // Work HAL-C2 recorded rather than the agent, and where inherited
         // work came from.
         let inherited = self.inherited_runs().contains(text(item, "runId"));

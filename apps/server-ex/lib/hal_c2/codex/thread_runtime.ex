@@ -229,6 +229,27 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, _ -> nil
   end
 
+  @doc """
+  Opens `thread_id`'s native thread again on its live connection, with the settings
+  it was opened with and without its turns, for an MCP app request that found Codex
+  had unloaded it (`HalC2.Codex.McpApps`): `:ok` or `{:error, reason}`. Never starts
+  a session.
+  """
+  def mcp_resume(thread_id) do
+    case Registry.lookup(HalC2.Codex.Registry, thread_id) do
+      [{pid, _}] ->
+        Orchestration.session_call(
+          fn -> GenServer.call(pid, :mcp_resume, 60_000) end,
+          {:error, :stopped}
+        )
+
+      [] ->
+        {:error, :stopped}
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
   def start_link(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id,
@@ -266,6 +287,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/1`).
        conn_binary: nil,
        native_thread_id: nil,
+       # The settings the native thread was last opened with (`thread_params/2`): an
+       # MCP app's request that finds Codex unloaded it opens it again with them.
+       resume_params: nil,
        # Whether the native thread was started kept to HAL-C2's workers
        # (`HalC2.Mcp.workers_only?/1`): its features and every turn's instructions follow it.
        workers_only: false,
@@ -616,6 +640,24 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The live connection and native thread an MCP app's requests go through.
   def handle_call(:mcp_session, _from, state),
     do: {:reply, {state.conn, state.native_thread_id, state.conn_instance}, state}
+
+  # Codex unloads a thread it has had idle a while, and an MCP app's request on it
+  # then fails "thread not found" until it is opened again (Upstream #29498).
+  def handle_call(:mcp_resume, _from, %{conn: conn, native_thread_id: native} = state)
+      when conn != nil and is_binary(native) do
+    params =
+      Map.merge(Map.get(state, :resume_params) || %{}, %{
+        "threadId" => native,
+        "excludeTurns" => true
+      })
+
+    case Connection.call(conn, "thread/resume", params) do
+      {:ok, _} -> {:reply, :ok, state}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call(:mcp_resume, _from, state), do: {:reply, {:error, :stopped}, state}
 
   def handle_call({:upload_feedback, reason}, _from, state) do
     params =
@@ -1896,6 +1938,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
       {:error, reason} -> {:error, reason, state}
     end
+    |> opened_with(thread_params(state, turn))
   end
 
   defp ensure_native_thread(state, turn) do
@@ -1939,7 +1982,11 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason} ->
         {:error, reason, state}
     end
+    |> opened_with(params)
   end
+
+  defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
+  defp opened_with(failed, _params), do: failed
 
   # The native thread Codex opened, and the model it says the thread runs on, which
   # the turn records once it starts (`native_turn_started/3`). A thread of another id

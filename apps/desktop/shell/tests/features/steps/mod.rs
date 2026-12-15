@@ -15,6 +15,7 @@ pub mod centre;
 pub mod checkpoint_edit;
 pub mod cliproxyapi;
 pub mod clone;
+pub mod codex_mcp_apps;
 pub mod cluster;
 pub mod code_fence;
 pub mod code_review;
@@ -201,6 +202,7 @@ pub fn register(steps: &mut Steps) {
     checkpoint_edit::register(steps);
     cliproxyapi::register(steps);
     clone::register(steps);
+    codex_mcp_apps::register(steps);
     cluster::register(steps);
     code_review::register(steps);
     codex_service_tier::register(steps);

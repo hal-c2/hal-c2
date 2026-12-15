@@ -391,6 +391,21 @@ impl Composer {
         self.send_turn(engine, &target, &text, mode, plan_follow_up, true)
     }
 
+    /// A message an MCP app in thread `target` sends as the user's: sent
+    /// as a follow-up typed in the composer would be, leaving the draft
+    /// alone. False when there is no such thread.
+    pub fn send_app_message(&mut self, engine: &Engine, target: &str, text: &str) -> bool {
+        let running = thread_of(engine, target).is_some_and(|t| t.active_run_id.is_some());
+        let mode = match (running, self.can_steer(engine)) {
+            (false, _) => "auto",
+            (true, true) if setting(engine, "followUpBehavior").as_str() != Some("queue") => {
+                "steer"
+            }
+            (true, _) => "queue",
+        };
+        self.send_turn(engine, target, text, mode, false, false)
+    }
+
     /// A thread's follow-up (or the plan's implementation, `from_draft`
     /// false, which leaves the draft alone): the mode and provider changes,
     /// then the message, queued behind the thread's sends in flight.

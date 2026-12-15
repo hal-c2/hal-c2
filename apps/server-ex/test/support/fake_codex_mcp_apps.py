@@ -6,7 +6,7 @@
 # ui://weather/slow.html is never answered, as a hung server's. The server's
 # tools: get_forecast (read only), save_city (not read only) and admin_reset (for
 # the model only). mcpServer/tool/call answers "called TOOL with ARGS".
-import json
+import json, os
 
 SERVER = "weather"
 
@@ -45,6 +45,11 @@ UI_META = {
 
 def answer(method, params, mid, send):
     """Answers the MCP requests an app makes through Codex; True when it did."""
+    if method.startswith("mcpServer") and os.path.exists("thread-unloaded"):
+        # Codex unloads a thread it has had idle a while: until thread/resume opens it
+        # again, an app's requests on it no longer find it.
+        send({"id": mid, "error": {"code": -32600, "message": f"thread not found: {params.get('threadId')}"}})
+        return True
     if method == "mcpServer/resource/read":
         uri = params.get("uri")
         if uri == SLOW:
