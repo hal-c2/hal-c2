@@ -85,6 +85,16 @@ pub struct FakeCheckout {
     pub refuse_publish: String,
     /// A change made outside HAL-C2, seen when the MC next looks.
     pub outside_change: bool,
+    /// Where Git pushes when that is not the tracked remote (a branch's
+    /// `pushRemote`, or a remote's `pushurl` repository); empty pushes to
+    /// `remote_name`. Its branches are held in `remote` as "<push_remote>/<branch>".
+    pub push_remote: String,
+    /// The owner a pull request's head names when it lives in a fork.
+    pub push_owner: String,
+    /// The upstream the branch tracks, as "origin/<branch>".
+    pub tracks: String,
+    /// The head of the pull request the MC opened.
+    pub pr_head: String,
 }
 
 impl Default for FakeCheckout {
@@ -122,6 +132,10 @@ impl Default for FakeCheckout {
             refuse_init: String::new(),
             refuse_publish: String::new(),
             outside_change: false,
+            push_remote: String::new(),
+            push_owner: String::new(),
+            tracks: String::new(),
+            pr_head: String::new(),
         }
     }
 }
@@ -176,7 +190,7 @@ impl FakeCheckout {
 }
 
 /// The checkout's status, to whoever follows it.
-fn send_status(mc: &mut FakeMc) {
+pub fn send_status(mc: &mut FakeMc) {
     let (cwd, local, remote) = {
         let git = mc.part::<FakeCheckout>();
         (git.cwd.clone(), git.local(), git.remote_status())
@@ -262,18 +276,38 @@ fn finish(mc: &mut FakeMc, id: i64, input: &Json) {
     if pushes || opens_pr {
         phase(mc, id, "push", "Pushing...");
         let git = mc.part::<FakeCheckout>();
-        let target = format!("{}/{}", git.remote_name, git.branch_name());
+        // A configured push destination takes the commits; the branch keeps
+        // tracking its upstream (GitVcsDriverCore pushCurrentBranch, #24047).
+        let elsewhere = !git.push_remote.is_empty();
+        let remote = if elsewhere {
+            &git.push_remote
+        } else {
+            &git.remote_name
+        };
+        let target = format!("{remote}/{}", git.branch_name());
         let ahead = std::mem::take(&mut git.ahead);
         git.remote.entry(target.clone()).or_default().extend(ahead);
-        git.upstream = true;
-        push = json!({"status": "pushed", "branch": git.branch_name(), "upstreamBranch": target});
+        if !elsewhere {
+            git.upstream = true;
+            git.tracks = target.clone();
+        }
+        push = json!({"status": "pushed", "branch": git.branch_name(),
+                      "upstreamBranch": target, "setUpstream": !elsewhere});
     }
 
     let mut pr = json!({"status": "skipped_not_requested"});
     if opens_pr {
         phase(mc, id, "pr", "Preparing PR...");
-        mc.part::<FakeCheckout>().pr = true;
-        pr = json!({"status": "created", "number": 42, "title": message, "url": PR_URL});
+        let git = mc.part::<FakeCheckout>();
+        let head = if git.push_owner.is_empty() {
+            git.branch_name()
+        } else {
+            format!("{}:{}", git.push_owner, git.branch_name())
+        };
+        git.pr = true;
+        git.pr_head = head.clone();
+        pr = json!({"status": "created", "number": 42, "title": message, "url": PR_URL,
+                    "headBranch": head, "baseBranch": git.default_branch});
     }
 
     let sha: String = text(&commit["commitSha"]).chars().take(7).collect();
@@ -2214,6 +2248,8 @@ pub fn register(steps: &mut Steps) {
         "the user opens the git actions from the header",
         |world, _, _| dispatch(world, "git.refresh", Json::Null),
     );
+    register_default_branch_guards(steps);
+    register_push_destinations(steps);
     steps.step("the thread's git actions are offered", |world, _, _| {
         world.wait_for_with(
             |w| {
@@ -2229,6 +2265,440 @@ pub fn register(steps: &mut Steps) {
             },
         )
     });
+}
+
+/// The default-branch confirmation's feature-branch choice, and the git
+/// menu's disabled Push, as the GitActions brick shows them.
+fn register_default_branch_guards(steps: &mut Steps) {
+    /// The brick's item named `name` once `ready` holds for it.
+    fn shown_item(
+        world: &mut World,
+        name: &str,
+        ready: impl Fn(&World, &Brick, ljos::prelude::ObjectId) -> bool,
+        what: &str,
+    ) -> Outcome<(Brick, ljos::prelude::ObjectId)> {
+        let brick = git_brick(world)?;
+        world.wait_for_with(
+            |w| {
+                brick
+                    .find(w, name)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|i| ready(w, &brick, i))
+            },
+            |w| format!("{what}; the git actions are {}", show(&git(w))),
+        )?;
+        let item = brick.item(world, name)?;
+        Ok((brick, item))
+    }
+
+    // Upstream #18716.
+    steps.step(
+        &format!("the user was asked to confirm pushing to {Q} with nothing to commit"),
+        |world, c, _| {
+            {
+                let git = fake(world);
+                on_default_branch(git, &c[0]);
+                git.changed.clear();
+            }
+            settle(world)?;
+            dispatch(world, "git.menu", json!({"id": "push"}))?;
+            expect!(
+                !git(world)["pendingDefaultBranch"].is_null(),
+                "the git actions are {}",
+                show(&git(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "moving the work onto a new branch is not offered",
+        |world, _, _| {
+            shown_item(
+                world,
+                "defaultBranchFeature",
+                |w, b, i| b.flag(w, i, "visible") && !b.flag(w, i, "enabled"),
+                "the feature-branch choice to be shown and off",
+            )?;
+            // Asked for anyway, it runs nothing and the question stays.
+            dispatch(
+                world,
+                "git.defaultBranch",
+                json!({"choice": "featureBranch"}),
+            )?;
+            let ran = fake(world).inputs.len();
+            expect!(
+                ran == 0 && !git(world)["pendingDefaultBranch"].is_null(),
+                "the MC ran {ran} actions; the git actions are {}",
+                show(&git(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the confirmation says there are no changes to move",
+        |world, _, _| {
+            shown_item(
+                world,
+                "defaultBranchReason",
+                |w, b, i| {
+                    b.flag(w, i, "visible")
+                        && b.text_of(w, i, "text")
+                            .starts_with("There are no changes to commit")
+                },
+                "the confirmation to say there is nothing to commit",
+            )
+            .map(|_| ())
+        },
+    );
+
+    // Upstream #36786: a dirty tree is never Push's blocker.
+    steps.step(
+        "the branch has uncommitted local edits and (no local commits ahead|upstream commits behind)",
+        |world, c, _| {
+            {
+                let git = fake(world);
+                clean(git);
+                git.changed = vec!["src/cart.ts".into()];
+                if c[0] == "upstream commits behind" {
+                    git.ahead = vec!["Tidy the cart".into()];
+                    git.behind = 2;
+                }
+            }
+            settle(world)
+        },
+    );
+    steps.step(
+        "the user hovers over the disabled Push action",
+        |world, _, _| {
+            dispatch(world, "git.refresh", Json::Null)?;
+            shown_item(
+                world,
+                "gitMenu-push",
+                |w, b, i| !b.flag(w, i, "enabled") && !b.text_of(w, i, "reason").is_empty(),
+                "Push to be off with a reason",
+            )
+            .map(|_| ())
+        },
+    );
+    steps.step(
+        &format!("the tooltip explains {Q} rather than asking to commit or stash local changes"),
+        |world, c, _| {
+            // The scenario's words for what the menu says (git-actions.feature
+            // pins these, as gitActions.logic.ts words them).
+            let expected = match c[0].as_str() {
+                "no local commits to push" => "No local commits to push.",
+                "branch is behind upstream" => "Pull or rebase before pushing.",
+                other => fail!("no menu reason for \"{other}\""),
+            };
+            let (brick, push) = shown_item(
+                world,
+                "gitMenu-push",
+                |w, b, i| !b.text_of(w, i, "reason").is_empty(),
+                "Push's reason",
+            )?;
+            let reason = brick.text_of(world, push, "reason");
+            let lower = reason.to_lowercase();
+            expect!(
+                reason == expected
+                    && !lower.contains("stash")
+                    && !lower.contains("uncommitted")
+                    && !lower.contains("changes"),
+                "Push says \"{reason}\""
+            );
+            Ok(())
+        },
+    );
+
+    // Upstream #29845.
+    steps.step(
+        "the thread is on the default branch with unpushed commits and uncommitted local edits",
+        |world, _, _| {
+            on_default_branch(fake(world), "main");
+            settle(world)
+        },
+    );
+    steps.step(
+        "the user opens the confirmation dialog for (Push|Create PR)",
+        |world, c, _| {
+            if c[0] == "Push" {
+                dispatch(world, "git.menu", json!({"id": "push"}))?;
+            } else {
+                // The menu offers Create PR for committed work only, so the
+                // question is asked from a clean tree and the edits come back
+                // while it is open, as an agent's would.
+                let edits = std::mem::take(&mut fake(world).changed);
+                settle(world)?;
+                dispatch(world, "git.menu", json!({"id": "pr"}))?;
+                fake(world).changed = edits;
+                settle(world)?;
+            }
+            expect!(
+                !git(world)["pendingDefaultBranch"].is_null(),
+                "the git actions are {}",
+                show(&git(world))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!(
+            "{Q} is disabled with an explanation while continuing on the current branch remains available"
+        ),
+        |world, c, _| {
+            let label = c[0].clone();
+            shown_item(
+                world,
+                "defaultBranchFeature",
+                move |w, b, i| {
+                    b.text_of(w, i, "text") == label
+                        && b.flag(w, i, "visible")
+                        && !b.flag(w, i, "enabled")
+                },
+                "the feature-branch choice to be off",
+            )?;
+            shown_item(
+                world,
+                "defaultBranchReason",
+                |w, b, i| {
+                    b.flag(w, i, "visible")
+                        && b.text_of(w, i, "text")
+                            .starts_with("This action doesn't commit your changes")
+                },
+                "the confirmation to say the action commits nothing",
+            )?;
+            let (brick, _) = shown_item(
+                world,
+                "defaultBranchContinue",
+                |w, b, i| b.flag(w, i, "enabled"),
+                "continuing to be on offer",
+            )?;
+            brick.click(world, "defaultBranchContinue")?;
+            await_idle(world)?;
+            let inputs = fake(world).inputs.clone();
+            expect!(
+                inputs.len() == 1 && inputs[0]["featureBranch"].as_bool() != Some(true),
+                "the MC was asked {}",
+                show(&json!(inputs))
+            );
+            Ok(())
+        },
+    );
+}
+
+/// A branch that tracks one remote and pushes to another (upstream #24047,
+/// #36695): the client asks once and shows where the work went.
+fn register_push_destinations(steps: &mut Steps) {
+    /// The MC's result toast `title`, its "View PR" opening the pull request.
+    fn pull_request_shown(world: &mut World, title: &str) -> Outcome {
+        world.wait_for_with(
+            |w| !toast_titled(w, title).is_null(),
+            |w| {
+                format!(
+                    "the toast {title}; the shell shows {}",
+                    show(&w.state("toasts"))
+                )
+            },
+        )?;
+        let created = toast_titled(world, title);
+        let Some(view) = created["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|a| a["label"] == "View PR")
+            .cloned()
+        else {
+            fail!("the result is {}", show(&created));
+        };
+        dispatch(
+            world,
+            "notification.action",
+            json!({"id": created["id"], "actionId": view["id"]}),
+        )?;
+        let opened = world.opened_urls();
+        expect!(
+            opened.iter().any(|u| u == PR_URL),
+            "the browser opened {opened:?}"
+        );
+        // The menu now views the pull request rather than offering another.
+        world.wait_for_with(
+            |w| !menu_entry(w, "View PR").is_null(),
+            |w| format!("the git menu is {}", show(&git(w)["menu"])),
+        )
+    }
+    /// The one action the client asked the MC for: no separate push first.
+    fn asked_once(world: &mut World, actions: &[&str]) -> Outcome {
+        let inputs = fake(world).inputs.clone();
+        expect!(
+            inputs.len() == 1 && actions.contains(&text(&inputs[0]["action"]).as_str()),
+            "the MC was asked {}",
+            show(&json!(inputs))
+        );
+        Ok(())
+    }
+    /// A branch level with its upstream on "origin", with work for a PR.
+    fn level(git: &mut FakeCheckout, branch: &str) {
+        clean(git);
+        git.branch = Some(branch.into());
+        git.ahead_of_default = Some(1);
+        git.tracks = format!("origin/{branch}");
+        git.remote
+            .insert(git.tracks.clone(), vec!["Add tax".into()]);
+    }
+
+    steps.step(
+        "the branch is level with its upstream in the fetch repository but absent from the push repository",
+        |world, _, _| {
+            {
+                let git = fake(world);
+                level(git, "feature/tax");
+                git.push_remote = "forker/shop".into();
+                git.push_owner = "forker".into();
+            }
+            settle(world)
+        },
+    );
+    steps.step("the user creates a pull request", |world, _, _| {
+        let entry = menu_entry(world, "Create PR");
+        expect!(
+            !entry.is_null() && entry["disabledReason"].is_null(),
+            "the git menu is {}",
+            show(&git(world)["menu"])
+        );
+        dispatch(world, "git.menu", json!({"id": "pr"}))?;
+        await_idle(world)
+    });
+    steps.step(
+        "the branch is published to the push repository before the pull request opens",
+        |world, _, _| {
+            asked_once(world, &["create_pr"])?;
+            let (published, head) = {
+                let git = fake(world);
+                (
+                    git.remote.contains_key("forker/shop/feature/tax"),
+                    git.pr_head.clone(),
+                )
+            };
+            expect!(
+                published && head == "forker:feature/tax",
+                "the push repository has the branch: {published}; the PR's head is {head}"
+            );
+            pull_request_shown(world, "Created PR #42")
+        },
+    );
+
+    steps.step(
+        &format!("{Q} tracks {Q} but Git is configured to push to {Q}"),
+        |world, c, _| {
+            {
+                let git = fake(world);
+                level(git, &c[0]);
+                git.tracks = c[1].clone();
+                git.ahead = vec!["Tidy the cart".into()];
+                git.push_remote = c[2].clone();
+            }
+            settle(world)
+        },
+    );
+    steps.step(&format!("the user pushes {Q}"), |world, c, _| {
+        expect!(
+            at(&git(world), "branch") == c[0].as_str(),
+            "the git actions are {}",
+            show(&git(world))
+        );
+        dispatch(world, "git.menu", json!({"id": "push"}))?;
+        await_idle(world)
+    });
+    steps.step(
+        &format!("the commits go to {Q} and the branch still tracks {Q}"),
+        |world, c, _| {
+            asked_once(world, &["push"])?;
+            let (held, tracks) = {
+                let git = fake(world);
+                (
+                    git.remote.get(&c[0]).cloned().unwrap_or_default(),
+                    git.tracks.clone(),
+                )
+            };
+            expect!(
+                held == ["Tidy the cart"] && tracks == c[1],
+                "{} holds {held:?}; the branch tracks {tracks}",
+                c[0]
+            );
+            // The user is told where the commits went, and nothing is left to push.
+            let title = format!("Pushed to {}", c[0]);
+            world.wait_for_with(
+                |w| toast_titled(w, &title)["type"] == "success",
+                |w| {
+                    format!(
+                        "the toast {title}; the shell shows {}",
+                        show(&w.state("toasts"))
+                    )
+                },
+            )?;
+            world.wait_for_with(
+                |w| menu_entry(w, "Push")["disabledReason"] == "No local commits to push.",
+                |w| format!("the git menu is {}", show(&git(w)["menu"])),
+            )
+        },
+    );
+
+    steps.step(
+        &format!("{Q} matches its upstream but the configured push remote lacks the branch"),
+        |world, c, _| {
+            {
+                let git = fake(world);
+                level(git, &c[0]);
+                git.push_remote = "fork".into();
+                git.push_owner = "forker".into();
+            }
+            settle(world)
+        },
+    );
+    steps.step(
+        "the user pushes and creates a pull request",
+        |world, _, _| {
+            // Level with its upstream, the branch's quick action is the pull request.
+            world.wait_for_with(
+                |w| {
+                    at(&git(w), "quickAction.label")
+                        .as_str()
+                        .is_some_and(|l| l.ends_with("PR"))
+                        && at(&git(w), "quickAction.disabledReason")
+                            .as_str()
+                            .is_none_or(str::is_empty)
+                },
+                |w| {
+                    format!(
+                        "a pull request to be on offer; the git actions are {}",
+                        show(&git(w))
+                    )
+                },
+            )?;
+            dispatch(world, "git.quick", Json::Null)?;
+            await_idle(world)
+        },
+    );
+    steps.step(
+        "the new pull request uses the newly published branch on the push remote as its head",
+        |world, _, _| {
+            asked_once(world, &["create_pr", "commit_push_pr"])?;
+            let (published, head, branch) = {
+                let git = fake(world);
+                let branch = git.branch_name();
+                (
+                    git.remote.contains_key(&format!("fork/{branch}")),
+                    git.pr_head.clone(),
+                    branch,
+                )
+            };
+            expect!(
+                published && head == format!("forker:{branch}"),
+                "fork has {branch}: {published}; the PR's head is {head}"
+            );
+            pull_request_shown(world, "Created PR #42")
+        },
+    );
 }
 
 // Unused Rpc import guard for handlers that name the type.

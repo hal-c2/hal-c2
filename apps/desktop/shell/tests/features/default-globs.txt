@@ -691,6 +691,12 @@ source-control/push-pull-and-default-branch.feature:Actions that would land on t
 source-control/push-pull-and-default-branch.feature:Continuing on the default branch
 source-control/push-pull-and-default-branch.feature:Aborting on the default branch
 source-control/push-pull-and-default-branch.feature:Moving the work onto a new branch instead
+source-control/push-pull-and-default-branch.feature:With nothing to commit*
+source-control/push-pull-and-default-branch.feature:A disabled Push tooltip*
+source-control/push-pull-and-default-branch.feature:Push and Create PR on the default branch*
+source-control/push-pull-and-default-branch.feature:Create PR publishes*
+source-control/push-pull-and-default-branch.feature:A tracked branch honours*
+source-control/push-pull-and-default-branch.feature:Push and create PR checks*
 source-control/commit-and-generated-messages.feature:Committing with a message the user wrote
 source-control/commit-and-generated-messages.feature:A blank message is written by the writer model
 source-control/commit-and-generated-messages.feature:Committing only the files the user picked

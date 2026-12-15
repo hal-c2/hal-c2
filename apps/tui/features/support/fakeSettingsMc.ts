@@ -10,6 +10,7 @@ import type {
   ScheduledTask,
   ServerSettings,
   SpacePresenceViewer,
+  StoreSpaceStatus,
 } from "@hal-c2/contracts";
 
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
@@ -58,6 +59,15 @@ export interface FakeSettingsMc {
   /** Called when a client starts following the access list (send it the snapshot). */
   onAuthAccessSubscribe: (() => void) | null;
   readonly authAccessWatchers: () => number;
+  /**
+   * Each machine's store status ("" is this machine's); a machine with none
+   * sends nothing. Set one, then `emitStoreSpace`.
+   */
+  readonly storeSpace: Map<string, StoreSpaceStatus | null>;
+  /** Tell whoever follows a machine's store ("" is this one) what `storeSpace` holds now. */
+  readonly emitStoreSpace: (environmentId: string) => void;
+  /** How many follow the stores right now, by machine ("" is this one). */
+  readonly storeSpaceWatchers: () => ReadonlyArray<string>;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -87,7 +97,19 @@ export function fakeSettingsMc(): FakeSettingsMc {
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
   const settingsWatchers = new Set<(settings: ServerSettings) => void>();
   const openShellWatchers = new Set<(state: OpenShellOperationState) => void>();
+  const storeWatchers = new Set<{
+    readonly environmentId: string;
+    readonly onStatus: (status: StoreSpaceStatus | null) => void;
+  }>();
   const fake: FakeSettingsMc = {
+    storeSpace: new Map(),
+    emitStoreSpace: (environmentId) => {
+      if (!fake.storeSpace.has(environmentId)) return;
+      for (const watcher of storeWatchers)
+        if (watcher.environmentId === environmentId)
+          watcher.onStatus(fake.storeSpace.get(environmentId) ?? null);
+    },
+    storeSpaceWatchers: () => [...storeWatchers].map((watcher) => watcher.environmentId),
     emitServerSettings: (settings) => {
       for (const watcher of settingsWatchers) watcher(settings);
     },
@@ -192,6 +214,15 @@ export function fakeSettingsMc(): FakeSettingsMc {
       },
       subscribeMcStream: (stream, onFrame, onError) =>
         fake.streams?.(stream, onFrame, onError) ?? (() => {}),
+      subscribeStoreSpace: (onStatus, environmentId) => {
+        const watcher = { environmentId: environmentId ?? "", onStatus };
+        storeWatchers.add(watcher);
+        if (fake.storeSpace.has(watcher.environmentId))
+          onStatus(fake.storeSpace.get(watcher.environmentId) ?? null);
+        return () => {
+          storeWatchers.delete(watcher);
+        };
+      },
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>
         fake.presence?.(pageId, onViewers) ?? (() => {}),
     },

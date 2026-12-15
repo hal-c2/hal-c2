@@ -94,7 +94,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then "origin/effect-atom" has the new commit
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (pushCurrentBranch: remoteName option)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: Pushing to a chosen remote publishes the branch there and tracks it
     Given "feature/tax" tracks "origin/feature/tax" and is 1 commit ahead
     And the repository also has the remote "fork"
@@ -112,6 +112,8 @@ Feature: Pushing, pulling and guarding the default branch
   # hal-c2#1887: a remote that fetches from the base repository and pushes to a fork
   # (`pushurl`) updates the same remote-tracking branch either way, so an in-sync branch
   # with no pull request yet may live on either; the fork is asked before one is opened.
+  # A branch only the base repository holds is published to the fork first: see
+  # "Create PR publishes to a separate push address" below.
   @mc @priority-high
   Scenario Outline: A pull request for an in-sync branch that pushes to a fork is opened from where the branch lives
     Given "origin" fetches from "acme/shop" and pushes to the fork "forker/shop"
@@ -121,13 +123,12 @@ Feature: Pushing, pulling and guarding the default branch
 
     Examples:
       | where                    | head               |
-      | "acme/shop" only         | feature/tax        |
       | "forker/shop" only       | forker:feature/tax |
       | both of them             | forker:feature/tax |
 
   # Upstream #36695: publish Create PR branches to split push URLs.
-  # This would change the base-only case of hal-c2#1887 above.
-  @backlog @mc @shared @priority-high
+  # This replaces the base-only case of hal-c2#1887 above.
+  @mc @shared @priority-high
   Scenario: Create PR publishes to a separate push address
     Given the branch is level with its upstream in the fetch repository but absent from the push repository
     When the user creates a pull request
@@ -164,7 +165,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #17376: git's diffstat for a large fast-forward ran past the output cap, so a
   # pull that had applied was reported as failed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A fast-forward that prints more than a megabyte is still a pull
     Given "feature/tax" is 13,000 files behind its upstream and git prints 1.5 MB while pulling
     When the user pulls, or the MC pulls it automatically
@@ -179,7 +180,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then the user sees an "error" toast "Pull failed" saying "Cannot fast-forward."
 
   # Upstream #22107: a pull recovers from a stale lock on an unrelated remote-tracking ref.
-  @backlog @mc
+  @mc
   Scenario: A stale lock on another branch's remote ref does not fail the pull
     Given the remote-tracking ref of another branch is locked by a git process that is gone
     When the user pulls "feature/tax"
@@ -187,7 +188,7 @@ Feature: Pushing, pulling and guarding the default branch
     And the pull is not reported as failed
 
   # Upstream #22107: status waits at most 5 seconds for a shared fetch that is still running.
-  @backlog @mc
+  @mc
   Scenario: The branch status does not wait long on a background fetch
     Given a background fetch of the checkout is still running
     When a client asks for the branch status
@@ -211,8 +212,9 @@ Feature: Pushing, pulling and guarding the default branch
       | is on a detached HEAD     | Cannot pull from detached HEAD.                                        |
       | has no upstream           | Current branch has no upstream configured. Push with upstream first.   |
 
-  # The desktop runs the first three rows. On the default branch it never offers "Commit, push & PR"
-  # (GitController decides as gitActions.logic.ts does), so that row has no desktop test.
+  # The desktop runs the first three rows. On the default branch it never offers "Commit, push & PR":
+  # the web it follows (apps/web GitActionsControl.logic.ts) made the quick action "Commit & push" there
+  # and had no menu entry for it, and GitController decides the same, so that row has no desktop test.
   @desktop
   Scenario Outline: Actions that would land on the default branch ask first
     Given the checkout is on the default branch "main"
@@ -250,7 +252,11 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #22098: the phone chose the new branch's name from branches it had not finished
   # reading, so it could pick a name that already existed.
-  @backlog @mobile
+  # Dropped: the phone offers the move only while the action commits changes (#29845, as the
+  # desktop does) and leaves the name to the MC, which reads the branches itself and skips a
+  # taken name ("A new branch name that is taken gets a number" in
+  # commit-and-generated-messages.feature). The phone never names a branch, so neither bug exists.
+  @dropped @mobile
   Scenario: Moving work onto a new branch never picks a name that is taken
     Given the branch "feature/update" exists but the phone has not read its branches yet
     And the user was asked to confirm pushing to "main"
@@ -258,7 +264,8 @@ Feature: Pushing, pulling and guarding the default branch
     Then the work moves to "feature/update-2"
 
   # Upstream #22098: a failed read of the branches stops the move before any branch is made.
-  @backlog @mobile
+  # Dropped with the scenario above.
+  @dropped @mobile
   Scenario: A move onto a new branch stops when the branches cannot be read
     Given the branches of the checkout cannot be read
     And the user was asked to confirm pushing to "main"
@@ -268,13 +275,13 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #18716: with nothing to commit, the default-branch confirmation offered a feature
   # branch it could not create.
-  @backlog @desktop
+  @desktop
   Scenario: With nothing to commit the confirmation does not offer a new branch
     Given the user was asked to confirm pushing to "main" with nothing to commit
     Then moving the work onto a new branch is not offered
     And the confirmation says there are no changes to move
 
-  @tui @mobile @backlog-mobile @priority-high
+  @tui @mobile @priority-high
   Scenario: The default-branch confirmation on the terminal client and phone
     Given the checkout is on the default branch "main"
     When the user runs "Commit & push"
@@ -318,7 +325,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #33581: push failed for a branch tracking another local branch, and a local parent
   # with a slash in its name was lost as the branch's base.
-  @backlog @mc
+  @mc
   Scenario: Pushing a branch that tracks a local branch publishes it
     Given the branch "child" tracks the local branch "feature/base"
     When the user pushes "child"
@@ -326,21 +333,21 @@ Feature: Pushing, pulling and guarding the default branch
     And "feature/base" stays the base that "child" is compared with and opens pull requests against
   # Upstream #35014: automatic pulls and pull request branch refreshes hit a hard 30-second
   # timeout in repositories with slow checkout filters such as Git LFS smudge filters.
-  @backlog @mc
+  @mc
   Scenario: Automatic pulls and pull request branch refreshes do not abort after 30 seconds
     Given a repository uses slow checkout filters such as Git LFS that take longer than 30 seconds
     When the MC runs an automatic pull or refreshes a pull request branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A tracked branch honours its configured push remote
     Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
     When the user pushes "topic"
     Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Push and create PR checks the configured destination
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
@@ -348,14 +355,14 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #35386: non-fast-forward push rejection detection matched only English Git output,
   # so users running Git in another locale saw a raw error instead of the pull-and-rebase explanation.
-  @backlog @mc
+  @mc
   Scenario: A rejected non-fast-forward push explains itself even under a translated Git locale
     Given Git runs with a non-English locale and "feature/tax" is behind its remote branch
     When the user pushes "feature/tax" and the remote rejects the non-fast-forward update
     Then the MC recognizes the rejection and shows the pull-and-rebase explanation
 
   # Upstream #26568: background status fetches overwrote .git/FETCH_HEAD and caused concurrent git pull commands to fail with "Cannot fast-forward to multiple branches".
-  @backlog @mc
+  @mc
   Scenario: Background status fetches do not overwrite FETCH_HEAD
     Given a thread is open in a repository where the user runs "git pull"
     When the MC performs a background fetch to refresh upstream branch counts
@@ -363,7 +370,7 @@ Feature: Pushing, pulling and guarding the default branch
     And a concurrent "git pull" in the checkout is not disrupted
 
   # Upstream #28815: default branch detection fell back to guessing main/master whenever the sole remote was not named origin.
-  @backlog @mc
+  @mc
   Scenario: Default branch detection uses the sole remote even when it is not named origin
     Given a repository has a single remote named "github" whose default branch is "trunk"
     When the MC reads git status for the repository
@@ -371,7 +378,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #30059: clicking Pull waited behind queued background status fetches for other open
   # repositories instead of claiming its own queued fetch and starting immediately.
-  @backlog @mc
+  @mc
   Scenario: Pulling a repository does not wait behind queued background fetches for other repositories
     Given several repositories have background status fetches queued ahead of the active repository
     When the user triggers Pull on the active repository
@@ -379,7 +386,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #29619: after a remote branch was deleted and its tracking ref pruned, status still
   # reported an upstream with no divergence so Push returned "up to date" without republishing it.
-  @backlog @mc
+  @mc
   Scenario: Pushing a branch whose remote branch was deleted republishes it
     Given a local branch previously tracked a remote branch that was deleted and pruned
     When the user pushes or runs Commit & push on that branch
@@ -388,7 +395,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #36786: when Push was disabled on a dirty worktree (either with no commits to push
   # or behind upstream), its tooltip wrongly blamed uncommitted local changes even though Push
   # works with uncommitted edits.
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario Outline: A disabled Push tooltip names the real blocker even with local uncommitted edits
     Given the branch has uncommitted local edits and <branch_state>
     When the user hovers over the disabled Push action
@@ -402,7 +409,7 @@ Feature: Pushing, pulling and guarding the default branch
   # Upstream #29845: on the default branch with unpushed commits and local edits, the confirmation
   # dialog for Push and Create PR offered "Check out feature branch & continue" even though the
   # server rejects feature-branch checkout for non-committing actions.
-  @backlog @desktop
+  @desktop
   Scenario Outline: Push and Create PR on the default branch disable "Check out feature branch & continue"
     Given the thread is on the default branch with unpushed commits and uncommitted local edits
     When the user opens the confirmation dialog for <action>

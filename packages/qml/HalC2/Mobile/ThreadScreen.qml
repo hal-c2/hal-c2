@@ -12,7 +12,8 @@ import HalC2.Bricks
 // under the same bar; the way back closes them (MobileShell.stepBack), and a
 // reply's changed files open the Diff here as there. A line of the diff is
 // tapped to comment on it, and the comment waits on the
-// composer for the next message. The pull requests are the phone's git
+// composer for the next message. The bar's git pill commits and pushes the
+// checkout as the desktop's header does. The pull requests are the phone's git
 // overview: where they are linked, refreshed and opened, and where a thread is
 // started on one. Files dropped anywhere on the centre or the composer join
 // the draft. Above the composer, the subagents of the turn while it works
@@ -86,6 +87,16 @@ Item {
                 iconName: "file-diff"
                 label: qsTr("Diff")
                 onClicked: Shell.dispatch("rightPanel.add", { kind: "diff" })
+            }
+
+            // The checkout's commit, push and pull request (GitController),
+            // icons only; it asks before anything lands on the default branch.
+            GitActions {
+                id: gitPill
+
+                objectName: "gitActions"
+                visible: !screen.panelShown && screen.threadKey.length > 0 && (gitPill.ready || gitPill.unavailableReason !== "")
+                compact: true
             }
 
             MobileIconButton {

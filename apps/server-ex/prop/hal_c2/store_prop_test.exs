@@ -105,11 +105,12 @@ defmodule HalC2.StorePropTest do
       ] ++
         if(mode == :restarting,
           do: [],
-          else: [
-            {1, {:call, __MODULE__, :store_id, []}},
-            {1, {:call, __MODULE__, :store_path, []}},
-            {3, {:call, __MODULE__, :index_messages, [indexed_id(), messages(), state.clock]}}
-          ]
+          else:
+            [
+              {1, {:call, __MODULE__, :store_id, []}},
+              {1, {:call, __MODULE__, :store_path, []}},
+              {3, {:call, __MODULE__, :index_messages, [indexed_id(), messages(), state.clock]}}
+            ] ++ refolded(state)
         ) ++
         if(mode == :sequential,
           do: [
@@ -196,6 +197,32 @@ defmodule HalC2.StorePropTest do
     )
   end
 
+  # An indexed message again, its text changed only in case or accents: the MC's own
+  # write keeps it findable (#2505).
+  defp refolded(state) do
+    case for {id, messages} <- state.messages, {mid, row} <- messages, do: {id, mid, row} do
+      [] ->
+        []
+
+      rows ->
+        [
+          {5,
+           let [
+             {id, mid, {role, text, _, typed?}} <- oneof(rows),
+             variant <- oneof([:upcase, :downcase, :accented])
+           ] do
+             {:call, __MODULE__, :index_messages,
+              [id, [{mid, role, respelled(variant, text), typed? == true}], state.clock]}
+           end}
+        ]
+    end
+  end
+
+  @accents %{"e" => "é", "E" => "É", "i" => "ï", "a" => "à"}
+  defp respelled(:upcase, text), do: String.upcase(text)
+  defp respelled(:downcase, text), do: String.downcase(text)
+  defp respelled(:accented, text), do: String.replace(text, Map.keys(@accents), &@accents[&1])
+
   # Streams only `storing_thread/2` appends to, so what they hold stays messages.
   defp imported_id, do: oneof(["imported-1", "imported-2"])
   defp indexed_id, do: oneof([stream_id(), imported_id()])
@@ -262,7 +289,7 @@ defmodule HalC2.StorePropTest do
 
           {{mid, role, text, typed?}, n}, {acc, unfolded} ->
             {Map.put(acc, mid, {role, text, created_at(n, id, mid), typed?}),
-             refold(unfolded, id, mid, acc[mid], text)}
+             Map.delete(unfolded, {id, mid})}
         end)
 
       %{
@@ -345,10 +372,7 @@ defmodule HalC2.StorePropTest do
     kept = state.messages |> Map.get(id, %{}) |> Map.drop(Map.keys(prior))
     rows = Map.merge(kept, stored)
 
-    unfolded =
-      Enum.reduce(stored, state.unfolded, fn {mid, {_, text, _, _}}, unfolded ->
-        refold(unfolded, id, mid, kept[mid], text)
-      end)
+    unfolded = Map.drop(state.unfolded, for(mid <- Map.keys(stored), do: {id, mid}))
 
     %{
       state
@@ -380,23 +404,6 @@ defmodule HalC2.StorePropTest do
     do: %{state | store_id: result}
 
   def next_state(state, _result, _call), do: state
-
-  # The folded text the store holds once the MC indexed `text` over `row`, the message
-  # as it was (nil for none). The MC writes the text's fold, and the trigger clears it
-  # when the text changed and its fold did not.
-  defp refold(unfolded, id, mid, row, text) do
-    folded = HalC2.TextFold.fold(text)
-
-    case row do
-      {_, old, _, _} when old != text ->
-        if Map.get(unfolded, {id, mid}, HalC2.TextFold.fold(old)) == folded,
-          do: Map.put(unfolded, {id, mid}, nil),
-          else: Map.delete(unfolded, {id, mid})
-
-      _ ->
-        Map.delete(unfolded, {id, mid})
-    end
-  end
 
   def postcondition(state, {:call, mod, :stalled_append, args}, result),
     do: postcondition(state, {:call, mod, :append, args}, result)

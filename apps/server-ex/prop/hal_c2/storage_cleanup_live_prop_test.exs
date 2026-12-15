@@ -12,7 +12,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
 
   A worktree is removed only when a rule applies, nothing is open or running, the
   choice counts nothing in it, no usage limit's reset waits to resume it, and its
-  thread did not settle in the last minute;
+  thread did not settle in the last minute; the unchanged rule waits for the thread to
+  settle;
   with no rule on nothing happens; every kept worktree carries a reason; the
   thread's branch survives a removal.
   """
@@ -106,7 +107,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
       last != nil and last < 60 -> :kept
       idle != nil and s.activity > idle * @day -> :removed
       settled != nil and last != nil and last >= settled * @day -> :removed
-      unchanged and not s.commit -> :removed
+      # Upstream #35941: the unchanged rule waits for the thread to settle.
+      unchanged and not s.commit and last != nil -> :removed
       true -> :kept
     end
   end

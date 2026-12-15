@@ -629,7 +629,11 @@ defmodule HalC2.WorktreeSetup do
 
     branch = temporary || strategy["branch"]
 
-    path = HalC2.Vcs.worktree_path(root, branch)
+    path =
+      case HalC2.Vcs.worktree_path(root, branch) do
+        {:ok, path} -> path
+        {:error, detail} -> fail("Could not create the worktree: #{detail}")
+      end
 
     unless File.exists?(path) do
       new_branch = if not HalC2.Vcs.branch?(root, branch), do: branch

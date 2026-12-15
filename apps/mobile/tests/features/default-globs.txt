@@ -140,6 +140,7 @@ mc/orchestration/runs.feature:Exhausting turn start retries*
 mc/platform/openshell.feature:Settings*
 settings/updates.feature
 settings/scheduled-tasks.feature
+settings/storage.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
@@ -156,3 +157,7 @@ mc/orchestration/runs.feature:Stopping a run whose provider turn already finishe
 mc/orchestration/runs.feature:A Stop the agent does not answer within 15 seconds*
 mc/orchestration/runs.feature:Force stop ends the turn and kills the thread*
 navigation/keybindings.feature:The thread's own menu offers Force stop*
+source-control/push-pull-and-default-branch.feature:The default-branch confirmation on the terminal client and phone
+source-control/push-pull-and-default-branch.feature:Create PR publishes to a separate push address
+source-control/push-pull-and-default-branch.feature:A tracked branch honours its configured push remote
+source-control/push-pull-and-default-branch.feature:Push and create PR checks the configured destination

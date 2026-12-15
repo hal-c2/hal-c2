@@ -44,7 +44,7 @@ defmodule HalC2.Steps.SourceControl.ReviewDiffs do
   end
 
   step "the thread works in a new worktree under the HAL-C2 home", context do
-    path = HalC2.Vcs.worktree_path(context.cwd, "tax-rates")
+    path = elem(HalC2.Vcs.worktree_path(context.cwd, "tax-rates"), 1)
     assert String.starts_with?(path, HalC2.Paths.data_dir())
     refute String.starts_with?(path, context.cwd <> "/")
     git(context, ["worktree", "add", "-q", "-b", "tax-rates", path])

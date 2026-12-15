@@ -146,6 +146,7 @@ pub mod stash;
 pub mod steer;
 pub mod storage_layout;
 pub mod storage_settings;
+pub mod store_reclaim;
 pub mod stream;
 pub mod streaming;
 pub mod subagent;
@@ -325,6 +326,7 @@ pub fn register(steps: &mut Steps) {
     steer::register(steps);
     storage_layout::register(steps);
     storage_settings::register(steps);
+    store_reclaim::register(steps);
     space::register(steps);
     space_files::register(steps);
     space_markdown::register(steps);

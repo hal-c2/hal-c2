@@ -17,11 +17,12 @@ import {
   type SpaceId,
   type SpacePageId,
   type SpacePresenceViewer,
+  type StoreSpaceStatus,
   type UsageLimitSourceSnapshots,
   WS_METHODS,
 } from "@hal-c2/contracts";
 import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
-import { mcStream, subscribe } from "@hal-c2/client-runtime/rpc";
+import { mcStream, type RpcSession, subscribe } from "@hal-c2/client-runtime/rpc";
 import type { EntityStreamFrame } from "@hal-c2/client-runtime/state/stream-entities";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -99,6 +100,16 @@ export interface TuiSettingsClient {
     stream: string,
     onFrame: (frame: EntityStreamFrame) => void,
     onError?: (message: string) => void,
+  ) => () => void;
+  /**
+   * A machine's store size and the space it could reclaim (null for a
+   * development store): now, then whenever it changes. `environmentId` is a
+   * member of this MC's cluster, this machine when omitted; a machine the
+   * cluster does not serve sends nothing.
+   */
+  readonly subscribeStoreSpace: (
+    onStatus: (status: StoreSpaceStatus | null) => void,
+    environmentId?: string,
   ) => () => void;
   /**
    * Puts this client on a page of a Space until the returned function is called, and
@@ -257,6 +268,43 @@ export function makeTuiSettingsClient(
           Stream.tap((snapshot) => Effect.sync(() => onSnapshot(snapshot))),
         ),
       ),
+    subscribeStoreSpace: (onStatus, environmentId) => {
+      // The session of the machine asked about: this one, or a cluster member over its socket.
+      const sessionOf = (
+        session: RpcSession,
+        target: string,
+        here: string,
+      ): Effect.Effect<RpcSession, unknown> =>
+        target === here
+          ? Effect.succeed(session)
+          : (session.forEnvironment?.(target) ?? Effect.fail(new Error("Not in this cluster.")));
+      return drain(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const supervisor = yield* EnvironmentSupervisor;
+            const here = supervisor.target.environmentId;
+            return SubscriptionRef.changes(supervisor.session).pipe(
+              // A new connection follows the store anew, from its first answer.
+              Stream.switchMap(
+                Option.match({
+                  onNone: () => Stream.empty,
+                  onSome: (session: RpcSession) =>
+                    Stream.unwrap(
+                      sessionOf(session, environmentId ?? here, here).pipe(
+                        Effect.map(
+                          (member): Stream.Stream<StoreSpaceStatus | null> =>
+                            member.subscribeStoreSpace?.() ?? Stream.empty,
+                        ),
+                        Effect.orElseSucceed(() => Stream.empty),
+                      ),
+                    ),
+                }),
+              ),
+            );
+          }),
+        ).pipe(Stream.tap((status) => Effect.sync(() => onStatus(status)))),
+      );
+    },
     subscribeSpacePresence: (spaceId, pageId, onViewers) =>
       drain(
         subscribe(

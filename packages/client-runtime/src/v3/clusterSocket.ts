@@ -61,6 +61,8 @@ export type AuthAccessShape = { readonly type: "authAccess" };
 export type ProjectClonesShape = { readonly type: "projectClones"; readonly mc: string };
 /** The OpenShell operation Settings runs (`HalC2.OpenShell.Operations`), at once and on every step. */
 export type OpenShellShape = { readonly type: "openShell"; readonly mc: string };
+/** An MC's store size and the space it could reclaim, again whenever it changes. */
+export type StoreSpaceShape = { readonly type: "storeSpace"; readonly mc: string };
 export type PreviewShape = { readonly type: "preview"; readonly mc: string };
 export type ResourceTelemetryShape = { readonly type: "resourceTelemetry"; readonly mc: string };
 export type LocalServersShape = { readonly type: "localServers"; readonly mc: string };
@@ -109,6 +111,7 @@ export type Shape =
   | AuthAccessShape
   | ProjectClonesShape
   | OpenShellShape
+  | StoreSpaceShape
   | PreviewShape
   | ResourceTelemetryShape
   | LocalServersShape

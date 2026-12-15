@@ -252,30 +252,42 @@ defmodule HalC2.StorageCleanup do
     settings = HalC2.Settings.settings()
     now = System.system_time(:millisecond)
 
-    # A sweep that failed has not seen the deletions since the last.
+    # Each step runs whatever another did (upstream: independent steps). A worktree
+    # sweep that failed has not seen the deletions since the last.
     {report, sizes, waiting, swept_at} =
-      try do
+      step("worktree", {[], state.sizes, state.waiting, state.swept_at}, fn ->
         {report, sizes, waiting} = worktrees(settings, now, state.sizes)
         {report, sizes, waiting, now}
-      rescue
-        error ->
-          Logger.warning("worktree cleanup failed: #{Exception.message(error)}")
-          {[], state.sizes, state.waiting, state.swept_at}
-      end
+      end)
 
-    HalC2.Scratch.clear_leftovers()
+    step("temporary files", nil, fn ->
+      HalC2.Scratch.clear_leftovers()
 
-    # An empty sidebar has not been read yet, and every folder would look like nobody's.
-    if HalC2.Shell.query(limit: 1) != [],
-      do: HalC2.Scratch.sweep(scratch_threads(), HalC2.Scratch.idle_days(settings), now)
+      # An empty sidebar has not been read yet, and every folder would look like nobody's.
+      if HalC2.Shell.query(limit: 1) != [],
+        do: HalC2.Scratch.sweep(scratch_threads(), HalC2.Scratch.idle_days(settings), now)
+    end)
 
-    for {dir, key} <- [
-          {Path.join(HalC2.Paths.data_dir(), "browser-artifacts"), "browserArtifactsAfterDays"},
-          {Path.join(HalC2.Paths.state_dir(), "logs"), "logsAfterDays"}
+    for {name, dir, key} <- [
+          {"browser capture", Path.join(HalC2.Paths.data_dir(), "browser-artifacts"),
+           "browserArtifactsAfterDays"},
+          {"rotated log", Path.join(HalC2.Paths.state_dir(), "logs"), "logsAfterDays"}
         ],
-        do: files(dir, key, get_in(settings, ["storageCleanup", key]), now)
+        do:
+          step(name, :ok, fn ->
+            files(dir, key, get_in(settings, ["storageCleanup", key]), now)
+          end)
 
     %{state | report: report, sizes: sizes, waiting: waiting, swept_at: swept_at}
+  end
+
+  # One cleanup step: its result, or `fallback` once its failure is logged.
+  defp step(name, fallback, fun) do
+    fun.()
+  rescue
+    error ->
+      Logger.warning("#{name} cleanup failed: #{Exception.message(error)}")
+      fallback
   end
 
   # This MC's threads as `HalC2.Scratch.stale/4` reads them, a live session or a
@@ -296,19 +308,29 @@ defmodule HalC2.StorageCleanup do
   # `{report, sizes, waiting}`: the unused folders' sizes for the next sweep, and
   # the deleted threads' worktrees it kept (not for want of a rule).
   defp worktrees(settings, now, sizes) do
-    root = worktrees_root()
     {projects, threads} = local_rows()
 
-    if File.dir?(root) do
-      {:ok, root} = real(root)
+    # The default folder, the worktree location and the ones used before it: an
+    # unmounted drive only leaves out its own worktrees, and one reached through a
+    # link that turns out to be a filesystem root is no managed folder.
+    roots =
+      for root <- HalC2.WorktreeLocation.roots(),
+          File.dir?(root),
+          {:ok, real} <- [real(root)],
+          not HalC2.WorktreeLocation.filesystem_root?(real),
+          uniq: true,
+          do: real
+
+    if roots != [] do
+      hook(:sweeping, hd(roots))
 
       # An empty sidebar has not been read yet, and every folder would look unused.
       {unused, sizes} =
         if HalC2.Shell.query(limit: 1) != [],
-          do: unused(root, threads, projects, now, sizes),
+          do: unused(roots, threads, projects, now, sizes),
           else: {[], sizes}
 
-      entries = threads(settings, root, projects, threads, now)
+      entries = threads(settings, roots, projects, threads, now)
       deleted = for thread <- threads, deleted?(thread), into: MapSet.new(), do: thread["id"]
 
       waiting =
@@ -318,7 +340,18 @@ defmodule HalC2.StorageCleanup do
             into: MapSet.new(),
             do: entry["path"]
 
-      report = (entries ++ unused) |> Enum.sort_by(&order/1) |> Enum.take(@report_limit)
+      # Upstream #20211: each result names the machine it is from.
+      machine = %{
+        "environmentId" => HalC2.Environment.id(),
+        "machine" => HalC2.Environment.label()
+      }
+
+      report =
+        (entries ++ unused)
+        |> Enum.sort_by(&order/1)
+        |> Enum.take(@report_limit)
+        |> Enum.map(&Map.merge(&1, machine))
+
       {report, sizes, waiting}
     else
       {[], %{}, MapSet.new()}
@@ -330,7 +363,7 @@ defmodule HalC2.StorageCleanup do
   defp order(entry),
     do: Map.fetch!(%{"failed" => 0, "removed" => 1, "kept" => 3}, entry["outcome"])
 
-  defp threads(settings, root, projects, threads, now) do
+  defp threads(settings, roots, projects, threads, now) do
     if any_policy?(settings, projects) do
       {deleted, live} = Enum.split_with(threads, &(&1["deletedAt"] != nil))
       groups = Enum.group_by(live, &key/1)
@@ -346,7 +379,7 @@ defmodule HalC2.StorageCleanup do
           end) || owner(group) || hd(group)
         end ++ Enum.reject(deleted, &Map.has_key?(groups, key(&1)))
 
-      context = %{settings: settings, projects: projects, root: root, now: now}
+      context = %{settings: settings, projects: projects, roots: roots, now: now}
 
       {entries, _memo} =
         Enum.reduce(candidates, {[], %{}}, fn thread, {entries, memo} ->
@@ -361,10 +394,11 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # Folders under `<root>/<repository>/` no thread (archived, deleted or a subagent's)
+  # Folders under `<root>/<repository>/` for each of `roots` that no thread (archived,
+  # deleted or a subagent's)
   # and no project uses, changed over an hour ago: reported, never removed, as
   # nothing says whose they are. `{entries, sizes}`; see `sizes/2` for the sizes.
-  defp unused(root, threads, projects, now, sizes) do
+  defp unused(roots, threads, projects, now, sizes) do
     used =
       Enum.map(threads, & &1["worktreePath"]) ++
         Enum.map(Map.values(projects), & &1["workspaceRoot"])
@@ -376,10 +410,14 @@ defmodule HalC2.StorageCleanup do
           into: MapSet.new(),
           do: fold(spelling)
 
+    registered = registered_worktrees(projects, roots)
+
     paths =
-      for repository <- children(root),
+      for root <- roots,
+          repository <- children(root),
           match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
-          path <- unused_in(repository, used, now) do
+          folder <- unused_in(repository, used, now),
+          path <- nested_worktrees(folder, registered, used) do
         path
       end
       |> Enum.take(@report_limit)
@@ -417,7 +455,7 @@ defmodule HalC2.StorageCleanup do
   # Folders the last budget did not finish go last, so one too large to measure
   # does not keep the rest from being measured.
   defp sizes(paths, previous) do
-    deadline = System.monotonic_time(:millisecond) + @measure_ms
+    deadline = System.monotonic_time(:millisecond) + measure_ms()
 
     paths
     |> Enum.sort_by(&match?({_, nil}, previous[&1]))
@@ -433,6 +471,39 @@ defmodule HalC2.StorageCleanup do
         _ -> {path, {stamp, walk([path], 0, deadline)}}
       end
     end)
+  end
+
+  # The linked worktrees the projects' repositories list under `roots`, by their real
+  # path, read once a sweep.
+  defp registered_worktrees(projects, roots) do
+    for %{"workspaceRoot" => repo} when is_binary(repo) <- Map.values(projects),
+        {:ok, out} <- [Git.ok(Path.expand(repo), ~w(worktree list --porcelain -z))],
+        "worktree " <> path <- String.split(out, <<0>>, trim: true),
+        Enum.any?(roots, &within?(path, &1)),
+        uniq: true,
+        do: path
+  end
+
+  # Upstream #25883: a plain folder can hold linked worktrees deeper down, like
+  # `<repository>/replay/<n>`; those are reported instead of it. The repositories
+  # are asked rather than the folder walked, as it may hold large trees. A listed
+  # worktree counts only while its path is still a worktree (a locked registration
+  # outlives its folder) and is no project's or thread's.
+  defp nested_worktrees(folder, registered, used) do
+    if File.exists?(Path.join(folder, ".git")) do
+      [folder]
+    else
+      nested =
+        for path <- registered,
+            path != folder and within?(path, folder),
+            not MapSet.member?(used, fold(path)),
+            not Enum.any?(used, &within?(path, &1)),
+            real_or_self(path) == path,
+            match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(path, ".git"))),
+            do: path
+
+      if nested == [], do: [folder], else: Enum.sort(nested)
+    end
   end
 
   # A folder holding one in use is looked into instead.
@@ -483,7 +554,7 @@ defmodule HalC2.StorageCleanup do
   defp path(thread), do: Path.expand(thread["worktreePath"])
 
   # The worktree threads share: their path as the platform compares it.
-  defp key(thread), do: fold(path(thread))
+  defp key(thread), do: fold(canonical(path(thread)))
 
   defp any_policy?(settings, projects) do
     ids = [nil | Map.keys(settings["projectSettingsOverrides"] || %{}) ++ Map.keys(projects)]
@@ -544,7 +615,17 @@ defmodule HalC2.StorageCleanup do
       "bytes" => nil
     }
 
-    look = %{thread: thread, group: group, rules: rules, path: path, project: project}
+    # When the thread settled, or inherited settlement through its subagent lineage.
+    settled_at = if not deleted?(thread), do: settled_at(thread)
+
+    look = %{
+      thread: thread,
+      group: group,
+      rules: rules,
+      path: path,
+      project: project,
+      settled_at: settled_at
+    }
 
     try do
       if enabled?(rules) and File.exists?(path) do
@@ -604,13 +685,16 @@ defmodule HalC2.StorageCleanup do
         reason = busy(path) ->
           reason
 
-        reason = checkout(path, context.root, thread["branch"], Map.values(context.projects)) ->
+        reason = checkout(path, context.roots, thread["branch"], Map.values(context.projects)) ->
+          if not deleted and reason == "Repository or branch changed",
+            do: follow_branch(path, members)
+
           reason
 
         reason = local_changes(path, rules["worktreeKeepWhen"]) ->
           reason
 
-        settled_moments_ago?(group, context.now) ->
+        settled_moments_ago?(group, look.settled_at, context.now) ->
           "Settled moments ago"
 
         true ->
@@ -662,24 +746,74 @@ defmodule HalC2.StorageCleanup do
   defp running_background?(thread),
     do: (thread["runningBackgroundTasks"] || thread["pendingBackgroundTasks"] || []) != []
 
-  defp settled_moments_ago?(group, now) do
-    Enum.any?(group, fn thread ->
-      at = millis(thread["settledAt"])
-      at != nil and now - max(at, activity_at(thread)) < @settle_grace_ms
-    end)
+  defp settled_moments_ago?(group, inherited, now) do
+    activity = Enum.max(Enum.map(group, &activity_at/1), fn -> 0 end)
+
+    (inherited != nil and now - max(inherited, activity) < @settle_grace_ms) or
+      Enum.any?(group, fn thread ->
+        at = millis(thread["settledAt"])
+        at != nil and now - max(at, activity_at(thread)) < @settle_grace_ms
+      end)
+  end
+
+  # When `thread` counts as settled, in ms, or nil: its own settlement, else, for a
+  # subagent, whose own thread never settles, that of the nearest ancestor that did,
+  # reached through subagents that are all idle (upstream #30026). A thread pinned or
+  # kept active stops the climb.
+  defp settled_at(thread, seen \\ []) do
+    line = thread["lineage"] || %{}
+    parent = line["parentThreadId"]
+
+    cond do
+      at = millis(thread["settledAt"]) ->
+        at
+
+      thread["pinnedAt"] != nil or thread["settledOverride"] == "active" or
+        line["relationshipToParent"] != "subagent" or parent == nil or parent in seen ->
+        nil
+
+      true ->
+        case HalC2.Shell.row(node(), parent) do
+          {"thread", %{"deletedAt" => nil} = row} ->
+            if idle?(row), do: settled_at(row, [thread["id"] | seen])
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  # The worktree's branch was renamed or switched while nobody looked at the thread
+  # (upstream #34984): the threads in it take its branch now, so the next sweep can
+  # judge it by the rules. A detached HEAD names no branch and changes nothing.
+  defp follow_branch(path, threads) do
+    with {:ok, "refs/heads/" <> branch} <- git(path, ~w(symbolic-ref --quiet HEAD)) do
+      for thread <- threads, thread["branch"] != branch do
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.metadata.update",
+          "threadId" => thread["id"],
+          "branch" => branch,
+          "expectedWorktreePath" => thread["worktreePath"]
+        })
+      end
+    end
   end
 
   # Why the worktree is in use: a running terminal, or a provider session of a
   # thread, working in it, under either spelling of its path. Nil when nothing is.
   defp busy(path) do
     paths = Enum.uniq([path, real_or_self(path)])
-    inside? = fn other -> Enum.any?(paths, &within?(Path.expand(other), &1)) end
+
+    inside? = fn other ->
+      expanded = Path.expand(other)
+      Enum.any?(paths, &within?(expanded, &1)) or within?(canonical(expanded), List.last(paths))
+    end
 
     terminal? =
       Enum.any?(HalC2.Terminal.Hub.summaries(), fn t ->
         t["status"] in ["starting", "running"] and
           ((is_binary(t["worktreePath"]) and
-              Enum.any?(paths, &same?(&1, Path.expand(t["worktreePath"])))) or
+              inside?.(t["worktreePath"])) or
              inside?.(t["cwd"] || "/"))
       end)
 
@@ -688,7 +822,7 @@ defmodule HalC2.StorageCleanup do
         HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
         fn
           {{_mc, id}, {"thread", %{"worktreePath" => wt}}} when is_binary(wt) ->
-            inside?.(wt) and session?(id)
+            session?(id) and inside?.(wt)
 
           _ ->
             false
@@ -713,10 +847,11 @@ defmodule HalC2.StorageCleanup do
     )
   end
 
-  # Why `path` is not a linked checkout of `branch` of its own under the worktrees
-  # root, holding no project. Nil when it is. `root` is a real path, so `path` is
-  # placed by its real one: a home reached through a link still holds its worktrees.
-  defp checkout(path, root, branch, projects) do
+  # Why `path` is not a linked checkout of `branch` of its own under one of the
+  # worktrees `roots`, holding no project. Nil when it is. The roots are real paths, so
+  # `path` is placed by its real one: a home reached through a link still holds its
+  # worktrees.
+  defp checkout(path, roots, branch, projects) do
     {:ok, parent} = real(Path.dirname(path))
     real_path = Path.join(parent, Path.basename(path))
     resolved = with {:ok, real} <- real(path), do: real, else: (_ -> nil)
@@ -725,7 +860,7 @@ defmodule HalC2.StorageCleanup do
       resolved == nil or not same?(resolved, real_path) ->
         "Worktree is a symbolic link"
 
-      not within?(real_path, root) or same?(real_path, root) ->
+      not Enum.any?(roots, &(within?(real_path, &1) and not same?(real_path, &1))) ->
         "Outside the managed worktree folder"
 
       holds_project?([path, real_path], projects) ->
@@ -746,7 +881,7 @@ defmodule HalC2.StorageCleanup do
   defp holds_project?(paths, projects) do
     Enum.any?(projects, fn %{"workspaceRoot" => root} ->
       root = Path.expand(root)
-      Enum.any?(paths, &(within?(root, &1) or within?(real_or_self(root), &1)))
+      Enum.any?(paths, &(within?(root, &1) or within?(canonical(root), &1)))
     end)
   end
 
@@ -765,7 +900,7 @@ defmodule HalC2.StorageCleanup do
 
       {:ok, out} ->
         case changed_files(String.split(out, <<0>>, trim: true), 0) do
-          0 -> if keep_when == "any-local-files", do: ignored_files(path)
+          0 -> hidden_changes(path) || if keep_when == "any-local-files", do: ignored_files(path)
           1 -> "Has uncommitted changes (1 file)"
           count -> "Has uncommitted changes (#{count} files)"
         end
@@ -774,6 +909,74 @@ defmodule HalC2.StorageCleanup do
         "Local changes could not be read"
     end
   end
+
+  # Neither status nor worktree remove sees edits behind assume-unchanged or
+  # skip-worktree. Compare the files still on disk to their index blobs.
+  defp hidden_changes(path) do
+    case Git.run(path, ~w(ls-files --sparse -svz)) do
+      {:ok, %{status: 0, truncated: false, out: out}} ->
+        flags = ~r/(?:\A|\x00)[a-zS] (?!160000|040000)(\d+) ([0-9a-f]+) 0\t([^\x00]+)/
+        entries = Regex.scan(flags, out, capture: :all_but_first)
+
+        if length(entries) > 10_000 do
+          "Hidden tracked files exceed the inspection limit"
+        else
+          entries |> Enum.chunk_every(32) |> Enum.find_value(&hidden_batch(path, &1))
+        end
+
+      {:ok, %{truncated: true}} ->
+        "Hidden tracked files exceed the inspection limit"
+
+      _ ->
+        "Hidden tracked files could not be inspected"
+    end
+  end
+
+  defp hidden_batch(path, entries) do
+    files =
+      Enum.reject(entries, fn [_, _, name] ->
+        match?(
+          {:error, reason} when reason in [:enoent, :enotdir],
+          File.lstat(Path.join(path, name))
+        )
+      end)
+
+    {links, regular} = Enum.split_with(files, fn [mode, _, _] -> mode == "120000" end)
+
+    Enum.find_value(links, fn [_, id, name] ->
+      with {:ok, target} <- File.read_link(Path.join(path, name)),
+           {:ok, hash} <- Git.ok(path, ~w(hash-object --stdin), input: target),
+           true <- String.trim(hash) == id do
+        nil
+      else
+        _ -> hidden_reason(name)
+      end
+    end) || hidden_regular(path, regular)
+  end
+
+  defp hidden_regular(_path, []), do: nil
+
+  defp hidden_regular(path, entries) do
+    names = Enum.map(entries, &List.last/1)
+
+    special =
+      Enum.find(names, fn name ->
+        not match?({:ok, %{type: :regular}}, File.lstat(Path.join(path, name)))
+      end)
+
+    with nil <- special,
+         {:ok, out} <- Git.ok(path, ~w(hash-object --) ++ names),
+         hashes = String.split(out),
+         true <- length(hashes) == length(entries) do
+      Enum.zip(entries, hashes)
+      |> Enum.find_value(fn {[_, id, name], hash} -> if id != hash, do: hidden_reason(name) end)
+    else
+      name when is_binary(name) -> hidden_reason(name)
+      _ -> "Hidden tracked files could not be inspected"
+    end
+  end
+
+  defp hidden_reason(name), do: "Has uncommitted changes hidden from git status (#{name})"
 
   # A rename or copy record is followed by the path it came from.
   defp changed_files([], count), do: count
@@ -807,10 +1010,14 @@ defmodule HalC2.StorageCleanup do
     activity = Enum.max(Enum.map([thread | group], &activity_at/1))
     days = rules["worktreeAfterDays"]
     settled_days = rules["worktreeSettledAfterDays"]
-    settled_at = if not deleted, do: millis(thread["settledAt"])
+    settled_at = look.settled_at
     settled_for = settled_at && now - max(settled_at, activity)
     old = not deleted and days != nil and activity < now - days * @day_ms
     settled = settled_for != nil and settled_days != nil and settled_for >= settled_days * @day_ms
+    # A thread with no commits yet may still be at work: the unchanged rule waits for it
+    # to settle or be archived (upstream #35941).
+    waiting = rules["worktreeUnchanged"] == true
+    unchanged = waiting and (settled_at != nil or thread["archivedAt"] != nil)
 
     cond do
       deleted ->
@@ -822,17 +1029,20 @@ defmodule HalC2.StorageCleanup do
       settled ->
         {:remove, "Settled for #{div(settled_for, @day_ms)} days", head, memo}
 
-      rules["worktreeUnchanged"] or rules["worktreeOnMerge"] ->
+      unchanged or rules["worktreeOnMerge"] ->
         repo = Path.expand(look.project["workspaceRoot"])
 
         case default_branch(repo, memo) do
           # Without a remote the project's own checkout is what the work goes back to.
           {:none, memo} ->
-            case rules["worktreeUnchanged"] && checkout_branch(repo, thread["branch"]) do
+            case unchanged && checkout_branch(repo, thread["branch"]) do
               base when is_binary(base) ->
                 if ancestor?(look.path, head, "refs/heads/#{base}"),
                   do: {:remove, "No commits beyond #{base}", head, memo},
-                  else: {:keep, not_yet(rules, activity, settled_for, now), memo}
+                  else: {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
+
+              _ when waiting and not unchanged ->
+                {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
 
               _ ->
                 {:keep, "No remote is configured for merged-worktree cleanup", memo}
@@ -848,19 +1058,19 @@ defmodule HalC2.StorageCleanup do
             integrated = ancestor?(look.path, head, base)
 
             cond do
-              integrated and rules["worktreeUnchanged"] ->
+              integrated and unchanged ->
                 {:remove, "No commits beyond the default branch", head, memo}
 
               rules["worktreeOnMerge"] and merged?(look, branch, head, integrated) ->
                 {:remove, "Pull request was merged", head, memo}
 
               true ->
-                {:keep, not_yet(rules, activity, settled_for, now), memo}
+                {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
             end
         end
 
       true ->
-        {:keep, not_yet(rules, activity, settled_for, now), memo}
+        {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
     end
   end
 
@@ -879,7 +1089,7 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp not_yet(rules, activity, settled_for, now) do
+  defp not_yet(rules, unchanged, activity, settled_for, now) do
     cond do
       rules["worktreeAfterDays"] != nil ->
         "Inactive for #{div(now - activity, @day_ms)} of #{rules["worktreeAfterDays"]} days"
@@ -893,8 +1103,11 @@ defmodule HalC2.StorageCleanup do
       rules["worktreeOnMerge"] ->
         "Not merged"
 
-      true ->
+      unchanged ->
         "Has commits beyond the default branch"
+
+      true ->
+        "Not settled"
     end
   end
 
@@ -982,9 +1195,11 @@ defmodule HalC2.StorageCleanup do
              do: "Settings changed since check"
            ),
          {:ok, force} <- submodules(path, rules["worktreeKeepWhen"]),
+         {:ok, common} <- git(path, ~w(rev-parse --path-format=absolute --git-common-dir)),
          _ = hook(:removing, path),
-         nil <- last_look(path, rules["worktreeKeepWhen"]) do
-      repo = look.project["workspaceRoot"]
+         nil <- last_look(path, rules["worktreeKeepWhen"], force) do
+      # The project can move to a new clone while the original still owns this checkout.
+      repo = if Path.basename(common) == ".git", do: Path.dirname(common), else: common
 
       # Git requires force for submodules; the checks above are what keeps them safe.
       case HalC2.Vcs.remove_worktree(%{"cwd" => repo, "path" => path, "force" => force}) do
@@ -993,6 +1208,7 @@ defmodule HalC2.StorageCleanup do
       end
     else
       {:keep, reason} -> {:keep, reason}
+      {:error, _} -> {:keep, "Worktree repository could not be inspected"}
       reason when is_binary(reason) -> {:keep, reason}
     end
   end
@@ -1001,10 +1217,10 @@ defmodule HalC2.StorageCleanup do
   # changes `keep_when` counts, again, then, under a choice that lets ignored files
   # go, a repository nested in the worktree, whose commits may be nowhere else, since
   # Git deletes an ignored one with the worktree. Nil when the worktree may go.
-  defp last_look(path, keep_when) do
+  defp last_look(path, keep_when, force) do
     with nil <- local_changes(path, keep_when),
          nil <- if(keep_when != "any-local-files", do: nested_repository(path)) do
-      if keep_when == "tracked-changes", do: clean_untracked(path)
+      if keep_when == "tracked-changes" and not force, do: clean_untracked(path)
     end
   end
 
@@ -1068,7 +1284,8 @@ defmodule HalC2.StorageCleanup do
   defp changed_since(%{thread: thread, group: group, path: path} = look) do
     {projects, threads} = local_rows()
     deleted = deleted?(thread)
-    latest = Enum.filter(threads, &(not deleted?(&1) and same?(path(&1), path)))
+    identity = key(thread)
+    latest = Enum.filter(threads, &(not deleted?(&1) and key(&1) == identity))
     owner = owner(if deleted, do: [thread | latest], else: latest)
     previous = Map.new(group, &{&1["id"], &1})
 
@@ -1086,7 +1303,9 @@ defmodule HalC2.StorageCleanup do
         "Thread deletion is still pending"
 
       length(latest) != length(group) or owner == nil or owner["id"] != thread["id"] or
-          Enum.any?(latest, &changed?(&1, previous[&1["id"]], look)) ->
+        Enum.any?(latest, &changed?(&1, previous[&1["id"]], look)) or
+          (not deleted and
+             {settled_at(owner), owner["archivedAt"]} != {look.settled_at, thread["archivedAt"]}) ->
         "Thread activity or shared worktree changed since check"
 
       Enum.any?(
@@ -1125,31 +1344,88 @@ defmodule HalC2.StorageCleanup do
   # The bytes a removal frees: files in the worktree, not those reached through a
   # link or still held by another hard link, counted for at most #{@measure_ms}ms.
   # Nil when it ran out of time or could not read a folder.
+  # pnpm's virtual store is left out when it shares its blocks with pnpm's store.
   defp measure(path) do
-    deadline = System.monotonic_time(:millisecond) + @measure_ms
-    walk([path], 0, deadline)
+    deadline = System.monotonic_time(:millisecond) + measure_ms()
+    walk([path], 0, deadline, shared_pnpm_store(path))
   end
 
-  defp walk([], bytes, _deadline), do: bytes
+  # Tests shorten the budget; scenarios use the real one.
+  defp measure_ms, do: Application.get_env(:hal_c2, :storage_cleanup_measure_ms, @measure_ms)
 
-  defp walk([path | rest], bytes, deadline) do
+  # Upstream #22713: pnpm clones or reflinks (or hardlinks) its store's files into
+  # `node_modules/.pnpm` when the store is on the same disk, so they have one link
+  # yet removing them frees next to nothing; a store on another disk forces real
+  # copies, which count. The virtual store to leave out, or nil. pnpm writes
+  # `.modules.yaml` as JSON since 11, as YAML before.
+  # Reads a manifest inside a worktree the sweep is already measuring.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp shared_pnpm_store(root) do
+    modules = Path.join(root, "node_modules")
+
+    with {:ok, text} <- File.read(Path.join(modules, ".modules.yaml")),
+         %{"storeDir" => store} = manifest when is_binary(store) <- pnpm_manifest(text),
+         virtual = Path.expand(manifest["virtualStoreDir"] || ".pnpm", modules),
+         {:ok, device} <- device(Path.expand(store, modules)),
+         {:ok, ^device} <- device(virtual) do
+      virtual
+    else
+      _ -> nil
+    end
+  end
+
+  defp pnpm_manifest(text) do
+    case JSON.decode(text) do
+      {:ok, manifest} when is_map(manifest) ->
+        manifest
+
+      _ ->
+        for key <- ~w(storeDir virtualStoreDir),
+            [_, value] <- [Regex.run(~r/^#{key}:\s*(.+?)\s*$/m, text)],
+            into: %{},
+            do: {key, String.trim(value, "'") |> String.trim("\"")}
+    end
+  end
+
+  # The disk a path is on; tests place a path on another with
+  # `:storage_cleanup_device`, `{m, f, a}` called with the path and its device.
+  defp device(path) do
+    with {:ok, %File.Stat{major_device: device}} <- File.stat(path) do
+      case Application.get_env(:hal_c2, :storage_cleanup_device) do
+        {m, f, a} -> {:ok, apply(m, f, a ++ [path, device])}
+        nil -> {:ok, device}
+      end
+    end
+  end
+
+  defp walk(paths, bytes, deadline, skip \\ nil)
+
+  defp walk([], bytes, _deadline, _skip), do: bytes
+
+  defp walk([path | rest], bytes, deadline, skip) do
     cond do
-      System.monotonic_time(:millisecond) > deadline ->
+      System.monotonic_time(:millisecond) >= deadline ->
         nil
+
+      path == skip ->
+        walk(rest, bytes, deadline, skip)
 
       true ->
         case File.lstat(path) do
           {:ok, %File.Stat{type: :directory}} ->
             case File.ls(path) do
-              {:ok, names} -> walk(Enum.map(names, &Path.join(path, &1)) ++ rest, bytes, deadline)
-              _ -> nil
+              {:ok, names} ->
+                walk(Enum.map(names, &Path.join(path, &1)) ++ rest, bytes, deadline, skip)
+
+              _ ->
+                nil
             end
 
           {:ok, %File.Stat{type: :regular, links: 1, size: size}} ->
-            walk(rest, bytes + size, deadline)
+            walk(rest, bytes + size, deadline, skip)
 
           _ ->
-            walk(rest, bytes, deadline)
+            walk(rest, bytes, deadline, skip)
         end
     end
   end
@@ -1159,7 +1435,8 @@ defmodule HalC2.StorageCleanup do
   # when it has submodules, which Git will not remove without it.
   defp submodules(path, keep_when) do
     {:ok, git_dir} = git(path, ~w(rev-parse --absolute-git-dir))
-    stored = File.dir?(Path.join(git_dir, "modules"))
+    modules = Path.join(git_dir, "modules")
+    stored = File.dir?(modules)
 
     if stored or File.exists?(Path.join(path, ".gitmodules")) do
       script = ~S(printf "%s\0" "$toplevel/$sm_path")
@@ -1168,7 +1445,7 @@ defmodule HalC2.StorageCleanup do
         {:ok, out} ->
           paths = String.split(out, <<0>>, trim: true)
 
-          case Enum.find_value(paths, &submodule_loss(&1, keep_when)) do
+          case Enum.find_value(paths, &submodule_loss(&1, keep_when)) || stored_loss(modules) do
             nil -> {:ok, stored or paths != []}
             reason -> {:keep, reason}
           end
@@ -1181,24 +1458,51 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp submodule_loss(path, keep_when) do
-    case git(path, ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
-      {:ok, ""} ->
-        with reason when is_binary(reason) <- local_changes(path, keep_when),
-             do:
-               "Submodule " <>
-                 String.downcase(String.first(reason)) <> String.slice(reason, 1..-1//1)
-
-      {:ok, _} ->
-        "Submodule has commits not on a remote-tracking ref"
-
-      {:error, _} ->
-        "Submodule repository could not be inspected"
+  # foreach skips deinitialized submodules. Their repositories, including
+  # nested ones, disappear with the linked worktree's administration directory.
+  defp stored_loss(modules) do
+    case File.ls(modules) do
+      {:ok, names} -> Enum.find_value(names, &stored_repo_loss(Path.join(modules, &1)))
+      {:error, :enoent} -> nil
+      _ -> "Submodules could not be inspected"
     end
   end
 
-  # Tests pause a sweep at a stage (`:measuring`, `:removing`) of a worktree's
-  # removal: `{module, function, args}`, called with the stage and the path.
+  defp stored_repo_loss(dir) do
+    case File.lstat(dir) do
+      {:ok, %{type: :directory}} ->
+        if File.exists?(Path.join(dir, "config")) or File.exists?(Path.join(dir, "HEAD")) do
+          unpublished(dir, ["--git-dir", dir]) || stored_loss(Path.join(dir, "modules"))
+        else
+          # A module name may itself contain directory separators.
+          stored_loss(dir)
+        end
+
+      _ ->
+        "Submodules could not be inspected"
+    end
+  end
+
+  defp unpublished(path, args) do
+    case git(path, args ++ ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
+      {:ok, ""} -> nil
+      {:ok, _} -> "Submodule has commits not on a remote-tracking ref"
+      {:error, _} -> "Submodule repository could not be inspected"
+    end
+  end
+
+  defp submodule_loss(path, keep_when) do
+    with nil <- unpublished(path, []) do
+      with reason when is_binary(reason) <- local_changes(path, keep_when),
+           do:
+             "Submodule " <>
+               String.downcase(String.first(reason)) <> String.slice(reason, 1..-1//1)
+    end
+  end
+
+  # Tests pause a sweep at a stage: `:sweeping` the worktrees root, `:measuring` or
+  # `:removing` a worktree, `:deleting` an old file (before its rule is read again):
+  # `{module, function, args}`, called with the stage and the path.
   defp hook(stage, path) do
     case Application.get_env(:hal_c2, :storage_cleanup_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, path])
@@ -1242,7 +1546,7 @@ defmodule HalC2.StorageCleanup do
 
           stat.type == :regular and stat.mtime * 1000 < now - days * @day_ms and
             (key != "logsAfterDays" or Regex.match?(~r/\.(log|ndjson)\.\d+$/, name)) and
-              get_in(HalC2.Settings.settings(), ["storageCleanup", key]) == days ->
+              still?(key, days, path) ->
             File.rm(path)
 
           true ->
@@ -1252,6 +1556,12 @@ defmodule HalC2.StorageCleanup do
     end
 
     :ok
+  end
+
+  # The rule still deletes files `days` old, read again right before `path` goes.
+  defp still?(key, days, path) do
+    hook(:deleting, path)
+    get_in(HalC2.Settings.settings(), ["storageCleanup", key]) == days
   end
 
   # --- paths -----------------------------------------------------------------------
@@ -1279,6 +1589,4 @@ defmodule HalC2.StorageCleanup do
   defp canonical(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
 
   defp real_or_self(path), do: with({:ok, real} <- real(path), do: real, else: (_ -> path))
-
-  defp worktrees_root, do: Path.join(HalC2.Paths.data_dir(), "worktrees")
 end

@@ -194,9 +194,16 @@ defmodule HalC2.Vcs do
       "workingTree" => %{"files" => [], "insertions" => 0, "deletions" => 0}
     }
 
+  # How long branch status waits on a background fetch of its upstream before it
+  # answers from the refs it has (upstream #22107: within 5 s in all).
+  @status_fetch_wait 4_000
+  defp status_fetch_wait,
+    do: Application.get_env(:hal_c2, :vcs_status_fetch_wait, @status_fetch_wait)
+
   @doc """
   `VcsStatusRemoteResult`, or nil outside a repository. With `fetch: true` the
-  upstream is fetched first so the behind count is current; with `pr: true` the
+  upstream is fetched first so the behind count is current, waiting on that fetch
+  `:fetch_wait` ms at most (a few seconds by default); with `pr: true` the
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`.
@@ -209,8 +216,10 @@ defmodule HalC2.Vcs do
       branch =
         if opts[:fetch] && branch.upstream do
           # A branch tracking a local branch has no remote to fetch.
+          # A fetch still running past the wait goes on; the counts are the refs' as fetched
+          # so far (`HalC2.Vcs.Fetches`).
           with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch.head) do
-            Git.run(cwd, ["fetch", "--quiet", "--no-tags", remote], max_bytes: 64 * 1024)
+            HalC2.Vcs.Fetches.fetch(cwd, remote, opts[:fetch_wait] || status_fetch_wait())
           end
 
           {:ok, %{out: status}} = Git.run(cwd, ~w(status --porcelain=2 --branch -z))
@@ -762,7 +771,7 @@ defmodule HalC2.Vcs do
       true ->
         before = head(cwd)
 
-        with :ok <- run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed") do
+        with :ok <- pull_upstream(cwd, branch, before) do
           changed(cwd)
 
           upstream =
@@ -782,6 +791,60 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # The pull stands in for a background fetch of its remote queued meanwhile, and waits
+  # for one already running, which holds the remote-tracking refs' locks
+  # (`HalC2.Vcs.Fetches`). No deadline: git stopped in the middle of a checkout (a slow
+  # LFS smudge filter) leaves it half updated (upstream #35014). Output past `run`'s
+  # bound is dropped, not a failure, so a large fast-forward's diffstat still pulls
+  # (upstream #17376).
+  @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
+  defp pull_upstream(cwd, branch, before) do
+    remote =
+      case Git.upstream(cwd, branch) do
+        %{remote: remote} when is_binary(remote) -> remote
+        _ -> nil
+      end
+
+    claim = if remote, do: HalC2.Vcs.Fetches.claim(cwd, remote), else: :none
+
+    {result, fetched?} =
+      case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed") do
+        :ok ->
+          {:ok, true}
+
+        {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
+          if detail =~ @ref_lock_failure,
+            do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+            else: {failed, false}
+
+        failed ->
+          {failed, false}
+      end
+
+    if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+    result
+  end
+
+  # A full fetch fails on any remote-tracking ref another git left locked, though the
+  # branch's own upstream could be fetched (upstream #22107): that one alone is pulled
+  # then, while the checkout is still where it was.
+  defp pull_upstream_only(cwd, branch, remote, before, failed) do
+    merges =
+      case Git.ok(cwd, ["config", "--get-all", "branch.#{branch}.merge"]) do
+        {:ok, out} -> String.split(out, "\n", trim: true)
+        _ -> []
+      end
+
+    with true <- is_binary(remote),
+         [merge] <- merges,
+         ^branch <- Git.current_branch(cwd),
+         ^before <- head(cwd) do
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed")
+    else
+      _ -> failed
+    end
+  end
+
   defp head(cwd) do
     case Git.ok(cwd, ~w(rev-parse HEAD)) do
       {:ok, sha} -> String.trim(sha)
@@ -798,15 +861,21 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.createWorktree`: checks out `refName` (or a new branch from it) in a new
-  worktree, by default `<home>/worktrees/<repo>/<branch>`, with its submodules. A new
+  worktree, by default `<location>/<repo>/<branch>` (`worktree_path/2`), with its submodules. A new
   branch remembers the branch it started from, for its pull request. `:on_progress` is
   called with the share of files checked out as git reports it; `:timeout` replaces the
   checkout's deadline (`worktree_timeout/0`), `:infinity` for none.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
-    path = Path.expand(input["path"] || worktree_path(cwd, branch), cwd)
 
+    case if(input["path"], do: {:ok, input["path"]}, else: worktree_path(cwd, branch)) do
+      {:ok, path} -> add_worktree_at(cwd, ref, branch, Path.expand(path, cwd), input, opts)
+      {:error, detail} -> {:error, git_error(cwd, "vcs.createWorktree", detail)}
+    end
+  end
+
+  defp add_worktree_at(cwd, ref, branch, path, input, opts) do
     args =
       if input["newRefName"],
         # No upstream yet: a new branch started from `origin/dev` must not push to `dev`.
@@ -1065,13 +1134,16 @@ defmodule HalC2.Vcs do
     do: not ref?(cwd, "refs/heads/#{name}") and not Git.branch_path_taken?(cwd, name)
 
   @doc """
-  Where a new worktree of `cwd` on `branch` goes when no path is given: a folder named
-  for the branch, slashes and all in one name. A name past #{@folder_max} characters
+  Where a new worktree of `cwd` on `branch` goes when no path is given:
+  `{:ok, "<location>/<repo>/<folder>"}` (`HalC2.WorktreeLocation.root/0`), the folder
+  named for the branch, slashes and all in one name, or `{:error, detail}` when the
+  worktree location setting is unusable. A name past #{@folder_max} characters
   keeps its start and ends in a hash of the whole branch, so it stays short of the
   filesystem's limit and two long branches alike at the start still differ.
   """
   def worktree_path(cwd, branch) do
-    Path.join([HalC2.Paths.data_dir(), "worktrees", Path.basename(cwd), folder_name(branch)])
+    with {:ok, root} <- HalC2.WorktreeLocation.root(),
+         do: {:ok, Path.join([root, Path.basename(cwd), folder_name(branch)])}
   end
 
   defp folder_name(branch) do

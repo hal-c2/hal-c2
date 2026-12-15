@@ -810,12 +810,53 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+/**
+ * An MC's store size and the space it could give back (the MC's `storeSpace` watch,
+ * null for an MC on a development store). `suggestReclaim` is the Settings notice:
+ * a store that cannot give space back while running holds 1 GiB or more of it.
+ */
+export const StoreSpaceStatus = Schema.Struct({
+  storeBytes: Schema.Number,
+  reclaimableBytes: Schema.Number,
+  givesSpaceBack: Schema.Boolean,
+  /** At least 1 GiB to reclaim, the store keeps it, and no one dismissed the suggestion. */
+  suggestReclaim: Schema.Boolean,
+  /** The doctor command that repairs this MC's store from a terminal, the MC stopped. */
+  doctorCommand: Schema.String,
+  /** A background service runs the MC, so `server.reclaimStoreSpace` can restart it. */
+  canReclaim: Schema.Boolean,
+  /** Why the last reclaim started from Settings failed. */
+  reclaimFailure: Schema.optionalKey(Schema.String),
+});
+export type StoreSpaceStatus = typeof StoreSpaceStatus.Type;
+
+export class StoreReclaimError extends Schema.TaggedError<StoreReclaimError>()(
+  "StoreReclaimError",
+  { reason: Schema.String },
+) {
+  override get message() {
+    return this.reason;
+  }
+}
+
 export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
     Schema.withDecodingDefault(
       Effect.succeed(Schema.decodeUnknownSync(StorageCleanupSettings)({})),
     ),
+  ),
+  /**
+   * Absolute folder new worktrees are created under, per machine, such as
+   * `/mnt/external/wt` or `~/worktrees`. Empty uses `<HAL-C2 home>/worktrees`.
+   */
+  worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /**
+   * Locations used before the current one, kept by the MC on every save so
+   * worktrees left there stay its own for cleanup and review diffs.
+   */
+  previousWorktreesDirectories: Schema.Array(TrimmedString).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   responseStreamingMode: ResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
@@ -1170,6 +1211,7 @@ export const ServerSettingsPatch = Schema.Struct({
       temporaryFilesFolder: Schema.optionalKey(Schema.String),
     }),
   ),
+  worktreesDirectory: Schema.optionalKey(TrimmedString),
   // Server settings
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   nativeSubagents: Schema.optionalKey(NativeSubagents),

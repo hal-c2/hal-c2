@@ -4,6 +4,7 @@ import type { VcsStatusResult } from "@hal-c2/contracts";
 import {
   buildGitMenuItems,
   buildGitPanelActions,
+  featureBranchUnavailableReason,
   mergeVcsStatus,
   resolveGitQuickAction,
 } from "./gitActions.logic.ts";
@@ -168,5 +169,28 @@ describe("buildGitPanelActions", () => {
       url: "https://example/pr/7",
       disabled: false,
     });
+  });
+});
+
+describe("featureBranchUnavailableReason", () => {
+  const reason = (
+    action: Parameters<typeof featureBranchUnavailableReason>[0]["action"],
+    changes: boolean,
+  ) =>
+    featureBranchUnavailableReason({ action, branchName: "main", hasWorkingTreeChanges: changes });
+
+  it("lets an action that commits changes move them onto a feature branch", () => {
+    expect(reason("commit_push", true)).toBeNull();
+    expect(reason("commit_push_pr", true)).toBeNull();
+  });
+
+  it("refuses with nothing to commit", () => {
+    expect(reason("commit_push", false)).toStartWith("There are no changes to commit");
+    expect(reason("push", false)).toEndWith("continue on main.");
+  });
+
+  it("refuses for an action that commits nothing", () => {
+    expect(reason("push", true)).toStartWith("This action doesn't commit your changes");
+    expect(reason("create_pr", true)).toStartWith("This action doesn't commit your changes");
   });
 });

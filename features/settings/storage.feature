@@ -54,28 +54,28 @@ Feature: Storage cleanup
   Rule: The MC removes worktrees only when nothing can be lost
 
     # Upstream #35941: unchanged-worktree cleanup waits for the thread to settle or archive.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Unchanged worktrees stay until settlement or archive
       Given only unchanged worktree cleanup is enabled for an idle thread without new commits
       When the MC sweeps before the thread is settled or archived
       Then the sweep keeps the worktree
 
     # Upstream #25735: storage cleanup treats symlinked spellings of a worktree as one checkout.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A symlink cannot hide a shared checkout from cleanup
       Given two independent threads use the same worktree through real and symlinked paths
       When one becomes eligible for storage cleanup
       Then the MC keeps the checkout as shared
 
     # Upstream #34196: keep files when submodule checks retain a worktree.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A failed submodule check leaves untracked and ignored files intact
       Given cleanup may discard untracked and ignored files in an idle worktree
       When the MC cannot inspect a nested submodule during cleanup
       Then the worktree is kept with all its untracked and ignored files
 
     # Upstream #34984: storage cleanup removes idle worktrees whose branch was renamed or switched.
-    @backlog @mc
+    @mc
     Scenario: An idle worktree on a renamed branch becomes eligible on the next sweep
       Given an idle worktree qualifies for removal except that its branch was renamed while nobody was watching
       When the MC sweeps storage
@@ -84,7 +84,7 @@ Feature: Storage cleanup
       Then it removes the worktree
 
     # Upstream #33586: remove worktrees through their owning repository.
-    @backlog @mc
+    @mc
     Scenario: Cleanup removes a worktree through the clone that owns it
       Given the project moved to another clone and an idle worktree of the old clone qualifies for removal
       When the MC sweeps storage
@@ -124,7 +124,7 @@ Feature: Storage cleanup
 
     # Upstream #30026: a finished subagent's worktree was kept forever, because the subagent's own
     # thread never settles when its parent does.
-    @backlog @mc
+    @mc
     Scenario: A subagent's worktree is removed once the thread that started it has settled
       Given the user turned on only deleting worktrees of threads settled for 0 days
       And a finished subagent of "parent" has a worktree of its own
@@ -155,7 +155,7 @@ Feature: Storage cleanup
 
     # Upstream #21545: on Windows, a terminal or live session at the worktree was missed when the
     # path's case differed, and the worktree was removed.
-    @backlog @mc
+    @mc
     Scenario Outline: A Windows worktree in use is kept whatever the case of its path
       Given the MC runs on Windows
       And the user turned on deleting worktrees idle for 8 days
@@ -190,7 +190,7 @@ Feature: Storage cleanup
     # as the default on purpose, where upstream's is "Uncommitted changes": ignored files such as
     # ".env" are often secrets that exist nowhere else, so a worktree holding them is kept unless
     # the user chooses otherwise (hal-c2#1144). The "holds ignored files" row further up is that default.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario Outline: The user chooses which local changes keep a worktree
       Given the user turned on deleting worktrees idle for 8 days
       And "Keep worktrees with local changes" is set to <choice>
@@ -230,7 +230,7 @@ Feature: Storage cleanup
         | "Uncommitted changes"          | only an ignored ".env" file | adds an untracked file      |
         | "Any local files", the default | only "node_modules"         | adds an ignored ".env" file |
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario: Delete now runs the cleanup rules at once and says what happened
       Given the user turned on worktree cleanup rules
       When the user chooses Delete now in Storage settings
@@ -240,7 +240,7 @@ Feature: Storage cleanup
 
     # Upstream #17910: files hardlinked from a shared store were counted as recovered space; only
     # space the removal really frees is counted.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Space still held by another link is not counted as recovered
       Given a worktree about to be removed has dependencies hardlinked from a shared package store
       When the rules remove it
@@ -248,7 +248,7 @@ Feature: Storage cleanup
 
     # Upstream #22713: pnpm clones or reflinks its store's files into a worktree on the same
     # disk, and those share their space with the store.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario Outline: Dependencies cloned from a package store count only when they are copies
       Given a worktree about to be removed has pnpm dependencies from a store <where>
       When the rules remove it
@@ -260,7 +260,7 @@ Feature: Storage cleanup
         | on another disk           | includes         |
 
     # Upstream #20211: cleanup results name the machine, the checkout, the full folder and the thread.
-    @backlog @mc @shared
+    @mc @shared
     Scenario: Each cleanup result says which machine and folder it was
       Given two machines each kept a worktree named "feature-cart"
       When the user chooses Delete now in Storage settings
@@ -420,7 +420,7 @@ Feature: Storage cleanup
 
     # Upstream #31069: storage cleanup deleted worktrees whose only edits were hidden from git status
     # via assume-unchanged or skip-worktree.
-    @backlog @mc
+    @mc
     Scenario Outline: A worktree with uncommitted edits hidden from git status is kept
       Given a thread's worktree has an edit to tracked file "config.local.json" marked <flag>
       When the MC sweeps storage
@@ -463,21 +463,24 @@ Feature: Storage cleanup
         | auto-resume is on but nothing is scheduled yet |
 
     # Upstream #36369: cleanup removes idle No project folders.
-    @backlog @mc @shared
+    # The three No project scenarios wait on the MC starting threads without a project
+    # (threads/creating.feature, "A thread can start without a project"): it has no such
+    # threads or folders yet.
+    @backlog @mc @shared @blocked
     Scenario: Cleanup removes idle No project folders
       Given an empty No project folder has passed the cleanup delay and its thread has settled
       When storage cleanup runs
       Then the folder is removed and the thread history remains
 
     # Upstream #36369: default cleanup protects files in a No project folder.
-    @backlog @mc @shared @priority-high
+    @backlog @mc @shared @priority-high @blocked
     Scenario: Default cleanup protects files in a No project folder
       Given an old No project folder contains a file the user created
       When cleanup runs with uncommitted changes protected
       Then the folder and file remain
 
     # Upstream #36369: cleanup leaves busy No project folders alone.
-    @backlog @mc @shared @priority-high
+    @backlog @mc @shared @priority-high @blocked
     Scenario: Cleanup leaves busy No project folders alone
       Given a No project thread has work running or queued
       When the user runs storage cleanup
@@ -506,7 +509,7 @@ Feature: Storage cleanup
         | rotated logs     | the logs folder itself is a symbolic link         | kept    |
 
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Only numbered rotations of a log are deleted
       Given the user turned on deleting rotated logs after 30 days
       And a log file of the current name and a numbered rotation of it are both 40 days old
@@ -515,13 +518,13 @@ Feature: Storage cleanup
       Then the numbered rotation is deleted
       And the log of the current name and the other file are kept
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Turning a retention rule off during a sweep stops its deletions
       Given a sweep of browser captures is under way
       When the user turns off deleting browser captures
       Then the sweep deletes no further captures
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A failed cleanup step does not stop the others
       Given the user turned on worktree and rotated log cleanup
       And the worktree cleanup fails
@@ -599,7 +602,7 @@ Feature: Storage cleanup
         | cannot be read                                    |
 
     # Upstream #25883: a project worktree added below a plain folder was missed, and its folder reported instead.
-    @backlog @mc
+    @mc
     Scenario: A project worktree nested below a plain folder in the managed worktrees is reported
       Given a project worktree was added at "replay/1376" inside the MC's worktrees directory for that project
       And no thread uses it
@@ -607,13 +610,13 @@ Feature: Storage cleanup
       Then the report lists "replay/1376" as an unused git worktree
       And the folder "replay" is not reported as a plain folder
 
-    @backlog @mc
+    @mc
     Scenario: Unused worktree folders are listed ahead of the threads' results
       Given 300 threads' worktrees were kept and 2 unused folders were found
       When the MC sweeps storage
       Then the 200-entry report lists failed and removed entries first, then the unused folders, then the other kept entries
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Measuring unused folders has a time budget per sweep
       Given unused folders too large to measure in 30 seconds
       When the MC sweeps storage
@@ -639,7 +642,7 @@ Feature: Storage cleanup
 
     # Upstream #26594: a thread whose stored worktree path sat under what is now a regular file
     # was reported as failed on every sweep.
-    @backlog @mc
+    @mc
     Scenario: A worktree path under a file is treated as gone
       Given the user turned on deleting worktrees idle for 8 days
       And an idle thread's stored worktree path is below a regular file
@@ -649,7 +652,7 @@ Feature: Storage cleanup
 
     # Upstream #26593: a worktree whose list of local files was over the inspection limit was
     # reported as failed instead of kept.
-    @backlog @mc
+    @mc
     Scenario: A worktree with too many local files to inspect is kept
       Given the user turned on deleting worktrees idle for 8 days
       And an idle thread's worktree holds 3,000 untracked files
@@ -657,7 +660,7 @@ Feature: Storage cleanup
       Then the worktree is kept because its local changes exceed the inspection limit
     # Upstream #35397: storage cleanup held an unarmed usage-limited thread's worktree forever
     # even when its reset was more than 24 hours overdue and auto-resume would never arm it.
-    @backlog @mc
+    @mc
     Scenario: Storage cleanup releases an unarmed usage-limited worktree too overdue to auto-resume
       Given auto-resume for usage-limited threads is turned on
       And deleting worktrees inactive for 1 day is turned on
@@ -667,37 +670,37 @@ Feature: Storage cleanup
 
   Rule: Storage settings
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: Settings for several machines show mixed values
       Given "laptop" deletes inactive worktrees and "server" does not
       When the user views storage settings for both machines
       Then that rule shows as mixed
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: The rule for idle threads' temporary files reads seven days until changed
       When the user opens storage settings
       Then deleting idle threads' temporary files reads 7 days
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: The user chooses the folder for temporary files
       When the user opens storage settings
       And the user sets the temporary files folder to "/mnt/scratch"
       Then the machine's temporary files folder is "/mnt/scratch"
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: Blanking the temporary files folder goes back to the default
       Given the machine's temporary files folder is set to "/mnt/scratch"
       When the user opens storage settings
       And the user sets the temporary files folder to ""
       Then the machine's temporary files folder is ""
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: A machine too old for storage cleanup asks to be updated
       Given the selected machine does not support storage cleanup
       When the user opens storage settings
       Then the user is asked to update that machine first
 
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: A store with much space to reclaim suggests the doctor command
       Given the machine's store cannot give space back while running
       And it has 2.7 GiB it could reclaim
@@ -707,7 +710,7 @@ Feature: Storage cleanup
       And the user can dismiss the notice
 
     # Upstream #32941: reclaiming space needed quitting and running the doctor command by hand.
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: Reclaiming a store's space from settings restarts its MC
       Given the machine's MC runs as a service and its store could reclaim 2.7 GiB
       When the user chooses to reclaim the space and confirms
@@ -716,7 +719,7 @@ Feature: Storage cleanup
 
     # Upstream #22575: with several machines connected the notice is one section, explained
     # once, with a row per machine.
-    @shared @backlog @priority-low
+    @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario: Several machines with space to reclaim share one notice
       Given "Office Mac" could reclaim 1.1 GiB and "Studio" 2.4 GiB
       When the user opens storage settings
@@ -732,7 +735,7 @@ Feature: Storage cleanup
       Then only "Studio" is listed
       And "Office Mac" stays hidden after HAL-C2 restarts
 
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @priority-low
     Scenario Outline: The reclaim notice is not shown
       Given <situation>
       When the user opens storage settings
@@ -745,19 +748,19 @@ Feature: Storage cleanup
         | the MC runs from a dev checkout with its own dev store     |
         | the user dismissed the notice                              |
 
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: The store's size is published again only when it changed
       Given a client follows the store's size
       When the log is compacted and nothing it reports changed
       Then the client is sent nothing
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A machine too old for project worktree cleanup asks to be updated
       Given the selected machine supports storage cleanup but not per-project worktree cleanup
       When the user opens storage settings for project "api"
       Then the user is told to update the selected machines to configure project worktree cleanup
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A project chooses how its worktrees are cleaned up
       When the user sets automatic worktree cleanup for project "api" to <choice>
       Then <result>
@@ -768,34 +771,34 @@ Feature: Storage cleanup
         | Off     | the project's worktrees are kept until the user deletes them                      |
         | Custom  | the project gets its own rules, starting with none turned on                      |
 
-    @backlog @desktop
+    @desktop
     Scenario: A project's own rules are shown only when it uses custom rules
       Given project "api" inherits worktree cleanup
       When the user opens storage settings for project "api"
-      Then the four worktree rules are not shown
+      Then the worktree rules are not shown
       And choosing custom rules shows them
 
-    @backlog @desktop @priority-low
-    Scenario: Several projects with different cleanup modes show as mixed
-      Given project "api" uses custom rules and project "web" inherits
-      When the user views storage settings for both projects
+    @desktop @priority-low
+    Scenario: A project with different cleanup modes on two machines shows as mixed
+      Given project "api" uses custom rules on "laptop" and inherits on "server"
+      When the user views storage settings for "api" on both machines
       Then automatic worktree cleanup shows as mixed
       And the project rules are not shown until one mode is chosen
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A project has no artifact or log retention
       When the user opens storage settings for project "api"
       Then only the worktree rules are shown
       And browser artifact and rotated log retention are left to the machine
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A retention rule is turned on at eight days
       Given deleting old browser artifacts is off
-      When the user turns it on
+      When the user turns the rule on
       Then it deletes artifacts older than 8 days
       And the same default applies to inactive worktrees and rotated logs
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A retention period is kept between one day and ten years
       Given deleting old rotated logs is on
       When the user sets the period to <typed>
@@ -807,28 +810,28 @@ Feature: Storage cleanup
         | 12       | 12   |
         | 5000     | 3650 |
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Clearing a retention period keeps the previous one
       Given deleting old rotated logs is on at 30 days
       When the user clears the period and leaves the field
       Then it is still 30 days
 
-    @backlog @desktop
+    @desktop
     Scenario: Turning a retention rule off keeps files
       Given deleting old rotated logs is on at 30 days
-      When the user turns it off
+      When the user turns the rule off
       Then the rule shows as off
       And no rotated log is deleted by age
 
-  @backlog @shared @priority-low
-  Scenario: Worktree location is a per-machine setting
-    When the user opens the storage settings
-    Then the worktree location is at the top of the worktrees section, empty for the default
-    And it is hidden at project scope
+    @shared @backlog-desktop @backlog-mobile @priority-low
+    Scenario: Worktree location is a per-machine setting
+      When the user opens the storage settings
+      Then the worktree location is at the top of the worktrees section, empty for the default
+      And it is hidden at project scope
 
     # Upstream #22208: switching a retention rule on saved 8 days at once, and any age saved on the
     # way could start a sweep before the user had picked the one they wanted.
-    @backlog @desktop
+    @desktop
     Scenario: A retention age is saved only once the user settles on it
       Given the rule deleting worktrees of settled threads is off
       When the user switches it on
@@ -838,7 +841,7 @@ Feature: Storage cleanup
       But switching the rule back off before leaving it saves nothing
 
     # Upstream #24963: doctor --fix did not hold the server ownership lock while compacting and did not name the live process holding the home.
-    @backlog @mc
+    @mc
     Scenario: Database repair holds the home ownership lock and names any existing holder
       Given the user runs database repair against a HAL-C2 home
       When another server tries to start during compaction

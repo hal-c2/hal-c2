@@ -31,6 +31,16 @@ defmodule HalC2.Application do
     )
   end
 
+  # A reclaim Settings asked for (`HalC2.StoreSpace.reclaim/0`) runs here, once the
+  # supervision tree has stopped and closed the store, with the home's lock still held.
+  @impl true
+  def stop(_state) do
+    if Application.get_env(:hal_c2, :start_mc),
+      do: HalC2.StoreSpace.run_requested(HalC2.Store.home_path())
+
+    :ok
+  end
+
   @doc "Installs the log redaction filter and the request tracer; idempotent."
   def observe do
     :ok = HalC2.Redact.install()
@@ -157,10 +167,13 @@ defmodule HalC2.Application do
       HalC2.ProviderUsageLimits,
       HalC2.UsageLimitSources,
       HalC2.StorageCleanup,
+      HalC2.StoreSpace,
       HalC2.Store.Compactor,
       HalC2.Orchestration.IdleSessions,
       {Registry, keys: :unique, name: HalC2.ProviderAuth.Registry},
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
+      # Background fetches for branch status, shared per repository.
+      HalC2.Vcs.Fetches,
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
       HalC2.Codex.Installation,
       Supervisor.child_spec({Task, &HalC2.Codex.Provider.boot/0}, id: :codex_models),
@@ -214,7 +227,11 @@ defmodule HalC2.Application do
         :ok
 
       {:error, :held} ->
-        IO.puts(:stderr, "Another MC is already running on #{HalC2.Paths.data_dir()}.")
+        IO.puts(
+          :stderr,
+          "Another MC, or the doctor repairing its store, is using #{HalC2.Paths.data_dir()}."
+        )
+
         System.halt(@home_in_use)
     end
   end
