@@ -797,15 +797,21 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.createWorktree`: checks out `refName` (or a new branch from it) in a new
-  worktree, by default `<home>/worktrees/<repo>/<branch>`, with its submodules. A new
+  worktree, by default `<location>/<repo>/<branch>` (`worktree_path/2`), with its submodules. A new
   branch remembers the branch it started from, for its pull request. `:on_progress` is
   called with the share of files checked out as git reports it; `:timeout` replaces the
   checkout's deadline (`worktree_timeout/0`), `:infinity` for none.
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
-    path = Path.expand(input["path"] || worktree_path(cwd, branch), cwd)
 
+    case if(input["path"], do: {:ok, input["path"]}, else: worktree_path(cwd, branch)) do
+      {:ok, path} -> add_worktree_at(cwd, ref, branch, Path.expand(path, cwd), input, opts)
+      {:error, detail} -> {:error, git_error(cwd, "vcs.createWorktree", detail)}
+    end
+  end
+
+  defp add_worktree_at(cwd, ref, branch, path, input, opts) do
     args =
       if input["newRefName"],
         # No upstream yet: a new branch started from `origin/dev` must not push to `dev`.
@@ -1064,13 +1070,16 @@ defmodule HalC2.Vcs do
     do: not ref?(cwd, "refs/heads/#{name}") and not Git.branch_path_taken?(cwd, name)
 
   @doc """
-  Where a new worktree of `cwd` on `branch` goes when no path is given: a folder named
-  for the branch, slashes and all in one name. A name past #{@folder_max} characters
+  Where a new worktree of `cwd` on `branch` goes when no path is given:
+  `{:ok, "<location>/<repo>/<folder>"}` (`HalC2.WorktreeLocation.root/0`), the folder
+  named for the branch, slashes and all in one name, or `{:error, detail}` when the
+  worktree location setting is unusable. A name past #{@folder_max} characters
   keeps its start and ends in a hash of the whole branch, so it stays short of the
   filesystem's limit and two long branches alike at the start still differ.
   """
   def worktree_path(cwd, branch) do
-    Path.join([HalC2.Paths.data_dir(), "worktrees", Path.basename(cwd), folder_name(branch)])
+    with {:ok, root} <- HalC2.WorktreeLocation.root(),
+         do: {:ok, Path.join([root, Path.basename(cwd), folder_name(branch)])}
   end
 
   defp folder_name(branch) do

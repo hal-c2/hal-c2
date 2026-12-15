@@ -411,11 +411,11 @@ defmodule HalC2.Review do
     }
 
   # A thread's worktree counts as its project, wherever it is; so does anything under
-  # the MC's worktrees directory. Links are resolved on both sides, so a link inside
+  # a folder that holds the MC's worktrees (`HalC2.WorktreeLocation.roots/0`). Links are resolved on both sides, so a link inside
   # a project cannot lead the review out of it.
   defp within_projects(cwd, operation) do
     cwd = real(cwd)
-    roots = [Path.join(HalC2.Paths.data_dir(), "worktrees") | HalC2.Projects.roots()]
+    roots = HalC2.WorktreeLocation.roots() ++ HalC2.Projects.roots()
 
     # A resolved cwd under a root as written is under that root; only a root
     # reached through a link needs resolving, and then only when none matched.

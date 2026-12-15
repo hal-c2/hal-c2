@@ -257,20 +257,29 @@ defmodule HalC2.StorageCleanup do
   # `{report, sizes, waiting}`: the unused folders' sizes for the next sweep, and
   # the deleted threads' worktrees it kept (not for want of a rule).
   defp worktrees(settings, now, sizes) do
-    root = worktrees_root()
     {projects, threads} = local_rows()
 
-    if File.dir?(root) do
-      hook(:sweeping, root)
-      {:ok, root} = real(root)
+    # The default folder, the worktree location and the ones used before it: an
+    # unmounted drive only leaves out its own worktrees, and one reached through a
+    # link that turns out to be a filesystem root is no managed folder.
+    roots =
+      for root <- HalC2.WorktreeLocation.roots(),
+          File.dir?(root),
+          {:ok, real} <- [real(root)],
+          not HalC2.WorktreeLocation.filesystem_root?(real),
+          uniq: true,
+          do: real
+
+    if roots != [] do
+      hook(:sweeping, hd(roots))
 
       # An empty sidebar has not been read yet, and every folder would look unused.
       {unused, sizes} =
         if HalC2.Shell.query(limit: 1) != [],
-          do: unused(root, threads, projects, now, sizes),
+          do: unused(roots, threads, projects, now, sizes),
           else: {[], sizes}
 
-      entries = threads(settings, root, projects, threads, now)
+      entries = threads(settings, roots, projects, threads, now)
       deleted = for thread <- threads, deleted?(thread), into: MapSet.new(), do: thread["id"]
 
       waiting =
@@ -303,7 +312,7 @@ defmodule HalC2.StorageCleanup do
   defp order(entry),
     do: Map.fetch!(%{"failed" => 0, "removed" => 1, "kept" => 3}, entry["outcome"])
 
-  defp threads(settings, root, projects, threads, now) do
+  defp threads(settings, roots, projects, threads, now) do
     if any_policy?(settings, projects) do
       {deleted, live} = Enum.split_with(threads, &(&1["deletedAt"] != nil))
       groups = Enum.group_by(live, &key/1)
@@ -319,7 +328,7 @@ defmodule HalC2.StorageCleanup do
           end) || owner(group) || hd(group)
         end ++ Enum.reject(deleted, &Map.has_key?(groups, key(&1)))
 
-      context = %{settings: settings, projects: projects, root: root, now: now}
+      context = %{settings: settings, projects: projects, roots: roots, now: now}
 
       {entries, _memo} =
         Enum.reduce(candidates, {[], %{}}, fn thread, {entries, memo} ->
@@ -334,10 +343,11 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # Folders under `<root>/<repository>/` no thread (archived, deleted or a subagent's)
+  # Folders under `<root>/<repository>/` for each of `roots` that no thread (archived,
+  # deleted or a subagent's)
   # and no project uses, changed over an hour ago: reported, never removed, as
   # nothing says whose they are. `{entries, sizes}`; see `sizes/2` for the sizes.
-  defp unused(root, threads, projects, now, sizes) do
+  defp unused(roots, threads, projects, now, sizes) do
     used =
       Enum.map(threads, & &1["worktreePath"]) ++
         Enum.map(Map.values(projects), & &1["workspaceRoot"])
@@ -349,10 +359,11 @@ defmodule HalC2.StorageCleanup do
           into: MapSet.new(),
           do: fold(spelling)
 
-    registered = registered_worktrees(projects, root)
+    registered = registered_worktrees(projects, roots)
 
     paths =
-      for repository <- children(root),
+      for root <- roots,
+          repository <- children(root),
           match?({:ok, %File.Stat{type: :directory}}, File.lstat(repository)),
           folder <- unused_in(repository, used, now),
           path <- nested_worktrees(folder, registered, used) do
@@ -411,13 +422,13 @@ defmodule HalC2.StorageCleanup do
     end)
   end
 
-  # The linked worktrees the projects' repositories list under `root`, by their real
+  # The linked worktrees the projects' repositories list under `roots`, by their real
   # path, read once a sweep.
-  defp registered_worktrees(projects, root) do
+  defp registered_worktrees(projects, roots) do
     for %{"workspaceRoot" => repo} when is_binary(repo) <- Map.values(projects),
         {:ok, out} <- [Git.ok(Path.expand(repo), ~w(worktree list --porcelain -z))],
         "worktree " <> path <- String.split(out, <<0>>, trim: true),
-        within?(path, root),
+        Enum.any?(roots, &within?(path, &1)),
         uniq: true,
         do: path
   end
@@ -623,7 +634,7 @@ defmodule HalC2.StorageCleanup do
         reason = busy(path) ->
           reason
 
-        reason = checkout(path, context.root, thread["branch"], Map.values(context.projects)) ->
+        reason = checkout(path, context.roots, thread["branch"], Map.values(context.projects)) ->
           if not deleted and reason == "Repository or branch changed",
             do: follow_branch(path, members)
 
@@ -791,10 +802,11 @@ defmodule HalC2.StorageCleanup do
     )
   end
 
-  # Why `path` is not a linked checkout of `branch` of its own under the worktrees
-  # root, holding no project. Nil when it is. `root` is a real path, so `path` is
-  # placed by its real one: a home reached through a link still holds its worktrees.
-  defp checkout(path, root, branch, projects) do
+  # Why `path` is not a linked checkout of `branch` of its own under one of the
+  # worktrees `roots`, holding no project. Nil when it is. The roots are real paths, so
+  # `path` is placed by its real one: a home reached through a link still holds its
+  # worktrees.
+  defp checkout(path, roots, branch, projects) do
     {:ok, parent} = real(Path.dirname(path))
     real_path = Path.join(parent, Path.basename(path))
     resolved = with {:ok, real} <- real(path), do: real, else: (_ -> nil)
@@ -803,7 +815,7 @@ defmodule HalC2.StorageCleanup do
       resolved == nil or not same?(resolved, real_path) ->
         "Worktree is a symbolic link"
 
-      not within?(real_path, root) or same?(real_path, root) ->
+      not Enum.any?(roots, &(within?(real_path, &1) and not same?(real_path, &1))) ->
         "Outside the managed worktree folder"
 
       holds_project?([path, real_path], projects) ->
@@ -1530,6 +1542,4 @@ defmodule HalC2.StorageCleanup do
   defp canonical(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
 
   defp real_or_self(path), do: with({:ok, real} <- real(path), do: real, else: (_ -> path))
-
-  defp worktrees_root, do: Path.join(HalC2.Paths.data_dir(), "worktrees")
 end

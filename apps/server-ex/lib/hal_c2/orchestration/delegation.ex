@@ -2713,7 +2713,7 @@ defmodule HalC2.Orchestration.Delegation do
       is_binary(branch) and
           (ref?(root, "refs/heads/" <> branch, false) or
              HalC2.Git.branch_path_taken?(root, branch) or
-             File.exists?(HalC2.Vcs.worktree_path(root, branch))) ->
+             worktree_exists?(root, branch)) ->
         invalid("The branch #{branch} already exists.")
 
       true ->
@@ -2725,6 +2725,13 @@ defmodule HalC2.Orchestration.Delegation do
             "branch" => branch,
             "startFromOrigin" => from_origin
           }}}
+    end
+  end
+
+  defp worktree_exists?(root, branch) do
+    case HalC2.Vcs.worktree_path(root, branch) do
+      {:ok, path} -> File.exists?(path)
+      {:error, _} -> false
     end
   end
 

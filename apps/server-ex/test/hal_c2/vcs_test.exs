@@ -247,16 +247,16 @@ defmodule HalC2.VcsTest do
   test "a long branch's folder keeps its start, whole characters, and a hash of the branch",
        %{repo: repo} do
     long = &(String.duplicate("a", 45) <> &1)
-    one = Path.basename(Vcs.worktree_path(repo, long.("/one")))
-    two = Path.basename(Vcs.worktree_path(repo, long.("/two")))
+    one = Path.basename(elem(Vcs.worktree_path(repo, long.("/one")), 1))
+    two = Path.basename(elem(Vcs.worktree_path(repo, long.("/two")), 1))
 
     assert String.length(one) == 40 and String.length(two) == 40
     assert String.starts_with?(one, String.duplicate("a", 31) <> "-")
     assert one != two
 
-    emoji = Path.basename(Vcs.worktree_path(repo, "a" <> String.duplicate("😀", 60)))
+    emoji = Path.basename(elem(Vcs.worktree_path(repo, "a" <> String.duplicate("😀", 60)), 1))
     assert String.valid?(emoji) and String.length(emoji) == 40
-    assert Path.basename(Vcs.worktree_path(repo, "fix/cart")) == "fix-cart"
+    assert Path.basename(elem(Vcs.worktree_path(repo, "fix/cart"), 1)) == "fix-cart"
   end
 
   test "a rename under an existing branch's path is flattened", %{repo: repo} do

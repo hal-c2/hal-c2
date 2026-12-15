@@ -126,7 +126,7 @@ defmodule HalC2.ReviewTest do
     Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
     on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
 
-    worktree = HalC2.Vcs.worktree_path(repo, "fix/tax")
+    worktree = elem(HalC2.Vcs.worktree_path(repo, "fix/tax"), 1)
     git!(repo, ["worktree", "add", "-q", "-b", "fix/tax", worktree, "feature"])
     File.write!(Path.join(worktree, "new.txt"), "fresh\n")
 

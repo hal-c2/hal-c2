@@ -120,6 +120,11 @@ Inherit follows each machine's rules; Off keeps that project's worktrees until y
 manually. Custom applies separate worktree rules to the selected project or checkout. Browser
 captures and log retention remain machine-wide.
 
+**Worktree location**, at the top of the worktrees section, sets where each machine creates new
+worktrees, such as a folder on another drive. It takes an absolute path or `~/…`; leave it empty for
+the default under the HAL-C2 home. Existing worktrees stay where they are, and cleanup still finds
+them.
+
 Worktrees can be removed after a chosen number of inactive days, after merging, or when they
 have no commits beyond the default branch. Only HAL-C2-managed worktrees are eligible. Active
 sessions, shared worktrees, uncommitted changes, repositories cloned inside the worktree, and
