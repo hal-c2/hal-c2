@@ -44,6 +44,18 @@ defmodule HalC2.TextJSON do
   end
 
   @doc """
+  `term` with every string made valid UTF-8, for a term that is not encoded
+  here. Walks the term without encoding it; logs like `encode_to_iodata!/2`.
+  """
+  @spec valid(term, String.t()) :: term
+  def valid(term, context) do
+    case repair(term) do
+      {term, []} -> term
+      {term, paths} -> logged(term, paths, context)
+    end
+  end
+
+  @doc """
   `{term, paths}`: `term` with each string that is not UTF-8 repaired, and the
   paths (`providers[3].models[0].label`) of the first few it repaired.
   """
@@ -60,6 +72,10 @@ defmodule HalC2.TextJSON do
 
   defp repaired(term, context) do
     {term, paths} = repair(term)
+    logged(term, paths, context)
+  end
+
+  defp logged(term, paths, context) do
     Logger.error("#{context}: replaced text that is not UTF-8 at #{Enum.join(paths, ", ")}")
     term
   end
@@ -86,7 +102,7 @@ defmodule HalC2.TextJSON do
   defp repair(%{} = map, path, paths) do
     {pairs, paths} =
       Enum.map_reduce(map, paths, fn {key, value}, paths ->
-        {key, paths} = repair(key, "#{path}{key}", paths)
+        {key, paths} = repair(key, "#{path}.#{label(key)} (key)", paths)
         {value, paths} = repair(value, "#{path}.#{label(key)}", paths)
         {{key, value}, paths}
       end)

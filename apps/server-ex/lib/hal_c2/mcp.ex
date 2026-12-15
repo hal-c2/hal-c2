@@ -694,7 +694,7 @@ defmodule HalC2.Mcp do
 
       # A tool whose answer is more than JSON, such as a screenshot.
       {:ok, value, content} ->
-        {value, _text} = HalC2.TextJSON.checked(value, "MCP #{name} answer")
+        value = HalC2.TextJSON.valid(value, "MCP #{name} answer")
         %{"content" => content, "structuredContent" => value}
 
       {:error, code, message} ->

@@ -26,7 +26,16 @@ defmodule HalC2.TextJSONTest do
   end
 
   test "a string cut inside a character, and a bad key, are repaired too" do
-    assert {%{"�" => "ab�"}, [_, _]} = TextJSON.repair(%{<<0xFF>> => <<"ab", 0xE2>>})
+    assert {%{"�" => "ab�"}, ["$.� (key)", "$.�"]} =
+             TextJSON.repair(%{<<0xFF>> => <<"ab", 0xE2>>})
+  end
+
+  test "a term that is not encoded here is repaired and logged only when it must be" do
+    assert TextJSON.valid(%{"a" => ["b"]}, "t") == %{"a" => ["b"]}
+
+    {repaired, log} = with_log(fn -> TextJSON.valid(%{"a" => [<<0xFF>>]}, "t") end)
+    assert repaired == %{"a" => ["�"]}
+    assert log =~ "t: replaced text that is not UTF-8 at $.a[0]"
   end
 
   test "other encoding failures still raise" do

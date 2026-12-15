@@ -463,6 +463,26 @@ defmodule HalC2.McpTest do
              HalC2.Mcp.handle(auth, JSON.encode!(listed))
   end
 
+  test "a method other than a tool call that raises is a JSON-RPC error with a request id" do
+    {thread_id, _tool} = caller("wait for it")
+    %{authorization: auth} = HalC2.Mcp.server(thread_id, "codex")
+
+    # `params` that are not an object make the handshake read fail.
+    initialize = %{"jsonrpc" => "2.0", "id" => 9, "method" => "initialize", "params" => "x"}
+
+    assert {200,
+            %{
+              "id" => 9,
+              "error" => %{
+                "code" => -32603,
+                "message" => message,
+                "data" => %{"requestId" => request_id}
+              }
+            }} = HalC2.Mcp.handle(auth, JSON.encode!(initialize))
+
+    assert message =~ request_id
+  end
+
   # hal-c2/hal-c2#2105: the credentials lived and died with the server.
   test "credentials and sessions outlive a crash of the server, and a revocation in the gap holds" do
     initialize =
