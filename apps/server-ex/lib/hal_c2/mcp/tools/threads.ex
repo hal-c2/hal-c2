@@ -705,6 +705,10 @@ defmodule HalC2.Mcp.Tools.Threads do
         {:error, "invalid_request",
          "Provider instance #{instance} uses driver #{provider["driver"]}, not #{target["driverKind"]}."}
 
+      # Turned off for the project or the MC: say which, and where to turn it on.
+      off = HalC2.Settings.provider_off(parent["projectId"], instance) ->
+        {:error, "provider_unavailable", off}
+
       constraints(provider) != [] ->
         {:error, "provider_unavailable",
          "Provider #{instance} cannot run a child task: #{Enum.join(constraints(provider), " ")}"}
