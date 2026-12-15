@@ -281,8 +281,14 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
   end
 
   defp stash_question(context) do
-    [question] = requests(context, "user_input")
-    Map.put(context, :request_id, question["id"])
+    pending =
+      context
+      |> World.state(context.asking)
+      |> StreamState.list("runtime-request")
+      |> Enum.filter(&(&1["status"] == "pending"))
+
+    [request] = pending
+    Map.put(context, :request_id, request["id"])
   end
 
   defp await_request(context, status) do
