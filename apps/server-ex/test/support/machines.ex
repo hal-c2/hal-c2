@@ -81,8 +81,10 @@ defmodule HalC2.Test.Machines do
     machine = %{mc: mc, peer: peer, home: home, mode: mode, label: label}
 
     app_env =
-      [start_mc: true, home: home, port: 0, agent_sessions_home: user_home(home)] ++
-        fakes(home)
+      HalC2.Test.PeerEnv.app_env(
+        [start_mc: true, home: home, port: 0, agent_sessions_home: user_home(home)] ++
+          fakes(home)
+      )
 
     for {key, value} <- app_env,
         do: :ok = call(machine, Application, :put_env, [:hal_c2, key, value])

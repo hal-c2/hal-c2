@@ -2129,9 +2129,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     instance = Entities.instance(turn.ids)
 
     instance
-    |> HalC2.Settings.instance_command(
-      Application.get_env(:hal_c2, :claude_command) || ["claude"]
-    )
+    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
     |> HalC2.Claude.Provider.resolve_command()
     |> HalC2.Claude.Provider.scrubbed_command(instance)
   end
