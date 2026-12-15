@@ -92,6 +92,8 @@ SettingsPage {
 
     SettingsScopeSentence {}
 
+    StoreReclaimNotice {}
+
     ColumnLayout {
         objectName: "storageNotice"
         Layout.fillWidth: true

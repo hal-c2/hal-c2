@@ -697,7 +697,7 @@ Feature: Storage cleanup
       When the user opens storage settings
       Then the user is asked to update that machine first
 
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
     Scenario: A store with much space to reclaim suggests the doctor command
       Given the machine's store cannot give space back while running
       And it has 2.7 GiB it could reclaim
@@ -707,7 +707,7 @@ Feature: Storage cleanup
       And the user can dismiss the notice
 
     # Upstream #32941: reclaiming space needed quitting and running the doctor command by hand.
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
     Scenario: Reclaiming a store's space from settings restarts its MC
       Given the machine's MC runs as a service and its store could reclaim 2.7 GiB
       When the user chooses to reclaim the space and confirms
@@ -732,7 +732,7 @@ Feature: Storage cleanup
       Then only "Studio" is listed
       And "Office Mac" stays hidden after HAL-C2 restarts
 
-    @mc @shared @backlog @priority-low
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
     Scenario Outline: The reclaim notice is not shown
       Given <situation>
       When the user opens storage settings
@@ -745,7 +745,7 @@ Feature: Storage cleanup
         | the MC runs from a dev checkout with its own dev store     |
         | the user dismissed the notice                              |
 
-    @mc @backlog @priority-low
+    @mc @priority-low
     Scenario: The store's size is published again only when it changed
       Given a client follows the store's size
       When the log is compacted and nothing it reports changed

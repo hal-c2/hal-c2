@@ -38,7 +38,7 @@ fn support_here(world: &mut World, capabilities: Value) {
 }
 
 /// Another machine of the cluster, named `name`, with its own settings.
-fn join_machine(world: &mut World, name: &str) {
+pub(crate) fn join_machine(world: &mut World, name: &str) {
     let fake = fake_config(&mut world.mc);
     let config = fake.elsewhere.remove(name).unwrap_or_default();
     fake.elsewhere
@@ -72,7 +72,7 @@ fn cleanup_of(world: &mut World, environment: &str, key: &str) -> Value {
         .map_or(Value::Null, |c| c[key].clone())
 }
 
-fn open_storage(world: &mut World) -> Outcome {
+pub(crate) fn open_storage(world: &mut World) -> Outcome {
     if world.shell_subscriptions() == 0 {
         world.connect()?;
         world.sync()?;
