@@ -26,7 +26,8 @@ defmodule HalC2.GitHub do
 
   @doc """
   Runs `gh args` in `cwd`: `{:ok, stdout}` when it exits 0. Options: `:input` (stdin),
-  `:timeout` (ms, default 30 s), `:max_bytes` (stdout, refused past it) and `:host`,
+  `:timeout` (ms, default 30 s), `:partial` (a GraphQL answer with both `data` and
+  `errors` is an `:ok` answer, not a failure), `:max_bytes` (stdout, refused past it) and `:host`,
   for a call whose host its arguments do not name (`--hostname`, `--repo host/o/r`).
 
   `:etag` makes a `gh api` read conditional: given one (a string, or nil for none yet)
@@ -394,7 +395,10 @@ defmodule HalC2.GitHub do
               {:ok, IO.iodata_to_binary(out)}
 
             _ ->
-              {:error, failure(IO.iodata_to_binary(err), IO.iodata_to_binary(out), head)}
+              out = IO.iodata_to_binary(out)
+
+              if(opts[:partial], do: partial(out)) ||
+                {:error, failure(IO.iodata_to_binary(err), out, head)}
           end
 
         {if(Keyword.has_key?(opts, :etag), do: conditional(result, head), else: result), head}
@@ -404,6 +408,15 @@ defmodule HalC2.GitHub do
     end
   rescue
     error -> {{:error, {:failed, Exception.message(error)}}, nil}
+  end
+
+  # With `:partial`, a GraphQL answer that carries `data` next to its `errors` (gh exits 1
+  # for it) is returned as the answer, for a caller that reads the errors per field.
+  defp partial(out) do
+    case JSON.decode(String.trim(out)) do
+      {:ok, %{"data" => %{}, "errors" => [_ | _]}} -> {:ok, out}
+      _ -> nil
+    end
   end
 
   # A conditional read (`:etag`): gh exits 1 on a 304, which is no failure.

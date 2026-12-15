@@ -452,6 +452,31 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
+  # `graphql/3` for a document whose fields may fail one by one: `{:ok, data, errors}`
+  # with the answer's own `errors`, `[]` when there were none.
+  defp graphql_partial(ctx, query) do
+    input = JSON.encode!(%{"query" => query, "variables" => %{}})
+
+    case gh_json(ctx.cwd, ["api", "graphql", "--hostname", ctx.host, "--input", "-"],
+           input: input,
+           partial: true
+         ) do
+      {:ok, %{"data" => %{} = data} = body} -> {:ok, data, List.wrap(body["errors"])}
+      {:ok, _} -> decoded(:error)
+      error -> error
+    end
+  end
+
+  # The answer's errors that are not a pull request GitHub no longer has: none means
+  # every field that failed is a missing pull request (`NOT_FOUND`), which is an answer.
+  defp other_errors(errors) do
+    case Enum.reject(errors, &(is_map(&1) and &1["type"] == "NOT_FOUND")) do
+      [] -> nil
+      [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
+      _ -> {:failed, "GitHub answered the summaries with an error."}
+    end
+  end
+
   @doc "A REST call against the repository's own API root (`method`, `input`)."
   def rest_api(ctx, path, opts \\ []), do: rest(ctx, path, opts)
 
@@ -979,16 +1004,25 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   Summaries for pull requests anywhere on one host, as `%{{repository, number} =>
   summary}` with the repository lowercased: 25 aliased lookups to a read, so a sweep
-  costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent.
+  costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent;
+  one whose read failed is `{:error, reason}`.
   """
   def summaries(ctx, refs) do
     refs
     |> Enum.uniq_by(fn {repository, number} -> {String.downcase(repository), number} end)
     |> Enum.chunk_every(25)
-    |> Task.async_stream(&summaries_chunk(ctx, &1), max_concurrency: 4, timeout: :infinity)
+    |> Task.async_stream(&{&1, summaries_chunk(ctx, &1)}, max_concurrency: 4, timeout: :infinity)
     |> Enum.reduce(%{}, fn
-      {:ok, {:ok, found}}, acc -> Map.merge(acc, found)
-      _, acc -> acc
+      {:ok, {_chunk, {:ok, found}}}, acc ->
+        Map.merge(acc, found)
+
+      {:ok, {chunk, {:error, _} = error}}, acc ->
+        Enum.reduce(chunk, acc, fn {repository, number}, acc ->
+          Map.put(acc, {String.downcase(repository), number}, error)
+        end)
+
+      _, acc ->
+        acc
     end)
   end
 
@@ -1051,11 +1085,12 @@ defmodule HalC2.PullRequests.GitHub do
       end
 
     with true <- selections != [],
-         {:ok, data} <-
-           graphql(
+         {:ok, data, errors} <-
+           graphql_partial(
              ctx,
              "query PullRequestSummaries {\nviewer { login }\n#{Enum.join(selections, "\n")}\n}"
-           ) do
+           ),
+         nil <- other_errors(errors) do
       viewer = get_in(data, ["viewer", "login"])
 
       {:ok,
@@ -1103,6 +1138,7 @@ defmodule HalC2.PullRequests.GitHub do
        end}
     else
       false -> {:ok, %{}}
+      {:failed, _} = reason -> {:error, reason}
       error -> error
     end
   end

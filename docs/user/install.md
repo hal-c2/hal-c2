@@ -42,7 +42,8 @@ while the MC is running and open the link it prints in the client (it works once
 for five minutes). For a client on another machine, name an address it can reach
 (`pair http://<private-ip>:<port>`) or use `pair --tailscale`; see
 [Remote access](./remote-access.md#pair-over-a-lan-or-private-network). Use the same
-`HAL_C2_HOME` or `HAL_C2_MC_HOME` as the MC if you gave it one.
+`HAL_C2_HOME` or `HAL_C2_MC_HOME` as the MC if you gave it one, and the matching
+variable if you started it with `--base-dir` or `--home-dir`.
 
 See [Running in the background](./background-service.md) for what the service does.
 An MC moves to a newer version from the client's update notice, and passes it on to
@@ -86,6 +87,13 @@ directory loses nothing you made. The HAL-C2 MC keeps its own files in an
 Set `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, or `XDG_CACHE_HOME` to
 an absolute path to move one kind. Set `HAL_C2_HOME` to keep all four under one
 directory instead, as its `config`, `data`, `state`, and `cache` subdirectories.
+`HAL_C2_MC_HOME` does the same for the MC alone, without the `elixir` level.
+
+The MC command takes the same choice as a flag, which wins over both variables:
+`--base-dir <dir>` works like `HAL_C2_HOME` and `--home-dir <dir>` like
+`HAL_C2_MC_HOME`. Give it when starting the MC (`./hal-c2-mc-<version>-<platform>
+--home-dir ~/hal-c2-test`) or to `install`, and the background service keeps it.
+Give `status` the same flag, or it reports that service as needing a repair.
 
 Agents' temporary files go in `tmp` inside the MC's cache directory, not your
 machine's `/tmp`. Each thread has its own folder, removed once the thread is

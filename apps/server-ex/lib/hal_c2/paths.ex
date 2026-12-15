@@ -214,6 +214,58 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  The `:home` the command-line flags in `args` choose, and the arguments left:
+  `{:ok, home | nil, rest}`, or `{:error, message}` for an unknown flag, a flag
+  with no directory, both flags, or an old home. `--home-dir <dir>` is a root for
+  the MC alone (`{:mc, dir}`, as `HAL_C2_MC_HOME`); `--base-dir <dir>` a HAL-C2
+  root (`{:root, dir}`, as `HAL_C2_HOME`). A relative `dir` is from the current
+  directory. A flag wins over both variables: the caller puts the home it returns
+  in the `:home` env over what config/runtime.exs read. The release's wrapper
+  reads the same flags (`rel/overlays/bin/hal-c2-data-dir`).
+  """
+  def home_flags(args) do
+    case OptionParser.parse(args, strict: [home_dir: :string, base_dir: :string]) do
+      {[], rest, []} ->
+        {:ok, nil, rest}
+
+      {[{flag, dir}], rest, []} ->
+        flag_home(flag, dir, rest)
+
+      {[_, _], _, []} ->
+        {:error, "Give --home-dir or --base-dir, not both."}
+
+      {_, _, [{flag, _} | _]} when flag in ~w(--home-dir --base-dir) ->
+        {:error, "#{flag} needs a directory."}
+
+      {_, _, [{flag, _} | _]} ->
+        {:error, "Unknown argument #{flag}."}
+    end
+  end
+
+  defp flag_home(flag, dir, rest) do
+    {kind, name} = if flag == :home_dir, do: {:mc, "--home-dir"}, else: {:root, "--base-dir"}
+
+    case String.trim(dir) do
+      "" ->
+        {:error, "#{name} needs a directory."}
+
+      dir ->
+        dir = Path.expand(dir)
+
+        if root?(dir, kind, user_home()),
+          do: {:ok, {kind, dir}, rest},
+          else:
+            {:error,
+             "#{name} #{dir} is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory."}
+    end
+  end
+
+  @doc "The command-line flags that choose `home` (`home_flags/1`): none for any other home."
+  def home_args({:mc, dir}), do: ["--home-dir", dir]
+  def home_args({:root, dir}), do: ["--base-dir", dir]
+  def home_args(_home), do: []
+
+  @doc """
   `dir` with a leading `~` meaning `user_home`, as a shell reads it: `~` and `~/rest`
   (`~\\rest` too). `~name`, another user's home, stays as written, so it is relative.
   """
@@ -379,38 +431,44 @@ defmodule HalC2.Paths do
   `{:error, reason}`. For containment checks: compare real paths, never the
   requested ones.
   """
-  def real(path), do: resolve(Path.split(Path.expand(path)), "/", 0)
+  def real(path), do: resolve(Path.split(from_root(path)), "/", 0)
 
   @doc """
   `path` with every symlink in it resolved, existing or not: the longest prefix
-  that exists is resolved and the rest is kept as written. nil for a loop of links.
-  For a path's identity, where two spellings of one directory must agree.
+  that exists is resolved and the rest is kept as written. nil past `max_links` links
+  (a loop, or more than the system follows; Linux follows 40, pass that to read a path as
+  it does). For a path's identity, where two spellings of one directory must agree.
+  A `..` leaves what the parts before it resolved to, as the system reads it, so
+  `link/..` is the link target's parent, not the link's.
   """
-  def canonical(path), do: canonical(Path.split(Path.expand(path)), "/", 0)
+  def canonical(path, max_links \\ 39),
+    do: canonical(Path.split(from_root(path)), "/", 0, max_links)
 
-  defp canonical(_parts, _at, 40), do: nil
-  defp canonical([], at, _depth), do: at
-  defp canonical(["/" | rest], _at, depth), do: canonical(rest, "/", depth)
+  defp canonical(_parts, _at, depth, max) when depth > max, do: nil
+  defp canonical([], at, _depth, _max), do: at
+  defp canonical(["/" | rest], _at, depth, max), do: canonical(rest, "/", depth, max)
+  defp canonical(["." | rest], at, depth, max), do: canonical(rest, at, depth, max)
+  defp canonical([".." | rest], at, depth, max), do: canonical(rest, Path.dirname(at), depth, max)
 
-  defp canonical([part | rest], at, depth) do
+  defp canonical([part | rest], at, depth, max) do
     next = Path.join(at, part)
 
     case File.lstat(next) do
       {:ok, %{type: :symlink}} ->
         case :file.read_link_all(next) do
           {:ok, target} ->
-            target = Path.expand(to_string(target), at)
-            canonical(Path.split(target) ++ rest, "/", depth + 1)
+            canonical(Path.split(to_string(target)) ++ rest, at, depth + 1, max)
 
           _ ->
             nil
         end
 
       {:ok, _} ->
-        canonical(rest, next, depth)
+        canonical(rest, next, depth, max)
 
+      # Nothing past here exists, so no link can change what its `..` names.
       {:error, _} ->
-        Path.join([next | rest])
+        Path.expand(Path.join([next | rest]))
     end
   end
 
@@ -420,20 +478,31 @@ defmodule HalC2.Paths do
     if File.exists?(acc), do: {:ok, acc}, else: {:error, :enoent}
   end
 
-  defp resolve(["/" | rest], acc, links), do: resolve(rest, acc, links)
+  defp resolve(["/" | rest], _acc, links), do: resolve(rest, "/", links)
+  defp resolve(["." | rest], acc, links), do: resolve(rest, acc, links)
+  defp resolve([".." | rest], acc, links), do: resolve(rest, Path.dirname(acc), links)
 
   defp resolve([part | rest], acc, links) do
     next = Path.join(acc, part)
 
     case :file.read_link_all(next) do
       {:ok, target} ->
-        resolve(Path.split(Path.expand(to_string(target), acc)) ++ rest, "/", links + 1)
+        resolve(Path.split(to_string(target)) ++ rest, acc, links + 1)
 
       {:error, :einval} ->
         resolve(rest, next, links)
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # `path` made absolute, `~` expanded, with its `.` and `..` left for the walk to
+  # resolve after the links before them (`Path.expand/1` would drop `link/..` first).
+  defp from_root(path) do
+    case Path.split(path) do
+      ["~" | rest] -> Path.join([System.user_home!() | rest])
+      _ -> Path.absname(path)
     end
   end
 end

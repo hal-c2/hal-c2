@@ -298,14 +298,16 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
-    # The slowest recent suite (892 s), about 200 s of setup and helper builds, and
-    # both install steps' own 10-minute limits, with room to spare, so a stalled
-    # download can't cancel a passing suite: at 15 one was cancelled as it finished
-    # (#1494). The time is the sync suite; the Test step ends by listing the slowest
-    # tests and modules.
-    timeout-minutes: 40
+    # The sum of the steps' own limits: the eight test chunks' 10 each, the build's 15, the
+    # three install steps' (fuse3, bubblewrap, ripgrep) 10 each, and 5 for checkout, setup
+    # and the helper builds. So a stalled download can't cancel a passing suite (at 15 one
+    # was cancelled as it finished, #1494), and a step's own limit always fires first and
+    # keeps its log. The slowest recent whole suite took 892 s; each chunk ends by listing
+    # its slowest tests and modules.
+    timeout-minutes: 130
     env:
       MIX_ENV: test
+      HAL_C2_TEST_SLOWEST: 10
     defaults:
       run:
         working-directory: apps/server-ex
@@ -362,11 +364,59 @@ jobs:
           cargo test --locked --manifest-path ../../native/mermaid/Cargo.toml
           cargo build --locked --release --manifest-path ../../native/mermaid/Cargo.toml
 
-      # Not `--slowest`: it turns on `--trace`, which runs one module at a time without timeouts.
-      - name: Test
-        run: mix test
-        env:
-          HAL_C2_TEST_SLOWEST: 25
+      - name: Build
+        id: build
+        timeout-minutes: 15
+        run: mix compile
+
+      # The suite runs as eight steps of a slice of the test files each, and each chunk
+      # runs after one fails: a runner lost mid-run (#2675) keeps the logs of the chunks
+      # before, and the chunk it died in names a few dozen files (mc-test-chunk.sh). Each
+      # step has its own limit, under the job's: a step that runs out fails with its log
+      # kept, where the job's limit throws the log away. Each runs in a session and a
+      # memory-capped cgroup of its own, which say what a run that eats the runner's
+      # memory or signals its process group did, instead of taking the runner down
+      # (mc-capped.sh). Not `--slowest`: it turns on `--trace`, which runs one module at a
+      # time without timeouts.
+      - name: Test, chunk 1 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 1 8'
+
+      - name: Test, chunk 2 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 2 8'
+
+      - name: Test, chunk 3 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 3 8'
+
+      - name: Test, chunk 4 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 4 8'
+
+      - name: Test, chunk 5 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 5 8'
+
+      - name: Test, chunk 6 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 6 8'
+
+      - name: Test, chunk 7 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 7 8'
+
+      - name: Test, chunk 8 of 8
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: '"$GITHUB_WORKSPACE"/.github/scripts/mc-test-chunk.sh 8 8'
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.

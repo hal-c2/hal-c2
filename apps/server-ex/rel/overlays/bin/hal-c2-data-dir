@@ -1,28 +1,103 @@
 # Sourced, not run: sets hal_c2_data to the MC's data directory for rel/env.sh.eex
 # and the single-file MC (rel/hal-c2-mc.sh, which inlines this file).
 #
+# --home-dir <dir> or --base-dir <dir> among the arguments (`--flag=<dir>` too) set
+# HAL_C2_MC_HOME or HAL_C2_HOME for the MC and win over both, as
+# `HalC2.Paths.home_flags/1` reads them: the release script sources this with the
+# command line it was given (`bin/hal_c2 start --home-dir <dir>`), so the MC it
+# starts and the data directory below agree.
+#
 # The MC finds its own directories (lib/hal_c2/paths.ex): HAL_C2_MC_HOME, else
 # HAL_C2_HOME, else the XDG directories. A root must be absolute and not an old home
 # (~/.t3, ~/.hal-c2, or for HAL_C2_MC_HOME a directory inside one); the MC
 # migrates from an old home instead of using it.
+
+# The absolute path $1 with its `.`, `..` and repeated or trailing slashes resolved
+# as Elixir's Path.expand/1 does, in hal_c2_dir.
+hal_c2_normalize() {
+  hal_c2_dir=
+  hal_c2_rest="${1#/}/"
+  while [ -n "$hal_c2_rest" ]; do
+    hal_c2_part="${hal_c2_rest%%/*}"
+    hal_c2_rest="${hal_c2_rest#*/}"
+    case "$hal_c2_part" in
+      "" | .) ;;
+      ..) hal_c2_dir="${hal_c2_dir%/*}" ;;
+      *) hal_c2_dir="$hal_c2_dir/$hal_c2_part" ;;
+    esac
+  done
+  hal_c2_dir="${hal_c2_dir:-/}"
+}
+
+# A function, so its shifts leave the caller's arguments alone.
+hal_c2_home_flags() {
+  hal_c2_flag=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --home-dir | --base-dir)
+        # A switch after the flag is not its directory, as OptionParser reads it.
+        case "${2-}" in
+          -*) hal_c2_name="$1" hal_c2_dir= ;;
+          *) hal_c2_name="$1" hal_c2_dir="${2-}" ;;
+        esac
+        shift
+        if [ -n "$hal_c2_dir" ]; then shift; fi
+        ;;
+      --home-dir=* | --base-dir=*)
+        hal_c2_name="${1%%=*}" hal_c2_dir="${1#*=}"
+        shift
+        ;;
+      *)
+        shift
+        continue
+        ;;
+    esac
+    if [ -n "$hal_c2_flag" ] && [ "$hal_c2_flag" != "$hal_c2_name" ]; then
+      echo "Give --home-dir or --base-dir, not both." >&2
+      exit 64
+    fi
+    hal_c2_flag="$hal_c2_name"
+    case "$hal_c2_dir" in
+      "") echo "$hal_c2_name needs a directory." >&2 && exit 64 ;;
+      /*) ;;
+      *) hal_c2_dir="$PWD/$hal_c2_dir" ;;
+    esac
+    hal_c2_normalize "$hal_c2_dir"
+    case "$hal_c2_name:$hal_c2_dir" in
+      *":$HOME/.t3" | *":$HOME/.hal-c2" | "--home-dir:$HOME/.t3/"* | "--home-dir:$HOME/.hal-c2/"*)
+        echo "$hal_c2_name $hal_c2_dir is an old home (~/.t3 or ~/.hal-c2), which HAL-C2 only copies from. Choose another directory." >&2
+        exit 64
+        ;;
+    esac
+    if [ "$hal_c2_name" = --home-dir ]; then
+      export HAL_C2_MC_HOME="$hal_c2_dir"
+    else
+      export HAL_C2_HOME="$hal_c2_dir"
+      unset HAL_C2_MC_HOME
+    fi
+  done
+}
+hal_c2_home_flags "$@"
+
 hal_c2_mc_root="${HAL_C2_MC_HOME:-}"
-hal_c2_mc_root="${hal_c2_mc_root%/}"
+# A trailing slash goes, but `/` stays the root.
+case "$hal_c2_mc_root" in ?*/) hal_c2_mc_root="${hal_c2_mc_root%/}" ;; esac
 case "$hal_c2_mc_root" in
   "$HOME/.t3" | "$HOME/.t3/"* | "$HOME/.hal-c2" | "$HOME/.hal-c2/"*) hal_c2_mc_root="" ;;
   /*) ;;
   *) hal_c2_mc_root="" ;;
 esac
 hal_c2_root="${HAL_C2_HOME:-}"
-hal_c2_root="${hal_c2_root%/}"
+case "$hal_c2_root" in ?*/) hal_c2_root="${hal_c2_root%/}" ;; esac
 case "$hal_c2_root" in
   "$HOME/.t3" | "$HOME/.hal-c2") hal_c2_root="" ;;
   /*) ;;
   *) hal_c2_root="" ;;
 esac
 if [ -n "$hal_c2_mc_root" ]; then
-  hal_c2_data="$hal_c2_mc_root/data"
+  hal_c2_data="${hal_c2_mc_root%/}/data"
 elif [ -n "$hal_c2_root" ]; then
-  hal_c2_data="$hal_c2_root/data/elixir"
+  hal_c2_data="${hal_c2_root%/}/data/elixir"
 else
   case "${XDG_DATA_HOME:-}" in
     /*) hal_c2_data="$XDG_DATA_HOME/hal-c2/elixir" ;;

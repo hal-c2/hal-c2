@@ -185,6 +185,10 @@ defmodule HalC2.Application do
       ),
       # Turns the restart cut off go on, where the user asked for that.
       Supervisor.child_spec({Task, &HalC2.Orchestration.Recovery.continue/0}, id: :continue),
+      # Overrides a project removed with the MC stopped left behind are dropped.
+      Supervisor.child_spec({Task, &HalC2.Projects.drop_deleted_overrides/0},
+        id: :drop_deleted_overrides
+      ),
       # Projects that ask for it are brought up to date.
       Supervisor.child_spec({Task, &HalC2.Projects.auto_pull/0}, id: :auto_pull),
       # Members of this machine's cluster are connected once everything is up.

@@ -5,6 +5,10 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
   overrides written for them (as a delete that stopped after tombstoning would
   leave one behind), are updated and are deleted, in any order.
 
+  A sweep as the MC starts (`HalC2.Projects.drop_deleted_overrides/0`, for a
+  project removed with the MC stopped, whose delete had no Settings to drop its
+  entry) drops the entries of every deleted project and no others.
+
   The invariant is that a deleted project has no overrides entry after any
   delete of it: the delete that tombstones it drops the entry, and a repeated
   delete, though refused as unknown, drops a leftover one. An update of a
@@ -72,6 +76,7 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
       {4, {:call, __MODULE__, :delete_project, [oneof(@ids)]}},
       {2, {:call, __MODULE__, :update_project, [oneof(@ids)]}},
       {2, {:call, __MODULE__, :read_override, [oneof(@ids)]}},
+      {1, {:call, __MODULE__, :sweep, []}},
       {1, {:call, __MODULE__, :restart, [oneof([HalC2.Settings, HalC2.Streams])]}}
     ])
   end
@@ -99,9 +104,15 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
     end
   end
 
+  def next_state(state, _result, {:call, _, :sweep, []}),
+    do: %{state | overrides: MapSet.difference(state.overrides, state.deleted)}
+
   def next_state(state, _result, _call), do: state
 
   def postcondition(_state, {:call, _, :put_override, [_id]}, present?), do: present?
+
+  def postcondition(state, {:call, _, :sweep, []}, present),
+    do: present == MapSet.difference(state.overrides, state.deleted)
 
   def postcondition(_state, {:call, _, :restart, [_service]}, result), do: result == :ok
 
@@ -161,6 +172,11 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
       })
 
     {reply, read_override(id)}
+  end
+
+  def sweep do
+    :ok = HalC2.Projects.drop_deleted_overrides()
+    for id <- @ids, read_override(id), into: MapSet.new(), do: id
   end
 
   # A restart keeps the model: what the service had stored must come back.
