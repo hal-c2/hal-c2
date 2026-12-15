@@ -1384,6 +1384,15 @@ Rectangle {
             wrapMode: Text.Wrap
         }
 
+        // The window's connection, with the footer's other notices, while
+        // no header or band shows it.
+        ConnectionNotice {
+            rank: 3
+            Layout.leftMargin: Theme.space.sm
+            Layout.topMargin: Theme.space.xs
+            maximumWidth: sidebar.width - 2 * Theme.space.sm
+        }
+
         // Only transient update prompts and plugin contributions sit at the
         // bottom; critical navigation and settings controls live in the top
         // menu/toolbar instead of pinned to the sidebar footer.

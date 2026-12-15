@@ -50,6 +50,13 @@ Rectangle {
             horizontalAlignment: Text.AlignHCenter
         }
 
+        // The window's connection while no thread's header shows it.
+        ConnectionNotice {
+            rank: 1
+            Layout.alignment: Qt.AlignVCenter
+            Layout.rightMargin: Theme.space.sm
+        }
+
         WindowControls {
             visible: !bar.controlsOnLeft
             window: bar.window
