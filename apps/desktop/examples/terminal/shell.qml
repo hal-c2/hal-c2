@@ -109,6 +109,7 @@ ShellWindow {
 
         // Status line: the wordmark as the app draws it, then a prompt.
         Rectangle {
+            objectName: "statusLine"
             Layout.fillWidth: true
             Layout.preferredHeight: root.underTitleBar ? frame.SafeArea.margins.top : 34
             color: root.chrome
@@ -225,6 +226,17 @@ ShellWindow {
 
                 Item {
                     Layout.fillWidth: true
+                }
+
+                // The connection while it is not live: its icon and word in
+                // its state's colour; click it for what can be done.
+                ConnectionNotice {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.rightMargin: 8
+                    flat: true
+                    font.family: Theme.fontMono
+                    font.pixelSize: 12
+                    font.bold: true
                 }
 
                 Segment {

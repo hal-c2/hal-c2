@@ -267,8 +267,13 @@ fn probe_source(qml: &str, width: f64, height: f64) -> String {
     source
 }
 
-fn compile(qml: &str, width: f64, height: f64) -> Outcome<MapSource> {
-    let key = format!("{width}x{height}\n{qml}");
+/// `files` are extra sources (name, text) compiled beside the probe, for a
+/// document that uses a component made of them.
+fn compile(qml: &str, files: &[(&str, &str)], width: f64, height: f64) -> Outcome<MapSource> {
+    let mut key = format!("{width}x{height}\n{qml}");
+    for (name, text) in files {
+        key.push_str(&format!("\n{name}\n{text}"));
+    }
     let unpack = |pack: &[u8]| {
         MapSource::from_pack(pack).map_err(|e| Failure(format!("the brick's pack: {e:?}")))
     };
@@ -282,6 +287,10 @@ fn compile(qml: &str, width: f64, height: f64) -> Outcome<MapSource> {
         probe_source(qml, width, height),
     )
     .map_err(|e| Failure(format!("the brick's probe: {e}")))?;
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text)
+            .map_err(|e| Failure(format!("the brick's file {name}: {e}")))?;
+    }
     let mut dirs = hal_c2_shell::qml::Roots::checkout()
         .dirs()
         .map_err(Failure)?;
@@ -333,7 +342,19 @@ impl Brick {
     /// `qml` is a document importing HalC2.Bricks, whose root is laid out
     /// at `width` by `height`.
     pub fn new(world: &mut World, qml: &str, width: f64, height: f64) -> Outcome<Brick> {
-        let source = compile(qml, width, height)?;
+        Brick::with_files(world, qml, &[], width, height)
+    }
+
+    /// As [`Brick::new`], with `files` (name, text) compiled beside the
+    /// document, which may use the components they define.
+    pub fn with_files(
+        world: &mut World,
+        qml: &str,
+        files: &[(&str, &str)],
+        width: f64,
+        height: f64,
+    ) -> Outcome<Brick> {
+        let source = compile(qml, files, width, height)?;
         let probe = world.show_root(source, "BrickProbe")?;
         let brick = Brick {
             probe,

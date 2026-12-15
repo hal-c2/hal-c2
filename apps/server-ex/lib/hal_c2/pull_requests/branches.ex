@@ -214,7 +214,8 @@ defmodule HalC2.PullRequests.Branches do
        known: %{},
        known_max: Keyword.get(opts, :known_max, @known_max),
        reading: %{},
-       readers: %{}
+       readers: %{},
+       started: %{}
      }}
   end
 
@@ -230,9 +231,11 @@ defmodule HalC2.PullRequests.Branches do
       entry && entry.expires > now && (match?({:error, _}, entry.answer) or held?(entry, fresh)) ->
         {:reply, {entry.answer, false}, state}
 
-      ref = state.reading[key] ->
+      (ref = state.reading[key]) && joins?(state.started[ref], fresh) ->
         {:noreply, update_in(state.readers[ref], &[from | &1])}
 
+      # A read under way that began before `fresh` is left to answer its own callers:
+      # this one starts after it, and is the one kept.
       true ->
         read = reader(state, key, cwd)
         %Task{ref: ref} = Task.async(fn -> safely(read) end)
@@ -241,7 +244,8 @@ defmodule HalC2.PullRequests.Branches do
          %{
            state
            | reading: Map.put(state.reading, key, ref),
-             readers: Map.put(state.readers, ref, [from])
+             readers: Map.put(state.readers, ref, [from]),
+             started: Map.put(state.started, ref, now)
          }}
     end
   end
@@ -311,17 +315,20 @@ defmodule HalC2.PullRequests.Branches do
     Process.demonitor(ref, [:flush])
     now = now()
     {readers, state} = pop_in(state.readers[ref])
+    {started, state} = pop_in(state.started[ref])
     Enum.each(readers, &GenServer.reply(&1, {answer, true}))
 
     case Enum.find(state.reading, fn {_, reading} -> reading == ref end) do
       {key, _} ->
         entries = prune(state.entries, now)
+        # Read as of when it began: a change made while it ran may be missing from it.
+        entry = %{entry(answer, entries[key], now) | read: started}
 
         {:noreply,
          %{
            state
            | reading: Map.delete(state.reading, key),
-             entries: Map.put(entries, key, entry(answer, entries[key], now)),
+             entries: Map.put(entries, key, entry),
              known: known(state, key, answer)
          }}
 
@@ -348,6 +355,11 @@ defmodule HalC2.PullRequests.Branches do
 
   defp known(%{known: known}, key, {:ok, _}), do: Map.delete(known, key)
   defp known(%{known: known}, _key, _error), do: known
+
+  # Whether a reader asking past what was read before `fresh` can share a read that began
+  # at `started`.
+  defp joins?(started, fresh) when is_integer(fresh), do: started >= fresh
+  defp joins?(_started, _fresh), do: true
 
   defp held?(_entry, false), do: true
   defp held?(_entry, true), do: false
