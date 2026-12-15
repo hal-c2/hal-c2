@@ -1761,7 +1761,7 @@ Feature: Codex
     And the turn stays completed
     And a late completion for that command does not bring it back
 
-  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @plugin-codex @backlog-desktop @backlog-mobile
   Scenario Outline: /goal drives Codex's own goal
     When the user sends "<input>" in a Codex thread
     Then the thread uses Codex's goal for it
@@ -1776,7 +1776,7 @@ Feature: Codex
       | /goal                |
 
   # Upstream #25426: a Codex goal that Codex does not continue within its window is paused as the run ends.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A Codex goal Codex does not continue is paused when the run ends
     Given a Codex thread is working toward a goal
     When the run ends and Codex does not continue the goal within five seconds
@@ -1792,7 +1792,7 @@ Feature: Codex
 
   # Upstream #23033: an oversized objective reached Codex as a generic start failure, and retrying it
   # could clear the previous goal first.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A goal over Codex's 4,000-character limit is refused before Codex is asked
     Given a Codex thread is working toward "ship the fix"
     When the user sends "/goal" with an objective of 4,100 characters
