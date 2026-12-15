@@ -1912,6 +1912,20 @@ defmodule HalC2.Orchestration do
     HalC2.AgentSandbox.Proxy.reseat(thread_id, wanted, fn -> release_runtimes(thread_id) end)
   end
 
+  # A fork whose history no run has been handed yet (`Handoff.plan/6` settles it).
+  defp pending_fork?(state),
+    do:
+      state
+      |> StreamState.list("context-transfer")
+      |> Enum.any?(&(&1["type"] == "fork" and &1["status"] == "pending"))
+
+  # A bare `/compact` on a provider plugin that does not declare `compact`; the
+  # bundled providers declare theirs (`HalC2.Plugins.Bundled`).
+  defp compact_unsupported(command, driver) do
+    provider = HalC2.Plugins.declared(driver)
+    HalC2.Orchestration.Compact.unsupported(command, provider && (provider[:capabilities] || []))
+  end
+
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
   # to continue and no history handed over. A thread whose conversation is another
   # agent's has one, which goes over with the next message (a bare `/compact` hands
@@ -6056,10 +6070,7 @@ defmodule HalC2.Orchestration do
          end)
   end
 
-  defp maintenance(message) do
-    text = String.downcase(String.trim(message["text"] || ""))
-    if (message["attachments"] || []) == [] and text in ~w(/compact /logout), do: text
-  end
+  defp maintenance(message), do: HalC2.Orchestration.Compact.bare(message)
 
   # A steer or restart naming a run other than the active one (or naming one
   # when nothing runs) cannot be delivered as asked, whatever the provider. A steer
@@ -6602,7 +6613,11 @@ defmodule HalC2.Orchestration do
         if(carried_ref, do: %{"nativeThreadRef" => carried_ref})
 
     text = command["text"] || ""
-    provider_text = HalC2.ComposerContext.for_provider(text, command["context"])
+    # A bare `/compact` or `/logout`, however it is spaced or cased, reaches the
+    # provider as the command it runs.
+    provider_text =
+      maintenance(command) || HalC2.ComposerContext.for_provider(text, command["context"])
+
     attachments = provider_attachments(command["attachments"])
     # A wake sends the provider nothing (see `wake` below), and `/compact` or `/logout`
     # (or, on an ACP agent, any slash command) is a command the provider runs on its
@@ -6616,9 +6631,13 @@ defmodule HalC2.Orchestration do
     # sends: that run is handed the thread, command or not.
     wake? = command["providerWake"] == true
 
+    # A command sent with attachments is an ordinary message. A fork's first command
+    # has the history it inherited to run on, which only the handoff settles: it is
+    # not quiet either (upstream #24172).
     quiet? =
       wake? or
-        (provider_command?(provider_text, instance) and
+        (provider_command?(provider_text, instance) and attachments == [] and
+           not pending_fork?(state) and
            (get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
               (provider_thread == nil and not foreign)))
 
@@ -6865,10 +6884,12 @@ defmodule HalC2.Orchestration do
       ids: ids,
       # A run that left the queue (`start_failure/3`).
       queued: queued != nil,
-      # A bare `/compact` with nothing to compact, or a goal command the provider
-      # cannot run, fails before the provider starts (`begin_turn_now/2`).
+      # A bare `/compact` on a provider that cannot compact or with nothing to compact,
+      # or a goal command the provider cannot run, fails before the provider starts
+      # (`begin_turn_now/2`).
       command_refusal:
-        compact_refusal(state, ordinal, command, provider_thread, handoff) ||
+        compact_unsupported(command, driver) ||
+          compact_refusal(state, ordinal, command, provider_thread, handoff) ||
           goal_refusal(command, driver),
       # The thread's agent runs in its review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.

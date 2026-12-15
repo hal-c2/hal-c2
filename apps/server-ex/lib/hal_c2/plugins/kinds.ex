@@ -61,7 +61,7 @@ defmodule HalC2.Plugins.Kind do
 end
 
 defmodule HalC2.Plugins.ProviderAdapter do
-  @capabilities ~w(interrupt active_steering interrupt_restart_steering queued_messages fork fork_from_turn rollback rollback_snapshot context_handoff strong_terminal_status approvals plan_updates model_switching interaction_mode text_generation native_sessions usage_limits sign_in)a
+  @capabilities ~w(interrupt active_steering interrupt_restart_steering queued_messages fork fork_from_turn rollback rollback_snapshot context_handoff strong_terminal_status approvals plan_updates model_switching interaction_mode text_generation native_sessions usage_limits sign_in compact)a
   @moduledoc """
   An agent provider. The orchestration runs every turn through the adapter behind
   the thread's provider instance (`HalC2.Plugins.provider/1`); Codex, Claude and the
