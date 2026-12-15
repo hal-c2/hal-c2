@@ -81,7 +81,7 @@ Feature: Connection health
     When the connection drops
     Then one notice says the environment is being reconnected, with one Try again
     And the thread does not say its MC cannot be reached
-    And the notice covers neither the window controls, the header nor the thread
+    And the notice covers neither the window controls, the header's controls nor the thread
 
   @desktop
   Scenario: A shell of the user's that uses the built-in layout reports a dropped connection once
@@ -445,6 +445,32 @@ Feature: Connection health
     When the user hovers the window's status
     Then the warning lists each request by its method and environment
     And says when each request started
+
+  # The chip floated over the shell's toolbar, on "Open in…" and "Commit". Proved for
+  # DefaultShell, the examples and a shell that places no status of its own by
+  # shell_examples.rs's the_connection_chip_sits_in_each_shells_status_area, not yet by
+  # a step.
+  @backlog @desktop
+  Scenario: The window's status never hides what the user is working with
+    Given the client is connected to the MC
+    And the user is reading a thread
+    When 20 requests to the MC are not answered for 15 seconds
+    Then the window's status shows "20 slow requests"
+    And every control the user could reach before is still visible and clickable
+    And the status takes no room of its own: the thread is as large as before
+
+  # With no thread open the status floated in the window's corner, over the page. Proved
+  # for DefaultShell, the minimal example and a shell with no title band of its own by
+  # shell_examples.rs's the_connection_chip_has_a_place_without_a_thread, not yet by a
+  # step.
+  @backlog @desktop
+  Scenario: With no thread open, the window's status still never hides what the user is working with
+    Given the client is connected to the MC
+    And the user is on the home page, Settings, the pull requests, usage or a Space
+    When 20 requests to the MC are not answered for 15 seconds
+    Then the window's status shows "20 slow requests"
+    And every control the user could reach before is still visible and clickable
+    And the status takes no room of its own: the page is as large as before
 
   # Upstream #22212: the slow-request warning named the environment by its id.
   @backlog @desktop

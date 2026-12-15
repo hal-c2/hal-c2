@@ -39,7 +39,8 @@ drop() {
     grep -qx 'populated 0' "$1/cgroup.events" && break
     sleep 0.1
   done
-  sudo rmdir "$1"
+  # The run that made it may drop it at the same time, once the kill ends its command.
+  sudo rmdir "$1" 2>/dev/null || [ ! -d "$1" ]
 }
 snapshot() {
   echo "mc-capped: $1: load $(cut -d' ' -f1-3 /proc/loadavg), $(ps -e --no-headers | wc -l) processes," \
