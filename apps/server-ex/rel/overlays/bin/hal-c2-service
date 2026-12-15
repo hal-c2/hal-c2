@@ -18,9 +18,26 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # (`HalC2.ProjectCommand`).
 # `hal-c2-service openshell ...` installs and manages the OpenShell gateway review
 # sandboxes run in (`HalC2.OpenShell.Command`).
+# `--home-dir <dir>` and `--base-dir <dir>` choose the MC's home for a start and for
+# `install|status|restart|uninstall`; the release script reads them
+# (bin/hal-c2-data-dir), and an installed service keeps them.
+usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
 case "${1:-}" in
+  -h | --help)
+    cat <<EOF
+$usage
+
+With no command it runs the MC in the foreground. To keep its files somewhere other
+than HAL-C2's XDG directories, give this, or install, status, restart and uninstall:
+  --home-dir <dir>  every file of the MC's under <dir>, as HAL_C2_MC_HOME does
+  --base-dir <dir>  <dir> as the HAL-C2 home, as HAL_C2_HOME does; the MC's
+                    files go in its elixir level (<dir>/data/elixir and so on)
+A flag wins over HAL_C2_MC_HOME and HAL_C2_HOME. An installed service keeps it.
+EOF
+    exit 0
+    ;;
   acp-mcp-bridge | acp-mcp-call) exec "$here/hal_c2" eval "HalC2.Mcp.BridgeCli.main(System.argv())" "$@" ;;
-  install | status | restart | uninstall) exec "$here/hal_c2" eval "HalC2.Service.main([\"$1\"])" ;;
+  install | status | restart | uninstall) exec "$here/hal_c2" eval "HalC2.Service.main(System.argv())" "$@" ;;
   cluster) shift && exec "$here/hal_c2" eval "HalC2.Cluster.Command.main(System.argv())" "$@" ;;
   pair) shift && exec "$here/hal_c2" eval "HalC2.Pair.main(System.argv())" "$@" ;;
   threads) shift && exec "$here/hal_c2" eval "HalC2.Import.Picker.main(System.argv())" "$@" ;;
@@ -33,7 +50,7 @@ case "${1:-}" in
   *)
     if [ ! -d "$1" ]; then
       echo "hal-c2-service: unknown command '$1'" >&2
-      echo "usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]" >&2
+      echo "$usage" >&2
       exit 64
     fi
     ;;

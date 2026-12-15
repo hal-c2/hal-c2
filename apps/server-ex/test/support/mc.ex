@@ -156,6 +156,7 @@ defmodule HalC2.Test.Mc do
     :ok = HalC2.Orchestration.Recovery.continue()
     # Threads from before the search index are indexed, as at boot.
     HalC2.Search.backfill()
+    :ok = HalC2.Projects.drop_deleted_overrides()
     :ok = HalC2.Projects.auto_pull()
     :ok = HalC2.Projects.identify_repositories()
     mc
@@ -370,14 +371,11 @@ defmodule HalC2.Test.Mc do
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
 
-    # A peer MC does not read Mix config, so it gets the MC settings directly.
-    env =
+    HalC2.Test.PeerEnv.start_mc(
+      &:erpc.call(name, &1, &2, &3),
       [start_mc: true, home: Path.join(mc.home, "peer"), port: 0] ++ Keyword.get(opts, :env, [])
+    )
 
-    for {key, value} <- env,
-        do: :ok = :erpc.call(name, Application, :put_env, [:hal_c2, key, value])
-
-    {:ok, _} = :erpc.call(name, Application, :ensure_all_started, [:hal_c2])
     name
   end
 
@@ -644,11 +642,12 @@ defmodule HalC2.Test.Mc do
       end
     end)
 
-    # A peer MC does not read Mix config, so it gets the MC settings directly.
-    for {key, value} <- [start_mc: true, home: home, port: 0],
-        do: :ok = :erpc.call(name, Application, :put_env, [:hal_c2, key, value])
+    HalC2.Test.PeerEnv.start_mc(&:erpc.call(name, &1, &2, &3),
+      start_mc: true,
+      home: home,
+      port: 0
+    )
 
-    {:ok, _} = :erpc.call(name, Application, :ensure_all_started, [:hal_c2])
     environment = :erpc.call(name, HalC2.Environment, :id, [])
     await_environment(name, 10_000)
     {mc, %{name: name, pid: pid, environment: environment, home: home}}
@@ -4924,6 +4923,19 @@ defmodule HalC2.Test.Mc.Host do
       real ->
         real
     end
+  end
+
+  @doc """
+  Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
+  `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) at the scenario's `~`,
+  so a scenario never reads or writes the machine's real `~/.codex`, `~/.claude`,
+  `~/.pi/agent` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
+  """
+  def provider_homes(context) do
+    put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
+    put_test_env("CLAUDE_CONFIG_DIR", path(context, "/home/sam/.claude"))
+    put_test_env("PI_CODING_AGENT_DIR", path(context, "/home/sam/.pi/agent"))
+    put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
   end
 
   # The fake tools a scenario runs start through `#!/usr/bin/env python3` and the like,

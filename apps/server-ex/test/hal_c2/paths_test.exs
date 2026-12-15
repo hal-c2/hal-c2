@@ -81,4 +81,107 @@ defmodule HalC2.PathsTest do
       assert Bitwise.band(File.stat!(dir).mode, 0o077) != 0
     end
   end
+
+  describe "canonical/2 and real/1" do
+    # `hop/..` is the parent of where `hop` leads, as the system reads it, not `.`.
+    test "resolve a link before the `..` after it", %{tmp_dir: tmp} do
+      dir = Paths.canonical(tmp)
+      File.mkdir_p!(Path.join([dir, "dotfiles", "subdir"]))
+      target = Path.join([dir, "dotfiles", "actual.json"])
+      File.write!(target, "{}")
+      File.ln_s!("dotfiles/subdir", Path.join(dir, "hop"))
+      File.ln_s!("hop/../actual.json", Path.join(dir, "settings.json"))
+
+      assert Paths.canonical(Path.join(dir, "settings.json")) == target
+      assert Paths.canonical(Path.join(dir, "hop/../actual.json")) == target
+      assert Paths.real(Path.join(dir, "settings.json")) == {:ok, target}
+      # Past what exists no link can move a `..`, so it is read as written.
+      assert Paths.canonical(Path.join(dir, "gone/../dotfiles/x")) ==
+               Path.join([dir, "dotfiles", "x"])
+    end
+  end
+
+  describe "home_flags/1 and home_args/1" do
+    # `--home-dir` is a root as HAL_C2_MC_HOME is, `--base-dir` one as HAL_C2_HOME is.
+    test "read either flag, in either form, and give back the rest", %{tmp_dir: dir} do
+      assert Paths.home_flags(["install", "--home-dir", dir]) == {:ok, {:mc, dir}, ["install"]}
+      assert Paths.home_flags(["--base-dir=" <> dir]) == {:ok, {:root, dir}, []}
+      assert Paths.home_flags(["status"]) == {:ok, nil, ["status"]}
+
+      for home <- [{:mc, dir}, {:root, dir}] do
+        assert {:ok, ^home, []} = Paths.home_flags(Paths.home_args(home))
+      end
+
+      assert Paths.home_args(nil) == []
+      assert Paths.home_args(:dev) == []
+    end
+
+    test "resolve a relative directory from the current one" do
+      assert {:ok, {:mc, dir}, []} = Paths.home_flags(["--home-dir", "scratch/mc"])
+      assert dir == Path.join(File.cwd!(), "scratch/mc")
+
+      last = Path.join(File.cwd!(), "last")
+
+      assert {:ok, {:mc, ^last}, []} =
+               Paths.home_flags(["--home-dir", "first", "--home-dir", "last"])
+    end
+
+    test "refuse both flags, a missing directory, an old home and an unknown flag",
+         %{tmp_dir: dir} do
+      assert {:error, "Give --home-dir or --base-dir, not both."} =
+               Paths.home_flags(["--home-dir", dir, "--base-dir", dir])
+
+      # A repeated flag keeps its last directory, as the release wrapper reads it, so
+      # three flags are still the two kinds.
+      assert {:error, "Give --home-dir or --base-dir, not both."} =
+               Paths.home_flags(["--home-dir", dir, "--base-dir", dir, "--home-dir", dir])
+
+      assert {:error, "--home-dir needs a directory."} = Paths.home_flags(["--home-dir"])
+      assert {:error, "--base-dir needs a directory."} = Paths.home_flags(["--base-dir", " "])
+
+      old = Path.join(Paths.user_home(), ".t3")
+      assert {:error, "--base-dir " <> rest} = Paths.home_flags(["--base-dir", old])
+      assert rest =~ "old home"
+
+      assert {:error, "Unknown argument --home."} = Paths.home_flags(["--home", dir])
+    end
+
+    # The release's wrapper reads the flags before the MC does; the two must agree on
+    # the home, or refuse together.
+    test "agree with the release's wrapper", %{tmp_dir: dir} do
+      script = Path.expand("rel/overlays/bin/hal-c2-data-dir")
+      home = Paths.user_home()
+
+      cases = [
+        ["--home-dir", "/"],
+        ["--base-dir", "/"],
+        ["--home-dir", dir <> "/"],
+        ["--base-dir", dir <> "//a/./b/../c"],
+        ["--home-dir", "--base-dir", dir],
+        ["--home-dir", Path.join(home, "x/../.t3")],
+        ["--home-dir", Path.join(home, ".t3/../mc")],
+        ["--home-dir", dir, "--base-dir", dir]
+      ]
+
+      for args <- cases do
+        {out, status} =
+          System.cmd(
+            "sh",
+            [
+              "-c",
+              ~S|. "$0"; printf '%s\n%s' "${HAL_C2_MC_HOME-}" "${HAL_C2_HOME-}"|,
+              script | args
+            ],
+            env: [{"HAL_C2_MC_HOME", nil}, {"HAL_C2_HOME", nil}],
+            stderr_to_stdout: true
+          )
+
+        case Paths.home_flags(args) do
+          {:ok, {:mc, root}, []} -> assert {out, status} == {root <> "\n", 0}, inspect(args)
+          {:ok, {:root, root}, []} -> assert {out, status} == {"\n" <> root, 0}, inspect(args)
+          {:error, message} -> assert {out, status} == {message <> "\n", 64}, inspect(args)
+        end
+      end
+    end
+  end
 end

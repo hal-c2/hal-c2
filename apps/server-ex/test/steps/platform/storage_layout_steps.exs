@@ -95,6 +95,85 @@ defmodule HalC2.Steps.Platform.StorageLayout do
     context
   end
 
+  # --- settings that are symbolic links ------------------------------------------------
+
+  step "settings.json is a symbolic link into a dotfiles repository", context do
+    link_settings(context, 1)
+  end
+
+  step "settings.json is reached through a chain of {int} symbolic links",
+       %{args: [count]} = context do
+    link_settings(context, count)
+  end
+
+  step "settings are saved", context do
+    saved = %{"providers" => %{"grok" => %{"enabled" => false}}}
+    {settings, version} = HalC2.Settings.get()
+    reply = HalC2.Settings.put(Map.merge(settings, saved), version)
+    Map.merge(context, %{saved: saved, save_reply: reply})
+  end
+
+  step "the target file is rewritten and the link remains", context do
+    assert {:ok, _} = context.save_reply
+    assert_rewritten(context)
+  end
+
+  step "the file at the end is rewritten and the links remain", context do
+    assert {:ok, _} = context.save_reply
+    assert_rewritten(context)
+  end
+
+  step "the save is refused, as reading the path would be", context do
+    assert {:error, _} = context.save_reply
+    # Linux reads a path of 41 links as ELOOP too.
+    assert {:error, :eloop} = File.read(context.settings_link)
+    assert File.read!(context.settings_target) == context.original
+    context
+  end
+
+  # The MC's settings.json becomes the first of `count` links, the last of which leads
+  # to a file in a dotfiles folder of the scenario's own. The system counts every link in
+  # the whole path, so a folder above the scenario that is itself a link (a scratch
+  # TMPDIR often is) counts too: the chain is shorter by those.
+  defp link_settings(context, count) do
+    context = Storage.start(context)
+    Mc.ensure(HalC2.Settings)
+    :ok = World.merge_settings(%{"timestampFormat" => "24-hour"})
+    path = Path.join(Paths.config_dir(), "settings.json")
+    dotfiles = Paths.canonical(Mc.tmp_dir(context.mc, "dotfiles"))
+    target = Path.join(dotfiles, "settings.json")
+    File.rename!(path, target)
+    original = File.read!(target)
+    above = Enum.find(0..count, &Paths.canonical(Path.dirname(path), &1))
+
+    last =
+      Enum.reduce((count - above)..2//-1, target, fn n, to ->
+        link = Path.join(dotfiles, "link-#{n}")
+        File.ln_s!(to, link)
+        link
+      end)
+
+    File.ln_s!(last, path)
+    assert {:ok, %{type: :symlink}} = File.lstat(path)
+    Map.merge(context, %{settings_link: path, settings_target: target, original: original})
+  end
+
+  defp assert_rewritten(context) do
+    {:ok, %{type: :symlink}} = File.lstat(context.settings_link)
+    assert File.read!(context.settings_target) != context.original
+
+    assert %{"providers" => %{"grok" => %{"enabled" => false}}} =
+             JSON.decode!(File.read!(context.settings_target))
+
+    # The directory beside the target holds no temporary file.
+    refute Enum.any?(
+             File.ls!(Path.dirname(context.settings_target)),
+             &String.ends_with?(&1, ".tmp")
+           )
+
+    context
+  end
+
   step "HAL-C2 stores a secret for the first time", context do
     context = Storage.start(context)
     :ok = HalC2.Secrets.put("relay-token", "s3cret")
@@ -119,7 +198,41 @@ defmodule HalC2.Steps.Platform.StorageLayout do
   end
 
   step "a developer starts a development server", context do
-    Storage.start_checkout(context, context[:checkout_kind] || :worktree)
+    Storage.start_checkout(
+      context,
+      context[:checkout_kind] || :worktree,
+      context[:server_args] || []
+    )
+  end
+
+  step ~r/^the server is given (?<flag>--home-dir|--base-dir) "(?<dir>[^"]+)"$/,
+       %{args: [flag, dir]} = context do
+    context = Storage.user(context)
+    Map.put(context, :server_args, [flag, Storage.path(context, dir)])
+  end
+
+  # The development runner is `mix hal_c2.server` from the worktree; the server is the
+  # release's start command, which reads the flags in its shell script.
+  step ~r/^a developer starts (?<what>the development runner|the server) from a linked git worktree with (?<flag>--home-dir|--base-dir) "(?<dir>[^"]+)"$/,
+       %{args: [what, flag, dir]} = context do
+    args = [flag, Storage.path(context, dir)]
+
+    if what == "the server",
+      do: Storage.start_release(context, args),
+      else: Storage.start_checkout(context, :worktree, args)
+  end
+
+  step "every kind lives under {string}", %{args: [root]} = context do
+    root = Storage.path(context, root)
+
+    for kind <- [:config, :data, :state, :cache] do
+      dir = Map.fetch!(Paths.dirs(), kind)
+      assert String.starts_with?(dir, root <> "/"), "#{dir} is not under #{root}"
+      assert File.dir?(dir)
+    end
+
+    assert String.starts_with?(HalC2.Store.home_path(), root <> "/")
+    context
   end
 
   # --- pairing with whichever server runs -------------------------------------------------
@@ -161,6 +274,34 @@ defmodule HalC2.Steps.Platform.StorageLayout do
     other = if context.running_profile == nil, do: :dev, else: nil
     dirs = Paths.mc_dirs(other, System.get_env(), Paths.user_home())
     refute File.exists?(Path.join(dirs.data, "hal-c2.sqlite"))
+    context
+  end
+
+  step "no server is running for the HAL-C2 home {string}", %{args: [home]} = context do
+    context = Storage.user(context)
+    dir = Storage.path(context, home)
+    World.put_os_env("HAL_C2_HOME", dir)
+    refute HalC2.RuntimeRecord.running({:root, dir})
+    context
+  end
+
+  # The installed server's own command, which looks only at the home the environment names.
+  step "the user runs \"hal-c2 pair\" for the HAL-C2 home {string}", %{args: [home]} = context do
+    assert System.get_env("HAL_C2_HOME") == Storage.path(context, home)
+    Storage.pair_from_release(context)
+  end
+
+  step "it says no running server was found", context do
+    assert {:error, message} = context.pair_output
+    assert message =~ "No running server was found"
+    context
+  end
+
+  step "the command it suggests to start one names the HAL-C2 home {string}",
+       %{args: [home]} = context do
+    assert {:error, message} = context.pair_output
+    assert [_, command] = Regex.run(~r/Start one with `([^`]+)`/, message)
+    assert command == "HAL_C2_HOME=#{Storage.path(context, home)} hal-c2-service"
     context
   end
 
@@ -214,9 +355,16 @@ defmodule HalC2.Steps.Platform.StorageLayout do
     Storage.pair_from_release(context)
   end
 
+  # A chosen home is named, so the start command it suggests pairs with what it starts;
+  # with none chosen it is the installed MC.
   step ~r/^the (?:developer|operator) is told the installed server is not running$/, context do
     assert {:error, message} = context.pair_output
-    assert message =~ "The installed MC is not running"
+
+    case System.get_env("HAL_C2_MC_HOME") || System.get_env("HAL_C2_HOME") do
+      nil -> assert message =~ "The installed MC is not running"
+      home -> assert message =~ "No running server was found for the HAL-C2 home #{home}."
+    end
+
     context
   end
 

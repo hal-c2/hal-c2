@@ -142,8 +142,8 @@ defmodule HalC2.SettingsSharedTest do
       :ok = Settings.watch(self())
       theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
       incoming = %{"keybindings" => record(1, "zz", theirs)}
-      # The rules are written to `keybindings.json.tmp` first.
-      tmp = HalC2.Keybindings.path() <> ".tmp"
+      # The rules are written to `keybindings.json.hal-c2.tmp` first.
+      tmp = HalC2.Keybindings.path() <> ".hal-c2.tmp"
       File.mkdir_p!(tmp)
 
       ExUnit.CaptureLog.capture_log(fn ->
@@ -174,8 +174,8 @@ defmodule HalC2.SettingsSharedTest do
       ours = Settings.shared_records()
       %{"defaultRuntimeMode" => %{"at" => at}} = ours
       incoming = %{"defaultRuntimeMode" => record(at + 1, "zz", "approval-required")}
-      # The records are written to `settings-shared.json.tmp` first.
-      tmp = records <> ".tmp"
+      # The records are written to `settings-shared.json.hal-c2.tmp` first.
+      tmp = records <> ".hal-c2.tmp"
       File.mkdir_p!(tmp)
 
       ExUnit.CaptureLog.capture_log(fn ->
@@ -187,7 +187,7 @@ defmodule HalC2.SettingsSharedTest do
       assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
       assert Settings.shared_records() == ours
       # The document written beside it before the records failed is not left there.
-      refute File.exists?(path <> ".tmp")
+      refute File.exists?(path <> ".hal-c2.tmp")
 
       # A later save does not stamp the member's value as this MC's edit, made now.
       File.rmdir!(tmp)
@@ -207,8 +207,8 @@ defmodule HalC2.SettingsSharedTest do
 
     test "a save whose records cannot be written is still made and stamped when it was",
          %{path: path, records: records, id: id} do
-      # The records are written to `settings-shared.json.tmp` first.
-      tmp = records <> ".tmp"
+      # The records are written to `settings-shared.json.hal-c2.tmp` first.
+      tmp = records <> ".hal-c2.tmp"
       File.mkdir_p!(tmp)
 
       ExUnit.CaptureLog.capture_log(fn ->

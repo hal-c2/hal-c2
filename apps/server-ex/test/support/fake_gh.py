@@ -48,7 +48,10 @@ def summaries(rule, stdin):
         r'(s\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', query
     ):
         data[alias] = {"pullRequest": rule["summaries"].get(f"{owner}/{name}#{number}")}
-    return {"data": data}
+    body = {"data": data}
+    if "errors" in rule:
+        body["errors"] = rule["errors"]
+    return body
 
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
