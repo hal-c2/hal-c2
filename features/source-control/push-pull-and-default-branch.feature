@@ -94,7 +94,7 @@ Feature: Pushing, pulling and guarding the default branch
     Then "origin/effect-atom" has the new commit
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (pushCurrentBranch: remoteName option)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: Pushing to a chosen remote publishes the branch there and tracks it
     Given "feature/tax" tracks "origin/feature/tax" and is 1 commit ahead
     And the repository also has the remote "fork"
@@ -112,6 +112,8 @@ Feature: Pushing, pulling and guarding the default branch
   # hal-c2#1887: a remote that fetches from the base repository and pushes to a fork
   # (`pushurl`) updates the same remote-tracking branch either way, so an in-sync branch
   # with no pull request yet may live on either; the fork is asked before one is opened.
+  # A branch only the base repository holds is published to the fork first: see
+  # "Create PR publishes to a separate push address" below.
   @mc @priority-high
   Scenario Outline: A pull request for an in-sync branch that pushes to a fork is opened from where the branch lives
     Given "origin" fetches from "acme/shop" and pushes to the fork "forker/shop"
@@ -121,13 +123,12 @@ Feature: Pushing, pulling and guarding the default branch
 
     Examples:
       | where                    | head               |
-      | "acme/shop" only         | feature/tax        |
       | "forker/shop" only       | forker:feature/tax |
       | both of them             | forker:feature/tax |
 
   # Upstream #36695: publish Create PR branches to split push URLs.
-  # This would change the base-only case of hal-c2#1887 above.
-  @backlog @mc @shared @priority-high
+  # This replaces the base-only case of hal-c2#1887 above.
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Create PR publishes to a separate push address
     Given the branch is level with its upstream in the fetch repository but absent from the push repository
     When the user creates a pull request
@@ -318,7 +319,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #33581: push failed for a branch tracking another local branch, and a local parent
   # with a slash in its name was lost as the branch's base.
-  @backlog @mc
+  @mc
   Scenario: Pushing a branch that tracks a local branch publishes it
     Given the branch "child" tracks the local branch "feature/base"
     When the user pushes "child"
@@ -333,14 +334,14 @@ Feature: Pushing, pulling and guarding the default branch
     Then the Git command is allowed to finish instead of being aborted at 30 seconds
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: A tracked branch honours its configured push remote
     Given "topic" tracks "origin/topic" but Git is configured to push to "fork"
     When the user pushes "topic"
     Then the commits go to "fork/topic" and the branch still tracks "origin/topic"
 
   # Upstream #24047: honor the configured push remote on tracked branches.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Push and create PR checks the configured destination
     Given "topic" matches its upstream but the configured push remote lacks the branch
     When the user pushes and creates a pull request
@@ -348,7 +349,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #35386: non-fast-forward push rejection detection matched only English Git output,
   # so users running Git in another locale saw a raw error instead of the pull-and-rebase explanation.
-  @backlog @mc
+  @mc
   Scenario: A rejected non-fast-forward push explains itself even under a translated Git locale
     Given Git runs with a non-English locale and "feature/tax" is behind its remote branch
     When the user pushes "feature/tax" and the remote rejects the non-fast-forward update
@@ -379,7 +380,7 @@ Feature: Pushing, pulling and guarding the default branch
 
   # Upstream #29619: after a remote branch was deleted and its tracking ref pruned, status still
   # reported an upstream with no divergence so Push returned "up to date" without republishing it.
-  @backlog @mc
+  @mc
   Scenario: Pushing a branch whose remote branch was deleted republishes it
     Given a local branch previously tracked a remote branch that was deleted and pruned
     When the user pushes or runs Commit & push on that branch

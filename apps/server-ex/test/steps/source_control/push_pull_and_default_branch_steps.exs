@@ -69,8 +69,9 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
     Map.put(context, :pushed, head(context.cwd))
   end
 
-  step "{string} has the new commit", %{args: ["origin/" <> branch]} = context do
-    assert bare_head(context, branch) == context.pushed
+  step "{string} has the new commit", %{args: [upstream]} = context do
+    [remote, branch] = String.split(upstream, "/", parts: 2)
+    assert bare_head(context, remote, branch) == context.pushed
     context
   end
 
@@ -215,6 +216,13 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
   # (`insteadOf`) to local bare repositories, the fork a copy of origin's.
   step "{string} fetches from {string} and pushes to the fork {string}",
        %{args: ["origin", base, fork]} = context do
+    github_fork(context, base, fork)
+  end
+
+  # `origin` names the GitHub repository `base`, and the fork `fork` sits beside
+  # it at `context.fork_url`, both rewritten (`insteadOf`) to local bare
+  # repositories, the fork a copy of origin's.
+  defp github_fork(context, base, fork) do
     fork_bare = HalC2.Test.Mc.tmp_dir(context.mc, "fork")
     World.git!(fork_bare, ["clone", "-q", "--bare", context.bare, "."])
     git(context, ["config", "url.#{context.bare}.insteadOf", "https://github.com/#{base}.git"])
@@ -241,6 +249,11 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
   end
 
   step "the user creates a pull request", context do
+    create_pull_request(context)
+  end
+
+  # Runs Create PR with no pull request open yet; `gh` creates #43.
+  defp create_pull_request(context) do
     context =
       context
       |> Shared.answering_writer()
@@ -253,13 +266,231 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
     Map.put(context, :git_events, events)
   end
 
-  step "nothing is pushed and the pull request is opened from {string}",
-       %{args: [head]} = context do
-    %{"push" => push, "pr" => pr} = result(context)
-    refute push["status"] == "pushed"
-    assert %{"status" => "created", "number" => 43} = pr
+  defp pr_created_from(context, head) do
+    assert %{"status" => "created", "number" => 43} = result(context)["pr"]
     assert [call] = World.cli_calls(context, "pr create")
     assert Enum.join(call["args"], " ") =~ "--head #{head} "
+    context
+  end
+
+  step "nothing is pushed and the pull request is opened from {string}",
+       %{args: [head]} = context do
+    refute result(context)["push"]["status"] == "pushed"
+    pr_created_from(context, head)
+  end
+
+  # --- publishing elsewhere than the upstream ------------------------------------------
+
+  step "the repository also has the remote {string}", %{args: [name]} = context do
+    add_remote(context, name)
+  end
+
+  step "the user pushes {string} to {string}", %{args: [name, remote]} = context do
+    assert git(context, ~w(branch --show-current)) == name
+    {events, context} = World.git_action(context, context.cwd, "push", %{"remoteName" => remote})
+    Map.put(context, :git_events, events)
+  end
+
+  step "the user pushes {string}", %{args: [name]} = context do
+    assert git(context, ~w(branch --show-current)) == name
+    {events, context} = World.git_action(context, context.cwd, "push")
+    Map.put(context, :git_events, events)
+  end
+
+  # Upstream #36695: `origin` fetches from acme/shop and pushes to forker/shop
+  # (`pushurl`); the branch was published before the push URL was aimed at the fork.
+  step "the branch is level with its upstream in the fetch repository but absent from the push repository",
+       context do
+    context = context |> github_fork("acme/shop", "forker/shop") |> branch("feature/tax")
+    change(context, "cart")
+    git(context, ~w(push -q -u origin HEAD))
+    git(context, ["remote", "set-url", "--push", "origin", context.fork_url])
+    assert World.git!(context.fork_bare, ~w(branch --list feature/tax)) == ""
+    Map.put(context, :pushed, head(context.cwd))
+  end
+
+  step "the branch is published to the push repository before the pull request opens", context do
+    assert %{"status" => "pushed"} = result(context)["push"]
+    assert World.git!(context.fork_bare, ~w(rev-parse refs/heads/feature/tax)) == context.pushed
+
+    phases = for %{"kind" => "phase_started", "phase" => phase} <- context.git_events, do: phase
+    assert phases == ["push", "pr"]
+    pr_created_from(context, "forker:feature/tax")
+  end
+
+  # Upstream #33581: `child` was cut from the local `feature/base` and tracks it (".").
+  step "the branch {string} tracks the local branch {string}", %{args: [name, base]} = context do
+    context = branch(context, base)
+    change(context, "base")
+    git(context, ["checkout", "-q", "--track", "-b", name, base])
+    assert git(context, ["config", "--get", "branch.#{name}.remote"]) == "."
+    change(context, "child")
+    Map.put(context, :pushed, head(context.cwd))
+  end
+
+  step "{string} is published to the remote", %{args: [name]} = context do
+    assert %{"status" => "pushed", "upstreamBranch" => upstream} = result(context)["push"]
+    assert upstream == "origin/#{name}"
+    assert bare_head(context, name) == context.pushed
+    assert git(context, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) == upstream
+    context
+  end
+
+  step "{string} stays the base that {string} is compared with and opens pull requests against",
+       %{args: [base, name]} = context do
+    assert HalC2.Git.base_branch(context.cwd, name) == base
+    assert git(context, ["config", "--get", "branch.#{name}.gh-merge-base"]) == base
+    context
+  end
+
+  # Upstream #24047: a triangular workflow, pulling from origin and pushing to a fork.
+  step "{string} tracks {string} but Git is configured to push to {string}",
+       %{args: [name, "origin/" <> name, push_remote]} = context do
+    context = context |> add_remote(push_remote) |> branch(name) |> track()
+    git(context, ["config", "branch.#{name}.pushRemote", push_remote])
+    change(context, "cart")
+
+    Map.merge(context, %{pushed: head(context.cwd), origin_before: bare_head(context, name)})
+  end
+
+  step "the commits go to {string} and the branch still tracks {string}",
+       %{args: [destination, upstream]} = context do
+    [remote, name] = String.split(destination, "/", parts: 2)
+    assert %{"status" => "pushed", "upstreamBranch" => ^destination} = result(context)["push"]
+    assert bare_head(context, remote, name) == context.pushed
+    assert bare_head(context, name) == context.origin_before
+    assert git(context, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) == upstream
+    context
+  end
+
+  # Upstream #24047: level with `origin/topic`, while `remote.pushDefault` names a
+  # fork that has never seen the branch.
+  step "{string} matches its upstream but the configured push remote lacks the branch",
+       %{args: [name]} = context do
+    context = context |> github_fork("acme/shop", "forker/shop") |> branch(name)
+    change(context, "cart")
+    context = track(context)
+    git(context, ["remote", "add", "fork", context.fork_url])
+    git(context, ~w(config remote.pushDefault fork))
+    assert World.git!(context.fork_bare, ["branch", "--list", name]) == ""
+    Map.merge(context, %{pushed: head(context.cwd), topic: name})
+  end
+
+  step "the user pushes and creates a pull request", context do
+    create_pull_request(context)
+  end
+
+  step "the new pull request uses the newly published branch on the push remote as its head",
+       context do
+    name = context.topic
+    fork_ref = "fork/#{name}"
+    assert %{"status" => "pushed", "upstreamBranch" => ^fork_ref} = result(context)["push"]
+    assert World.git!(context.fork_bare, ["rev-parse", "refs/heads/#{name}"]) == context.pushed
+
+    assert git(context, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) ==
+             "origin/#{name}"
+
+    pr_created_from(context, "forker:#{name}")
+  end
+
+  # Upstream #35386: the remote moved on with a commit this checkout has not
+  # fetched, so git rejects the push as "fetch first". The stand-in git speaks
+  # German, as a translated git does: its hints and errors are translated, the
+  # per-ref status line is not.
+  step "Git runs with a non-English locale and {string} is behind its remote branch",
+       %{args: [name]} = context do
+    context = context |> branch(name) |> track()
+    other = HalC2.Test.Mc.tmp_dir(context.mc, "other")
+    World.git!(other, ["clone", "-q", "--branch", name, context.bare, "."])
+    World.commit!(other, %{"remote.ts" => "export const remote = 1\n"}, "Remote work")
+    World.git!(other, ["push", "-q", "origin", name])
+    change(context, "local")
+
+    german = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "git-de"), "git")
+
+    File.write!(german, """
+    #!/bin/sh
+    case " $* " in
+      *" push "*)
+        err=$(mktemp)
+        git "$@" 2>"$err"
+        status=$?
+        sed -e 's/^error: failed to push some refs to/Fehler: Fehler beim Versenden einiger Referenzen nach/' \
+            -e 's/^hint: .*/Hinweis: Aktualisierungen wurden zurückgewiesen./' "$err" >&2
+        rm -f "$err"
+        exit $status;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(german, 0o755)
+    Application.put_env(:hal_c2, :git_command, german)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+    World.put_env("LANGUAGE", "de")
+    context
+  end
+
+  step "the user pushes {string} and the remote rejects the non-fast-forward update",
+       %{args: [name]} = context do
+    assert git(context, ~w(branch --show-current)) == name
+    {events, context} = World.git_action(context, context.cwd, "push")
+    Map.put(context, :git_events, events)
+  end
+
+  step "the MC recognizes the rejection and shows the pull-and-rebase explanation", context do
+    assert World.failure(context) ==
+             "The remote has commits this branch doesn't have. Pull or rebase, then push again."
+
+    context
+  end
+
+  # Upstream #29619: the branch's config still names `origin/feature/tax`, but the
+  # remote branch was deleted and its remote-tracking ref pruned.
+  defp delete_and_prune(context, name) do
+    World.git!(context.bare, ["branch", "-q", "-D", name])
+    git(context, ~w(fetch -q --prune origin))
+    assert git(context, ["config", "--get", "branch.#{name}.merge"]) == "refs/heads/#{name}"
+    context
+  end
+
+  step "a local branch previously tracked a remote branch that was deleted and pruned",
+       context do
+    context |> branch("feature/tax") |> track() |> delete_and_prune("feature/tax")
+  end
+
+  # Push first; then the remote branch is deleted and pruned again, and Commit &
+  # push runs on a new change.
+  step "the user pushes or runs Commit & push on that branch", context do
+    {pushed, context} = World.git_action(context, context.cwd, "push")
+    first = {pushed, head(context.cwd), bare_head(context, "feature/tax")}
+    context = delete_and_prune(context, "feature/tax")
+    File.write!(Path.join(context.cwd, "cart.ts"), "export const cart = 1\n")
+
+    {committed, context} =
+      World.git_action(context, context.cwd, "commit_push", %{"commitMessage" => "Add the cart"})
+
+    second = {committed, head(context.cwd), bare_head(context, "feature/tax")}
+    Map.put(context, :republished, [first, second])
+  end
+
+  step "HAL-C2 treats the gone remote tracking branch as unpublished and pushes it to its configured remote again",
+       context do
+    for {events, local, remote} <- context.republished do
+      push = result(Map.put(context, :git_events, events))["push"]
+
+      assert %{
+               "status" => "pushed",
+               "setUpstream" => true,
+               "upstreamBranch" => "origin/feature/tax"
+             } =
+               push
+
+      assert remote == local
+    end
+
+    assert git(context, ~w(rev-parse --abbrev-ref --symbolic-full-name @{upstream})) ==
+             "origin/feature/tax"
+
     context
   end
 
