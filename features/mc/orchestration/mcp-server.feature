@@ -178,6 +178,19 @@ Feature: The HAL-C2 MCP server agents receive
     And it carries code "thread_not_found" with a message
 
   @mc
+  Scenario: A request the MC fails on is answered with a request id to report
+    When the agent of "caller" calls a tool without naming it
+    Then the tool result is marked as an error
+    And it carries code "internal_error" with a message
+    And the message names the request id it carries
+
+  @mc
+  Scenario: Text that is not UTF-8 in an answer is replaced, not a failed request
+    Given the last check of provider "codex" failed with a message that is not UTF-8
+    When the agent of "caller" asks for the orchestrator capabilities
+    Then "codex" is constrained by that message with its bad bytes replaced
+
+  @mc
   Scenario: The capabilities an agent is told are small enough to read
     Given provider "codex" offers 600 models, each with its own option descriptors
     When the agent of "caller" asks for the orchestrator capabilities
