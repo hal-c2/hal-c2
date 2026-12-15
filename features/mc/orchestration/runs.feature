@@ -775,8 +775,9 @@ Feature: Runs and turns
     When the turn completes while the MC cannot record it, until storage recovers
     Then the run is failed while the subagent, its item on the turn and the work in its own thread run on
 
-  @backlog @mc
+  @mc
   Scenario Outline: Only a bare compact command compacts the conversation
+    Given "t1" has completed one run
     When the user sends <message> to "t1"
     Then <outcome>
 
