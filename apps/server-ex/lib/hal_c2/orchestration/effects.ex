@@ -12,9 +12,12 @@ defmodule HalC2.Orchestration.Effects do
   neither waits for nor delays the thread's provider work — while other
   threads proceed. A failing effect is tried five times in all, waiting
   100ms, then doubling, never more than 30s, and is then recorded as failed
-  with its error. `run_now/5` effects answer their caller when they finish,
-  which is how dispatch keeps its replies; `enqueue/4` effects run in the
-  background.
+  with its error. A stop (`provider-turn.interrupt`) whose try has not
+  answered in 30 seconds gives up that try, so a provider that never answers
+  a stop holds its thread's lane for a bounded time, not forever: a timed out
+  stop has reached nothing that later work waits on. `run_now/5` effects
+  answer their caller when they finish, which is how dispatch keeps its
+  replies; `enqueue/4` effects run in the background.
 
   When the server process ends, unfinished work tied to the old provider
   process (a turn start, interrupt, steer or restart, an answer) is cancelled
@@ -42,6 +45,8 @@ defmodule HalC2.Orchestration.Effects do
   @max_attempts 5
   @base_delay_ms 100
   @max_delay_ms 30_000
+  # How long one try of an effect type may run before it gives up (hal-c2#2430).
+  @attempt_limits %{"provider-turn.interrupt" => 30_000}
   # How much of a thread's settled failure history a boot keeps.
   @kept_terminal 100
   @terminal_ttl_ms 7 * 24 * 60 * 60 * 1000
@@ -59,6 +64,9 @@ defmodule HalC2.Orchestration.Effects do
 
   @doc "The wait before try `attempt + 1`: 100ms doubling, capped at 30s."
   def delay(attempt), do: min(@base_delay_ms * 2 ** (attempt - 1), @max_delay_ms)
+
+  @doc "How long one try of an effect of `type` may run, in milliseconds; `nil` for no limit."
+  def attempt_limit(type), do: @attempt_limits[type]
 
   # The worker records effects in the store as it takes them, so its calls wait as
   # long as the store's writes do (hal-c2/hal-c2#644).
@@ -207,6 +215,16 @@ defmodule HalC2.Orchestration.Effects do
     end
   end
 
+  # The worker's clock: `message` reaches it after `ms`. Tests replace it with
+  # `{module, function, args}`, called with `ms` and `message` in the worker, to see
+  # what it waits for and to let the time pass at once.
+  defp after_ms(ms, message) do
+    case Application.get_env(:hal_c2, :effects_timer) do
+      {m, f, a} -> apply(m, f, a ++ [ms, message])
+      nil -> Process.send_after(self(), message, ms)
+    end
+  end
+
   defp persist(record) do
     if Process.whereis(HalC2.Store) do
       HalC2.Store.put_meta(
@@ -333,10 +351,29 @@ defmodule HalC2.Orchestration.Effects do
   end
 
   @impl true
-  def handle_info({:effect_result, effect_id, result}, state) do
+  # A try's answer, or its time running out, counts only for the try still running:
+  # a try that timed out may have answered on its way down.
+  def handle_info({:effect_result, effect_id, attempt, result}, state) do
     case state.effects[effect_id] do
-      nil -> {:noreply, state}
-      effect -> {:noreply, settle(state, effect, result)}
+      %{pid: pid, record: %{"attempts" => ^attempt}} = effect when pid != nil ->
+        {:noreply, settle(state, effect, result)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:attempt_timeout, effect_id, attempt}, state) do
+    case state.effects[effect_id] do
+      %{pid: pid, record: %{"attempts" => ^attempt} = record} = effect when pid != nil ->
+        Process.exit(pid, :kill)
+        Process.demonitor(effect.ref, [:flush])
+        seconds = div(attempt_limit(record["type"]), 1000)
+        message = "The effect gave up after #{seconds} seconds without an answer."
+        {:noreply, settle(state, %{effect | pid: nil, ref: nil}, {:retry, message})}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
@@ -437,14 +474,20 @@ defmodule HalC2.Orchestration.Effects do
     # Linked, so an effect dies with its worker instead of outliving a
     # restart that would sweep its record as if it had ended; monitored, so
     # its own end is reported whichever way it goes.
+    attempt = record["attempts"]
+
     {pid, ref} =
       :erlang.spawn_opt(
         fn ->
           Process.put(:hal_c2_effect_key, key)
-          send(worker, {:effect_result, record["id"], execute(record, payload, will_retry)})
+          result = execute(record, payload, will_retry)
+          send(worker, {:effect_result, record["id"], attempt, result})
         end,
         [:link, :monitor]
       )
+
+    if limit = attempt_limit(record["type"]),
+      do: after_ms(limit, {:attempt_timeout, record["id"], attempt})
 
     effect = %{effect | record: record, pid: pid, ref: ref}
     put_in(state, [Access.key(:effects), record["id"]], effect)
@@ -468,7 +511,7 @@ defmodule HalC2.Orchestration.Effects do
               "updatedAt" => Entities.now()
           })
 
-        Process.send_after(self(), {:retry, record["id"]}, wait)
+        after_ms(wait, {:retry, record["id"]})
         if effect.ref, do: Process.demonitor(effect.ref, [:flush])
         effect = %{effect | record: record, pid: nil, ref: nil}
         put_in(state, [Access.key(:effects), record["id"]], effect)

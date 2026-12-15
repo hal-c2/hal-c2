@@ -199,6 +199,149 @@ defmodule HalC2.EffectsPropTest do
     end
   end
 
+  # A stop whose provider never answers (hal-c2#2430). Each stop hangs on its first
+  # `hangs` tries; the worker's clock is the test's, which fires a try's time limit
+  # once that try hangs and lets every retry wait pass at once. A try that hangs gives
+  # up at 30 seconds and is retried; five that hang fail the stop; one that answers
+  # ends it. A restart while a stop hangs cancels it, as it does all provider-bound
+  # work. Whichever way a stop ends, its lane runs what queued behind it, and a time
+  # limit that fires after its try answered changes nothing.
+  property "a stop that hangs gives up each try at its limit and frees its lane",
+    numtests: HalC2.Prop.numtests(25) do
+    forall stops <-
+             list(
+               {oneof(Enum.map(@threads, &exactly/1)), oneof([integer(0, 5), exactly(:restart)])}
+             ) do
+      trap_exit do
+        _home = services()
+        Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hang, [self()]})
+        Application.put_env(:hal_c2, :effects_timer, {__MODULE__, :clock, [self()]})
+
+        ok =
+          Enum.all?(stops, fn {thread, hangs} ->
+            (stop(thread, hangs) and lane_free?(thread))
+            |> when_fail(IO.puts("stop #{inspect({thread, hangs})} failed"))
+          end)
+
+        Application.delete_env(:hal_c2, :effects_hook)
+        Application.delete_env(:hal_c2, :effects_timer)
+        HalC2.Prop.stop_services()
+        ok
+      end
+    end
+  end
+
+  @doc false
+  def hang(test, :execute, %{"type" => "provider-turn.interrupt"} = record) do
+    if record["attempts"] <= hangs(record["args"]["hangs"]) do
+      send(test, {:hung, record["id"], record["attempts"]})
+      Process.sleep(:infinity)
+    end
+
+    :ok
+  end
+
+  def hang(test, :execute, record), do: send(test, {:executed, record["id"]})
+
+  defp hangs(:restart), do: 5
+  defp hangs(n), do: n
+
+  @doc false
+  def clock(_test, _ms, {:retry, _} = message), do: send(self(), message)
+  def clock(test, ms, message), do: send(test, {:timer, ms, message, self()})
+
+  defp stop(thread, hangs) do
+    test = self()
+    ref = make_ref()
+
+    spawn(fn ->
+      args = %{"runId" => "run-x", "hangs" => hangs}
+
+      result =
+        try do
+          Effects.run_now(thread, "provider-turn.interrupt", args, nil)
+        catch
+          :exit, reason -> {:exit, reason}
+        end
+
+      send(test, {:stopped, ref, result})
+    end)
+
+    {limits, result} = drive(ref, hangs, [])
+    fire_stale_timers()
+    # Through the worker, so a restarted one has swept before records are read.
+    :ok = Effects.drain(nil, 30_000)
+    records = Effects.effects(thread)
+    failed = Enum.filter(records, &(&1["status"] == "failed"))
+    cancelled = Enum.filter(records, &(&1["status"] == "cancelled"))
+    Enum.each(records, &HalC2.Store.delete_meta("effect:#{thread}:#{&1["id"]}"))
+
+    case hangs do
+      :restart ->
+        match?({:exit, _}, result) and
+          match?([%{"error" => @process_ended, "attempts" => 1}], cancelled)
+
+      5 ->
+        limits == List.duplicate(30_000, 5) and
+          match?({:error, "The effect gave up after 30 seconds" <> _}, result) and
+          match?(
+            [%{"attempts" => 5, "error" => "The effect gave up after 30 seconds" <> _}],
+            failed
+          )
+
+      n ->
+        limits == List.duplicate(30_000, n) and failed == [] and cancelled == [] and
+          not match?({:error, _}, result)
+    end
+  end
+
+  # Fires the time limit of each try that hangs, or restarts the worker under the first
+  # one, until the stop answers; returns the limits fired and the stop's answer.
+  defp drive(ref, hangs, limits) do
+    receive do
+      {:hung, id, attempt} when hangs == :restart ->
+        receive do: ({:timer, _, {:attempt_timeout, ^id, ^attempt}, _} -> :ok)
+        sup = Process.get({HalC2.Prop, :services})
+        :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
+        {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
+        drive(ref, hangs, limits)
+
+      {:hung, id, attempt} ->
+        receive do
+          {:timer, ms, {:attempt_timeout, ^id, ^attempt} = message, worker} ->
+            send(worker, message)
+            drive(ref, hangs, [ms | limits])
+        end
+
+      {:stopped, ^ref, result} ->
+        {Enum.reverse(limits), result}
+    after
+      30_000 -> raise "the stop neither hung nor answered"
+    end
+  end
+
+  # A limit that fires after its try answered (or after a restart) finds nothing to do.
+  defp fire_stale_timers do
+    receive do
+      {:timer, _ms, message, _worker} ->
+        if worker = Process.whereis(Effects), do: send(worker, message)
+        fire_stale_timers()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp lane_free?(thread) do
+    {:ok, id} = Effects.enqueue(thread, "terminal.cleanup", %{})
+    :ok = Effects.drain(nil, 30_000)
+
+    receive do
+      {:executed, ^id} -> true
+    after
+      0 -> false
+    end
+  end
+
   # Archive closes the thread's terminals, and a thread unarchived may open them
   # again under the same ids. Provider work held on the thread for the whole case
   # puts anything queued behind it last: a terminal is running exactly while the
