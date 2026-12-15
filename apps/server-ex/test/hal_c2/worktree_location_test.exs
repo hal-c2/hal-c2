@@ -12,11 +12,13 @@ defmodule HalC2.WorktreeLocationTest do
 
     test "an absolute folder, or one under the user's home, is used as written" do
       assert WorktreeLocation.resolve("/mnt/external/wt/") == {:ok, "/mnt/external/wt"}
-      assert WorktreeLocation.resolve("~/worktrees") == {:ok, Path.expand("~/worktrees")}
+
+      assert WorktreeLocation.resolve("~/worktrees") ==
+               {:ok, Path.join(System.user_home!(), "worktrees")}
     end
 
     test "a path this machine cannot use names the setting" do
-      for setting <- ["D:\\worktrees", "worktrees", "./wt", "/"] do
+      for setting <- ["D:\\worktrees", "worktrees", "./wt", "/", "~bob/wt"] do
         assert {:error, detail} = WorktreeLocation.resolve(setting)
         assert detail =~ ~s(The worktree location "#{setting}")
         assert detail =~ "Settings → Storage"

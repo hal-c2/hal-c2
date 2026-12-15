@@ -23,7 +23,8 @@ defmodule HalC2.WorktreeLocation do
 
   def resolve(setting) when is_binary(setting) do
     trimmed = String.trim(setting)
-    expanded = if String.starts_with?(trimmed, "~"), do: Path.expand(trimmed), else: trimmed
+    # `~` and `~/` are the user's home; `~name` stays relative, so it is refused.
+    expanded = HalC2.Paths.expand_home(trimmed, System.user_home!())
 
     cond do
       trimmed == "" -> {:ok, default()}
