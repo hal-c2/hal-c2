@@ -290,6 +290,39 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "message.dispatch", "messageId" => "import:" <> _ = id}),
     do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
 
+  # Resume on a stopped run (`manualContinuationOfRunId`, Upstream #36526) continues it
+  # without a new message from the user. A request its provider never accepted (no
+  # provider turn began for it, nor for the runs resuming it) is sent again, shown as
+  # the thread resuming. The MC's providers have no native continuation of a turn they
+  # did take, so that is refused, saying to send a message, and nothing is added.
+  def dispatch(%{"type" => "message.dispatch", "manualContinuationOfRunId" => run_id} = command)
+      when is_binary(run_id) do
+    state = HalC2.Streams.state(command["threadId"])
+
+    case unsent_request(state, run_id, MapSet.new()) do
+      %{} = message ->
+        command
+        |> Map.merge(Map.take(message, ~w(text attachments context)))
+        |> Map.put("notification", %{
+          "source" => %{"kind" => "system"},
+          "outcome" => "updated",
+          "summary" => "Resumed thread"
+        })
+        |> Map.put("resumedRunId", run_id)
+        |> Map.delete("manualContinuationOfRunId")
+        |> dispatch()
+
+      :unknown ->
+        {:error, "Run #{run_id} is not in this thread."}
+
+      :active ->
+        {:error, "Run #{run_id} has not stopped."}
+
+      :accepted ->
+        {:error, "This provider cannot resume without a new message. Send a message to continue."}
+    end
+  end
+
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
     # The message's id from here on, so what follows its send finds the message.
     command =
@@ -1884,6 +1917,27 @@ defmodule HalC2.Orchestration do
             })
         end
     end
+  end
+
+  # A start whose failure the store could not record either (locked, full) is tried
+  # again (`HalC2.Orchestration.Effects`); after the last try its end waits in memory
+  # until the store takes it (`TurnWatch.unrecorded/3`), so the run leaves "starting"
+  # and the thread takes its next message once storage recovers (Upstream #14424).
+  # The end recorded is the first one tried (`TurnWatch.ending/2`).
+  defp start_or_hand_over(thread_id, turn, will_retry) do
+    begin_turn_now(thread_id, turn)
+    :ok
+  catch
+    kind, reason ->
+      unless will_retry,
+        do:
+          HalC2.Orchestration.TurnWatch.unrecorded(thread_id, turn.ids.run, %{
+            at: Entities.now(),
+            failure: start_failure(turn, kind, reason),
+            provider_turn: nil
+          })
+
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   # The agent sandbox the turn's project asks for (`HalC2.AgentSandbox`), as
@@ -3544,8 +3598,7 @@ defmodule HalC2.Orchestration do
         run = StreamState.get(HalC2.Streams.state(thread_id), "run")[args["runId"]]
 
         if payload != nil and run != nil and run["status"] in @active_statuses do
-          begin_turn_now(thread_id, payload)
-          :ok
+          start_or_hand_over(thread_id, payload, will_retry)
         else
           :ok
         end
@@ -4199,8 +4252,46 @@ defmodule HalC2.Orchestration do
         "delegatedCompletion",
         "providerWake",
         "notification",
+        "resumedRunId",
         "usageLimitContinuationOfRunId"
       ])
+    )
+  end
+
+  # The request of stopped run `run_id` its provider never accepted, following the runs
+  # that resumed it back to the first (`resumedRunId` on their messages): `:accepted`
+  # once a provider turn began for one, `:unknown` for no such run.
+  defp unsent_request(state, run_id, seen) do
+    run = StreamState.get(state, "run")[run_id]
+    message = run && StreamState.get(state, "message")[run["userMessageId"]]
+
+    cond do
+      message == nil ->
+        :unknown
+
+      run["status"] in ["queued" | @active_statuses] ->
+        :active
+
+      MapSet.member?(seen, run_id) or accepted?(state, run_id) ->
+        :accepted
+
+      is_binary(message["resumedRunId"]) ->
+        unsent_request(state, message["resumedRunId"], MapSet.put(seen, run_id))
+
+      true ->
+        message
+    end
+  end
+
+  defp accepted?(state, run_id) do
+    attempts =
+      for %{"runId" => ^run_id, "id" => id} <- StreamState.list(state, "run-attempt"),
+          into: MapSet.new(),
+          do: id
+
+    Enum.any?(
+      StreamState.list(state, "provider-turn"),
+      &MapSet.member?(attempts, &1["runAttemptId"])
     )
   end
 

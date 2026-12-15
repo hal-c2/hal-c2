@@ -872,6 +872,17 @@ defmodule HalC2.Orchestration.TurnWriter do
     StreamState.get(HalC2.Streams.state(thread_id), "turn-item")[request] != nil
   end
 
+  @doc """
+  The `startedAt` of run `run_id` starting `at`: a steer that restarted the turn goes on
+  with the clock of the run it cut off, so the turn's elapsed time counts from when it
+  first started (Upstream #31640). The runtimes that mark their own runs started use it.
+  """
+  def run_clock(stream, run_id, at) do
+    Enum.find_value(StreamState.list(stream, "run"), at, fn run ->
+      run["steeredByRunId"] == run_id && run["startedAt"]
+    end)
+  end
+
   defp mark_started(state) do
     %{turn: turn} = state
     ids = turn.ids
@@ -900,7 +911,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{"status" => "running", "startedAt" => run_clock(stream, ids.run, at)})
         ),
         Orchestration.upsert(
           stream,
@@ -1211,21 +1222,39 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp unmark(thread, _ids), do: thread
 
-  # A run that left the queue and failed before its provider turn began (the runtime's
-  # `start_failure/2`): the timeline says the queued message's provider could not start.
+  # A run that failed before its provider turn began (the runtime's `start_failure/2`,
+  # or a runtime that went while starting it): the timeline says the turn failed to
+  # start, or for a run that left the queue, that the queued message's provider could
+  # not start.
   defp queued_start_failure(stream, ids, "failed", failure) when is_binary(failure) do
     began = StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil
+    starting = (StreamState.get(stream, "run")[ids.run] || %{})["status"] == "starting"
     message = Map.get(ids, :message)
     item = message && StreamState.get(stream, "turn-item")["turn-item:user:#{message}"]
 
-    if not began and is_map(item) and item["inputIntent"] == "queued_turn",
-      do: %{
-        "class" => "provider_error",
-        "code" => "queued_start_failed",
-        "message" => failure,
-        "retryable" => false
-      },
-      else: failure
+    cond do
+      began ->
+        failure
+
+      is_map(item) and item["inputIntent"] == "queued_turn" ->
+        %{
+          "class" => "provider_error",
+          "code" => "queued_start_failed",
+          "message" => failure,
+          "retryable" => false
+        }
+
+      starting ->
+        %{
+          "class" => "provider_error",
+          "code" => "turn_start_failed",
+          "message" => failure,
+          "retryable" => true
+        }
+
+      true ->
+        failure
+    end
   end
 
   defp queued_start_failure(_stream, _ids, _status, failure), do: failure
@@ -1808,6 +1837,7 @@ defmodule HalC2.Orchestration.TurnWriter do
             cond do
               failure["class"] == "usage_limit" -> "Usage limit reached"
               failure["code"] == "queued_start_failed" -> "Queued provider could not start"
+              failure["code"] == "turn_start_failed" -> "Turn failed to start"
               failure["code"] == "provider_turned_off" -> "Provider turned off"
               failure["code"] == "compact_empty_thread" -> "Cannot compact an empty thread"
               failure["code"] == "compact_before_handoff" -> "Nothing to compact yet"

@@ -10,7 +10,9 @@ defmodule HalC2.TurnWatchPropTest do
   crashing or stopping, at any point: while its run runs, while its end waits on the
   store, while a try at recording it runs, and after that try recorded the run but
   before TurnWatch heard its answer, with the next run started on a new runtime in
-  between.
+  between. A turn start can also fail its last try with nothing recorded, the run
+  still starting and no runtime claiming it, which hands the run's end to TurnWatch
+  (`fail_start/0`).
 
   The promise: a run is driven while its runtime lives and claims it, and while its
   end waits on the store; TurnWatch monitors exactly the runtimes of the runs it
@@ -20,7 +22,9 @@ defmodule HalC2.TurnWatchPropTest do
   drove a run, or went, by any exit, before the run's end recorded, takes the work it
   kept running with it: that of its run and of the instance's earlier runs, but never
   a later run's, and never a delegated task. A runtime that stops with no run of its
-  own left alone changes nothing.
+  own left alone changes nothing. A start that failed leaves its run starting until its
+  end records, and then the run has failed with one "Turn failed to start" in the
+  thread (#14424, #36635).
 
   A provider subagent's work runs in a thread of its own. A Stop of a run whose
   runtime crashed can race TurnWatch's end of it (`stop_crashed/0`): the end that
@@ -154,6 +158,7 @@ defmodule HalC2.TurnWatchPropTest do
           do: [{3, {:call, __MODULE__, :start_run, []}}],
           else: []
         ) ++
+        if(active(state) == nil, do: [{1, {:call, __MODULE__, :fail_start, []}}], else: []) ++
         case driving do
           :running ->
             if(state.refusing,
@@ -229,6 +234,8 @@ defmodule HalC2.TurnWatchPropTest do
   def precondition(state, {:call, _, :start_run, []}),
     do: active(state) == nil and not state.refusing
 
+  def precondition(state, {:call, _, :fail_start, []}), do: active(state) == nil
+
   def precondition(state, {:call, _, cmd, _}) when cmd in [:add_work, :complete, :stop_crashed],
     do: not state.refusing and driving(state) == :running
 
@@ -277,6 +284,14 @@ defmodule HalC2.TurnWatchPropTest do
         runtimes: runtimes,
         claimed: MapSet.put(state.claimed, ordinal)
     }
+  end
+
+  # The start's end waits on the store, held by no runtime.
+  def next_state(state, _result, {:call, _, :fail_start, []}) do
+    ordinal = map_size(state.runs) + 1
+    run = %{status: :held, runtime: nil, lost: false, ended: MapSet.new(), starting: true}
+    state = put_in(state.runs[ordinal], run)
+    if state.refusing, do: state, else: recorded(state, ordinal)
   end
 
   def next_state(state, _result, {:call, _, :add_work, [kind]}) do
@@ -413,9 +428,20 @@ defmodule HalC2.TurnWatchPropTest do
   defp expected(state) do
     runs =
       Map.new(state.runs, fn {ordinal, run} ->
-        status = if run.status == :held, do: "running", else: Atom.to_string(run.status)
+        status =
+          cond do
+            run.status == :held and Map.get(run, :starting, false) -> "starting"
+            run.status == :held -> "running"
+            true -> Atom.to_string(run.status)
+          end
+
         {run_id(ordinal), status}
       end)
+
+    start_failures =
+      for {ordinal, %{status: :failed, starting: true}} <- state.runs,
+          into: %{},
+          do: {run_id(ordinal), 1}
 
     entities =
       for {id, piece} <- state.work,
@@ -435,7 +461,8 @@ defmodule HalC2.TurnWatchPropTest do
       entities: entities,
       driven: driven,
       claimed: claimed,
-      monitors: MapSet.size(claimed)
+      monitors: MapSet.size(claimed),
+      start_failures: start_failures
     }
   end
 
@@ -475,6 +502,25 @@ defmodule HalC2.TurnWatchPropTest do
   def start_run do
     ordinal = new_run()
     :ok = runtime() |> ask(fn -> TurnWatch.claim(@tid, run_id(ordinal)) end) |> answer()
+    observe()
+  end
+
+  # A turn start failed its last try with nothing recorded, the store perhaps refusing
+  # (its run is seeded past the refusal): the effects worker hands the end of the run,
+  # still starting, to TurnWatch (`Orchestration.start_or_hand_over/3`).
+  def fail_start do
+    hook = Application.get_env(:hal_c2, :store_hook)
+    Application.delete_env(:hal_c2, :store_hook)
+    ordinal = new_run("starting")
+    if hook, do: Application.put_env(:hal_c2, :store_hook, hook)
+
+    TurnWatch.unrecorded(@tid, run_id(ordinal), %{
+      at: Entities.now(),
+      failure: TurnWriter.start_failure(nil, :closed),
+      provider_turn: nil
+    })
+
+    drain()
     observe()
   end
 
@@ -727,11 +773,11 @@ defmodule HalC2.TurnWatchPropTest do
 
   defp run_id(ordinal), do: "run-#{ordinal}"
 
-  defp run(ordinal),
+  defp run(ordinal, status),
     do: %{
       "id" => run_id(ordinal),
       "threadId" => @tid,
-      "status" => "running",
+      "status" => status,
       "ordinal" => ordinal,
       "providerInstanceId" => @instance,
       "rootNodeId" => "node-root-#{ordinal}"
@@ -821,11 +867,11 @@ defmodule HalC2.TurnWatchPropTest do
   defp child_id(id), do: "child-#{id}"
   defp child_item(id), do: "child-item-#{id}"
 
-  # The next run, created running.
-  defp new_run do
+  # The next run, created running or starting.
+  defp new_run(status \\ "running") do
     ordinal = latest() + 1
     Process.put({__MODULE__, :runs}, ordinal)
-    seed([Orchestration.create("run", run_id(ordinal), run(ordinal))])
+    seed([Orchestration.create("run", run_id(ordinal), run(ordinal, status))])
     ordinal
   end
 
@@ -853,15 +899,23 @@ defmodule HalC2.TurnWatchPropTest do
     entities =
       for kind <- ~w(subagent node turn-item),
           {id, entity} <- StreamState.get(stream, kind),
+          entity["type"] != "error",
           into: %{},
           do: {{kind, id}, entity["status"]}
+
+    start_failures =
+      stream
+      |> StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "error" and &1["title"] == "Turn failed to start"))
+      |> Enum.frequencies_by(& &1["runId"])
 
     %{
       runs: runs,
       entities: entities,
       driven: Map.new(runs, fn {id, _} -> {id, TurnWatch.driven?(id)} end),
       claimed: MapSet.new(Map.keys(claims)),
-      monitors: length(monitors)
+      monitors: length(monitors),
+      start_failures: start_failures
     }
   end
 

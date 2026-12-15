@@ -57,8 +57,14 @@ defmodule HalC2.Orchestration.Effects do
   @doc "Whether an effect type is tied to the provider process that was running when it was recorded."
   def process_bound?(type), do: type in @process_bound
 
-  @doc "The wait before try `attempt + 1`: 100ms doubling, capped at 30s."
-  def delay(attempt), do: min(@base_delay_ms * 2 ** (attempt - 1), @max_delay_ms)
+  @doc """
+  The wait before try `attempt + 1`: 100ms (`:effect_retry_ms`, for tests) doubling,
+  capped at 30s.
+  """
+  def delay(attempt) do
+    base = Application.get_env(:hal_c2, :effect_retry_ms, @base_delay_ms)
+    min(base * 2 ** (attempt - 1), @max_delay_ms)
+  end
 
   # The worker records effects in the store as it takes them, so its calls wait as
   # long as the store's writes do (hal-c2/hal-c2#644).
