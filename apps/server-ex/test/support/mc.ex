@@ -3112,6 +3112,18 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
+  The MCP servers in a Codex thread's `config`, by name: Codex takes them as
+  `mcp_servers.<name>` keys, which merge into the servers its own config has.
+  """
+  def codex_mcp_servers(config) when is_map(config) do
+    for {"mcp_servers." <> name, server} <- config,
+        into: Map.get(config, "mcp_servers") || %{},
+        do: {name, server}
+  end
+
+  def codex_mcp_servers(_config), do: %{}
+
+  @doc """
   Each thread/start and thread/resume the fake Codex CLI got in this scenario,
   oldest first, as `%{"method" => ..., "params" => ...}`.
   """

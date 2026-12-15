@@ -167,6 +167,24 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  @doc """
+  HAL-C2 is about to stop the command `item` (Codex's `CODEX_TOOL_CALL_ID`) the thread
+  left running: its end is then not a crash to wake Codex about. Call it before the
+  signal, so the mark is in place when Codex reports the command's end.
+  """
+  @spec stopping(String.t(), String.t()) :: :ok
+  def stopping(thread_id, item) do
+    case Registry.lookup(HalC2.Codex.Registry, thread_id) do
+      [{pid, _}] ->
+        Orchestration.session_call(fn -> GenServer.call(pid, {:stopping, item}, 5_000) end, :ok)
+
+      [] ->
+        :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
+
   @doc "Drops the last `drop` turns of the thread's Codex conversation (`thread/rollback`)."
   @spec rollback(String.t(), map) :: {:ok, map} | {:error, String.t()}
   def rollback(thread_id, plan),
@@ -492,6 +510,11 @@ defmodule HalC2.Codex.ThreadRuntime do
     Process.send_after(self(), {:interrupt_deadline, turn_id}, deadline)
     {:reply, :ok, %{state | interrupting: turn_id, stopped: true}}
   end
+
+  def handle_call({:stopping, native}, _from, state) when is_map_key(state.background, native),
+    do: {:reply, :ok, put_in(state.background[native][:stopped], true)}
+
+  def handle_call({:stopping, _native}, _from, state), do: {:reply, :ok, state}
 
   # Between turns, stopping the thread stops the commands it left running.
   def handle_call(:interrupt, _from, %{turn: nil} = state) when state.background != %{} do
@@ -1727,6 +1750,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     params =
       thread_params(state, turn)
       |> Map.put("threadId", source)
+      # The copy's history is never read here, and a long one would not fit in one line.
+      |> Map.put("excludeTurns", true)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
       |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
 
@@ -1910,27 +1935,30 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  @mcp_startup_grace_ms 10_000
+
+  # The waiting tools a model runs as tools of their own: inside Code Mode or a deferred
+  # tool search it would poll a script around a call that blocks for an hour.
+  @direct_tools ["hal_c2_thread_wait", "delegate_task"]
+
   # Codex's own config for the thread: HAL-C2's MCP server when allowed, the
   # user's own connectors (`HalC2.Mcp.Connectors`) beside it, and its subagent
   # tools off when the user keeps agents to HAL-C2's workers (`nativeSubagents`).
+  #
+  # Codex applies each key as a `-c` override over its config files and launch
+  # arguments: a nested table replaces the one before it, a dotted key merges into
+  # it. So servers and the shell environment go in as dotted keys, and the servers
+  # and shell variables the user gave Codex stay.
   defp config(state, turn) do
-    hal_c2 =
-      case mcp(state, turn) do
-        nil ->
-          %{}
+    servers =
+      mcp_connectors(state, turn)
+      |> HalC2.Mcp.Connectors.codex()
+      |> Map.merge(hal_c2_servers(mcp(state, turn)))
+      |> Map.new(fn {name, server} -> {"mcp_servers." <> name, server} end)
 
-        mcp ->
-          %{
-            "hal-c2" => %{
-              "url" => mcp.url,
-              "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
-              "http_headers" => %{"Authorization" => mcp.authorization}
-            }
-          }
-      end
-
-    servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
-    mcp = if servers == %{}, do: %{}, else: %{"mcp_servers" => servers}
+    # A new thread's first turn waits this long for MCP servers still starting, the
+    # user's own config's included, rather than going ahead without their tools.
+    servers = Map.put(servers, "mcp_optional_startup_grace_ms", @mcp_startup_grace_ms)
 
     features =
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
@@ -1942,8 +1970,39 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: %{},
         else: %{"projects" => %{turn.cwd => %{"trust_level" => "untrusted"}}}
 
-    config = mcp |> Map.merge(toggles) |> Map.merge(trust)
+    config =
+      servers
+      |> Map.merge(toggles)
+      |> Map.merge(trust)
+      |> Map.put("shell_environment_policy.set.HAL_C2_THREAD_ID", state.thread_id)
+
     if features == %{}, do: config, else: Map.put(config, "features", features)
+  end
+
+  # HAL-C2's MCP server, as two: the waiting tools on `hal-c2-direct`, kept out of Code
+  # Mode and tool search, and every other tool on `hal-c2`. A sandboxed review's report
+  # broker has no waiting tools and stays one server.
+  defp hal_c2_servers(nil), do: %{}
+
+  defp hal_c2_servers(mcp) do
+    server = %{
+      "url" => mcp.url,
+      "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
+      "http_headers" => %{"Authorization" => mcp.authorization}
+    }
+
+    if Map.get(mcp, :report) do
+      %{"hal-c2" => server}
+    else
+      %{
+        "hal-c2" => Map.put(server, "disabled_tools", @direct_tools),
+        "hal-c2-direct" =>
+          Map.merge(server, %{
+            "enabled_tools" => @direct_tools,
+            "omit_tools_from" => ["code_mode", "deferred"]
+          })
+      }
+    end
   end
 
   # The capabilities plugins turned off for the conversation (`HalC2.Orchestration.RunShape`),
@@ -2000,7 +2059,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       "approvalPolicy" => approval,
       "approvalsReviewer" => reviewer,
       "sandboxPolicy" => %{"type" => sandbox},
-      "summary" => "detailed",
+      "summary" => reasoning_summary(state, turn.cwd),
       # Always explicit: Codex keeps the last collaboration mode on a resumed thread.
       # No `developer_instructions`: Codex brings its own text for the mode (a model
       # catalog's over its bundled one), so a default turn always leaves plan mode.
@@ -2029,6 +2088,27 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:error, reason} ->
         {:error, reason, state}
     end
+  end
+
+  # The reasoning summaries a turn asks for: the workspace's `model_reasoning_summary`,
+  # else "auto". `turn/start` overrides Codex's config, and some providers (Amazon
+  # Bedrock) reject "detailed", so the user's choice is passed through.
+  defp reasoning_summary(state, cwd) do
+    case Connection.call(
+           state.conn,
+           "config/read",
+           %{"cwd" => cwd, "includeLayers" => false},
+           3_000
+         ) do
+      {:ok, %{"config" => %{"model_reasoning_summary" => summary}}}
+      when is_binary(summary) and summary != "" ->
+        summary
+
+      _ ->
+        "auto"
+    end
+  catch
+    :exit, _ -> "auto"
   end
 
   # HAL-C2's instructions for a default turn with the `hal-c2` server
@@ -2093,6 +2173,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp restore_context(_state), do: :ok
+
+  defp restore_now(state) do
+    restore_context(state)
+    Map.delete(state, :context_lost)
+  end
 
   # --- MCP apps (`HalC2.Codex.McpApps`) -----------------------------------------
 
@@ -2734,7 +2819,9 @@ defmodule HalC2.Codex.ThreadRuntime do
          %{"threadId" => thread, "item" => %{"type" => "contextCompaction"} = item},
          %{native_thread_id: thread} = state
        ) do
-    restore_context(state)
+    # Context put back into the running turn fills it again, and Codex compacts again,
+    # without end: it goes back once the turn has ended (`turn/completed`).
+    state = if state.turn, do: Map.put(state, :context_lost, true), else: restore_now(state)
     complete_item(flush(state), item)
   end
 
@@ -2796,6 +2883,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        do: state
 
   defp notification("turn/completed", %{"turn" => turn}, state) do
+    state = if Map.get(state, :context_lost), do: restore_now(state), else: state
+
     status =
       if turn["status"] in ["completed", "interrupted", "failed"],
         do: turn["status"],
@@ -3590,8 +3679,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   # set that this one leaves unpicked is set back: the tier to none (Standard, which
   # "default" also names), the effort to the model's default. Unpicked from the start,
   # neither is named, and Codex runs on its own config.
+  defp options_picked(turn), do: Map.get(turn, :options, %{})
+
   defp selected_options(state, turn) do
-    options = Map.get(turn, :options, %{})
+    options = options_picked(turn)
     tier = options["serviceTier"] || if(options["fastMode"] == true, do: "fast")
     sent = Map.get(state, :sent_options, %{})
 
@@ -3626,7 +3717,19 @@ defmodule HalC2.Codex.ThreadRuntime do
       end)
 
     options = Map.merge(reset, picked)
-    {options, Map.put(state, :sent_options, Map.merge(sent, options))}
+    state = Map.put(state, :sent_options, Map.merge(sent, options))
+
+    # Every turn names its cyber access program: Codex does not take leaving it out
+    # as Standard, and keeps none from turn to turn here (upstream #27928).
+    program =
+      HalC2.Codex.Provider.cyber_access_program(
+        Entities.instance(turn.ids),
+        turn.model,
+        options_picked(turn)["cyberAccessProgram"]
+      )
+
+    options = if program, do: Map.put(options, "cyberAccessProgram", program), else: options
+    {options, state}
   end
 
   defp error_code(code) when is_binary(code), do: code
@@ -3758,10 +3861,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp background_done(state, native, item) do
-    {%{item: %{id: item_id, node: node_id}}, background} = Map.pop(state.background, native)
+    {%{item: %{id: item_id, node: node_id}} = entry, background} =
+      Map.pop(state.background, native)
+
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
     # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    wake(state, item)
+    # One HAL-C2 stopped on purpose (`stopping/2`) did not crash, and is not news.
+    unless entry[:stopped], do: wake(state, item)
     %{state | background: background}
   end
 
@@ -4271,7 +4377,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         _ -> output
       end
 
-    tool_fields("#{item["server"]}.#{item["tool"]}", item["arguments"], output)
+    tool_fields("#{tool_server(item["server"])}.#{item["tool"]}", item["arguments"], output)
     |> Map.merge(HalC2.Codex.ToolPresentation.fields(item))
   end
 
@@ -4287,6 +4393,11 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     tool_fields(Enum.join(name, "."), item["arguments"], output)
   end
+
+  # The waiting tools come from HAL-C2's direct-only server (`hal_c2_servers/1`) but are
+  # HAL-C2's tools all the same: clients show a wait by the `hal-c2` name.
+  defp tool_server("hal-c2-direct"), do: "hal-c2"
+  defp tool_server(server), do: server
 
   defp tool_fields(name, input, nil), do: %{"toolName" => name, "input" => input}
 

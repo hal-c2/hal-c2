@@ -946,7 +946,7 @@ Red"} <- StreamState.get(state, "message")[message],
       )
 
     %{"url" => url, "http_headers" => headers} =
-      get_in(start, ["in", "params", "config", "mcp_servers", "hal-c2"])
+      World.codex_mcp_servers(get_in(start, ["in", "params", "config"]))["hal-c2"]
 
     assert url =~ ~r{^http://127\.0\.0\.1:\d+/mcp$}
     auth = headers["Authorization"]
@@ -2893,14 +2893,6 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "Codex asks the user instead of its automatic reviewer", context do
     assert World.await_request(context, @thread)["kind"] == "command"
-    context
-  end
-
-  step "Codex is asked for detailed reasoning summaries", context do
-    turn =
-      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
-
-    assert get_in(turn, ["in", "params", "summary"]) == "detailed"
     context
   end
 

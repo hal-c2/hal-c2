@@ -43,7 +43,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   step "the agent is given the {string} server with a bearer credential for {string} on {string}",
        %{args: [name, thread, instance]} = context do
-    server = get_in(latest_session(context), ["params", "config", "mcp_servers", name])
+    server = World.codex_mcp_servers(get_in(latest_session(context), ["params", "config"]))[name]
     assert %{"url" => url, "http_headers" => %{"Authorization" => "Bearer " <> _ = auth}} = server
     assert String.ends_with?(url, "/mcp")
     assert HalC2.Mcp.server(World.thread_id(context, thread), instance).authorization == auth
@@ -58,7 +58,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   step "the agent's {string} server allows a tool call to run longer than an hour",
        %{args: [name]} = context do
-    server = get_in(latest_session(context), ["params", "config", "mcp_servers", name])
+    server = World.codex_mcp_servers(get_in(latest_session(context), ["params", "config"]))[name]
     assert server["tool_timeout_sec"] * 1_000 > 3_600_000
     context
   end
@@ -162,7 +162,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   step "the agent is given no {string} server", %{args: [name]} = context do
     session = latest_session(context)
     assert session["method"] in ["thread/start", "thread/resume"]
-    assert get_in(session, ["params", "config", "mcp_servers", name]) == nil
+    assert World.codex_mcp_servers(get_in(session, ["params", "config"]))[name] == nil
     context
   end
 
@@ -585,7 +585,9 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   end
 
   step "the agent is given the same credential", context do
-    server = get_in(latest_session(context), ["params", "config", "mcp_servers", "hal-c2"])
+    server =
+      World.codex_mcp_servers(get_in(latest_session(context), ["params", "config"]))["hal-c2"]
+
     assert server["http_headers"]["Authorization"] == context.credential
 
     assert HalC2.Mcp.server(World.thread_id(context, "caller"), "codex").authorization ==

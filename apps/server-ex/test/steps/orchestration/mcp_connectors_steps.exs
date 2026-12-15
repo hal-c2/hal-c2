@@ -185,7 +185,7 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
   end
 
   step "the agent is given no connector {string}", %{args: [name]} = context do
-    servers = get_in(latest_session(context), ["params", "config", "mcp_servers"]) || %{}
+    servers = World.codex_mcp_servers(get_in(latest_session(context), ["params", "config"]))
     refute Map.has_key?(servers, name)
     context
   end
@@ -392,7 +392,7 @@ defmodule HalC2.Steps.Orchestration.McpConnectors do
   end
 
   defp codex_server(context, name) do
-    server = get_in(latest_session(context), ["params", "config", "mcp_servers", name])
+    server = World.codex_mcp_servers(get_in(latest_session(context), ["params", "config"]))[name]
     assert server, "the Codex session was given no MCP server #{inspect(name)}"
     server
   end

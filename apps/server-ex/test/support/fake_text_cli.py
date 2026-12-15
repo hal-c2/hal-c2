@@ -14,12 +14,30 @@ import errno, hashlib, json, os, re, sys, time
 
 args = sys.argv[1:]
 
-# `codex ... mcp list --json`: the servers $FAKE_CODEX_MCP lists (a JSON array), or a
-# failure with $FAKE_CODEX_MCP_FAIL. Logged apart from the writing calls.
+import fake_codex_config
+
+
+# The MCP servers the `-c` overrides in `argv` leave, merged as Codex merges them.
+def launched_servers(argv):
+    config = {}
+    for key, value in fake_codex_config.overrides(argv):
+        fake_codex_config.apply(config, key, value)
+    servers = config.get("mcp_servers")
+    return servers if isinstance(servers, dict) else {}
+
+
+# `codex ... mcp list --json`: the servers $FAKE_CODEX_MCP lists (a JSON array) and those
+# the launch arguments define, or a failure with $FAKE_CODEX_MCP_FAIL. Logged apart from
+# the writing calls. Like Codex's, it takes no `--strict-config`, `--oss` or
+# `--local-provider`.
 if args[-3:] == ["mcp", "list", "--json"]:
     if os.environ.get("FAKE_TEXT_LOG"):
         with open(os.environ["FAKE_TEXT_LOG"] + ".mcp", "a") as f:
             f.write(json.dumps(args) + "\n")
+    for arg in args:
+        if arg in ("--strict-config", "--oss", "--local-provider") or arg.startswith("--local-provider="):
+            sys.stderr.write(f"error: unexpected argument '{arg}' found\n")
+            sys.exit(2)
     if os.environ.get("FAKE_CODEX_MCP_FAIL"):
         sys.stderr.write("cannot list\n")
         sys.exit(1)
@@ -29,11 +47,37 @@ if args[-3:] == ["mcp", "list", "--json"]:
         with open(mcp, encoding="utf-8") as f:
             print(f.read())
         sys.exit(0)
-    print(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    listed = json.loads(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    names = {entry.get("name") for entry in listed}
+    listed += [{"name": name} for name in launched_servers(args[:-3]) if name not in names]
+    print(json.dumps(listed))
     sys.exit(0)
 
 prompt = sys.stdin.read()
 codex = args[:1] == ["exec"]
+
+# Codex refuses a config whose MCP server, once the overrides are merged over its
+# config.toml, has no transport. The servers $FAKE_CODEX_MCP lists stand for config.toml's.
+def merged(base, over):
+    out = dict(base)
+    for key, value in over.items():
+        out[key] = merged(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
+if codex:
+    # A home's mcp.json stands for that home's config.toml, as `mcp list` reads it.
+    home_mcp = os.path.join(os.environ.get("CODEX_HOME") or "", "mcp.json")
+    if os.environ.get("CODEX_HOME") and os.path.exists(home_mcp):
+        with open(home_mcp, encoding="utf-8") as f:
+            listed = json.load(f)
+    else:
+        listed = json.loads(os.environ.get("FAKE_CODEX_MCP") or "[]")
+    configured = {entry.get("name"): {"command": "configured"} for entry in listed}
+    for name, server in merged(configured, launched_servers(args)).items():
+        if isinstance(server, dict) and "url" not in server and "command" not in server:
+            sys.stderr.write(f"Error loading config.toml: invalid transport in `mcp_servers.{name}`\n")
+            sys.exit(1)
 
 
 

@@ -685,7 +685,7 @@ defmodule HalC2.TextGeneration do
       # The instance's config overrides apply to the Codex that writes text too.
       launch =
         case HalC2.Codex.Provider.launch_args(selection["instanceId"]) do
-          {:ok, args} -> HalC2.Codex.Provider.exec_args(args)
+          {:ok, args} -> args
           {:error, _} -> []
         end
 
@@ -744,14 +744,19 @@ defmodule HalC2.TextGeneration do
 
   # What keeps the user's tools out of a Codex that only writes text: each MCP server its
   # configuration enables is switched off, and plugins and apps are disabled. The servers
-  # come from `codex mcp list`. When it cannot answer, the run gets a scratch Codex home
-  # with the account's login and no configuration, and the launch arguments lose their
-  # `mcp_servers` overrides, so no MCP server is enabled at all.
-  # Returns `{:ok, args, env, launch}`, the run using the returned `launch`; the scratch
-  # home is made inside `dir`, so it goes with the run's folder, also when the caller is
-  # killed. `{:error, message}` when the account's login cannot reach that home.
+  # come from `codex mcp list`, given the launch arguments it takes. When it cannot answer,
+  # the run gets a scratch Codex home with the account's login and no configuration, and
+  # the launch arguments lose their `mcp_servers` overrides, so no MCP server is enabled.
+  # Returns `{:ok, args, env, launch}`: `launch` is what `codex exec` takes of the instance's
+  # launch arguments (`launch`), and `args` go after it. The scratch home is made inside
+  # `dir`, so it goes with the run's folder, also when the caller is killed.
+  # `{:error, message}` when the account's login cannot reach that home.
   defp codex_isolation(instance, launch, cwd, dir) do
-    list = [codex_command(instance) | launch] ++ ["mcp", "list", "--json"]
+    list =
+      [codex_command(instance) | HalC2.Codex.Provider.mcp_list_args(launch)] ++
+        ["mcp", "list", "--json"]
+
+    exec = HalC2.Codex.Provider.exec_args(launch)
 
     # The listing runs in the environment `codex exec` will, so it names the servers of the
     # home the run loads, not the MC's own.
@@ -763,17 +768,46 @@ defmodule HalC2.TextGeneration do
          ],
          {:ok, out} <- run_cli(list, cwd, "", cli),
          {:ok, entries} when is_list(entries) <- JSON.decode(out) do
-      servers =
-        for %{"name" => name} when is_binary(name) <- entries,
-            do: ["--config", "mcp_servers.#{toml_key(name)}.enabled=false"]
+      names = for %{"name" => name} when is_binary(name) <- entries, do: name
 
-      {:ok, List.flatten(servers) ++ ~w(--disable plugins --disable apps), [], launch}
+      {:ok, mcp_servers_off(names) ++ ~w(--disable plugins --disable apps), [],
+       mcp_table_off(names, exec)}
     else
       _ ->
         with {:ok, home} <- bare_codex_home(instance, dir) do
           {:ok, ~w(--disable plugins --disable apps), [{"CODEX_HOME", home}],
-           without_mcp_overrides(launch)}
+           without_mcp_overrides(exec)}
         end
+    end
+  end
+
+  # Codex splits a `-c` key at its first "=" and on every dot, quotes or not, so a server
+  # whose name has neither is switched off with a dotted flag. These go after the launch
+  # arguments, so a launch argument's `enabled=true` cannot turn a server back on.
+  defp mcp_servers_off(names) do
+    for name <- names,
+        not String.contains?(name, [".", "="]),
+        arg <- ["--config", "mcp_servers.#{name}.enabled=false"],
+        do: arg
+  end
+
+  # The other names take an `mcp_servers` table, which replaces the servers earlier flags
+  # define: it goes before the launch arguments, and again after them when they set a table
+  # of their own (which would replace it and could turn those servers back on).
+  defp mcp_table_off(names, launch) do
+    case Enum.filter(names, &String.contains?(&1, [".", "="])) do
+      [] ->
+        launch
+
+      dotted ->
+        table =
+          "mcp_servers={" <>
+            Enum.map_join(dotted, ",", &(JSON.encode!(&1) <> "={enabled=false}")) <> "}"
+
+        again =
+          if Enum.any?(launch, &(&1 =~ ~r/\bmcp_servers\s*=/)), do: ["--config", table], else: []
+
+        ["--config", table] ++ launch ++ again
     end
   end
 
@@ -863,9 +897,6 @@ defmodule HalC2.TextGeneration do
            "a file-based login (auth.json); an account on the OS credential store cannot be used."}
     end
   end
-
-  defp toml_key(name),
-    do: if(name =~ ~r/\A[A-Za-z0-9_-]+\z/, do: name, else: JSON.encode!(name))
 
   # The model Codex is run with, resolved against the list its last check read
   # (nil when none was read: the name stands). A listed name stands; a family
