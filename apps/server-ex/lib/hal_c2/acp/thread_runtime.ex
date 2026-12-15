@@ -1524,6 +1524,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       with :ok <- authenticate(state, driver),
            {:ok, forked} <- fork_first(state, turn),
            {:ok, session_id, state} <- open_session(state, forked) do
+        state = orphaned_subagents(state, session_id)
+
         # A session in place of a lost one is the thread's once it has been handed the
         # thread (`handed_fresh/2`): until then a new runtime finds the lost one again.
         if session_id != turn.native_thread_id and not Map.get(state, :fresh_start, false),
@@ -1585,12 +1587,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A new agent process for `instance` in the working directory of `context` (a turn,
   # or a rewind's plan), initialized; OpenCode's serves its HTTP API.
   defp launch(state, instance, mode, %{cwd: cwd} = context) do
-    # The old process's background work ends with it: its exit no longer names
-    # this runtime's connection, so it cannot end the work later.
+    # The old process's background work ends with it: its ends arrive on this
+    # runtime's connection, so the stopped process's exit can no longer name it.
+    # OpenCode's subagents are the exception: they are child sessions, not the
+    # process's, so the new process loads the session they run in and their ends
+    # still arrive matched by session id (`opencode_child/2`). Grok's and Kimi's run
+    # in the process that spawned them and stop with it.
     state =
       if state.conn do
         Connection.stop(state.conn)
-        end_work(state, "interrupted")
+
+        if opencode?(state),
+          do: end_tool_tasks(state, "interrupted"),
+          else: end_work(state, "interrupted")
       else
         state
       end
@@ -3547,7 +3556,14 @@ defmodule HalC2.Acp.ThreadRuntime do
               "model" => input["model"]
             })
 
-          %{sub: sub, session: nil, done: false, agent: nil, named: prompt != nil}
+          %{
+            sub: sub,
+            session: nil,
+            parent: state.session_id,
+            done: false,
+            agent: nil,
+            named: prompt != nil
+          }
 
         %{named: false} = entry when prompt != nil ->
           %{
@@ -3605,6 +3621,8 @@ defmodule HalC2.Acp.ThreadRuntime do
             # An agent that streams the subagent's own session names it on the
             # call (Cursor's nested task updates); others name it in the result.
             session: get_in(call, ["_meta", "childSessionId"]),
+            # The session it is a child of, which a relaunch must reopen to keep it.
+            parent: state.session_id,
             done: false,
             named: prompt != nil
           }
@@ -4051,11 +4069,28 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Ends all background work, running subagents with it, as `status`.
   defp end_work(state, status) do
-    state = Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
+    state = end_tool_tasks(state, status)
 
     Enum.reduce(state.subagents, state, fn {id, e}, state ->
       if e.done, do: state, else: end_subagent(state, id, status)
     end)
+  end
+
+  # A relaunch keeps OpenCode's running subagents (`launch/4`) for the session they run
+  # in. Those of another session than the one it opened (a load that failed and
+  # fell back to a new session, or a rewind onto a fork) are ended: their ends name
+  # a parent that is no longer the thread's session, so nothing else would.
+  defp orphaned_subagents(state, session_id) do
+    Enum.reduce(state.subagents, state, fn {id, e}, state ->
+      if e.done or Map.get(e, :parent) == session_id,
+        do: state,
+        else: end_subagent(state, id, "interrupted")
+    end)
+  end
+
+  # Ends the process-bound background tool tasks, keeping session-bound subagents.
+  defp end_tool_tasks(state, status) do
+    Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
   end
 
   # Grok keeps background work through a cancel; only stopping its process ends it.
