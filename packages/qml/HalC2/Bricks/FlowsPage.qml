@@ -85,24 +85,41 @@ Rectangle {
             id: listPane
 
             Layout.fillHeight: true
-            implicitWidth: 260
+            // No wider than the page, in a narrow window at a high zoom.
+            implicitWidth: Math.min(260, page.width)
             visible: !(page.narrow && page.openFlowId.length > 0)
             color: Theme.palette.color("surface", "#0f0f11")
 
             ColumnLayout {
+                id: listColumn
+
                 anchors.fill: parent
                 anchors.margins: Theme.space.md
                 spacing: Theme.space.sm
 
                 RowLayout {
+                    id: listHeader
+
                     Layout.fillWidth: true
 
                     Label {
+                        id: listTitle
+
                         Layout.fillWidth: true
                         text: qsTr("Flows")
                         color: page.foreground
+                        elide: Text.ElideRight
                         font.pixelSize: Theme.type.title.size
                         font.weight: Font.DemiBold
+                    }
+
+                    ConnectionNotice {
+                        id: listChip
+
+                        rank: 2
+                        compact: true
+                        maximumWidth: listChip.besideTitle(listHeader, listTitle, listColumn.width)
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
                     ShellButton {
@@ -259,11 +276,15 @@ Rectangle {
 
         // The open flow.
         ColumnLayout {
+            id: flowColumn
+
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
 
             RowLayout {
+                id: flowToolbar
+
                 objectName: "flowToolbar"
                 Layout.fillWidth: true
                 Layout.margins: Theme.space.sm
@@ -279,6 +300,8 @@ Rectangle {
                 }
 
                 Label {
+                    id: flowTitle
+
                     objectName: "flowTitle"
                     Layout.fillWidth: true
                     text: page.flow ? page.flow.name : ""
@@ -286,6 +309,15 @@ Rectangle {
                     elide: Text.ElideRight
                     font.pixelSize: Theme.type.title.size
                     font.weight: Font.DemiBold
+                }
+
+                ConnectionNotice {
+                    id: toolbarChip
+
+                    rank: 2
+                    compact: true
+                    maximumWidth: toolbarChip.besideTitle(flowToolbar, flowTitle, flowColumn.width - 2 * Theme.space.sm)
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
                 Label {

@@ -488,6 +488,34 @@ defmodule HalC2.SettingsTest do
              false
   end
 
+  test "a provider the project turned off keeps the project's reason; one off on the MC says only that" do
+    assert {:ok, 1} =
+             Settings.put(
+               %{
+                 "projectSettingsOverrides" => %{
+                   "off" => %{"providerInstances" => %{"codex-work" => %{"enabled" => false}}}
+                 }
+               },
+               0
+             )
+
+    entry = %{"instanceId" => "codex-work", "enabled" => true, "status" => "ready"}
+    [off] = Settings.providers_for("off", [entry])
+
+    assert off["enabled"] == false
+    assert off["message"] =~ "turned off for this project"
+    assert Settings.disabled_reason(off) == off["message"]
+    assert HalC2.Mcp.Tools.Threads.constraints(off) == [off["message"]]
+
+    [on] = Settings.providers_for("other", [entry])
+    assert on == entry
+    assert Settings.disabled_reason(on) == nil
+
+    env_off = %{"instanceId" => "codex", "enabled" => false}
+    assert Settings.disabled_reason(env_off) == "Provider instance is disabled."
+    assert HalC2.Mcp.Tools.Threads.constraints(env_off) == ["Provider instance is disabled."]
+  end
+
   test "an instance's driver setting is its own, else its driver's, and blank is unset" do
     assert {:ok, 1} =
              Settings.put(

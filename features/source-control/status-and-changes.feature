@@ -677,7 +677,7 @@ Feature: Repository status and working tree changes
     And the first fetch that succeeds returns to the configured interval
 
   # Legacy: apps/server/src/vcs/VcsStatusBroadcaster.ts (remoteWriteLocks)
-  @mc @backlog
+  @mc
   Scenario: A slow background check cannot hide a pull request created while it ran
     Given a background status check for "shop" started before the pull request was created
     When the pull request is created and the slow check then finishes

@@ -47,19 +47,38 @@ Rectangle {
     }
 
     ColumnLayout {
+        id: pageContent
+
         anchors.fill: parent
         anchors.margins: 16
         spacing: 8
 
         RowLayout {
+            id: pageHeader
+
             Layout.fillWidth: true
             spacing: 8
 
+            // Gives way to the chip where the page is narrow.
             Label {
+                id: pageTitle
+
+                Layout.fillWidth: true
+                Layout.maximumWidth: Math.ceil(implicitWidth)
                 text: qsTr("Pull Requests")
+                elide: Text.ElideRight
                 color: page.foreground
                 font.pixelSize: Theme.type.title.size
                 font.weight: Font.DemiBold
+            }
+
+            ConnectionNotice {
+                id: pageChip
+
+                rank: 2
+                compact: true
+                maximumWidth: pageChip.besideTitle(pageHeader, pageTitle, pageContent.width)
+                Layout.alignment: Qt.AlignVCenter
             }
 
             Item {
