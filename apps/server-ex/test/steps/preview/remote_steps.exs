@@ -348,10 +348,12 @@ defmodule HalC2.Steps.Preview.Remote do
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
     home = Path.join(context.mc.home, "peer-gone")
 
-    for {key, value} <- [start_mc: true, home: home, port: 0],
-        do: :ok = :erpc.call(name, Application, :put_env, [:hal_c2, key, value])
+    HalC2.Test.PeerEnv.start_mc(&:erpc.call(name, &1, &2, &3),
+      start_mc: true,
+      home: home,
+      port: 0
+    )
 
-    {:ok, _} = :erpc.call(name, Application, :ensure_all_started, [:hal_c2])
     name
   end
 

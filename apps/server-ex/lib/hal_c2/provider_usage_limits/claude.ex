@@ -27,7 +27,7 @@ defmodule HalC2.ProviderUsageLimits.Claude do
 
   def command(instance \\ "claudeAgent") do
     instance
-    |> HalC2.Settings.instance_command(Application.get_env(:hal_c2, :claude_command, ["claude"]))
+    |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
     |> HalC2.Claude.Provider.resolve_command()
   end
 

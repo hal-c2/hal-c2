@@ -644,10 +644,12 @@ defmodule HalC2.Steps.Settings.HotCodeUpgrade do
     HalC2.Test.Release.root(root, "1.3.0", Mc.manifest("1.3.0"))
     compile_probe(Upgrade.version())
 
-    for {key, value} <- [start_mc: false, home: home, port: 0],
-        do: :ok = :erpc.call(peer, Application, :put_env, [:hal_c2, key, value])
+    HalC2.Test.PeerEnv.start_mc(&:erpc.call(peer, &1, &2, &3),
+      start_mc: false,
+      home: home,
+      port: 0
+    )
 
-    {:ok, _} = :erpc.call(peer, Application, :ensure_all_started, [:hal_c2])
     {:ok, web} = :erpc.call(peer, Supervisor, :start_child, [HalC2.Supervisor, HalC2.Web])
     {:ok, {_ip, port}} = :erpc.call(peer, ThousandIsland, :listener_info, [web])
     :ok = :erpc.call(peer, Application, :put_env, [:hal_c2, :port, port])

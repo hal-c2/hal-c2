@@ -1880,6 +1880,30 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
+  # a276c4574f (PR #2528, part of #1129): the command stays open as the thread's
+  # background work once its turn completed, ended by its own later update.
+  step "the command it left running stays open as background work", context do
+    id = World.thread_id(context, context.thread)
+    :ok = HalC2.Shell.subscribe(self())
+
+    World.await_stream(id, fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["input"] == "npm run dev" and
+            &1["status"] == "running")
+      )
+    end)
+
+    World.await_row(id, fn row ->
+      row["activeRunId"] == nil and
+        Enum.any?(row["runningBackgroundTasks"] || [], fn task ->
+          task["taskType"] not in ~w(local_agent subagent)
+        end)
+    end)
+
+    context
+  end
+
   step "their activity is shown as a subagent batch", context do
     items = HalC2.StreamState.list(context.run_state, "turn-item")
     assert [item] = Enum.filter(items, &(&1["type"] == "subagent"))
