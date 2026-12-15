@@ -88,6 +88,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take hold refuse-start),
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupt-driven unrecorded),
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" => "interrupt-driven",
+      # A provider retry out of budget interrupts as :interrupt does.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
