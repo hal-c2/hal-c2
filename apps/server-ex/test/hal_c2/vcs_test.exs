@@ -139,8 +139,52 @@ defmodule HalC2.VcsTest do
     assert %{remote: %{"aheadCount" => 1}} = :sys.get_state(pid)
 
     stale = %{"aheadCount" => 0, "pr" => %{"number" => 42}}
-    GenServer.cast(pid, {:pr_found, "main", stale})
+    GenServer.cast(pid, {:pr_found, "main", stale, HalC2.Vcs.Watch.stamp()})
     assert %{remote: %{"aheadCount" => 1, "pr" => %{"number" => 42}}} = :sys.get_state(pid)
+  end
+
+  # hal-c2#2465
+  test "a pull request check that began before a newer one cannot hide its answer",
+       %{repo: repo} do
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    %{local: local, remote: remote} = :sys.get_state(pid)
+
+    slow = HalC2.Vcs.Watch.stamp()
+    newer = HalC2.Vcs.Watch.stamp()
+    found = Map.put(remote, "pr", %{"number" => 42})
+    HalC2.Vcs.Watch.publish(repo, local, found, newer)
+    assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
+
+    GenServer.cast(pid, {:pr_found, "main", Map.put(remote, "pr", nil), slow})
+    assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
+
+    HalC2.Vcs.Watch.publish(repo, local, Map.put(remote, "pr", nil), slow)
+    assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
+  end
+
+  test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
+       %{repo: repo} do
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    %{local: local, remote: remote} = :sys.get_state(pid)
+
+    HalC2.Vcs.Watch.publish(
+      repo,
+      local,
+      Map.put(remote, "pr", %{"number" => 42}),
+      HalC2.Vcs.Watch.stamp()
+    )
+
+    :ok = :sys.suspend(pid)
+    :sys.replace_state(pid, &Map.delete(&1, :pr_read))
+    :ok = :sys.change_code(pid, HalC2.Vcs.Watch, nil, nil)
+    :ok = :sys.resume(pid)
+
+    GenServer.cast(pid, {:publish, local, Map.put(remote, "pr", nil)})
+    GenServer.cast(pid, {:pr_found, "main", Map.put(remote, "pr", nil)})
+    assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
+    assert Process.alive?(pid)
   end
 
   test "ahead and behind, after a fetch", %{repo: repo, other: other} do

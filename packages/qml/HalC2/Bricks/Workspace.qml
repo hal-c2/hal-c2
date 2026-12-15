@@ -5,9 +5,10 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 
-// The header strip: project / thread breadcrumb on the left, the run, open
-// and git pills on the right, from Shell.state.workspace. Checkout mode and
-// branch live under the Composer.
+// The header strip: project / thread breadcrumb on the left, the window's
+// connection while it is not live, then the run, open and git pills on the
+// right, from Shell.state.workspace. Checkout mode and branch live under the
+// Composer.
 Rectangle {
     id: strip
 
@@ -71,7 +72,14 @@ Rectangle {
     // Room it keeps before the pills fold away: its start.
     readonly property real titleMinimum: Math.min(titleSlot.implicitWidth, 120)
     // The toggles and window buttons, whatever the level (each with the gap before it).
-    readonly property real fixedNeed: [terminalToggle, detailsButton, panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
+    readonly property real controlsNeed: [terminalToggle, detailsButton, panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
+    // The connection chip's widest: what the tightest level leaves after the
+    // title's start (and its "Offline"), the overflow and git pills and the
+    // controls. With less than the chip's least the header shows none, and
+    // the window's connection goes to its next place, so the chip never
+    // pushes the toggles or the window buttons out of the strip.
+    readonly property real chipRoom: room - titleMinimum - (offlineLabel.visible ? offlineLabel.implicitWidth + crumb.spacing : 0) - controlsNeed - rowSpacing - (hasScripts || hasEditors || hasSshNote ? overflowButton.implicitWidth + rowSpacing : 0) - (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
+    readonly property real fixedNeed: controlsNeed + (connectionChip.visible ? connectionChip.implicitWidth + rowSpacing : 0)
     readonly property real rowSpacing: Theme.space.md
     readonly property real labelledPills: (hasScripts ? scriptsPill.fullWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.fullWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.fullWidth + rowSpacing : 0)
     readonly property real iconPills: (hasScripts ? scriptsPill.compactWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.compactWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
@@ -367,6 +375,7 @@ Rectangle {
             // The thread's environment is unreachable; the header stays, and
             // says so until the environment comes back.
             Text {
+                id: offlineLabel
                 objectName: "offlineLabel"
                 visible: strip.ready && strip.model.offline === true
                 text: qsTr("Offline")
@@ -375,6 +384,14 @@ Rectangle {
                 font.weight: Font.Medium
                 Layout.alignment: Qt.AlignVCenter
             }
+        }
+
+        ConnectionNotice {
+            id: connectionChip
+
+            rank: 0
+            maximumWidth: strip.chipRoom
+            Layout.alignment: Qt.AlignVCenter
         }
 
         ShellSplitButton {
@@ -478,6 +495,7 @@ Rectangle {
 
         // Run and open, once the strip has no room for their pills.
         ShellButton {
+            id: overflowButton
             objectName: "headerOverflow"
             visible: strip.tight && (strip.hasScripts || strip.hasEditors || strip.hasSshNote)
             subtle: true
