@@ -82,7 +82,7 @@ ShellWindow {
         property alias text: label.text
 
         Layout.fillHeight: true
-        Layout.preferredWidth: label.implicitWidth + 24
+        implicitWidth: label.implicitWidth + 24
         color: root.yellow
         // Read as the block, once: its label is not read again.
         Accessible.role: Accessible.StaticText
@@ -91,7 +91,10 @@ ShellWindow {
         Segment {
             id: label
 
-            anchors.fill: parent
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            // The block's own width, before its row rounds it up.
+            width: parent.implicitWidth
             horizontalAlignment: Text.AlignHCenter
             color: root.chrome
             font.bold: true

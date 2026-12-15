@@ -59,97 +59,108 @@ ShellWindow {
             windowControls: false
         }
 
-        RowLayout {
+        Item {
             id: columns
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
 
-            Sidebar {
-                Layout.fillHeight: true
-                Layout.preferredWidth: root.sidebarCollapsed ? 0 : 256
-                Layout.minimumWidth: 0
-                visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
-                showBrand: true
-                window: root
-
-                // Snaps when the system or the "Reduce motion" setting asks for less motion.
-                Behavior on Layout.preferredWidth {
-                    enabled: !Terminals.reduceMotion
-
-                    NumberAnimation {
-                        duration: 220
-                        easing.type: Easing.OutCubic
-                    }
-                }
-            }
-
-            SettingsNav {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 256
-                visible: root.settingsActive
-            }
-
-            ColumnLayout {
-                id: thread
-
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                // The thread keeps room of its own (DefaultLayout's
-                // threadMinimumWidth); the right panel gives way instead.
-                Layout.minimumWidth: 360
-                visible: !root.pluginTab
+            RowLayout {
+                anchors.fill: parent
                 spacing: 0
 
-                Workspace {
-                    Layout.fillWidth: true
-                    visible: ready
-                    sidebarToggle: root.sidebarCollapsed
-                    panelToggle: rightPanel.available ? rightPanel.open : null
+                Sidebar {
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: root.sidebarCollapsed ? 0 : 256
+                    Layout.minimumWidth: 0
+                    visible: !root.settingsActive && (!root.sidebarCollapsed || width > 0)
+                    showBrand: true
+                    window: root
+
+                    // Snaps when the system or the "Reduce motion" setting asks for less motion.
+                    Behavior on Layout.preferredWidth {
+                        enabled: !Terminals.reduceMotion
+
+                        NumberAnimation {
+                            duration: 220
+                            easing.type: Easing.OutCubic
+                        }
+                    }
                 }
 
-                SettingsHost {
-                    Layout.fillWidth: true
+                SettingsNav {
                     Layout.fillHeight: true
-                    section: root.settingsSection
+                    Layout.preferredWidth: 256
                     visible: root.settingsActive
                 }
 
-                // The route's centre: a thread, draft, home, pull requests or usage.
-                CentreHost {
+                // The thread, or a plugin's page in its place.
+                Item {
+                    id: thread
+
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    kind: root.route?.kind ?? ""
-                    visible: !root.settingsActive
+                    // The thread keeps room of its own (DefaultLayout's
+                    // threadMinimumWidth); the right panel gives way instead.
+                    Layout.minimumWidth: root.pluginTab ? 0 : 360
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        visible: !root.pluginTab
+                        spacing: 0
+
+                        Workspace {
+                            Layout.fillWidth: true
+                            visible: ready
+                            sidebarToggle: root.sidebarCollapsed
+                            panelToggle: rightPanel.available ? rightPanel.open : null
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+
+                            SettingsHost {
+                                anchors.fill: parent
+                                section: root.settingsSection
+                                visible: root.settingsActive
+                            }
+
+                            // The route's centre: a thread, draft, home, pull requests or usage.
+                            CentreHost {
+                                anchors.fill: parent
+                                kind: root.route?.kind ?? ""
+                                visible: !root.settingsActive
+                            }
+                        }
+
+                        Composer {
+                            Layout.fillWidth: true
+                            visible: ready && !root.settingsActive
+                        }
+
+                        TerminalDrawer {
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    PluginPages {
+                        anchors.fill: parent
+                        visible: root.pluginTab
+                    }
                 }
 
-                Composer {
-                    Layout.fillWidth: true
-                    visible: ready && !root.settingsActive
+                RightPanel {
+                    id: rightPanel
+
+                    Layout.fillHeight: true
+                    Layout.preferredWidth: implicitWidth
+                    // What the thread leaves it, so a narrower window or a
+                    // wider drag takes no room from the thread.
+                    maximumWidth: Math.max(minimumWidth, columns.width - thread.x - thread.Layout.minimumWidth)
+                    ownToggle: false
+                    visible: available && !root.pluginTab
                 }
-
-                TerminalDrawer {
-                    Layout.fillWidth: true
-                }
-            }
-
-            PluginPages {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: root.pluginTab
-            }
-
-            RightPanel {
-                id: rightPanel
-
-                Layout.fillHeight: true
-                Layout.preferredWidth: implicitWidth
-                // What the thread leaves it, so a narrower window or a
-                // wider drag takes no room from the thread.
-                maximumWidth: Math.max(minimumWidth, columns.width - thread.x - thread.Layout.minimumWidth)
-                ownToggle: false
-                visible: available && !root.pluginTab
             }
         }
     }

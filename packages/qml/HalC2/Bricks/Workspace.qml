@@ -139,250 +139,263 @@ Rectangle {
         spacing: strip.rowSpacing
 
         // Breadcrumb: project / title.
-        RowLayout {
+        Item {
             id: crumb
 
+            // The gap between its parts, which the strip counts above.
+            readonly property real spacing: Theme.space.sm
+
             Layout.fillWidth: true
-            spacing: Theme.space.sm
+            // The row's least: each part at its least, with its gap.
+            Layout.minimumWidth: (folderIcon.visible ? folderIcon.implicitWidth + spacing : 0) + (projectLabel.visible ? projectLabel.Layout.minimumWidth + spacing : 0) + (crumbSlash.visible ? crumbSlash.implicitWidth + spacing : 0) + titleSlot.Layout.minimumWidth + (offlineLabel.visible ? spacing + offlineLabel.implicitWidth : 0)
+            implicitWidth: crumbRow.implicitWidth
+            implicitHeight: crumbRow.implicitHeight
 
-            ShellIcon {
-                id: folderIcon
+            RowLayout {
+                id: crumbRow
 
-                visible: strip.showProject
-                name: "folder"
-                size: 14
-                color: strip.iconMuted
-                Layout.alignment: Qt.AlignVCenter
-            }
+                anchors.fill: parent
+                spacing: crumb.spacing
 
-            Text {
-                id: projectLabel
-                objectName: "projectLabel"
+                ShellIcon {
+                    id: folderIcon
 
-                Layout.fillWidth: true
-                Layout.minimumWidth: 24
-                Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), 160)
-                // A full control's height to press, though the letters
-                // themselves are shorter: the name is a button.
-                Layout.preferredHeight: Theme.control.sm
-                visible: strip.showProject
-                text: strip.ready ? (strip.model.projectTitle ?? "") : ""
-                color: projectHover.hovered ? strip.foreground : strip.projectColor
-                font.pixelSize: Theme.type.body.size
-                font.weight: Font.Medium
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: qsTr("New thread in project")
-                Accessible.onPressAction: Shell.dispatch("workspace.newThread")
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        Shell.dispatch("workspace.newThread");
-                        event.accepted = true;
+                    visible: strip.showProject
+                    name: "folder"
+                    size: 14
+                    color: strip.iconMuted
+                    Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                    id: projectLabel
+                    objectName: "projectLabel"
+
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 24
+                    Layout.maximumWidth: Math.min(Math.ceil(implicitWidth), 160)
+                    // A full control's height to press, though the letters
+                    // themselves are shorter: the name is a button.
+                    Layout.preferredHeight: Theme.control.sm
+                    visible: strip.showProject
+                    text: strip.ready ? (strip.model.projectTitle ?? "") : ""
+                    color: projectHover.hovered ? strip.foreground : strip.projectColor
+                    font.pixelSize: Theme.type.body.size
+                    font.weight: Font.Medium
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("New thread in project")
+                    Accessible.onPressAction: Shell.dispatch("workspace.newThread")
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            Shell.dispatch("workspace.newThread");
+                            event.accepted = true;
+                        }
+                    }
+                    // The whole name of a project cut short.
+                    ToolTip.visible: projectHover.hovered && truncated
+                    ToolTip.delay: 500
+                    ToolTip.text: text
+
+                    HoverHandler {
+                        id: projectHover
+
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    // Tab's focus; a click does not take it.
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -3
+                        visible: projectLabel.activeFocus
+                        color: "transparent"
+                        radius: Theme.radiusXs
+                        border.width: 1
+                        border.color: Theme.palette.color("focus", "#3b82f6")
+                    }
+
+                    TapHandler {
+                        onTapped: Shell.dispatch("workspace.newThread")
                     }
                 }
-                // The whole name of a project cut short.
-                ToolTip.visible: projectHover.hovered && truncated
-                ToolTip.delay: 500
-                ToolTip.text: text
 
-                HoverHandler {
-                    id: projectHover
+                Text {
+                    id: crumbSlash
 
-                    cursorShape: Qt.PointingHandCursor
+                    visible: strip.showProject
+                    text: "/"
+                    color: strip.iconMuted
+                    font.pixelSize: Theme.type.body.size
                 }
 
-                // Tab's focus; a click does not take it.
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: -3
-                    visible: projectLabel.activeFocus
-                    color: "transparent"
-                    radius: Theme.radiusXs
-                    border.width: 1
-                    border.color: Theme.palette.color("focus", "#3b82f6")
-                }
+                Item {
+                    id: titleSlot
+                    objectName: "titleSlot"
 
-                TapHandler {
-                    onTapped: Shell.dispatch("workspace.newThread")
-                }
-            }
+                    property bool editing: false
+                    // The request already answered: one made before this strip
+                    // was (in a layout without one) is not its to answer.
+                    property int handledRenameRequest: 0
 
-            Text {
-                id: crumbSlash
+                    Component.onCompleted: handledRenameRequest = strip.ready ? strip.model.renameRequestId : 0
 
-                visible: strip.showProject
-                text: "/"
-                color: strip.iconMuted
-                font.pixelSize: Theme.type.body.size
-            }
-
-            Item {
-                id: titleSlot
-                objectName: "titleSlot"
-
-                property bool editing: false
-                // The request already answered: one made before this strip
-                // was (in a layout without one) is not its to answer.
-                property int handledRenameRequest: 0
-
-                Component.onCompleted: handledRenameRequest = strip.ready ? strip.model.renameRequestId : 0
-
-                function openMenu() {
-                    if (!strip.ready || strip.model.isDraft) {
-                        return;
+                    function openMenu() {
+                        if (!strip.ready || strip.model.isDraft) {
+                            return;
+                        }
+                        const p = titleSlot.mapToItem(null, 0, titleSlot.height + 4);
+                        Shell.dispatch("workspace.titleMenu", {
+                            x: p.x,
+                            y: p.y
+                        });
                     }
-                    const p = titleSlot.mapToItem(null, 0, titleSlot.height + 4);
-                    Shell.dispatch("workspace.titleMenu", {
-                        x: p.x,
-                        y: p.y
-                    });
-                }
 
-                function startEditing() {
-                    editing = true;
-                    titleEditor.text = strip.model.threadTitle;
-                    titleEditor.forceActiveFocus();
-                    titleEditor.selectAll();
-                }
-
-                Layout.fillWidth: true
-                // Room for a few letters of the title beside the chevron (40 px).
-                Layout.minimumWidth: Math.min(Math.ceil(titleRow.implicitWidth), 40 + titleRow.spacing + 14)
-                implicitHeight: Theme.control.md
-                implicitWidth: titleRow.implicitWidth
-                activeFocusOnTab: !editing && strip.ready && !strip.model.isDraft
-                Accessible.role: Accessible.Button
-                // Named by what it opens, so a thread titled "New thread"
-                // is not the sidebar's New thread button.
-                Accessible.name: qsTr("%1, thread options").arg(threadLabel.text)
-                // A draft's title opens nothing.
-                Accessible.focusable: activeFocusOnTab
-                Accessible.onPressAction: openMenu()
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        openMenu();
-                        event.accepted = true;
+                    function startEditing() {
+                        editing = true;
+                        titleEditor.text = strip.model.threadTitle;
+                        titleEditor.forceActiveFocus();
+                        titleEditor.selectAll();
                     }
-                }
-                // The whole title, which a narrow header cuts short.
-                ToolTip.visible: titleHover.hovered && threadLabel.truncated
-                ToolTip.delay: 500
-                ToolTip.text: threadLabel.text
 
-                Connections {
-                    target: strip
+                    Layout.fillWidth: true
+                    // Room for a few letters of the title beside the chevron (40 px).
+                    Layout.minimumWidth: Math.min(Math.ceil(titleRow.implicitWidth), 40 + titleRow.spacing + 14)
+                    implicitHeight: Theme.control.md
+                    implicitWidth: titleRow.implicitWidth
+                    activeFocusOnTab: !editing && strip.ready && !strip.model.isDraft
+                    Accessible.role: Accessible.Button
+                    // Named by what it opens, so a thread titled "New thread"
+                    // is not the sidebar's New thread button.
+                    Accessible.name: qsTr("%1, thread options").arg(threadLabel.text)
+                    // A draft's title opens nothing.
+                    Accessible.focusable: activeFocusOnTab
+                    Accessible.onPressAction: openMenu()
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                            openMenu();
+                            event.accepted = true;
+                        }
+                    }
+                    // The whole title, which a narrow header cuts short.
+                    ToolTip.visible: titleHover.hovered && threadLabel.truncated
+                    ToolTip.delay: 500
+                    ToolTip.text: threadLabel.text
 
-                    function onModelChanged() {
-                        if (strip.ready && strip.model.renameRequestId !== titleSlot.handledRenameRequest) {
-                            titleSlot.handledRenameRequest = strip.model.renameRequestId;
-                            if (strip.model.renameRequestId > 0) {
+                    Connections {
+                        target: strip
+
+                        function onModelChanged() {
+                            if (strip.ready && strip.model.renameRequestId !== titleSlot.handledRenameRequest) {
+                                titleSlot.handledRenameRequest = strip.model.renameRequestId;
+                                if (strip.model.renameRequestId > 0) {
+                                    titleSlot.startEditing();
+                                }
+                            }
+                        }
+                    }
+
+                    HoverHandler {
+                        id: titleHover
+
+                        enabled: !titleSlot.editing && strip.ready && !strip.model.isDraft
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    TapHandler {
+                        enabled: !titleSlot.editing
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        onTapped: titleSlot.openMenu()
+                        onDoubleTapped: {
+                            if (strip.ready && !strip.model.isDraft) {
                                 titleSlot.startEditing();
                             }
                         }
                     }
-                }
 
-                HoverHandler {
-                    id: titleHover
+                    Rectangle {
+                        x: -4
+                        width: titleRow.width + 8
+                        height: parent.height
+                        visible: titleSlot.activeFocus
+                        color: "transparent"
+                        radius: Theme.radiusXs
+                        border.width: 1
+                        border.color: Theme.palette.color("focus", "#3b82f6")
+                    }
 
-                    enabled: !titleSlot.editing && strip.ready && !strip.model.isDraft
-                    cursorShape: Qt.PointingHandCursor
-                }
+                    RowLayout {
+                        id: titleRow
 
-                TapHandler {
-                    enabled: !titleSlot.editing
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    onTapped: titleSlot.openMenu()
-                    onDoubleTapped: {
-                        if (strip.ready && !strip.model.isDraft) {
-                            titleSlot.startEditing();
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        // Layouts use whole pixels; rounding down a fractional
+                        // text width would elide a title that actually fits.
+                        width: Math.min(Math.ceil(implicitWidth), parent.width)
+                        visible: !titleSlot.editing
+                        spacing: 4
+
+                        Text {
+                            id: threadLabel
+                            objectName: "threadLabel"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Math.ceil(implicitWidth)
+                            text: strip.ready ? strip.model.threadTitle : qsTr("No thread")
+                            color: strip.foreground
+                            font.pixelSize: Theme.type.body.size
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
                         }
-                    }
-                }
 
-                Rectangle {
-                    x: -4
-                    width: titleRow.width + 8
-                    height: parent.height
-                    visible: titleSlot.activeFocus
-                    color: "transparent"
-                    radius: Theme.radiusXs
-                    border.width: 1
-                    border.color: Theme.palette.color("focus", "#3b82f6")
-                }
+                        ShellChevron {
+                            direction: "down"
+                            size: Theme.icon.sm
+                            color: strip.muted
+                            opacity: titleHover.hovered ? 1 : 0
+                            Layout.alignment: Qt.AlignVCenter
 
-                RowLayout {
-                    id: titleRow
-
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    // Layouts use whole pixels; rounding down a fractional
-                    // text width would elide a title that actually fits.
-                    width: Math.min(Math.ceil(implicitWidth), parent.width)
-                    visible: !titleSlot.editing
-                    spacing: 4
-
-                    Text {
-                        id: threadLabel
-                        objectName: "threadLabel"
-                        Layout.fillWidth: true
-                        Layout.maximumWidth: Math.ceil(implicitWidth)
-                        text: strip.ready ? strip.model.threadTitle : qsTr("No thread")
-                        color: strip.foreground
-                        font.pixelSize: Theme.type.body.size
-                        font.weight: Font.Medium
-                        elide: Text.ElideRight
-                    }
-
-                    ShellChevron {
-                        direction: "down"
-                        size: Theme.icon.sm
-                        color: strip.muted
-                        opacity: titleHover.hovered ? 1 : 0
-                        Layout.alignment: Qt.AlignVCenter
-
-                        Behavior on opacity {
-                            NumberAnimation {
-                                duration: 120
-                                easing.type: Easing.OutCubic
+                            Behavior on opacity {
+                                NumberAnimation {
+                                    duration: 120
+                                    easing.type: Easing.OutCubic
+                                }
                             }
                         }
                     }
+
+                    ShellTextField {
+                        id: titleEditor
+
+                        anchors.fill: parent
+                        visible: titleSlot.editing
+                        fontPixelSize: Theme.type.body.size
+                        font.weight: Font.Medium
+                        onAccepted: {
+                            titleSlot.editing = false;
+                            Shell.dispatch("workspace.rename", {
+                                title: text
+                            });
+                        }
+                        Keys.onEscapePressed: titleSlot.editing = false
+                        onActiveFocusChanged: if (!activeFocus && titleSlot.editing) {
+                            titleSlot.editing = false;
+                        }
+                    }
                 }
 
-                ShellTextField {
-                    id: titleEditor
-
-                    anchors.fill: parent
-                    visible: titleSlot.editing
-                    font.pixelSize: Theme.type.body.size
+                // The thread's environment is unreachable; the header stays, and
+                // says so until the environment comes back.
+                Text {
+                    id: offlineLabel
+                    objectName: "offlineLabel"
+                    visible: strip.ready && strip.model.offline === true
+                    text: qsTr("Offline")
+                    color: strip.muted
+                    font.pixelSize: Theme.type.meta.size
                     font.weight: Font.Medium
-                    onAccepted: {
-                        titleSlot.editing = false;
-                        Shell.dispatch("workspace.rename", {
-                            title: text
-                        });
-                    }
-                    Keys.onEscapePressed: titleSlot.editing = false
-                    onActiveFocusChanged: if (!activeFocus && titleSlot.editing) {
-                        titleSlot.editing = false;
-                    }
+                    Layout.alignment: Qt.AlignVCenter
                 }
-            }
-
-            // The thread's environment is unreachable; the header stays, and
-            // says so until the environment comes back.
-            Text {
-                id: offlineLabel
-                objectName: "offlineLabel"
-                visible: strip.ready && strip.model.offline === true
-                text: qsTr("Offline")
-                color: strip.muted
-                font.pixelSize: Theme.type.meta.size
-                font.weight: Font.Medium
-                Layout.alignment: Qt.AlignVCenter
             }
         }
 
