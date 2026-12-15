@@ -18,12 +18,6 @@ Item {
     // are then the drag handle of a frameless window and carry its buttons;
     // the window's own choice (`ShellWindow.framesWindow`) unless set here.
     property bool framesWindow: window.framesWindow
-    // Whether the layout shows the window's ConnectionNotice, as a strip at the
-    // foot of the window that takes its own room, so it covers neither the
-    // header's controls nor the thread. It does once the window's own notice
-    // is turned off (`ShellWindow.connectionNotice`), so the two never both
-    // show; a root that places the notice itself (the phone) turns this off too.
-    property bool connectionNotice: !window.connectionNotice
     // Whether the split thread list stays visible beside Settings (true on a
     // tablet so choosing a thread in the sidebar leaves Settings directly;
     // false on desktop, where Settings takes the full window). It steps aside
@@ -290,6 +284,17 @@ Item {
                         // ljos-allow(focus-pointer-only): a double click on the title bar is the pointer's shortcut for the window controls' Maximize button, which the keyboard reaches
                         onDoubleTapped: layout.window.visibility === Window.Maximized ? layout.window.showNormal() : layout.window.showMaximized()
                     }
+
+                    // The window's connection, where the header would show
+                    // it: in what the band leaves beside the window's
+                    // buttons and traffic lights, else at its next place.
+                    ConnectionNotice {
+                        rank: 1
+                        anchors.right: parent.right
+                        anchors.rightMargin: (layout.corner === "centre" ? layout.windowButtonsInset : 0) + Theme.space.md
+                        anchors.verticalCenter: parent.verticalCenter
+                        maximumWidth: chromeBand.width - anchors.rightMargin - (layout.leading === "centre" ? layout.lightsInset : 0) - Theme.space.md
+                    }
                 }
 
                 Workspace {
@@ -337,6 +342,7 @@ Item {
                     routeKind: layout.window.route?.kind ?? ""
                     bodies: layout.window.panelBodies
                     threadMinimumWidth: layout.threadMinimumWidth
+                    trailingInset: layout.corner === "centre" ? layout.windowButtonsInset : 0
                 }
 
                 // The terminal drawer, in a build that has a terminal: the
@@ -393,22 +399,6 @@ Item {
                 // The thread keeps room of its own.
                 maximumWidth: layout.panelSheet ? Math.min(layout.panelSheetWidth, layout.besideList - layout.detailsShown) : layout.besidePanel
                 visible: available && !layout.pluginTab
-            }
-        }
-
-        // The window's connection, while it is not live: the one place that says so.
-        Item {
-            id: noticeStrip
-
-            objectName: "connectionNoticeStrip"
-            Layout.fillWidth: true
-            Layout.preferredHeight: visible ? windowNotice.height + 16 : 0
-            visible: layout.connectionNotice && windowNotice.shown
-
-            ConnectionNotice {
-                id: windowNotice
-
-                y: 8
             }
         }
 

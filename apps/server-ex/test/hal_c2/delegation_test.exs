@@ -79,14 +79,14 @@ defmodule HalC2.Orchestration.DelegationTest do
       HalC2.Streams.commit("p", :thread, [
         thread("p", %{"runtimeMode" => "full-access", "interactionMode" => "default"}),
         run("pr", 1, "running"),
-        {"subagent", "task", %{"s" => task}},
-        {"node", "task",
-         %{"s" => %{"id" => "task", "kind" => "subagent", "status" => "running"}}},
-        {"turn-item", "turn-item:subagent:task",
+        {"subagent", task["id"], %{"s" => task}},
+        {"node", task["id"],
+         %{"s" => %{"id" => task["id"], "kind" => "subagent", "status" => "running"}}},
+        {"turn-item", "turn-item:subagent:" <> task["id"],
          %{
            "s" => %{
-             "id" => "turn-item:subagent:task",
-             "nodeId" => "task",
+             "id" => "turn-item:subagent:" <> task["id"],
+             "nodeId" => task["id"],
              "ordinal" => 1,
              "type" => "subagent",
              "status" => "running"
@@ -1149,6 +1149,33 @@ defmodule HalC2.Orchestration.DelegationTest do
       delegate("running")
       assert :ok = Delegation.child_stopped("c")
       assert task()["status"] == "running"
+    end
+  end
+
+  describe "the user stopping a child whose task already ended" do
+    # A client that missed the end still showed the child working, and its Stop failed
+    # with "no running turn" (hal-c2/hal-c2#2432).
+    test "answers the Stop and sends the task's state again" do
+      delegate("completed", %{"status" => "completed", "completedAt" => @at})
+      before = HalC2.Streams.state("p").seq
+
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "run.interrupt",
+                 "threadId" => "c",
+                 "stopDelegated" => true
+               })
+
+      assert HalC2.Streams.state("p").seq > before
+      assert %{"status" => "completed"} = task()
+      refute woken?()
+    end
+
+    test "is left to its run while the child still works" do
+      delegate("running", %{"status" => "completed", "completedAt" => @at})
+      before = HalC2.Streams.state("p").seq
+      assert :ok = Delegation.child_stopped("c")
+      assert HalC2.Streams.state("p").seq == before
     end
   end
 
@@ -2220,6 +2247,30 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task named by the uuid in its id" do
+    # An agent whose context was summarised kept only the uuid of its task ids and was
+    # told its live tasks were not found (hal-c2/hal-c2#2612).
+    test "is found while its child runs, and can be cancelled" do
+      uuid = "f2ac951f-0331-2a30-aa43-d3de51e563f7"
+      task_id = "node:subagent:" <> uuid
+      delegate("running", %{"id" => task_id})
+
+      assert {:ok, %{"taskId" => ^task_id, "workState" => "working"}} =
+               Delegation.task_status("p", uuid, acknowledge: true)
+
+      assert {:ok, %{"taskId" => ^task_id}} = Delegation.task_status("p", task_id)
+
+      assert {:error, "task_not_found", message} = Delegation.task_status("p", "f2ac951f")
+      assert message =~ task_id
+
+      assert {:ok, %{"taskId" => ^task_id, "status" => "cancelled"}} =
+               Delegation.cancel("p", uuid)
+
+      assert {:error, "task_not_found", "The task was not found for this thread."} =
+               Delegation.task_status("p", "f2ac951f")
+    end
+  end
+
   defp raw_links(thread_id) do
     thread_id
     |> HalC2.Streams.ensure()
@@ -2515,11 +2566,6 @@ defmodule HalC2.Orchestration.DelegationTest do
         assert Delegation.task_id("p", ref) == ref
         assert {:error, "task_not_found", _} = Delegation.task_status("p", ref)
       end
-    end
-
-    test "is cancelled by its bare id" do
-      assert {:ok, %{"taskId" => @task_id, "status" => "cancelled"}} =
-               Delegation.cancel("p", "f2ac951f-0331-2a30-aa43-d3de51e563f7")
     end
   end
 end
