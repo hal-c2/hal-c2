@@ -2365,8 +2365,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
 
     context =
       if argument == "maxCharsPerItem" and value > 50_000 do
+        # The answer, the newest item, is the long one: a read starts from the newest.
         assert %{"status" => "completed"} =
-                 World.finish_turn(context, thread, String.duplicate("x", 60_000))
+                 World.finish_turn(context, thread, "say " <> String.duplicate("x", 60_000))
 
         context
       else
@@ -2396,7 +2397,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     limit = chars |> String.replace(",", "") |> String.to_integer()
     assert {:ok, %{"maxCharsPerItem" => ^limit, "items" => items}} = context.mcp_result
     assert Enum.all?(items, &(String.length(&1["text"]) <= limit))
-    assert Enum.any?(items, &(&1["truncated"] and String.length(&1["text"]) == limit))
+    # The read also stays within its byte budget, which can cut an item shorter than the
+    # character cap; the cut item still says it was cut, so it can be read on.
+    assert Enum.any?(items, & &1["truncated"])
     context
   end
 
@@ -2577,24 +2580,30 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     id = World.thread_id(context, "t2")
     assert {:ok, %{"threads" => threads}} = context.listed
     listed = Enum.find(threads, &(&1["threadId"] == id))
-    assert {:ok, %{"thread" => read}} = context.mcp_result
 
-    for item <- [listed, read] do
-      assert [
-               %{
-                 "host" => "github.com",
-                 "repository" => "acme/demo",
-                 "number" => 42,
-                 "state" => "open"
-               },
-               %{
-                 "host" => "github.com",
-                 "repository" => "acme/other",
-                 "number" => 7,
-                 "state" => "merged"
-               }
-             ] = item["pullRequests"]
-    end
+    assert [
+             %{
+               "host" => "github.com",
+               "repository" => "acme/demo",
+               "number" => 42,
+               "state" => "open"
+             },
+             %{
+               "host" => "github.com",
+               "repository" => "acme/other",
+               "number" => 7,
+               "state" => "merged"
+             }
+           ] = listed["pullRequests"]
+
+    # A read counts them and previews only the open one.
+    assert {:ok, %{"pullRequestCount" => 2, "openPullRequestCount" => 1} = read} =
+             context.mcp_result
+
+    assert [%{"repository" => "acme/demo", "number" => 42, "state" => "open"}] =
+             read["pullRequests"]
+
+    refute Map.has_key?(read["thread"], "pullRequests")
 
     context
   end

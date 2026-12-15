@@ -442,6 +442,29 @@ defmodule HalC2.Web.Router do
     end)
   end
 
+  # A thread command of the command line (`HalC2.ThreadCommand`) signs in for its own
+  # length: an outside MCP credential for the project holding its folder, revoked
+  # through `/api/mcp/outside/revoke` when it ends.
+  post "/api/mcp/outside" do
+    with_scope(conn, ["orchestration:operate", "terminal:operate"], fn _session ->
+      with {:ok, request} <- json_body(conn) do
+        case HalC2.ThreadCommand.outside(request) do
+          {:ok, credential} -> {200, credential}
+          {:error, message} -> {422, %{"message" => message}}
+        end
+      end
+    end)
+  end
+
+  post "/api/mcp/outside/revoke" do
+    with_scope(conn, ["orchestration:operate", "terminal:operate"], fn _session ->
+      with {:ok, request} <- json_body(conn) do
+        :ok = HalC2.Mcp.revoke_outside(request["authorization"])
+        {204, nil}
+      end
+    end)
+  end
+
   # Packages `mix hal_c2.plugins.install` just copied in are compiled and loaded.
   post "/api/plugins/rescan" do
     with_scope(conn, ["access:write", "terminal:operate"], fn _session ->

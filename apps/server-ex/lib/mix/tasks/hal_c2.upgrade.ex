@@ -113,12 +113,20 @@ defmodule Mix.Tasks.HalC2.Upgrade do
     if built_version("_build/prod/lib/hal_c2") != version,
       do: File.rm_rf!("_build/prod/lib/hal_c2")
 
-    {_, 0} =
-      System.cmd("mix", ~w(release --overwrite),
-        env: [{"MIX_ENV", "prod"}, {"HAL_C2_MC_VERSION", version}],
-        into: IO.stream(),
-        stderr_to_stdout: true
-      )
+    case System.cmd("mix", ~w(release --overwrite),
+           env: [{"MIX_ENV", "prod"}, {"HAL_C2_MC_VERSION", version}],
+           into: IO.stream(),
+           stderr_to_stdout: true
+         ) do
+      {_, 0} ->
+        :ok
+
+      {_, status} ->
+        # Its own output, above, says why; nothing was installed.
+        Mix.raise(
+          "building the release failed (mix release exited #{status}); the MC is unchanged"
+        )
+    end
   end
 
   defp dev(mcs) do

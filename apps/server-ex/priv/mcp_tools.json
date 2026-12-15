@@ -167,7 +167,7 @@
         }
       },
       "required": ["threads"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -610,9 +610,44 @@
   },
   {
     "name": "list_thread_pull_requests",
-    "description": "List the pull requests linked to this thread with their last known host state, and how they chain into stacks (bottom to top). Register every pull request you open for this thread, including each layer of a stack, right after creating it.",
+    "description": "List the pull requests linked to this thread with their last known host state, and how they chain into stacks (bottom to top). Register every pull request you open for this thread, including each layer of a stack, right after creating it. Filter by state (open includes pull requests whose state is not known yet) and page by chain with offset and limit; total counts the chains that match. Every linked pull request is returned when none of these is given.",
     "inputSchema": {
       "type": "object",
+      "properties": {
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": ["all", "open", "merged", "closed"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     }
   },
@@ -1781,7 +1816,7 @@
   },
   {
     "name": "hal_c2_attachment_prepare_upload",
-    "description": "Create the app's signed upload URL. POST the exact bytes to relativeUrl on this MCP server's HTTP origin, then pass the attachment metadata and returned ID to hal_c2_thread_send_attachments. Upload is separate from sending; provider attachment support is decided by its adapter.",
+    "description": "Create the app's signed upload URL. POST the exact bytes to uploadUrl (the same path as relativeUrl, on this MCP server's HTTP origin), then pass the attachment metadata and returned ID to hal_c2_thread_send_attachments. Upload is separate from sending; provider attachment support is decided by its adapter.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2820,7 +2855,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2863,7 +2898,7 @@
         }
       },
       "required": ["modelSelection"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2927,7 +2962,7 @@
         }
       },
       "required": ["sourcePoint"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -2976,7 +3011,7 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3160,11 +3195,11 @@
                       ]
                     }
                   },
-                  "required": ["type", "baseRef"],
+                  "required": ["type"],
                   "additionalProperties": true
                 }
               ],
-              "description": "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef; existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied."
+              "description": "Choose where this thread runs before starting its agent: worktree creates and binds a new checkout from baseRef (omitted: the default branch of the project's remote, never the caller's branch); existing_worktree binds worktreePath; root uses the project checkout. Omitted means root, not the caller's worktree. startFromOrigin omitted follows the project's new-worktrees-start-from-origin setting. For a PR stack use the parent branch as baseRef and startFromOrigin:false. Uncommitted changes are not copied."
             },
             {
               "type": "null"
@@ -3273,15 +3308,26 @@
         }
       },
       "required": ["title"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_list",
-    "description": "List HAL-C2 threads newest first: the calling thread's project, or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
+    "description": "List HAL-C2 threads newest first: the calling thread's project, another project named by projectId (an unknown one fails with invalid_request; an agent outside any thread must name one or pass allProjects), or every project on this MC with allProjects=true (each item names its projectId; the top-level projectId is then null). Filter by durable run status, title, settled state (settled=true lists threads the user or auto-settlement moved out of the active list), or snoozed state (snoozed=true lists only snoozed threads, false only awake ones), and paginate with the returned cursor: pages hold 10 threads unless limit asks for more, up to 100 (a larger limit reads 100). A thread whose turn ended while it waits on background work is listed as waiting. Tasks delegated here from a linked environment are left out. It takes no arguments other than its own; any other fails with invalid_request. Every listed thread can be read with hal_c2_thread_read and organized with hal_c2_thread_organize.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "statuses": {
           "anyOf": [
             {
@@ -3374,8 +3420,7 @@
           "anyOf": [
             {
               "type": "integer",
-              "minimum": 1,
-              "maximum": 100
+              "minimum": 1
             },
             {
               "type": "null"
@@ -3383,7 +3428,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3440,7 +3485,7 @@
         }
       },
       "required": ["targetThreadId", "sourcePoint"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3485,12 +3530,12 @@
         }
       },
       "required": ["action"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_read",
-    "description": "Read durable state and a paginated timeline from any HAL-C2 thread on this MC, of any project. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Continue with afterPosition=nextPosition. Recover long item text with itemId and textOffset=nextTextOffset until nextTextOffset is null; offsets count UTF-16 code units.",
+    "description": "Read durable state and a paginated timeline from any HAL-C2 thread on this MC, of any project. The default messages view returns user messages, assistant messages, and proposed plans; activity returns all summarized timeline items. Reading an untruncated terminal assistant result from this parent thread's direct app-owned child acknowledges that child's automatic completion delivery. Without a position it returns the newest items, oldest first: 10 unless limit asks for more (up to 100), each cut to maxCharsPerItem (2,000 characters unless asked for more, up to 50,000), and the whole answer kept within 30,000 UTF-8 bytes, dropping older items (always keeping one, cut further if it must be) to fit. Page backwards with beforePosition=earliestPosition while hasEarlier is true, and forwards with afterPosition=nextPosition while hasMore is true. Recover long item text with itemId and textOffset, counted in UTF-16 code units, while the item is truncated. The first page (no position, no textOffset) previews at most 5 open linked pull requests with their watch state; every page carries pullRequestCount and openPullRequestCount, and list_thread_pull_requests lists them all. It takes no arguments other than its own: there is no cursor, and any other argument fails with invalid_request.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3523,6 +3568,17 @@
             {
               "type": "string",
               "enum": ["messages", "activity"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "beforePosition": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0
             },
             {
               "type": "null"
@@ -3575,12 +3631,12 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
     "name": "hal_c2_thread_search",
-    "description": "Search active thread titles and content with the app's existing bounded search. Returns matches in the calling project from the global top matches; other-project matches are omitted, so this may return fewer than limit. No pagination or exhaustive-result guarantee.",
+    "description": "Search active thread titles and content with the app's existing bounded search. Returns matches in the calling project from the global top matches; other-project matches are omitted, so this may return fewer than limit. No pagination or exhaustive-result guarantee. currentThreadId names the calling thread, so its own matches can be told apart.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3594,7 +3650,7 @@
         }
       },
       "required": ["query"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3632,7 +3688,7 @@
         }
       },
       "required": ["threadId", "message"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3746,7 +3802,7 @@
         }
       },
       "required": ["attachments"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3766,7 +3822,7 @@
           ]
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3839,7 +3895,7 @@
         }
       },
       "required": ["action"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -3881,7 +3937,7 @@
         }
       },
       "required": ["threadId"],
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   {
@@ -4059,7 +4115,7 @@
   },
   {
     "name": "task_status",
-    "description": "Read a HAL-C2-owned delegated task created by this parent thread. taskId is the id delegate_task returned; its id without the node:subagent: prefix, or the task's childThreadId, names it too. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to end your turn; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
+    "description": "Read a HAL-C2-owned delegated task created by this parent thread. taskId is the id delegate_task returned; its id without the node:subagent: prefix, or the task's childThreadId, names it too. Reading a task that has ended acknowledges its result, so it does not wake this thread again. childRunId identifies the original delegated run. model is the model the task asked for; executedModel the one the provider reported running its latest turn on. workState is preparing while the child's first turn waits on its workspace, with preparation naming the stage (making the worktree, then its setup script) and since when it has been at it; working while the child has a run active or queued; waiting_for_children while no run is active but the child still owes background work (commands, tools, or tasks of its own); result_available once the task has ended; or interrupted when its child stopped before it finished: summary is then the last thing the child said, not its answer. A task ends only when its child is quiet, never on a turn that left work running. summary is the final task result, the child's last answer, including provider errors on failure, and remains stable after publication. latestAnswer is the child's last answer when it differs from summary: one said so far while the task works, or in a later turn of the child after it ended. While the task works its result wakes this thread, and next says to end your turn; pendingRequest names the approval or question the child's run is stopped on until someone answers it. hasPendingChildRuns reports whether the child thread still has queued or executing runs. startedAt is when the task was delegated, before any workspace was prepared.",
     "inputSchema": {
       "type": "object",
       "properties": {

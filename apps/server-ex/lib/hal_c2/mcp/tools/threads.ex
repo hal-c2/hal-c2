@@ -45,8 +45,16 @@ defmodule HalC2.Mcp.Tools.Threads do
     project_id = args["projectId"] || me["projectId"]
 
     with :ok <- live(caller),
+         # An agent outside any thread is held to its access ceiling instead.
          :ok <-
-           unrestricted(caller, "Project launches require a full-access/default calling thread."),
+           if(me["id"] == nil,
+             do: :ok,
+             else:
+               unrestricted(
+                 caller,
+                 "Project launches require a full-access/default calling thread."
+               )
+           ),
          :ok <-
            if(Enum.all?(attachments, &pending?/1),
              do: :ok,
@@ -56,21 +64,19 @@ defmodule HalC2.Mcp.Tools.Threads do
            ),
          %{} = project <-
            project_row(project_id) || {:error, "invalid_request", "The project was not found."},
-         selection = args["modelSelection"] || me["modelSelection"],
-         {:ok, runtime_mode} <-
-           offered(args["runtimeMode"] || me["runtimeMode"], args["runtimeMode"], selection),
+         {selection, runtime_mode, interaction_mode} = launch_modes(me, project, args),
+         {:ok, runtime_mode} <- offered(runtime_mode, args["runtimeMode"], selection),
          # A request key names the thread, so a retry after a lost reply finds it, and is
          # answered with it without the checks only a new launch needs.
          id =
            if(key = args["clientRequestId"],
-             do: "thread:mcp:#{me["id"]}:launch:#{key}",
+             do: "thread:mcp:#{me["id"] || "outside"}:launch:#{key}",
              else: command_id()
            ),
-         :ok <-
-           if(args["clientRequestId"] && thread(id),
-             do: :ok,
-             else: base_ref(project, args["workspaceStrategy"])
-           ) do
+         retry? = args["clientRequestId"] != nil and thread(id) != nil,
+         strategy = worktree_strategy(project, args["workspaceStrategy"]),
+         :ok <- if(retry?, do: :ok, else: base_ref(project, strategy)),
+         :ok <- if(retry?, do: :ok, else: model_offered(project_id, args["modelSelection"])) do
       input = %{
         "commandId" => id,
         "threadId" => id,
@@ -78,8 +84,8 @@ defmodule HalC2.Mcp.Tools.Threads do
         "title" => args["title"],
         "modelSelection" => selection,
         "runtimeMode" => runtime_mode,
-        "interactionMode" => args["interactionMode"] || me["interactionMode"],
-        "workspaceStrategy" => args["workspaceStrategy"] || %{"type" => "root"},
+        "interactionMode" => interaction_mode,
+        "workspaceStrategy" => strategy,
         "createdBy" => "agent",
         "creationSource" => "mcp"
       }
@@ -328,10 +334,20 @@ defmodule HalC2.Mcp.Tools.Threads do
   def run("hal_c2_attachment_prepare_upload", %{"upload" => upload}, caller) do
     with :ok <- live(caller) do
       case HalC2.Attachments.create_upload_url(upload) do
-        {:ok, result} -> {:ok, result}
+        # An MCP client that knows only this endpoint uploads to the absolute URL.
+        {:ok, %{"relativeUrl" => path} = result} ->
+          {:ok,
+           Map.put(result, "uploadUrl", String.replace_suffix(HalC2.Mcp.endpoint(), "/mcp", path))}
+
+        {:ok, result} ->
+          {:ok, result}
+
         # The MC could not sign the URL: its fault, not the request's.
-        {:error, %{"message" => message}} -> {:error, "operation_failed", message}
-        {:error, message} -> {:error, "invalid_request", message}
+        {:error, %{"message" => message}} ->
+          {:error, "operation_failed", message}
+
+        {:error, message} ->
+          {:error, "invalid_request", message}
       end
     end
   end
@@ -471,9 +487,10 @@ defmodule HalC2.Mcp.Tools.Threads do
          {:ok, interaction_mode} <- mode(:interaction, parent, request["interactionMode"]) do
       prompt = request["prompt"]
 
-      created =
-        Orchestration.dispatch(%{
-          "type" => "thread.create",
+      # The thread and its first message are one launch, committed together, so it is
+      # never seen without its run, and a refused message leaves no thread behind.
+      input =
+        %{
           "commandId" => "command:mcp:create-thread:#{key}:#{index}",
           "threadId" => thread_id,
           "projectId" => parent["projectId"],
@@ -481,31 +498,33 @@ defmodule HalC2.Mcp.Tools.Threads do
           "modelSelection" => selection,
           "runtimeMode" => runtime_mode,
           "interactionMode" => interaction_mode,
-          "branch" => parent["branch"],
-          "worktreePath" => parent["worktreePath"],
+          "workspaceStrategy" =>
+            if(parent["worktreePath"],
+              do: %{
+                "type" => "existing_worktree",
+                "worktreePath" => parent["worktreePath"],
+                "branch" => parent["branch"]
+              },
+              else: %{"type" => "root", "branch" => parent["branch"]}
+            ),
           "createdBy" => "agent",
           "creationSource" => "mcp"
-        })
-
-      started =
-        with {:ok, _} <- created do
-          if prompt,
+        }
+        |> then(
+          &if(prompt,
             do:
-              Orchestration.dispatch(%{
-                "type" => "message.dispatch",
-                "commandId" => "command:mcp:dispatch-thread:#{key}:#{index}",
-                "threadId" => thread_id,
-                "senderThreadId" => parent["id"],
+              Map.put(&1, "initialMessage", %{
                 "messageId" => "message:mcp:#{parent["id"]}:#{key}:#{index}",
+                "senderThreadId" => parent["id"],
                 "text" => prompt,
                 "attachments" => [],
-                "modelSelection" => selection,
-                "dispatchMode" => %{"type" => "start_immediately"},
-                "createdBy" => "agent",
-                "creationSource" => "mcp"
+                "dispatchMode" => %{"type" => "start_immediately"}
               }),
-            else: created
-        end
+            else: &1
+          )
+        )
+
+      started = Orchestration.launch_thread(input)
 
       case started do
         {:ok, _} ->
@@ -513,7 +532,7 @@ defmodule HalC2.Mcp.Tools.Threads do
 
         {:error, message} ->
           {:error, "orchestration_error",
-           "Unable to create thread #{index + 1}: #{if is_binary(message), do: message, else: inspect(message)}"}
+           "Unable to create thread #{index + 1}: #{refusal(message)}"}
       end
     end
   end
@@ -585,6 +604,76 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   defp base_ref(_project, _strategy), do: :ok
 
+  # A new worktree's strategy as the launch runs it: from the project's default branch
+  # when it names no base (never the caller's branch, Upstream #31819), and fetched first
+  # as the project's new-worktree setting says when it does not say (Upstream #30226).
+  defp worktree_strategy(project, %{"type" => "worktree"} = strategy) do
+    base =
+      if strategy["baseRef"] in [nil, ""],
+        do: default_branch(project["workspaceRoot"]),
+        else: strategy["baseRef"]
+
+    from_origin =
+      cond do
+        base == nil ->
+          false
+
+        is_boolean(strategy["startFromOrigin"]) ->
+          strategy["startFromOrigin"]
+
+        true ->
+          Map.get(HalC2.Settings.for_project(project["id"]), "newWorktreesStartFromOrigin", true)
+      end
+
+    Map.merge(strategy, %{"baseRef" => base, "startFromOrigin" => from_origin})
+  end
+
+  defp worktree_strategy(_project, strategy), do: strategy || %{"type" => "root"}
+
+  # The branch the project's remote names as its default, else main or master, else
+  # the branch its checkout is on.
+  defp default_branch(root) do
+    remote = HalC2.Git.primary_remote(root)
+
+    remote_default =
+      remote &&
+        case HalC2.Git.ok(root, ["symbolic-ref", "--quiet", "refs/remotes/#{remote}/HEAD"]) do
+          {:ok, ref} ->
+            ref |> String.trim() |> String.replace_prefix("refs/remotes/#{remote}/", "")
+
+          _ ->
+            nil
+        end
+
+    known? = fn name ->
+      Enum.any?(
+        ["refs/heads/#{name}" | if(remote, do: ["refs/remotes/#{remote}/#{name}"], else: [])],
+        &match?({:ok, _}, HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", &1]))
+      )
+    end
+
+    Enum.find([remote_default, "main", "master"], &(is_binary(&1) and &1 != "" and known?.(&1))) ||
+      HalC2.Git.current_branch(root)
+  end
+
+  # A model the caller names must be one its provider offers, so no thread is made
+  # that fails a moment later (Upstream #26625). What else the provider lacks is the
+  # launch's to refuse, as it is for every client.
+  defp model_offered(project_id, %{"instanceId" => instance, "model" => model})
+       when is_binary(model) do
+    provider =
+      Enum.find(HalC2.Settings.providers_for(project_id), &(&1["instanceId"] == instance))
+
+    models = for model <- (provider && provider["models"]) || [], do: model["slug"]
+
+    if models == [] or model in models,
+      do: :ok,
+      else:
+        {:error, "model_unavailable", "Model #{model} is not advertised by provider #{instance}."}
+  end
+
+  defp model_offered(_project_id, _selection), do: :ok
+
   # The provider and model a new thread runs on: the caller's unless the target
   # names another, which must be one this MC can run.
   defp target(parent, providers, target) do
@@ -622,6 +711,10 @@ defmodule HalC2.Mcp.Tools.Threads do
       target["driverKind"] not in [nil, provider["driver"]] ->
         {:error, "invalid_request",
          "Provider instance #{instance} uses driver #{provider["driver"]}, not #{target["driverKind"]}."}
+
+      # Turned off for the project or the MC: say which, and where to turn it on.
+      off = HalC2.Settings.provider_off(parent["projectId"], instance) ->
+        {:error, "provider_unavailable", off}
 
       constraints(provider) != [] ->
         {:error, "provider_unavailable",
@@ -851,4 +944,32 @@ defmodule HalC2.Mcp.Tools.Threads do
     do:
       {:error, "invalid_request",
        "threads must hold between 1 and #{@max_batch_threads} threads."}
+
+  # The orchestrator's own reason, as a client would show it (upstream #36083).
+  defp refusal(%{"message" => message}) when is_binary(message), do: message
+  defp refusal(message) when is_binary(message), do: message
+  defp refusal(other), do: inspect(other)
+
+  # What a launch runs on: what it names, else the calling thread's. A caller outside any
+  # thread has none, so the project's defaults stand in, never past its access ceiling
+  # (its row's runtime mode, `HalC2.Mcp.Tools.outside_row/1`).
+  defp launch_modes(%{"id" => nil} = me, project, args) do
+    defaults = HalC2.Orchestration.NewThread.defaults(project)
+
+    runtime =
+      if args["runtimeMode"] in [nil, "inherit"],
+        do: defaults["runtimeMode"],
+        else: args["runtimeMode"]
+
+    interaction =
+      if args["interactionMode"] in [nil, "inherit"], do: "default", else: args["interactionMode"]
+
+    {args["modelSelection"] || defaults["modelSelection"],
+     HalC2.Mcp.Tools.clamp_mode(runtime, me["runtimeMode"]), interaction}
+  end
+
+  defp launch_modes(me, _project, args),
+    do:
+      {args["modelSelection"] || me["modelSelection"], args["runtimeMode"] || me["runtimeMode"],
+       args["interactionMode"] || me["interactionMode"]}
 end

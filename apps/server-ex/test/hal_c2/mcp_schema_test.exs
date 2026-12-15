@@ -46,11 +46,35 @@ defmodule HalC2.Mcp.SchemaTest do
     assert Schema.validate(schema, %{"mode" => "a", "tags" => ["x"]}) == :ok
     # Omitted fields are the handler's business: several tools default them.
     assert Schema.validate(schema, %{}) == :ok
-    assert Schema.validate(schema, %{"mode" => "a", "extra" => 1}) == :ok
     # A value outside an enum is the handler's to answer, in its own words.
     assert Schema.validate(schema, %{"mode" => "c"}) == :ok
     assert {:error, _} = Schema.validate(schema, %{"mode" => "a", "tags" => ["x", "y", "z"]})
     assert {:error, _} = Schema.validate(schema, %{"mode" => "a", "text" => "toolong"})
+  end
+
+  test "a tool that takes only its own arguments refuses another, naming both" do
+    schema = %{
+      "type" => "object",
+      "properties" => %{
+        "threadId" => %{"type" => "string"},
+        "nested" => %{"type" => "object", "additionalProperties" => false}
+      },
+      "additionalProperties" => false
+    }
+
+    assert Schema.validate(schema, %{"threadId" => "t"}) == :ok
+
+    assert {:error, message} = Schema.validate(schema, %{"threadId" => "t", "cursor" => 1})
+    assert message =~ "arguments.cursor is not an argument"
+    assert message =~ "nested, threadId"
+
+    # Only the top level is held to it.
+    assert Schema.validate(schema, %{"nested" => %{"extra" => 1}}) == :ok
+    # A tool that leaves it open ignores what it does not read.
+    assert Schema.validate(Map.put(schema, "additionalProperties", true), %{"x" => 1}) == :ok
+
+    assert {:error, "arguments.x is not an argument of this tool; it takes no arguments."} =
+             Schema.validate(%{"type" => "object", "additionalProperties" => false}, %{"x" => 1})
   end
 
   test "a discriminator property picks the object branch whose bounds apply" do

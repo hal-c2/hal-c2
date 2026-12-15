@@ -178,6 +178,25 @@ defmodule HalC2.PluginsHostProvidersTest do
     end
   end
 
+  # A project command whose description is not UTF-8 used to fail the whole list,
+  # and with it every picker and `orchestrator_capabilities` call.
+  test "text that is not UTF-8 in one entry is repaired, not fatal to the list", %{tmp_dir: dir} do
+    cwd = Path.join(dir, "project")
+    File.mkdir_p!(Path.join([cwd, ".claude", "commands"]))
+    File.write!(Path.join([cwd, ".claude", "commands", "broken.md"]), <<"cut ", 0xE3, 2, "\n">>)
+    on_exit(fn -> :persistent_term.erase({HalC2.Claude.Provider, :workspaces}) end)
+
+    :ok = HalC2.Claude.Provider.refresh_workspace("claudeAgent", cwd)
+
+    claude = Enum.find(HalC2.Plugins.providers(), &(&1["instanceId"] == "claudeAgent"))
+    [snapshot] = Enum.filter(claude["workspaceSnapshots"], &(&1["cwd"] == cwd))
+    broken = Enum.find(snapshot["slashCommands"], &(&1["name"] == "broken"))
+
+    assert broken["description"] == "cut \uFFFD\u0002"
+    # Claude's own commands still come with the project's.
+    assert Enum.any?(snapshot["slashCommands"], &(&1["name"] == "compact"))
+  end
+
   defp plugins_dir, do: Path.join(HalC2.Paths.data_dir(), "plugins")
 
   # A provider plugin of the user's own (not a bundled one), as a file in the

@@ -125,9 +125,10 @@ defmodule HalC2.Flows.AgentRunTest do
 
   def hold(_test, _stage, _stream_id), do: :ok
 
-  # Regression guard: a root launch makes the thread, then sends its first message. A
+  # Regression guard: a root launch made the thread, then sent its first message. A
   # cancel's stop landing in between found no turn to stop, and the run's process,
-  # killed only once the message had gone, left the agent's turn going.
+  # killed only once the message had gone, left the agent's turn going. The thread now
+  # lands with its first run, so the stop finds the turn and ends it.
   test "a run cut off between its thread and its first message stops the turn it started",
        %{tmp_dir: dir} do
     agent(dir)
@@ -151,20 +152,22 @@ defmodule HalC2.Flows.AgentRunTest do
     assert_receive {:thread, agent, thread_id}, @wait
     agent_down = Process.monitor(agent)
 
-    # Each call on the thread's stream until the thread is made goes on; the first after
-    # it is on the way to the first message.
+    # Each call on the thread's stream until the thread is made goes on. The thread
+    # lands with its first message and run, so the first call after it already has a
+    # run to stop.
     held = made(thread_id)
-    assert StreamState.list(Streams.state(thread_id), "run") == []
+    assert [%{"status" => "starting"}] = StreamState.list(Streams.state(thread_id), "run")
 
-    # The cancel's stop lands there, and finds no turn to stop.
+    # The cancel's stop lands there.
     assert :ok = AgentRun.stop_turn(thread_id, {"r", "n"})
     send(held, {:go, :release})
 
-    # The message went; only now is the run's process stopped.
+    # The stop ended the turn, so the agent's wait ends without the run's process
+    # being stopped.
     assert_receive :waiting, @wait
     :ok = Streams.watch(thread_id, test)
+    assert_receive {:DOWN, ^agent_down, :process, ^agent, :normal}, @wait
     Process.exit(run, :kill)
-    assert_receive {:DOWN, ^agent_down, :process, ^agent, :killed}, @wait
 
     ended(thread_id)
   end
