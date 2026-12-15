@@ -97,6 +97,20 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["failed", "failed"])
   end
 
+  # A `claude` binary that is not there fails the turn before its provider turn
+  # begins: the run says the provider could not start, not that it exited after
+  # the session opened through the nice prelude.
+  test "a Claude turn whose binary is missing fails before its provider turn begins",
+       %{work: work, dir: dir} do
+    Application.put_env(:hal_c2, :claude_command, [Path.join(dir, "no-such-claude")])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert StreamState.list(HalC2.Streams.state(thread_id), "provider-turn") == []
+  end
+
   # An interrupt pinned to a run stops that run's turn only: its caller read the
   # run as active, and a newer turn can have taken the thread's session before
   # the interrupt reaches it (#403).

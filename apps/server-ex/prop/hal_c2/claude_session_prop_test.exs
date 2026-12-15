@@ -50,6 +50,11 @@ defmodule HalC2.ClaudeSessionPropTest do
   process resumes. The MC looks for a session's transcript where Claude keeps it, in a
   config dir given absolute or relative to the folder Claude runs in.
 
+  Between turns the `claude` binary can also go missing: a turn that needs a new
+  process for it then fails before it begins, saying the provider could not
+  start, and starts nothing; one that reuses the process up runs on as it
+  would. Restoring the binary lets turns start again.
+
   Between turns the user can also mark the thread's project trusted or untrusted (it
   begins untrusted). Every process launches under the project's trust as it is then,
   loading the project's Claude settings only when trusted, so a turn after a change
@@ -322,7 +327,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   # --- model ----------------------------------------------------------------------
 
   # launch: the selection the thread's Claude process runs ({model, fast mode on}), or
-  #   nil before the first turn; session: whether that process is up; background:
+  #   nil before the first turn; broken: whether the `claude` binary is missing, so a
+  #   turn with no process up fails before it begins; session: whether that process
+  #   is up; background:
   #   whether work it left running in the background still runs; refusing: whether a
   #   process started now refuses HAL-C2's server; tools: whether the thread's process
   #   took it; held: the turn whose message waits on Claude's answer about the
@@ -337,6 +344,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def initial_state,
     do: %{
       launch: nil,
+      broken: false,
       trusted: false,
       launched_trusted: false,
       unreadable: false,
@@ -372,6 +380,7 @@ defmodule HalC2.ClaudeSessionPropTest do
       {if(state.session, do: 4, else: 1),
        {:call, __MODULE__, :trust, [frequency([{3, not state.trusted}, {1, state.trusted}])]}},
       {1, {:call, __MODULE__, :unreadable, [boolean()]}},
+      {1, {:call, __MODULE__, :break_command, [boolean()]}},
       {2,
        {:call, __MODULE__, :held_turn,
         [n, oneof(@models), oneof([:unset, false, true]), oneof(@held_texts)]}},
@@ -409,7 +418,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def precondition(%{held: nil} = state, {:call, _, :held_turn, [_n, model, fast, _text]}),
     do:
       state.access and not reused?(state, model, fast) and not refused?(state, model, fast) and
-        state.missed == [] and not state.marked and not state.lost
+        state.missed == [] and not state.marked and not state.lost and not state.broken
 
   # How `/compact` meets a session that has to start over is not modelled.
   def precondition(%{held: nil} = state, {:call, _, :turn, [_n, model, fast, text]}),
@@ -425,7 +434,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: state.launch != nil and not state.session and not state.lost
 
   def precondition(%{held: nil}, {:call, _, name, _}),
-    do: name in [:turn, :stop, :refuse_tools, :policy, :trust, :unreadable]
+    do: name in [:turn, :stop, :refuse_tools, :policy, :trust, :unreadable, :break_command]
 
   def precondition(%{held: held}, {:call, _, :release, [n]}),
     do: held.n == n and (held.text != :halfway or held.interrupted)
@@ -443,6 +452,10 @@ defmodule HalC2.ClaudeSessionPropTest do
       refused?(state, model, fast) and text == :compact -> state
       refused?(state, model, fast) -> %{state | missed: state.missed ++ [text]}
       empty_compact?(state, text) -> state
+      # Nothing starts, nothing runs, and the failed message is not quoted on: the
+      # turn is over, failed, before any Claude heard of it. A process up for
+      # another selection is stopped first, ending the work it ran.
+      unstartable?(state, model, fast) -> %{state | session: false, background: false, missed: []}
       true -> ran(state, model, fast, text)
     end
   end
@@ -455,6 +468,9 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def next_state(state, _result, {:call, _, :unreadable, [unreadable]}),
     do: %{state | unreadable: unreadable}
+
+  def next_state(state, _result, {:call, _, :break_command, [broken]}),
+    do: %{state | broken: broken}
 
   def next_state(state, _result, {:call, _, :let_go, []}), do: %{state | session: false}
   def next_state(state, _result, {:call, _, :lose, [_]}), do: %{state | lost: true}
@@ -546,6 +562,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   # No turn has started Claude's session yet, so it has no conversation to compact.
   defp empty_compact?(state, text), do: text == :compact and state.launch == nil
 
+  # The binary is missing and the turn needs a new process for it: the turn fails
+  # before it begins. One that reuses the process up runs on it, as it would.
+  defp unstartable?(state, model, fast), do: state.broken and not reused?(state, model, fast)
+
   # Whether a turn's Claude starts a new session rather than resume one.
   defp fresh?(state),
     do: state.launch == nil or starts_over?(state) or (state.lost and not state.session)
@@ -563,6 +583,11 @@ defmodule HalC2.ClaudeSessionPropTest do
 
       empty_compact?(state, text) ->
         seen.status == "failed" and not seen.background and seen.compactions == 0
+
+      unstartable?(state, model, fast) ->
+        seen.status == "failed" and seen.sent == [] and seen.starts == [] and
+          seen.background == state.background and is_binary(seen.failure) and
+          seen.failure =~ "could not start"
 
       text in @unstarted ->
         seen.status == "failed" and started?(state, model, fast, text, seen) and
@@ -609,6 +634,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   def postcondition(_state, {:call, _, :policy, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :trust, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :unreadable, [_]}, seen), do: seen == :ok
+  def postcondition(_state, {:call, _, :break_command, [_]}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :let_go, []}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
@@ -710,6 +736,7 @@ defmodule HalC2.ClaudeSessionPropTest do
 
     %{
       status: run["status"],
+      failure: run["failure"],
       reused: session != nil and session() == session,
       background: background?(),
       reply: reply(state, run),
@@ -807,6 +834,12 @@ defmodule HalC2.ClaudeSessionPropTest do
   # not running (`HalC2.Projects.trust/1`), while every other read and write goes on.
   def unreadable(true), do: Application.put_env(:hal_c2, :trust_store, :"unreadable-trust-store")
   def unreadable(false), do: Application.delete_env(:hal_c2, :trust_store)
+
+  # Whether the `claude` a turn would start is missing: a name no PATH entry carries.
+  def break_command(true), do: Application.put_env(:hal_c2, :claude_command, ["hal-c2-no-such-claude"])
+
+  def break_command(false),
+    do: Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
 
   # Whether the next Claude process refuses the MCP servers it is handed.
   def refuse_tools(true), do: System.put_env("FAKE_CLAUDE_MCP_REFUSE", "1")

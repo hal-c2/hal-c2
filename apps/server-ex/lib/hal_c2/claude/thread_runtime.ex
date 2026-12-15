@@ -2026,6 +2026,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
+         :ok <- startable(opts[:command], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2038,6 +2039,44 @@ defmodule HalC2.Claude.ThreadRuntime do
            sandbox_spent: spent
        }}
     end
+  end
+
+  # The `claude` about to be started must be a file the spawner could exec: since
+  # agent programs start through the nice prelude, a missing binary fails only
+  # after the session opens, and the turn that never began reads as one whose
+  # provider exited. Checked here, it fails the turn before its provider turn
+  # begins, as a spawn failure did. Only existence is checked, never whether the
+  # file would run: a wrong guess refuses a turn that would have started.
+  # Skipped where the command does not run here (a sandboxed review, an agent
+  # sandbox) and where the prelude does not wrap (Windows).
+  defp startable(_command, %{sandbox: true}), do: :ok
+  defp startable(_command, %{contain: contain}) when contain != nil, do: :ok
+
+  defp startable([exe | _], _turn) when is_binary(exe) do
+    if elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32,
+      do: :ok,
+      else: startable_exe(exe)
+  end
+
+  defp startable(_command, _turn), do: :ok
+
+  defp startable_exe(exe) do
+    found = if String.contains?(exe, "/"), do: exe, else: on_path(exe)
+
+    case found && File.stat(found) do
+      {:ok, %{type: :regular}} -> :ok
+      {:ok, _} -> {:error, "#{exe} is not a file"}
+      _ when found == nil -> {:error, "#{exe} was not found on PATH"}
+      _ -> {:error, "#{exe}: no such file or directory"}
+    end
+  end
+
+  defp on_path(exe) do
+    (System.get_env("PATH") || "/bin:/usr/bin")
+    |> String.split(":")
+    |> Enum.map(&if(&1 == "", do: ".", else: &1))
+    |> Enum.map(&Path.join(&1, exe))
+    |> Enum.find(&match?({:ok, %{type: :regular}}, File.stat(&1)))
   end
 
   # A sandboxed review's CLI runs in its sandbox (#1412) with the sandbox's environment
