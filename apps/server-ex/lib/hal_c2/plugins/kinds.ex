@@ -74,6 +74,10 @@ defmodule HalC2.Plugins.ProviderAdapter do
   `HalC2.Plugins.sessions(driver)`, the plugin's own sessions supervisor. The process
   that calls `started/1` drives the turn: if it crashes before `finish/3`, the MC
   ends the turn as failed.
+  The user's Force stop kills the process under the sessions supervisor that it runs
+  in and, with SIGKILL, every program that process and those it started run through
+  `HalC2.Subprocess`, unless it also drives another thread's turn: a process threads
+  share stays.
 
   A turn names its provider instance (`turn.ids.instance`) and that instance's own
   provider thread: another instance of one driver runs with its own settings, home and

@@ -10,10 +10,11 @@ use serde_json::{Value as Json, json};
 
 use super::run_notice::{notice_says, seen, thread_view};
 use super::stream::{FakeStreams, describe, iso, now, set, settle_run, start_run};
-use super::thread_menu::update_row;
+use super::thread_menu::{pick, update_row};
 use crate::harness::{Outcome, Q, Steps, show};
 use crate::world::World;
 use crate::{expect, fail};
+use hal_c2_shell::controllers::keybindings::Keymap;
 
 /// The run Stop went to, and the commands sent before the user acted.
 #[derive(Default)]
@@ -222,7 +223,67 @@ pub fn run_stop_chooses(world: &mut World, choice: &str) -> Outcome<bool> {
     Ok(true)
 }
 
+/// The Force stop the client sent for the run Stop went to, by any of its
+/// entry points (navigation/keybindings.feature).
+fn force_stopped(world: &mut World) -> Outcome {
+    let command = wait_sent(world, "run.force-stop")?;
+    let (run, thread) = (world.part::<Stopped>().run.clone(), thread_id(world));
+    expect!(
+        command["runId"] == json!(run) && command["threadId"] == json!(thread),
+        "Force stop went elsewhere: {}",
+        show(&command)
+    );
+    Ok(())
+}
+
+/// Whether the app menu bar's item for `command` can be chosen, as
+/// AppMenuBar.qml's CommandItem reads it.
+fn menu_bar_enabled(world: &mut World, command: &str) -> Outcome<bool> {
+    world.sync()?;
+    let menu = Keymap::of(world.engine()).menu();
+    Ok(menu[command]["enabled"] == json!(true))
+}
+
 pub fn register(steps: &mut Steps) {
+    steps.step(
+        &format!("the agent leaves the Stop of {Q} unanswered"),
+        |world, _, _| {
+            unanswered(world)?;
+            offers_force_stop(world)
+        },
+    );
+    steps.step(&format!("{Q} is not force stopped"), |world, _, _| {
+        world.sync()?;
+        expect!(
+            sent(world, 0, "run.force-stop").is_none(),
+            "{}",
+            world.describe_commands()
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("the run of {Q} its Stop went to is force stopped"),
+        |world, _, _| force_stopped(world),
+    );
+    steps.step(
+        &format!("the menu bar's {Q} (can|cannot) be chosen"),
+        |world, c, _| {
+            let enabled = menu_bar_enabled(world, &c[0])?;
+            expect!(
+                enabled == (c[1] == "can"),
+                "the menu bar has {}",
+                show(&Keymap::of(world.engine()).menu()[c[0].as_str()])
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user chooses {Q} from the menu"),
+        |world, c, _| {
+            world.part::<Stopped>().commands_before = world.mc.commands.len();
+            pick(world, &c[0])
+        },
+    );
     steps.step(
         &format!("{Q} has a run still running whose provider turn already completed"),
         |world, _, _| begin_run(world).map(drop),

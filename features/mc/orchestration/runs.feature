@@ -860,6 +860,15 @@ Feature: Runs and turns
     And the turn ends saying "Force stopped by user"
     And the next message to "t1" starts a fresh provider session
 
+  # Upstream #27252: a provider plugin's own runtime is the thread's agent too, and the
+  # programs it started go with it, whether or not they name the thread.
+  @mc @priority-high
+  Scenario: Force stop kills a provider plugin's own runtime and the programs it started
+    Given a provider plugin runs the turn of "t1" in a runtime of its own that ignores Stop
+    When the user force stops "t1"
+    Then the plugin's runtime for "t1" and every program it started are killed, even while the kernel throttles them
+    And the turn ends saying "Force stopped by user"
+
   # Upstream #27252: Codex and OpenCode serve every thread of an instance from one process.
   @backlog @mc @shared
   Scenario Outline: Force stop leaves a shared provider process running while other threads work in it

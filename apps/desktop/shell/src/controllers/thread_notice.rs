@@ -23,6 +23,10 @@
 //! "background" or "settled"), title, description, actionLabel (empty:
 //! no action), busy}.
 //!
+//! Registers `thread.forceStop`, the keybinding command, the Thread menu's
+//! Force Stop and the palette's: it runs `threadNotice.forceStop`, and is
+//! enabled and listed only while the open thread offers Force stop.
+//!
 //! Actions: `threadNotice.forceStop` force stops the run the open
 //! thread's unanswered Stop went to (`run.force-stop`); a refusal is the
 //! thread's error. `threadNotice.stop` stops the open thread's background work,
@@ -39,6 +43,7 @@ use ljos::prelude::{Engine, ObjectId};
 use serde_json::json;
 
 use crate::bridge::Bridge;
+use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::sidebar;
@@ -46,6 +51,7 @@ use crate::controllers::thread_error;
 use crate::controllers::threads;
 use crate::controllers::toasts::Toasts;
 use crate::json::Json;
+use crate::keybindings::command_label;
 use crate::mc::Mc;
 use crate::store;
 use crate::thread_view::run_stop::{self, RunStop};
@@ -55,6 +61,9 @@ use crate::thread_view::timeline_model::TimelineModel;
 /// How long an accepted stop waits for the work it stopped to end before
 /// Stop is offered again.
 pub const STOP_WAIT_MS: i64 = 10_000;
+
+/// The keybinding command that force stops the open thread's run.
+pub const FORCE_STOP: &str = "thread.forceStop";
 
 /// A stop of a thread's background work: the tasks it stopped, and once
 /// the MC accepted it, until when it waits for them to end.
@@ -161,6 +170,12 @@ fn pending_task_ids(engine: &Engine, key: &str) -> HashSet<String> {
     })
 }
 
+/// Whether the open thread `key` offers Force stop: the agent did not
+/// answer its Stop.
+pub fn force_stoppable(engine: &Engine, key: &str) -> bool {
+    run_stop(engine, key).is_some_and(|stop| stop.unresponsive)
+}
+
 /// The open thread's Stop in progress: none for a Stop of background work
 /// that has ended, which the background notice tells.
 fn run_stop(engine: &Engine, key: &str) -> Option<RunStop> {
@@ -196,7 +211,13 @@ impl ThreadNotice {
             return;
         }
         let key = open_key(engine);
-        if let Some(stop) = run_stop(engine, &key) {
+        let stop = run_stop(engine, &key);
+        let forceable = stop.as_ref().is_some_and(|stop| stop.unresponsive)
+            && !self.force_stopping.contains(&key);
+        let commands = Commands::of(engine);
+        commands.set_enabled(engine, FORCE_STOP, forceable);
+        commands.set_listed(engine, FORCE_STOP, forceable);
+        if let Some(stop) = stop {
             let busy = self.force_stopping.contains(&key);
             let (title, description, action) = if !stop.unresponsive {
                 ("Stopping", "", "")
@@ -416,6 +437,11 @@ impl Controller for ThreadNotice {
             return;
         }
         self.active = true;
+        let commands = Commands::of(engine);
+        commands.add(engine, FORCE_STOP, &command_label(FORCE_STOP), |engine| {
+            Bridge::of(engine).dispatch(engine, "threadNotice.forceStop", Json::Null);
+        });
+        commands.set_terms(FORCE_STOP, &["kill", "agent", "not responding"]);
         let me = self.me.clone();
         self.bridge.watch(engine, "route", move |e, _| {
             later(e, &me, |c, e| c.refresh(e));
