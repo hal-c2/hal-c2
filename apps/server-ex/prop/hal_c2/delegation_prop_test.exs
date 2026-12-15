@@ -47,7 +47,8 @@ defmodule HalC2.DelegationPropTest do
     child (upstream #27222), unless the child had finished already, when the boot
     settles the task as the child ended, as any restart does; a task that ended keeps
     no mark, so no later boot finishes that Stop again;
-  - the caller's agent reading the task (`task_status`) changes nothing of it but,
+  - the caller's agent reading the task (`task_status`, by its id, its bare id or its
+    subagent's thread, hal-c2#2612) changes nothing of it but,
     once it ended, acknowledges its delivery, so it wakes no one after
     (hal-c2#514); its work state says `interrupted` for a task that ended so, whose
     summary is not an answer (hal-c2#619), and `result_available` for any other end;
@@ -143,7 +144,7 @@ defmodule HalC2.DelegationPropTest do
         {2, {:call, __MODULE__, :hand_over, []}},
         {1, {:call, __MODULE__, :cancel, []}},
         {1, {:call, __MODULE__, :interrupt_caller, []}},
-        {1, {:call, __MODULE__, :read_status, [oneof([:full, :bare])]}},
+        {1, {:call, __MODULE__, :read_status, [task_ref()]}},
         {1, {:call, __MODULE__, :restart_stopped, []}},
         {1, {:call, __MODULE__, :stop_caller, []}}
       ] ++
@@ -246,6 +247,11 @@ defmodule HalC2.DelegationPropTest do
         if(ended == [], do: [], else: [{2, {:call, __MODULE__, :roll_back, [oneof(ended)]}}])
     )
   end
+
+  # How the caller's agent names the task: the id `delegate_task` returned, that id
+  # without its prefix, or its subagent's thread, as a compacted context keeps it
+  # (hal-c2#2612).
+  defp task_ref, do: oneof([@task, String.replace_prefix(@task, "node:subagent:", ""), @child])
 
   # What an agent that mislabels or forgets the prompt sends as `delegate_task`'s input.
   defp blank_task do
@@ -459,7 +465,7 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :interrupt_caller, []}), do: state
 
-  def next_state(state, _result, {:call, _, :read_status, [_]}), do: state
+  def next_state(state, _result, {:call, _, :read_status, [_ref]}), do: state
 
   def next_state(state, _result, {:call, _, :delegate_blank, _}), do: state
 
@@ -538,7 +544,7 @@ defmodule HalC2.DelegationPropTest do
 
   # The read changes nothing but an ended task's delivery, which it acknowledges, and
   # tells how the task ended.
-  def postcondition(_state, {:call, _, :read_status, [_]}, {before, task, {read, _child}}) do
+  def postcondition(_state, {:call, _, :read_status, [_ref]}, {before, task, {read, _child}}) do
     unread = fn task ->
       update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
     end
@@ -1122,14 +1128,13 @@ defmodule HalC2.DelegationPropTest do
     end)
   end
 
-  # The caller's agent reads the task with `task_status`, by its id or by the uuid in it,
-  # as an agent that lost the prefix names it (hal-c2#2612).
-  def read_status(form) do
-    id = if form == :full, do: @task, else: String.replace_prefix(@task, "node:subagent:", "")
-
+  # The caller's agent reads the task with `task_status`, by any name it takes.
+  def read_status(ref) do
     {before, task, child} =
       observe(fn ->
-        assert {:ok, read} = Delegation.task_status(@parent, id, acknowledge: true)
+        assert {:ok, %{"taskId" => @task} = read} =
+                 Delegation.task_status(@parent, ref, acknowledge: true)
+
         Process.put(:read, read)
       end)
 
