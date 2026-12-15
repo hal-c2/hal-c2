@@ -562,6 +562,7 @@ mobile/terminal.feature: Too many selected lines cannot be attached
 mobile/terminal.feature: Too much terminal context is refused
 mobile/terminal.feature: Touching the terminal brings up the keyboard
 mobile/terminal.feature: Two quick pastes arrive one after the other
+navigation/keybindings.feature: The thread's own menu offers Force stop only while the agent leaves a Stop unanswered
 providers/codex.feature: A plan Codex marked finished can still be implemented
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text

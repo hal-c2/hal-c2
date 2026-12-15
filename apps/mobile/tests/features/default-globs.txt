@@ -148,3 +148,4 @@ settings/licenses.feature:Opening an entry shows its full notice text
 mc/orchestration/runs.feature:Stopping a run whose provider turn already finished ends it*
 mc/orchestration/runs.feature:A Stop the agent does not answer within 15 seconds*
 mc/orchestration/runs.feature:Force stop ends the turn and kills the thread*
+navigation/keybindings.feature:The thread's own menu offers Force stop*

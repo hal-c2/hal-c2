@@ -1350,6 +1350,8 @@ navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.new, a new terminal]
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.split, a second terminal side by side]
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.splitVertical, a second terminal stacked below]
+navigation/keybindings.feature: The Force stop command runs only while the agent leaves a Stop unanswered
+navigation/keybindings.feature: The Thread menu and the command palette offer Force stop only while the agent leaves a Stop unanswered
 navigation/keybindings.feature: The back shortcut returns where the user came from
 navigation/keybindings.feature: The new thread shortcut starts one in the project the window shows
 navigation/keybindings.feature: The next and previous thread follow the sidebar
@@ -1357,6 +1359,7 @@ navigation/keybindings.feature: The next thread reaches a thread on another mach
 navigation/keybindings.feature: The preview shortcut shows and hides the preview
 navigation/keybindings.feature: The same key runs different commands in different contexts
 navigation/keybindings.feature: The terminal shortcut shows and hides the thread's terminal
+navigation/keybindings.feature: The thread's own menu offers Force stop only while the agent leaves a Stop unanswered
 navigation/keybindings.feature: There is no thread past either end of the sidebar
 navigation/keybindings.feature: Undo expires after 5 seconds
 navigation/keybindings.feature: Undo leaves text fields alone
