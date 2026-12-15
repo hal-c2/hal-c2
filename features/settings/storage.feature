@@ -54,7 +54,7 @@ Feature: Storage cleanup
   Rule: The MC removes worktrees only when nothing can be lost
 
     # Upstream #35941: unchanged-worktree cleanup waits for the thread to settle or archive.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Unchanged worktrees stay until settlement or archive
       Given only unchanged worktree cleanup is enabled for an idle thread without new commits
       When the MC sweeps before the thread is settled or archived
@@ -75,7 +75,7 @@ Feature: Storage cleanup
       Then the worktree is kept with all its untracked and ignored files
 
     # Upstream #34984: storage cleanup removes idle worktrees whose branch was renamed or switched.
-    @backlog @mc
+    @mc
     Scenario: An idle worktree on a renamed branch becomes eligible on the next sweep
       Given an idle worktree qualifies for removal except that its branch was renamed while nobody was watching
       When the MC sweeps storage
@@ -124,7 +124,7 @@ Feature: Storage cleanup
 
     # Upstream #30026: a finished subagent's worktree was kept forever, because the subagent's own
     # thread never settles when its parent does.
-    @backlog @mc
+    @mc
     Scenario: A subagent's worktree is removed once the thread that started it has settled
       Given the user turned on only deleting worktrees of threads settled for 0 days
       And a finished subagent of "parent" has a worktree of its own
@@ -155,7 +155,7 @@ Feature: Storage cleanup
 
     # Upstream #21545: on Windows, a terminal or live session at the worktree was missed when the
     # path's case differed, and the worktree was removed.
-    @backlog @mc
+    @mc
     Scenario Outline: A Windows worktree in use is kept whatever the case of its path
       Given the MC runs on Windows
       And the user turned on deleting worktrees idle for 8 days
@@ -660,7 +660,7 @@ Feature: Storage cleanup
       Then the worktree is kept because its local changes exceed the inspection limit
     # Upstream #35397: storage cleanup held an unarmed usage-limited thread's worktree forever
     # even when its reset was more than 24 hours overdue and auto-resume would never arm it.
-    @backlog @mc
+    @mc
     Scenario: Storage cleanup releases an unarmed usage-limited worktree too overdue to auto-resume
       Given auto-resume for usage-limited threads is turned on
       And deleting worktrees inactive for 1 day is turned on

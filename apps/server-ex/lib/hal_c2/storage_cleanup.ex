@@ -493,7 +493,17 @@ defmodule HalC2.StorageCleanup do
       "bytes" => nil
     }
 
-    look = %{thread: thread, group: group, rules: rules, path: path, project: project}
+    # When the thread settled, or inherited settlement through its subagent lineage.
+    settled_at = if not deleted?(thread), do: settled_at(thread)
+
+    look = %{
+      thread: thread,
+      group: group,
+      rules: rules,
+      path: path,
+      project: project,
+      settled_at: settled_at
+    }
 
     try do
       if enabled?(rules) and File.exists?(path) do
@@ -554,12 +564,15 @@ defmodule HalC2.StorageCleanup do
           reason
 
         reason = checkout(path, context.root, thread["branch"], Map.values(context.projects)) ->
+          if not deleted and reason == "Repository or branch changed",
+            do: follow_branch(path, members)
+
           reason
 
         reason = local_changes(path, rules["worktreeKeepWhen"]) ->
           reason
 
-        settled_moments_ago?(group, context.now) ->
+        settled_moments_ago?(group, look.settled_at, context.now) ->
           "Settled moments ago"
 
         true ->
@@ -611,11 +624,57 @@ defmodule HalC2.StorageCleanup do
   defp running_background?(thread),
     do: (thread["runningBackgroundTasks"] || thread["pendingBackgroundTasks"] || []) != []
 
-  defp settled_moments_ago?(group, now) do
-    Enum.any?(group, fn thread ->
-      at = millis(thread["settledAt"])
-      at != nil and now - max(at, activity_at(thread)) < @settle_grace_ms
-    end)
+  defp settled_moments_ago?(group, inherited, now) do
+    activity = Enum.max(Enum.map(group, &activity_at/1), fn -> 0 end)
+
+    (inherited != nil and now - max(inherited, activity) < @settle_grace_ms) or
+      Enum.any?(group, fn thread ->
+        at = millis(thread["settledAt"])
+        at != nil and now - max(at, activity_at(thread)) < @settle_grace_ms
+      end)
+  end
+
+  # When `thread` counts as settled, in ms, or nil: its own settlement, else, for a
+  # subagent, whose own thread never settles, that of the nearest ancestor that did,
+  # reached through subagents that are all idle (upstream #30026). A thread pinned or
+  # kept active stops the climb.
+  defp settled_at(thread, seen \\ []) do
+    line = thread["lineage"] || %{}
+    parent = line["parentThreadId"]
+
+    cond do
+      at = millis(thread["settledAt"]) ->
+        at
+
+      thread["pinnedAt"] != nil or thread["settledOverride"] == "active" or
+        line["relationshipToParent"] != "subagent" or parent == nil or parent in seen ->
+        nil
+
+      true ->
+        case HalC2.Shell.row(node(), parent) do
+          {"thread", %{"deletedAt" => nil} = row} ->
+            if idle?(row), do: settled_at(row, [thread["id"] | seen])
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  # The worktree's branch was renamed or switched while nobody looked at the thread
+  # (upstream #34984): the threads in it take its branch now, so the next sweep can
+  # judge it by the rules. A detached HEAD names no branch and changes nothing.
+  defp follow_branch(path, threads) do
+    with {:ok, "refs/heads/" <> branch} <- git(path, ~w(symbolic-ref --quiet HEAD)) do
+      for thread <- threads, thread["branch"] != branch do
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.metadata.update",
+          "threadId" => thread["id"],
+          "branch" => branch,
+          "expectedWorktreePath" => thread["worktreePath"]
+        })
+      end
+    end
   end
 
   # Why the worktree is in use: a running terminal, or a provider session of a
@@ -834,10 +893,14 @@ defmodule HalC2.StorageCleanup do
     activity = Enum.max(Enum.map([thread | group], &activity_at/1))
     days = rules["worktreeAfterDays"]
     settled_days = rules["worktreeSettledAfterDays"]
-    settled_at = if not deleted, do: millis(thread["settledAt"])
+    settled_at = look.settled_at
     settled_for = settled_at && now - max(settled_at, activity)
     old = not deleted and days != nil and activity < now - days * @day_ms
     settled = settled_for != nil and settled_days != nil and settled_for >= settled_days * @day_ms
+    # A thread with no commits yet may still be at work: the unchanged rule waits for it
+    # to settle or be archived (upstream #35941).
+    waiting = rules["worktreeUnchanged"] == true
+    unchanged = waiting and (settled_at != nil or thread["archivedAt"] != nil)
 
     cond do
       deleted ->
@@ -849,17 +912,20 @@ defmodule HalC2.StorageCleanup do
       settled ->
         {:remove, "Settled for #{div(settled_for, @day_ms)} days", head, memo}
 
-      rules["worktreeUnchanged"] or rules["worktreeOnMerge"] ->
+      unchanged or rules["worktreeOnMerge"] ->
         repo = Path.expand(look.project["workspaceRoot"])
 
         case default_branch(repo, memo) do
           # Without a remote the project's own checkout is what the work goes back to.
           {:none, memo} ->
-            case rules["worktreeUnchanged"] && checkout_branch(repo, thread["branch"]) do
+            case unchanged && checkout_branch(repo, thread["branch"]) do
               base when is_binary(base) ->
                 if ancestor?(look.path, head, "refs/heads/#{base}"),
                   do: {:remove, "No commits beyond #{base}", head, memo},
-                  else: {:keep, not_yet(rules, activity, settled_for, now), memo}
+                  else: {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
+
+              _ when waiting and not unchanged ->
+                {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
 
               _ ->
                 {:keep, "No remote is configured for merged-worktree cleanup", memo}
@@ -875,19 +941,19 @@ defmodule HalC2.StorageCleanup do
             integrated = ancestor?(look.path, head, base)
 
             cond do
-              integrated and rules["worktreeUnchanged"] ->
+              integrated and unchanged ->
                 {:remove, "No commits beyond the default branch", head, memo}
 
               rules["worktreeOnMerge"] and merged?(look, branch, head, integrated) ->
                 {:remove, "Pull request was merged", head, memo}
 
               true ->
-                {:keep, not_yet(rules, activity, settled_for, now), memo}
+                {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
             end
         end
 
       true ->
-        {:keep, not_yet(rules, activity, settled_for, now), memo}
+        {:keep, not_yet(rules, unchanged, activity, settled_for, now), memo}
     end
   end
 
@@ -906,7 +972,7 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  defp not_yet(rules, activity, settled_for, now) do
+  defp not_yet(rules, unchanged, activity, settled_for, now) do
     cond do
       rules["worktreeAfterDays"] != nil ->
         "Inactive for #{div(now - activity, @day_ms)} of #{rules["worktreeAfterDays"]} days"
@@ -920,8 +986,11 @@ defmodule HalC2.StorageCleanup do
       rules["worktreeOnMerge"] ->
         "Not merged"
 
-      true ->
+      unchanged ->
         "Has commits beyond the default branch"
+
+      true ->
+        "Not settled"
     end
   end
 
@@ -1117,7 +1186,9 @@ defmodule HalC2.StorageCleanup do
         "Thread deletion is still pending"
 
       length(latest) != length(group) or owner == nil or owner["id"] != thread["id"] or
-          Enum.any?(latest, &changed?(&1, previous[&1["id"]], look)) ->
+        Enum.any?(latest, &changed?(&1, previous[&1["id"]], look)) or
+          (not deleted and
+             {settled_at(owner), owner["archivedAt"]} != {look.settled_at, thread["archivedAt"]}) ->
         "Thread activity or shared worktree changed since check"
 
       Enum.any?(
