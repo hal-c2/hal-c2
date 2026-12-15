@@ -8,6 +8,7 @@
 
 mod agents;
 mod approvals;
+mod codex_service_tier;
 mod composer;
 mod composer_permissions;
 mod composer_phone;
@@ -72,6 +73,7 @@ pub fn register(steps: &mut Steps) {
     tablet::register(steps);
     composer::register(steps);
     composer_permissions::register(steps);
+    codex_service_tier::register(steps);
     composer_phone::register(steps);
     question::register(steps);
 }

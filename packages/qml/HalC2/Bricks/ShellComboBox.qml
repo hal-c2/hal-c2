@@ -13,6 +13,8 @@ import HalC2.Shell
 // `disabledRows` greys out the rows at those indexes in the popup; keys can still
 // reach them, so `onActivated` should refuse them too.
 // `note` is a line above the rows, such as why none of them can be chosen.
+// `descriptions` is a muted second line under the rows at those indexes, such as
+// what a service tier costs.
 // `rowAction` is a control at the end of each popup row, which reads its row as
 // `parent.row`; pressing it neither chooses the row nor closes the popup.
 ComboBox {
@@ -21,6 +23,7 @@ ComboBox {
     property bool outline: false
     property var disabledRows: []
     property string note: ""
+    property var descriptions: []
     property bool markCurrent: true
     property Component rowAction: null
     property string iconName: ""
@@ -80,8 +83,11 @@ ComboBox {
         required property var model
         required property int index
 
+        readonly property string description: control.descriptions[item.index] ?? ""
+
+        objectName: control.objectName + "/row:" + item.index
         width: ListView.view.width
-        height: Theme.control.md
+        height: description.length > 0 ? Theme.control.md + Theme.type.caption.size + Theme.space.xs : Theme.control.md
         text: control.textAt(item.index)
         readonly property bool selected: control.markCurrent && item.index === control.currentIndex
 
@@ -96,19 +102,36 @@ ComboBox {
         hoverEnabled: true
 
         Accessible.name: item.text
+        Accessible.description: item.description
         Accessible.checkable: control.markCurrent
         Accessible.checked: item.selected
 
         contentItem: RowLayout {
             spacing: Theme.space.sm
 
-            Text {
-                text: item.text
-                font.pixelSize: Theme.type.body.size
-                color: Theme.palette.color("text", "#e4e4e7")
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
+            ColumnLayout {
+                spacing: 0
                 Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
+
+                Text {
+                    text: item.text
+                    font.pixelSize: Theme.type.body.size
+                    color: Theme.palette.color("text", "#e4e4e7")
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    objectName: "rowDescription"
+                    visible: item.description.length > 0
+                    text: item.description
+                    font.pixelSize: Theme.type.caption.size
+                    color: Theme.palette.color("secondaryLabel", "#a1a1aa")
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
             }
 
             ShellIcon {

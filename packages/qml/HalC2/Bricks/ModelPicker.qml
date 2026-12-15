@@ -91,11 +91,13 @@ AbstractButton {
                 value: choice.id,
                 label: choice.label,
                 fast: /fast/i.test(choice.label),
+                description: choice.description ?? "",
                 checked: choice.id === tierOption.value
             })) : fastOption ? [false, true].map(value => ({
                 value: value,
                 label: value ? qsTr("Fast") : qsTr("Standard"),
                 fast: value,
+                description: "",
                 checked: (fastOption.value === true) === value
             })) : []
     // What the trigger adds after the model: the effort as a word or as bars
@@ -1107,7 +1109,13 @@ AbstractButton {
                             checked: modelData.checked
                             text: modelData.label
                             iconName: modelData.fast ? "zap" : ""
+                            // A tier's description, such as Ultrafast's cost, on hover and to the screen reader.
+                            readonly property string description: modelData.description
                             Accessible.name: qsTr("Speed: %1").arg(modelData.label)
+                            Accessible.description: description
+                            ToolTip.visible: hovered && description.length > 0
+                            ToolTip.delay: 500
+                            ToolTip.text: description
                             onClicked: control.setOption(control.tierOption?.id ?? control.fastOption.id, modelData.value)
                         }
                     }

@@ -1642,6 +1642,7 @@ Rectangle {
                                         objectName: "optionPicker:" + option.id
                                         visible: !composer.folded.includes(selectChip)
                                         model: (option.choices ?? []).map(choice => composer.choiceLabel(choice))
+                                        descriptions: (option.choices ?? []).map(choice => choice.description ?? "")
                                         currentIndex: (option.choices ?? []).findIndex(choice => choice.id === option.value)
                                         displayText: composer.selectedLabel(option)
                                         Accessible.name: option.label ?? ""
