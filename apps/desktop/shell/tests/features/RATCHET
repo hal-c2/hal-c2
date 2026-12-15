@@ -1402,6 +1402,7 @@ navigation/layout.feature: Closing a right panel tab
 navigation/layout.feature: Hiding the sidebar
 navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
+navigation/layout.feature: Off macOS the sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: Opening and closing the right panel
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
 navigation/layout.feature: Resetting the sidebar width

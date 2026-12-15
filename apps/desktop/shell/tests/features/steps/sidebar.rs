@@ -49,6 +49,14 @@ const MORE_MENU: [(&str, &str); 6] = [
     ("settingsMenuItem", "Settings…"),
 ];
 
+const FOOTER: [(&str, &str); 5] = [
+    ("footerSettingsButton", "Settings"),
+    ("footerPullRequestsButton", "Pull requests"),
+    ("footerUsageButton", "Usage"),
+    ("spaceButton", "Space"),
+    ("flowsButton", "Flows"),
+];
+
 /// Shows the sidebar and opens its More menu from its button.
 fn open_more_menu(world: &mut World) -> Outcome<Brick> {
     let brick = Brick::new(
@@ -255,17 +263,50 @@ pub fn register(steps: &mut Steps) {
             more_menu_offers_update(world, false)
         },
     );
-    steps.step("the sidebar has no footer of buttons", |world, _, _| {
-        let brick = brick::shown(world)?;
-        for name in ["spaceButton", "flowsButton"] {
-            expect!(brick.find(world, name)?.is_none(), "the sidebar has {name}");
-        }
-        // The footer row holds only a pending update and plugins' items.
-        let footer = brick.item(world, "sidebarFooterRow")?;
-        expect!(
-            !brick.flag(world, footer, "visible"),
-            "the sidebar's footer is shown with no update or plugin in it"
-        );
-        Ok(())
-    });
+    // The footer's buttons, off macOS (the tests run on Linux).
+    steps.step(
+        "the user looks at the bottom of the sidebar",
+        |world, _, _| {
+            let brick = Brick::new(
+                world,
+                "import QtQuick\nimport HalC2.Bricks\nSidebar { height: 600 }\n",
+                256.0,
+                600.0,
+            )?;
+            world.part::<Shown>().0 = Some(brick);
+            Ok(())
+        },
+    );
+    steps.step(
+        "its footer offers Settings, Pull requests, Usage, Space and Flows",
+        |world, _, _| {
+            let brick = brick::shown(world)?;
+            let footer = brick.item(world, "sidebarFooterRow")?;
+            expect!(
+                brick.flag(world, footer, "visible"),
+                "the sidebar's footer is hidden"
+            );
+            for (name, label) in FOOTER {
+                let button = brick.item(world, name)?;
+                let named = brick.text_of(world, button, "toolTip");
+                expect!(
+                    brick.flag(world, button, "visible") && named == label,
+                    "{name} reads \"{named}\" (visible {}), not \"{label}\"",
+                    brick.flag(world, button, "visible")
+                );
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the footer's Settings button opens settings",
+        |world, _, _| {
+            let brick = brick::shown(world)?;
+            brick.click(world, "footerSettingsButton")?;
+            world.wait_for_with(
+                |w| at(&w.state("route"), "kind") == "settings",
+                |w| format!("the route is {}", show(&w.state("route"))),
+            )
+        },
+    );
 }
