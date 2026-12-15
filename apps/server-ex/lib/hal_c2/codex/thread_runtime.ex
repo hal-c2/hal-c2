@@ -303,11 +303,14 @@ defmodule HalC2.Codex.ThreadRuntime do
        # Codex's goal for the native thread (`HalC2.Codex.Goals.from_codex/1`), the
        # provider thread it is shown on, the follow-up turn a goal's run waits for
        # (`hold_for_goal/1`), and whether a turn Codex starts for the goal now is
-       # stopped (its run ended or was stopped while the goal was active).
+       # stopped (its run ended or was stopped while the goal was active), and
+       # whether the goal was paused to wait for a delegated task's wake, which the
+       # next turn resumes (`wait_for_wake/1`).
        goal: nil,
        goal_thread: nil,
        goal_hold: nil,
        goal_stop: false,
+       goal_wake: false,
        # Images Codex generates, per native turn, until they join its reply
        # (`HalC2.Codex.GeneratedImages`); kept past the turn for late ones.
        images: %{}
@@ -987,6 +990,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:goal_thread, nil)
      |> Map.put_new(:goal_hold, nil)
      |> Map.put_new(:goal_stop, false)
+     |> Map.put_new(:goal_wake, false)
      |> Map.put_new(:images, %{})
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
@@ -1156,8 +1160,9 @@ defmodule HalC2.Codex.ThreadRuntime do
          {:ok, state} <- connect(state, turn),
          {:ok, state, turn} <- open_thread(state, turn),
          :ok <- unstopped(state, turn),
-         {:ok, native_turn, state, turn} <- send_turn(state, turn) do
-      native_turn_started(state, turn, native_turn)
+         {:ok, native_turn, state, turn} <- send_turn(state, turn),
+         {:ok, state} <- native_turn_started(state, turn, native_turn) do
+      {:ok, resume_after_wake(state)}
     end
   end
 
@@ -3163,6 +3168,20 @@ defmodule HalC2.Codex.ThreadRuntime do
   # moment after each one ends: those turns are the same run, which stays Working
   # until the goal stops being active, or Codex does not go on within the grace.
 
+  # The run Codex works toward an active goal in while one of its turns runs, unless
+  # the user stopped it. Between the goal's turns there is no turn to steer into.
+  defp goal_run(%{
+         turn: %{ids: %{run: run}, native_turn_id: turn},
+         stopped: false,
+         goal_stop: false,
+         goal: goal
+       })
+       when is_binary(turn) do
+    if Goals.active?(goal), do: run
+  end
+
+  defp goal_run(_state), do: nil
+
   # How long a goal's run waits for Codex's next turn (upstream's
   # CODEX_GOAL_CONTINUATION_GRACE).
   defp goal_grace_ms, do: Application.get_env(:hal_c2, :codex_goal_grace_ms, 5_000)
@@ -3186,6 +3205,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A `/goal` command. Only setting a goal and resuming one start Codex working; the
   # others end their run once Codex has answered, with a reply when there is one.
   defp begin_goal_turn(state, turn, command) do
+    # Looking at the goal leaves it to resume on the wake; any other command decides it.
+    state = if command == :show, do: state, else: %{state | goal_wake: false}
+
     with {:ok, state} <- goal_allowed(state, command),
          {:ok, state} <- version_gate(state, turn),
          {:ok, state} <- connect(state, turn),
@@ -3418,11 +3440,43 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A turn that completes with its goal still active is not the end of the run:
   # Codex goes on with the goal in a turn of its own.
   defp turn_ended(state, status, failure) do
-    if status == "completed" and failure == nil and Goals.active?(state.goal) and
-         not state.stopped,
-       do: hold_for_goal(state),
-       else: end_turn(state, status, failure)
+    cond do
+      status != "completed" or failure != nil or not Goals.active?(state.goal) or state.stopped ->
+        end_turn(state, status, failure)
+
+      HalC2.Orchestration.Delegation.wake_pending?(state.thread_id) ->
+        wait_for_wake(state)
+
+      true ->
+        hold_for_goal(state)
+    end
   end
+
+  # A task this thread delegated will wake it with its result: until then Codex would
+  # only go on to say the task still runs, turn after turn (upstream #34898). The goal
+  # pauses and the run ends, so a turn Codex starts for it meanwhile is stopped, and
+  # the next turn, the wake's, resumes it (`resume_after_wake/1`).
+  defp wait_for_wake(state) do
+    state = pause_goal(state)
+    state = %{state | goal_wake: state.goal["status"] == "paused"}
+    end_turn(state, "completed", nil)
+  end
+
+  # The turn after a goal paused for a delegated task's wake works toward it again.
+  defp resume_after_wake(%{goal_wake: true, turn: %{}, goal: %{"status" => "paused"}} = state) do
+    state = %{state | goal_wake: false}
+
+    case goal_call(state, "thread/goal/set", %{"status" => "active"}) do
+      {:ok, got} ->
+        put_goal(state, Goals.from_codex(got["goal"]))
+
+      {:error, reason, state} ->
+        Logger.warning("codex goal not resumed after its wake: #{inspect(reason)}")
+        state
+    end
+  end
+
+  defp resume_after_wake(state), do: state
 
   # Settles the turn as `end_turn/3` would a completed one, but leaves its run
   # running for the next (`adopt_goal_turn/2`).
@@ -3766,13 +3820,20 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # A turn telling Codex that a command it left in the background ended
-  # (apps/server CodexAdapterV2.ts).
+  # (apps/server CodexAdapterV2.ts). It waits for the running turn to end, but a goal's
+  # run ends only with the goal, so while Codex works toward one it is steered into the
+  # run (upstream #33268); the engine queues it still when the run cannot take it.
   defp wake(state, item) do
     code = item["exitCode"]
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
       %{
+        "dispatchMode" =>
+          case goal_run(state) do
+            nil -> %{"type" => "queue_after_active"}
+            run -> %{"type" => "steer_active", "targetRunId" => run}
+          end,
         "text" => background_detail(item),
         "notification" => %{
           "source" => %{"kind" => "background_command"},

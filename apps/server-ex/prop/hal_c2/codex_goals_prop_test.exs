@@ -27,6 +27,11 @@ defmodule HalC2.CodexGoalsPropTest do
   FAKE_CODEX_GOAL_STALL set, so Codex never goes on by itself: the test plays its
   side, and fires the grace timer itself (the runtime's own is set far off).
 
+  The thread may delegate a task whose result will wake it. A turn that ends with the
+  goal active while such a wake is pending does not hold the run for Codex's next turn:
+  the goal pauses, the run ends, a turn Codex starts for it after is stopped, and the
+  runtime remembers to resume the goal on the wake's turn (upstream #34898).
+
   Or Codex has already worked the goal to its end, in turns of its own, by the time
   the runtime reads its answer to the activation (FAKE_CODEX_GOAL_ANSWER_LAST): what
   Codex said after it was asked is not dropped as stale, so the run ends with the goal
@@ -185,7 +190,7 @@ defmodule HalC2.CodexGoalsPropTest do
   defp started(answered_last) do
     answered_last
     |> initial()
-    |> Map.take([:run, :goal, :turns, :late, :usage, :meter])
+    |> Map.take([:run, :goal, :turns, :late, :usage, :meter, :wake])
     |> Map.put(:runs, 1)
   end
 
@@ -207,7 +212,9 @@ defmodule HalC2.CodexGoalsPropTest do
       stops: false,
       late: nil,
       usage: %{},
-      meter: nil
+      meter: nil,
+      waiting: false,
+      wake: false
     }
 
   defp initial(true),
@@ -219,7 +226,9 @@ defmodule HalC2.CodexGoalsPropTest do
       stops: false,
       late: nil,
       usage: %{},
-      meter: nil
+      meter: nil,
+      waiting: false,
+      wake: false
     }
 
   def command(%{phase: :held} = state) do
@@ -229,6 +238,7 @@ defmodule HalC2.CodexGoalsPropTest do
       {2, {:call, __MODULE__, :goal_update, [oneof(Map.keys(@shown))]}},
       {1, {:call, __MODULE__, :stop, []}},
       {1, {:call, __MODULE__, :exit_app_server, []}},
+      {1, {:call, __MODULE__, :delegate, []}},
       {2, report_usage(state)}
     ])
   end
@@ -236,6 +246,7 @@ defmodule HalC2.CodexGoalsPropTest do
   def command(%{phase: :turn} = state) do
     frequency([
       {4, {:call, __MODULE__, :finish_turn, []}},
+      {1, {:call, __MODULE__, :delegate, []}},
       {2, {:call, __MODULE__, :goal_update, [oneof(Map.keys(@shown))]}},
       {1, {:call, __MODULE__, :stop, []}},
       {1, {:call, __MODULE__, :exit_app_server, []}},
@@ -257,6 +268,10 @@ defmodule HalC2.CodexGoalsPropTest do
   def precondition(state, {:call, _, :continue_goal, []}), do: state.phase == :held
   def precondition(state, {:call, _, :grace, []}), do: state.phase == :held
   def precondition(state, {:call, _, :finish_turn, []}), do: state.phase == :turn
+
+  def precondition(state, {:call, _, :delegate, []}),
+    do: state.phase in [:held, :turn] and not state.waiting
+
   def precondition(state, {:call, _, _, _}), do: state.phase in [:held, :turn]
 
   def next_state(state, _result, {:call, _, :continue_goal, []}),
@@ -270,6 +285,12 @@ defmodule HalC2.CodexGoalsPropTest do
 
   def next_state(state, _result, {:call, _, :goal_update, [status]}),
     do: %{state | goal: @shown[status]}
+
+  def next_state(state, _result, {:call, _, :delegate, []}), do: %{state | waiting: true}
+
+  # A pending wake: the goal pauses for it and the run ends, to resume on the wake.
+  def next_state(%{goal: "active", waiting: true} = state, _result, {:call, _, :finish_turn, []}),
+    do: %{ended(state, "completed", "paused", true) | wake: true}
 
   def next_state(%{goal: "active"} = state, _result, {:call, _, :finish_turn, []}),
     do: %{state | phase: :held}
@@ -313,7 +334,8 @@ defmodule HalC2.CodexGoalsPropTest do
       turns: expected.turns,
       late: expected.late,
       usage: expected.usage,
-      meter: expected.meter
+      meter: expected.meter,
+      wake: expected.wake
     }
   end
 
@@ -331,6 +353,30 @@ defmodule HalC2.CodexGoalsPropTest do
   end
 
   # --- commands ------------------------------------------------------------------
+
+  # The thread delegates a task, still running, whose result will wake it.
+  def delegate do
+    at = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    {:ok, _} =
+      HalC2.Streams.commit(@tid, :thread, [
+        {"subagent", "task-1",
+         %{
+           "s" => %{
+             "id" => "task-1",
+             "threadId" => @tid,
+             "origin" => "app_owned",
+             "completionWake" => "always",
+             "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+             "status" => "running",
+             "startedAt" => at,
+             "updatedAt" => at
+           }
+         }}
+      ])
+
+    observed()
+  end
 
   # Codex starts its next turn for the goal.
   def continue_goal do
@@ -507,7 +553,12 @@ defmodule HalC2.CodexGoalsPropTest do
       turns: map_size(turns),
       late: late_stopped(),
       usage: usage,
-      meter: get_in(thread, ["contextUsage", "usedTokens"])
+      meter: get_in(thread, ["contextUsage", "usedTokens"]),
+      wake:
+        case runtime() do
+          {_, runtime} -> runtime.goal_wake
+          nil -> nil
+        end
     }
   end
 

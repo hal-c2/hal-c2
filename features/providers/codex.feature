@@ -1802,14 +1802,13 @@ Feature: Codex
 
   # Upstream #33260: the first goal turn read as a request to create the goal, so Codex tried to
   # create it again and was refused.
-  @backlog
   Scenario: The first turn of a Codex goal says the goal is already set
     When the user sends "/goal ship the fix" in a Codex thread
     Then Codex is told the goal "ship the fix" is already set and is not to create it
     And Codex does not try to create a second goal
 
   # Upstream #33268: a background command's result waited for the goal's run to end, once for 49 hours.
-  @backlog @priority-high
+  @priority-high
   Scenario: A background command's result reaches a Codex goal while it runs
     Given a Codex thread is working toward a goal
     When a background command the agent started finishes
@@ -1932,7 +1931,7 @@ Feature: Codex
 
   # Upstream #34898: a Codex goal kept re-prompting while waiting for a delegated task wake, and
   # inspecting the goal with /goal cleared the wake-resume marker.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex goal pauses while waiting for a delegated task and resumes on its wake
     Given a Codex thread is working toward a goal and has a pending delegated task wake
     When the current turn finishes

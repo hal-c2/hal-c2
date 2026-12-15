@@ -69,7 +69,12 @@ def send(msg):
         write(fake_codex_images.outgoing(msg))
     goals.sent(msg)
 
-goals.setup(send)
+# A goal's turn the fake plays in fake_codex_goals.py is the running one a steer reaches.
+def goal_wait(ctx):
+    global waiting_ctx
+    waiting_ctx = ctx
+
+goals.setup(send, goal_wait)
 
 def write(msg):
     # FAKE_CODEX_FRAMING plays the wire's shapes: "split" writes a message in two
@@ -428,7 +433,7 @@ for line in sys.stdin:
             lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
             say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
             continue
-        if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx, text) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if "stream paragraphs" in text or "stream a reply" in text:
             stream_reply(ctx, text)
