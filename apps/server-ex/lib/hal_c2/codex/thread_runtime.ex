@@ -369,6 +369,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         _ -> nil
       end
 
+    state = abandoned_leftover(state)
+
     state = %{
       state
       | turn: turn,
@@ -3047,6 +3049,25 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp stop_leftover(state), do: %{state | leftover: nil}
+
+  # A turn still running here when the next starts lost its run without this runtime
+  # ending it (cancelled, rolled back): Codex may go on with it, so it is left over and
+  # stopped first, as a stop that missed its deadline leaves one (upstream #34639).
+  defp abandoned_leftover(%{turn: %{native_turn_id: native} = turn, leftover: nil} = state)
+       when is_binary(native) do
+    leftover = %{
+      turn: native,
+      thread: state.native_thread_id,
+      provider_turn: turn.ids[:provider_turn]
+    }
+
+    if is_binary(leftover.provider_turn),
+      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
+
+    %{state | leftover: leftover}
+  end
+
+  defp abandoned_leftover(state), do: state
 
   defp held?(state), do: match?(%{turn: %{}, leftover: %{hold: _}}, state)
 
