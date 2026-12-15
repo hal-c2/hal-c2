@@ -512,11 +512,12 @@ Feature: Antigravity
     When the user signs in from the mobile app's provider accounts
     Then Antigravity confirms access
 
-  # Antigravity completes the commands a turn left open, and its subagent batches
-  # finish inside the turn, so nothing outlives it.
-  Scenario: A command Antigravity leaves running ends with its turn
+  # hal-c2 a276c4574f (PR #2528, part of #1129): Antigravity keeps a command it
+  # started running after its turn ended, so one still running when the turn
+  # completes goes on as background work instead of ending with it.
+  Scenario: A command Antigravity leaves running goes on as background work
     When Antigravity ends a turn with a command still running
-    Then the command it left running ends with the turn
+    Then the command it left running stays open as background work
 
   Scenario: Checking Antigravity's status does not start the runtime
     Given the Antigravity runtime is installed

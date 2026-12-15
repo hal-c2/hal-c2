@@ -1623,13 +1623,10 @@ defmodule HalC2.Steps.Connections.Cluster do
       tailscale_command: machine.tailscale
     ]
 
-    for {key, value} <- settings,
-        do: :ok = :peer.call(peer, Application, :put_env, [:hal_c2, key, value])
-
     with version when version != nil <- opts[:version],
          do: :peer.call(peer, :persistent_term, :put, [{HalC2.Upgrade, :version}, version])
 
-    {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:hal_c2], 30_000)
+    HalC2.Test.PeerEnv.start_mc(&:peer.call(peer, &1, &2, &3, 30_000), settings)
     id = :peer.call(peer, HalC2.Environment, :id, [])
     put_in(context.machines[name], Map.merge(machine, %{peer: peer, id: id}))
   end
@@ -2129,10 +2126,11 @@ defmodule HalC2.Steps.Connections.Cluster do
         })
       )
 
-    for {key, value} <- [start_mc: true, home: home, port: 0],
-        do: :ok = :erpc.call(mc, Application, :put_env, [:hal_c2, key, value])
-
-    {:ok, _} = :erpc.call(mc, Application, :ensure_all_started, [:hal_c2], 30_000)
+    HalC2.Test.PeerEnv.start_mc(&:erpc.call(mc, &1, &2, &3, 30_000),
+      start_mc: true,
+      home: home,
+      port: 0
+    )
 
     assert_receive {:hal_c2_shell, {:environment, ^mc, %{"environmentId" => environment}}},
                    10_000

@@ -77,10 +77,14 @@ Feature: How the engine accepts commands
     When it is dispatched again with id "c2"
     Then it is rejected again without being re-evaluated
 
+  # Upstream #30560: a user message whose run never reached its provider waits held
+  # for the user to send on (3da93840); the accepted work still runs, once resumed.
   @mc
   Scenario: Side effects of an accepted command survive a restart
     Given a command was accepted and its provider work was not yet started
     When the MC restarts
+    Then the pending provider work waits held in the queue
+    When the user resumes the queue of "t1"
     Then the pending provider work runs once after the restart
 
   @mc

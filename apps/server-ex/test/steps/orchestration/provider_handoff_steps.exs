@@ -1385,7 +1385,14 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context = switch(context, thread, "claudeAgent", @models["claudeAgent"])
     context = run(context, thread, "Carry on")
     context = report(context, thread, provider, 100, 1_000)
-    {pid, _} = World.codex_runtime(context, thread)
+    # A run on another provider releases the runtime it left, so Codex is
+    # usually gone by now; the refusal below must not start it again.
+    pid =
+      case Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread)) do
+        [{pid, _}] -> pid
+        [] -> nil
+      end
+
     owner = Entities.provider_thread_id(provider, World.thread_id(context, thread))
 
     Map.merge(context, %{
@@ -1459,7 +1466,13 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     now = World.state(context, thread).entities["provider-thread"][context.codex_thread["id"]]
     assert now["nativeThreadRef"] == context.codex_thread["nativeThreadRef"]
     assert now["nativeSinceRunOrdinal"] == context.codex_thread["nativeSinceRunOrdinal"]
-    assert Process.alive?(context.codex_pid)
+
+    if context.codex_pid do
+      assert Process.alive?(context.codex_pid)
+    else
+      assert Registry.lookup(HalC2.Codex.Registry, World.thread_id(context, thread)) == []
+    end
+
     assert codex_starts(context) == context.codex_starts
     context
   end
