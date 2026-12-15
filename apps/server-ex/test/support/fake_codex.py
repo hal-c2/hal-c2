@@ -11,13 +11,14 @@
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
-import glob, json, os, re, signal, string, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_codex_config  # the config each thread runs with: launch overrides, then the thread's
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
@@ -37,6 +38,35 @@ def steer_item_id():
 # Message ids are unique across fake processes too (a fork's own process numbers its turns
 # from 1 again, and the same id would replace the message it inherited).
 PROCESS_TOKEN = uuid.uuid4().hex[:8]
+
+# A fork answers with the thread's turns unless asked not to (`excludeTurns`), as Codex
+# does: FAKE_CODEX_HISTORY_BYTES is how much text that history holds.
+def fork_history(params):
+    size = int(os.environ.get("FAKE_CODEX_HISTORY_BYTES") or 0)
+    if params.get("excludeTurns") or not size:
+        return {}
+    item = {"type": "agentMessage", "id": "history", "text": "x" * size}
+    return {"turns": [{"id": "turn-history", "status": "completed", "items": [item]}]}
+
+# A turn that reached its context limit ("fill the context") compacts it. Then, before it
+# carries on, it asks the MC an unknown method, which the MC refuses in order: the refusal
+# shows the MC has taken in the compaction, and the turn ends. Context injected into the turn
+# meanwhile fills it again, and after three compactions the turn gives up, as Codex's loop did.
+compacting = None
+
+def compact():
+    global compacting
+    compacting["count"] += 1
+    ctx, count = compacting["ctx"], compacting["count"]
+    if count > 3:
+        compacting = None
+        error = {"message": "Codex compacted the context 3 times in one turn"}
+        send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "failed", "error": error}}})
+        return
+    item = {"type": "contextCompaction", "id": f"compaction-{ctx['turnId']}-{count}"}
+    send({"method": "item/started", "params": {**ctx, "item": item}})
+    send({"method": "item/completed", "params": {**ctx, "item": item}})
+    send({"id": f"compacted-{count}", "method": "fake/carryOn", "params": {}})
 
 def trace(entry):
     if TRACE:
@@ -75,6 +105,14 @@ def goal_wait(ctx):
     waiting_ctx = ctx
 
 goals.setup(send, goal_wait)
+
+
+def report_exit(server, ctx, command):
+    code = server.wait()
+    # A process a signal ended exits 128 + the signal in a shell.
+    code = 128 - code if code < 0 else code
+    send({"method": "item/completed", "params": {"threadId": ctx["threadId"], "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "status": "completed" if code == 0 else "failed", "aggregatedOutput": "listening on 5173\n", "exitCode": code}}})
+
 
 def write(msg):
     # FAKE_CODEX_FRAMING plays the wire's shapes: "split" writes a message in two
@@ -234,6 +272,8 @@ fake_codex_images.setup(rollout_find=rollout_find if SESSIONS else None, rollout
 # lives in another home.
 INSTANCE = os.environ.get("FAKE_CODEX_INSTANCE")
 thread_id = f"{INSTANCE}-thread-1" if INSTANCE else "native-thread-1"
+# The threads a "list your tools" turn has run on: a thread's first waits for servers.
+mcp_listed = set()
 # Current Codex keeps paginated history, which only rewinds with thread/revert.
 paginated = os.environ.get("FAKE_CODEX_LEGACY") != "1"
 # FAKE_CODEX_PAGE_SIZE=N keeps N turns per history page; thread/revert only reaches the latest page.
@@ -316,6 +356,11 @@ for line in sys.stdin:
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-1", "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
+    # The MC has taken in a compaction ("fill the context"): the turn carries on and ends.
+    if not method and compacting and mid == f"compacted-{compacting['count']}":
+        ctx, compacting = compacting["ctx"], None
+        say(ctx, "say carried on after compacting")
+        continue
     # An answer to a request a test delivered to the MC as if from Codex: while a turn
     # waits, say what was received (item "msg-received-<id>", text "received <json>").
     if not method:
@@ -394,6 +439,7 @@ for line in sys.stdin:
             thread_id = params["threadId"]
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
+        fake_codex_config.open_thread(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each.
@@ -416,6 +462,11 @@ for line in sys.stdin:
         if params.get("cwd") and os.path.isdir(params["cwd"]):
             os.chdir(params["cwd"])
         rollout_append({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}})
+        # FAKE_CODEX_OUTPUT_TOKENS has the turn's request use that many output tokens,
+        # written as Codex's token_count, which Usage reads.
+        if os.environ.get("FAKE_CODEX_OUTPUT_TOKENS"):
+            usage = {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": int(os.environ["FAKE_CODEX_OUTPUT_TOKENS"])}
+            rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
         if "exit before starting" in text:
             sys.exit(1)
         if "refuse to start" in text:
@@ -446,6 +497,59 @@ for line in sys.stdin:
             continue
         if goals.turn(ctx, text) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
+        # "show the environment" runs `env` in the agent's shell: it prints the variables
+        # the thread's config sets for commands (`shell_environment_policy.set`).
+        if "show the environment" in text:
+            shown = fake_codex_config.env(params["threadId"])
+            output = "".join(f"{key}={value}\n" for key, value in sorted(shown.items()))
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-env-{turns}", "command": "env", "status": "completed", "aggregatedOutput": output, "exitCode": 0}}})
+            say(ctx, "say ran env")
+            continue
+        # 'call TOOL {json}' has the model call the MCP tool TOOL, from whichever server
+        # the thread has it on. A direct call is one mcpToolCall item; through Code Mode
+        # the model writes a script that starts the call and polls it until it ends.
+        if text.startswith("call "):
+            tool, _, raw = text[len("call "):].partition(" ")
+            found = [(name, server) for name, server in fake_codex_config.servers(params["threadId"]).items() if tool in server["tools"]]
+            if not found:
+                say(ctx, f"say there is no tool {tool}")
+                continue
+            server, shown = found[0]
+            if not shown["direct"]:
+                for poll in range(3):
+                    send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-code-mode-{turns}-{poll}", "command": f"code_mode: poll {server}.{tool}", "status": "completed", "aggregatedOutput": "still running\n", "exitCode": 0}}})
+            item = {"type": "mcpToolCall", "id": f"mcp-{tool}-{turns}", "server": server, "tool": tool, "arguments": json.loads(raw or "{}"), "status": "inProgress"}
+            send({"method": "item/started", "params": {**ctx, "item": item}})
+            send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "result": {"structuredContent": {"result": f"{tool} finished"}}}}})
+            say(ctx, f"say {tool} finished")
+            continue
+        # "list your tools" says which MCP servers the turn has and how the model calls
+        # each one's tools (fake_codex_config.describe). A new thread's first turn waits
+        # up to `mcp_optional_startup_grace_ms` for servers still starting: those
+        # FAKE_CODEX_MCP_STARTUP_MS names take that long ({"name": ms}). Those slower
+        # than the wait join the thread's later turns. While the file
+        # FAKE_CODEX_MCP_HOLD_FILE names exists, the wait has not ended yet.
+        if "list your tools" in text:
+            config = fake_codex_config.config(params["threadId"])
+            grace = int(config.get("mcp_optional_startup_grace_ms") or 0)
+            startup = json.loads(os.environ.get("FAKE_CODEX_MCP_STARTUP_MS") or "{}")
+            first = params["threadId"] not in mcp_listed
+            mcp_listed.add(params["threadId"])
+            servers = fake_codex_config.servers(params["threadId"])
+            starting = {name: ms for name, ms in startup.items() if first and name in servers}
+            waited = min(max(starting.values(), default=0), grace)
+            if waited and os.path.exists(os.environ.get("FAKE_CODEX_MCP_HOLD_FILE", "/nonexistent")):
+                waiting_ctx = ctx
+                finishing = closing = False
+                continue
+            for name, ms in starting.items():
+                if ms > grace:
+                    servers.pop(name)
+            lines = [f"{name}: {', '.join(server['tools'])}"
+                     + "".join(f" (not in {place})" for place in fake_codex_config.omitted(params["threadId"], name))
+                     for name, server in sorted(servers.items())]
+            say(ctx, "say " + " | ".join([f"waited {waited} ms for MCP servers"] + lines))
+            continue
         if "stream paragraphs" in text or "stream a reply" in text:
             stream_reply(ctx, text)
             continue
@@ -469,6 +573,13 @@ for line in sys.stdin:
             command = text.split("in the background: ", 1)[1] if "in the background: " in text else "npm run dev"
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-bg", "command": command, "processId": "4275", "source": "unifiedExecStartup", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-bg", "delta": "listening on 5173\n"}})
+            # "a real server in the background" runs it as a process, with the variables
+            # the thread's config sets and CODEX_TOOL_CALL_ID, as Codex does; its end is
+            # reported as Codex reports one, exit code and all.
+            if "a real server in the background" in text:
+                env = {**os.environ, **fake_codex_config.env(params["threadId"]), "CODEX_TOOL_CALL_ID": "cmd-bg"}
+                server = subprocess.Popen(["sleep", "60.5"], env=env)
+                threading.Thread(target=report_exit, args=(server, ctx, command), daemon=True).start()
             if "wait" not in text:
                 send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": ""}}})
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
@@ -495,6 +606,12 @@ for line in sys.stdin:
             continue
         if text.startswith("say "):
             say(ctx, text)
+            continue
+        # "fill the context" has the turn reach its context limit and Codex compact it, then
+        # carry on (`compact()`).
+        if "fill the context" in text:
+            compacting = {"ctx": ctx, "count": 0}
+            compact()
             continue
         # "compact the context" has Codex compact the thread's context during the turn,
         # as it does on its own when the context fills up.
@@ -787,10 +904,12 @@ for line in sys.stdin:
         source = records[0]["payload"]["id"]
         thread_id = str(uuid.uuid4())
         rollout_new(thread_id, params.get("cwd") or records[0]["payload"].get("cwd"), records, source)
-        send({"id": mid, "result": {"thread": {"id": thread_id}}})
+        fake_codex_config.open_thread(thread_id, params)
+        send({"id": mid, "result": {"thread": {"id": thread_id, **fork_history(params)}}})
     elif method == "thread/fork":
         thread_id = f"forked-{params['threadId']}-at-{params.get('lastTurnId')}"
-        send({"id": mid, "result": {"thread": {"id": thread_id}}})
+        fake_codex_config.open_thread(thread_id, params)
+        send({"id": mid, "result": {"thread": {"id": thread_id, **fork_history(params)}}})
     elif method == "thread/revert" and os.environ.get("FAKE_CODEX_NO_REVERT"):
         # FAKE_CODEX_NO_REVERT: an app-server without thread/revert. It cannot
         # deserialize the method into its request type, so it answers -32600
@@ -806,12 +925,14 @@ for line in sys.stdin:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
         thread_id = f"native-thread-1-before-{params['beforeTurnId']}"
+        fake_codex_config.carry(params["threadId"], thread_id)
         send({"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}})
     elif method == "thread/rollback" and paginated:
         send({"id": mid, "error": {"code": -32600, "message": "paginated threads do not support thread/rollback"}})
     elif method == "thread/rollback":
         # The returned id says how many turns were dropped.
         thread_id = f"native-thread-1-dropped-{params['numTurns']}"
+        fake_codex_config.carry(params["threadId"], thread_id)
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
     # Account and quota: FAKE_CODEX_ACCOUNT picks the account type ("none" signs out).
     # A reset credit redemption logs its idempotency key to FAKE_CODEX_CONSUME_LOG and
@@ -871,6 +992,9 @@ for line in sys.stdin:
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
     elif method == "thread/inject_items":
         send({"id": mid, "result": {}})
+        # Context put back into a turn that just compacted fills it again.
+        if compacting:
+            compact()
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):
         # While the file "interrupt-unanswered" exists, a stop is never answered.
         pass

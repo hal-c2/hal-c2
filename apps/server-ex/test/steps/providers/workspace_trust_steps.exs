@@ -39,7 +39,7 @@ defmodule HalC2.Steps.Providers.WorkspaceTrust do
   step "Codex is given the {string} server and the connector {string}",
        %{args: [hal_c2, connector]} = context do
     assert [_ | _] = requests = World.codex_requests(context, "thread/start")
-    servers = get_in(List.last(requests), ["config", "mcp_servers"]) || %{}
+    servers = World.codex_mcp_servers(get_in(List.last(requests), ["config"]))
     assert %{"url" => url} = servers[hal_c2]
     assert String.ends_with?(url, "/mcp")
     assert %{"command" => "github-mcp"} = servers[connector]

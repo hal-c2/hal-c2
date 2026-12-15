@@ -52,8 +52,10 @@ defmodule HalC2.Codex.Home do
       shadow == nil ->
         {:ok, [{"CODEX_HOME", expand(home)}]}
 
+      # The shadow is made over the instance's home: its `homePath`, else a
+      # `CODEX_HOME` in its environment, else `~/.codex`.
       true ->
-        shared = if home, do: expand(home), else: Path.join(HalC2.Paths.user_home(), ".codex")
+        shared = shared(instance) || Path.join(HalC2.Paths.user_home(), ".codex")
         shadow = expand(shadow)
         with :ok <- link(shared, shadow), do: {:ok, [{"CODEX_HOME", shadow}]}
     end
@@ -61,13 +63,17 @@ defmodule HalC2.Codex.Home do
 
   @doc """
   The instance's own variables for Codex (`HalC2.Settings.instance_env/1`), as a
-  list to follow `env/1`'s. A managed instance's `CODEX_HOME` is left out: it
-  names the shared home its shadow is made over, and Codex must run in the shadow.
+  list to follow `env/1`'s. In a shadow home, managed or the instance's
+  `shadowHomePath`, its `CODEX_HOME` is left out: it names the shared home the
+  shadow is made over, and Codex must run in the shadow.
   """
   @spec instance_env(String.t()) :: [{String.t(), String.t()}]
   def instance_env(instance) do
     env = Enum.to_list(HalC2.Settings.instance_env(instance))
-    if managed?(instance), do: Enum.reject(env, &match?({"CODEX_HOME", _}, &1)), else: env
+
+    if managed?(instance) or HalC2.Settings.instance_setting(instance, "shadowHomePath"),
+      do: Enum.reject(env, &match?({"CODEX_HOME", _}, &1)),
+      else: env
   end
 
   # A connected account's login lives in the MC-owned home (`ChatGpt.home/1`), which

@@ -91,6 +91,7 @@ defmodule HalC2.Diagnostics do
          true <- pid != os_pid() || :server,
          true <- abs(seen - started) < 2_000 || :replaced,
          true <- name in ["INT", "KILL"] || :bad_signal,
+         :ok <- agent_command_stopping(pid),
          {_, 0} <- System.cmd("kill", ["-#{name}", "#{pid}"], stderr_to_stdout: true) do
       {:ok, Map.merge(result, %{"signaled" => true, "message" => none()})}
     else
@@ -110,6 +111,25 @@ defmodule HalC2.Diagnostics do
   end
 
   def signal(_input), do: {:error, "server.signalProcess needs a pid, startTimeMs and signal"}
+
+  # A command a Codex agent left running carries its thread and its item in its
+  # environment; the thread hears it is being stopped before the signal, so its end
+  # does not wake the agent as a crash. Only Linux shows another process's environment.
+  defp agent_command_stopping(pid) do
+    with {:ok, raw} <- File.read("/proc/#{pid}/environ"),
+         %{"HAL_C2_THREAD_ID" => thread, "CODEX_TOOL_CALL_ID" => item} <- environ(raw) do
+      HalC2.Codex.ThreadRuntime.stopping(thread, item)
+    else
+      _ -> :ok
+    end
+  end
+
+  defp environ(raw) do
+    for pair <- String.split(raw, <<0>>, trim: true),
+        [key, value] <- [String.split(pair, "=", parts: 2)],
+        into: %{},
+        do: {key, value}
+  end
 
   @doc "`server.getTraceDiagnostics`: the trace files while tracing is on (`HalC2.Traces`)."
   def traces(_input \\ %{}) do

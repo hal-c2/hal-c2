@@ -405,9 +405,18 @@ defmodule HalC2.Environment do
 
     fallback =
       case driver do
-        "codex" -> Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
-        "muse" -> HalC2.Muse.capabilities()
-        _ -> nil
+        # A custom model borrows a catalog model's options, never its cyber access
+        # programs: only the catalog says which models Daybreak covers.
+        "codex" ->
+          models
+          |> Enum.find_value(&(is_map(&1["capabilities"]) && &1["capabilities"]))
+          |> without_cyber_access()
+
+        "muse" ->
+          HalC2.Muse.capabilities()
+
+        _ ->
+          nil
       end
 
     added =
@@ -422,6 +431,15 @@ defmodule HalC2.Environment do
   end
 
   defp with_custom_models(entry), do: entry
+
+  defp without_cyber_access(%{"optionDescriptors" => descriptors} = capabilities)
+       when is_list(descriptors),
+       do: %{
+         capabilities
+         | "optionDescriptors" => Enum.reject(descriptors, &(&1["id"] == "cyberAccessProgram"))
+       }
+
+  defp without_cyber_access(capabilities), do: capabilities
 
   defp custom_model(slug, fallback) when is_binary(slug),
     do: custom_model(%{"slug" => slug}, fallback)

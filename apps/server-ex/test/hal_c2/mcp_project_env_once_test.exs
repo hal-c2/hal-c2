@@ -73,13 +73,8 @@ defmodule HalC2.McpProjectEnvOnceTest do
 
     assert runs(count) == 1
 
-    assert get_in(sent(context, "codex", "thread/start"), [
-             "config",
-             "mcp_servers",
-             "lint",
-             "command"
-           ]) ==
-             "lint-mcp"
+    config = sent(context, "codex", "thread/start")["config"]
+    assert World.codex_mcp_servers(config)["lint"]["command"] == "lint-mcp"
 
     keeps_nothing(HalC2.Codex.Registry, context)
   end

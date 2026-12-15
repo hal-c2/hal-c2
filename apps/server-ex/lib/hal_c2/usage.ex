@@ -280,10 +280,9 @@ defmodule HalC2.Usage do
   defp home("codex", config, env) do
     home = trim(config["homePath"])
 
-    home =
-      if home == "" and trim(config["shadowHomePath"]) == "",
-        do: trim(env["CODEX_HOME"]),
-        else: home
+    # A shadow home's sessions are its shared home's (`HalC2.Codex.Home`): the
+    # instance's `CODEX_HOME` is that home as much as its `homePath` is.
+    home = if home == "", do: trim(env["CODEX_HOME"]), else: home
 
     Path.expand(if home == "", do: "~/.codex", else: home)
   end

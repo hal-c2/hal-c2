@@ -129,6 +129,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "rolls back the checkout between turns; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call {:upload_feedback, _}" =>
         "sends feedback; no run changes",
+      "HalC2.Codex.ThreadRuntime handle_call {:stopping, _}" =>
+        "marks a background command the user is stopping, so its end wakes nobody; records nothing",
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; records nothing",

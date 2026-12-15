@@ -239,7 +239,6 @@ Feature: Codex
 
   # Upstream #28604: Codex sessions never got the thread id Claude sessions get, so a tool started
   # from a Codex agent's shell could not find its thread.
-  @backlog
   Scenario: A command a Codex agent runs knows which thread it belongs to
     Given the Codex thread "t1" and the Codex thread "t2" share one Codex process
     When the agent of "t1" runs a command in its shell
@@ -250,7 +249,6 @@ Feature: Codex
   # working around the wait.
   # Upstream #29068: the direct-only server is named apart from the other HAL-C2 tools, and waits
   # recorded under the earlier name are still shown as waits.
-  @backlog
   Scenario: Codex calls the thread wait as a tool of its own
     Given the project allows the HAL-C2 tools
     When a Codex turn starts
@@ -300,7 +298,6 @@ Feature: Codex
       | Codex writes a title for a new thread |
 
   # Upstream #15839: MCP servers in Codex's launch arguments are kept beside HAL-C2's own
-  @backlog
   Scenario: MCP servers named in Codex's launch arguments stay alongside HAL-C2's
     Given the Codex instance's launch arguments add the MCP server "docs"
     When a Codex thread starts, resumes, forks or is rolled back
@@ -1115,7 +1112,7 @@ Feature: Codex
     When a tool Codex called on an MCP server fails
     Then the tool call is shown as failed with the error the server gave
 
-  @backlog @mc
+  @mc
   Scenario: A new Codex thread waits briefly for MCP servers that are still starting
     Given the user has an MCP server that takes five seconds to start
     When a new Codex thread starts its first turn
@@ -1142,11 +1139,11 @@ Feature: Codex
     Then Codex is told the user reviews approvals
     And Codex asks the user instead of its automatic reviewer
 
+  # Which summaries a turn asks for: "Codex turns use the workspace's configured reasoning summary".
   @mc
-  Scenario: Codex is asked for detailed summaries of its reasoning
+  Scenario: Codex's reasoning summaries are shown as the turn's thinking
     When a Codex turn starts
-    Then Codex is asked for detailed reasoning summaries
-    And the summaries and any raw reasoning Codex sends are shown as the turn's thinking
+    Then the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
   # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
   @backlog
@@ -1453,7 +1450,8 @@ Feature: Codex
       | is itself a Codex subagent   |
 
   # Upstream #21787: a running Codex kept its launch-time sign-in and failed with expired tokens
-  # once the saved sign-in was renewed.
+  # once the saved sign-in was renewed. HAL-C2 never hands Codex a bearer; the sign-in to
+  # another account is open (hal-c2/hal-c2#2714).
   @backlog @priority-low
   Scenario: A Codex turn keeps working after its ChatGPT sign-in is renewed
     Given a Codex turn is running on a ChatGPT sign-in
@@ -1821,7 +1819,6 @@ Feature: Codex
     And an image-only reply does not replace the tool call
   # Upstream #24537: a fork asked Codex for the whole turn history, which a long thread pushed
   # past the transport's limit.
-  @backlog
   Scenario: Forking a Codex thread with a long history works
     Given a Codex thread whose history is larger than Codex's transport limit
     When the user forks from its last turn
@@ -1837,7 +1834,7 @@ Feature: Codex
     And a task waiting on the thread is told it failed
   # Upstream #25911: after Codex compacted a turn on its own, the thread's context was injected
   # again into the running turn, which compacted again and kept looping.
-  @backlog @mc @plugin-codex @priority-high
+  @mc @plugin-codex @priority-high
   Scenario: A Codex turn that compacts itself finishes
     Given a Codex turn reaches its context limit and Codex compacts the conversation
     When the turn carries on after compacting
@@ -1861,14 +1858,14 @@ Feature: Codex
 
   # Upstream #32597: generating titles and messages through Codex dropped the launch arguments
   # that pick a local model provider or a profile.
-  @backlog @mc @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: Text generated through Codex keeps the user's launch arguments
     Given Codex is set to launch with "--oss --local-provider ollama --profile local"
     When the MC asks Codex for a thread title or a commit message
     Then Codex runs with those arguments
 
   # Upstream #32915: changing only the effort restarted the Codex session.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Changing only the effort keeps the Codex session
     Given a Codex thread with a session running at high effort
     When the user switches the effort to low and sends a message
@@ -1966,8 +1963,7 @@ Feature: Codex
 
   # Upstream #35089: Codex turns hard-coded detailed reasoning summaries instead of reading the
   # workspace's configured model_reasoning_summary or falling back to auto.
-  # Replaces the passing "Codex is asked for detailed summaries of its reasoning" above once implemented.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario Outline: Codex turns use the workspace's configured reasoning summary
     Given the workspace's Codex configuration has <config>
     When a Codex turn starts
@@ -2004,13 +2000,15 @@ Feature: Codex
     Then Codex receives the answer under " choice " including the spaces
 
   # Upstream #35912: Codex shadow home shares the instance environment CODEX_HOME.
-  @backlog @shared @priority-high
+  # The clients only show the usage the MC reports; no client runner carries it yet.
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A Codex shadow home uses its instance's session directory
     Given a Codex instance specifies CODEX_HOME and uses a shadow home
     When the user runs a turn and checks usage
     Then the session and usage for that turn come from the configured CODEX_HOME
 
-  # Upstream #36526: resume stopped provider threads natively.
+  # Upstream #36526: resume stopped provider threads natively. HAL-C2 has no resume
+  # action yet (hal-c2/hal-c2#2713).
   @backlog @shared @priority-high
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
@@ -2059,7 +2057,6 @@ Feature: Codex
     Then the user can resume at the reported time interpreted in Codex's time zone
 
   # Upstream #30019: both forms of delegation bypass Code Mode to avoid polling during long waits.
-  @backlog
   Scenario: Codex delegates directly even when Code Mode is enabled
     Given Codex can use Code Mode
     When it delegates a long task in wait mode
@@ -2075,14 +2072,16 @@ Feature: Codex
 
   # Upstream #36223: Codex text generation failed when configured launch arguments included an
   # MCP server definition.
-  @backlog @mc
+  @mc
   Scenario: Codex text generation succeeds when launch arguments define an MCP server
     Given the Codex provider instance has launch arguments that configure an MCP server
     When the MC runs Codex text generation for a title or commit message
     Then text generation completes without failing on the MCP server launch arguments
 
   # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
-  @backlog @mc @desktop @plugin-codex
+  # The desktop renders the Cyber Access select like any model option; its runner has no
+  # steps for this scenario yet.
+  @mc @desktop @plugin-codex @backlog-desktop
   Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
     Given a catalog Codex model advertises Daybreak cyber access programs
     When the user selects that model for a thread
@@ -2092,7 +2091,7 @@ Feature: Codex
 
   # Upstream #36501: intentionally stopping a dev server started by a Codex agent woke Codex
   # with a crash notification as if the background command had died unexpectedly.
-  @backlog @mc
+  @mc
   Scenario: Intentionally stopping an agent-started server does not wake Codex as a crash
     Given a Codex thread started a background dev server
     When the user or HAL-C2 intentionally stops that background server
