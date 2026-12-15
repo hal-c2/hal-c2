@@ -190,7 +190,7 @@ impl FakeCheckout {
 }
 
 /// The checkout's status, to whoever follows it.
-fn send_status(mc: &mut FakeMc) {
+pub fn send_status(mc: &mut FakeMc) {
     let (cwd, local, remote) = {
         let git = mc.part::<FakeCheckout>();
         (git.cwd.clone(), git.local(), git.remote_status())

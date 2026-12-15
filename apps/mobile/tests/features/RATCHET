@@ -629,6 +629,10 @@ source-control/pull-request-threads.feature: Opening a linked pull request in th
 source-control/pull-request-threads.feature: Refreshing the linked pull requests reads them from the host again
 source-control/pull-request-threads.feature: Starting a pull request thread from a pasted link
 source-control/pull-request-threads.feature: The phone's git overview lists linked reviews and stacks
+source-control/push-pull-and-default-branch.feature: A tracked branch honours its configured push remote
+source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
+source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
+source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone
