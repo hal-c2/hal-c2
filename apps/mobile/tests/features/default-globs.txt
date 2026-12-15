@@ -133,6 +133,7 @@ mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
 mc/platform/openshell.feature:Settings*
 settings/updates.feature
 settings/scheduled-tasks.feature
+settings/storage.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature

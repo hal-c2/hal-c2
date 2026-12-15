@@ -11,9 +11,26 @@
 //! days rather than a switch), value (bool, or days and null for off),
 //! mixed}] (worktrees empty while a project inherits or is off)}.
 //!
+//! keepWhen: {value: any-local-files | uncommitted-changes |
+//! tracked-changes, mixed} (what local changes keep a worktree), and at
+//! machine scope temporaryFilesFolder: {value, mixed} and lastRun (Delete
+//! now's results): {running, machines: [{id, label, error, bytesRecovered,
+//! entries: [the MC's report rows]}]}.
+//!
 //! Actions: `storageSettings.set {key, value}` (a days rule takes a number
 //! of days, or null to turn it off), `storageSettings.mode {mode}`,
-//! `storageSettings.temporaryFilesFolder {folder}`.
+//! `storageSettings.keepWhen {choice}`,
+//! `storageSettings.temporaryFilesFolder {folder}`, `storageSettings.deleteNow`.
+//!
+//! An age is saved only once the user settles on it (upstream #22208):
+//! `storageSettings.draft {key, value}` shows an age without saving it
+//! (`{key, on: true}`, a rule switched on, drafts 8 days; null drops the draft, a value that is
+//! not a number keeps the draft or saved age), and
+//! `storageSettings.commit {key}` saves the draft, when there is one. A row
+//! with a draft shows it as its value with `draft: true`.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use ljos::prelude::Engine;
 use serde_json::json;
@@ -23,11 +40,19 @@ use crate::controller::{Controller, Init, Me};
 use crate::controllers::settings::Map;
 use crate::controllers::settings_scope::SettingsScope;
 use crate::json::Json;
+use crate::mc::Mc;
 use crate::settings_page;
 
 const KEY: &str = "storageSettings";
 const POLICY: &str = "worktreeCleanup";
 const STORAGE: &str = "storageCleanup";
+const KEEP_WHEN: &str = "worktreeKeepWhen";
+/// What local changes keep a worktree; the first is the default, and the
+/// one a value this client does not know reads as (the MC keeps the most
+/// for it too).
+const KEEP_CHOICES: [&str; 3] = ["any-local-files", "uncommitted-changes", "tracked-changes"];
+/// The age a retention rule switched on starts at.
+pub const DEFAULT_DAYS: i64 = 8;
 
 struct Rule {
     key: &'static str,
@@ -38,9 +63,11 @@ struct Rule {
     worktree: bool,
     /// The days a rule that was never set reads as; none when it starts off.
     unset: Option<i64>,
+    /// The fewest days it keeps (at most ten years).
+    min: i64,
 }
 
-const RULES: [Rule; 7] = [
+const RULES: [Rule; 8] = [
     Rule {
         key: "worktreeOnDelete",
         title: "Delete worktrees with deleted threads",
@@ -48,6 +75,7 @@ const RULES: [Rule; 7] = [
         days: false,
         worktree: true,
         unset: None,
+        min: 1,
     },
     Rule {
         key: "worktreeAfterDays",
@@ -56,6 +84,16 @@ const RULES: [Rule; 7] = [
         days: true,
         worktree: true,
         unset: None,
+        min: 1,
+    },
+    Rule {
+        key: "worktreeSettledAfterDays",
+        title: "Delete worktrees of settled threads",
+        description: "Remove a thread's worktree this many days after the thread settles; 0 removes it once it settles. Branches and thread history are kept.",
+        days: true,
+        worktree: true,
+        unset: None,
+        min: 0,
     },
     Rule {
         key: "worktreeOnMerge",
@@ -64,6 +102,7 @@ const RULES: [Rule; 7] = [
         days: false,
         worktree: true,
         unset: None,
+        min: 1,
     },
     Rule {
         key: "worktreeUnchanged",
@@ -72,6 +111,7 @@ const RULES: [Rule; 7] = [
         days: false,
         worktree: true,
         unset: None,
+        min: 1,
     },
     Rule {
         key: "browserArtifactsAfterDays",
@@ -80,6 +120,7 @@ const RULES: [Rule; 7] = [
         days: true,
         worktree: false,
         unset: None,
+        min: 1,
     },
     Rule {
         key: "logsAfterDays",
@@ -88,6 +129,7 @@ const RULES: [Rule; 7] = [
         days: true,
         worktree: false,
         unset: None,
+        min: 1,
     },
     Rule {
         key: "threadTempAfterDays",
@@ -96,6 +138,7 @@ const RULES: [Rule; 7] = [
         days: true,
         worktree: false,
         unset: Some(7),
+        min: 1,
     },
 ];
 
@@ -139,10 +182,13 @@ fn worktree_rules(settings: &Map, project_id: &str) -> Map {
         Some("off") => Map::new(),
         _ => object(settings, STORAGE),
     };
-    RULES
-        .iter()
-        .filter(|r| r.worktree)
-        .map(|r| {
+    let keep = source
+        .get(KEEP_WHEN)
+        .and_then(Json::as_str)
+        .filter(|c| KEEP_CHOICES.contains(c))
+        .unwrap_or(KEEP_CHOICES[0]);
+    std::iter::once((KEEP_WHEN.to_owned(), json!(keep)))
+        .chain(RULES.iter().filter(|r| r.worktree).map(|r| {
             let value = source.get(r.key);
             let value = if r.days {
                 value
@@ -153,14 +199,42 @@ fn worktree_rules(settings: &Map, project_id: &str) -> Map {
                 Json::Bool(value.and_then(Json::as_bool).unwrap_or(false))
             };
             (r.key.to_owned(), value)
-        })
+        }))
         .collect()
+}
+
+/// `bytes` for people: "512 B", "1.5 MB".
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// `value` as a rule's days, kept between its least and ten years; none
+/// when it is not a number.
+fn days_of(rule: &Rule, value: Option<&Json>) -> Option<i64> {
+    let days = value?.as_f64()?.round() as i64;
+    Some(days.clamp(rule.min, 3650))
 }
 
 pub struct StorageSettings {
     bridge: Bridge,
     me: Me<StorageSettings>,
+    mc: Rc<dyn Mc>,
     active: bool,
+    /// Ages shown but not saved yet, by rule.
+    drafts: BTreeMap<String, i64>,
+    /// Delete now's results, once it was chosen.
+    last_run: Option<Json>,
 }
 
 impl Controller for StorageSettings {
@@ -168,7 +242,10 @@ impl Controller for StorageSettings {
         StorageSettings {
             bridge: init.bridge,
             me: init.me,
+            mc: init.mc,
             active: false,
+            drafts: BTreeMap::new(),
+            last_run: None,
         }
     }
 
@@ -197,47 +274,48 @@ impl Controller for StorageSettings {
                 };
                 let value = payload.get("value");
                 let value = if rule.days {
-                    match value {
-                        Some(Json::Number(n)) => {
-                            let days = n.as_f64().map_or(1, |f| f.round() as i64);
-                            json!(days.clamp(1, 3650))
-                        }
-                        _ => Json::Null,
-                    }
+                    days_of(rule, value).map_or(Json::Null, |d| json!(d))
                 } else {
                     Json::Bool(settings_page::flag(value))
                 };
-                if scope.project_scope() {
-                    if !rule.worktree {
-                        return true;
-                    }
-                    scope.write(
-                        engine,
-                        move |settings, project_id| {
-                            let mut rules = worktree_rules(&settings, project_id);
-                            rules.insert(key.clone(), value.clone());
-                            SettingsScope::with_override(
-                                settings,
-                                project_id,
-                                POLICY,
-                                Some(json!({"mode": "custom", "rules": rules})),
-                            )
-                        },
-                        "",
-                    );
-                } else {
-                    scope.write(
-                        engine,
-                        move |mut settings, _| {
-                            let mut storage = object(&settings, STORAGE);
-                            storage.insert(key.clone(), value.clone());
-                            settings.insert(STORAGE.into(), Json::Object(storage));
-                            settings
-                        },
-                        "",
-                    );
+                self.drafts.remove(&key);
+                self.save(engine, &key, value);
+                self.publish(engine);
+            }
+            "storageSettings.keepWhen" => {
+                let choice = settings_page::text(payload, "choice");
+                if KEEP_CHOICES.contains(&choice) {
+                    self.save(engine, KEEP_WHEN, json!(choice));
                 }
             }
+            "storageSettings.draft" => {
+                let key = settings_page::text(payload, "key").to_owned();
+                let Some(rule) = find(&key).filter(|r| r.days) else {
+                    return true;
+                };
+                match payload.get("value") {
+                    _ if payload["on"] == json!(true) => {
+                        self.drafts.insert(key, DEFAULT_DAYS);
+                    }
+                    None | Some(Json::Null) => {
+                        self.drafts.remove(&key);
+                    }
+                    value => {
+                        if let Some(days) = days_of(rule, value) {
+                            self.drafts.insert(key, days);
+                        }
+                    }
+                }
+                self.publish(engine);
+            }
+            "storageSettings.commit" => {
+                let key = settings_page::text(payload, "key");
+                if let Some(days) = self.drafts.remove(key) {
+                    self.save(engine, key, json!(days));
+                    self.publish(engine);
+                }
+            }
+            "storageSettings.deleteNow" => self.delete_now(engine),
             "storageSettings.temporaryFilesFolder" => {
                 let folder = settings_page::text(payload, "folder").trim().to_owned();
                 if scope.project_scope() {
@@ -264,10 +342,10 @@ impl Controller for StorageSettings {
                     move |settings, project_id| {
                         let value = match mode.as_str() {
                             "off" => Some(json!({"mode": "off"})),
-                            // Custom rules start from the ones the project had.
+                            // Custom rules start with none turned on, as upstream's.
                             "custom" => Some(json!({
                                 "mode": "custom",
-                                "rules": worktree_rules(&settings, project_id),
+                                "rules": worktree_rules(&Map::new(), ""),
                             })),
                             _ => None,
                         };
@@ -283,6 +361,115 @@ impl Controller for StorageSettings {
 }
 
 impl StorageSettings {
+    /// Saves `key` on every target: at a project scope into its own rules
+    /// (worktree rules only), otherwise into the machine's.
+    fn save(&self, engine: &Engine, key: &str, value: Json) {
+        let scope = SettingsScope::of(engine);
+        let key = key.to_owned();
+        if scope.project_scope() {
+            if !(key == KEEP_WHEN || find(&key).is_some_and(|r| r.worktree)) {
+                return;
+            }
+            scope.write(
+                engine,
+                move |settings, project_id| {
+                    let mut rules = worktree_rules(&settings, project_id);
+                    rules.insert(key.clone(), value.clone());
+                    SettingsScope::with_override(
+                        settings,
+                        project_id,
+                        POLICY,
+                        Some(json!({"mode": "custom", "rules": rules})),
+                    )
+                },
+                "",
+            );
+        } else {
+            scope.write(
+                engine,
+                move |mut settings, _| {
+                    let mut storage = object(&settings, STORAGE);
+                    storage.insert(key.clone(), value.clone());
+                    settings.insert(STORAGE.into(), Json::Object(storage));
+                    settings
+                },
+                "",
+            );
+        }
+    }
+
+    /// Delete now: each target machine runs its cleanup rules once
+    /// (`hal-c2.deleteStorageNow`, which waits for a sweep under way rather
+    /// than running beside it) and its report becomes the last run.
+    fn delete_now(&mut self, engine: &Engine) {
+        let scope = SettingsScope::of(engine);
+        let running = self
+            .last_run
+            .as_ref()
+            .is_some_and(|run| run["running"] == json!(true));
+        if running || scope.project_scope() || !scope.editable(engine) {
+            return;
+        }
+        let targets = scope.targets();
+        let machines: Vec<Json> = targets
+            .iter()
+            .map(|id| json!({"id": id, "label": scope.label(engine, id), "entries": [], "bytesRecovered": 0, "recovered": "", "error": Json::Null, "done": false}))
+            .collect();
+        self.last_run = Some(json!({"running": true, "machines": machines}));
+        self.publish(engine);
+        for id in targets {
+            let me = self.me.clone();
+            let environment = id.clone();
+            self.mc.call(
+                &id,
+                "hal-c2.deleteStorageNow",
+                json!({}),
+                Box::new(move |engine, result| {
+                    me.run(engine, move |c, engine| c.ran(engine, &environment, result));
+                }),
+            );
+        }
+    }
+
+    fn ran(
+        &mut self,
+        engine: &Engine,
+        environment: &str,
+        result: Result<Json, crate::mc::McError>,
+    ) {
+        let Some(run) = self.last_run.as_mut() else {
+            return;
+        };
+        let Some(machines) = run["machines"].as_array_mut() else {
+            return;
+        };
+        for machine in machines.iter_mut() {
+            if machine["id"] != environment || machine["done"] == json!(true) {
+                continue;
+            }
+            machine["done"] = json!(true);
+            match &result {
+                Ok(answer) => {
+                    machine["entries"] = answer
+                        .get("entries")
+                        .filter(|e| e.is_array())
+                        .cloned()
+                        .unwrap_or_else(|| json!([]));
+                    let bytes = answer
+                        .get("bytesRecovered")
+                        .and_then(Json::as_u64)
+                        .unwrap_or(0);
+                    machine["bytesRecovered"] = json!(bytes);
+                    machine["recovered"] = json!(size(bytes));
+                }
+                Err(error) => machine["error"] = json!(error.message),
+            }
+        }
+        let done = machines.iter().all(|m| m["done"] == json!(true));
+        run["running"] = json!(!done);
+        self.publish(engine);
+    }
+
     fn publish(&self, engine: &Engine) {
         if !self.active {
             return;
@@ -349,13 +536,16 @@ impl StorageSettings {
                     Some(_) => Json::Null,
                 })
             });
+            let draft = self.drafts.get(key).copied();
             let row = json!({
                 "key": rule.key,
                 "title": rule.title,
                 "description": rule.description,
                 "days": rule.days,
-                "value": value.value.unwrap_or(Json::Null),
-                "mixed": value.mixed,
+                "min": rule.min,
+                "value": draft.map_or(value.value.unwrap_or(Json::Null), |d| json!(d)),
+                "draft": draft.is_some(),
+                "mixed": value.mixed && draft.is_none(),
             });
             if rule.worktree {
                 worktrees.push(row);
@@ -377,6 +567,15 @@ impl StorageSettings {
             json!({"value": mode_value, "mixed": mode_reading.mixed}),
         );
         state.insert("worktrees".into(), json!(worktrees));
+        if show_worktrees {
+            let keep = scope.read(|settings, project_id| {
+                worktree_rules(settings, project_id).get(KEEP_WHEN).cloned()
+            });
+            state.insert(
+                "keepWhen".into(),
+                json!({"value": keep.value.unwrap_or(json!(KEEP_CHOICES[0])), "mixed": keep.mixed}),
+            );
+        }
         state.insert("artifacts".into(), json!(artifacts));
         if !project {
             let folder = scope.read(|settings, _| {
@@ -392,6 +591,9 @@ impl StorageSettings {
                 json!({"value": folder.value.and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
                        "mixed": folder.mixed}),
             );
+            if let Some(run) = &self.last_run {
+                state.insert("lastRun".into(), run.clone());
+            }
         }
         self.bridge.publish(engine, KEY, Json::Object(state));
     }

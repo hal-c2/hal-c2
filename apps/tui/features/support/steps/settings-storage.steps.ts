@@ -6,10 +6,12 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { ruleValue, STORAGE_RULES } from "../../../src/host/sections/storage.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
+import { settle } from "../world.ts";
 import {
   chooseRow,
   connected,
   documentOf,
+  fillField,
   fixture,
   linkMachine,
   mc,
@@ -111,4 +113,177 @@ step(
 step("the machine's temporary files folder is {string}", (ctx: SettingsWorld, folder: string) => {
   const { settings } = documentOf(ctx);
   expect((settings.storageCleanup as Record<string, unknown>).temporaryFilesFolder).toBe(folder);
+});
+
+// The worktree rules' client half: which local changes keep a worktree, and
+// Delete now with what it did. The MC's own runs of these scenarios prove the
+// rules; its fake here answers Delete now from the choice the page saved.
+
+interface StorageWorld extends SettingsWorld {
+  /** What the idle thread's worktree holds, as the outline says. */
+  idleChanges?: string;
+  /** Delete now calls held unanswered: each one's answer. */
+  heldRuns?: Array<(report: unknown) => void>;
+}
+
+const cleanupOf = (ctx: SettingsWorld) =>
+  (documentOf(ctx).settings.storageCleanup ?? {}) as Record<string, unknown>;
+
+/** Whether the MC keeps a worktree holding `changes` under `choice`. */
+function keptFor(choice: unknown, changes: string): boolean {
+  const unpushed = changes.includes("unpushed commits");
+  if (choice === "tracked-changes") return unpushed || changes === "an edited tracked file";
+  if (choice === "uncommitted-changes")
+    return unpushed || changes === "an untracked file" || changes === "an edited tracked file";
+  return changes !== 'only "node_modules"';
+}
+
+function reportFor(ctx: StorageWorld): unknown {
+  if (ctx.idleChanges === undefined) {
+    return {
+      entries: [
+        {
+          kind: "worktree",
+          outcome: "removed",
+          reason: "Inactive for 9 days",
+          path: "/work/.worktrees/removed",
+          threadTitle: "removed work",
+          bytes: 1_572_864,
+        },
+        {
+          kind: "worktree",
+          outcome: "kept",
+          reason: "Has local changes",
+          path: "/work/.worktrees/kept",
+          threadTitle: "kept work",
+          bytes: null,
+        },
+        {
+          kind: "worktree",
+          outcome: "failed",
+          reason: "the disk said no",
+          path: "/work/.worktrees/failing",
+          threadTitle: "failing work",
+          bytes: null,
+        },
+      ],
+      bytesRecovered: 1_572_864,
+    };
+  }
+  const kept = keptFor(cleanupOf(ctx).worktreeKeepWhen, ctx.idleChanges);
+  return {
+    entries: [
+      {
+        kind: "worktree",
+        outcome: kept ? "kept" : "removed",
+        path: "/work/.worktrees/idle",
+        threadTitle: "idle work",
+        bytes: kept ? 0 : 4096,
+      },
+    ],
+    bytesRecovered: kept ? 0 : 4096,
+  };
+}
+
+/** Delete now's calls wait for `answerRuns`. */
+function holdRuns(ctx: StorageWorld): void {
+  ctx.heldRuns = [];
+  mc(ctx).on(
+    "hal-c2.deleteStorageNow",
+    () => new Promise((resolve) => ctx.heldRuns!.push(resolve)),
+  );
+  ctx.held = (ctx.held ?? 0) + 1;
+}
+
+async function answerRuns(ctx: StorageWorld): Promise<void> {
+  for (const answer of ctx.heldRuns ?? []) answer(reportFor(ctx));
+  ctx.heldRuns = [];
+  ctx.held = (ctx.held ?? 1) - 1;
+  await settle(ctx);
+}
+
+async function turnOnIdleWorktrees(ctx: SettingsWorld, days: number): Promise<void> {
+  await openStorage(ctx);
+  await chooseRow(ctx, "Delete inactive worktrees");
+  await fillField(ctx, String(days));
+  expect(cleanupOf(ctx).worktreeAfterDays).toBe(days);
+}
+
+step("the user turned on deleting worktrees idle for {int} days", turnOnIdleWorktrees);
+
+step("the user turned on worktree cleanup rules", (ctx: SettingsWorld) =>
+  turnOnIdleWorktrees(ctx, 8),
+);
+
+step(
+  /^"Keep worktrees with local changes" is set to "([^"]*)"(, the default)?$/,
+  async (ctx: SettingsWorld, label: string, byDefault: string | undefined) => {
+    const known = ["Any local files", "Uncommitted changes", "Edited tracked files"];
+    if (!known.includes(label)) {
+      // A newer client's choice this one does not know: shown as the default.
+      documentOf(ctx).settings = {
+        ...documentOf(ctx).settings,
+        storageCleanup: { ...cleanupOf(ctx), worktreeKeepWhen: "keep-when-a-newer-client-says" },
+      };
+      await openStorage(ctx);
+      expect(words(pageText(ctx))).toContain("Keep worktrees with local changes Any local files");
+      return;
+    }
+    if (byDefault) {
+      expect(words(pageText(ctx))).toContain(`Keep worktrees with local changes ${label}`);
+      return;
+    }
+    for (
+      let turn = 0;
+      turn < 3 && !words(pageText(ctx)).includes(`Keep worktrees with local changes ${label}`);
+      turn += 1
+    ) {
+      await chooseRow(ctx, "Keep worktrees with local changes");
+    }
+    expect(words(pageText(ctx))).toContain(`Keep worktrees with local changes ${label}`);
+  },
+);
+
+step(/^an idle thread's worktree has (.+)$/, (ctx: StorageWorld, changes: string) => {
+  ctx.idleChanges = changes;
+});
+
+step("the MC sweeps storage", async (ctx: StorageWorld) => {
+  holdRuns(ctx);
+  await chooseRow(ctx, "Delete now");
+  await answerRuns(ctx);
+});
+
+step(/^the worktree is (kept|removed)$/, (ctx: SettingsWorld, outcome: string) => {
+  expect(words(pageText(ctx))).toContain(`${outcome} · idle work`);
+});
+
+step("the user chooses Delete now in Storage settings", async (ctx: StorageWorld) => {
+  holdRuns(ctx);
+  await chooseRow(ctx, "Delete now");
+  expect(words(pageText(ctx))).toContain("Delete now running…");
+  // Chosen again while it runs: one run is under way already.
+  await chooseRow(ctx, "Delete now");
+});
+
+step("the rules run once, never alongside the automatic sweep", async (ctx: StorageWorld) => {
+  // The MC queues its own sweep behind the run (its @mc proof); the client asks once.
+  expect(mc(ctx).callsTo("hal-c2.deleteStorageNow")).toHaveLength(1);
+  await answerRuns(ctx);
+  expect(mc(ctx).callsTo("hal-c2.deleteStorageNow")).toHaveLength(1);
+});
+
+step(
+  "the last run lists each worktree removed, kept or failed, with removed sizes, why each was kept, and each failure's reason",
+  async (ctx: SettingsWorld) => {
+    const text = words(pageText(ctx));
+    expect(text).toContain("removed · removed work · 1.5 MB · Inactive for 9 days");
+    expect(text).toContain("kept · kept work · Has local changes");
+    expect(text).toContain("failed · failing work · the disk said no");
+    expect(await paneWords(ctx)).toContain("failed · failing work");
+  },
+);
+
+step("it shows how much space was recovered", (ctx: SettingsWorld) => {
+  expect(words(pageText(ctx))).toContain("This machine: 1.5 MB recovered");
 });
