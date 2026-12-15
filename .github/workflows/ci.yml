@@ -588,8 +588,13 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
-    # The mc/orchestration shard runs about 1,650 scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before this limit is reached.
-    timeout-minutes: 40
+    # The sum of the steps' own limits, as the MC tests job's is, so the Scenarios step's
+    # limit always fires first and keeps its log: Scenarios' 37, the heaviest shard's
+    # installs (fuse3, bubblewrap and ripgrep 10 each, the microVM image 15), and 5 for
+    # checkout, setup and the helper builds. The mc/orchestration shard runs about 1,650
+    # scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before the
+    # Scenarios step's limit is reached.
+    timeout-minutes: 87
     strategy:
       fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
