@@ -33,7 +33,7 @@ defmodule HalC2.Steps.Orchestration.RunsRecovery do
     assert {:ok, _} = context.reply, "run.interrupt failed: #{inspect(context.reply)}"
     World.await_runs(context, thread, ["interrupted"])
 
-    context = World.dispatch_message(context, thread, "Next")
+    context = World.dispatch_message(context, thread, "wait for it")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     run = World.await_latest_run(context, thread, "running")
 
@@ -291,7 +291,7 @@ defmodule HalC2.Steps.Orchestration.RunsRecovery do
 
   step "the user sends a follow-up on that thread", context do
     File.rm(Path.join(context.mc.home, "ignore-interrupt"))
-    context = World.dispatch_message(context, context.thread, "Next")
+    context = World.dispatch_message(context, context.thread, "wait for it")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     World.await_runs(context, context.thread, [context.first_state, "running"])
 
@@ -364,7 +364,7 @@ defmodule HalC2.Steps.Orchestration.RunsRecovery do
   end
 
   step "a follow-up is ready to run", context do
-    context = World.dispatch_message(context, context.thread, "Next")
+    context = World.dispatch_message(context, context.thread, "wait for it")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     context
   end
