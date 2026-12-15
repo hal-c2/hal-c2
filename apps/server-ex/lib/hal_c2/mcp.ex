@@ -37,6 +37,13 @@ defmodule HalC2.Mcp do
   agent nothing of orchestration. The plugin's tools are not HAL-C2's, so the access
   settings do not withhold them.
 
+  An agent outside any thread (a script, a terminal, another app's agent) signs in with
+  a project-scoped credential instead (`outside/2`): bound to one project, or to none,
+  and to an access ceiling, the broadest runtime mode it may launch or message threads
+  in. It acts as no thread: the tools that act as the calling thread refuse it, and a
+  launch takes the project's defaults clamped to the ceiling (`HalC2.Mcp.Tools`). It
+  lapses like a thread's when idle, and `revoke_outside/1` ends it at once.
+
   Tool definitions (`priv/mcp_tools.json`, `priv/mcp_mc_tools.json`) and the instructions
   agents get (`priv/mcp_instructions.md`) are edited in place.
   """
@@ -52,6 +59,7 @@ defmodule HalC2.Mcp do
   @heir __MODULE__.Heir
   @protocol "2025-06-18"
   @liveness_ms 24 * 60 * 60 * 1_000
+  @access ~w(approval-required auto-accept-edits full-access)
 
   # Why `delegate_task` refuses a native subagent: a task's result comes back as a
   # message to its owner's thread, which wakes that thread's agent, never a subagent.
@@ -127,6 +135,40 @@ defmodule HalC2.Mcp do
     end
   rescue
     ArgumentError -> true
+  end
+
+  @doc """
+  The access ceilings an outside credential (`outside/2`) may carry, narrowest first:
+  Supervised, Auto-accept and Full, as runtime modes.
+  """
+  def access_ceilings, do: @access
+
+  @doc """
+  A credential for an agent outside any thread, bound to `project_id` (nil for none)
+  and to `access`, one of `access_ceilings/0`: `%{url: url, authorization: "Bearer ..."}`.
+  Each call mints a new one; `revoke_outside/1` ends it.
+  """
+  def outside(project_id, access) when access in @access do
+    token = GenServer.call(__MODULE__, {:outside, project_id, access})
+    %{url: endpoint(), authorization: "Bearer " <> token}
+  end
+
+  @doc """
+  Revokes the outside credential `authorization` carries (`outside/2`) and the sessions it
+  opened. A thread's credential is never revoked this way, and one this MC no longer
+  has is not an error.
+  """
+  def revoke_outside(authorization) do
+    with {:ok, token} <- mcp_bearer(authorization),
+         true <- :ets.whereis(@table) != :undefined,
+         [{_, %{thread_id: nil, outside: id}, _}] <- :ets.lookup(@table, token) do
+      :ets.delete(@table, token)
+      drop_sessions(%{outside: id})
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   @doc "The MCP endpoint agents reach this MC at."
@@ -486,14 +528,21 @@ defmodule HalC2.Mcp do
   defp alive(token, caller, last_alive) do
     now = System.monotonic_time(:millisecond)
 
-    if now - last_alive <= Application.get_env(:hal_c2, :mcp_liveness_ms, @liveness_ms) or
-         running?(caller.thread_id) do
-      :ets.update_element(@table, token, {3, now})
-      :ok
-    else
-      forget(caller.thread_id, {token, :_, :_})
-      drop_sessions(%{thread_id: caller.thread_id, instance: caller.instance})
-      :expired
+    cond do
+      now - last_alive <= Application.get_env(:hal_c2, :mcp_liveness_ms, @liveness_ms) or
+          (caller.thread_id != nil and running?(caller.thread_id)) ->
+        :ets.update_element(@table, token, {3, now})
+        :ok
+
+      caller.thread_id == nil ->
+        :ets.delete(@table, token)
+        drop_sessions(%{outside: caller.outside})
+        :expired
+
+      true ->
+        forget(caller.thread_id, {token, :_, :_})
+        drop_sessions(%{thread_id: caller.thread_id, instance: caller.instance})
+        :expired
     end
   end
 
@@ -515,8 +564,15 @@ defmodule HalC2.Mcp do
          :ok <- alive(token, caller, last_alive) do
       if :ets.whereis(@sessions) != :undefined do
         case :ets.lookup(@sessions, session_id) do
-          [{_, %{thread_id: thread_id, instance: instance}}]
-          when thread_id == caller.thread_id and instance == caller.instance ->
+          [{_, %{thread_id: thread_id, instance: instance} = opener}]
+          when thread_id == caller.thread_id and instance == caller.instance and
+                 :erlang.map_get(:outside, opener) == :erlang.map_get(:outside, caller) ->
+            :ets.delete(@sessions, session_id)
+            :ok
+
+          [{_, %{thread_id: thread_id, instance: instance} = opener}]
+          when thread_id == caller.thread_id and instance == caller.instance and
+                 not is_map_key(opener, :outside) and not is_map_key(caller, :outside) ->
             :ets.delete(@sessions, session_id)
             :ok
 
@@ -596,6 +652,8 @@ defmodule HalC2.Mcp do
   defp listed(%{plugin: plugin} = caller) when is_binary(plugin),
     do: HalC2.Plugins.tools_of(plugin, caller.thread_id)
 
+  # An agent outside any thread is told which tools need one.
+  defp listed(%{thread_id: nil}), do: HalC2.Mcp.Tools.list_outside()
   defp listed(caller), do: HalC2.Mcp.Tools.list() ++ plugin_tools(caller)
 
   # Tools of the enabled tool packs and extensions (`HalC2.Plugins`) for the caller's
@@ -676,6 +734,7 @@ defmodule HalC2.Mcp do
   # A Claude subagent shares its thread's credential, so its calls arrive as the
   # thread's; Claude names the tool call, which the runtime knows as the subagent's.
   defp native_subagent?(_caller, nil), do: false
+  defp native_subagent?(%{thread_id: nil}, _tool_use), do: false
 
   defp native_subagent?(%{thread_id: thread_id}, tool_use),
     do: HalC2.Claude.ThreadRuntime.subagent_tool?(thread_id, tool_use)
@@ -725,7 +784,28 @@ defmodule HalC2.Mcp do
   # capabilities still match what the user lets agents reach is reused (a
   # thread that left its session and came back keeps it); a mismatch rotates,
   # revoking the old token as the new one is minted.
+  # `outside/2`: a new credential for an agent outside any thread.
   @impl true
+  def handle_call({:outside, project_id, access}, _from, state) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+
+    caller = %{
+      thread_id: nil,
+      instance: nil,
+      outside: make_ref(),
+      project_id: project_id,
+      access: access,
+      environment_id: HalC2.Environment.id(),
+      capabilities: MapSet.new(),
+      plugin: nil,
+      # Nothing outside a thread has a provider's tool-call timeout to stay under.
+      max_wait_ms: 3_600_000
+    }
+
+    :ets.insert(@table, {token, caller, System.monotonic_time(:millisecond)})
+    {:reply, token, state}
+  end
+
   # `server/2`: the thread's credential, minted on first ask and then
   # reused as it stands — a live session's token is never rotated under it.
   def handle_call({:credential, thread_id, instance}, _from, state) do
