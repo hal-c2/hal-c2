@@ -77,6 +77,29 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   end
 
   step("the user turns the CLIProxyAPI plugin on", context, do: turn_on(context))
+
+  step "the user tries to turn the CLIProxyAPI plugin on", context do
+    {reply, context} =
+      World.call(context, "plugins.enable", %{
+        "id" => @id,
+        "acceptPermissions" => ["providers:configure"]
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  # hal-c2/hal-c2#1674: a package that never ran has no code to check a save with, so
+  # turning it on is refused instead and it stays off, running nothing.
+  step "turning the CLIProxyAPI plugin on is refused saying {string}",
+       %{args: [text]} = context do
+    assert {:error, message, %{"_tag" => "PluginSettingsInvalid"}} = context.reply
+    assert message =~ text
+    assert message =~ "Change that in its settings, then turn it on."
+    assert %{"status" => "disabled"} = Fixtures.entry(@id)
+    assert server() == nil
+    context
+  end
+
   step("the user turns the CLIProxyAPI plugin off", context, do: turn_off(context))
 
   step "the user turns the CLIProxyAPI plugin off and on again", context do
@@ -93,11 +116,10 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     |> await_status(&(&1["address"] == "http://127.0.0.1:#{port}"))
   end
 
-  # Saved while the plugin runs, so applied before the page's next call answers.
+  # Saved while the plugin is off, after turning it on was refused: it only lands, and
+  # turning it on again applies it.
   step "the user switches the CLIProxyAPI plugin to run the fake binary", context do
-    context = save(context, run_settings(context, @binary))
-    status(context)
-    context
+    save(context, run_settings(context, @binary))
   end
 
   step "the user switches the CLIProxyAPI plugin to connect to it with the management key {string}",
@@ -128,14 +150,11 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     Map.put(context, :reply, reply)
   end
 
-  # Saved while the plugin runs, so applied before the page's next call answers.
+  # Saved while the plugin is off, after turning it on was refused: it only lands, and
+  # turning it on again applies it.
   step "the user saves Connect to the fake CLIProxyAPI with the management key {string}",
        %{args: [key]} = context do
-    context =
-      save(context, %{"mode" => "connect", "url" => context.fake.base, "managementKey" => key})
-
-    status(context)
-    context
+    save(context, %{"mode" => "connect", "url" => context.fake.base, "managementKey" => key})
   end
 
   step "the save is refused saying {string}", %{args: [text]} = context do
@@ -689,6 +708,11 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     assert [_] =
              Enum.filter(Fake.requests(context.fake), &String.starts_with?(&1["path"], "/v8/"))
 
+    context
+  end
+
+  step "the fake CLIProxyAPI was asked nothing", context do
+    assert Fake.requests(context.fake) == []
     context
   end
 
