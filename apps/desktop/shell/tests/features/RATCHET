@@ -2636,11 +2636,38 @@ settings/source-control.feature: Resetting the fetch interval to the background 
 settings/source-control.feature: Revealing a signed-in account
 settings/source-control.feature: The environment could not be scanned
 settings/source-control.feature: The panel lists each tool with its state
+settings/storage.feature: A machine too old for project worktree cleanup asks to be updated
 settings/storage.feature: A machine too old for storage cleanup asks to be updated
+settings/storage.feature: A project chooses how its worktrees are cleaned up [Custom, the project gets its own rules, starting with none turned on]
+settings/storage.feature: A project chooses how its worktrees are cleaned up [Inherit, the project follows each machine's cleanup settings and its own rules are removed]
+settings/storage.feature: A project chooses how its worktrees are cleaned up [Off, the project's worktrees are kept until the user deletes them]
+settings/storage.feature: A project has no artifact or log retention
+settings/storage.feature: A project with different cleanup modes on two machines shows as mixed
+settings/storage.feature: A project's own rules are shown only when it uses custom rules
+settings/storage.feature: A retention age is saved only once the user settles on it
+settings/storage.feature: A retention period is kept between one day and ten years [0, 1]
+settings/storage.feature: A retention period is kept between one day and ten years [12, 12]
+settings/storage.feature: A retention period is kept between one day and ten years [5000, 3650]
+settings/storage.feature: A retention rule is turned on at eight days
 settings/storage.feature: Blanking the temporary files folder goes back to the default
+settings/storage.feature: Clearing a retention period keeps the previous one
+settings/storage.feature: Delete now runs the cleanup rules at once and says what happened
+settings/storage.feature: Each cleanup result says which machine and folder it was
 settings/storage.feature: Settings for several machines show mixed values
 settings/storage.feature: The rule for idle threads' temporary files reads seven days until changed
 settings/storage.feature: The user chooses the folder for temporary files
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only "node_modules", removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Any local files", the default, only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an edited tracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", an untracked file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Edited tracked files", only an ignored ".env" file, removed]
+settings/storage.feature: The user chooses which local changes keep a worktree ["One this MC does not know", only an ignored ".env" file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", a repository with unpushed commits in an ignored folder, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", an untracked file, kept]
+settings/storage.feature: The user chooses which local changes keep a worktree ["Uncommitted changes", only an ignored ".env" file, removed]
+settings/storage.feature: Turning a retention rule off keeps files
 settings/updates.feature: A build that cannot update itself says why [automatic updates were turned off for this run, Automatic updates are disabled by the HAL_C2_DISABLE_AUTO_UPDATE setting.]
 settings/updates.feature: A build that cannot update itself says why [no update source is configured, Automatic updates are not available because no update feed is configured.]
 settings/updates.feature: A build that cannot update itself says why [the app on Linux is not the AppImage build, Automatic updates on Linux require running the AppImage build.]

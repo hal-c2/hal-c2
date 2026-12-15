@@ -190,7 +190,7 @@ Feature: Storage cleanup
     # as the default on purpose, where upstream's is "Uncommitted changes": ignored files such as
     # ".env" are often secrets that exist nowhere else, so a worktree holding them is kept unless
     # the user chooses otherwise (hal-c2#1144). The "holds ignored files" row further up is that default.
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario Outline: The user chooses which local changes keep a worktree
       Given the user turned on deleting worktrees idle for 8 days
       And "Keep worktrees with local changes" is set to <choice>
@@ -230,7 +230,7 @@ Feature: Storage cleanup
         | "Uncommitted changes"          | only an ignored ".env" file | adds an untracked file      |
         | "Any local files", the default | only "node_modules"         | adds an ignored ".env" file |
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario: Delete now runs the cleanup rules at once and says what happened
       Given the user turned on worktree cleanup rules
       When the user chooses Delete now in Storage settings
@@ -260,8 +260,7 @@ Feature: Storage cleanup
         | on another disk           | includes         |
 
     # Upstream #20211: cleanup results name the machine, the checkout, the full folder and the thread.
-    # The MC's results carry them; no client lists cleanup results yet (see Delete now above).
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared
     Scenario: Each cleanup result says which machine and folder it was
       Given two machines each kept a worktree named "feature-cart"
       When the user chooses Delete now in Storage settings
@@ -671,31 +670,31 @@ Feature: Storage cleanup
 
   Rule: Storage settings
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: Settings for several machines show mixed values
       Given "laptop" deletes inactive worktrees and "server" does not
       When the user views storage settings for both machines
       Then that rule shows as mixed
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: The rule for idle threads' temporary files reads seven days until changed
       When the user opens storage settings
       Then deleting idle threads' temporary files reads 7 days
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: The user chooses the folder for temporary files
       When the user opens storage settings
       And the user sets the temporary files folder to "/mnt/scratch"
       Then the machine's temporary files folder is "/mnt/scratch"
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: Blanking the temporary files folder goes back to the default
       Given the machine's temporary files folder is set to "/mnt/scratch"
       When the user opens storage settings
       And the user sets the temporary files folder to ""
       Then the machine's temporary files folder is ""
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: A machine too old for storage cleanup asks to be updated
       Given the selected machine does not support storage cleanup
       When the user opens storage settings
@@ -755,13 +754,13 @@ Feature: Storage cleanup
       When the log is compacted and nothing it reports changed
       Then the client is sent nothing
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A machine too old for project worktree cleanup asks to be updated
       Given the selected machine supports storage cleanup but not per-project worktree cleanup
       When the user opens storage settings for project "api"
       Then the user is told to update the selected machines to configure project worktree cleanup
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: A project chooses how its worktrees are cleaned up
       When the user sets automatic worktree cleanup for project "api" to <choice>
       Then <result>
@@ -772,34 +771,34 @@ Feature: Storage cleanup
         | Off     | the project's worktrees are kept until the user deletes them                      |
         | Custom  | the project gets its own rules, starting with none turned on                      |
 
-    @backlog @desktop
+    @desktop
     Scenario: A project's own rules are shown only when it uses custom rules
       Given project "api" inherits worktree cleanup
       When the user opens storage settings for project "api"
-      Then the four worktree rules are not shown
+      Then the worktree rules are not shown
       And choosing custom rules shows them
 
-    @backlog @desktop @priority-low
-    Scenario: Several projects with different cleanup modes show as mixed
-      Given project "api" uses custom rules and project "web" inherits
-      When the user views storage settings for both projects
+    @desktop @priority-low
+    Scenario: A project with different cleanup modes on two machines shows as mixed
+      Given project "api" uses custom rules on "laptop" and inherits on "server"
+      When the user views storage settings for "api" on both machines
       Then automatic worktree cleanup shows as mixed
       And the project rules are not shown until one mode is chosen
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A project has no artifact or log retention
       When the user opens storage settings for project "api"
       Then only the worktree rules are shown
       And browser artifact and rotated log retention are left to the machine
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A retention rule is turned on at eight days
       Given deleting old browser artifacts is off
-      When the user turns it on
+      When the user turns the rule on
       Then it deletes artifacts older than 8 days
       And the same default applies to inactive worktrees and rotated logs
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A retention period is kept between one day and ten years
       Given deleting old rotated logs is on
       When the user sets the period to <typed>
@@ -811,28 +810,28 @@ Feature: Storage cleanup
         | 12       | 12   |
         | 5000     | 3650 |
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Clearing a retention period keeps the previous one
       Given deleting old rotated logs is on at 30 days
       When the user clears the period and leaves the field
       Then it is still 30 days
 
-    @backlog @desktop
+    @desktop
     Scenario: Turning a retention rule off keeps files
       Given deleting old rotated logs is on at 30 days
-      When the user turns it off
+      When the user turns the rule off
       Then the rule shows as off
       And no rotated log is deleted by age
 
-  @backlog @shared @priority-low
-  Scenario: Worktree location is a per-machine setting
-    When the user opens the storage settings
-    Then the worktree location is at the top of the worktrees section, empty for the default
-    And it is hidden at project scope
+    @backlog @shared @priority-low
+    Scenario: Worktree location is a per-machine setting
+      When the user opens the storage settings
+      Then the worktree location is at the top of the worktrees section, empty for the default
+      And it is hidden at project scope
 
     # Upstream #22208: switching a retention rule on saved 8 days at once, and any age saved on the
     # way could start a sweep before the user had picked the one they wanted.
-    @backlog @desktop
+    @desktop
     Scenario: A retention age is saved only once the user settles on it
       Given the rule deleting worktrees of settled threads is off
       When the user switches it on
