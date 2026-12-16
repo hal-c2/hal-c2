@@ -691,6 +691,78 @@ defmodule HalC2.PullRequestSyncTest do
     assert [_, _] = Links.visible(pull_requests(id))
   end
 
+  # hal-c2#2795: every pull request write read the legacy `linkedPullRequest`'s key, and
+  # one with no repository (or no address) crashed it.
+  @tag :capture_log
+  test "a legacy link with no repository is kept and does not stop pull request writes" do
+    id = thread!("t-legacy-no-repository")
+    no_repository = %{"number" => 3, "url" => "#{@url}3"}
+    legacy!(id, no_repository)
+
+    {:ok, _} = link(id, 5, "manual")
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR 5"}, nil)
+    assert [5] == Enum.map(pull_requests(id), & &1["number"])
+    assert thread(id)["linkedPullRequest"] == no_repository
+
+    {:ok, _} = legacy_update(id, %{"number" => 4, "url" => "#{@url}4"})
+
+    {:ok, _} =
+      legacy_update(id, %{"number" => 7, "url" => "#{@url}7", "repository" => "acme/widgets"})
+
+    assert [5, 7] == Enum.map(pull_requests(id), & &1["number"])
+
+    # A legacy link with no address is read with an unknown host, as one whose address
+    # names none.
+    other = thread!("t-legacy-no-url")
+    legacy!(other, %{"number" => 3, "repository" => "acme/widgets"})
+    assert [%{"host" => "unknown", "number" => 3}] = pull_requests(other)
+    {:ok, _} = link(other, 5, "manual")
+    assert [3, 5] == Enum.map(pull_requests(other), & &1["number"])
+  end
+
+  # hal-c2#2795: discovery compared a legacy link with no repository to the branch's
+  # pull request, and the sweep crashed.
+  @tag :capture_log
+  test "discovery keeps a legacy link with no repository and finds the branch's pull request",
+       %{dir: dir} do
+    rules!(dir, [%{"repository" => "acme/widgets", "pulls" => [open_pull(5, "feature-5")]}])
+    id = thread!("t-discover-legacy", %{"branch" => "feature-5"})
+    no_repository = %{"projectId" => "p1", "number" => 3, "url" => "#{@url}3"}
+    legacy!(id, no_repository, [])
+    await_row(id, &(&1["linkedPullRequest"] == no_repository))
+
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+
+    assert %{"number" => 5} = thread(id)["branchPullRequest"]
+    assert thread(id)["linkedPullRequest"] == no_repository
+  end
+
+  # hal-c2#2795: a legacy link with no repository went into the sweep's one batch of
+  # summaries, whose read then failed for every thread in it.
+  @tag :capture_log
+  test "a legacy link with no repository does not hold back settling other threads",
+       %{dir: dir} do
+    damaged = thread!("t-settle-damaged")
+    legacy!(damaged, %{"projectId" => "p1", "number" => 3, "url" => "#{@url}3"}, [])
+
+    id = thread!("t-settle-legacy")
+
+    legacy!(
+      id,
+      %{"projectId" => "p1", "repository" => "acme/widgets", "number" => 5, "url" => "#{@url}5"},
+      []
+    )
+
+    await_row(id, & &1["linkedPullRequest"])
+    rules!(dir, [summary_rule("MERGED", Entities.now()), stack_rule(404)])
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+
+    assert %{"settledOverride" => "settled"} = thread(id)
+  end
+
   test "a left-out link whose stack the host could not read is read again by the next sweep",
        %{dir: dir} do
     id = many_finished!("t-retry")
@@ -960,6 +1032,26 @@ defmodule HalC2.PullRequestSyncTest do
         "projectId" => "p1",
         "expected" => expected,
         "branchPullRequest" => found
+      })
+
+  # Gives the thread a legacy `linkedPullRequest`: alone, as a payload older than
+  # `pullRequests` stored it, or beside the `pullRequests` given.
+  defp legacy!(id, linked, pull_requests \\ nil) do
+    patch =
+      if pull_requests,
+        do: %{"s" => %{"linkedPullRequest" => linked, "pullRequests" => pull_requests}},
+        else: %{"s" => %{"linkedPullRequest" => linked}, "u" => ["pullRequests"]}
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, patch}])
+  end
+
+  defp legacy_update(id, linked),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => id,
+        "linkedPullRequest" => linked
       })
 
   defp digits_link(digits, source),
