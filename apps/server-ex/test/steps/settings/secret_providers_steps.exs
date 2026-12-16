@@ -19,6 +19,7 @@ defmodule HalC2.Steps.Settings.SecretProviders do
   alias HalC2.Test.Mc.{Terminal, World}
 
   @fake_op Path.expand("../../support/fake_op.sh", __DIR__)
+  @fake_acp Path.expand("../../support/fake_acp.py", __DIR__)
   @claude "claudeAgent"
 
   # --- Background -------------------------------------------------------------------
@@ -259,6 +260,7 @@ defmodule HalC2.Steps.Settings.SecretProviders do
   step ~r/^the user points the (?<field>[A-Za-z ]+) at "(?<ref>[^"]+)" in "(?<label>[^"]+)"$/,
        %{args: [field, reference, label]} = context do
     {driver, key} = Map.fetch!(@fields, field)
+    installed(driver)
     vault(context, reference, "#{driver}-from-1password")
     ref = %{"provider" => provider_id(label), "reference" => reference}
 
@@ -583,6 +585,22 @@ defmodule HalC2.Steps.Settings.SecretProviders do
     do: File.write!(Path.join(context.op, "vault"), "#{reference}\t#{value}\n", [:append])
 
   defp lock(context), do: File.touch!(Path.join(context.op, "locked"))
+
+  # OpenCode is listed only where its command is found (`HalC2.Acp`), so the scenario
+  # brings its own rather than depending on one installed on the machine. It is off, so
+  # nothing starts it. Antigravity is always listed.
+  defp installed("opencode"),
+    do:
+      World.put_app_env(
+        :acp_commands,
+        Map.put(Application.get_env(:hal_c2, :acp_commands, %{}), "opencode", [
+          "python3",
+          "-u",
+          @fake_acp
+        ])
+      )
+
+  defp installed(_driver), do: :ok
 
   defp calls(context) do
     case File.read(Path.join(context.op, "calls.log")) do
