@@ -3,14 +3,17 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   A state machine over what one `HalC2.Claude.Session` hears from a `claude` program,
   in every order it can arrive: the program's output, the spawner's report on stderr
   that it could not exec the program (`HalC2.Subprocess.Priority`), other prefixed
-  stderr, the end of its output, its exit status (0, 125, another), and the user's
+  stderr, the end of its output, its exit status (0, 125, 127, another), and the user's
   messages, whose writes succeed or hit a program already gone (`:epipe`). Output,
   stderr and the exit status come from three processes, so the spawner's line and the
   exit can reach the session before or after the end of the output or a failed write.
 
-  The program is one that runs (it may talk, never names the spawner, and exits 0 or
-  another status) or one the spawner could not exec (it never talks, its stderr may
-  carry the spawner's line, and it exits 125). The session runs with its mailbox
+  The program is one that runs (it may talk, never names the spawner, and exits 0,
+  another status, or 127 as `env` does when it cannot exec what it was to run) or
+  one the spawner could not exec (it never talks, its stderr may carry the spawner's
+  line, and it exits 125). A script whose interpreter is missing is the latter: the
+  spawner checks a script's `#!` line, and through `env` the program `env` runs, so
+  only 125 and its own line say a program never ran (hal-c2/hal-c2#2794). The session runs with its mailbox
   filled in the order the commands chose, then the case looks at how it ended.
 
   The promise: the session ends at the first end of output or failed write. It ends
@@ -83,20 +86,25 @@ defmodule HalC2.ClaudeSessionStartPropTest do
     forall kind <- oneof([:runs, :unrunnable]) do
       forall cmds <- commands(__MODULE__, initial_state(kind)) do
         trap_exit do
-          start()
-          {history, state, result} = run_commands(__MODULE__, cmds)
-          ended = finish()
-          stop_case(ended)
-          expected = expected(state)
+          HalC2.Prop.explain(
+            fn ->
+              start()
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              ended = finish()
+              stop_case(ended)
+              expected = expected(state)
 
-          (result == :ok and ended == expected)
-          |> when_fail(
-            IO.puts("""
-            #{HalC2.Prop.report(cmds, history, state, result)}
-            ended #{inspect(ended)}, expected #{inspect(expected)}
-            """)
+              (result == :ok and ended == expected)
+              |> when_fail(
+                IO.puts("""
+                #{HalC2.Prop.report(cmds, history, state, result)}
+                ended #{inspect(ended)}, expected #{inspect(expected)}
+                """)
+              )
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{kind: kind, cmds: cmds} end
           )
-          |> aggregate(command_names(cmds))
         end
       end
     end
@@ -127,7 +135,9 @@ defmodule HalC2.ClaudeSessionStartPropTest do
     )
   end
 
-  defp exit_status(:runs), do: oneof([0, 1])
+  # 127 is how `env` (or a shell) reports a program it could not exec in its own
+  # words: an exit of a program that ran, never one the spawner could not start.
+  defp exit_status(:runs), do: oneof([0, 1, 127])
   defp exit_status(:unrunnable), do: 125
 
   # Once a write fails, every later one does; a program that runs is gone only once
