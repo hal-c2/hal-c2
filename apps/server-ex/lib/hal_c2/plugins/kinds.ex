@@ -481,7 +481,9 @@ defmodule HalC2.Plugins.Extension do
       `"itemId", "itemType", "tool"`, the provider's own name for the tool where it has
       one, `"title", "status"` (`"completed"`, `"failed"`, `"interrupted"` or
       `"cancelled"`), `"input", "output"` and an assistant message's `"text"`, each cut
-      to its last 4,000 characters, `"exitCode"`, `"ordinal"`, its place in the thread,
+      to its last 4,000 characters but a structured input, which stays JSON with its
+      long strings cut to their start (`"inputCut"` says whether the input was cut;
+      `HalC2.Orchestration.TurnWriter.observed_item/1`), `"exitCode"`, `"ordinal"`, its place in the thread,
       given as it started, and, for a file change, the file's `"path"`; a call a
       subagent of the turn's made has `"subagent" => true`, and a use of a provider's
       own tool that no thread shows as a call, such as Codex viewing an image or

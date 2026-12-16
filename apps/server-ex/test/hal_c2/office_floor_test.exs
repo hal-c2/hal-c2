@@ -58,34 +58,44 @@ defmodule HalC2.OfficeFloorTest do
 
   defp long, do: "First line\n" <> String.duplicate("more ", 1_000)
 
-  # Claude gives a tool's result as text, Codex as a map.
-  for {form, output} <- [text: quote(do: &JSON.encode!/1), map: quote(do: &Function.identity/1)] do
-    test "a hand-off too long to hear whole says its worker's title (a #{form} result)" do
-      title = ~s(Fix the "quoted" parser)
-      input = %{"task" => long(), "title" => title}
-      result = unquote(output).(%{"childThreadId" => "worker", "title" => title})
+  # hal-c2#1754: a long input is heard with its long values cut to their start, so its
+  # recipient, title and text are read from it, whatever the result says.
+  test "a hand-off too long to hear whole says its title" do
+    title = ~s(Fix the "quoted" parser)
+    input = %{"task" => long(), "title" => title}
 
-      # The call can be heard before the worker's row.
-      floor = Floor.observe(floor(), heard("delegate_task", input, result), @start)
+    # The call can be heard before the worker's row.
+    floor =
+      Floor.observe(
+        floor(),
+        heard("delegate_task", input, ~s({"childThreadId":"worker"})),
+        @start
+      )
 
-      assert [%{"kind" => "delegate", "to" => "worker", "text" => ^title}] =
-               Floor.view(floor, @start)["talks"]
-    end
+    assert [%{"kind" => "delegate", "to" => "worker", "text" => ^title}] =
+             Floor.view(floor, @start)["talks"]
+  end
 
-    test "a message too long to hear whole is still a talk (a #{form} result)" do
-      input = %{"threadId" => "reviewer", "message" => long()}
-      result = unquote(output).(%{"threadId" => "reviewer", "status" => "sent"})
+  test "a message too long to hear whole is a talk that says its first line" do
+    input = %{"threadId" => "reviewer", "message" => long()}
 
-      floor = Floor.observe(floor(), heard("hal_c2_thread_send", input, result), @start)
+    floor =
+      Floor.observe(floor(), heard("hal_c2_thread_send", input, %{"status" => "sent"}), @start)
 
-      assert [%{"kind" => "message", "to" => "reviewer", "text" => "…"}] =
-               Floor.view(floor, @start)["talks"]
-    end
+    assert [%{"kind" => "message", "to" => "reviewer", "text" => "First line"}] =
+             Floor.view(floor, @start)["talks"]
+  end
+
+  test "a hand-off too long to hear whole and without a title says its task's first line" do
+    result = %{"childThreadId" => "worker"}
+    floor = Floor.observe(floor(), heard("delegate_task", %{"task" => long()}, result), @start)
+
+    assert [%{"text" => "First line"}] = Floor.view(floor, @start)["talks"]
   end
 
   test "a hand-off nothing names shows as … and never an empty bubble" do
     result = %{"childThreadId" => "worker"}
-    floor = Floor.observe(floor(), heard("delegate_task", %{"task" => long()}, result), @start)
+    floor = Floor.observe(floor(), heard("delegate_task", %{"task" => " \n "}, result), @start)
 
     assert [%{"text" => "…"}] = Floor.view(floor, @start)["talks"]
   end

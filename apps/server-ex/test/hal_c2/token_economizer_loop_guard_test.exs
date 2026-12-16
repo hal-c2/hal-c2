@@ -159,6 +159,52 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
     assert TokenEconomizer.call_of(%{"itemType" => "subagent", "status" => "completed"}) == nil
   end
 
+  # hal-c2#1754's reproduce table: two calls of one tool, with different titles and
+  # prompts and the same output, as a plugin hears them.
+  defp heard_call(title, prompt) do
+    HalC2.Orchestration.TurnWriter.observed_item(%{
+      "id" => "i",
+      "type" => "dynamic_tool",
+      "toolName" => "example",
+      "status" => "completed",
+      "input" => %{"title" => title, "prompt" => prompt},
+      "output" => "ok"
+    })
+  end
+
+  describe "two calls that differ stay different calls, however long" do
+    for length <- [100, 5_000] do
+      test "with prompts of about #{length} characters" do
+        prompt = fn first -> first <> "\n" <> String.duplicate("x", unquote(length)) end
+
+        assert {"example", %{"title" => "One", "prompt" => one}, "ok", nil} =
+                 TokenEconomizer.call_of(heard_call("One", prompt.("Fix the parser")))
+
+        assert {"example", %{"title" => "Two", "prompt" => two}, "ok", nil} =
+                 TokenEconomizer.call_of(heard_call("Two", prompt.("Fix the lexer")))
+
+        assert String.starts_with?(one, "Fix the parser\n")
+        assert String.starts_with?(two, "Fix the lexer\n")
+      end
+    end
+  end
+
+  test "a shell call heard only in part gets no exit reading: its end may hide a status" do
+    command = "cat > a.py <<'EOF'\n" <> String.duplicate("x = 1\n", 700) <> "EOF\npytest | tail"
+
+    shell =
+      HalC2.Orchestration.TurnWriter.observed_item(%{
+        "type" => "dynamic_tool",
+        "toolName" => "Bash",
+        "status" => "completed",
+        "input" => %{"command" => command},
+        "output" => "4 passed"
+      })
+
+    assert {"Bash", %{"command" => "cat > a.py" <> _}, "4 passed", nil} =
+             TokenEconomizer.call_of(shell)
+  end
+
   defp fold(g, name, args, result, code \\ nil) do
     {g, nil, nil} = Turn.fold(g, name, args, result, code)
     g

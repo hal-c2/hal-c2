@@ -334,15 +334,16 @@ defmodule HalC2.Steps.Plugins.Office do
     |> send_message(from, to, text)
   end
 
-  step ~r/^the agent of "([^"]+)" sends "([^"]+)" a message of 5,000 characters$/,
-       %{args: [from, to]} = context do
+  step ~r/^the agent of "([^"]+)" sends "([^"]+)" a message of 5,000 characters starting "([^"]+)"$/,
+       %{args: [from, to, start]} = context do
     thread = World.thread_id(context, to)
+    message = start <> "\n" <> String.duplicate("x", 5_000 - String.length(start) - 1)
 
-    # Plugins hear each one's last 4,000 characters, so all of a send's short result.
+    # As plugins hear it: the result does not say who the message went to.
     heard =
       HalC2.Orchestration.TurnWriter.observed_item(%{
-        "input" => %{"threadId" => thread, "message" => String.duplicate("x", 5_000)},
-        "output" => %{"threadId" => thread, "status" => "sent"}
+        "input" => %{"threadId" => thread, "message" => message},
+        "output" => %{"status" => "sent"}
       })
 
     fields =
