@@ -732,7 +732,7 @@ Feature: Storage cleanup
     Scenario: Dismissing one machine's reclaim row keeps the others
       Given the reclaim notice lists "Studio" and "Office Mac"
       When the user dismisses the row for "Office Mac"
-      Then only "Studio" is listed
+      Then the reclaim notice lists only "Studio"
       And "Office Mac" stays hidden after HAL-C2 restarts
 
     @mc @shared @backlog-desktop @backlog-mobile @priority-low
