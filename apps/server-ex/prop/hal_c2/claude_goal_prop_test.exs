@@ -37,14 +37,19 @@ defmodule HalC2.ClaudeGoalPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        System.delete_env("CLAUDE_CONFIG_DIR")
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            System.delete_env("CLAUDE_CONFIG_DIR")
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

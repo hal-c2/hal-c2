@@ -23,24 +23,29 @@ defmodule HalC2.BackgroundPolicyCameBackPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("background_policy_came_back")
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("background_policy_came_back")
 
-        HalC2.Prop.start_services([
-          {Registry, keys: :unique, name: HalC2.Vcs.Registry},
-          HalC2.Settings,
-          BackgroundPolicy
-        ])
+            HalC2.Prop.start_services([
+              {Registry, keys: :unique, name: HalC2.Vcs.Registry},
+              HalC2.Settings,
+              BackgroundPolicy
+            ])
 
-        {:ok, _} = Registry.register(HalC2.Vcs.Registry, @cwd, nil)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        # Registering links this process to the registry: unregister before it stops.
-        :ok = Registry.unregister(HalC2.Vcs.Registry, @cwd)
-        HalC2.Prop.stop_services()
-        flush()
+            {:ok, _} = Registry.register(HalC2.Vcs.Registry, @cwd, nil)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            # Registering links this process to the registry: unregister before it stops.
+            :ok = Registry.unregister(HalC2.Vcs.Registry, @cwd)
+            HalC2.Prop.stop_services()
+            flush()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
