@@ -640,7 +640,126 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context
   end
 
+  # --- Bitbucket -----------------------------------------------------------------------
+
+  # Linked as the thread's own work, before Bitbucket has been read: that holds the thread.
+  step "a thread linked to a Bitbucket pull request", context do
+    HalC2.Steps.SourceControl.Shared.fake_bitbucket(context)
+    context = context |> worked("t1", -@hour) |> link_bitbucket("t1")
+    Map.put(context, :thread, "t1")
+  end
+
+  step "Bitbucket reports the pull request {word}", %{args: [outcome]} = context do
+    put_bitbucket_pull(outcome, World.iso_from_now(0))
+    bitbucket_sweep(context)
+  end
+
+  step "Bitbucket reports the pull request merged but gives no merge time yet", context do
+    put_bitbucket_pull("merged", nil)
+    bitbucket_sweep(context)
+  end
+
+  # Settling judges a pull request by when it merged or closed (`Settlement.settled_at/4`):
+  # that is Bitbucket's `closed_on`, not its later `updated_on`.
+  step "the thread settles, judged by the time Bitbucket recorded the pull request closing",
+       context do
+    row = World.await_row(World.thread_id(context, "t1"), &(&1["settledOverride"] == "settled"))
+    [%{"snapshot" => snapshot}] = row["pullRequests"]
+    at = snapshot["mergedAt"] || snapshot["closedAt"]
+    recorded = get_in(Application.get_env(:hal_c2, :fake_bitbucket_pulls), [{"acme/demo", "5"}])
+
+    assert at != nil
+    assert HalC2.Projection.JS.epoch_ms(at) == HalC2.Projection.JS.epoch_ms(recorded["closed_on"])
+    context
+  end
+
+  step "the thread stays active", context do
+    [%{"snapshot" => snapshot}] = World.row(context, "t1")["pullRequests"]
+    assert %{"state" => "merged", "mergedAt" => nil} = snapshot
+    assert World.thread(context, "t1")["settledOverride"] != "settled"
+    assert World.row(context, "t1")["settledOverride"] != "settled"
+    context
+  end
+
+  # The link is read again once its 15 minutes between reads have passed.
+  step "it settles once Bitbucket gives the merge time", context do
+    put_bitbucket_pull("merged", World.iso_from_now(0))
+
+    :sys.replace_state(HalC2.PullRequests.Sync, fn state ->
+      %{state | last_synced: Map.new(state.last_synced, fn {key, at} -> {key, at - @hour} end)}
+    end)
+
+    :ok = HalC2.PullRequests.Sync.sweep()
+    id = World.thread_id(context, "t1")
+
+    World.await_row(
+      id,
+      &match?([%{"snapshot" => %{"mergedAt" => at}}] when at != nil, &1["pullRequests"])
+    )
+
+    :ok = Settlement.sweep()
+    World.await_row(id, &(&1["settledOverride"] == "settled"))
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
+
+  # Bitbucket's own shape: a merge or decline is timed by `closed_on` (nil: not yet), and
+  # `updated_on` is later, as a comment after the merge leaves it.
+  defp put_bitbucket_pull(outcome, closed_on) do
+    pull = %{
+      "id" => 5,
+      "title" => "PR 5",
+      "state" => String.upcase(outcome),
+      "draft" => false,
+      "closed_on" => closed_on,
+      "updated_on" => World.iso_from_now(60_000),
+      "links" => %{"html" => %{"href" => "https://bitbucket.org/acme/demo/pull-requests/5"}},
+      "source" => %{"branch" => %{"name" => "feature/t1"}, "commit" => %{"hash" => "abc123"}},
+      "destination" => %{"branch" => %{"name" => "main"}}
+    }
+
+    HalC2.Steps.SourceControl.FakeBitbucket.put_pull_request("acme/demo", 5, pull)
+  end
+
+  # The MC reads Bitbucket for the link, then decides whether the thread settles.
+  defp bitbucket_sweep(context) do
+    Mc.ensure({Settlement, interval: nil})
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    :ok = HalC2.PullRequests.Sync.sweep()
+    id = World.thread_id(context, "t1")
+
+    World.await_row(id, fn row ->
+      Enum.any?(row["pullRequests"] || [], &(&1["snapshot"] != nil))
+    end)
+
+    :ok = Settlement.sweep()
+    context
+  end
+
+  defp link_bitbucket(context, thread) do
+    id = World.thread_id(context, thread)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.pull-request.link",
+        "threadId" => id,
+        "host" => "bitbucket.org",
+        "repository" => "acme/demo",
+        "number" => 5,
+        "url" => "https://bitbucket.org/acme/demo/pull-requests/5",
+        "source" => "manual"
+      })
+
+    World.await_row(id, &(&1["pullRequests"] != []))
+    began = World.thread(context, thread)["createdAt"]
+
+    links =
+      for link <- HalC2.Projection.PullRequests.of(World.thread(context, thread)),
+          do: Map.put(link, "linkedAt", began)
+
+    World.patch_thread(context, thread, %{"pullRequests" => links})
+  end
 
   defp same_folder?(a, b) do
     case {File.stat(a), File.stat(b)} do

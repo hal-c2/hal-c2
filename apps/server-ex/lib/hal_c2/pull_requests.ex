@@ -1238,14 +1238,16 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
-  Summaries for pull requests on this MC's GitHub and Forgejo hosts, keyed by the refs
-  asked for (`%{"host", "repository", "number"}`, with `"projectId"` when known). On
-  GitHub they are read in one batch per host through any checkout there; on Forgejo
-  through the ref's own checkout when it is on that server, else any checkout there
-  (`HalC2.PullRequests.Forgejo`). A ref the host left unanswered is absent; one no
-  checkout here can answer for, or whose GitHub read failed (the host unreachable, a
-  rate limit), is `{:error, reason}`, so a caller can tell the host saying nothing from
-  not being heard.
+  Summaries for pull requests on this MC's GitHub, Forgejo and Bitbucket Cloud hosts,
+  keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
+  when known). On GitHub they are read in one batch per host through any checkout
+  there; on Forgejo through the ref's own checkout when it is on that server, else any
+  checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
+  no checkout (`HalC2.PullRequests.Bitbucket`). A ref the host left unanswered is
+  absent; one no checkout here can answer for, or whose read failed (the host
+  unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
+  saying nothing from not being heard. Bitbucket answers every ref: a pull request it
+  does not have is `{:error, :unreadable}` there, like a failed read.
   """
   def summaries(refs) do
     # A host whose plugin is off answers no summaries, so thread wakes and
@@ -1255,15 +1257,32 @@ defmodule HalC2.PullRequests do
     gates = host_plugin_gates(all_projects)
     all = Enum.filter(all_projects, &gate_on?(gates, &1.kind))
     forgejo = Enum.filter(all, &(&1.kind == "forgejo"))
+    {on_bitbucket, refs} = Enum.split_with(refs, &bitbucket_ref?/1)
     {on_forgejo, rest} = Enum.split_with(refs, &(forgejo_route(&1, forgejo) != nil))
 
-    Map.merge(
+    Enum.reduce(
+      [forgejo_summaries(on_forgejo, forgejo), bitbucket_summaries(on_bitbucket)],
       github_summaries(
         rest,
         all |> Enum.filter(&(&1.kind == "github")) |> Enum.group_by(& &1.host)
       ),
-      forgejo_summaries(on_forgejo, forgejo)
+      &Map.merge/2
     )
+  end
+
+  # Bitbucket Cloud is read over its REST API, so no checkout is needed.
+  defp bitbucket_ref?(ref) do
+    host = (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+    host == "bitbucket.org" or String.ends_with?(host, ".bitbucket.org")
+  end
+
+  defp bitbucket_summaries(refs) do
+    found =
+      HalC2.PullRequests.Bitbucket.summaries(Enum.map(refs, &{&1["repository"], &1["number"]}))
+
+    Map.new(refs, fn ref ->
+      {ref, found[{String.downcase(ref["repository"]), ref["number"]}]}
+    end)
   end
 
   defp forgejo_summaries(refs, projects) do

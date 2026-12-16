@@ -568,9 +568,39 @@ defmodule HalC2.Steps.SourceControl.FakeBitbucket do
           }
         })
 
+      # A pull request a step set (`put_pull_request/3`).
+      {true, ["2.0", "repositories", workspace, slug, "pullrequests", number]} ->
+        case Application.get_env(:hal_c2, :fake_bitbucket_pulls, %{})[
+               {"#{workspace}/#{slug}", number}
+             ] do
+          nil -> Plug.Conn.send_resp(conn, 404, "")
+          pull -> json(conn, pull)
+        end
+
       _ ->
         Plug.Conn.send_resp(conn, 404, "")
     end
+  end
+
+  @doc """
+  Makes `repository`'s pull request `number` answer as `pull` (Bitbucket's own field names)
+  until the scenario ends.
+  """
+  def put_pull_request(repository, number, pull) do
+    previous = Application.get_env(:hal_c2, :fake_bitbucket_pulls)
+    pulls = previous || %{}
+
+    Application.put_env(
+      :hal_c2,
+      :fake_bitbucket_pulls,
+      Map.put(pulls, {repository, to_string(number)}, pull)
+    )
+
+    if previous == nil do
+      ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :fake_bitbucket_pulls) end)
+    end
+
+    :ok
   end
 
   defp json(conn, body),
