@@ -137,6 +137,15 @@ Feature: Starting the MC
       | the main checkout     |
       | a linked git worktree |
 
+  # Without it an incident on a dev MC could not be traced once its terminal was gone (#2731).
+  # The file rotates itself, 4 files of 2 MB, and the console keeps its output.
+  @mc
+  Scenario: An MC writes its own log file, a dev MC too
+    Given no home directory is configured
+    When a developer starts the MC from a checkout
+    Then it keeps its log in "~/.local/state/hal-c2-dev/elixir/logs/server.log"
+    And a line the MC logs is in that file
+
   @mc
   Scenario: A dev MC ignores HAL_C2_HOME
     Given HAL_C2_HOME is "/srv/hal-c2" in the developer's shell
