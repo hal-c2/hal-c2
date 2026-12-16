@@ -22,6 +22,18 @@ function setup() {
   // Held calls: a write action stays in flight until the test lets it settle.
   let hold: Promise<void> | null = null;
   const projects: unknown[] = [];
+  const dispatched: Array<{ action: string; payload: unknown }> = [];
+  const statuses: string[] = [];
+  const local = {
+    id: "local",
+    label: "This machine",
+    local: true,
+    online: true,
+    version: null,
+    capabilities: null,
+    host: null,
+  };
+  let machineList: unknown[] = [local];
   const kit = {
     client: {
       mcCall: async (_rpc: string, payload: { method: string; input: unknown }) => {
@@ -36,7 +48,16 @@ function setup() {
         return () => topics.delete(name);
       },
     },
-    store: { getState: () => ({ shell: { projects: [{ id: "p1", title: "Shop" }] } }) },
+    machines: { read: async () => machineList },
+    dispatch: (action: string, payload: unknown) => {
+      dispatched.push({ action, payload });
+      return true;
+    },
+    store: {
+      getState: () => ({
+        shell: { projects: [{ id: "p1", title: "Shop" }], threads: [{ id: "t1" }] },
+      }),
+    },
     state: {
       get: () => {
         if (elsewhere !== null) return { open: true, title: elsewhere };
@@ -46,7 +67,7 @@ function setup() {
     },
     menu: (spec: Menu) => menus.push(spec),
     textWidth: () => 40,
-    status: () => {},
+    status: (text: string) => statuses.push(text),
     track: <T>(promise: Promise<T>) => promise,
     commandsChanged: () => changed++,
   } as unknown as FeatureKit;
@@ -58,6 +79,10 @@ function setup() {
     changed: () => changed,
     calls,
     projects,
+    dispatched,
+    statuses,
+    local,
+    machines: (list: unknown[]) => (machineList = list),
     open: (title: string) => (elsewhere = title),
     hold: () => {
       let release: () => void = () => {};
@@ -80,9 +105,10 @@ describe("the TokenEconomizer command follows the plugin", () => {
     expect(world.changed()).toBe(2);
   });
 
-  it("follows its topics while open and redraws at the cursor, never polling", () => {
+  it("follows its topics while open and redraws at the cursor, never polling", async () => {
     const world = setup();
     world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
     expect([...world.topics.keys()].sort()).toEqual([
       "loopGuard",
       "microSkillsProjects",
@@ -96,11 +122,59 @@ describe("the TokenEconomizer command follows the plugin", () => {
     expect(redrawn.options[0]!.label).toBe("Loop guard");
   });
 
-  it("stops following when disposed", () => {
+  it("stops following when disposed", async () => {
     const world = setup();
     world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
     world.feature.dispose?.();
     expect(world.topics.size).toBe(0);
+  });
+});
+
+describe("the machine picker and the redirects list", () => {
+  const studio = { ...setup().local, id: "env-studio", label: "studio", local: false };
+  const attic = { ...studio, id: "env-attic", label: "attic", online: false };
+
+  it("picks a machine of the cluster, and says when one is offline", async () => {
+    const world = setup();
+    world.machines([world.local, studio, attic]);
+    world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
+    const picker = world.menus.at(-1)!;
+    expect(picker.title).toBe("TokenEconomizer · machine");
+    picker.onChoose!("env-attic");
+    expect(world.statuses.at(-1)).toContain("attic is offline");
+    expect(world.topics.size).toBe(0);
+    picker.onChoose!("env-studio");
+    expect(world.menus.at(-1)!.title).toBe("TokenEconomizer · studio");
+    expect(world.topics.size).toBe(3);
+  });
+
+  it("lists the five latest redirects newest first, and opens the thread", async () => {
+    const world = setup();
+    world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
+    const recent = Array.from({ length: 6 }, (_, index) => ({
+      runId: `r${index}`,
+      threadId: index === 5 ? "t1" : `gone${index}`,
+      at: `2026-12-16T10:0${index}:00Z`,
+      action: index === 5 ? "stop" : "nudge",
+      reason: `reason ${index}`,
+    }));
+    world.topics.get("loopGuard")!({ mode: "nudge", recent });
+    const rows = world.menus.at(-1)!.options.filter((o) => o.value.startsWith("recent:"));
+    expect(rows.map((row) => row.label)).toEqual([
+      "2026-12-16 10:05 · offered to stop · reason 5",
+      "2026-12-16 10:04 · redirected · reason 4",
+      "2026-12-16 10:03 · redirected · reason 3",
+      "2026-12-16 10:02 · redirected · reason 2",
+      "2026-12-16 10:01 · redirected · reason 1",
+    ]);
+    world.menus.at(-1)!.onChoose!("recent:t1");
+    expect(world.dispatched).toEqual([{ action: "thread.open", payload: { key: "local:t1" } }]);
+    world.menus.at(-1)!.onChoose!("recent:gone4");
+    expect(world.dispatched).toHaveLength(1);
+    expect(world.statuses.at(-1)).toContain("no longer here");
   });
 });
 

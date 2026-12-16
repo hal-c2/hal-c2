@@ -1,4 +1,6 @@
 import { wrapWords } from "../settingsSections.ts";
+import { environmentOf, type Machine } from "../sections/shared.ts";
+import { threadKey } from "../sidebarState.ts";
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
 
 const PLUGIN = "token-economizer";
@@ -57,11 +59,38 @@ interface Prune {
   readonly tools?: Record<string, Tool>;
 }
 
+/** One thing the loop guard did to a turn, as the plugin's `loopGuard` topic lists it. */
+interface Recent {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly at?: string;
+  readonly action?: string;
+  readonly reason?: string | null;
+}
+
 interface Guard {
   readonly mode?: string;
   readonly watching?: number;
   readonly nudges?: number;
   readonly aborts?: number;
+  readonly recent?: ReadonlyArray<Recent>;
+}
+
+const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+};
+
+/** A redirect as the page lists it: when, what the guard did, and why. */
+export function recentLine(recent: Recent): string {
+  const at = recent.at ? recent.at.slice(0, 16).replace("T", " ") : "";
+  const did = recent.action === "stop" ? "offered to stop" : "redirected";
+  return [at, did, recent.reason ?? ""].filter((part) => part !== "").join(" · ");
 }
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
@@ -147,8 +176,15 @@ const toolLine = (tool: Tool) =>
  * again) and import, and tool pruning's tools per project and provider (apply, give back).
  */
 export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
+  // The machine whose page is open: every call and watch addresses it, as Settings does
+  // (nothing for the MC the terminal is connected to, else the member's environment id).
+  let machine: Machine = LOCAL;
+  // With a cluster to pick from, the root's title says whose page it is.
+  let several = false;
   const call = <T>(method: string, input: unknown = {}) =>
-    kit.client.mcCall<T>("plugins.call", { id: PLUGIN, method, input });
+    kit.client.mcCall<T>("plugins.call", { id: PLUGIN, method, input }, environmentOf(machine));
+  const topic = (name: string, onValue: (value: unknown) => void) =>
+    kit.client.subscribePluginTopic(PLUGIN, name, onValue, environmentOf(machine));
 
   let guard: Guard | null = null;
   let pruneTopic: { mode?: string; projects?: Prune[]; unreadable?: string[] } | null = null;
@@ -163,9 +199,9 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
 
   const projectName = (id: string) =>
     kit.store.getState().shell?.projects.find((project) => project.id === id)?.title ?? id;
-  const homeProjectIds = () => {
+  const machineProjectIds = () => {
     const shell = kit.store.getState().shell;
-    const home = shell?.machines?.[0]?.id;
+    const home = machine.local ? shell?.machines?.[0]?.id : machine.id;
     return (shell?.projects ?? [])
       .filter((project) => project.machineId === undefined || project.machineId === home)
       .map((project) => project.id);
@@ -222,6 +258,13 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     const options: Array<{ label: string; description?: string; value: string }> = [
       { label: "Loop guard", description: guardLine(), value: "guard" },
     ];
+    // The five latest, newest first, each with its way to the thread it was about.
+    for (const recent of (guard?.recent ?? []).slice(-5).toReversed())
+      options.push({
+        label: recentLine(recent),
+        description: "Open thread",
+        value: `recent:${recent.threadId}`,
+      });
     const mode = listing ? SKILLS_MODES[listing.mode ?? ""] : undefined;
     const projects = listing?.projects ?? [];
     if (listing === null) options.push({ label: "Micro-skills", description: "…", value: "none" });
@@ -365,7 +408,11 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
   const current = () => {
     if (view.kind === "skills") return skillsView(view.id);
     if (view.kind === "prune") return pruneView(view.key);
-    return { title: TITLE, options: rootOptions(), trailing: false };
+    return {
+      title: several ? `${TITLE} · ${machine.label}` : TITLE,
+      options: rootOptions(),
+      trailing: false,
+    };
   };
 
   const refused = (error: unknown) => kit.status(`Could not ask: ${errorText(error)}`, "error");
@@ -404,6 +451,22 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     });
   };
 
+  // The terminal shows the threads of the MC it is connected to, so a redirect on another
+  // machine's thread says where the thread is instead of opening nothing.
+  const openThread = (threadId: string) => {
+    const known = kit.store.getState().shell?.threads.some((thread) => thread.id === threadId);
+    if (!known) {
+      kit.status(
+        machine.local
+          ? "That thread is no longer here."
+          : `That thread is on ${machine.label}; the terminal opens only this machine's threads.`,
+        "info",
+      );
+      return;
+    }
+    kit.dispatch("thread.open", { key: threadKey(threadId) });
+  };
+
   const choose = (value: string) => {
     if (value === "back") {
       view = { kind: "root" };
@@ -411,6 +474,10 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
       return;
     }
     if (view.kind === "root") {
+      if (value.startsWith("recent:")) {
+        openThread(value.slice(7));
+        return;
+      }
       if (value.startsWith("skills:")) view = { kind: "skills", id: value.slice(7) };
       else if (value.startsWith("prune:")) view = { kind: "prune", key: value.slice(6) };
       render(true);
@@ -479,7 +546,7 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     if (projectWatches.has(id)) return;
     projectWatches.set(
       id,
-      kit.client.subscribePluginTopic(PLUGIN, `microSkills:${id}`, (value) => {
+      topic(`microSkills:${id}`, (value) => {
         if (value === null || value === undefined) return;
         takeSkills(value as Skills);
         render();
@@ -500,7 +567,7 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
   // projects is also asked for by name: tools turned off before an MC restart show, and can
   // be given back, before the project's next conversation loads them.
   const askPrunes = () => {
-    for (const projectId of homeProjectIds()) {
+    for (const projectId of machineProjectIds()) {
       if (asked.has(projectId)) continue;
       asked.add(projectId);
       void kit.track(
@@ -518,8 +585,10 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     }
   };
 
-  const open = () => {
+  const openOn = (picked: Machine, many: boolean) => {
     unwatch();
+    machine = picked;
+    several = many;
     guard = null;
     pruneTopic = null;
     named = [];
@@ -530,12 +599,12 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     // Each topic answers with its last value at once and then on every change; a null is
     // the plugin having published nothing yet.
     watches = [
-      kit.client.subscribePluginTopic(PLUGIN, "loopGuard", (value) => {
+      topic("loopGuard", (value) => {
         if (value === null || value === undefined) return;
         guard = value as Guard;
         render();
       }),
-      kit.client.subscribePluginTopic(PLUGIN, "toolPrune", (value) => {
+      topic("toolPrune", (value) => {
         if (value === null || value === undefined) return;
         pruneTopic = value as typeof pruneTopic;
         named = named.filter(
@@ -544,7 +613,7 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
         render();
       }),
       // A project that first learned something, or was held or freed, changes the listing.
-      kit.client.subscribePluginTopic(PLUGIN, "microSkillsProjects", (value) => {
+      topic("microSkillsProjects", (value) => {
         if (value === null || value === undefined) return;
         void kit.track(readSkills().catch(refused));
       }),
@@ -567,6 +636,42 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
           busy--;
           render();
         }),
+    );
+  };
+
+  // This machine and the rest of its cluster, as the issue queue lists them: with more than
+  // one, the user picks whose TokenEconomizer to read; an offline machine says so.
+  const open = () => {
+    void kit.track(
+      kit.machines.read().then(
+        (machines) => {
+          if (machines.length <= 1) {
+            openOn(machines[0] ?? LOCAL, false);
+            return;
+          }
+          kit.menu({
+            title: `${TITLE} · machine`,
+            options: machines.map((each) => ({
+              label: each.label,
+              description: each.online ? (each.local ? "this machine" : "") : "offline",
+              value: each.id,
+            })),
+            onChoose: (id) => {
+              const picked = machines.find((each) => each.id === id);
+              if (!picked) return;
+              if (!picked.online) {
+                kit.status(
+                  `${picked.label} is offline; its TokenEconomizer cannot be read.`,
+                  "error",
+                );
+                return;
+              }
+              openOn(picked, true);
+            },
+          });
+        },
+        (error: unknown) => kit.status(`Could not read the machines: ${errorText(error)}`, "error"),
+      ),
     );
   };
 
