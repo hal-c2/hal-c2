@@ -259,15 +259,23 @@ defmodule Mix.Tasks.Features.Compile do
       )
 
     # Reading the rpc contract takes bun and the JS workspace, which this check has none
-    # of and has no use for (`test/steps/parity/rpc_steps.exs`).
+    # of and has no use for (`test/steps/parity/rpc_steps.exs`). Restored afterwards, so a
+    # `mix do features.compile, features ...` still reads the contract.
+    previous = System.get_env("HAL_C2_STEPS_COMPILE_ONLY")
     System.put_env("HAL_C2_STEPS_COMPILE_ONLY", "1")
 
-    case Kernel.ParallelCompiler.compile(files, return_diagnostics: true) do
-      {:ok, _modules, %{compile_warnings: compile, runtime_warnings: runtime}} ->
-        check(files, compile ++ runtime)
+    try do
+      case Kernel.ParallelCompiler.compile(files, return_diagnostics: true) do
+        {:ok, _modules, %{compile_warnings: compile, runtime_warnings: runtime}} ->
+          check(files, compile ++ runtime)
 
-      {:error, errors, _warnings} ->
-        Mix.raise("#{length(errors)} error(s) compiling the step files")
+        {:error, errors, _warnings} ->
+          Mix.raise("#{length(errors)} error(s) compiling the step files")
+      end
+    after
+      if previous,
+        do: System.put_env("HAL_C2_STEPS_COMPILE_ONLY", previous),
+        else: System.delete_env("HAL_C2_STEPS_COMPILE_ONLY")
     end
   end
 
@@ -298,8 +306,9 @@ defmodule Mix.Tasks.Features.Compile do
       else: Mix.raise("#{length(new)} new warning(s), #{length(fixed)} fixed in the step files")
   end
 
+  @doc false
   # Each key `a` holds more often than `b`, once per extra occurrence, sorted.
-  defp surplus(a, b) do
+  def surplus(a, b) do
     a
     |> Enum.flat_map(fn {key, n} -> List.duplicate(key, max(n - Map.get(b, key, 0), 0)) end)
     |> Enum.sort()
@@ -309,12 +318,21 @@ defmodule Mix.Tasks.Features.Compile do
   defp plugin_module?(%{message: message}),
     do: message =~ ~r/module HalC2Plugins\.[\w.]+ is not available/
 
-  # The warning without its line numbers, which move with every edit above it.
-  defp key(%{file: file, message: message}) do
-    [first | _] = String.split(message, "\n")
-    first = Regex.replace(~r/\.exs:\d+/, first, ".exs")
-    first = Regex.replace(~r/\bstep_\d+\b/, first, "step_N")
-    first = Regex.replace(~r/\bline \d+\b/, first, "line N")
-    "#{Path.relative_to_cwd(to_string(file))}: #{first}"
+  @doc false
+  # The whole warning on one line, without the line numbers and step names that move
+  # with every edit above it. Every line is kept, since a header such as "the following
+  # conditional expression:" is shared and only the code after it tells two apart.
+  def key(%{file: file, message: message}) do
+    text =
+      message
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 in ["", "│", "┃"]))
+      |> Enum.join(" ⏎ ")
+
+    text = Regex.replace(~r/\.exs:\d+(:\d+)?/, text, ".exs")
+    text = Regex.replace(~r/\bstep_\d+\b/, text, "step_N")
+    text = Regex.replace(~r/\bline \d+\b/, text, "line N")
+    "#{Path.relative_to_cwd(to_string(file))}: #{text}"
   end
 end
