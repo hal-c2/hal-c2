@@ -6,6 +6,11 @@ defmodule HalC2.Web.SocketTest do
 
   @moduletag :tmp_dir
 
+  # How long a frame the socket owes may take: generous but finite, so a missing one
+  # fails with WsClient's diagnostic, while a loaded machine's late one still passes
+  # (#76). recv_until/4 waits as long by default.
+  @frame 30_000
+
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
     Application.put_env(:hal_c2, :port, 0)
@@ -19,7 +24,7 @@ defmodule HalC2.Web.SocketTest do
 
   defp connect(port) do
     {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
-    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, 1_000)
+    {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, @frame)
     client
   end
 
@@ -72,13 +77,13 @@ defmodule HalC2.Web.SocketTest do
         {"thread", "th-1", %{"s" => %{"id" => "th-1", "title" => "First"}}}
       ])
 
-    assert_receive {:hal_c2_shell, {:rows, _, [{"th-1", _}]}}, 1_000
+    assert_receive {:hal_c2_shell, {:rows, _, [{"th-1", _}]}}, @frame
 
     client =
       connect(port)
       |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => %{"type" => "shell"}})
 
-    {shell, client} = WsClient.recv(client, 1_000)
+    {shell, client} = WsClient.recv(client, @frame)
     me = Atom.to_string(node())
 
     assert %{
@@ -95,7 +100,7 @@ defmodule HalC2.Web.SocketTest do
       ])
 
     assert {%{"t" => "shell.rows", "rows" => [["th-1", "thread", %{"title" => "Renamed"}]]}, _} =
-             WsClient.recv(client, 1_000)
+             WsClient.recv(client, @frame)
   end
 
   # A socket following the shell, held with `:sys.suspend/1` while `messages` queue up
@@ -109,7 +114,7 @@ defmodule HalC2.Web.SocketTest do
       connect(port)
       |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => %{"type" => "shell"}})
 
-    {%{"t" => "shell"}, client} = WsClient.recv(client, 1_000)
+    {%{"t" => "shell"}, client} = WsClient.recv(client, @frame)
     [socket] = subscribers.() -- before
 
     :ok = :sys.suspend(socket)
@@ -117,7 +122,7 @@ defmodule HalC2.Web.SocketTest do
     :ok = :sys.resume(socket)
 
     # The ping goes after the first frame, so it lands behind the socket's own flush.
-    {first, client} = WsClient.recv(client, 1_000)
+    {first, client} = WsClient.recv(client, @frame)
     client = WsClient.send_json(client, %{"t" => "ping"})
     {%{"t" => "pong"}, frames, _client} = WsClient.recv_until(client, &(&1["t"] == "pong"))
     [first | frames]
@@ -400,7 +405,7 @@ defmodule HalC2.Web.SocketTest do
     client = WsClient.send_json(client, %{"t" => "sub", "id" => 2, "shape" => missing})
 
     assert {%{"t" => "error", "id" => 2, "reason" => "unknown environment"}, _} =
-             WsClient.recv(client, 1_000)
+             WsClient.recv(client, @frame)
   end
 
   test "command output and file diffs stay on the MC", %{port: port} do
@@ -567,7 +572,7 @@ defmodule HalC2.Web.SocketTest do
   end
 
   defp collect_events(client, last, acc) do
-    {frame, client} = WsClient.recv(client, 1_000)
+    {frame, client} = WsClient.recv(client, @frame)
     acc = [frame | acc]
 
     if frame["offset"] == last,
@@ -605,7 +610,7 @@ defmodule HalC2.Web.SocketTest do
 
     {%{"t" => "terminals", "id" => 1, "event" => %{"type" => "snapshot", "terminals" => []}},
      client} =
-      WsClient.recv(client, 1_000)
+      WsClient.recv(client, @frame)
 
     {%{"t" => "terminal", "id" => 2, "event" => %{"type" => "snapshot", "snapshot" => snapshot}},
      _, client} =
@@ -950,7 +955,7 @@ defmodule HalC2.Web.SocketTest do
     {_live, _, client} =
       client
       |> WsClient.send_json(%{"t" => "sub", "id" => 2, "shape" => stream})
-      |> WsClient.recv_until(&(&1["t"] == "live"), 30_000)
+      |> WsClient.recv_until(&(&1["t"] == "live"))
 
     client = WsClient.send_json(client, %{"t" => "unsub", "id" => 2})
     print_terminal(input, "still\r\n")
@@ -1296,9 +1301,9 @@ defmodule HalC2.Web.SocketTest do
         "shape" => %{"type" => "terminals", "mc" => Atom.to_string(node())}
       })
 
-    {%{"t" => "error", "id" => 1}, client} = WsClient.recv(client, 1_000)
+    {%{"t" => "error", "id" => 1}, client} = WsClient.recv(client, @frame)
     client = WsClient.send_json(client, %{"t" => "ping"})
-    assert {%{"t" => "pong"}, _} = WsClient.recv(client, 1_000)
+    assert {%{"t" => "pong"}, _} = WsClient.recv(client, @frame)
   end
 
   test "config sends usage-limit sources after the snapshot, then on every change", %{
@@ -1314,24 +1319,18 @@ defmodule HalC2.Web.SocketTest do
         "shape" => %{"type" => "config", "mc" => Atom.to_string(node())}
       })
 
-    # Generous but finite, and a total bound (recv_until/4): under load a frame
-    # can be late, but a missing one fails with WsClient's diagnostic, not a
-    # bare test-timeout hang. The id is in the predicate so another
-    # subscription's frame is skipped, not matched and then failed on.
+    # The id is in the predicate so another subscription's frame is skipped, not
+    # matched and then failed on.
     usage_frame = &(&1["t"] == "config.usageLimitSources" and &1["id"] == 3)
 
     {%{"id" => 3, "sources" => []}, [%{"t" => "config"}, %{"t" => "config.themes"}], client} =
-      WsClient.recv_until(client, usage_frame, 30_000)
+      WsClient.recv_until(client, usage_frame)
 
     source = %{"id" => "hub", "kind" => "cliproxy", "label" => "Hub", "accounts" => []}
     HalC2.Settings.notify_usage_limit_sources([source])
 
     assert {%{"t" => "config.usageLimitSources", "id" => 3, "sources" => [^source]}, _, _} =
-             WsClient.recv_until(
-               client,
-               &(usage_frame.(&1) and &1["sources"] == [source]),
-               30_000
-             )
+             WsClient.recv_until(client, &(usage_frame.(&1) and &1["sources"] == [source]))
   end
 
   # #280: a settings page closed and opened again; the unwatch's :erpc.cast may reach
@@ -1358,7 +1357,7 @@ defmodule HalC2.Web.SocketTest do
     HalC2.Settings.notify_usage_limit_sources([source])
 
     assert {%{"t" => "config.usageLimitSources", "id" => 2, "sources" => [^source]}, _} =
-             WsClient.recv(client, 1_000)
+             WsClient.recv(client, @frame)
   end
 
   # #273: one socket, two pages showing pull requests.
@@ -1476,7 +1475,7 @@ defmodule HalC2.Web.SocketTest do
                    5_000
 
     assert {%{"id" => 1, "reason" => "MC unavailable: timeout"}, _, _client} =
-             WsClient.recv_until(client, &(&1["t"] == "error"), 5_000)
+             WsClient.recv_until(client, &(&1["t"] == "error"))
 
     assert :erpc.call(mc, HalC2.Web.Socket, :calls, []) == 1
   end
@@ -1518,7 +1517,7 @@ defmodule HalC2.Web.SocketTest do
     shape = %{"type" => "localServers", "mc" => Atom.to_string(node())}
     client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
     local_servers? = &(&1["t"] == "localServers" and &1["id"] == 1)
-    {_frame, _, client} = WsClient.recv_until(client, local_servers?, 5_000)
+    {_frame, _, client} = WsClient.recv_until(client, local_servers?)
 
     pid = Process.whereis(HalC2.LocalServers)
     ref = Process.monitor(pid)
@@ -1526,7 +1525,7 @@ defmodule HalC2.Web.SocketTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
 
     # The socket watches the new server: its list is the next frame, and it knows the socket.
-    {_frame, _, _client} = WsClient.recv_until(client, local_servers?, 5_000)
+    {_frame, _, _client} = WsClient.recv_until(client, local_servers?)
     restarted = Process.whereis(HalC2.LocalServers)
     assert restarted not in [nil, pid]
     assert map_size(:sys.get_state(restarted).watchers) == 1
@@ -1573,7 +1572,7 @@ defmodule HalC2.Web.SocketTest do
     shape = %{"type" => "pullRequestRefreshes", "mc" => Atom.to_string(node())}
     client = connect(port) |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => shape})
     assert_receive :subscribe_held, 5_000
-    {%{"id" => 1}, _, _client} = WsClient.recv_until(client, &(&1["t"] == "error"), 5_000)
+    {%{"id" => 1}, _, _client} = WsClient.recv_until(client, &(&1["t"] == "error"))
 
     LateUnsubscribe.release(gate)
     assert {:subscribe, socket, ref} = next_request(server)
@@ -1595,7 +1594,7 @@ defmodule HalC2.Web.SocketTest do
   # The pull request refresh frames before the pong answering a ping, as {id, revision}.
   defp pong_refresh_frames(client) do
     client = WsClient.send_json(client, %{"t" => "ping"})
-    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 5_000)
+    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"))
 
     {for(%{"t" => "pullRequestRefreshes", "id" => id, "revision" => r} <- frames, do: {id, r})
      |> Enum.sort(), client}
@@ -1606,7 +1605,7 @@ defmodule HalC2.Web.SocketTest do
   defp refresh_frames(client) do
     :sys.get_state(HalC2.PullRequests.Refreshes)
     client = WsClient.send_json(client, %{"t" => "ping"})
-    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 5_000)
+    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"))
 
     {for(%{"t" => "pullRequestRefreshes", "id" => id, "revision" => r} <- frames, do: {id, r})
      |> Enum.sort(), client}
@@ -1722,7 +1721,7 @@ defmodule HalC2.Web.SocketTest do
   defp slack_frames(client) do
     HalC2.Slack.status()
     client = WsClient.send_json(client, %{"t" => "ping"})
-    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 5_000)
+    {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"))
 
     {for(%{"t" => "slack", "id" => id, "status" => status} <- frames, do: {id, status["state"]}),
      client}
