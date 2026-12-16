@@ -127,13 +127,17 @@ export async function readMachines(client: TuiClient): Promise<Machine[]> {
  */
 export interface MachineList {
   readonly read: () => Promise<Machine[]>;
-  /** Called with every list that differs from the last one read. */
+  /**
+   * Called with every list that differs from the last one read, and at once with the one
+   * already known. Every delivery passes the same guard, so a stale read never lands.
+   */
   readonly follow: (onChange: (machines: ReadonlyArray<Machine>) => void) => () => void;
 }
 
 export function createMachineList(client: TuiClient): MachineList {
   const followers = new Set<(machines: ReadonlyArray<Machine>) => void>();
   let last: string | null = null;
+  let known: Machine[] | null = null;
   // Reads answer concurrently: only the latest one asked tells the followers.
   let generation = 0;
   return {
@@ -143,12 +147,14 @@ export function createMachineList(client: TuiClient): MachineList {
       const seen = JSON.stringify(machines);
       if (asked === generation && seen !== last) {
         last = seen;
+        known = machines;
         for (const onChange of followers) onChange(machines);
       }
       return machines;
     },
     follow: (onChange) => {
       followers.add(onChange);
+      if (known) onChange(known);
       return () => {
         followers.delete(onChange);
       };

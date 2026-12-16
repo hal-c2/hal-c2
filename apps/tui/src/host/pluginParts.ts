@@ -394,7 +394,8 @@ export function createPluginParts(options: PluginPartsOptions) {
     attach: (next: PartPort) => {
       port = next;
       stopFollowingMachines ??= options.machines.follow(followMachines);
-      void track(options.machines.read().then(followMachines, () => undefined));
+      // Following delivers the list already known; this read delivers it if it is new.
+      void track(options.machines.read().catch(() => undefined));
       publish();
     },
     select,
