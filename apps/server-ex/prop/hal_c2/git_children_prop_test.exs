@@ -4,8 +4,9 @@ defmodule HalC2.GitChildrenPropTest do
   once: each git starts a program of its own that outlives git unless something stops
   it. A run that finishes leaves nothing behind and answers; a caller that exits mid-run
   for any reason (killed outright, stopped by its supervisor, taken down by a linked
-  process's crash) never answers, and what its git started is gone with it
-  (hal-c2/hal-c2#1714), while the other runs, its key's included, carry on.
+  process's crash) never answers, also from a `catch` around the run that would take
+  the stop for git's failure (hal-c2/hal-c2#2579), and what its git started is gone with
+  it (hal-c2/hal-c2#1714), while the other runs, its key's included, carry on.
   `stop_children/1` stops every run's git under the key, the rest carry on, and it
   stops nothing when no run has the key. Runs draw their keys from a small pool, so
   several are often in progress under one key. Throughout, `state/git` holds one file for each run in progress and
@@ -82,7 +83,7 @@ defmodule HalC2.GitChildrenPropTest do
   def command(state) do
     starts =
       if map_size(state.running) < 3,
-        do: [{3, {:call, __MODULE__, :start, [state.next, key()]}}],
+        do: [{3, {:call, __MODULE__, :start, [state.next, key(), boolean()]}}],
         else: []
 
     ends =
@@ -100,11 +101,11 @@ defmodule HalC2.GitChildrenPropTest do
     frequency([{2, {:call, __MODULE__, :stop, [key()]}} | starts ++ ends])
   end
 
-  def precondition(state, {:call, _, :start, [id, _key]}), do: id == state.next
+  def precondition(state, {:call, _, :start, [id, _key, _catching]}), do: id == state.next
   def precondition(_state, {:call, _, :stop, [_key]}), do: true
   def precondition(state, {:call, _, _, [id | _]}), do: Map.has_key?(state.running, id)
 
-  def next_state(state, _result, {:call, _, :start, [id, key]}),
+  def next_state(state, _result, {:call, _, :start, [id, key, _catching]}),
     do: %{state | next: id + 1, running: Map.put(state.running, id, key)}
 
   def next_state(state, _result, {:call, _, :stop, [key]}),
@@ -129,7 +130,9 @@ defmodule HalC2.GitChildrenPropTest do
   end
 
   # A caller running git in a directory of its own, back once git said it is running.
-  def start(id, key) do
+  # A `catching` caller answers what it caught, as an effect's catch-all does (an
+  # orchestration's `start_turn_now`).
+  def start(id, key, catching) do
     test = self()
     dir = Path.join(Process.get({__MODULE__, :home}), "run-#{id}")
     File.mkdir_p!(dir)
@@ -140,13 +143,25 @@ defmodule HalC2.GitChildrenPropTest do
 
     {caller, ref} =
       spawn_monitor(fn ->
-        result =
+        run = fn ->
           Git.run(dir, ["fetch"],
             env: [{"RUN_DIR", dir}],
             on_stderr: fn _chunk -> send(test, {:ready, id}) end,
             timeout: 60_000,
             stop_children: key
           )
+        end
+
+        result =
+          if catching do
+            try do
+              run.()
+            catch
+              kind, reason -> {:caught, kind, reason}
+            end
+          else
+            run.()
+          end
 
         send(test, {:answered, id, result})
       end)

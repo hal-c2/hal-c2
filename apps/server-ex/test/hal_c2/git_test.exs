@@ -498,6 +498,69 @@ defmodule HalC2.GitTest do
     refute_received :went_on
   end
 
+  # main-check #2579: an effect process whose Effects worker shut down while it waited
+  # on git caught the stop as git's failure, went on, and opened a stream after its MC
+  # was gone.
+  test "a catch around the call does not keep a stopped caller going" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        try do
+          HalC2.Git.within(:infinity, fn ->
+            send(test, {:waiting, self()})
+            Process.sleep(:infinity)
+          end)
+        catch
+          kind, reason -> send(test, {:caught, kind, reason})
+        end
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:waiting, task}, 5_000
+    task_ref = Process.monitor(task)
+    Process.exit(caller, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    assert_receive {:DOWN, ^task_ref, :process, ^task, _}, 5_000
+    refute_received {:caught, _, _}
+    refute_received :went_on
+  end
+
+  test "a catch around the call does not keep a caller going past a later shutdown" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        caller = self()
+
+        try do
+          HalC2.Git.within(:infinity, fn ->
+            task = self()
+
+            spawn(fn ->
+              :erlang.suspend_process(caller)
+              send(task, :suspended)
+              await_message(caller, &match?({ref, :done} when is_reference(ref), &1))
+              Process.exit(caller, :shutdown)
+              :erlang.resume_process(caller)
+            end)
+
+            receive do: (:suspended -> :done)
+          end)
+        catch
+          kind, reason -> send(test, {:caught, kind, reason})
+        end
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    refute_received {:caught, _, _}
+    refute_received :went_on
+  end
+
   defp await_message(pid, match) do
     {:messages, messages} = Process.info(pid, :messages)
 

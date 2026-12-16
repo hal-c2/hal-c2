@@ -103,8 +103,8 @@ defmodule HalC2.Git do
     # Always in a task, also without a timeout: Exile's process is linked to the one
     # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
     # status never delivered) that link would take the caller down with it.
-    run = fn argv ->
-      within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end)
+    run = fn argv, on_stop ->
+      within(opts[:timeout] || :infinity, fn -> stream("git", argv, cwd, opts) end, on_stop)
     end
 
     key = opts[:stop_children] || network_key(args)
@@ -132,7 +132,7 @@ defmodule HalC2.Git do
       watching = if(is_integer(before), do: watch_writes(watch, max_write, key, before))
 
       result =
-        case if(key, do: stopping_children(key, argv, run), else: run.(argv)) do
+        case if(key, do: stopping_children(key, argv, run), else: run.(argv, fn -> :ok end)) do
           {:ok, result} -> result
           {:exit, reason} -> {:error, "git #{command_name(args)} exited: #{inspect(reason)}"}
           :timeout -> {:error, "git #{command_name(args)} timed out after #{opts[:timeout]} ms"}
@@ -322,21 +322,12 @@ defmodule HalC2.Git do
         raise File.Error, reason: :etimedout, action: "create run file", path: file
     end
 
+    # A caller stopping (`within/3`) stops what git started first.
     result =
-      try do
-        run.([
-          "sh",
-          "-c",
-          ~s(mv "$0" "$0.$$" 2>/dev/null || exit 1; exec "$@"),
-          file | argv
-        ])
-      catch
-        # The caller is stopping (`within/2`): what git started goes first.
-        :exit, reason ->
-          stop_run(file)
-          Process.exit(guard, :kill)
-          exit(reason)
-      end
+      run.(["sh", "-c", ~s(mv "$0" "$0.$$" 2>/dev/null || exit 1; exec "$@"), file | argv], fn ->
+        stop_run(file)
+        Process.exit(guard, :kill)
+      end)
 
     # The guard goes last, so a caller killed during the cleanup still has it; its stop
     # on a run already cleaned up finds nothing to do.
@@ -421,37 +412,67 @@ defmodule HalC2.Git do
   # `{:exit, reason}` here instead of taking the caller with it. A caller that did
   # not trap exits itself still stops on another process's exit signal (its
   # supervisor's `:shutdown`, a linked owner's crash) as it would have, taking the
-  # task with it, rather than carrying on once the task is done.
+  # task with it, rather than carrying on once the task is done. It runs `on_stop`
+  # first, then stops by that signal, not by `exit/1`: a `catch` up its stack would
+  # take an exit for git's failure and go on, outliving what stopped it.
   @doc """
   Runs `fun` in a task given `ms` to finish (`nil` runs it in place):
-  `{:ok, result}`, `{:exit, reason}` or `:timeout`.
+  `{:ok, result}`, `{:exit, reason}` or `:timeout`. A caller stopped meanwhile runs
+  `on_stop` and stops.
   """
-  def within(nil, fun), do: {:ok, fun.()}
+  def within(ms, fun, on_stop \\ fn -> :ok end)
 
-  def within(ms, fun) do
+  def within(nil, fun, _on_stop), do: {:ok, fun.()}
+
+  def within(ms, fun, on_stop) do
     trap = Process.flag(:trap_exit, true)
     task = Task.async(fun)
 
-    try do
-      await(task, ms, trap)
-    after
-      receive do
-        {:EXIT, pid, _reason} when pid == task.pid -> :ok
+    result =
+      try do
+        await(task, ms, trap)
       after
-        0 -> :ok
-      end
-
-      Process.flag(:trap_exit, trap)
-
-      # An exit signal that came after the task's result is a message now; a caller
-      # that did not trap exits stops on it as it would have.
-      unless trap do
         receive do
-          {:EXIT, from, reason} when from != task.pid and reason != :normal -> exit(reason)
+          {:EXIT, pid, _reason} when pid == task.pid -> :ok
         after
           0 -> :ok
         end
+
+        Process.flag(:trap_exit, trap)
       end
+
+    # An exit signal that came after the task's result is a message now; a caller
+    # that did not trap exits stops on it as it would have.
+    stopped =
+      case result do
+        {:stopped, _reason} ->
+          result
+
+        _done when trap ->
+          result
+
+        _done ->
+          receive do
+            {:EXIT, from, reason} when from != task.pid and reason != :normal ->
+              {:stopped, reason}
+          after
+            0 -> result
+          end
+      end
+
+    case stopped do
+      {:stopped, reason} ->
+        on_stop.()
+        # Not trapping, the signal to itself ends the caller before the receive does.
+        Process.exit(self(), reason)
+
+        receive do
+        after
+          :infinity -> :ok
+        end
+
+      result ->
+        result
     end
   end
 
@@ -466,7 +487,7 @@ defmodule HalC2.Git do
 
       {:EXIT, from, reason} when from != pid and not trap and reason != :normal ->
         Task.shutdown(task, :brutal_kill)
-        exit(reason)
+        {:stopped, reason}
     after
       ms ->
         case Task.shutdown(task, :brutal_kill) do
