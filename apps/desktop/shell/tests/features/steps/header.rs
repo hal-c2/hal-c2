@@ -417,17 +417,14 @@ pub fn register(steps: &mut Steps) {
         },
     );
     // The window shrinks or grows under the shell the "built-in layout" step showed.
-    steps.step(
-        "the window is resized to (\\d+) pixels",
-        |world, c, _| {
-            let width: f64 = c[0].parse().unwrap_or(1280.0);
-            let shown = crate::brick::shown(world)?;
-            let root = shown.root(world).expect("the shell loaded");
-            shown.write(world, root, "width", ljos::prelude::Value::from(width))?;
-            world.resize(width, 800.0)?;
-            world.sync()
-        },
-    );
+    steps.step("the window is resized to (\\d+) pixels", |world, c, _| {
+        let width: f64 = c[0].parse().unwrap_or(1280.0);
+        let shown = crate::brick::shown(world)?;
+        let root = shown.root(world).expect("the shell loaded");
+        shown.write(world, root, "width", ljos::prelude::Value::from(width))?;
+        world.resize(width, 800.0)?;
+        world.sync()
+    });
     steps.step("the header is narrow", |world, _, _| {
         world.part::<HeaderFit>().0 = Fit::Width;
         world.part::<HeaderWidth>().0 = 480.0;
