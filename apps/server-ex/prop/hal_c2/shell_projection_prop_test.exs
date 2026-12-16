@@ -79,6 +79,53 @@ defmodule HalC2.ShellProjectionPropTest do
     end
   end
 
+  # hal-c2#2768: a writer reads a thread's links through `Links.of/1`, which leaves
+  # out the ones it cannot read; it owns only what it read, so every stored record
+  # left out stays as it was, however the writes go.
+  property "a pull request write never drops a stored link it could not read",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {stored, writes} <-
+             {resize(8, list(oneof([link(), broken_link()]))), resize(6, list(write()))} do
+      HalC2.Prop.scratch_home("shell-projection-writes")
+      HalC2.Prop.start_services([{Store, path: Store.home_path()}, HalC2.Streams])
+
+      try do
+        {:ok, _} =
+          HalC2.Orchestration.dispatch(%{
+            "type" => "thread.create",
+            "threadId" => @thread,
+            "projectId" => "p1",
+            "title" => "Links",
+            "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+          })
+
+        {:ok, _} =
+          HalC2.Streams.commit(@thread, :thread, [
+            {"thread", @thread, %{"s" => %{"pullRequests" => stored}}}
+          ])
+
+        for write <- writes,
+            do: HalC2.Orchestration.dispatch(Map.put(write, "threadId", @thread))
+
+        thread = StreamState.get(HalC2.Streams.state(@thread), "thread")[@thread]
+        after_writes = HalC2.Projection.PullRequests.stored(thread)
+        unread = Enum.reject(stored, &HalC2.Projection.PullRequests.link?/1)
+
+        (unread -- after_writes == [])
+        |> when_fail(
+          IO.puts("""
+          stored: #{inspect(stored, pretty: true)}
+          writes: #{inspect(writes, pretty: true)}
+          after: #{inspect(after_writes, pretty: true)}
+          """)
+        )
+        |> collect(if unread == [], do: :all_readable, else: :some_unreadable)
+      after
+        HalC2.Prop.stop_services()
+      end
+    end
+  end
+
   # A row carries at most 20 finished links and no finished tombstone, and
   # every link it leaves out, a link that is not an object included, is counted.
   defp bounded?(nil, _state), do: true
@@ -214,8 +261,8 @@ defmodule HalC2.ShellProjectionPropTest do
        oneof([
          [],
          [%{"url" => "https://example.com/a/b/pull/1"}],
-         list(link()),
-         list(oneof([link(), broken_link()])),
+         resize(10, list(link())),
+         resize(10, list(oneof([link(), broken_link()]))),
          let(n <- integer(20, 60), do: vector(n, link())),
          oneof(["unreadable", 7, %{"number" => 1}, ["unreadable"], [%{}, 7]])
        ])},
@@ -227,16 +274,18 @@ defmodule HalC2.ShellProjectionPropTest do
   end
 
   # Times drawn from a few seconds, so links tie and the row's order must hold anyway.
+  # Older payloads stored some numbers as their decimal digits.
   defp link do
-    let {number, source, state, linked, done} <-
-          {integer(1, 40), oneof(~w(manual stack stack-dismissed)),
-           oneof([nil, "open", "merged", "closed"]), integer(0, 3), integer(0, 3)} do
+    let {number, digits, source, state, linked, done} <-
+          {integer(1, 40), frequency([{4, false}, {1, true}]),
+           oneof(~w(manual stack stack-dismissed)), oneof([nil, "open", "merged", "closed"]),
+           integer(0, 3), integer(0, 3)} do
       at = &"2026-09-01T00:00:0#{&1}.000Z"
 
       %{
         "host" => "github.com",
         "repository" => "a/b",
-        "number" => number,
+        "number" => if(digits, do: Integer.to_string(number), else: number),
         "url" => "https://github.com/a/b/pull/#{number}",
         "source" => source,
         "linkedAt" => at.(linked),
@@ -252,12 +301,50 @@ defmodule HalC2.ShellProjectionPropTest do
     end
   end
 
-  # A link missing a field readers need, or holding it as the wrong type.
+  # A link missing a field readers need, or holding it as a type wrong for it.
   defp broken_link do
     let {field, how} <-
-          {oneof(~w(host repository number)), oneof([:missing, nil, 7, "x"])} do
+          oneof([
+            {oneof(~w(host repository)), oneof([:missing, nil, 7, %{}])},
+            {"number", oneof([:missing, nil, "x", "-1", 1.5, %{}])}
+          ]) do
       base = %{"host" => "github.com", "repository" => "a/b", "number" => 1, "source" => "manual"}
       if how == :missing, do: Map.delete(base, field), else: Map.put(base, field, how)
+    end
+  end
+
+  # Every command that writes a thread's links: link, unlink, a host read, a
+  # subscription, and a legacy client's single link.
+  defp write do
+    let {type, number, source, state} <-
+          {oneof(~w(link unlink sync notify legacy)), integer(1, 5),
+           oneof(~w(manual stack agent)), oneof(["open", "merged", "closed"])} do
+      ref = %{"host" => "github.com", "repository" => "a/b", "number" => number}
+      url = "https://github.com/a/b/pull/#{number}"
+
+      case type do
+        "link" ->
+          Map.merge(ref, %{"type" => "thread.pull-request.link", "url" => url, "source" => source})
+
+        "unlink" ->
+          Map.put(ref, "type", "thread.pull-request.unlink")
+
+        "sync" ->
+          Map.merge(ref, %{
+            "type" => "thread.pull-request-link.sync",
+            "snapshot" => %{"state" => state, "title" => "PR #{number}"},
+            "stack" => nil
+          })
+
+        "notify" ->
+          Map.merge(ref, %{"type" => "thread.pull-request-link.notify", "notify" => ["checks"]})
+
+        "legacy" ->
+          %{
+            "type" => "thread.metadata.update",
+            "linkedPullRequest" => %{"url" => url, "repository" => "a/b", "number" => number}
+          }
+      end
     end
   end
 

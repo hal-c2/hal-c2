@@ -55,6 +55,31 @@ defmodule HalC2.Projection.PullRequestsTest do
     end
   end
 
+  describe "a link's number" do
+    test "reads as its decimal digits too, keyed as the integer" do
+      digits = %{@link | "number" => "1"}
+      assert PullRequests.link?(digits)
+      assert PullRequests.normalize(digits) == PullRequests.normalize(@link)
+      assert PullRequests.key(digits) == PullRequests.key(@link)
+
+      for number <- [nil, "x", "-1", "1.0", 1.5, %{}] do
+        refute PullRequests.link?(%{@link | "number" => number})
+      end
+    end
+  end
+
+  describe "store/2" do
+    test "keeps every stored object the writer could not read, after the writer's links" do
+      unreadable = %{@link | "number" => nil}
+      written = %{@link | "number" => 2}
+      thread = %{"pullRequests" => [unreadable, @link, "x"]}
+
+      assert PullRequests.store(thread, [written]) == [written, unreadable]
+      assert PullRequests.store(%{"pullRequests" => "x"}, [written]) == [written]
+      assert PullRequests.store(%{}, [written]) == [written]
+    end
+  end
+
   describe "parse_change_request_url/1 on GitCafe" do
     test "claims both /pull/ and /pulls/ on its hosts" do
       for url <- [

@@ -33,16 +33,42 @@ defmodule HalC2.Projection.PullRequests do
   def readable?(links), do: is_list(links) and Enum.all?(links, &link?/1)
 
   @doc """
-  Whether `link` has what every reader needs of it: a `host` and `repository` string
-  and a `number` integer (`normalize/1` keys on them). The one check for a stored link.
+  Whether `link` has what every reader needs of it: a `host` and `repository` string,
+  an `authority` string if any, and a `number`, an integer or its decimal digits as a
+  string (`normalize/1` keys on them, both forms alike). The one check for a stored
+  link.
   """
   @spec link?(term) :: boolean
   def link?(link) when is_map(link) do
+    authority = get(link, "authority")
+
     is_binary(get(link, "host")) and is_binary(get(link, "repository")) and
-      is_integer(get(link, "number"))
+      (is_nil(authority) or is_binary(authority)) and is_integer(number(get(link, "number")))
   end
 
   def link?(_link), do: false
+
+  @doc """
+  The `pullRequests` a writer stores once it changed the thread's links it read
+  (`of/1`) into `links`: them, then every stored object `of/1` left out, as it was. A
+  writer owns only what it can read, so a best-effort read never becomes the stored
+  list. A stored value that is not an object carries no link to keep: the write
+  leaves it out, and the thread reads whole again.
+  """
+  @spec store(map, [map]) :: [map]
+  def store(thread, links) do
+    case stored(thread) do
+      stored when is_list(stored) -> links ++ Enum.filter(stored, &(is_map(&1) and not link?(&1)))
+      _ -> links
+    end
+  end
+
+  # A link's number as an integer: older payloads stored its decimal digits.
+  defp number(number) when is_binary(number) do
+    if number =~ ~r/\A[0-9]+\z/, do: String.to_integer(number), else: number
+  end
+
+  defp number(number), do: number
 
   # Once per thread per MC run: a malformed record is read on every row build.
   defp warn_malformed(thread) do
@@ -158,7 +184,7 @@ defmodule HalC2.Projection.PullRequests do
   @spec normalize(map) :: map
   def normalize(link) do
     repository = link |> get("repository") |> trim() |> String.downcase()
-    number = get(link, "number")
+    number = number(get(link, "number"))
     parsed = parse_change_request_url(get(link, "url"))
 
     authority =

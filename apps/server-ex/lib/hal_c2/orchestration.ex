@@ -5541,16 +5541,19 @@ defmodule HalC2.Orchestration do
       })
 
   # The legacy `linkedPullRequest` lasts only while a visible link still names it.
+  # `pull_requests` are the thread's readable links (`PullRequests.of/1`) as changed;
+  # the stored records they leave out are kept (`PullRequests.store/2`).
   defp pull_request_fields(thread, pull_requests) do
     linked = JS.json(JS.get(thread, "linkedPullRequest"))
+    stored = PullRequests.store(thread, pull_requests)
 
     if linked == nil or
          Enum.any?(
            PullRequests.visible(pull_requests),
            &(PullRequests.key(&1) == PullRequests.key(PullRequests.legacy_key(linked)))
          ),
-       do: %{"pullRequests" => pull_requests},
-       else: %{"pullRequests" => pull_requests, "linkedPullRequest" => nil}
+       do: %{"pullRequests" => stored},
+       else: %{"pullRequests" => stored, "linkedPullRequest" => nil}
   end
 
   # A legacy update that names a pull request the thread already shows keeps that link,
@@ -5583,7 +5586,7 @@ defmodule HalC2.Orchestration do
         []
       end
 
-    %{"linkedPullRequest" => linked, "pullRequests" => kept ++ added}
+    %{"linkedPullRequest" => linked, "pullRequests" => PullRequests.store(thread, kept ++ added)}
   end
 
   # Visits and mark-unread change read state only, and arranging the active list or
