@@ -25,7 +25,9 @@ defmodule HalC2.Rpc do
     do: HalC2.Orchestration.handle(method, payload)
 
   def handle("projects.mutate", mutation), do: HalC2.Projects.mutate_for_client(mutation)
-  def handle("server.getSettings", _input), do: {:ok, HalC2.Settings.settings()}
+
+  def handle("server.getSettings", _input),
+    do: {:ok, HalC2.SecretProviders.client_view(HalC2.Settings.settings())}
 
   # A client applies settings patches itself and writes the whole document back
   # with the version it read (see `HalC2.Settings`).
@@ -33,7 +35,11 @@ defmodule HalC2.Rpc do
     {settings, version} = HalC2.Settings.get()
 
     {:ok,
-     %{"settings" => settings, "version" => version, "shared" => HalC2.Settings.Shared.units()}}
+     %{
+       "settings" => HalC2.SecretProviders.client_view(settings),
+       "version" => version,
+       "shared" => HalC2.Settings.Shared.units()
+     }}
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do
@@ -230,6 +236,19 @@ defmodule HalC2.Rpc do
     do: HalC2.ScheduledTasks.rotate_webhook_token(input)
 
   def handle("server.refreshProviders", input), do: HalC2.Environment.refresh_providers(input)
+
+  # Settings' check of a secret reference: read fresh, never returned.
+  def handle("server.checkSecretSource", %{"source" => source}) do
+    if HalC2.SecretProviders.reference?(source) do
+      case HalC2.SecretResolver.check(source) do
+        :ok -> {:ok, %{"_tag" => "Resolved"}}
+        {:error, detail} -> {:ok, %{"_tag" => "Failed", "detail" => detail}}
+      end
+    else
+      {:error, "a secret reference names its provider and reference"}
+    end
+  end
+
   def handle("server.updateProvider", input), do: HalC2.ProviderUpdates.update(input)
 
   def handle("provider.consumeResetCredit", input),
@@ -588,10 +607,17 @@ defmodule HalC2.Rpc do
   # environment or launch args, a usage-limit source) needs the shell's scope;
   # one that leaves those fields as they are stays an operate call.
   def required_scopes("hal-c2.writeSettings", %{"settings" => %{} = settings}) do
-    if exec_settings(settings) == exec_settings(current_settings()),
-      do: ["orchestration:operate"],
-      else: ["orchestration:operate", "terminal:operate"]
+    current = current_settings()
+
+    if exec_settings(HalC2.SecretProviders.restore(settings, current)) ==
+         exec_settings(current),
+       do: ["orchestration:operate"],
+       else: ["orchestration:operate", "terminal:operate"]
   end
+
+  # Runs the secret provider's CLI with the user's sign-in on the MC's machine.
+  def required_scopes("server.checkSecretSource", _payload),
+    do: ["orchestration:operate", "terminal:operate"]
 
   def required_scopes(method, payload), do: [required_scope(method, payload)]
 
@@ -637,7 +663,9 @@ defmodule HalC2.Rpc do
       "providers" => providers,
       # A leftover hub from before they moved to the cliproxyapi plugin: its
       # URL is where the plugin's adoption would send the sealed key.
-      "usageLimitSources" => settings["usageLimitSources"]
+      "usageLimitSources" => settings["usageLimitSources"],
+      # Where credentials are read from, and with which account.
+      "secretProviders" => settings["secretProviders"] || %{}
     }
   end
 

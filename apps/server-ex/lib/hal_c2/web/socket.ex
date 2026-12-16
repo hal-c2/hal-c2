@@ -2364,6 +2364,7 @@ defmodule HalC2.Web.Socket do
     if config_ids(state, mc, refs) != [],
       do: send(self(), {:hal_c2_watched, refs, {:hal_c2_providers_changed, mc}})
 
+    settings = HalC2.SecretProviders.client_view(settings)
     config_push(state, mc, refs, &%{"t" => "config.settings", "id" => &1, "settings" => settings})
   end
 
