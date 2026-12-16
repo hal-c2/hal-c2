@@ -3,6 +3,7 @@ import * as NodePath from "node:path";
 import type { TuiProblem } from "../host.ts";
 import type { TuiPluginsState } from "../plugins.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
+import { mcPlugins } from "./mcPlugins.ts";
 
 /** What the plugins page reads and does; the host owns the plugins themselves. */
 export interface PluginsPageHost {
@@ -24,7 +25,8 @@ function failedPlugin(where: string | null): string | null {
  * Plugins: what this client has loaded (a QML file, or one built in), the ones
  * turned off, and the ones that failed with what went wrong. Enter on a plugin
  * turns it off or on again; a plugin file can be loaded from a URL, after the
- * user has been told that nothing vouches for it.
+ * user has been told that nothing vouches for it. Under them are the plugins each
+ * MC runs (`mcPlugins.ts`), each with a page of its own.
  */
 export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): SettingsSection {
   const fromUrl = () =>
@@ -43,6 +45,8 @@ export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): Set
       );
     });
 
+  const mc = mcPlugins(host);
+
   return {
     id: "plugins",
     commands: () => [
@@ -54,8 +58,12 @@ export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): Set
         payload: { id: "plugins" },
       },
     ],
-    open: () => {},
+    open: () => mc.open(),
+    close: () => mc.close(),
+    back: () => mc.back(),
     page: () => {
+      const detail = mc.detail();
+      if (detail) return { title: "plugins", items: detail.items };
       const view = plugins.view();
       const items: SectionItem[] = [];
       if (view.items.length + view.disabled.length === 0) {
@@ -95,6 +103,7 @@ export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): Set
       }
       items.push({ kind: "blank" });
       items.push({ kind: "row", id: "url", label: "Load a plugin from a URL…", run: fromUrl });
+      items.push(...mc.items());
       return { title: "plugins", items };
     },
   };

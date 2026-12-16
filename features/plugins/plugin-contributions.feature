@@ -152,12 +152,12 @@ Feature: What plugins add to the clients
 
   Rule: A plugin's settings live with the other settings
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The plugin list shows what each MC plugin is
       When the user opens the plugin list
       Then "code-review" is listed under its environment with its description, version, author and screenshots
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario Outline: A plugin that did not load says why in the plugin list
       Given "code-review" is listed as <status> because "<reason>"
       When the user opens the plugin list
@@ -169,34 +169,34 @@ Feature: What plugins add to the clients
         | error        | plugin.json is not valid JSON. | Failed               |
         | incompatible | It needs a newer MC.           | Not made for this MC |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings of a plugin that did not load say why
       Given "code-review" is listed as error because "plugin.json is not valid JSON."
       When the user opens the settings of "code-review"
       Then the settings say "Failed: plugin.json is not valid JSON."
       And the settings offer no restart
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: Enabling a plugin shows the permissions before it runs
       Given "code-review" is disabled
       When the user enables "code-review"
       Then the user is shown each permission it asks for with its reason
       And "code-review" runs only after the user accepts them
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: Declining the permissions leaves the plugin disabled
       Given "code-review" is disabled
       When the user enables "code-review" and declines its permissions
       Then "code-review" stays disabled
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin without its own settings page gets one from its declared settings
       Given the plugin "ntfy" declares a server address and a secret token
       When the user opens the settings of "ntfy"
       Then the page shows a field for each declared setting
       And saving it stores the settings on the MC
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A setting whose JSON does not parse cannot be saved
       Given the plugin "ntfy" declares a setting that takes JSON
       When the user opens the settings of "ntfy"
@@ -210,26 +210,26 @@ Feature: What plugins add to the clients
       When the user opens the settings of "code-review"
       Then the plugin's settings page is shown
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Settings the plugin refuses show its message
       When the user saves settings that "code-review" refuses
       Then the plugin's message is shown
       And the saved settings are unchanged
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin put in the MC's plugins folder is listed once the user looks for it
       Given the MC runs no plugins
       And the MC's plugins folder gains the plugin "gitea"
       When the user looks for plugins on that environment
       Then "gitea" is listed as disabled
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A failed plugin can be restarted from its settings
       Given "code-review" is listed as failed with its last error
       When the user restarts "code-review"
       Then "code-review" runs again
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A disabled package can be checked to compile without enabling it
       Given "code-review" is disabled
       And the code of "code-review" does not compile at line 3 of "mc/review.ex" because "undefined function fetch/0"
@@ -241,13 +241,13 @@ Feature: What plugins add to the clients
       Then the card of "code-review" says of its code "Its code compiles."
 
     # The phone leaves the plugin list out and the TUI lists only its own UI plugins.
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin card says when this machine cannot start the plugin's sandbox
       Given the sandbox of "code-review" cannot start because "this machine's AppArmor blocks user namespaces"
       When the user opens the plugin list
       Then the card of "code-review" says of its sandbox "Its nodes cannot run: this machine's AppArmor blocks user namespaces"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A running plugin is not checked from the plugin list
       When the user opens the plugin list
       Then the card of "code-review" offers no compile check
