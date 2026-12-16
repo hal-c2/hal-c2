@@ -358,6 +358,21 @@ Feature: Scheduled tasks
       And the skipped run says "Skipped: its last prompt is still waiting in the thread's queue."
       And the failed run says "The agent is not signed in"
 
+    # HAL-C2 #2849: the MC logged a request a webhook task turned away without telling its
+    # watchers, so an open editor listed it only once the task next changed or the editor
+    # was opened again. The editor reads the log again each time the MC tells it of a change.
+    @mc @shared @backlog-desktop @backlog-mobile
+    Scenario Outline: An open task editor lists a skipped run as it happens
+      Given the task "Check Sentry" <is busy>
+      And the user edits the task "Check Sentry"
+      When <a run comes>
+      Then its recent runs list the skipped run first, saying "<reason>", without the editor being reopened
+
+      Examples:
+        | is busy                                                               | a run comes                          | reason                                                            |
+        | ran on its schedule and its prompt still waits in its thread's queue | its next run on its schedule comes   | Skipped: its last prompt is still waiting in the thread's queue. |
+        | runs on a webhook and is still running its last request              | another request reaches its webhook  | The task is still running its last request. Send it again later. |
+
     # #2142: a task whose flow cannot start stays on and its task view carries
     # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
     # name in apps/server-ex/test/hal_c2/scheduled_tasks_flows_test.exs.
