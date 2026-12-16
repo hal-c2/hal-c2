@@ -31,8 +31,8 @@ pub mod local_transcriber;
 #[cfg(target_os = "macos")]
 pub mod macos_window;
 pub mod mc;
-pub mod mcp_app;
 pub mod mc_launcher;
+pub mod mcp_app;
 pub mod project;
 pub mod provider;
 pub mod provider_updates;
