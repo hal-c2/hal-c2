@@ -14,6 +14,7 @@
 //   requires          a capability every selected environment must have for the row to be listed
 //   needs             one they must have for it to be changed; `unsupported` says so otherwise
 //   mixedDescription  the description while the selected environments disagree
+//   shownWith         a settleDays row: this row is listed only while that one is on
 //
 //   grouping   a switch over sidebarProjectGroupingMode ("separate" is off)
 //   settleDays a switch plus a number: null days is off
@@ -38,6 +39,9 @@ var general = [
       description: "Sidebar threads with no activity for this long settle automatically.",
       daysTitle: "Days of inactivity before auto-settle",
       daysDescription: "Any new activity un-settles a thread automatically.", min: 1, max: 90 },
+    { key: "sidebarAutoSettleKeepPullRequests", kind: "switch", title: "Keep threads with a PR", requires: "threadAutoSettlement",
+      shownWith: "sidebarAutoSettleAfterDays",
+      description: "Inactivity does not settle a thread that links a pull request. Its merge or close still can." },
     { key: "sidebarShowSettledPluginThreads", kind: "switch", title: "Show plugin threads in Settled",
       description: "List settled threads a plugin started, such as code reviews. Search and the plugin's page find them either way." },
     { key: "sidebarWorkingShelfEnabled", kind: "switch", title: "Working section",

@@ -9,7 +9,9 @@ defmodule HalC2.StorePropTest do
   search the indexed messages, hold an append up at a store too slow to take it (it
   waits, however long, and lands once), store a thread with no stream to index it
   (`HalC2.Search.storing_thread/2`, whose write may fail), and restart the store, which
-  must lose nothing it acknowledged. `HalC2.StoreParallelPropTest` runs the same model with concurrent
+  must lose nothing it acknowledged. The time the store reports busy (`Store.busy_ms/0`)
+  never goes back, never grows faster than the clock, and counts a write the store is
+  still in, read while a write is held in it. `HalC2.StoreParallelPropTest` runs the same model with concurrent
   appenders and readers, and `HalC2.StoreRestartPropTest` with concurrent writers and
   restarts, both with every write counted slow, so each waits the way a write to a
   slow store does.
@@ -65,7 +67,8 @@ defmodule HalC2.StorePropTest do
       imported: %{},
       unfolded: %{},
       clock: 0,
-      store_id: nil
+      store_id: nil,
+      busy: nil
     }
 
   def command(state), do: commands_for(state, :sequential)
@@ -119,6 +122,8 @@ defmodule HalC2.StorePropTest do
         if(mode == :sequential,
           do: [
             {1, {:call, __MODULE__, :restart, []}},
+            {1, {:call, __MODULE__, :busy, []}},
+            {1, {:call, __MODULE__, :held_busy, [batches(state), at()]}},
             {1, {:call, __MODULE__, :stalled_append, [batches(state), at()]}},
             {1, {:call, __MODULE__, :locked_append, [batches(state), at()]}},
             {1, {:call, __MODULE__, :briefly_locked_append, [batches(state), at()]}},
@@ -258,6 +263,12 @@ defmodule HalC2.StorePropTest do
   def next_state(state, result, {:call, mod, call, args})
       when call in [:stalled_append, :briefly_locked_append],
       do: next_state(state, result, {:call, mod, :append, args})
+
+  # The busy time read last, held opaquely: the result of `busy/0` or `held_busy/2`.
+  def next_state(state, result, {:call, _, :busy, []}), do: %{state | busy: result}
+
+  def next_state(state, result, {:call, mod, :held_busy, args}),
+    do: %{next_state(state, result, {:call, mod, :append, args}) | busy: result}
 
   def next_state(state, _result, {:call, _, :append, [batches, at]}) do
     Enum.reduce(batches, state, fn {kind, id, changes}, state ->
@@ -422,6 +433,16 @@ defmodule HalC2.StorePropTest do
 
   def postcondition(state, {:call, mod, :stalled_append, args}, result),
     do: postcondition(state, {:call, mod, :append, args}, result)
+
+  def postcondition(state, {:call, _, :busy, []}, read), do: busy_since?(state.busy, read)
+
+  # Read while the store was in the write, the busy time has the write's time so far.
+  def postcondition(state, {:call, mod, :held_busy, args}, {result, held_at, read}) do
+    {read_from, busy, _} = read
+
+    postcondition(state, {:call, mod, :append, args}, result) and
+      busy_since?(state.busy, read) and busy - busy_of(state.busy) >= read_from - held_at
+  end
 
   def postcondition(state, {:call, _, :append, [batches, _]}, result) do
     written = batches |> Enum.map(fn {_, _, changes} -> length(changes) end) |> Enum.sum()
@@ -616,7 +637,66 @@ defmodule HalC2.StorePropTest do
   defp created_at(n, stream_id, message_id),
     do: "2026-01-01T00:00:" <> String.pad_leading("#{n}", 8, "0") <> stream_id <> message_id
 
+  # The busy time never goes back, and grows no faster than the clock between the two
+  # reads: by no more than from the start of the last read to the end of this one.
+  defp busy_since?(last, {_, busy, read_to}) do
+    case last_read(last) do
+      nil -> busy >= 0
+      {last_from, last_busy, _} -> busy >= last_busy and busy - last_busy <= read_to - last_from
+    end
+  end
+
+  defp busy_of(last), do: with({_, busy, _} <- last_read(last), do: busy, else: (nil -> 0))
+
+  defp last_read({_result, _held_at, {_, _, _} = read}), do: read
+  defp last_read(read), do: read
+
   # --- system under test --------------------------------------------------------
+
+  # The store's busy time, with the clock read before and after it.
+  def busy do
+    from = System.monotonic_time(:millisecond)
+    busy = Store.busy_ms()
+    {from, busy, System.monotonic_time(:millisecond)}
+  end
+
+  # An append the store holds (its hook waits) while the busy time is read; answers the
+  # append's result, when the store reached the hook, and the read. An append of no
+  # changes has nothing to hold: it is read after.
+  def held_busy(batches, at) do
+    if Enum.all?(batches, fn {_, _, changes} -> changes == [] end) do
+      result = append(batches, at)
+      {from, _, _} = read = busy()
+      {result, from, read}
+    else
+      held_busy(batches, at, self())
+    end
+  end
+
+  defp held_busy(batches, at, test) do
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_append, [test]})
+    writer = Task.async(fn -> append(batches, at) end)
+
+    {store, held_at} =
+      receive do
+        {:holding, store, held_at} -> {store, held_at}
+      end
+
+    Application.delete_env(:hal_c2, :store_hook)
+    read = busy()
+    send(store, :go)
+    {Task.await(writer, :infinity), held_at, read}
+  after
+    Application.delete_env(:hal_c2, :store_hook)
+  end
+
+  # The store hook (`HalC2.Store`): holds the first change of the append, once.
+  def hold_append(test, :append_change, _stream) do
+    send(test, {:holding, self(), System.monotonic_time(:millisecond)})
+    receive do: (:go -> :ok)
+  end
+
+  def hold_append(_test, _stage, _stream), do: :ok
 
   def append(batches, at), do: Store.append(Store, batches, at)
 

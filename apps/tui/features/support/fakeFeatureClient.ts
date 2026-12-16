@@ -6,6 +6,9 @@ import {
   type GitActionProgressEvent,
   type GitStackedAction,
   type PreviewSessionSnapshot,
+  type PullRequestActionInput,
+  type PullRequestDetail,
+  type PullRequestListEntry,
   type ProviderInstanceMutation,
   type ServerProvider,
   type ServerSettings,
@@ -34,6 +37,7 @@ export interface FakeServer {
   worktrees: Array<{ path: string; refName: string }>;
   /** The diff against a base, by `<baseRef>:all` or `<baseRef>:no-whitespace`. */
   readonly reviewDiffs: Map<string, string>;
+  readonly pullRequestActions: FakePullRequestActions;
   /** Pull requests on the provider, found by number from any reference. */
   pullRequests: Array<{
     number: number;
@@ -43,6 +47,28 @@ export interface FakeServer {
     headBranch: string;
     state: "open" | "closed" | "merged";
   }>;
+}
+
+/**
+ * The host's side of one pull request's actions. The MC proves what the host allows and how it
+ * words a refusal; this plays that back so the client's part (what it offers, what it sends,
+ * what it tells the user) can be checked.
+ */
+export interface FakePullRequestActions {
+  entry: PullRequestListEntry | null;
+  detail: PullRequestDetail | null;
+  /** The actions the host reports for the viewer. */
+  viewerActions: string[];
+  /** Maintainer edits as the host holds them now; null where it offers no choice. */
+  maintainerEdits: boolean | null;
+  /** What the next read of the pull request shows, once, as a page loaded earlier saw it. */
+  staleMaintainerEdits: boolean | null;
+  /** What the next listing could not read: a project's error, as the host words it. */
+  listErrors: Array<{ projectTitle: string; message: string }>;
+  /** The host's refusal of the next write, worded as the host words it. */
+  refuse: string | null;
+  /** Every action the client sent. */
+  readonly ran: PullRequestActionInput[];
 }
 
 /** The fake's shell, which project changes rewrite and push like the MC does. */
@@ -108,6 +134,16 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     previews: [],
     worktrees: [],
     pullRequests: [],
+    pullRequestActions: {
+      entry: null,
+      detail: null,
+      viewerActions: [],
+      maintainerEdits: null,
+      staleMaintainerEdits: null,
+      listErrors: [],
+      refuse: null,
+      ran: [],
+    },
     reviewDiffs: new Map(),
   };
   let previewCount = 0;
@@ -163,6 +199,58 @@ export function fakeFeatureClient(shell: FakeShellPort): {
           input.mode === "worktree" ? `${input.cwd}-worktrees/pr-${found.number}` : null,
         isOnPullRequestHead: true,
       } as never;
+    },
+    listPullRequests: async () => {
+      const { entry, listErrors } = server.pullRequestActions;
+      return {
+        entries: entry ? [entry] : [],
+        errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
+        providers: [],
+      };
+    },
+    pullRequestDetail: async () => {
+      const world = server.pullRequestActions;
+      if (!world.detail) throw new Error("no such pull request");
+      const shown = world.staleMaintainerEdits ?? world.maintainerEdits;
+      world.staleMaintainerEdits = null;
+      const edits = world.maintainerEdits === null ? null : shown;
+      return {
+        ...world.detail,
+        viewerPermissions: {
+          ...world.detail.viewerPermissions,
+          actions: [
+            ...world.viewerActions,
+            ...(edits === null ? [] : [edits ? "stop-maintainer-edits" : "allow-maintainer-edits"]),
+          ],
+        },
+        ...(edits === null
+          ? {}
+          : {
+              maintainerEdits: {
+                allowed: edits,
+                notice:
+                  "Letting maintainers edit the branch also gives the branch's workflows access to the repository's secrets.",
+              },
+            }),
+      } as PullRequestDetail;
+    },
+    runPullRequestAction: async (input) => {
+      const world = server.pullRequestActions;
+      world.ran.push(input);
+      const refusal = (detail: string) =>
+        Object.assign(new Error(`Pull request operation runAction failed: ${detail}`), { detail });
+      if (world.refuse) throw refusal(world.refuse);
+      if (input.action === "allow-maintainer-edits" || input.action === "stop-maintainer-edits") {
+        const allow = input.action === "allow-maintainer-edits";
+        if (world.maintainerEdits === allow) {
+          throw refusal(
+            allow
+              ? "Maintainers can already edit this branch."
+              : "Maintainers already can't edit this branch.",
+          );
+        }
+        world.maintainerEdits = allow;
+      }
     },
     publishRepository: async (input) => {
       const remoteUrl = `git@github.com:${input.repository}.git`;

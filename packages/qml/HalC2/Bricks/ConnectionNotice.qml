@@ -91,17 +91,20 @@ Item {
     // The shell's own notice on screen, which the bricks stand down for.
     readonly property bool shells: rank < 0 && onScreen && fits
     property bool counted: false
-    // A brick's place that is the best on screen: the shell shows none of
-    // its own, and the window's place is no other or one ranked after it.
-    readonly property bool wanted: {
-        const place = shellWindow?.connectionPlace ?? null;
-        return rank >= 0 && shellWindow !== null && shellWindow.shellConnectionNotices === 0 && onScreen && fits && (place === null || place === notice || place.rank > rank);
-    }
+    // A brick's place that could show the window's connection: on screen with
+    // room for the chip. Only the notice's own surroundings decide it, never
+    // which place the window chose, so choosing cannot change it.
+    readonly property bool wanted: rank >= 0 && shellWindow !== null && onScreen && fits
+    // Whether the window chose this place (`claim` writes the choice).
     readonly property bool placed: rank < 0 || (shellWindow !== null && shellWindow.connectionPlace === notice)
     onShellsChanged: claim()
     onWantedChanged: claim()
     onShellWindowChanged: claim()
+    // Set once it is going: a place going away tells the others to claim, and
+    // one already gone must not take it back.
+    property bool dying: false
     Component.onDestruction: {
+        dying = true;
         if (!shellWindow)
             return;
         if (counted)
@@ -110,17 +113,32 @@ Item {
             shellWindow.connectionPlace = null;
     }
 
+    // Count the shell's own notice, and take or give up the window's place:
+    // taken when this place is `wanted`, the shell shows none of its own, and
+    // the place held is no other or one ranked after this. Run again when the
+    // window's place or count changes, so the next place takes over.
     function claim() {
-        if (!shellWindow)
+        if (!shellWindow || dying)
             return;
         if (shells !== counted) {
-            shellWindow.shellConnectionNotices += shells ? 1 : -1;
+            // Marked first: the count's change runs `claim` again.
             counted = shells;
+            shellWindow.shellConnectionNotices += shells ? 1 : -1;
         }
-        if (wanted)
+        const place = shellWindow.connectionPlace;
+        if (wanted && shellWindow.shellConnectionNotices === 0 && (place === null || place === notice || place.rank > rank))
             shellWindow.connectionPlace = notice;
-        else if (shellWindow.connectionPlace === notice)
+        else if (place === notice)
             shellWindow.connectionPlace = null;
+    }
+    Connections {
+        target: notice.shellWindow
+        function onConnectionPlaceChanged() {
+            notice.claim();
+        }
+        function onShellConnectionNoticesChanged() {
+            notice.claim();
+        }
     }
 
     // The chip's word.

@@ -142,6 +142,21 @@ Feature: Acting on a pull request
       | merge  |
       | rebase |
 
+  # The merge and update methods are optional on the wire: a host that names none for an action it
+  # offers is asked with no method and uses its own default; the terminal opens no empty picker.
+  @tui
+  Scenario Outline: An action the host offers without naming its methods runs with the host's default
+    Given pull request 42 is behind its base
+    And the host names no <methods> for pull request 42
+    When the user chooses "<choice>" from the actions of pull request 42
+    Then the host is asked to <action> pull request 42 with no method
+    And the user is told "<told>"
+
+    Examples:
+      | methods        | choice             | action        | told                           |
+      | update methods | Update the branch… | update-branch | Updated the branch of #42.     |
+      | merge methods  | Merge…             | merge         | Merged #42.                    |
+
   @mc
   Scenario: Arranging auto-merge
     Given pull request 42 has pending checks
@@ -178,8 +193,23 @@ Feature: Acting on a pull request
     Given pull request 42 comes from a fork and its workflows wait for approval
     When the user approves its workflows
     Then the workflows start
+  # The terminal lists a project's pull requests from its palette; a project the host could not read
+  # is said so in the host's words, never shown as a project with nothing open.
+  @tui
+  Scenario: A project the host could not read is not taken for one with nothing open
+    Given "acme/shop" cannot be read, the host saying "gh auth login is required."
+    When the user lists the pull requests
+    Then the user is told "shop could not be read: gh auth login is required."
+    And the user is not told there are no open pull requests
+
+  @tui
+  Scenario: A project with nothing open says so
+    Given "acme/shop" has no open pull requests
+    When the user lists the pull requests
+    Then the user is told "No open pull requests."
+
   # Upstream #25588: the author of a fork's pull request can allow or stop maintainer edits from its actions.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The author lets maintainers edit their pull request's branch, or stops them
     Given the user opened pull request 42 from their fork of "acme/shop"
     And maintainer edits are <before>
@@ -193,14 +223,14 @@ Feature: Acting on a pull request
       | on      | stops  | can no longer |
 
   # Upstream #25588: the choice is hidden where GitHub does not offer it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Maintainer edits are not offered where GitHub does not allow them
     Given pull request 42 comes from a branch of "acme/shop" itself
     When the user looks at its actions
     Then allowing edits from maintainers is not offered
 
   # Upstream #25588: the choice offered follows the state now; a stale page is told what holds.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: A maintainer-edit change that already holds is answered with the state
     Given the user opened pull request 42 from their fork of "acme/shop"
     And maintainer edits are <state>
@@ -242,7 +272,7 @@ Feature: Acting on a pull request
       | the fork or the target project is private             |
 
   # Upstream #25588: a failed save puts the previous choice back.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A failed change to maintainer edits keeps the previous choice
     Given maintainer edits are off for pull request 42
     And GitHub refuses the change

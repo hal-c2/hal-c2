@@ -646,7 +646,8 @@ defmodule HalC2.Steps.Flows.Flows do
     turn(context, name, true)
   end
 
-  step ~r/^the user turns "(?<name>[^"]+)" (?<state>on|off)$/,
+  # "Keep threads with a PR" is a setting (settings/general_steps.exs), not a flow.
+  step ~r/^the user turns "(?!Keep threads with a PR")(?<name>[^"]+)" (?<state>on|off)$/,
        %{args: [name, state]} = context do
     turn(context, name, state == "on")
   end

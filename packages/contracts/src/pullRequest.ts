@@ -98,6 +98,13 @@ export const PullRequestAction = Schema.Literals([
   "revert",
   /** Allow Actions workflows from a fork pull request to begin running. */
   "approve-workflows",
+  /**
+   * The author of a pull request from a fork lets maintainers push to its branch, or stops them.
+   * Which of the two a viewer is offered follows the state now, so a stale request is answered
+   * with that state rather than with a lack of rights.
+   */
+  "allow-maintainer-edits",
+  "stop-maintainer-edits",
 ]);
 export type PullRequestAction = typeof PullRequestAction.Type;
 
@@ -886,6 +893,13 @@ export const PullRequestDetail = Schema.Struct({
   autoMergeMethod: Schema.optional(PullRequestMergeMethod),
   /** GitHub Actions runs on this head commit that are waiting for a maintainer's approval. */
   workflowApprovalsRequired: Schema.optional(NonNegativeInt),
+  /**
+   * Whether maintainers may push to the branch, and what allowing it costs. Present only for the
+   * author of an open pull request from a fork, where the host offers the choice at all.
+   */
+  maintainerEdits: Schema.optional(
+    Schema.Struct({ allowed: Schema.Boolean, notice: TrimmedNonEmptyString }),
+  ),
 });
 export type PullRequestDetail = typeof PullRequestDetail.Type;
 

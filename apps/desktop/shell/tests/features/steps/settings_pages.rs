@@ -10,6 +10,8 @@ use serde_json::{Map, Value, json};
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::settings::FakeConfig;
+use crate::steps::settings_rows::{general_page, page_item, turn_row};
+use crate::steps::settings_scoped_rows::{announce_here, held, listed};
 use crate::world::World;
 
 /// The rows the scenarios name, and a value off each one's default.
@@ -33,6 +35,8 @@ const ROWS: &str = "(project grouping|auto-settle on merge|contrast|glass opacit
 diff colors|composer context|panel animations|font smoothing|word wrapping|the interface font)";
 
 const SETTLE_DAYS: &str = "sidebarAutoSettleAfterDays";
+const KEEP: &str = "sidebarAutoSettleKeepPullRequests";
+const KEEP_PROJECT: &str = "Checkout";
 
 fn settings(world: &World) -> Settings {
     Settings::of(world.engine())
@@ -121,6 +125,33 @@ fn open_section(world: &mut World, section: &str) -> Outcome {
     world.wait_for_with(
         move |w| text(at(&w.state("route"), "section")) == section,
         |w| format!("the route is {}", show(&w.state("route"))),
+    )
+}
+
+/// Settings → General on screen with this MC settling threads, its inactive
+/// settling row listed: the rows shown with it are judged against a page
+/// that shows the settling rows.
+fn settling_page(world: &mut World) -> Outcome {
+    announce_here(world, json!({"threadAutoSettlement": true}))?;
+    let page = general_page(world)?;
+    world.wait_for_with(
+        move |w| listed(w, page, SETTLE_DAYS),
+        |w| format!("the inactive settling row; {}", describe(w, SETTLE_DAYS)),
+    )
+}
+
+fn keep_shown(world: &mut World, shown: bool) -> Outcome {
+    settling_page(world)?;
+    let page = general_page(world)?;
+    world.wait_for_with(
+        move |w| listed(w, page, KEEP) == shown,
+        move |w| {
+            format!(
+                "\"Keep threads with a PR\" {}; {}",
+                if shown { "shown" } else { "hidden" },
+                describe(w, SETTLE_DAYS)
+            )
+        },
     )
 }
 
@@ -221,5 +252,76 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("the user can change the number of days", |world, _, _| {
         set(world, SETTLE_DAYS, json!(7))
+    });
+
+    // "Keep threads with a PR", listed under inactive settling while it is on.
+    steps.step("\"Keep threads with a PR\" is not shown", |world, _, _| {
+        keep_shown(world, false)
+    });
+    steps.step("the user turns inactive settling on", |world, _, _| {
+        settling_page(world)?;
+        let page = general_page(world)?;
+        let control = page_item(world, &format!("settingsRow:{SETTLE_DAYS}"), "control")?;
+        let (x, y) = page.at(world, control, 0.5, 0.5)?;
+        world.click_at(x, y)?;
+        world.wait_for_with(
+            |w| !setting(w, SETTLE_DAYS).is_null(),
+            |w| describe(w, SETTLE_DAYS),
+        )
+    });
+    steps.step(
+        "\"Keep threads with a PR\" is shown and off",
+        |world, _, _| {
+            keep_shown(world, true)?;
+            let control = page_item(world, &format!("settingsRow:{KEEP}"), "control")?;
+            let page = general_page(world)?;
+            let ok = setting(world, KEEP) == json!(false) && !page.flag(world, control, "checked");
+            expect!(ok, "{}", describe(world, KEEP));
+            Ok(())
+        },
+    );
+    // Scoped to a project, the switch keeps the project's own value and
+    // leaves the environment's alone.
+    steps.step("a project can override it", |world, _, _| {
+        let row = json!({"id": KEEP_PROJECT, "title": KEEP_PROJECT,
+                         "workspaceRoot": format!("/work/{KEEP_PROJECT}"), "scripts": []});
+        world.mc.projects.insert(KEEP_PROJECT.into(), row.clone());
+        world.mc.send_row_of(KEEP_PROJECT, &row, "project");
+        world.sync()?;
+        let find = |w: &World| {
+            w.state("settingsScope")["projects"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["title"] == KEEP_PROJECT))
+                .map(|row| text(&row["key"]))
+                .filter(|key| !key.is_empty())
+        };
+        world.wait_for_with(
+            |w| find(w).is_some(),
+            |w| {
+                format!(
+                    "{KEEP_PROJECT} in the scope; it is {}",
+                    show(&w.state("settingsScope"))
+                )
+            },
+        )?;
+        let key = find(world).unwrap_or_default();
+        world.dispatch("settingsScope.project", json!({"key": key}))?;
+        world.wait_for_with(
+            |w| w.state("settingsScope")["kind"] == "project",
+            |w| {
+                format!(
+                    "the project scope; it is {}",
+                    show(&w.state("settingsScope"))
+                )
+            },
+        )?;
+        keep_shown(world, true)?;
+        turn_row(world, KEEP, true)?;
+        world.wait_for_with(
+            |w| held(w, "projectSettingsOverrides")[KEEP_PROJECT][KEEP] == json!(true),
+            |w| describe(w, KEEP),
+        )?;
+        expect!(held(world, KEEP).is_null(), "{}", describe(world, KEEP));
+        Ok(())
     });
 }

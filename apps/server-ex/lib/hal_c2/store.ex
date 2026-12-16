@@ -322,6 +322,86 @@ defmodule HalC2.Store do
 
   defp slow_write, do: Application.get_env(:hal_c2, :store_slow_write_ms, @slow_write)
 
+  @doc """
+  The milliseconds the store registered as `name` has spent on calls and casts since it
+  first started, the one in hand included; 0 for a store that never ran. Two readings
+  give the store's share of the time between them, which a caller waiting on a process
+  that may itself wait on the store does not count against its own budget
+  (`HalC2.RuntimeStop`).
+  """
+  @spec busy_ms(atom) :: non_neg_integer
+  def busy_ms(name \\ __MODULE__) do
+    case :persistent_term.get({__MODULE__, :busy, name}, nil) do
+      nil -> 0
+      busy -> busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0)
+    end
+  end
+
+  @doc false
+  # The busy time from the clock's value (`get`) and the time (`now`). The clock is one
+  # number, so a reader never sees half of a call's bookkeeping: the total between
+  # calls, and `total - since` (below 0, as `since` exceeds every total before it) while
+  # a call is in hand. A value the same on both sides of `now` was in place at `now`, so
+  # a call in hand then was still running and is counted up to `now`, not past its end
+  # (a call ending between one read and `now`) nor short of `total` (one starting
+  # between `now` and the read). A call ending and the next starting within the same
+  # millisecond leave the same value, and `value + now` is right for that too.
+  @spec busy_reading((-> integer), (-> integer)) :: non_neg_integer
+  def busy_reading(get, now) do
+    value = get.()
+    at = now.()
+
+    case get.() do
+      ^value when value < 0 -> value + at
+      ^value -> value
+      _ -> busy_reading(get, now)
+    end
+  end
+
+  # The registered store's busy clock, made once and kept across restarts so readings
+  # stay monotonic; a restart counts the call it died in up to the restart.
+  defp busy_clock do
+    case Process.info(self(), :registered_name) do
+      {:registered_name, name} ->
+        key = {__MODULE__, :busy, name}
+
+        busy =
+          with nil <- :persistent_term.get(key, nil) do
+            busy = :atomics.new(1, signed: true)
+            HalC2.PersistentTerm.put(key, busy)
+            busy
+          end
+
+        if :atomics.get(busy, 1) < 0, do: :atomics.add(busy, 1, clock())
+        busy
+
+      _ ->
+        nil
+    end
+  end
+
+  defp busy(work) do
+    case Process.get(:busy_clock) do
+      nil ->
+        work.()
+
+      busy ->
+        :atomics.sub(busy, 1, clock())
+
+        try do
+          work.()
+        after
+          :atomics.add(busy, 1, clock())
+        end
+    end
+  end
+
+  # Milliseconds since the VM started, from 1, so a call's start exceeds every busy total before it.
+  defp clock,
+    do:
+      System.monotonic_time(:millisecond) -
+        System.convert_time_unit(:erlang.system_info(:start_time), :native, :millisecond) + 1
+
   @doc "Every stored sidebar row as `{stream_id, kind, row}`."
   @spec list_shell(String.t()) :: [{String.t(), String.t(), map}]
   def list_shell(path) do
@@ -875,6 +955,7 @@ defmodule HalC2.Store do
     Process.flag(:trap_exit, true)
     # First, so a reader that finds this store by name finds its path too.
     HalC2.PersistentTerm.put(path_key(self()), path)
+    Process.put(:busy_clock, busy_clock())
     File.mkdir_p!(Path.dirname(path))
     {:ok, db} = Sqlite3.open(path)
 
@@ -1144,18 +1225,22 @@ defmodule HalC2.Store do
     end
   end
 
+  # Every call is timed into `busy_ms/1`, the one way a caller can tell the
+  # store's share of a wait from the rest of it (`HalC2.RuntimeStop`).
   @impl true
-  def handle_call({:append, batches, at}, from, state),
-    do: handle_call({:append, batches, at, nil}, from, state)
+  def handle_call(request, from, state), do: busy(fn -> handle_write(request, from, state) end)
 
-  def handle_call({:append, batches, at, receipt}, _from, state) do
+  defp handle_write({:append, batches, at}, from, state),
+    do: handle_write({:append, batches, at, nil}, from, state)
+
+  defp handle_write({:append, batches, at, receipt}, _from, state) do
     case begin_immediate(state.db) do
       :ok -> append_batches(state, batches, at, receipt)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call({:put_cold, stream_id, rows, reset?}, _from, state) do
+  defp handle_write({:put_cold, stream_id, rows, reset?}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
       case begin_immediate(state.db) do
         :ok ->
@@ -1175,7 +1260,7 @@ defmodule HalC2.Store do
     end)
   end
 
-  def handle_call({:put_snapshot, stream_id, seq, blob, cold}, _from, state) do
+  defp handle_write({:put_snapshot, stream_id, seq, blob, cold}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
       case begin_immediate(state.db) do
         :ok ->
@@ -1212,7 +1297,7 @@ defmodule HalC2.Store do
     end)
   end
 
-  def handle_call({:put_shell, stream_id, seq, kind, row}, _from, state) do
+  defp handle_write({:put_shell, stream_id, seq, kind, row}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
       case begin_immediate(state.db) do
         :ok ->
@@ -1237,7 +1322,7 @@ defmodule HalC2.Store do
     end)
   end
 
-  def handle_call({:drop_projections, stream_id}, _from, state) do
+  defp handle_write({:drop_projections, stream_id}, _from, state) do
     with_existing_stream(state, stream_id, fn key ->
       case begin_immediate(state.db) do
         :ok ->
@@ -1258,36 +1343,36 @@ defmodule HalC2.Store do
     end)
   end
 
-  def handle_call({:compact, ops}, _from, state) do
+  defp handle_write({:compact, ops}, _from, state) do
     case begin_immediate(state.db) do
       :ok -> compact_ops(state, ops)
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
-  def handle_call({:reclaim, pages}, _from, state) when is_integer(pages) and pages > 0 do
+  defp handle_write({:reclaim, pages}, _from, state) when is_integer(pages) and pages > 0 do
     :ok = Sqlite3.execute(state.db, "PRAGMA incremental_vacuum(#{pages})")
     {:reply, {:ok, space_of(state.db).free}, state}
   end
 
-  def handle_call(:id, _from, state), do: {:reply, read_id(state.db), state}
+  defp handle_write(:id, _from, state), do: {:reply, read_id(state.db), state}
 
-  def handle_call(:checkpoint, from, state) do
+  defp handle_write(:checkpoint, from, state) do
     send(state.checkpointer, {:checkpoint, from})
     {:noreply, state}
   end
 
-  def handle_call(:forget_untyped_messages, _from, state) do
+  defp handle_write(:forget_untyped_messages, _from, state) do
     :ok = exec(state.db, "DELETE FROM messages WHERE typed IS NULL", [])
     {:reply, :ok, state}
   end
 
-  def handle_call({:delete_meta, key}, _from, state) do
+  defp handle_write({:delete_meta, key}, _from, state) do
     :ok = exec(state.db, "DELETE FROM meta WHERE key = ?1", [key])
     {:reply, :ok, state}
   end
 
-  def handle_call({:put_receipt, key, value, provisional}, _from, state) do
+  defp handle_write({:put_receipt, key, value, provisional}, _from, state) do
     :ok =
       exec(
         state.db,
@@ -1298,14 +1383,14 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
-  def handle_call({:change_metas, changes}, _from, state) do
+  defp handle_write({:change_metas, changes}, _from, state) do
     case begin_immediate(state.db) do
       :ok -> {:reply, change_metas_in(state.db, changes), state}
       {:error, _} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:put_meta, key, value}, _from, state) do
+  defp handle_write({:put_meta, key, value}, _from, state) do
     :ok =
       exec(
         state.db,
@@ -1435,7 +1520,10 @@ defmodule HalC2.Store do
   end
 
   @impl true
-  def handle_cast({:index_messages, stream_id, messages}, state) do
+  def handle_cast({:index_messages, _, _} = request, state),
+    do: busy(fn -> index_batch(request, state) end)
+
+  defp index_batch({:index_messages, stream_id, messages}, state) do
     {:reply, result, state} =
       with_existing_stream(state, stream_id, fn key ->
         # One transaction, so a search sees a batch whole or not at all.
@@ -1511,9 +1599,11 @@ defmodule HalC2.Store do
   # `:shutdown` on the assumption that a taken call always finishes first. Only the
   # trap arrives this way: the supervisor keeps the child spec it started the store
   # with, so `child_spec/1`'s longer shutdown applies only from the next restart.
+  # The busy clock `init/1` starts is started here too, for a store from before it.
   @impl true
   def code_change(_old, state, _extra) do
     Process.flag(:trap_exit, true)
+    if Process.get(:busy_clock) == nil, do: Process.put(:busy_clock, busy_clock())
     {:ok, state}
   end
 

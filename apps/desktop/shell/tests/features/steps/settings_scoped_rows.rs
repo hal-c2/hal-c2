@@ -99,7 +99,7 @@ fn everything() -> Value {
 }
 
 /// Whether the page lists the row now (the page lays rows out as it goes).
-fn listed(world: &World, page: Brick, key: &str) -> bool {
+pub fn listed(world: &World, page: Brick, key: &str) -> bool {
     match page.find(world, &format!("settingsRow:{key}")) {
         Ok(Some(row)) => page.flag(world, row, "visible"),
         _ => false,

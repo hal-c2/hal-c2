@@ -9609,10 +9609,14 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "an agent reads the thread", context do
     context = World.create_thread(context, "Reader", "shop")
+    id = World.thread_id(context, @thread)
+    # The read finds the thread by its sidebar row, which its stream writes a debounce
+    # after launch; flushing it is the receipt that the row is there.
+    :ok = HalC2.Streams.flush_shell(id)
 
     {:ok, read} =
       World.mcp_tool(context, "Reader", "hal_c2_thread_read", %{
-        "threadId" => World.thread_id(context, @thread),
+        "threadId" => id,
         "view" => "activity"
       })
 
