@@ -167,20 +167,82 @@ defmodule HalC2.SourceControl do
 
         # Upstream #21606: a tool the machine cannot run (an Intel-only `gh` on an Apple
         # Silicon Mac without Rosetta) is there, so installing it is the wrong advice.
-        case other_processor(exe, reason) do
+        case other_processor(exe) do
           nil -> missing
           path -> Map.put(missing, "installHint", other_processor_hint(label, path))
         end
     end
   end
 
-  @cannot_run ~r/cannot execute binary file|exec format error|bad cpu type|enoexec|ebadarch/i
-
   # The path of `exe` when it was found but is built for another processor, else nil.
-  defp other_processor(exe, reason) do
-    if reason =~ @cannot_run,
-      do: System.find_executable(command(exe))
+  defp other_processor(exe) do
+    path = System.find_executable(command(exe))
+    if path && built_for_another_processor?(path), do: path
   end
+
+  @doc """
+  Whether the executable at `path` is a binary this machine's processor cannot run.
+  Decided by the file's header, not by what failing to run it said: that depends on the
+  machine (`execvp` hands a binary it cannot run to `/bin/sh`, whose complaint differs).
+  False for a script, and on a processor it does not know.
+  """
+  def built_for_another_processor?(path) do
+    with {_, _} = machine <- machine_build(),
+         {:ok, header} <- read_header(path),
+         [_ | _] = builds <- builds(header) do
+      machine not in builds
+    else
+      _ -> false
+    end
+  end
+
+  defp read_header(path) do
+    File.open(path, [:read, :binary], &IO.binread(&1, 4096))
+  end
+
+  # ELF `e_machine` and Mach-O `cputype` of this machine's processor.
+  @machine_cpus %{
+    "x86_64" => {62, 0x01000007},
+    "amd64" => {62, 0x01000007},
+    "aarch64" => {183, 0x0100000C},
+    "arm64" => {183, 0x0100000C}
+  }
+
+  # `{format, cpu}` this machine runs natively, nil when it is not one we know.
+  defp machine_build do
+    arch = :erlang.system_info(:system_architecture) |> List.to_string()
+
+    with {elf, macho} <-
+           Enum.find_value(@machine_cpus, fn {name, cpus} ->
+             String.starts_with?(arch, name) && cpus
+           end) do
+      if match?({:unix, :darwin}, :os.type()), do: {:macho, macho}, else: {:elf, elf}
+    end
+  end
+
+  # Every `{format, cpu}` an executable's header says it is built for, [] when it is not
+  # an ELF or Mach-O binary (a script, say).
+  defp builds(<<0x7F, "ELF", _class, 1, _::binary-size(12), machine::little-16, _::binary>>),
+    do: [{:elf, machine}]
+
+  defp builds(<<0x7F, "ELF", _class, 2, _::binary-size(12), machine::big-16, _::binary>>),
+    do: [{:elf, machine}]
+
+  defp builds(<<magic::little-32, cpu::little-32, _::binary>>)
+       when magic in [0xFEEDFACE, 0xFEEDFACF],
+       do: [{:macho, cpu}]
+
+  defp builds(<<magic::big-32, cpu::big-32, _::binary>>)
+       when magic in [0xFEEDFACE, 0xFEEDFACF],
+       do: [{:macho, cpu}]
+
+  defp builds(<<0xCAFEBABE::32, count::32, archs::binary>>) when count < 32 do
+    for <<cpu::32,
+          _::binary-size(16) <- binary_part(archs, 0, min(count * 20, byte_size(archs)))>>,
+        do: {:macho, cpu}
+  end
+
+  defp builds(_), do: []
 
   defp other_processor_hint(label, path),
     do:
