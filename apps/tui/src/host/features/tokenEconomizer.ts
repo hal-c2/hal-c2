@@ -451,15 +451,15 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     });
   };
 
-  // The terminal shows the threads of the MC it is connected to, so a redirect on another
-  // machine's thread says where the thread is instead of opening nothing.
+  // The terminal's list holds the threads of every member it reaches, so a redirect's thread
+  // opens wherever it lives; one missing from the list is gone, or its machine is out of reach.
   const openThread = (threadId: string) => {
     const known = kit.store.getState().shell?.threads.some((thread) => thread.id === threadId);
     if (!known) {
       kit.status(
         machine.local
           ? "That thread is no longer here."
-          : `That thread is on ${machine.label}; the terminal opens only this machine's threads.`,
+          : `That thread is not in this terminal's list: it was removed, or ${machine.label} is out of reach.`,
         "info",
       );
       return;

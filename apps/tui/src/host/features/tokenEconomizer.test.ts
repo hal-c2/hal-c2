@@ -178,7 +178,7 @@ describe("the machine picker and the redirects list", () => {
     expect(world.statuses.at(-1)).toContain("no longer here");
   });
 
-  it("says where a redirect's thread is when it is on another machine", async () => {
+  it("opens a redirect's thread on another machine, and says when it is out of reach", async () => {
     const world = setup();
     world.machines([world.local, studio]);
     world.feature.dispatch("tokenEconomizer.open", undefined);
@@ -198,7 +198,22 @@ describe("the machine picker and the redirects list", () => {
     });
     world.menus.at(-1)!.onChoose!("recent:far");
     expect(world.dispatched).toHaveLength(0);
-    expect(world.statuses.at(-1)).toContain("That thread is on studio");
+    expect(world.statuses.at(-1)).toContain("studio is out of reach");
+    // The cluster merges every member's threads into the one list, so it opens like any other.
+    world.topics.get("loopGuard")!({
+      mode: "nudge",
+      recent: [
+        {
+          runId: "r2",
+          threadId: "t1",
+          at: "2026-12-16T10:01:00Z",
+          action: "nudge",
+          reason: "stuck",
+        },
+      ],
+    });
+    world.menus.at(-1)!.onChoose!("recent:t1");
+    expect(world.dispatched).toEqual([{ action: "thread.open", payload: { key: "local:t1" } }]);
   });
 });
 
