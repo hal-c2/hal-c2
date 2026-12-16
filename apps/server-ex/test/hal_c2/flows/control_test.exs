@@ -180,12 +180,19 @@ defmodule HalC2.Flows.ControlTest do
 
       await(waiter.flow, run, &(&1["nodes"][waiter.lock]["status"] == "waiting"))
       [{pid, _}] = Registry.lookup(Flows.Registry, {:run, waiter.flow, run})
-      settled(pid)
+      # It shows the lock waiting before it parks, so it may still be on its way there.
+      hibernated(pid)
 
       for module <- [Run, Lock] do
         {^module, binary, file} = :code.get_object_code(module)
         {:module, ^module} = :code.load_binary(module, file, binary)
-        assert for(p <- Process.list(), :erlang.check_process_code(p, module), do: p) == []
+
+        old =
+          for p <- Process.list(),
+              :erlang.check_process_code(p, module),
+              do: {if(p == pid, do: {:run, p}, else: p), Process.info(p, :current_stacktrace)}
+
+        assert old == [], "Still on the old #{inspect(module)}: #{inspect(old, pretty: true)}"
         assert :code.soft_purge(module)
       end
 
@@ -698,13 +705,23 @@ defmodule HalC2.Flows.ControlTest do
       })
   end
 
-  # Once `pid` waits in its receive, with nothing left to run.
-  defp settled(pid, tries \\ 10_000) do
-    cond do
-      Process.info(pid, :status) == {:status, :waiting} -> :ok
-      tries == 0 -> flunk("the run's process did not settle")
-      true -> settled(pid, :erlang.yield() && tries - 1)
+  # Once `pid` sleeps in `:erlang.hibernate/3`, parked with an empty stack, as its
+  # scheduler reports it going out there. Being `:waiting` is not enough: a process waits
+  # inside every call or receive on its way, with that code on its stack (hal-c2#2814).
+  defp hibernated(pid) do
+    session = :trace.session_create(__MODULE__, self(), [])
+    :trace.process(session, pid, true, [:running])
+
+    # Traced first and looked at after, so a hibernation either side of the trace is seen.
+    unless Process.info(pid, :current_function) == {:current_function, {:erlang, :hibernate, 3}} do
+      receive do
+        {:trace, ^pid, :out, {:erlang, :hibernate, 3}} -> :ok
+      after
+        @wait -> flunk("The run did not park: #{inspect(Process.info(pid, :current_stacktrace))}")
+      end
     end
+
+    :trace.session_destroy(session)
   end
 
   # The run once `done?` holds for it, as the flow's stream says.
