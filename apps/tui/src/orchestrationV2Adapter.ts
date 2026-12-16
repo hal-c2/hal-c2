@@ -567,7 +567,13 @@ function itemPayload(
           data: item,
         };
       }
-      return { title: "Error", detail: item.failure.message, status: "failed", data: item };
+      // The MC titles the failures it names itself ("Turn failed to start").
+      return {
+        title: item.title?.trim() || "Error",
+        detail: item.failure.message,
+        status: "failed",
+        data: item,
+      };
     default:
       return { title: itemSummary(item), status, data: item };
   }
@@ -640,8 +646,39 @@ export interface TuiThreadExtras {
    * it, provider wakes included: it starts again on `queue.resume` or the user's next message.
    */
   readonly queueHeld?: true;
+  /**
+   * The user's Stop of a run that has not ended yet (upstream #27252 `presentRunStop`): the
+   * thread says "Stopping" until it does. `unresponsive` once the MC gave up waiting for the
+   * agent (15 s), when Force stop (`run.force-stop` of `runId`) is offered.
+   */
+  readonly runStop?: TuiRunStop;
+  /**
+   * The stopped run a Resume continues: the latest run was stopped and none is active
+   * (`message.dispatch` with `manualContinuationOfRunId`).
+   */
+  readonly resumableRunId?: string;
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
   readonly subagents?: ReadonlyArray<TuiSubagent>;
+}
+
+export interface TuiRunStop {
+  readonly runId: string;
+  readonly unresponsive: boolean;
+}
+
+/** The stop asked of a run that still works (its `run_interrupt_request`), if there is one. */
+export function runStopOf(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "turnItems">,
+): TuiRunStop | null {
+  const request = projection.turnItems.findLast(
+    (item): item is Extract<OrchestrationV2TurnItem, { type: "run_interrupt_request" }> =>
+      item.type === "run_interrupt_request" &&
+      item.runId !== null &&
+      projection.runs.some((run) => run.id === item.runId && NOTICE_RUN_WORKING.has(run.status)),
+  );
+  return request === undefined
+    ? null
+    : { runId: request.runId!, unresponsive: request.unresponsiveAt !== undefined };
 }
 
 /** One of a thread's workers, as the agents panel reads it. */
@@ -757,6 +794,12 @@ function storedNoticeActivities(
   });
 }
 
+const isActiveRun = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
+  run.status === "preparing" ||
+  run.status === "starting" ||
+  run.status === "running" ||
+  run.status === "waiting";
+
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
   const thread = projection.thread;
   const queuedRuns = new Map(
@@ -806,6 +849,7 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     listDuringActiveRun: true,
   });
   const latestRun = deriveLatestThreadRun(settled);
+  const runStop = runStopOf(projection);
   const runtime = deriveThreadRuntime(settled);
   const proposedPlans = projection.plans.flatMap((plan) => {
     if (plan.kind !== "proposed_plan") return [];
@@ -965,6 +1009,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
       : {}),
     ...([...queuedRuns.values()].some((run) => run.queueHeld === true)
       ? { queueHeld: true as const }
+      : {}),
+    ...(runStop === null ? {} : { runStop }),
+    ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
+      ? { resumableRunId: latestRun.runId as string }
       : {}),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>
       checkpoint.status === "stale"

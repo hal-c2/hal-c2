@@ -28,7 +28,7 @@ defmodule HalC2.Flows.Boot do
       HalC2.Flows.fail_cut_off(@restarted)
     else
       HalC2.Flows.fail_cut_off()
-      :persistent_term.put(@started, true)
+      HalC2.PersistentTerm.put(@started, true)
     end
 
     {:ok, :settle, :hibernate}

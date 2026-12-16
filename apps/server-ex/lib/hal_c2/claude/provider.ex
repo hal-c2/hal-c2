@@ -154,7 +154,7 @@ defmodule HalC2.Claude.Provider do
     }
 
     workspaces = :persistent_term.get(@workspaces, %{})
-    :persistent_term.put(@workspaces, Map.put(workspaces, {id, cwd}, snapshot))
+    HalC2.PersistentTerm.put(@workspaces, Map.put(workspaces, {id, cwd}, snapshot))
     HalC2.Settings.notify_providers()
     :ok
   end
@@ -632,7 +632,7 @@ defmodule HalC2.Claude.Provider do
 
       path ->
         records = :persistent_term.get(@health, %{})
-        :persistent_term.put(@health, Map.put(records, {id, path}, {:done, health}))
+        HalC2.PersistentTerm.put(@health, Map.put(records, {id, path}, {:done, health}))
         :ok
     end
   end
@@ -650,7 +650,7 @@ defmodule HalC2.Claude.Provider do
         :pending
 
       nil ->
-        :persistent_term.put(@health, Map.put(records, {id, path}, :probing))
+        HalC2.PersistentTerm.put(@health, Map.put(records, {id, path}, :probing))
 
         health =
           try do
@@ -660,7 +660,7 @@ defmodule HalC2.Claude.Provider do
           end
 
         records = :persistent_term.get(@health, %{})
-        :persistent_term.put(@health, Map.put(records, {id, path}, {:done, health}))
+        HalC2.PersistentTerm.put(@health, Map.put(records, {id, path}, {:done, health}))
         health
     end
   end
@@ -751,7 +751,7 @@ defmodule HalC2.Claude.Provider do
           end)
 
         if updated != cached do
-          :persistent_term.put(@models, updated)
+          HalC2.PersistentTerm.put(@models, updated)
           HalC2.Settings.notify_providers()
         end
       end,
@@ -802,7 +802,7 @@ defmodule HalC2.Claude.Provider do
             {:ok, reply} ->
               records = :persistent_term.get(@capabilities, %{})
 
-              :persistent_term.put(
+              HalC2.PersistentTerm.put(
                 @capabilities,
                 Map.put(records, {id, path}, {reply, System.monotonic_time(:millisecond)})
               )
@@ -1454,7 +1454,7 @@ defmodule HalC2.Claude.Provider do
             {:error, _message, version} -> version || "unknown"
           end
 
-        :persistent_term.put({__MODULE__, :version}, Map.put(versions, path, version))
+        HalC2.PersistentTerm.put({__MODULE__, :version}, Map.put(versions, path, version))
         version
     end
   rescue

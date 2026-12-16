@@ -57,7 +57,7 @@ defmodule HalC2.Editors do
         # which is itself kept for a while: expire with whichever ends first.
         if ttl > 0 do
           expires = min(now + ttl, windows_editor_expiry())
-          :persistent_term.put({__MODULE__, :available}, {expires, editors})
+          HalC2.PersistentTerm.put({__MODULE__, :available}, {expires, editors})
         end
 
         editors
@@ -154,7 +154,7 @@ defmodule HalC2.Editors do
             _ -> {nil, []}
           end
 
-        :persistent_term.put({__MODULE__, :identity}, found)
+        HalC2.PersistentTerm.put({__MODULE__, :identity}, found)
         found
 
       found ->
@@ -343,7 +343,10 @@ defmodule HalC2.Editors do
 
       _ ->
         editor = lookup(&registered_text_editor/0, nil)
-        if ttl > 0, do: :persistent_term.put({__MODULE__, :windows_editor}, {now + ttl, editor})
+
+        if ttl > 0,
+          do: HalC2.PersistentTerm.put({__MODULE__, :windows_editor}, {now + ttl, editor})
+
         editor
     end
   end

@@ -18,8 +18,9 @@ defmodule HalC2.Acp.Antigravity.Session do
   def antigravity?(instance), do: HalC2.Acp.driver(instance) == "antigravity"
 
   @doc """
-  What a turn needs before its session: `:ok`, `:logout` for `/logout` alone, or
-  `{:error, message}` for attachments Antigravity does not take.
+  What a turn needs before its session: `:ok`, or `{:error, message}` for attachments
+  Antigravity does not take. A `/logout` alone never gets here: the MC signs the
+  instance out itself (`HalC2.Orchestration`).
   """
   def check_turn(turn) do
     attachments = Map.get(turn, :attachments, [])
@@ -27,9 +28,6 @@ defmodule HalC2.Acp.Antigravity.Session do
     cond do
       not antigravity?(turn.ids.driver) ->
         :ok
-
-      attachments == [] and String.trim(turn.text || "") == "/logout" ->
-        :logout
 
       String.trim(turn.text || "") == "" and
           Enum.all?(attachments, &pasted_only?/1) ->

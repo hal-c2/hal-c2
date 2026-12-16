@@ -8,7 +8,8 @@ defmodule HalC2.ProviderAuthPropTest do
   anyone's and ends the flow and its ownership. After every step each viewer is
   shown the state whole if the flow is theirs or no one's, and otherwise without its
   id, address, interaction or expiry, and as "in progress in another client" while
-  it runs.
+  it runs. Meanwhile it, and every instance sharing its login, is changing
+  (`changing?/1`).
   """
 
   use ExUnit.Case, async: false
@@ -19,6 +20,7 @@ defmodule HalC2.ProviderAuthPropTest do
 
   @moduletag timeout: :infinity
   @instance "grok"
+  @sharing "cursor"
   @owners [ProviderAuth.owner(nil, :"mc-a@host"), ProviderAuth.owner(nil, :"mc-b@host"), nil]
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
@@ -37,6 +39,9 @@ defmodule HalC2.ProviderAuthPropTest do
     end
 
     def logout(_instance, _session), do: :persistent_term.get({__MODULE__, :logout})
+
+    # Every instance signs in with one saved login.
+    def login_key(_instance), do: {"stub", "shared"}
   end
 
   property "only a sign-in's owner answers or cancels it, and others never see where it signs in",
@@ -83,8 +88,15 @@ defmodule HalC2.ProviderAuthPropTest do
     {reply, next} = expect(state, call)
 
     result == reply and auth["phase"] == next.phase and auth["_owner"] == next.owner and
-      Enum.all?(@owners, &shown?(auth, next, &1))
+      Enum.all?(@owners, &shown?(auth, next, &1)) and changing?(next)
   end
+
+  # The instance's sign-in, and that of one sharing its login, is changing (no turn
+  # starts on either) exactly while a flow runs: a sign-out is over once its call returns.
+  defp changing?(next),
+    do:
+      ProviderAuth.changing?(@instance) == next.flow and
+        ProviderAuth.changing?(@sharing) == next.flow
 
   # What the call answers and the model after it.
   defp expect(%{flow: true} = state, {:call, _, :start, [o]}),

@@ -71,10 +71,23 @@ defmodule HalC2.Codex.Installation do
   @connection "Check your internet connection"
   # Launchers that dispatch by their own name to a Codex they install elsewhere.
   @launchers ~w(volta-shim mise aqua-proxy)
+  # Tests name a `codex` that is not there (config/test.exs), so none runs this machine's.
+  @default_command Application.compile_env(
+                     :hal_c2,
+                     :codex_default_command,
+                     ["codex", "app-server"]
+                   )
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   # --- which Codex runs --------------------------------------------------------------
+
+  @doc """
+  The command an instance with no `binaryPath` runs: `:codex_command` when set, else
+  `codex app-server` on the PATH.
+  """
+  @spec default_command() :: [String.t()]
+  def default_command, do: Application.get_env(:hal_c2, :codex_command) || @default_command
 
   @doc """
   The command instance `instance` runs Codex with: `default` (`codex app-server`
@@ -82,7 +95,7 @@ defmodule HalC2.Codex.Installation do
   Codex in place of a PATH `codex` that lacks its Code Mode host.
   """
   def command(instance, default \\ nil) do
-    default = default || Application.get_env(:hal_c2, :codex_command, ["codex", "app-server"])
+    default = default || default_command()
     cmd = HalC2.Settings.instance_command(instance, default)
 
     if HalC2.Settings.instance_setting(instance, "binaryPath") == nil,
@@ -343,7 +356,7 @@ defmodule HalC2.Codex.Installation do
     }
 
     # A raised pin reaches an installation in use: update it in the background.
-    default = Application.get_env(:hal_c2, :codex_command, ["codex", "app-server"])
+    default = default_command()
 
     if release && installed && older?(installed, release.version) && managed?(hd(pick(default))),
       do: send(self(), :update)

@@ -25,6 +25,7 @@ defmodule HalC2.Orchestration do
   # How long a restart waits for the run it interrupted to end (`await_restart/3`).
   @restart_end_ms 30_000
   @active_statuses ~w(preparing starting running waiting)
+  @not_interruptible "This run is not interruptible: it has already failed."
 
   # The built-in runtimes' registries, in the order a release visits them. One
   # list for stopping, releasing and checking: a registry missed by the check
@@ -289,6 +290,39 @@ defmodule HalC2.Orchestration do
   # Imported history's messages have `import:` ids, so a new one never overwrites them.
   def dispatch(%{"type" => "message.dispatch", "messageId" => "import:" <> _ = id}),
     do: {:error, "Message id '#{id}' uses the reserved imported-session namespace."}
+
+  # Resume on a stopped run (`manualContinuationOfRunId`, Upstream #36526) continues it
+  # without a new message from the user. A request its provider never accepted (no
+  # provider turn began for it, nor for the runs resuming it) is sent again, shown as
+  # the thread resuming. The MC's providers have no native continuation of a turn they
+  # did take, so that is refused, saying to send a message, and nothing is added.
+  def dispatch(%{"type" => "message.dispatch", "manualContinuationOfRunId" => run_id} = command)
+      when is_binary(run_id) do
+    state = HalC2.Streams.state(command["threadId"])
+
+    case unsent_request(state, run_id, MapSet.new()) do
+      %{} = message ->
+        command
+        |> Map.merge(Map.take(message, ~w(text attachments context)))
+        |> Map.put("notification", %{
+          "source" => %{"kind" => "system"},
+          "outcome" => "updated",
+          "summary" => "Resumed thread"
+        })
+        |> Map.put("resumedRunId", run_id)
+        |> Map.delete("manualContinuationOfRunId")
+        |> dispatch()
+
+      :unknown ->
+        {:error, "Run #{run_id} is not in this thread."}
+
+      :active ->
+        {:error, "Run #{run_id} has not stopped."}
+
+      :accepted ->
+        {:error, "This provider cannot resume without a new message. Send a message to continue."}
+    end
+  end
 
   def dispatch(%{"type" => "message.dispatch", "threadId" => thread_id} = command) do
     # The message's id from here on, so what follows its send finds the message.
@@ -555,7 +589,59 @@ defmodule HalC2.Orchestration do
            do: :ok,
            else: interrupted
 
-      with :ok <- interrupted, do: {:ok, %{"sequence" => sequence(thread_id)}}
+      with :ok <- interrupted do
+        if target_active?, do: watch_stop(thread_id, target)
+        {:ok, %{"sequence" => sequence(thread_id)}}
+      end
+    end
+  end
+
+  # The user's Force stop of a run its agent does not stop for (upstream #27252): the
+  # thread's own agent goes at once, its runtimes killed and its programs with SIGKILL
+  # (`HalC2.Subprocess.kill_thread/2`), which a frozen or throttled process cannot
+  # ignore, and the run ends interrupted, "Force stopped by user". The next message
+  # starts a fresh session. The kill comes before the end, so nothing queued can start
+  # on the session being killed (upstream #31038). The user's alone: HAL-C2's agent
+  # tools never offer it.
+  def dispatch(
+        %{"type" => "run.force-stop", "threadId" => thread_id, "runId" => run_id} = command
+      ) do
+    at = Entities.now()
+
+    stop =
+      command
+      |> Map.take(["threadId", "runId"])
+      |> Map.merge(%{"type" => "run.interrupt", "forcedAt" => at})
+
+    marked =
+      HalC2.Streams.transact(thread_id, :thread, fn state ->
+        case StreamState.get(state, "run")[run_id] do
+          %{"status" => status} when status in @active_statuses ->
+            {Enum.reject(stop_request(state, stop) ++ [force_mark(state, run_id, at)], &is_nil/1),
+             :ok}
+
+          _ ->
+            {[], {:error, "no running turn"}}
+        end
+      end)
+
+    with :ok <- marked do
+      # The run takes this end, whatever its killed runtime would read as (`TurnWatch`).
+      HalC2.Orchestration.TurnWatch.ending(run_id, {"interrupted", nil, at})
+      HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
+      plugin_runtime = plugin_runtime(thread_id, run_id)
+
+      programs =
+        HalC2.Subprocess.programs(thread_id) ++
+          if(plugin_runtime, do: HalC2.Subprocess.programs_under(plugin_runtime), else: [])
+
+      kill_runtimes(thread_id)
+      if plugin_runtime, do: kill_process(plugin_runtime)
+      HalC2.Subprocess.kill_thread(thread_id, programs)
+      :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil)
+      HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
+      HalC2.Orchestration.Delegation.child_stopped(thread_id)
+      {:ok, %{"sequence" => sequence(thread_id)}}
     end
   end
 
@@ -1684,6 +1770,47 @@ defmodule HalC2.Orchestration do
     :ok
   end
 
+  # Force stop: each runtime goes without running another line, so nothing it was
+  # waiting on (a call its frozen agent never answers) holds it. Returns once they are.
+  defp kill_runtimes(thread_id) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        {pid, _} <- Registry.lookup(registry, thread_id),
+        do: kill_process(pid)
+
+    :ok
+  end
+
+  defp kill_process(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      5_000 -> Process.demonitor(ref, [:flush])
+    end
+  end
+
+  # A provider plugin's own runtime for run `run_id` (`HalC2.Plugins.ProviderAdapter`):
+  # the process under the plugin's sessions supervisor that the run's driver runs in
+  # (`HalC2.Plugins.Run.session_root/1`), the built-in runtimes' included. Nil for one
+  # that also drives another thread's running turn: a shared process stays.
+  defp plugin_runtime(thread_id, run_id) do
+    drivers = HalC2.Orchestration.TurnWatch.drivers()
+
+    with {_, _, driver} <- List.keyfind(drivers, run_id, 0),
+         root when is_pid(root) <- HalC2.Plugins.Run.session_root(driver),
+         false <-
+           Enum.any?(drivers, fn {_, other, pid} ->
+             other != thread_id and HalC2.Plugins.Run.session_root(pid) == root
+           end) do
+      root
+    else
+      _ -> nil
+    end
+  end
+
   # Each runtime stops if it is idle. The thread was idle when its caller looked, but a
   # message may have started a turn since; that runtime keeps it (`:busy`).
   defp release_runtimes(thread_id), do: release_all(runtime_pids(thread_id))
@@ -1843,17 +1970,35 @@ defmodule HalC2.Orchestration do
   # Starting a turn is the provider work an accepted message set going: it is
   # recorded and run as an effect (`HalC2.Orchestration.Effects`), so a stop
   # that arrives before it can cancel it and a restart knows it was in flight.
+  # A start whose every try failed before it reached `begin_turn_now/2` (its read of
+  # the thread's state, as a locked or unreadable store fails it) fails its run
+  # rather than leave it "starting" (upstream #35013); one already ended is left be.
   defp begin_turn(thread_id, turn) do
     HalC2.WorktreeSetup.superseded(thread_id)
 
-    HalC2.Orchestration.Effects.run_now(
-      thread_id,
-      "provider-turn.start",
-      %{"runId" => turn.ids.run},
-      turn
-    )
+    case HalC2.Orchestration.Effects.run_now(
+           thread_id,
+           "provider-turn.start",
+           %{"runId" => turn.ids.run},
+           turn
+         ) do
+      # A store that refuses this end too already has it waiting in the turn watch
+      # (`start_or_hand_over/3`), which records it once the store takes it.
+      {:error, why} when why != "cancelled" ->
+        try do
+          HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+            "class" => "unknown",
+            "code" => "thread_state_unreadable",
+            "message" => "The turn could not start: #{String.slice(why, 0, 3_000)}",
+            "retryable" => true
+          })
+        rescue
+          HalC2.Streams.Unrecorded -> :ok
+        end
 
-    :ok
+      _ ->
+        :ok
+    end
   end
 
   # Every turn starts here, whatever set it going (a message, the queue, a prepared
@@ -1871,6 +2016,29 @@ defmodule HalC2.Orchestration do
 
       refusal = Map.get(turn, :refusal) ->
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", refusal)
+
+      # A bare `/logout` to a provider the MC signs in signs it out here, never
+      # reaching the agent.
+      HalC2.ProviderAuth.logout_prompt?(Map.get(turn, :sign_out)) ->
+        sign_out(thread_id, turn)
+
+      # Its session would start on a login that is going away or not there yet.
+      HalC2.ProviderAuth.changing?(turn.ids.instance) ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+          "class" => "provider_error",
+          "code" => "provider_sign_in_changing",
+          "message" => "This provider's sign-in is changing. Try again after it finishes.",
+          "retryable" => true
+        })
+
+      # An image whose file is gone would reach the provider as nothing.
+      HalC2.Attachments.unreadable?(Map.get(turn, :attachments)) ->
+        HalC2.Orchestration.TurnWriter.abandon(
+          thread_id,
+          turn.ids.run,
+          "failed",
+          HalC2.Orchestration.TurnWriter.start_failure(nil, {:refused, :attachment_unreadable})
+        )
 
       # A sandboxed thread whose driver cannot run there, or whose sandbox is gone.
       reason =
@@ -1900,6 +2068,27 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # A start whose failure the store could not record either (locked, full) is tried
+  # again (`HalC2.Orchestration.Effects`); after the last try its end waits in memory
+  # until the store takes it (`TurnWatch.unrecorded/3`), so the run leaves "starting"
+  # and the thread takes its next message once storage recovers (Upstream #14424).
+  # The end recorded is the first one tried (`TurnWatch.ending/2`).
+  defp start_or_hand_over(thread_id, turn, will_retry) do
+    begin_turn_now(thread_id, turn)
+    :ok
+  catch
+    kind, reason ->
+      unless will_retry,
+        do:
+          HalC2.Orchestration.TurnWatch.unrecorded(thread_id, turn.ids.run, %{
+            at: Entities.now(),
+            failure: start_failure(turn, kind, reason),
+            provider_turn: nil
+          })
+
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
   # The agent sandbox the turn's project asks for (`HalC2.AgentSandbox`), as
   # `turn.contain`, which the built-in runtimes launch their provider in. A provider
   # plugin with a runtime of its own cannot be contained yet, so it is refused.
@@ -1924,6 +2113,66 @@ defmodule HalC2.Orchestration do
   defp reseat(thread_id, turn) do
     wanted = if spec = Map.get(turn, :contain), do: spec.key, else: :off
     HalC2.AgentSandbox.Proxy.reseat(thread_id, wanted, fn -> release_runtimes(thread_id) end)
+  end
+
+  # A fork whose history no run has been handed yet (`Handoff.plan/6` settles it).
+  defp pending_fork?(state),
+    do:
+      state
+      |> StreamState.list("context-transfer")
+      |> Enum.any?(&(&1["type"] == "fork" and &1["status"] == "pending"))
+
+  # A bare `/compact` on a provider plugin that does not declare `compact`; the
+  # bundled providers declare theirs (`HalC2.Plugins.Bundled`).
+  defp compact_unsupported(command, driver) do
+    provider = HalC2.Plugins.declared(driver)
+    HalC2.Orchestration.Compact.unsupported(command, provider && (provider[:capabilities] || []))
+  end
+
+  # The instance a bare `/logout` signs out: the one the thread last ran on, whatever
+  # was picked since (upstream's `ProviderTurnStartService`), else the run's own.
+  defp sign_out_instance(state, ordinal, command, instance) do
+    if maintenance(command) == "/logout" do
+      last =
+        state
+        |> StreamState.list("run")
+        |> Enum.filter(&(is_binary(&1["providerInstanceId"]) and &1["ordinal"] < ordinal))
+        |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+
+      last["providerInstanceId"] || instance
+    end
+  end
+
+  # Signs the instance out and ends the run with it: completed with the sign-out as a
+  # command, or failed saying why. The thread's own session, which the sign-out leaves
+  # while its run is active, stops once the run ended.
+  defp sign_out(thread_id, turn) do
+    instance = turn.sign_out
+
+    case HalC2.ProviderAuth.logout(%{"instanceId" => instance}) do
+      {:ok, _} ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "completed", nil,
+          item:
+            {"sign-out", "command_execution",
+             %{
+               "title" => "Provider signed out",
+               "input" => "/logout",
+               "output" => "Provider signed out",
+               "exitCode" => 0
+             }}
+        )
+
+        _ = release_session(thread_id)
+        :ok
+
+      {:error, %{"detail" => detail}} ->
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+          "class" => "permission_error",
+          "code" => "provider_sign_out_failed",
+          "message" => detail,
+          "retryable" => false
+        })
+    end
   end
 
   # The failure of a bare `/compact` with no provider conversation to compact: no fork
@@ -2001,6 +2250,7 @@ defmodule HalC2.Orchestration do
     turn = refresh_provider_thread(thread_id, turn)
     # What plugins add to a new conversation, or what the one it resumes was given.
     turn = HalC2.Orchestration.RunShape.apply(thread_id, turn)
+    prepare_hook(thread_id)
 
     case restore_worktree(thread_id) do
       :ok ->
@@ -2013,10 +2263,19 @@ defmodule HalC2.Orchestration do
         # which would go on in the conversation it holds. A session that does not stop
         # (busy after all) keeps its work, and the run fails saying so.
         with :ok <- leave_conversation(thread_id, turn),
-             :ok <- reseat(thread_id, turn) do
-          :ok = leave_others(thread_id, turn)
-          :ok = start_turn(thread_id, turn)
+             :ok <- reseat(thread_id, turn),
+             :ok <- leave_others(thread_id, turn),
+             :ok <- open_and_start(thread_id, turn) do
+          :ok
         else
+          {:error, {:open_session, error}} ->
+            HalC2.Orchestration.TurnWriter.abandon(
+              thread_id,
+              turn.ids.run,
+              "failed",
+              open_failure(turn, error)
+            )
+
           {:error, why} ->
             HalC2.Orchestration.TurnWriter.abandon(
               thread_id,
@@ -2047,6 +2306,37 @@ defmodule HalC2.Orchestration do
       )
   end
 
+  # Tests fail a run's preparation here: `{module, function, args}`, called with the
+  # thread.
+  defp prepare_hook(thread_id) do
+    case Application.get_env(:hal_c2, :prepare_hook) do
+      {m, f, a} -> apply(m, f, a ++ [thread_id])
+      nil -> :ok
+    end
+  end
+
+  # The provider's runtime starting the turn: a runtime that could not be started (the
+  # provider's session refused, or crashed opening) is `{:open_session, error}`. One that
+  # stopped on the way exits, as before.
+  defp open_and_start(thread_id, turn) do
+    case start_turn(thread_id, turn) do
+      :ok -> :ok
+      other -> {:error, {:open_session, other}}
+    end
+  rescue
+    error in HalC2.Streams.Unrecorded -> reraise error, __STACKTRACE__
+    error -> {:error, {:open_session, error}}
+  end
+
+  defp open_failure(%{queued: true} = turn, error), do: start_failure(turn, :error, error)
+
+  defp open_failure(turn, _error) do
+    HalC2.Orchestration.TurnWriter.start_failure(
+      HalC2.ThreadMove.provider_name(turn.ids.instance),
+      {:open_session, nil}
+    )
+  end
+
   # A queued message whose provider could not start says why in its timeline
   # (`TurnWriter`'s queued start failure): the user was not there when it was sent.
   defp start_failure(%{queued: true} = turn, kind, reason) do
@@ -2062,8 +2352,15 @@ defmodule HalC2.Orchestration do
     )
   end
 
-  defp start_failure(_turn, _kind, _reason),
+  defp start_failure(_turn, :exit, _reason),
     do: HalC2.Orchestration.TurnWriter.start_failure(nil, :closed)
+
+  defp start_failure(_turn, :error, %HalC2.Streams.Unrecorded{}),
+    do: HalC2.Orchestration.UserFacingErrors.turn_failure(:database)
+
+  # The MC's own error getting the run ready: its text is for the log, not the run.
+  defp start_failure(_turn, _kind, _reason),
+    do: HalC2.Orchestration.UserFacingErrors.turn_failure(:preparation)
 
   # The built-in runtimes keep their conversation for as long as they run; a provider
   # plugin starts a new one for a turn with `new_conversation: true`. The session is
@@ -3586,9 +3883,17 @@ defmodule HalC2.Orchestration do
              do: instance
       end
 
-    if cannot,
-      do: {:error, HalC2.Orchestration.UserFacingErrors.capability_message(cannot, :interrupt)},
-      else: {:error, "no running turn"}
+    cond do
+      cannot ->
+        {:error, HalC2.Orchestration.UserFacingErrors.capability_message(cannot, :interrupt)}
+
+      # A failed run has nothing left to stop, whether or not it reached its provider.
+      run["status"] == "failed" ->
+        {:error, @not_interruptible}
+
+      true ->
+        {:error, "no running turn"}
+    end
   end
 
   defp dispatch_message(thread_id, command) do
@@ -3633,8 +3938,7 @@ defmodule HalC2.Orchestration do
         run = StreamState.get(HalC2.Streams.state(thread_id), "run")[args["runId"]]
 
         if payload != nil and run != nil and run["status"] in @active_statuses do
-          begin_turn_now(thread_id, payload)
-          :ok
+          start_or_hand_over(thread_id, payload, will_retry)
         else
           :ok
         end
@@ -3973,6 +4277,42 @@ defmodule HalC2.Orchestration do
     Enum.reject(requested ++ held, &is_nil/1)
   end
 
+  # A stop the agent has not acted on within `:stop_unanswered_ms` (15 s) is marked
+  # unanswered (`unresponsiveAt`): the clients say "Agent not responding to Stop" and
+  # offer Force stop. The run keeps running meanwhile: its agent may still be at work.
+  defp watch_stop(thread_id, run_id) do
+    after_ms = Application.get_env(:hal_c2, :stop_unanswered_ms, 15_000)
+    {:ok, _} = :timer.apply_after(after_ms, __MODULE__, :stop_unanswered, [thread_id, run_id])
+    :ok
+  end
+
+  @doc false
+  # `watch_stop/2`'s deadline: marks the stop of run `run_id` unanswered if the run is
+  # still active.
+  def stop_unanswered(thread_id, run_id) do
+    item_id = "turn-item:run:#{run_id}:signal:interrupt-request"
+
+    HalC2.Streams.transact(thread_id, :thread, fn state ->
+      run = StreamState.get(state, "run")[run_id]
+      request = StreamState.get(state, "turn-item")[item_id]
+
+      if run["status"] in @active_statuses and request != nil and
+           request["unresponsiveAt"] == nil,
+         do:
+           {[upsert(state, "turn-item", item_id, &Map.put(&1, "unresponsiveAt", Entities.now()))],
+            :ok},
+         else: {[], :ok}
+    end)
+  end
+
+  # A Force stop after a Stop marks the stop's request: its result says so.
+  defp force_mark(state, run_id, at) do
+    upsert(state, "turn-item", "turn-item:run:#{run_id}:signal:interrupt-request", fn
+      nil -> nil
+      request -> Map.put(request, "forcedAt", at)
+    end)
+  end
+
   defp stopped?(_thread_id, nil), do: false
 
   defp stopped?(thread_id, run_id) do
@@ -4085,6 +4425,9 @@ defmodule HalC2.Orchestration do
               # Whether the stop holds the queue (`stop_holding?/2`).
               "holdQueue" => command["holdQueue"] != false
             }
+            |> then(
+              &if(command["forcedAt"], do: Map.put(&1, "forcedAt", command["forcedAt"]), else: &1)
+            )
           )
         )
       ]
@@ -4288,8 +4631,46 @@ defmodule HalC2.Orchestration do
         "delegatedCompletion",
         "providerWake",
         "notification",
+        "resumedRunId",
         "usageLimitContinuationOfRunId"
       ])
+    )
+  end
+
+  # The request of stopped run `run_id` its provider never accepted, following the runs
+  # that resumed it back to the first (`resumedRunId` on their messages): `:accepted`
+  # once a provider turn began for one, `:unknown` for no such run.
+  defp unsent_request(state, run_id, seen) do
+    run = StreamState.get(state, "run")[run_id]
+    message = run && StreamState.get(state, "message")[run["userMessageId"]]
+
+    cond do
+      message == nil ->
+        :unknown
+
+      run["status"] in ["queued" | @active_statuses] ->
+        :active
+
+      MapSet.member?(seen, run_id) or accepted?(state, run_id) ->
+        :accepted
+
+      is_binary(message["resumedRunId"]) ->
+        unsent_request(state, message["resumedRunId"], MapSet.put(seen, run_id))
+
+      true ->
+        message
+    end
+  end
+
+  defp accepted?(state, run_id) do
+    attempts =
+      for %{"runId" => ^run_id, "id" => id} <- StreamState.list(state, "run-attempt"),
+          into: MapSet.new(),
+          do: id
+
+    Enum.any?(
+      StreamState.list(state, "provider-turn"),
+      &MapSet.member?(attempts, &1["runAttemptId"])
     )
   end
 
@@ -6145,10 +6526,7 @@ defmodule HalC2.Orchestration do
          end)
   end
 
-  defp maintenance(message) do
-    text = String.downcase(String.trim(message["text"] || ""))
-    if (message["attachments"] || []) == [] and text in ~w(/compact /logout), do: text
-  end
+  defp maintenance(message), do: HalC2.Orchestration.Compact.bare(message)
 
   # A steer or restart naming a run other than the active one (or naming one
   # when nothing runs) cannot be delivered as asked, whatever the provider. A steer
@@ -6691,7 +7069,11 @@ defmodule HalC2.Orchestration do
         if(carried_ref, do: %{"nativeThreadRef" => carried_ref})
 
     text = command["text"] || ""
-    provider_text = HalC2.ComposerContext.for_provider(text, command["context"])
+    # A bare `/compact` or `/logout`, however it is spaced or cased, reaches the
+    # provider as the command it runs.
+    provider_text =
+      maintenance(command) || HalC2.ComposerContext.for_provider(text, command["context"])
+
     attachments = provider_attachments(command["attachments"])
     # A wake sends the provider nothing (see `wake` below), and `/compact` or `/logout`
     # (or, on an ACP agent, any slash command) is a command the provider runs on its
@@ -6705,9 +7087,13 @@ defmodule HalC2.Orchestration do
     # sends: that run is handed the thread, command or not.
     wake? = command["providerWake"] == true
 
+    # A command sent with attachments is an ordinary message. A fork's first command
+    # has the history it inherited to run on, which only the handoff settles: it is
+    # not quiet either (upstream #24172).
     quiet? =
       wake? or
-        (provider_command?(provider_text, instance) and
+        (provider_command?(provider_text, instance) and attachments == [] and
+           not pending_fork?(state) and
            (get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
               (provider_thread == nil and not foreign)))
 
@@ -6954,11 +7340,16 @@ defmodule HalC2.Orchestration do
       ids: ids,
       # A run that left the queue (`start_failure/3`).
       queued: queued != nil,
-      # A bare `/compact` with nothing to compact, or a goal command the provider
-      # cannot run, fails before the provider starts (`begin_turn_now/2`).
+      # A bare `/compact` on a provider that cannot compact or with nothing to compact,
+      # or a goal command the provider cannot run, fails before the provider starts
+      # (`begin_turn_now/2`).
       command_refusal:
-        compact_refusal(state, ordinal, command, provider_thread, handoff) ||
+        compact_unsupported(command, driver) ||
+          compact_refusal(state, ordinal, command, provider_thread, handoff) ||
           goal_refusal(command, driver),
+      # A bare `/logout`: the instance it signs out, if the MC does that itself
+      # (`begin_turn_now/2`).
+      sign_out: sign_out_instance(state, ordinal, command, instance),
       # The thread's agent runs in its review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.
       sandbox: get_in(thread, ["plugin", "sandboxed"]) == true,

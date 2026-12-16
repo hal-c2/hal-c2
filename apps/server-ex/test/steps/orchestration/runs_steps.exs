@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
   alias HalC2.Steps.Plugins.Fixtures
+  alias HalC2.Orchestration.UserFacingErrors
 
   # Provider output is delivered to the thread's Codex runtime as if the (fake)
   # app-server sent it (`test/support/fake_codex.py` keeps a "wait" turn running).
@@ -1030,7 +1031,15 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
   step "the run is failed with {string}", %{args: [message]} = context do
     run = World.await_latest_run(context, context.thread, "failed")
-    assert session(context, context.thread, "codex")["lastError"] == message
+
+    # A run that never reached its provider has no session to hold the error.
+    case World.state(context, context.thread).entities["provider-session"][
+           "provider-session:codex:#{World.thread_id(context, context.thread)}"
+         ] do
+      nil -> assert run["failure"] == message
+      session -> assert session["lastError"] == message
+    end
+
     Map.put(context, :failed_run, run["id"])
   end
 
@@ -1938,8 +1947,16 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
     assert run(Map.put(context, :run, context.running))["status"] == "running"
 
-    Map.put(context, :on_choose, fn context, "Stop" ->
-      context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+    Map.put(context, :on_choose, fn
+      context, "Stop" ->
+        context |> Map.put(:stop, "Stop") |> World.command(stop_command(context))
+
+      context, "Force stop" ->
+        World.command(context, %{
+          "type" => "run.force-stop",
+          "threadId" => World.thread_id(context, context.thread),
+          "runId" => context.running
+        })
     end)
   end
 
@@ -2035,7 +2052,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
   # --- helpers -----------------------------------------------------------------------
 
   # What the thread's Stop sends for its running run.
-  defp stop_command(context),
+  @doc false
+  def stop_command(context),
     do: %{
       "type" => "run.interrupt",
       "threadId" => World.thread_id(context, context.thread),
@@ -2059,7 +2077,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     end)
   end
 
-  defp completed_run(context, thread, text) do
+  @doc false
+  def completed_run(context, thread, text) do
     context = context |> World.providers() |> Map.put(:thread, thread)
     context = World.dispatch_message(context, thread, text)
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
@@ -2132,7 +2151,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     )
   end
 
-  defp kill_app_server(context) do
+  @doc false
+  def kill_app_server(context) do
     {_, runtime} = World.codex_runtime(context, context.thread)
     os_pid = HalC2.Subprocess.os_pid(:sys.get_state(runtime.conn).sub)
     {_, 0} = System.cmd("kill", ["-9", Integer.to_string(os_pid)])
@@ -2148,7 +2168,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     cwd
   end
 
-  defp native_turn(context),
+  @doc false
+  def native_turn(context),
     do: elem(World.codex_runtime(context, context.thread), 1).turn.native_turn_id
 
   # `hal_c2_thread_interrupt` from another thread of the project, as an agent's
@@ -2306,7 +2327,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     state.entities["turn-item"]["turn-item:codex:cmd-o"]
   end
 
-  defp await_status(context, run_id, status) do
+  @doc false
+  def await_status(context, run_id, status) do
     World.await_state(context, context.thread, &(&1.entities["run"][run_id]["status"] == status))
   end
 
@@ -2428,7 +2450,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
   step "the run is failed and the provider turn is interrupted together", context do
     run = unrecorded_run(context)
-    assert run["failure"] =~ "The turn could not be saved"
+    assert run["failure"] == UserFacingErrors.turn_failure(:database)
     assert %{"status" => "interrupted"} = turn = provider_turn(context)
     assert turn["completedAt"] == run["completedAt"]
     context
@@ -2542,7 +2564,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
   step "the new run fails because it could not be saved", context do
     World.await_runs(context, context.thread, ["failed", "failed"])
     assert [_, %{"failure" => failure}] = World.runs(context, context.thread)
-    assert failure =~ "The turn could not be saved"
+    assert failure == UserFacingErrors.turn_failure(:database)
     context
   end
 
@@ -2819,7 +2841,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
       HalC2.StreamState.get(state, "run")[context.running]["status"] == "failed"
     end)
 
-    assert grok_run(context)["failure"] =~ "The turn could not be saved"
+    assert grok_run(context)["failure"] == UserFacingErrors.turn_failure(:database)
     context
   end
 
@@ -2910,7 +2932,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
   step "the Pi run is failed because it could not be saved", context do
     World.await_runs(context, "Pi", ["failed"])
     [run] = World.entities(context, "Pi", "run")
-    assert run["failure"] =~ "The turn could not be saved"
+    assert run["failure"] == UserFacingErrors.turn_failure(:database)
     context
   end
 
@@ -2939,7 +2961,7 @@ defmodule HalC2.Steps.Orchestration.Runs do
   step "the Muse Code run is failed because it could not be saved", context do
     [run] = World.entities(context, "Muse", "run")
     assert run["status"] == "failed"
-    assert run["failure"] =~ "The turn could not be saved"
+    assert run["failure"] == UserFacingErrors.turn_failure(:database)
     context
   end
 
@@ -2990,7 +3012,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
   defp leftover_end(%{leftover: %{turn: turn, thread: thread}}),
     do: %{"threadId" => thread, "turn" => %{"id" => turn, "status" => "interrupted"}}
 
-  defp refuse(context, n) do
+  @doc false
+  def refuse(context, n) do
     left = :counters.new(1, [])
     :counters.put(left, 1, n)
     id = World.thread_id(context, context.thread)
@@ -2999,7 +3022,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
   end
 
   # Codex acknowledges a stop and goes on with the turn; the MC's wait for it is short.
-  defp unstoppable(context) do
+  @doc false
+  def unstoppable(context) do
     World.put_app_env(:codex_interrupt_deadline_ms, 100)
     File.write!(Path.join(context.mc.home, "ignore-interrupt"), "")
     context
@@ -3007,20 +3031,22 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
   # What the provider says next, which the store then fails to record: an item of
   # the running turn, or the turn's own end.
-  defp deliver(context, :item) do
+  @doc false
+  def deliver(context, :item) do
     context
     |> notify("item/started", item("agentMessage", "msg-unrecorded"))
     |> notify("item/agentMessage/delta", delta("msg-unrecorded", "Working on it."))
   end
 
-  defp deliver(context, {:turn, status}) do
+  def deliver(context, {:turn, status}) do
     error = if status == "failed", do: %{"message" => "rate limited"}
     turn = %{"id" => native_turn(context), "status" => status, "error" => error}
     notify(context, "turn/completed", %{"turn" => turn})
   end
 
   # The run's end, once TurnWatch recorded it, with the provider turn it ran.
-  defp await_unrecorded_end(context) do
+  @doc false
+  def await_unrecorded_end(context) do
     World.await_runs(context, context.thread, ["failed"])
     [turn] = World.entities(context, context.thread, "provider-turn")
 
