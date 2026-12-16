@@ -510,6 +510,43 @@ defmodule HalC2.ScheduledTasksRunsTest do
     assert {:error, _} = ScheduledTasks.webhook_url(%{"id" => "hook"})
   end
 
+  # HAL-C2 #2872: a client knows only the address it connected to, so the MC the task
+  # lives on says where senders reach it, and a client on any machine shows that URL.
+  test "a webhook task's URL is at the address its MC advertises, once it has a valid one" do
+    start_supervised!(HalC2.Settings)
+    token = webhook_task()
+    path = "/hooks/scheduled-tasks/hook/#{token}"
+    assert {:ok, answer} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+    assert answer == %{"path" => path}
+
+    advertise = fn base ->
+      {settings, version} = HalC2.Settings.get()
+      {:ok, _} = HalC2.Settings.put(Map.put(settings, "webhookBaseUrl", base), version)
+      {:ok, answer} = ScheduledTasks.webhook_url(%{"id" => "hook"})
+      answer["url"]
+    end
+
+    assert advertise.("https://hooks.example.com/hal/") == "https://hooks.example.com/hal" <> path
+    assert advertise.(" http://10.0.0.5:3780 ") == "http://10.0.0.5:3780" <> path
+
+    for wrong <- [
+          "",
+          "hooks.example.com",
+          "ftp://hooks.example.com",
+          "https://a:b@h.example",
+          "https://h.example/?x=1",
+          "https://h.example/#top",
+          "https://"
+        ] do
+      assert advertise.(wrong) == nil, "#{inspect(wrong)} is not an address senders can use"
+    end
+
+    # A rotation answers the new URL at the same address.
+    advertise.("https://hooks.example.com")
+    {:ok, %{"path" => rotated, "url" => url}} = rotate(token)
+    assert rotated != path and url == "https://hooks.example.com" <> rotated
+  end
+
   defp webhook_token(id) do
     {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => id})
     path |> String.split("/") |> List.last()

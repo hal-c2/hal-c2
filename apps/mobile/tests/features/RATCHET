@@ -582,6 +582,8 @@ settings/scheduled-tasks.feature: A task resumed whose flow cannot start says wh
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: A webhook task on another machine shows its full URL
+settings/scheduled-tasks.feature: A webhook task on another machine without a webhook address shows its path
 settings/scheduled-tasks.feature: A webhook task's editor shows its URL to copy
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]

@@ -555,7 +555,12 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
-  @doc "A webhook task's URL path, `/hooks/scheduled-tasks/<id>/<token>`."
+  @doc """
+  A webhook task's URL path, `/hooks/scheduled-tasks/<id>/<token>`, and with it the
+  full `url` when this MC says where senders reach it (`webhookBaseUrl`). A client
+  knows only the address of the MC it connected to, and this call reaches the MC the
+  task lives on, so a task on another machine of the cluster shows its full URL too.
+  """
   def webhook_url(%{"id" => id}), do: with_webhook(id, fn -> url_answer(id) end)
 
   @doc """
@@ -603,8 +608,30 @@ defmodule HalC2.ScheduledTasks do
 
   defp url_answer(id) do
     case webhook_secrets(id) do
-      %{"token" => token} -> {:ok, %{"path" => "/hooks/scheduled-tasks/#{id}/#{token}"}}
+      %{"token" => token} -> {:ok, with_url("/hooks/scheduled-tasks/#{id}/#{token}")}
       _ -> error("Schedule task not found.", id)
+    end
+  end
+
+  defp with_url(path) do
+    case webhook_base_url() do
+      nil -> %{"path" => path}
+      base -> %{"path" => path, "url" => base <> path}
+    end
+  end
+
+  # Where senders reach this MC's webhooks (`webhookBaseUrl`, such as a reverse proxy's
+  # `https://hooks.example.com/hal`), without a trailing slash; nil when unset or not an
+  # http or https address with a host and no credentials, query or fragment.
+  defp webhook_base_url do
+    with base when is_binary(base) <- HalC2.Settings.settings()["webhookBaseUrl"],
+         base = base |> String.trim() |> String.trim_trailing("/"),
+         %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}
+         when scheme in ["http", "https"] and is_binary(host) and host != "" <- URI.parse(base),
+         false <- String.contains?(base, [" ", "?", "#"]) do
+      base
+    else
+      _ -> nil
     end
   end
 
