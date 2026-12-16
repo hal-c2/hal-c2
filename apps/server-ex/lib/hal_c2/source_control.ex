@@ -196,6 +196,9 @@ defmodule HalC2.SourceControl do
     end
   end
 
+  # Reads the first bytes of an executable System.find_executable found on PATH,
+  # never a path a client sent.
+  # sobelow_skip ["Traversal.FileModule"]
   defp read_header(path) do
     File.open(path, [:read, :binary], &IO.binread(&1, 4096))
   end
