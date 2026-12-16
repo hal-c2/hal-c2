@@ -115,6 +115,9 @@ defmodule HalC2.Diagnostics do
   # A command a Codex agent left running carries its thread and its item in its
   # environment; the thread hears it is being stopped before the signal, so its end
   # does not wake the agent as a crash. Only Linux shows another process's environment.
+  # `pid` is a positive integer from this MC's own process tree (`signal/1`'s guard and
+  # lookup), so the path is always `/proc/<n>/environ`.
+  # sobelow_skip ["Traversal.FileModule"]
   defp agent_command_stopping(pid) do
     with {:ok, raw} <- File.read("/proc/#{pid}/environ"),
          %{"HAL_C2_THREAD_ID" => thread, "CODEX_TOOL_CALL_ID" => item} <- environ(raw) do
