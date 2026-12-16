@@ -734,8 +734,8 @@ defmodule HalC2.Acp do
   # later one), and `:loading`, so `entry/1` starts no second read meanwhile.
   defp start_read(id) do
     ref = make_ref()
-    :persistent_term.put({__MODULE__, id, :generation}, ref)
-    :persistent_term.put({__MODULE__, id, :loading}, true)
+    HalC2.PersistentTerm.put({__MODULE__, id, :generation}, ref)
+    HalC2.PersistentTerm.put({__MODULE__, id, :loading}, true)
     ref
   end
 
@@ -877,11 +877,11 @@ defmodule HalC2.Acp do
           :persistent_term.erase({__MODULE__, :start_diagnosis, id})
 
         {:error, :unauthenticated} ->
-          :persistent_term.put({__MODULE__, id, :error}, error)
-          :persistent_term.put({__MODULE__, id, :unauthenticated}, true)
+          HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
+          HalC2.PersistentTerm.put({__MODULE__, id, :unauthenticated}, true)
 
         {:error, _reason} ->
-          :persistent_term.put({__MODULE__, id, :error}, error)
+          HalC2.PersistentTerm.put({__MODULE__, id, :error}, error)
 
         _ ->
           :ok
@@ -907,11 +907,11 @@ defmodule HalC2.Acp do
         if offers?(option, value), do: Map.put(option, "currentValue", value), else: option
       end)
 
-    :persistent_term.put({__MODULE__, id, :config}, config)
+    HalC2.PersistentTerm.put({__MODULE__, id, :config}, config)
   end
 
   defp publish_staged(id, key, value),
-    do: :persistent_term.put({__MODULE__, id, key}, value)
+    do: HalC2.PersistentTerm.put({__MODULE__, id, key}, value)
 
   defp staged_key(id), do: {__MODULE__, :staged, id}
 
@@ -1342,7 +1342,7 @@ defmodule HalC2.Acp do
 
       _ ->
         diagnosis = run_version(id, path)
-        :persistent_term.put(key, {path, mtime, diagnosis})
+        HalC2.PersistentTerm.put(key, {path, mtime, diagnosis})
         diagnosis
     end
   end
@@ -2309,7 +2309,7 @@ defmodule HalC2.Acp do
 
   defp keep_models(id, kept) do
     if :persistent_term.get({__MODULE__, id, :models}, nil) == nil,
-      do: :persistent_term.put({__MODULE__, id, :models}, kept)
+      do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, kept)
 
     :ok
   end
@@ -2335,7 +2335,7 @@ defmodule HalC2.Acp do
       forget_now(id)
       :persistent_term.erase({__MODULE__, id, :session_set})
       :persistent_term.erase({__MODULE__, id, :workspaces})
-      :persistent_term.put({__MODULE__, id, :workspaces_epoch}, workspaces_epoch(id) + 1)
+      HalC2.PersistentTerm.put({__MODULE__, id, :workspaces_epoch}, workspaces_epoch(id) + 1)
       :ok
     end)
   end
@@ -2356,7 +2356,7 @@ defmodule HalC2.Acp do
     locked(id, fn ->
       if workspaces_epoch(id) == epoch do
         key = {__MODULE__, id, :workspaces}
-        :persistent_term.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
+        HalC2.PersistentTerm.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
         :ok
       else
         :dropped
@@ -2397,7 +2397,7 @@ defmodule HalC2.Acp do
   subscribed clients. Used by `HalC2.Acp.Antigravity.drop_account/1`.
   """
   def put_unauthenticated(id) do
-    locked(id, fn -> :persistent_term.put({__MODULE__, id, :unauthenticated}, true) end)
+    locked(id, fn -> HalC2.PersistentTerm.put({__MODULE__, id, :unauthenticated}, true) end)
     HalC2.Settings.notify_providers()
   end
 
@@ -2420,7 +2420,7 @@ defmodule HalC2.Acp do
         :persistent_term.get({__MODULE__, id, :models}, nil) != models and
           locked(id, fn ->
             changed = :persistent_term.get({__MODULE__, id, :models}, nil) != models
-            if changed, do: :persistent_term.put({__MODULE__, id, :models}, models)
+            if changed, do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
             changed
           end)
 
@@ -2487,7 +2487,8 @@ defmodule HalC2.Acp do
     if driver(id) == "acpRegistry" and
          :persistent_term.get({__MODULE__, id, :config}, nil) != config_options and
          locked(id, fn ->
-           runs?(id, agent) and :persistent_term.put({__MODULE__, id, :config}, config_options)
+           runs?(id, agent) and
+             HalC2.PersistentTerm.put({__MODULE__, id, :config}, config_options)
          end) == :ok,
        do: HalC2.Settings.notify_providers()
 
@@ -2517,7 +2518,7 @@ defmodule HalC2.Acp do
                  &if(&1["id"] == option, do: Map.put(&1, "currentValue", value), else: &1)
                )
 
-             new != old and :persistent_term.put(key, new) == :ok
+             new != old and HalC2.PersistentTerm.put(key, new) == :ok
            end
          end),
        do: HalC2.Settings.notify_providers()
@@ -2545,7 +2546,7 @@ defmodule HalC2.Acp do
     key = {__MODULE__, id, :session_set}
     set = :persistent_term.get(key, %{})
     merged = Map.merge(set, values)
-    if merged != set, do: :persistent_term.put(key, merged)
+    if merged != set, do: HalC2.PersistentTerm.put(key, merged)
     :ok
   end
 
@@ -2755,8 +2756,8 @@ defmodule HalC2.Acp do
             changed = commands_changed?(id, slash, skills)
 
             if changed do
-              :persistent_term.put({__MODULE__, id, :commands}, slash)
-              :persistent_term.put({__MODULE__, id, :skills}, skills)
+              HalC2.PersistentTerm.put({__MODULE__, id, :commands}, slash)
+              HalC2.PersistentTerm.put({__MODULE__, id, :skills}, skills)
             end
 
             changed

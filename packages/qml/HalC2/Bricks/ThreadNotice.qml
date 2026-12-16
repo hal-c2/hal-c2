@@ -4,18 +4,23 @@ import QtQuick.Layouts
 import HalC2.Shell
 
 // What the open thread says under its conversation (Shell.state.threadNotice,
-// ThreadNoticeController): work its finished turn left running in the
-// background, which stops from here, or that it is settled, which un-settles.
+// ThreadNoticeController): a Stop the agent has not finished, which offers
+// Force stop once the agent stops answering; work its finished turn left
+// running in the background, which stops from here; or that it is settled,
+// which un-settles.
 Rectangle {
     id: notice
 
     readonly property var current: Shell.state.threadNotice ?? null
     readonly property bool background: current?.kind === "background"
-    readonly property color info: Theme.palette.color("info", "#3b82f6")
+    readonly property bool stop: current?.kind === "stop"
+    // The agent did not answer Stop: Force stop is offered.
+    readonly property bool unanswered: stop && (current?.actionLabel ?? "").length > 0
+    readonly property color info: unanswered ? Theme.palette.color("warning", "#f59e0b") : Theme.palette.color("info", "#3b82f6")
     // One notice at a time above the composer (Shell.state.noticeStack,
     // NoticeStackController); no stack published means drawn on its own.
     readonly property var stack: Shell.state.noticeStack ?? null
-    readonly property bool inFront: stack === null || stack.expanded === true || stack.front === (background ? "activity" : "settled")
+    readonly property bool inFront: stack === null || stack.expanded === true || stack.front === (background || stop ? "activity" : "settled")
 
     objectName: "threadNotice"
     visible: current !== null && inFront
@@ -34,7 +39,7 @@ Rectangle {
         spacing: 8
 
         ShellIcon {
-            name: notice.background ? "circle-dashed" : "circle-check"
+            name: notice.unanswered ? "triangle-alert" : notice.stop ? "square" : notice.background ? "circle-dashed" : "circle-check"
             size: 14
             color: notice.info
         }
@@ -57,9 +62,11 @@ Rectangle {
         ShellButton {
             objectName: "threadNoticeAction"
             subtle: true
+            visible: text.length > 0
             enabled: notice.current?.busy !== true
             text: notice.current?.actionLabel ?? ""
-            onClicked: Shell.dispatch(notice.background ? "threadNotice.stop" : "threadNotice.unsettle", {})
+            Accessible.name: notice.stop ? qsTr("Force stop the agent") : text
+            onClicked: Shell.dispatch(notice.stop ? "threadNotice.forceStop" : notice.background ? "threadNotice.stop" : "threadNotice.unsettle", {})
         }
     }
 }

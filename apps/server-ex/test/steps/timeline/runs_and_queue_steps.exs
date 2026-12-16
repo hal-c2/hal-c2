@@ -312,10 +312,20 @@ defmodule HalC2.Steps.Timeline.RunsAndQueue do
     context
   end
 
+  # `message` is what the thread says went wrong, or the title of the run's error.
   step "the run fails with {string}", %{args: [message]} = context do
     title = World.current(context)
-    World.await_runs(context, title, ["failed"])
-    World.await_row(World.thread_id(context, title), &(&1["lastError"] == message))
+    World.await_latest_run(context, title, "failed")
+
+    titled? =
+      Enum.any?(
+        World.entities(context, title, "turn-item"),
+        &(&1["type"] == "error" and &1["title"] == message)
+      )
+
+    unless titled?,
+      do: World.await_row(World.thread_id(context, title), &(&1["lastError"] == message))
+
     context
   end
 

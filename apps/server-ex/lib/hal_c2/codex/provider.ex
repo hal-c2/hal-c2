@@ -171,14 +171,14 @@ defmodule HalC2.Codex.Provider do
   `probe/1` writes, or `nil` for no finished check), as the probe does.
   """
   def record_check(id, nil) do
-    :persistent_term.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
+    HalC2.PersistentTerm.put(@status, Map.delete(:persistent_term.get(@status, %{}), id))
     :ok
   end
 
   def record_check(id, value), do: put_check(id, value)
 
   defp put_check(id, value) do
-    :persistent_term.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
+    HalC2.PersistentTerm.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
     :ok
   end
 
@@ -527,7 +527,12 @@ defmodule HalC2.Codex.Provider do
         }
 
         workspaces = :persistent_term.get({__MODULE__, id, :workspaces}, %{})
-        :persistent_term.put({__MODULE__, id, :workspaces}, Map.put(workspaces, cwd, snapshot))
+
+        HalC2.PersistentTerm.put(
+          {__MODULE__, id, :workspaces},
+          Map.put(workspaces, cwd, snapshot)
+        )
+
         HalC2.Settings.notify_providers()
         :ok
 
@@ -717,7 +722,7 @@ defmodule HalC2.Codex.Provider do
     with [executable | _] <- command(instance),
          path when is_binary(path) <- System.find_executable(executable) do
       versions = :persistent_term.get({__MODULE__, :version}, %{})
-      :persistent_term.put({__MODULE__, :version}, Map.delete(versions, path))
+      HalC2.PersistentTerm.put({__MODULE__, :version}, Map.delete(versions, path))
     end
 
     :ok
@@ -743,7 +748,7 @@ defmodule HalC2.Codex.Provider do
   end
 
   def record_models(id, models) when is_list(models) do
-    :persistent_term.put(models_key(id), models)
+    HalC2.PersistentTerm.put(models_key(id), models)
     :ok
   end
 
@@ -945,7 +950,7 @@ defmodule HalC2.Codex.Provider do
               {version, version}
           end
 
-        :persistent_term.put({__MODULE__, :version}, Map.put(versions, path, kept))
+        HalC2.PersistentTerm.put({__MODULE__, :version}, Map.put(versions, path, kept))
         version
     end
   end

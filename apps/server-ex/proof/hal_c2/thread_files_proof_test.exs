@@ -66,6 +66,8 @@ defmodule HalC2.ThreadFilesProofTest do
       "HalC2.Attachments.thread_segment/1" => @files,
       "HalC2.Attachments.valid_id?/1" => @files,
       "HalC2.Attachments.read/1" => @files,
+      "HalC2.Attachments.unreadable?/1" =>
+        "checks that a turn's images still have files before the turn starts; it reads, never changes, the files the model tracks",
       "HalC2.Attachments.folded_into/2" => @files,
       "HalC2.Attachments.left_behind/4" => @files,
       "HalC2.Attachments.copy/2" =>

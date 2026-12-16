@@ -98,6 +98,8 @@ pub mod pull_request_list;
 pub mod qt_scenarios;
 pub mod review_diff;
 pub mod run_notice;
+pub mod run_resume;
+pub mod run_stop;
 pub mod sandbox_refusal;
 pub mod sandbox_settings;
 pub mod scheduled_tasks;
@@ -283,6 +285,8 @@ pub fn register(steps: &mut Steps) {
     qt_scenarios::register(steps);
     review_diff::register(steps);
     run_notice::register(steps);
+    run_stop::register(steps);
+    run_resume::register(steps);
     sandbox_settings::register(steps);
     scheduled_tasks::register(steps);
     screenshot::register(steps);

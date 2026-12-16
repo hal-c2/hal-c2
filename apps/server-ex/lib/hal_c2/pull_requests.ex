@@ -1853,7 +1853,7 @@ defmodule HalC2.PullRequests do
       :error ->
         hostname = ssh_g_hostname(alias_name, config) || ssh_config_hostname(alias_name, config)
         current = for {{^config, ^stamp, _} = k, v} <- held, into: %{}, do: {k, v}
-        :persistent_term.put(@ssh_hosts, Map.put(current, key, hostname || :none))
+        HalC2.PersistentTerm.put(@ssh_hosts, Map.put(current, key, hostname || :none))
         hostname
     end
   end
@@ -2051,7 +2051,7 @@ defmodule HalC2.PullRequests do
                 MapSet.new()
             end
 
-          :persistent_term.put(@github_hosts, {key, hosts})
+          HalC2.PersistentTerm.put(@github_hosts, {key, hosts})
           hosts
       end
 
@@ -2186,7 +2186,7 @@ defmodule HalC2.PullRequests do
 
       _ ->
         with {:ok, identity} <- GitHub.viewer(root, host) do
-          :persistent_term.put(@viewers, Map.put(held, key, {now, identity}))
+          HalC2.PersistentTerm.put(@viewers, Map.put(held, key, {now, identity}))
           {:ok, identity}
         end
     end

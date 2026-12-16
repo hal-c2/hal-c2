@@ -37,10 +37,40 @@ defmodule HalC2.Orchestration.TurnWriter do
   """
   def start_failure(_label, :closed), do: "The provider stopped while starting the turn."
 
+  # A refusal the MC knows the cause of (`UserFacingErrors.turn_failure/1`).
+  def start_failure(_label, {:refused, cause}), do: UserFacingErrors.turn_failure(cause)
+
+  # A step of starting the turn failed: the provider's own words where it gave
+  # any, and what the step's failure means otherwise.
+  def start_failure(label, {step, reason})
+      when step in [:open_session, :resume_thread, :turn_start] do
+    case explanation(reason) do
+      nil -> UserFacingErrors.turn_failure(step)
+      text -> "#{label} could not start: #{text}"
+    end
+  end
+
   def start_failure(label, reason) when is_binary(reason),
     do: "#{label} could not start: #{reason}"
 
   def start_failure(label, reason), do: "#{label} could not start: #{inspect(reason)}"
+
+  defp explanation(%{"message" => message}), do: explanation(message)
+
+  defp explanation(message) when is_binary(message) do
+    if String.trim(message) == "", do: nil, else: message
+  end
+
+  defp explanation(_reason), do: nil
+
+  # A failed turn the provider gave no reason for still says it failed.
+  defp unexplained("failed", failure) do
+    if explanation(failure) == nil and not is_map(failure),
+      do: UserFacingErrors.turn_failure(:internal),
+      else: failure
+  end
+
+  defp unexplained(_status, failure), do: failure
 
   @doc "The turn item id for a provider's native item."
   def item_id(ids, native), do: "turn-item:#{Entities.driver(ids)}:#{native}"
@@ -139,7 +169,7 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
       item = %{id: item_id, node: node_id, message: message_id, plan: plan_id, kind: kind}
-      %{state | items: Map.put(state.items, native, item)}
+      recovered(%{state | items: Map.put(state.items, native, item)}, kind, opts)
     end
   end
 
@@ -340,6 +370,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   They hear it the first time it ends only, not again when it is finished again.
   """
   def finish_item(state, native, status, fun, heard \\ %{}) do
+    state = close_retry_window(state, native)
     %{id: item_id, node: node_id, message: message_id} = item = Map.fetch!(state.items, native)
     at = Entities.now()
     tail = item[:kind] == :command && CommandTail.get(state.thread_id, item_id)
@@ -748,6 +779,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   tells plugins that hear turns how each ended.
   """
   def close_open_items(state, status) do
+    {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
 
     closed =
@@ -872,6 +904,17 @@ defmodule HalC2.Orchestration.TurnWriter do
     StreamState.get(HalC2.Streams.state(thread_id), "turn-item")[request] != nil
   end
 
+  @doc """
+  The `startedAt` of run `run_id` starting `at`: a steer that restarted the turn goes on
+  with the clock of the run it cut off, so the turn's elapsed time counts from when it
+  first started (Upstream #31640). The runtimes that mark their own runs started use it.
+  """
+  def run_clock(stream, run_id, at) do
+    Enum.find_value(StreamState.list(stream, "run"), at, fn run ->
+      run["steeredByRunId"] == run_id && run["startedAt"]
+    end)
+  end
+
   defp mark_started(state) do
     %{turn: turn} = state
     ids = turn.ids
@@ -900,7 +943,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{"status" => "running", "startedAt" => run_clock(stream, ids.run, at)})
         ),
         Orchestration.upsert(
           stream,
@@ -965,8 +1008,9 @@ defmodule HalC2.Orchestration.TurnWriter do
   (`HalC2.Orchestration.start_next/1`), unless the thread was archived.
   """
   def finish(state, status, failure) do
+    {status, failure} = retry_ending(state, status, failure)
     at = Entities.now()
-    failure = UserFacingErrors.sanitize_failure(failure)
+    failure = status |> unexplained(failure) |> UserFacingErrors.sanitize_failure()
 
     # Ending a run is at-least-once (a restart can ask again): a run that has
     # already ended keeps the checkpoint its first ending captured, so the
@@ -1211,21 +1255,39 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp unmark(thread, _ids), do: thread
 
-  # A run that left the queue and failed before its provider turn began (the runtime's
-  # `start_failure/2`): the timeline says the queued message's provider could not start.
+  # A run that failed before its provider turn began (the runtime's `start_failure/2`,
+  # or a runtime that went while starting it): the timeline says the turn failed to
+  # start, or for a run that left the queue, that the queued message's provider could
+  # not start.
   defp queued_start_failure(stream, ids, "failed", failure) when is_binary(failure) do
     began = StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil
+    starting = (StreamState.get(stream, "run")[ids.run] || %{})["status"] == "starting"
     message = Map.get(ids, :message)
     item = message && StreamState.get(stream, "turn-item")["turn-item:user:#{message}"]
 
-    if not began and is_map(item) and item["inputIntent"] == "queued_turn",
-      do: %{
-        "class" => "provider_error",
-        "code" => "queued_start_failed",
-        "message" => failure,
-        "retryable" => false
-      },
-      else: failure
+    cond do
+      began ->
+        failure
+
+      is_map(item) and item["inputIntent"] == "queued_turn" ->
+        %{
+          "class" => "provider_error",
+          "code" => "queued_start_failed",
+          "message" => failure,
+          "retryable" => false
+        }
+
+      starting ->
+        %{
+          "class" => "provider_error",
+          "code" => "turn_start_failed",
+          "message" => failure,
+          "retryable" => true
+        }
+
+      true ->
+        failure
+    end
   end
 
   defp queued_start_failure(_stream, _ids, _status, failure), do: failure
@@ -1359,6 +1421,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   `leftover:`, `{id, status}`, is how a provider turn an earlier run left running
   ended, which the runtime heard and the store refused (`provider_turn_ended/3`).
+
+  `item:`, `{native, type, fields}`, is a completed turn item the run ends with: what
+  the MC did in its provider's place (a bare `/logout`, `HalC2.Orchestration`).
   """
   def abandon(thread_id, run_id, status, failure, opts \\ []) do
     lock = {{__MODULE__, :abandon, run_id}, self()}
@@ -1421,6 +1486,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               baseline_changes(stream, baselines) ++
                 checkpoint_changes(stream, turn, checkpoint, at) ++
                 open ++
+                ending_item(stream, state.turn.ids, opts[:item], at) ++
                 leftover_ended(stream, opts[:leftover], at) ++
                 ended(
                   stream,
@@ -1468,6 +1534,29 @@ defmodule HalC2.Orchestration.TurnWriter do
         finished(state, status, failure, queue?)
     end
   end
+
+  # What the MC itself did for a run that never reached its provider (`item:`).
+  defp ending_item(stream, ids, {native, type, fields}, at) do
+    id = item_id(ids, native)
+
+    [
+      Orchestration.create(
+        "turn-item",
+        id,
+        Entities.turn_item(
+          ids,
+          id,
+          type,
+          Orchestration.next_ordinal(stream),
+          "completed",
+          at,
+          fields
+        )
+      )
+    ]
+  end
+
+  defp ending_item(_stream, _ids, nil, _at), do: []
 
   defp leftover_ended(stream, {id, status}, at) when is_binary(id) do
     if provider_turn_running?(stream, id) do
@@ -1808,11 +1897,15 @@ defmodule HalC2.Orchestration.TurnWriter do
             cond do
               failure["class"] == "usage_limit" -> "Usage limit reached"
               failure["code"] == "queued_start_failed" -> "Queued provider could not start"
+              failure["code"] == "turn_start_failed" -> "Turn failed to start"
               failure["code"] == "provider_turned_off" -> "Provider turned off"
               failure["code"] == "compact_empty_thread" -> "Cannot compact an empty thread"
               failure["code"] == "compact_before_handoff" -> "Nothing to compact yet"
+              failure["code"] == "compact_unsupported" -> "Cannot compact this conversation"
               failure["code"] == "goal_unsupported" -> "Goal command not supported"
+              failure["code"] == "provider_sign_out_failed" -> "Provider sign-out failed"
               failure["code"] == "worktree_unavailable" -> "Worktree could not be made"
+              failure["code"] == "thread_state_unreadable" -> "Couldn't read thread state"
               true -> "Provider error"
             end,
           "failure" => failure
@@ -1851,6 +1944,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   defp stopped_by(nil), do: "Stopped by the provider"
+  defp stopped_by(%{"forcedAt" => at}) when is_binary(at), do: "Force stopped by user"
 
   defp stopped_by(%{"stoppedBy" => "agent", "message" => reason})
        when is_binary(reason) and reason != "Interrupt requested",
@@ -2078,6 +2172,121 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     {binary_part(text, 0, boundary), binary_part(text, boundary, byte_size(text) - boundary)}
   end
+
+  # --- provider retries ---------------------------------------------------------------
+
+  @doc """
+  The provider is retrying a request of the turn, its running retry entry the item of
+  `native` (`terminal-failure:<provider turn>`). The first notice opens the turn's
+  retry window; later ones leave its deadline where it is. A window still open after
+  `:provider_retry_budget_ms` (10 minutes) ends the turn: the runtime gets
+  `{:retry_deadline, token}` and stops the turn as the user's Stop does, and the turn
+  fails with the retry's own failure (`retry_deadline/2`). Codex waits for the network
+  without limit, a hung request can take many minutes per attempt, and a provider can
+  announce a retry and never be heard from again: nothing else would end the turn, its
+  run, or a delegated task's caller waiting on it.
+
+  The window closes when the retry entry ends, and when the provider goes on with the
+  turn: any other item it starts (`ensure_item/5`) shows the retry recovered. A turn
+  that went on is no longer stuck, so its retry has no deadline after that, however
+  long or quiet its reply.
+  """
+  def retrying(%{turn: %{} = turn} = state, native) do
+    case turn[:retry_window] do
+      %{native: ^native} ->
+        state
+
+      _ ->
+        token = make_ref()
+        budget = Application.get_env(:hal_c2, :provider_retry_budget_ms, 600_000)
+        timer = Process.send_after(self(), {:retry_deadline, token}, budget)
+        window = %{native: native, token: token, timer: timer}
+        %{state | turn: Map.put(turn, :retry_window, window)}
+    end
+  end
+
+  def retrying(state, _native), do: state
+
+  @doc """
+  The runtime's `{:retry_deadline, token}` (`retrying/2`): `{:stop, state}` when the
+  turn is to be stopped now, its end then failing with the retry's failure, or `state`
+  as it was when that window has closed since or the turn is already stopping (a user's
+  Stop keeps its own end).
+  """
+  def retry_deadline(state, token) do
+    with %{turn: %{retry_window: %{token: ^token, native: native}} = turn} <- state,
+         false <- stopping?(state),
+         %{id: item_id} <- state.items[native],
+         %{"status" => "running"} = item <-
+           StreamState.get(HalC2.Streams.state(state.thread_id), "turn-item")[item_id] do
+      failure =
+        Map.merge(
+          %{"class" => "provider_error", "message" => "The provider kept retrying a request."},
+          item["failure"] || %{}
+        )
+
+      {:stop,
+       %{state | turn: Map.put(turn, :retry_failure, Map.put(failure, "retryable", false))}}
+    else
+      _ -> state
+    end
+  end
+
+  # A runtime asked to stop the turn already: Pi, Claude and Muse mark it
+  # `interrupted`, Codex `interrupting`.
+  defp stopping?(state),
+    do: Map.get(state, :interrupted, false) == true or Map.get(state, :interrupting) != nil
+
+  @doc """
+  Runs `fun` on `state` with the turn's retry window held aside, so the items it
+  starts do not show the retry recovered: what a provider writes for a failed attempt,
+  such as Claude's `<synthetic>` error answer, is not the provider going on.
+  """
+  def holding_retry(%{turn: %{retry_window: window} = turn} = state, fun) do
+    state = fun.(%{state | turn: Map.delete(turn, :retry_window)})
+
+    case state.turn do
+      %{} = turn -> %{state | turn: Map.put(turn, :retry_window, window)}
+      nil -> state
+    end
+  end
+
+  def holding_retry(state, fun), do: fun.(state)
+
+  # A new item other than a provider's notice or error: the provider went on with the
+  # turn, so a retry it was in recovered. Its entry reads so and closes the window; a
+  # later retry starts a new entry, and a new window.
+  defp recovered(%{turn: %{retry_window: %{native: native}}} = state, kind, opts)
+       when kind not in [:error, :notice] do
+    if Keyword.get(opts, :confirms, true) and Map.has_key?(state.items, native) do
+      state
+      |> finish_item(native, "completed", &Map.put(&1, "title", "Provider recovered"))
+      |> Map.update!(:items, &Map.delete(&1, native))
+    else
+      state
+    end
+  end
+
+  defp recovered(state, _kind, _opts), do: state
+
+  defp close_retry_window(
+         %{turn: %{retry_window: %{native: native} = window} = turn} = state,
+         native
+       ) do
+    Process.cancel_timer(window.timer)
+    %{state | turn: Map.delete(turn, :retry_window)}
+  end
+
+  defp close_retry_window(state, _native), do: state
+
+  # A turn stopped at its retry deadline (`retry_deadline/2`) fails with the retry's
+  # failure, however its provider then reports the stop; one that completed regardless
+  # stands.
+  defp retry_ending(%{turn: %{retry_failure: failure}}, status, _failure)
+       when status != "completed",
+       do: {"failed", failure}
+
+  defp retry_ending(_state, status, failure), do: {status, failure}
 
   @doc "Commits the changes `fun` builds from the thread's current state; nils are skipped."
   def commit(state, fun) do

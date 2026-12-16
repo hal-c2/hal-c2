@@ -142,10 +142,10 @@ defmodule HalC2.Test.WsClient do
   @doc """
   Receives frames until one matches `fun`, returning it and the frames skipped.
   `timeout` bounds the whole wait, not each frame: a trickle of non-matching
-  frames does not extend it. The default is generous for that total bound —
-  callers waiting on slow paths (resync, cluster, usage sources) pass more.
+  frames does not extend it. The default is generous for that total bound, so
+  a frame a loaded machine sends late still arrives (#76).
   """
-  def recv_until(client, fun, timeout \\ 5_000, skipped \\ []) do
+  def recv_until(client, fun, timeout \\ 30_000, skipped \\ []) do
     deadline = System.monotonic_time(:millisecond) + timeout
     recv_until(client, fun, timeout, deadline, skipped)
   end

@@ -19,6 +19,7 @@ import {
   type Rect,
 } from "../design.ts";
 import { focusPanel } from "../gitWorld.ts";
+import { hasMcPlugins, turnedOff } from "../mcPluginWorld.ts";
 import {
   addProject,
   addThread,
@@ -695,6 +696,8 @@ step(
 );
 
 step(/^"([^"]*)" is (enabled|disabled|absent)$/, async (ctx: World, label, availability) => {
+  // "code-review" is disabled: a plugin of the MC (plugins/plugin-contributions.feature).
+  if (availability === "disabled" && hasMcPlugins(ctx)) return turnedOff(ctx, label);
   const item = contextMenu(ctx)!.items.find((candidate) => candidate.label === label);
   const screen = await snapshot(ctx);
   if (availability === "absent") {
