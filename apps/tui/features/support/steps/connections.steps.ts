@@ -33,8 +33,6 @@ interface Session {
 interface ConnectionsWorld extends SettingsWorld {
   /** The MC's access list: its unused pairing links and its paired clients. */
   access?: { links: Array<{ id: string; label: string }>; sessions: Session[]; revision: number };
-  /** The pairing link the scenario holds for another environment. */
-  pairingLink?: string;
   /** The client the scenario is about. */
   subject?: string;
   /** How "the client connects" connects, when a Given set up a client other than the in-process one. */
