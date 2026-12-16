@@ -371,6 +371,8 @@ step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: Tracke
   scm(ctx);
   const state = { runs: [] as TrackerRun[], comments: [] as string[] };
   ctx.tracker = state;
+  // The terminal offers the queue only on an MC that runs the plugin.
+  mc(ctx).pluginsOf = () => [{ id: "issue-tracker", enabled: true, status: "running" }];
   mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
     expect(payload.id).toBe("issue-tracker");
     if (payload.method === "tracker") {

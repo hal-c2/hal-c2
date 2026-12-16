@@ -134,15 +134,31 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
     );
   };
 
+  // The plugin is optional: its command exists while this MC runs it, and goes when it
+  // stops or is removed (`plugins` follows the MC's own list).
+  let running = false;
+  const stop = kit.client.subscribePlugins((plugins) => {
+    const now = plugins.some(
+      (plugin) => plugin.id === "issue-tracker" && plugin.enabled && plugin.status === "running",
+    );
+    if (now === running) return;
+    running = now;
+    kit.commandsChanged();
+  });
+
   return {
-    commands: () => [
-      {
-        id: "issues.queue",
-        title: "Issue queue…",
-        keywords: "github triage proposals",
-        action: "issues.queue",
-      },
-    ],
+    dispose: stop,
+    commands: () =>
+      !running
+        ? []
+        : [
+            {
+              id: "issues.queue",
+              title: "Issue queue…",
+              keywords: "github triage proposals",
+              action: "issues.queue",
+            },
+          ],
     dispatch: (action) => {
       if (action !== "issues.queue") return false;
       open();
