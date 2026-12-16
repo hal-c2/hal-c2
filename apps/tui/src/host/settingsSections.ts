@@ -4,6 +4,7 @@ import type { StatusKind, Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
+import type { Machine, MachineList } from "./sections/shared.ts";
 import { chunk, styled, type StyledText } from "./styledText.ts";
 
 // The settings pages the terminal can change (scheduled tasks, diagnostics,
@@ -52,6 +53,11 @@ export interface SectionPage {
 /** What a section may ask of the page it is shown in. */
 export interface SectionHost {
   readonly client: TuiClient;
+  /**
+   * The machines a page can reach: this one first, then the rest of its cluster. Asks the
+   * MC again; an open page whose machines change hears `machinesChanged`.
+   */
+  readonly machines: () => Promise<Machine[]>;
   /** Rebuild the page from `page()` (after data arrived or the user changed something). */
   readonly refresh: () => void;
   /** Ask for one line of text; `submit` gets it trimmed unless `trim` is false. */
@@ -91,6 +97,8 @@ export interface SettingsSection {
   readonly back?: () => boolean;
   /** The section's own actions (`scheduledTasks.save`, …); false when it is not one. */
   readonly dispatch?: (action: string, payload: unknown) => boolean;
+  /** While open: a machine came, went or changed (read its machines again). */
+  readonly machinesChanged?: () => void;
 }
 
 /** A painted row of the page in view. */
@@ -253,6 +261,7 @@ function paint(items: ReadonlyArray<SectionItem>, width: number): Painted[] {
 
 export function createSettingsSections(ctx: {
   readonly client: TuiClient;
+  readonly machines: MachineList;
   readonly store: Store;
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;
@@ -344,6 +353,7 @@ export function createSettingsSections(ctx: {
 
   const hostFor = (id: string): SectionHost => ({
     client: ctx.client,
+    machines: ctx.machines.read,
     store: ctx.store,
     refresh: () => {
       if (current?.id === id) publish();
@@ -425,6 +435,9 @@ export function createSettingsSections(ctx: {
     selectedId = selectable[next]!.id;
     publish();
   };
+
+  // The page that is open follows the machines; the others read them when they open.
+  ctx.machines.follow(() => current?.machinesChanged?.());
 
   const field$ = (payload: unknown, name: string): unknown =>
     typeof payload === "object" && payload !== null

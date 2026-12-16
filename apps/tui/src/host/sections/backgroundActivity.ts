@@ -1,5 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { changeSettings, errorText, type Machine, readMachines, readSettings } from "./shared.ts";
+import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
 type Profile = "balanced" | "performance" | "battery-saver";
 type Selection = Profile | "custom";
@@ -132,7 +132,8 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      readMachines(client)
+      host
+        .machines()
         .then((next) => {
           if (asked !== generation) return null;
           machines = next;
@@ -187,6 +188,7 @@ export function backgroundActivitySection(host: SectionHost): SettingsSection {
 
   return {
     id: "backgroundActivity",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.backgroundActivity",
