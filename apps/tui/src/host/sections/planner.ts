@@ -1,0 +1,572 @@
+import { padClip } from "../../format.ts";
+import type {
+  SectionHost,
+  SectionItem,
+  SectionPage,
+  SettingsSection,
+} from "../settingsSections.ts";
+import { errorText } from "./shared.ts";
+import {
+  columns,
+  fieldLabel,
+  fieldText,
+  FIELDS,
+  GROUPINGS,
+  groups,
+  labelOf,
+  LAYOUTS,
+  moveCall,
+  normal,
+  type Plan,
+  type PlanItem,
+  type PlanView,
+  sameView,
+  SORTINGS,
+  STATUSES,
+  statusLabel,
+  tree,
+  ZOOMS,
+} from "./plannerView.ts";
+
+const PLUGIN = "planner";
+
+/** A list row's cells: the task, then each field the view picks. */
+const TITLE_WIDTH = 28;
+const FIELD_WIDTH: Record<string, number> = {
+  status: 12,
+  owner: 12,
+  start: 11,
+  due: 11,
+  progress: 9,
+  labels: 16,
+  project: 14,
+  links: 16,
+};
+const listLine = (title: string, cells: ReadonlyArray<{ field: string; text: string }>) =>
+  [
+    padClip(title, TITLE_WIDTH),
+    ...cells.map(({ field, text }) => padClip(text, FIELD_WIDTH[field] ?? 12)),
+  ]
+    .join(" ")
+    .trimEnd();
+
+/** A page of choices (a view's layout, a task's state); `several` ones toggle. */
+interface Choice {
+  readonly title: string;
+  readonly options: ReadonlyArray<{ readonly value: string; readonly label: string }>;
+  readonly chosen: (value: string) => boolean;
+  readonly pick: (value: string) => void;
+  readonly several?: boolean;
+  /** The row that opened it, selected again on the way back. */
+  readonly from: string;
+}
+
+/**
+ * The planner plugin's plan on one machine (`section.open` with its `environmentId`),
+ * the way its saved views show it: the views to pick from, the view's filter and
+ * settings (edited, then saved or reverted), and its tasks as a board of columns or a
+ * list of the fields it picks. A column or group folds with Enter or Space; a task opens
+ * a panel that edits it and, on a board, moves it to another column as a dragged card
+ * would. A Gantt view is listed: the terminal draws no chart. Follows the plugin's `plan`
+ * topic, so the page redraws when the plan changes and only then.
+ */
+export function plannerSection(host: SectionHost): SettingsSection {
+  let environment: string | undefined;
+  let machine = "";
+  let plan: Plan | null = null;
+  let problem: string | null = null;
+  let viewId: string | null = null;
+  // The view as the user has it, and as it was saved.
+  let working: PlanView | null = null;
+  let base: PlanView | null = null;
+  const folded = new Set<string>();
+  let task: { id: string; from: string | null; row: string } | null = null;
+  let editing = false;
+  let choice: Choice | null = null;
+  let unwatch: (() => void) | null = null;
+  let generation = 0;
+
+  const changed = () => working !== null && !sameView(working, base);
+
+  const call = (method: string, input: Record<string, unknown>): Promise<unknown> =>
+    host.track(
+      host.client
+        .mcCall<unknown>("plugins.call", { id: PLUGIN, method, input }, environment)
+        .catch((error: unknown) => {
+          host.status(`Planner: ${errorText(error)}`, "error");
+          return undefined;
+        }),
+    );
+
+  // Takes the saved view again, keeping the user's unsaved edits of the same view.
+  const adopt = () => {
+    const views = plan?.views ?? [];
+    const saved = views.find((view) => view.id === viewId) ?? views[0];
+    const fresh = saved ? normal(saved) : null;
+    if (working === null || fresh === null || working.id !== fresh.id || !changed())
+      working = fresh;
+    base = fresh;
+    viewId = fresh?.id ?? null;
+  };
+
+  const receive = (value: unknown) => {
+    if (typeof value !== "object" || value === null) return;
+    plan = value as Plan;
+    problem = null;
+    adopt();
+    host.refresh();
+  };
+
+  const edit = (changes: Partial<PlanView>) => {
+    if (working) working = { ...working, ...changes };
+  };
+
+  const itemOf = (id: string) => plan?.items?.find((item) => item.id === id) ?? null;
+
+  const choose = (next: Choice) => {
+    choice = next;
+    host.select(`choice:${next.options.find((option) => next.chosen(option.value))?.value ?? ""}`);
+  };
+
+  const update = (id: string, fields: Record<string, unknown>) =>
+    void call("updateItem", { id, fields });
+
+  const ask = (label: string, value: string, placeholder: string, set: (text: string) => void) =>
+    host.ask({ label, value, placeholder }, set);
+
+  const saveView = () => {
+    if (!working) return;
+    const name = working.name;
+    void call("saveView", { view: working }).then((result) => {
+      if (result !== undefined) host.status(`Saved the view "${name}".`, "success");
+    });
+  };
+
+  const revert = () => {
+    working = base;
+    host.refresh();
+  };
+
+  const saveRows = (): SectionItem[] =>
+    changed()
+      ? [
+          { kind: "row", id: "save", label: "Save view", run: saveView },
+          { kind: "row", id: "revert", label: "Revert", run: revert },
+        ]
+      : [];
+
+  const taskRow = (
+    item: PlanItem,
+    row: string,
+    from: string | null,
+    label: string,
+    value?: string,
+  ): SectionItem => ({
+    kind: "row",
+    id: row,
+    label,
+    ...(value ? { value, clip: true } : {}),
+    tone: item.status === "done" || item.status === "dropped" ? "dim" : "text",
+    run: () => {
+      task = { id: item.id, from, row };
+      host.select("status");
+    },
+  });
+
+  const groupRow = (key: string, label: string, count: number): SectionItem => {
+    const open = !folded.has(key);
+    return {
+      kind: "row",
+      id: key,
+      label: `${open ? "▾" : "▸"} ${label} (${count})`,
+      tone: "accent",
+      run: () => {
+        if (open) folded.add(key);
+        else folded.delete(key);
+        host.refresh();
+      },
+    };
+  };
+
+  const boardItems = (current: Plan, view: PlanView): SectionItem[] =>
+    columns(current, view).flatMap((column) => {
+      const key = `group:${column.value}`;
+      const shownFields = view.fields.filter(
+        (field) => field !== "status" || view.groupBy !== "status",
+      );
+      return [
+        groupRow(key, column.label, column.items.length),
+        ...(folded.has(key)
+          ? []
+          : column.items.map((item) =>
+              taskRow(
+                item,
+                `task:${column.value}:${item.id}`,
+                column.value,
+                `  ${item.title}`,
+                shownFields
+                  .map((field) => fieldText(current, item, field))
+                  .filter((text) => text !== "")
+                  .join(" · "),
+              ),
+            )),
+      ];
+    });
+
+  const listItems = (current: Plan, view: PlanView): SectionItem[] => {
+    const line = (item: PlanItem, depth: number) =>
+      listLine(
+        `${"  ".repeat(depth)}${item.title}`,
+        view.fields.map((field) => ({ field, text: fieldText(current, item, field) })),
+      );
+    const items: SectionItem[] = [
+      {
+        kind: "heading",
+        text: `  ${listLine(
+          "Task",
+          view.fields.map((field) => ({ field, text: fieldLabel(field) })),
+        )}`,
+      },
+    ];
+    if (view.groupBy === "none") {
+      for (const { item, depth } of tree(current, view))
+        items.push(taskRow(item, `task::${item.id}`, null, line(item, depth)));
+      return items;
+    }
+    for (const group of groups(current, view)) {
+      const key = `group:${group.value}`;
+      items.push(groupRow(key, group.label, group.items.length));
+      if (folded.has(key)) continue;
+      for (const item of group.items)
+        items.push(taskRow(item, `task:${group.value}:${item.id}`, group.value, line(item, 1)));
+    }
+    return items;
+  };
+
+  const mainPage = (): SectionPage => {
+    const title = machine === "" ? "Planner" : `Planner · ${machine}`;
+    if (problem !== null)
+      return {
+        title,
+        items: [{ kind: "note", text: `Could not read the plan: ${problem}`, tone: "error" }],
+      };
+    if (plan === null) return { title, items: [{ kind: "note", text: "Reading the plan…" }] };
+    if (working === null)
+      return { title, items: [{ kind: "note", text: "The plan has no views." }] };
+    const current = plan;
+    const view = working;
+    const items: SectionItem[] = [{ kind: "heading", text: "Views" }];
+    for (const saved of current.views ?? []) {
+      const shown = saved.id === view.id;
+      items.push({
+        kind: "row",
+        id: `view:${saved.id}`,
+        label: saved.name ?? saved.id,
+        value: [labelOf(LAYOUTS, saved.layout ?? "gantt"), shown ? "shown" : ""]
+          .filter(Boolean)
+          .join(" · "),
+        tone: shown ? "accent" : "dim",
+        run: () => {
+          viewId = saved.id;
+          working = null;
+          folded.clear();
+          adopt();
+          host.refresh();
+        },
+      });
+    }
+    items.push(
+      { kind: "blank" },
+      { kind: "heading", text: changed() ? `${view.name} (changed)` : view.name },
+      {
+        kind: "row",
+        id: "filter",
+        label: "Filter",
+        value: view.filter.text === "" ? "none" : view.filter.text,
+        run: () =>
+          ask(
+            "filter",
+            view.filter.text,
+            "words in a task's title, notes, owner or labels",
+            (text) => {
+              edit({ filter: { ...view.filter, text } });
+              host.refresh();
+            },
+          ),
+      },
+      {
+        kind: "row",
+        id: "edit",
+        label: "Edit view…",
+        value: [
+          labelOf(LAYOUTS, view.layout),
+          labelOf(GROUPINGS, view.groupBy),
+          labelOf(SORTINGS, view.sortBy),
+        ].join(" · "),
+        run: () => {
+          editing = true;
+          host.select("layout");
+        },
+      },
+      ...saveRows(),
+      { kind: "blank" },
+    );
+    if (view.layout === "board") items.push(...boardItems(current, view));
+    else {
+      if (view.layout === "gantt")
+        items.push({
+          kind: "note",
+          text: "The terminal draws no Gantt chart: the view's tasks are listed.",
+        });
+      items.push(...listItems(current, view));
+    }
+    return { title, items };
+  };
+
+  const editPage = (view: PlanView): SectionPage => {
+    const pick = (
+      row: string,
+      label: string,
+      options: Choice["options"],
+      key: "layout" | "groupBy" | "sortBy" | "zoom",
+    ): SectionItem => ({
+      kind: "row",
+      id: row,
+      label,
+      value: labelOf(options, view[key]),
+      run: () =>
+        choose({
+          title: `${view.name} · ${label}`,
+          options,
+          from: row,
+          chosen: (value) => working?.[key] === value,
+          pick: (value) => edit({ [key]: value } as Partial<PlanView>),
+        }),
+    });
+    const fields = FIELDS.map((field) => ({ value: field, label: fieldLabel(field) }));
+    return {
+      title: `Edit view · ${view.name}${changed() ? " (changed)" : ""}`,
+      items: [
+        pick("layout", "Layout", LAYOUTS, "layout"),
+        pick("groupBy", "Group by", GROUPINGS, "groupBy"),
+        pick("sortBy", "Sort by", SORTINGS, "sortBy"),
+        ...(view.layout === "gantt" ? [pick("zoom", "Zoom", ZOOMS, "zoom")] : []),
+        {
+          kind: "row",
+          id: "fields",
+          label: "Fields",
+          value: view.fields.map(fieldLabel).join(", ") || "none",
+          run: () =>
+            choose({
+              title: `${view.name} · Fields`,
+              options: fields,
+              several: true,
+              from: "fields",
+              chosen: (value) => working?.fields.includes(value) === true,
+              pick: (value) => {
+                const now = working?.fields ?? [];
+                edit({
+                  fields: now.includes(value)
+                    ? now.filter((each) => each !== value)
+                    : [...now, value],
+                });
+              },
+            }),
+        },
+        ...(changed() ? [{ kind: "blank" } as const, ...saveRows()] : []),
+      ],
+    };
+  };
+
+  const taskPage = (item: PlanItem, opened: string | null, view: PlanView): SectionPage => {
+    const current = plan!;
+    // By status the task's column is its state, which the panel may have changed.
+    const from = opened !== null && view.groupBy === "status" ? item.status : opened;
+    const date = (row: "start" | "due", label: string): SectionItem => ({
+      kind: "row",
+      id: row,
+      label,
+      value: item[row] ?? "none",
+      run: () =>
+        ask(label.toLowerCase(), item[row] ?? "", "YYYY-MM-DD, empty for none", (text) =>
+          update(item.id, { [row]: text === "" ? null : text }),
+        ),
+    });
+    const items: SectionItem[] = [
+      {
+        kind: "row",
+        id: "status",
+        label: "Status",
+        value: statusLabel(item.status),
+        run: () =>
+          choose({
+            title: `${item.title} · Status`,
+            options: STATUSES.map((status) => ({ value: status, label: statusLabel(status) })),
+            from: "status",
+            chosen: (value) => itemOf(item.id)?.status === value,
+            pick: (value) => update(item.id, { status: value }),
+          }),
+      },
+      {
+        kind: "row",
+        id: "owner",
+        label: "Owner",
+        value: item.owner || "nobody",
+        run: () =>
+          ask("owner", item.owner ?? "", "who does it, empty for nobody", (text) =>
+            update(item.id, { owner: text === "" ? null : text }),
+          ),
+      },
+      date("start", "Start"),
+      date("due", "Due"),
+      ...(view.fields.includes("progress")
+        ? [
+            {
+              kind: "row",
+              id: "progress",
+              label: "Progress",
+              value: fieldText(current, item, "progress"),
+            } as const,
+          ]
+        : []),
+    ];
+    if (item.notes) items.push({ kind: "blank" }, { kind: "note", text: item.notes });
+    // The board's columns this task can move to, as a card dragged there.
+    const targets =
+      view.layout === "board" && from !== null
+        ? columns(current, view).filter(
+            (column) => moveCall(view.groupBy, item, from, column.value) !== null,
+          )
+        : [];
+    if (targets.length > 0) {
+      items.push({ kind: "blank" }, { kind: "heading", text: "Move to" });
+      for (const column of targets) {
+        items.push({
+          kind: "row",
+          id: `move:${column.value}`,
+          label: column.label,
+          run: () => {
+            const move = moveCall(view.groupBy, item, from!, column.value);
+            if (!move) return;
+            void call(move.method, move.input).then((result) => {
+              if (result === undefined || task?.id !== item.id) return;
+              task = null;
+              host.select(`task:${column.value}:${item.id}`);
+            });
+          },
+        });
+      }
+    }
+    return { title: `Planner · ${item.title}`, items };
+  };
+
+  const stop = () => {
+    generation += 1;
+    unwatch?.();
+    unwatch = null;
+  };
+
+  return {
+    id: "planner",
+    open: (payload) => {
+      stop();
+      const given =
+        typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
+      environment = typeof given.environmentId === "string" ? given.environmentId : undefined;
+      machine = typeof given.machine === "string" ? given.machine : "";
+      plan = null;
+      problem = null;
+      viewId = null;
+      working = null;
+      base = null;
+      folded.clear();
+      task = null;
+      editing = false;
+      choice = null;
+      const asked = generation;
+      unwatch = host.client.subscribePluginTopic(
+        PLUGIN,
+        "plan",
+        (value) => {
+          if (asked !== generation) return;
+          if (value !== null && value !== undefined) {
+            receive(value);
+            return;
+          }
+          // Nothing published yet: ask for the plan.
+          void host.track(
+            host.client
+              .mcCall<unknown>(
+                "plugins.call",
+                { id: PLUGIN, method: "plan", input: {} },
+                environment,
+              )
+              .then(
+                (result) => {
+                  if (asked === generation && plan === null) receive(result);
+                },
+                (error: unknown) => {
+                  if (asked !== generation) return;
+                  problem = errorText(error);
+                  host.refresh();
+                },
+              ),
+          );
+        },
+        environment,
+      );
+    },
+    close: stop,
+    back: () => {
+      if (choice) {
+        const from = choice.from;
+        choice = null;
+        host.select(from);
+        return true;
+      }
+      if (editing) {
+        editing = false;
+        host.select("edit");
+        return true;
+      }
+      if (task) {
+        const status = itemOf(task.id)?.status;
+        const row =
+          working?.groupBy === "status" && status ? `task:${status}:${task.id}` : task.row;
+        task = null;
+        host.select(row);
+        return true;
+      }
+      return false;
+    },
+    page: () => {
+      if (choice) {
+        const open = choice;
+        return {
+          title: open.title,
+          items: open.options.map((option) => ({
+            kind: "row",
+            id: `choice:${option.value}`,
+            label: option.label,
+            value: open.chosen(option.value) ? (open.several ? "shown" : "chosen") : "",
+            tone: "accent",
+            run: () => {
+              open.pick(option.value);
+              if (open.several) host.refresh();
+              else {
+                choice = null;
+                host.select(open.from);
+              }
+            },
+          })),
+        };
+      }
+      const item = task ? itemOf(task.id) : null;
+      if (task && item && working) return taskPage(item, task.from, working);
+      task = null;
+      if (editing && working) return editPage(working);
+      editing = false;
+      return mainPage();
+    },
+  };
+}
