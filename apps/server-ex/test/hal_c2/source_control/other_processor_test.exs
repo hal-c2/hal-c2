@@ -27,6 +27,17 @@ defmodule HalC2.SourceControl.OtherProcessorTest do
     refute SourceControl.built_for_another_processor?(executable(dir, "broken", head))
   end
 
+  test "a universal binary is told apart by its whole table", %{tmp_dir: dir} do
+    # PowerPC runs on none of the machines the MC knows.
+    arch = fn cpu -> <<cpu::32, 0::32, 0::32, 0::32, 0::32>> end
+    ppc = <<0xCAFEBABE::32, 1::32>> <> arch.(18)
+    assert SourceControl.built_for_another_processor?(executable(dir, "ppc", ppc))
+
+    # Cut off after its first entry, the table may lack this machine's build.
+    cut = <<0xCAFEBABE::32, 2::32>> <> arch.(18)
+    refute SourceControl.built_for_another_processor?(executable(dir, "cut", cut))
+  end
+
   test "a script is not", %{tmp_dir: dir} do
     refute SourceControl.built_for_another_processor?(executable(dir, "s", "#!/bin/sh\nexit 1\n"))
   end

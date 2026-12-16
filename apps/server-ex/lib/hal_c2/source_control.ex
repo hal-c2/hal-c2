@@ -239,10 +239,10 @@ defmodule HalC2.SourceControl do
        when magic in [0xFEEDFACE, 0xFEEDFACF],
        do: [{:macho, cpu}]
 
-  defp builds(<<0xCAFEBABE::32, count::32, archs::binary>>) when count < 32 do
-    for <<cpu::32,
-          _::binary-size(16) <- binary_part(archs, 0, min(count * 20, byte_size(archs)))>>,
-        do: {:macho, cpu}
+  # A universal binary's whole table, or nothing: a cut-off one may name only the others.
+  defp builds(<<0xCAFEBABE::32, count::32, archs::binary-size(count * 20), _::binary>>)
+       when count < 32 do
+    for <<cpu::32, _::binary-size(16) <- archs>>, do: {:macho, cpu}
   end
 
   defp builds(_), do: []
