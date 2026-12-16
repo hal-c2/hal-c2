@@ -770,7 +770,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     while [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
     """)
 
-    worktrees = worktree_paths(root)
+    worktrees = World.worktrees(root)
 
     reader =
       Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, args: [fifo]])
@@ -804,14 +804,9 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
   step "that cancel leaves neither its worktree nor its new branch behind", context do
     %{root: root, path: path, branch: branch, worktrees: worktrees} = context.cancelled_checkout
     refute File.exists?(path)
-    assert worktree_paths(root) == worktrees
+    assert World.worktrees(root) == worktrees
     assert World.git!(root, ["branch", "--list", branch]) == ""
     context
-  end
-
-  defp worktree_paths(root) do
-    for "worktree " <> path <- String.split(World.git!(root, ~w(worktree list --porcelain)), "\n"),
-        do: path
   end
 
   # --- after a restart ---------------------------------------------------------------
