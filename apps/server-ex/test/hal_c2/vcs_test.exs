@@ -163,6 +163,37 @@ defmodule HalC2.VcsTest do
     assert %{remote: %{"pr" => %{"number" => 42}}} = :sys.get_state(pid)
   end
 
+  # hal-c2#2854: `vcs.refreshStatus` reads the local status, fetches, then publishes; a
+  # branch switched while it fetched is read and shown first, and must stay shown.
+  test "a fetching refresh that began before a newer read finishes last and loses",
+       %{repo: repo, other: other} do
+    File.write!(Path.join(other, "b.txt"), "b\n")
+    git!(other, ~w(add b.txt))
+    commit!(other, "from other")
+    git!(other, ~w(push -q))
+
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+
+    slow = HalC2.Vcs.Watch.stamp()
+    {:ok, %{"refName" => "main"} = local} = Vcs.read_status(repo)
+    %{"behindCount" => 1} = remote = Vcs.remote_status(repo, fetch: true)
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.refresh(repo)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false} = newer} =
+             :sys.get_state(pid)
+
+    # The watcher sent what the switch changed before it answered.
+    assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "localUpdated"}}
+    flush_vcs(repo)
+    HalC2.Vcs.Watch.publish(repo, local, remote, slow)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: ^newer} = :sys.get_state(pid)
+    refute_received {:hal_c2_vcs, ^repo, _}
+  end
+
   test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
        %{repo: repo} do
     HalC2.Vcs.Watch.subscribe(repo, self())
@@ -758,6 +789,14 @@ defmodule HalC2.VcsTest do
 
   defp commit!(repo, message),
     do: git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [message])
+
+  defp flush_vcs(repo) do
+    receive do
+      {:hal_c2_vcs, ^repo, _} -> flush_vcs(repo)
+    after
+      0 -> :ok
+    end
+  end
 
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
