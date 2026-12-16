@@ -3221,11 +3221,36 @@ Feature: Claude
     When Claude resumes it under its original task while the parent is idle
     Then the same subagent shows as running in the thread and lineage with live progress
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
+  # starts a fresh Claude process on the saved session at the entry before the
+  # interruption markers (`--resume-session-at`) and sends it an empty message, which
+  # Claude Code runs as the stopped turn going on (hal-c2/hal-c2#2717). The TUI holds
+  # it; the desktop and phone offer it from the MC's resumesStoppedTurns, unrun.
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Claude resumes a stopped thread from its last valid entry
     When the user resumes an interrupted Claude turn whose input was accepted
     Then Claude continues from the last valid history entry without interruption markers or another user message
+
+  # A resume takes a new Claude process, which would end the subagents and commands
+  # Claude still runs in the background. A stop ends the work the MC knew of with the
+  # turn, but a background subagent can go on and start more of its own. As with a
+  # change of model, the resume fails and asks the user to stop that work or send a
+  # message (hal-c2/hal-c2#2717).
+  @mc
+  Scenario: Resuming a stopped Claude thread while its background work runs is refused
+    Given Claude has a background agent or shell still running
+    And the user stops the Claude turn that came after it
+    And a background subagent then starts a command of its own
+    When the user resumes the stopped Claude thread
+    Then the resume fails, saying resuming would end the background work
+    And the subagent's command and the Claude process running it are untouched
+
+  # With no saved Claude session there is nothing to resume.
+  @mc
+  Scenario: Resuming a stopped Claude thread with no saved session is refused
+    Given a stopped Claude thread whose Claude session was never saved
+    When the user resumes the stopped Claude thread
+    Then the resume fails, asking for a message to continue
 
   # Upstream #36569: background subagents stop running when their Claude session is released.
   @backlog @shared @priority-high

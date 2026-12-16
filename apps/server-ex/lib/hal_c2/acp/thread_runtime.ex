@@ -5057,6 +5057,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   # An OpenCode instance of any id: its driver, never the id, says it is OpenCode.
   defp opencode?(state), do: HalC2.Acp.driver(state.agent) == "opencode"
 
+  # A resume (`run.resume`, `Entities.resumes?/1`) of OpenCode's saved session is a
+  # prompt with no parts: OpenCode's loop goes on from the conversation as it stands,
+  # as upstream's adapter resumes it. A session started afresh gets the handoff instead.
+  defp resume?(state, turn),
+    do: turn[:resume] == true and turn[:fresh_start] != true and opencode?(state)
+
   # Grok reports at start-up that it takes no images, but it does.
   defp prompt_capabilities(state) do
     if grok?(state) do
@@ -5079,7 +5085,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # ACP prompts carry HAL-C2's instructions only when they change: first
     # with the tools, then again when the mode or the tools do — and never
     # in front of a slash command, which stays at the start.
-    announce? = current.has_mcp and current != state.announced and not slash?
+    announce? =
+      current.has_mcp and current != state.announced and not slash? and not resume?(state, turn)
+
     text = if announce?, do: HalC2.Mcp.Instructions.acp_instructions(current)
 
     text =
@@ -5087,7 +5095,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: text <> HalC2.Mcp.workers_only_note(),
         else: text
 
-    case acp_prompt(turn, prompt_capabilities(state), text) do
+    prompt =
+      if resume?(state, turn),
+        do: {:ok, []},
+        else: acp_prompt(turn, prompt_capabilities(state), text)
+
+    case prompt do
       {:ok, prompt} ->
         # Grok's prompt carries an id of its own, which its completion notice
         # names when the prompt request itself is never answered. The

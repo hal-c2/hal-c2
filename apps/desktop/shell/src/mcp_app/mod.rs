@@ -27,6 +27,9 @@ use crate::mc::McError;
 
 use host::{Download, Effect, Host, Request};
 
+/// What a tool call reports back once the MC answers.
+type ToolDone = Box<dyn FnOnce(&Engine, Result<Json, String>)>;
+
 /// What the app's card may be told to be, inline.
 pub const MIN_HEIGHT: f64 = 80.0;
 pub const MAX_HEIGHT: f64 = 640.0;
@@ -520,7 +523,7 @@ impl McpAppHost {
                     .map(str::to_owned)
                     .unwrap_or_else(|| name.clone());
                 let description = serde_json::to_string_pretty(&arguments).unwrap_or_default();
-                let call = move |engine: &Engine, approved: bool, done: Box<dyn FnOnce(&Engine, Result<Json, String>)>| {
+                let call = move |engine: &Engine, approved: bool, done: ToolDone| {
                     McpAppHost::mc_call(
                         engine,
                         obj,
@@ -533,7 +536,7 @@ impl McpAppHost {
                 if info.get("readOnly").and_then(Json::as_bool) == Some(true) {
                     return call(engine, false, Box::new(done));
                 }
-                let done: Rc<RefCell<Option<Box<dyn FnOnce(&Engine, Result<Json, String>)>>>> =
+                let done: Rc<RefCell<Option<ToolDone>>> =
                     Rc::new(RefCell::new(Some(Box::new(done))));
                 let declined = done.clone();
                 confirm(

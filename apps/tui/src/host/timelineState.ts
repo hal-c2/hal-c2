@@ -61,7 +61,6 @@ import {
   styled,
   wrapChunks,
   type StyledText,
-  wrapChunks,
 } from "./styledText.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):

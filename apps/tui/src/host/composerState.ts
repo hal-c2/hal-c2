@@ -2439,14 +2439,13 @@ export function createComposer(options: ComposerOptions): Composer {
   // ── Replies ──────────────────────────────────────────────────────────────
 
   // The thread's stopped latest run, when it can continue without a new message: one its
-  // provider never took sends its own message again, and Codex continues one it took.
+  // provider never took sends its own message again, and a provider the MC resumes
+  // (`resumesStoppedTurns`; an MC that does not say resumes Codex only) continues one it took.
   const resumable = (detail: OrchestrationThread) => {
     const stopped = (detail as OrchestrationThread & TuiThreadExtras).stoppedRun;
     if (!stopped) return false;
-    return (
-      !stopped.accepted ||
-      providers.find((provider) => provider.instanceId === stopped.instanceId)?.driver === "codex"
-    );
+    const provider = providers.find((entry) => entry.instanceId === stopped.instanceId);
+    return !stopped.accepted || (provider?.resumesStoppedTurns ?? provider?.driver === "codex");
   };
 
   // Enter in an empty prompt resumes the thread's stopped turn (`run.resume`).

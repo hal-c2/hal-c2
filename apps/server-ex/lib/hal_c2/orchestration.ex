@@ -1029,12 +1029,11 @@ defmodule HalC2.Orchestration do
 
   # `run.resume`: continues the thread's stopped latest run without a new message
   # (upstream #36526). A run whose message the provider accepted continues its saved
-  # session where the provider resumes natively: Codex takes a turn with empty input,
-  # so the resume is an empty message naming the run it continues
-  # (`manualContinuationOfRunId`), which clients leave out of the conversation. A run
-  # the provider never got sends its message again, on any provider. Other providers
-  # cannot continue without a message (Claude Code, ACP agents and OpenCode take no
-  # empty prompt), so the user is asked to send one.
+  # session where the provider resumes natively (`Entities.resumes?/1`): the resume is
+  # an empty message naming the run it continues (`manualContinuationOfRunId`), which
+  # clients leave out of the conversation, and each runtime continues the stopped turn
+  # its own way. A run the provider never got sends its message again, on any provider.
+  # Other providers cannot continue without a message, so the user is asked to send one.
   def dispatch(%{"type" => "run.resume", "threadId" => thread_id} = command) do
     with :ok <- unarchived(thread_id),
          {:ok, message} <- resume_message(HalC2.Streams.state(thread_id), thread_id) do
@@ -1546,7 +1545,7 @@ defmodule HalC2.Orchestration do
         {:error,
          "Thread #{thread_id} has moved to another agent since it stopped. Send a message to continue."}
 
-      HalC2.TextGeneration.driver(instance || "codex") == "codex" ->
+      Entities.resumes?(HalC2.TextGeneration.driver(instance || "codex")) ->
         {:ok, %{"text" => "", "attachments" => [], "manualContinuationOfRunId" => latest["id"]}}
 
       true ->
@@ -7053,6 +7052,9 @@ defmodule HalC2.Orchestration do
       # The message as the user wrote it: what a provider's own command (Codex's
       # `/goal`, `HalC2.Codex.Goals`) is read from.
       user_text: text,
+      # A resume with nothing new to say (`run.resume`): the provider continues the
+      # stopped turn in its saved session (`Entities.resumes?/1`).
+      resume: is_binary(command["manualContinuationOfRunId"]) and text == "",
       # What a new provider conversation gets when the one to resume is gone
       # (`HalC2.Orchestration.Handoff.opened/2`).
       fresh: handoff.fallback && Map.put(handoff.fallback, :text, provider_text),

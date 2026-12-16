@@ -59,16 +59,32 @@ VERSION = os.environ.get("FAKE_CLAUDE_VERSION", "2.1.0")
 if sys.argv[1:] and sys.argv[-1] == "--version":
     print(f"{VERSION} (Claude Code)")
     sys.exit(0)
-transcript, earlier = None, []
+transcript, earlier, entries = None, [], []
+# The entry the next one recorded follows (its parentUuid), as Claude Code chains them.
+last_uuid = None
 
 def version(text):
     return tuple(int(part) for part in text.split(".") if part.isdigit())
 
-def record(role, text):
+def record(role, text, uid=None):
+    global last_uuid
     if transcript:
+        uid = uid or str(uuid.uuid4())
         with open(transcript, "a") as f:
             f.write(json.dumps({"type": role, "sessionId": session, "cwd": os.getcwd(), "version": VERSION,
-                                "uuid": str(uuid.uuid4()), "message": {"role": role, "content": text}}) + "\n")
+                                "uuid": uid, "parentUuid": last_uuid, "message": {"role": role, "content": text}}) + "\n")
+        last_uuid = uid
+
+# The interruption markers on the conversation up to `uid`, following each entry's parent.
+def markers_before(uid):
+    by_uuid = {e.get("uuid"): e for e in entries}
+    found = 0
+    while uid in by_uuid:
+        content = by_uuid[uid]["message"].get("content")
+        if isinstance(content, list) and any(str(b.get("text", "")).startswith("[Request interrupted by user") for b in content):
+            found += 1
+        uid = by_uuid[uid].get("parentUuid")
+    return found
 
 if SESSIONS:
     folder = os.path.join(SESSIONS, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
@@ -90,7 +106,7 @@ if SESSIONS:
         if version(newest) > version(VERSION):
             sys.stderr.write(f"This session was written by Claude Code {newest}; update to open it.\n")
             sys.exit(1)
-        earlier = [e["message"]["content"] for e in entries if e.get("type") == "user"]
+        earlier = [e["message"]["content"] for e in entries if e.get("type") == "user" and isinstance(e["message"]["content"], str)]
     if resume and "--fork-session" not in sys.argv:
         session, transcript = os.path.basename(source)[:-6], source
     else:
@@ -153,6 +169,8 @@ resume_at = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--resume
 if resume_at and resume_at.startswith("sub-uuid-"):
     sys.stderr.write(f"No message found with message.uuid of: {resume_at}\n")
     sys.exit(1)
+# A resumed conversation goes on from where it was resumed at, else from its last entry.
+last_uuid = resume_at or next((e["uuid"] for e in reversed(entries) if e.get("uuid")), None)
 # The permission mode, from argv and then set_permission_mode; in auto Claude's own
 # classifier approves the command "approve" would otherwise ask about.
 mode = sys.argv[sys.argv.index("--permission-mode") + 1] if "--permission-mode" in sys.argv else "default"
@@ -190,7 +208,7 @@ if sys.argv[1:] == ["auth", "status"]:
                       "email": ACCOUNT_EMAIL}))
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
-trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "CLAUDE_CODE_RESUME_REASON")}})
 # Claude's safety check asks to run a command and forbids an always-allow rule
 # (`suppress_always_allow_rule`), though its suggestions would allow every Bash command.
 def ask_once():
@@ -319,6 +337,8 @@ for line in sys.stdin:
                 stopped["terminal_reason"] = stop_spec[1]
             send(stopped)
         elif sub == "interrupt" and not os.environ.get("FAKE_CLAUDE_HOLD_INTERRUPT"):
+            # Claude marks the stopped turn in its transcript.
+            record("user", [{"type": "text", "text": "[Request interrupted by user]"}])
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session})
         # A stopped turn's elicitation is no longer waiting on its answer, nor its tool.
         if sub == "interrupt":
@@ -401,7 +421,21 @@ for line in sys.stdin:
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": blocked, "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         continue
-    record("user", text)
+    # An empty message resumes the turn the transcript stops in (CLAUDE_CODE_RESUME_INTERRUPTED_TURN),
+    # as Claude Code 2.1.241 does: one turn, on the conversation up to --resume-session-at.
+    # The answer says where it resumed, how many interruption markers that conversation
+    # still holds, and whether the process was told to resume.
+    if content == []:
+        lifecycle("started")
+        with open(transcript or os.devnull) as f:
+            entries = [json.loads(line) for line in f if line.strip()]
+        answer = (f"continued at {resume_at} markers {markers_before(resume_at)}"
+                  f" resume {os.environ.get('CLAUDE_CODE_RESUME_INTERRUPTED_TURN')}")
+        send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}r", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": answer, "session_id": session})
+        lifecycle("completed")
+        continue
+    record("user", text, msg.get("uuid"))
     # What the fake does is the user's message, not the history handed over before it.
     full, text = text, text.rsplit("</conversation_history>\n\n", 1)[-1]
     # Claude runs a command only from the last block of a message in blocks: a command

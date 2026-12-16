@@ -410,7 +410,7 @@ impl Composer {
     }
 
     /// "Resume thread": the MC continues the thread's stopped turn with no
-    /// new message (`run.resume`); Codex goes on in its saved session.
+    /// new message (`run.resume`); the provider goes on in its saved session.
     fn resume_run(&mut self, engine: &Engine, target: &str) {
         let Some(thread) = thread_of(engine, target) else {
             return;

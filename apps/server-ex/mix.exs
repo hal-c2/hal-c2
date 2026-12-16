@@ -22,7 +22,7 @@ defmodule HalC2.MixProject do
         # Mix prunes the code paths of a `runtime: false` dep's own deps from its tasks
         # (mix_audit's YAML parser, Sobelow's JSON encoder) unless `loadpaths` ran first.
         "deps.audit": ["loadpaths", "deps.audit"],
-        "sobelow.check": ["loadpaths", "run --no-start --no-compile scripts/sobelow_check.exs"]
+        "sobelow.check": ["loadpaths", &sobelow_check/1]
       ],
       deps: deps(),
       releases: [
@@ -41,6 +41,13 @@ defmodule HalC2.MixProject do
         ]
       ]
     ]
+  end
+
+  # Sobelow reads the source, so the check loads no app: `mix run` would check the
+  # compile-time config against `_build`, which on a pull request is main's cached one.
+  defp sobelow_check(args) do
+    System.argv(args)
+    Code.require_file("scripts/sobelow_check.exs")
   end
 
   defp elixirc_paths(:test), do: ["lib", "test/support"]

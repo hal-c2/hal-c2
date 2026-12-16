@@ -572,3 +572,19 @@ fn antigravity_unavailable_flags_unready_or_unlisted_models() {
         &pick("unlisted-model")
     ));
 }
+
+#[test]
+fn resuming_a_stopped_turn_follows_the_mc() {
+    let provider = |driver: &str, resumes: Option<bool>| {
+        let mut value = json!({"instanceId": driver, "driver": driver, "enabled": true});
+        if let Some(resumes) = resumes {
+            value["resumesStoppedTurns"] = json!(resumes);
+        }
+        instance(value).resumes_stopped_turns
+    };
+    assert!(provider("claudeAgent", Some(true)));
+    assert!(!provider("cursor", Some(false)));
+    // An MC that does not say resumes Codex only.
+    assert!(provider("codex", None));
+    assert!(!provider("claudeAgent", None));
+}
