@@ -61,12 +61,29 @@ fn text(world: &World, brick: &Brick, item: ObjectId) -> String {
     brick.text_of(world, item, "text")
 }
 
+/// The item's parents, nearest first.
+fn ancestors(world: &World, brick: &Brick, item: ObjectId) -> Vec<ObjectId> {
+    let mut found = Vec::new();
+    let mut at = item;
+    while let Value::Object(parent) = brick.read(world, at, "parent") {
+        found.push(parent);
+        at = parent;
+    }
+    found
+}
+
 /// The thread's room: its top and bottom in the window, and the bottom of
-/// the column it shares with the drawer.
+/// the column it shares with the drawer, their nearest common parent (the
+/// built-in layout keeps the thread in a route's room inside that column).
 fn thread_room(world: &World, brick: &Brick) -> Outcome<(f64, f64, f64)> {
     let thread = brick.item(world, "threadArea")?;
-    let Value::Object(column) = brick.read(world, thread, "parent") else {
-        fail!("the thread has no column");
+    let drawer = brick.item(world, "terminalDrawerSplits")?;
+    let drawers = ancestors(world, brick, drawer);
+    let Some(column) = ancestors(world, brick, thread)
+        .into_iter()
+        .find(|item| drawers.contains(item))
+    else {
+        fail!("the thread shares no column with the drawer");
     };
     let own = rect(world, brick, thread)?;
     let room = rect(world, brick, column)?;
