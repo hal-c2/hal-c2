@@ -200,7 +200,10 @@ stop_run() {
 started=$SECONDS
 watch() {
   local elapsed avail free stalled line next=$every
-  while sleep 15; do
+  # Told to stop, it finishes the step it is on (each is bounded), so a post in flight
+  # still fills $check; only its sleep, which it waits on, gives way at once.
+  trap 'exit 0' TERM
+  while sleep 15 & wait $!; do
     elapsed=$((SECONDS - started))
     avail=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
     free=$(disk)
@@ -260,7 +263,8 @@ setsid -w bash -c '
   exec "${@:2}"
 ' "$cg" "$pids" "$@"
 status=$?
-# A watchdog that stopped the run reports after its kill, so it is let finish.
+# A watchdog that stopped the run reports after its kill, so it is let finish; any other
+# ends once the step it is on, such as a post, has.
 [ -s "$stopped" ] || kill "$watchdog" 2>/dev/null
 wait "$watchdog" 2>/dev/null
 snapshot after
