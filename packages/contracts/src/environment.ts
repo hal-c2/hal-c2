@@ -195,6 +195,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       Absent on older servers, where clients must clone with the blocking
       `sourceControl.cloneRepository` call instead. */
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
+  /** Settings keep `secretProviders`, and credential settings may hold a
+      `SecretReference` the server reads (`server.checkSecretSource` checks
+      one). Absent on older servers, which drop both: clients ask to update
+      the server instead of showing an empty Secrets page. */
+  secretProviderSettings: Schema.optionalKey(Schema.Boolean),
+  secretReferences: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */

@@ -71,6 +71,9 @@ defmodule HalC2.Application do
       # Holds Settings' tables through a restart of its supervisor, which takes its own heir.
       HalC2.Heir,
       HalC2.Settings,
+      # Reads the secret references settings hold, in the background, so a locked
+      # vault never holds up the start.
+      HalC2.SecretResolver,
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.
       HalC2.AgentSandbox.Proxy,

@@ -78,7 +78,11 @@ defmodule HalC2.Environment do
         "threadAutoSettleOptOut" => true,
         "threadVisitedTracking" => true,
         "threadTitleRegeneration" => true,
-        "projectCloneTracking" => true
+        "projectCloneTracking" => true,
+        # Settings keep secret providers and read credentials from them
+        # (`HalC2.SecretProviders`, `HalC2.SecretResolver`).
+        "secretProviderSettings" => true,
+        "secretReferences" => true
       }
     }
 
@@ -97,6 +101,8 @@ defmodule HalC2.Environment do
 
   @doc """
   `server.refreshProviders`: probes the providers again, for one instance or all,
+  reading their secret references again first when `reloadSecrets` asks (only a
+  user's refresh does, since unlocking a vault can prompt on the host),
   and announces the new list to every client, then returns it. Each ACP agent is started again to read its
   version, sign-in and models; `refreshModels` also reads Codex's and Claude's model
   lists again.
@@ -106,6 +112,14 @@ defmodule HalC2.Environment do
   (with a `cwd`) leaves quota and probes alone.
   """
   def refresh_providers(input) do
+    # A user's refresh reads the instance's secrets again first, so what is probed
+    # runs with them.
+    if input["reloadSecrets"] == true,
+      do:
+        HalC2.SecretResolver.reload(
+          if(is_binary(input["instanceId"]), do: [input["instanceId"]], else: :all)
+        )
+
     case refresh(input) do
       :ok -> {:ok, %{"providers" => providers()}}
       {:error, _} = error -> error
@@ -311,7 +325,7 @@ defmodule HalC2.Environment do
           |> put_url("otlpMetricsUrl", status["metricsUrl"])
           |> put_url("otlpLogsUrl", status["logsUrl"])
         end),
-      "settings" => HalC2.Settings.settings()
+      "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings())
     }
   end
 
@@ -338,9 +352,25 @@ defmodule HalC2.Environment do
         |> with_identity()
         |> with_custom_models()
         |> HalC2.ProviderCompatibility.put()
-        |> HalC2.ProviderUsageLimits.put())
+        |> HalC2.ProviderUsageLimits.put()
+        |> with_secrets())
     )
   end
+
+  # An instance whose credentials come from a secret provider cannot run until they
+  # are read (`HalC2.SecretResolver`): it shows as unavailable while they are, and
+  # with the reason when they could not be.
+  defp with_secrets(%{"instanceId" => id} = entry) do
+    case HalC2.SecretResolver.instance_issue(id) do
+      {_status, message} ->
+        Map.merge(entry, %{"availability" => "unavailable", "unavailableReason" => message})
+
+      nil ->
+        entry
+    end
+  end
+
+  defp with_secrets(entry), do: entry
 
   # The name and accent colour the user gave an instance in settings, which every
   # picker shows it by.
