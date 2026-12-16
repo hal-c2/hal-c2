@@ -333,7 +333,26 @@ defmodule HalC2.Store do
   def busy_ms(name \\ __MODULE__) do
     case :persistent_term.get({__MODULE__, :busy, name}, nil) do
       nil -> 0
-      busy -> busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0)
+      busy -> busy |> high_water(busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0))
+    end
+  end
+
+  # The highest reading yet, kept beside the clock: the store takes a call's end from
+  # the clock and only then adds it, so a reading in between counts the call to its
+  # own time, a few ms past the end added next, and the reading after would count
+  # less. Readings stay monotonic, a few ms ahead of the store's true total at most
+  # (as long as the store paused between the two), which only extends a stop's wait
+  # on the store by that much (`HalC2.RuntimeStop`), within its try's limit.
+  defp high_water(busy, reading) do
+    case :atomics.get(busy, 2) do
+      high when high >= reading ->
+        high
+
+      high ->
+        case :atomics.compare_exchange(busy, 2, high, reading) do
+          :ok -> reading
+          _ -> high_water(busy, reading)
+        end
     end
   end
 
@@ -367,7 +386,8 @@ defmodule HalC2.Store do
 
         busy =
           with nil <- :persistent_term.get(key, nil) do
-            busy = :atomics.new(1, signed: true)
+            # The clock, and the highest reading of it (`high_water/2`).
+            busy = :atomics.new(2, signed: true)
             HalC2.PersistentTerm.put(key, busy)
             busy
           end
@@ -525,6 +545,13 @@ defmodule HalC2.Store do
     do: write(store, {:put_meta, key, value})
 
   def delete_meta(store \\ __MODULE__, key), do: write(store, {:delete_meta, key})
+
+  @doc """
+  Puts and deletes `meta` entries in one transaction: `{key, value}` puts, `{key, nil}`
+  deletes. Every change lands, or `{:error, reason}` and none does.
+  """
+  def change_metas(store \\ __MODULE__, changes) when is_list(changes),
+    do: write(store, {:change_metas, changes})
 
   @doc """
   Records a command's outcome under `key`, unless another outcome is there already:
@@ -1376,6 +1403,13 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
+  defp handle_write({:change_metas, changes}, _from, state) do
+    case begin_immediate(state.db) do
+      :ok -> {:reply, change_metas_in(state.db, changes), state}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
   defp handle_write({:put_meta, key, value}, _from, state) do
     :ok =
       exec(
@@ -1431,6 +1465,28 @@ defmodule HalC2.Store do
     end
   end
 
+  defp change_metas_in(db, changes) do
+    Enum.each(changes, fn {key, value} ->
+      hook(:change_meta, key)
+
+      :ok =
+        if value == nil,
+          do: exec(db, "DELETE FROM meta WHERE key = ?1", [key]),
+          else:
+            exec(
+              db,
+              "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+              [key, value]
+            )
+    end)
+
+    :ok = Sqlite3.execute(db, "COMMIT")
+  rescue
+    error ->
+      Sqlite3.execute(db, "ROLLBACK")
+      {:error, error}
+  end
+
   defp put_new_receipt(_db, nil), do: :ok
 
   defp put_new_receipt(db, {key, value}) do
@@ -1474,7 +1530,8 @@ defmodule HalC2.Store do
   end
 
   # Tests break a recording at a stage: `{module, function, args}`, called with
-  # the stage and the stream id, inside the append transaction.
+  # the stage and the stream id, inside the append transaction (or with
+  # `:change_meta` and the key, inside `change_metas/2`'s).
   defp hook(stage, stream_id) do
     case Application.get_env(:hal_c2, :store_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, stream_id])

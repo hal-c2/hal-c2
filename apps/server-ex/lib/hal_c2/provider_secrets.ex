@@ -137,12 +137,23 @@ defmodule HalC2.ProviderSecrets do
     end
   end
 
-  @doc "An instance's variables as `{name, value}` pairs, sealed ones read back."
+  @doc """
+  An instance's variables as `{name, value}` pairs, sealed ones read back. One that
+  reads from a secret provider has the value `HalC2.SecretResolver` holds, and is left
+  out while none is: a process given it keeps the value it inherits, not an empty one.
+  """
   def environment(instance, entry) do
     for %{"name" => name} = variable <- List.wrap(entry["environment"]), is_binary(name) do
-      if variable["sensitive"] == true and variable["valueRedacted"] == true,
-        do: {name, value(instance, name)},
-        else: {name, variable["value"]}
+      cond do
+        HalC2.SecretProviders.reference?(variable["secret"]) ->
+          {name, HalC2.SecretResolver.value(variable["secret"])}
+
+        variable["sensitive"] == true and variable["valueRedacted"] == true ->
+          {name, value(instance, name)}
+
+        true ->
+          {name, variable["value"]}
+      end
     end
     |> Enum.filter(fn {_name, value} -> is_binary(value) end)
   end
@@ -201,6 +212,10 @@ defmodule HalC2.ProviderSecrets do
     end
   end
 
+  def server_password(_scope, %{} = reference) do
+    if HalC2.SecretProviders.reference?(reference), do: HalC2.SecretResolver.value(reference)
+  end
+
   def server_password(_scope, value) when is_binary(value) do
     if String.trim(value) == "", do: nil, else: value
   end
@@ -242,6 +257,21 @@ defmodule HalC2.ProviderSecrets do
   end
 
   defp seal_instance(id, instance, _current, acc), do: {{id, instance}, acc}
+
+  # One that reads from a secret provider holds only the reference: a value stored
+  # for it earlier is forgotten.
+  defp seal_variable(id, %{"name" => name, "secret" => %{} = ref} = variable, _previous, acc)
+       when is_binary(name) do
+    if HalC2.SecretProviders.reference?(ref) do
+      {changed, kept, pending} = acc
+      {pending, existed} = pend_remove(pending, path(id, name))
+
+      variable = variable |> unset() |> Map.put("sensitive", true)
+      {variable, {existed or changed, MapSet.put(kept, {id, name}), pending}}
+    else
+      seal_variable(id, Map.delete(variable, "secret"), nil, acc)
+    end
+  end
 
   defp seal_variable(
          id,

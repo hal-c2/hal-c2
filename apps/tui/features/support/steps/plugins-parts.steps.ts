@@ -22,6 +22,8 @@ import { runPaletteCommand } from "./controls.steps.ts";
 
 const PLUGIN = "code-review";
 const SECOND = { id: "work", label: "Work" };
+/** A machine that joins this one's cluster while the shell is up. */
+const JOINED = { id: "env-studio", label: "Studio" };
 
 interface PartsWorld extends McPluginWorld {
   /** The page built for a tab, by tab key, to see it is kept. */
@@ -96,6 +98,11 @@ async function showShell(ctx: PartsWorld): Promise<string> {
 /** Click a tab in the bar, as the user does. */
 async function clickTab(ctx: PartsWorld, title: string): Promise<void> {
   await showShell(ctx);
+  await clickShownTab(ctx, title);
+}
+
+/** Click a tab of the shell as it is (no page added to this machine first). */
+async function clickShownTab(ctx: PartsWorld, title: string): Promise<void> {
   const target =
     title === "Threads"
       ? findObject(ctx, "pluginTabThreads")
@@ -459,3 +466,45 @@ declare module "../world.ts" {
     paletteSearch?: string;
   }
 }
+
+// --- Machines that come and go ----------------------------------------------------------------
+
+step(
+  "a machine whose {string} adds the page {string} joins the cluster",
+  async (ctx: PartsWorld, id: string, title: string) => {
+    if (!ctx.app) {
+      await boot(ctx, { columns: 120 });
+      ctx.fake!.connect();
+      await settle(ctx);
+    }
+    const joined = fakePlugin(id, { version: plugin(ctx, id).version, revision: "r-studio" });
+    addPage(joined, title);
+    state(ctx).environments.push({ ...JOINED, online: true, list: [joined] });
+    const { cluster } = ctx.fake!;
+    cluster.members = [
+      ...cluster.members,
+      { ...JOINED, addresses: ["studio:47730"], connected: true },
+    ];
+    ctx.fake!.emitCluster();
+    await settle(ctx);
+  },
+);
+
+step(
+  /^the user is on the "([^"]+)" tab of that machine$/,
+  async (ctx: PartsWorld, title: string) => {
+    expect(tabsState(ctx).tabs.find((tab) => tab.title === title)?.environments).toEqual([
+      JOINED.id,
+    ]);
+    await clickShownTab(ctx, title);
+  },
+);
+
+step("that machine leaves the cluster", async (ctx: PartsWorld) => {
+  const { cluster } = ctx.fake!;
+  cluster.members = cluster.members.filter((member) => member.id !== JOINED.id);
+  const world = state(ctx);
+  world.environments = world.environments.filter((known) => known.id !== JOINED.id);
+  ctx.fake!.emitCluster();
+  await settle(ctx);
+});

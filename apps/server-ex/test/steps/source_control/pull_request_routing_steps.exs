@@ -111,8 +111,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestRouting do
     at = System.monotonic_time(:millisecond) - minutes * 60_000
     identity = %{"id" => "#{@accounts["octocat"]}", "login" => "octocat"}
     # The MC's clock cannot be moved, so the verification is dated back where it is held.
-    :persistent_term.put({HalC2.PullRequests, :viewers}, %{
-      {"github.com", fingerprint} => {at, identity}
+    :persistent_term.put({HalC2.PullRequests.Identities, :held}, %{
+      {"github", "github.com", fingerprint} => {at, identity}
     })
 
     Map.put(context, :believed, identity)

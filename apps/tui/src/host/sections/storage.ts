@@ -5,7 +5,6 @@ import {
   changeSettings,
   errorText,
   type Machine,
-  readMachines,
   environmentOf,
   readSettings,
   type SettingsDocument,
@@ -306,11 +305,14 @@ export function storageSection(host: SectionHost): SettingsSection {
     const asked = ++generation;
     loading = true;
     void host.track(
-      readMachines(client).then(async (next) => {
+      host.machines().then(async (next) => {
         if (asked !== generation) return;
         machines = next;
         follow();
-        if (!scopeChosen) scope = next.find((machine) => machine.local)?.id ?? null;
+        // A machine the user picked that has since gone: back to this one.
+        if (!scopeChosen || (scope !== null && !next.some((machine) => machine.id === scope))) {
+          scope = next.find((machine) => machine.local)?.id ?? null;
+        }
         error = null;
         await Promise.all(
           targets()
@@ -407,6 +409,7 @@ export function storageSection(host: SectionHost): SettingsSection {
 
   return {
     id: "storage",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.storage",

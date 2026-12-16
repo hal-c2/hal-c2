@@ -18,6 +18,7 @@ defmodule HalC2.StopSlowStoreTest do
 
     on_exit(fn ->
       Application.delete_env(:hal_c2, :store_hook)
+      Application.delete_env(:hal_c2, :effects_hook)
       Application.delete_env(:hal_c2, :runtime_stop_budget_ms)
       Application.delete_env(:hal_c2, :codex_interrupt_timeout_ms)
     end)
@@ -126,6 +127,41 @@ defmodule HalC2.StopSlowStoreTest do
     release(store)
   end
 
+  # #2822: the try learns which runtime to stop from the stop, not from the thread's
+  # stream, whose reads wait behind its writes: a write the store holds on that stream
+  # once the try has started leaves the stop to answer held before the try is given up.
+  test "a stop whose try starts behind a held write on its thread answers held before it" do
+    start_supervised!(HalC2.Orchestration.Effects)
+    Application.put_env(:hal_c2, :runtime_stop_budget_ms, 50)
+    {thread_id, run_id} = recorded_run("claudeAgent")
+    stand_in(HalC2.Claude.Registry, thread_id)
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :at_try, [self()]})
+
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+      end)
+
+    assert_receive {:try, try, deadline}, 5_000
+    :erlang.trace_pattern({Orchestration, :execute_effect, 3}, [{:_, [], [{:return_trace}]}], [])
+    on_exit(fn -> :erlang.trace_pattern({Orchestration, :execute_effect, 3}, false, []) end)
+    :erlang.trace(try, true, [:call])
+
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_write_on, [self(), thread_id]})
+    # An entity of a kind nothing reads, so the thread is as it was.
+    spawn(fn -> HalC2.Streams.commit(thread_id, :thread, [{"probe", "held", %{"s" => %{}}}]) end)
+    store = held_write()
+    send(try, :go)
+
+    assert_receive {:trace, ^try, :return_from, {Orchestration, :execute_effect, 3}, :ok}, 5_000
+    assert System.monotonic_time(:millisecond) < deadline
+    assert_received {:stop, {:interrupt, nil}}
+    release(store)
+
+    assert {:ok, _} = Task.await(stop)
+    assert run(thread_id, run_id)["status"] == "running"
+  end
+
   # #2822: a try Effects gave up on may have stopped the turn before it was killed, so
   # the next try's runtime has no turn (it ended, or its end is not written yet). That
   # stop is done; a first try's "no running turn" is still a refusal.
@@ -180,6 +216,25 @@ defmodule HalC2.StopSlowStoreTest do
     next = fn agent -> fn -> Agent.get_and_update(agent, fn [x | rest] -> {x, rest} end) end end
 
     assert HalC2.Store.busy_reading(next.(values), next.(clock)) == 61
+  end
+
+  # The store takes the time a call ends, then adds it to the clock: a reading between
+  # the two counts the call to the reading's time, past the end the store took. A later
+  # reading does not count less (#2822).
+  test "the busy time does not go back when the store adds an end it took before a reading" do
+    name = :"busy-#{System.unique_integer([:positive])}"
+    busy = :atomics.new(2, signed: true)
+    :persistent_term.put({HalC2.Store, :busy, name}, busy)
+    on_exit(fn -> :persistent_term.erase({HalC2.Store, :busy, name}) end)
+
+    # A call in hand since the clock's first millisecond; it ends at the second, which
+    # the store took before the reading.
+    :atomics.put(busy, 1, 0 - 1)
+    first = HalC2.Store.busy_ms(name)
+    assert first > 1
+    :atomics.add(busy, 1, 2)
+
+    assert HalC2.Store.busy_ms(name) >= first
   end
 
   test "a runtime that does not answer in its budget, with the store idle, holds the stop" do
@@ -280,6 +335,27 @@ defmodule HalC2.StopSlowStoreTest do
   end
 
   def hold_write(_test, _stage, _stream), do: :ok
+
+  @doc false
+  def hold_write_on(test, stream, :append_change, stream),
+    do: hold_write(test, :append_change, "slow-")
+
+  def hold_write_on(_test, _stream, _stage, _stream_id), do: :ok
+
+  # Pauses a stop's try as it starts, given up 300 ms after the stop could answer, as
+  # `within_try/1` does.
+  @doc false
+  def at_try(test, :execute, %{"type" => "provider-turn.interrupt"}) do
+    deadline = System.monotonic_time(:millisecond) + 1_300
+    Process.put(:hal_c2_effect_deadline, deadline)
+    send(test, {:try, self(), deadline})
+
+    receive do
+      :go -> :ok
+    end
+  end
+
+  def at_try(_test, _stage, _record), do: :ok
 
   defp held_write do
     assert_receive {:appending, store}, 5_000

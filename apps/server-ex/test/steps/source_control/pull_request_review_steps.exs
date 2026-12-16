@@ -450,14 +450,426 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
-  # GitHub itself dismisses a viewed mark when the file changes after it.
+  # GitHub itself dismisses a viewed mark when the file changes after it; on GitLab the
+  # head moves on to a new version of the file.
   step "the author pushes a change to {string}", %{args: [path]} = context do
-    context |> put_in([:viewed, path], "DISMISSED") |> answer_review()
+    if context[:gitlab],
+      do: gl_push(context, path),
+      else: context |> put_in([:viewed, path], "DISMISSED") |> answer_review()
   end
 
   step "the file is reported as changed since it was viewed", context do
     assert viewed_state(context, context.viewed_path) == "dismissed"
     context
+  end
+
+  # --- viewed marks kept in the environment (GitLab) ------------------------------------------
+  #
+  # `context.gitlab` is the merge request the fake `glab` answers for: who is signed in
+  # (`user`, nil for an account the host does not name), the head's version of each file
+  # (`blobs`, nil for one it cannot give) and whether GitLab answers the versions query
+  # for the project at all (`answered`). `answer_gitlab/1` writes it out after each change.
+
+  step "a GitLab project with the open merge request {int}", %{args: [number]} = context do
+    gitlab_merge_request(context, number)
+  end
+
+  step "the user marks {string} viewed in merge request {int}",
+       %{args: [path, number]} = context do
+    assert number == context.gitlab.number
+    gl_mark(context, path, true)
+  end
+
+  step "the environment keeps the mark with the revision it was made against", context do
+    assert {:ok, nil} = context.reply
+    path = context.viewed_path
+    assert kept_marks()[path] == JSON.encode!(context.gitlab.blobs[path])
+    context
+  end
+
+  step "the file reads as viewed in HAL-C2", context do
+    assert gl_state(context, context.viewed_path) == "viewed"
+    context
+  end
+
+  step "the user marked {string} viewed in a GitLab merge request", %{args: [path]} = context do
+    context |> gitlab_merge_request(5) |> gl_mark!(path)
+  end
+
+  step "the user marks {string} viewed in a GitLab merge request", %{args: [path]} = context do
+    context |> gitlab_merge_request(5) |> gl_mark(path, true)
+  end
+
+  # GitLab leaves a path out when it does not answer for the batch it was asked in (a
+  # project the token cannot see): that says nothing about the file.
+  step "the host answers without {string}", %{args: [_path]} = context do
+    context |> put_in([:gitlab, :answered], false) |> answer_gitlab()
+  end
+
+  step "the mark is kept", context do
+    assert Map.has_key?(kept_marks(), context.viewed_path)
+    assert gl_state(context, context.viewed_path) == "viewed"
+    context
+  end
+
+  step "the user marked {string} viewed in a GitLab merge request as {string}",
+       %{args: [path, user]} = context do
+    context |> gitlab_merge_request(5, user: user) |> gl_mark!(path)
+  end
+
+  step "the user signs in to the same host as {string} and opens that merge request",
+       %{args: [user]} = context do
+    context |> put_in([:gitlab, :user], user) |> answer_gitlab()
+  end
+
+  step "{string} does not read as viewed", %{args: [path]} = context do
+    assert gl_state(context, path) == nil
+    context
+  end
+
+  step "{string} still sees {string} as viewed when they sign in again",
+       %{args: [user, path]} = context do
+    context = context |> put_in([:gitlab, :user], user) |> answer_gitlab()
+    assert gl_state(context, path) == "viewed"
+    context
+  end
+
+  step "the user marked {string} viewed in merge request {int} of {string} on gitlab.com",
+       %{args: [path, number, repository]} = context do
+    context |> gitlab_merge_request(number, repository: repository) |> gl_mark!(path)
+  end
+
+  step "the user opens merge request {int} of {string} on a self-managed GitLab",
+       %{args: [number, repository]} = context do
+    title = repository <> " (self-managed)"
+    context = World.create_project(context, title)
+    root = World.project(context, title).root
+    World.git!(root, ["remote", "add", "origin", "git@gitlab.example.com:#{repository}.git"])
+
+    put_in(context, [:gitlab, :ref], %{
+      "projectId" => World.project(context, title).id,
+      "repository" => repository,
+      "number" => number
+    })
+  end
+
+  step "a host that does not say who the signed-in user is", context do
+    gitlab_merge_request(context, 5, user: nil)
+  end
+
+  step "the user marked {string} viewed in merge request {int}",
+       %{args: [path, number]} = context do
+    assert number == context.gitlab.number
+    gl_mark!(context, path)
+  end
+
+  step "the user opens merge request {int} again", %{args: [number]} = context do
+    assert number == context.gitlab.number
+    context
+  end
+
+  step "{string} reads as viewed", %{args: [path]} = context do
+    assert gl_state(context, path) == "viewed"
+    context
+  end
+
+  step "the user marks {string} not viewed", %{args: [path]} = context do
+    gl_mark(context, path, false)
+  end
+
+  step "the environment keeps no mark for {string}", %{args: [path]} = context do
+    assert {:ok, nil} = context.reply
+    refute Map.has_key?(kept_marks(), path)
+    context
+  end
+
+  step "the file is not reported as changed after the author pushes to it", context do
+    context = gl_push(context, context.viewed_path)
+    assert gl_state(context, context.viewed_path) == nil
+    context
+  end
+
+  step "the user marks {string} viewed again", %{args: [path]} = context do
+    gl_mark!(context, path)
+  end
+
+  step "the file is no longer reported as changed since it was viewed", context do
+    assert gl_state(context, context.viewed_path) == "viewed"
+    context
+  end
+
+  step "the host cannot say what version {string} is at", %{args: [path]} = context do
+    context
+    |> gitlab_merge_request(5)
+    |> put_in([:gitlab, :blobs, path], :unanswered)
+    |> answer_gitlab()
+  end
+
+  step "{string} is not reported as changed when the host later gives a version for it",
+       %{args: [path]} = context do
+    context = context |> put_in([:gitlab, :blobs, path], "blob-#{path}-later") |> answer_gitlab()
+    assert gl_state(context, path) == "viewed"
+    context
+  end
+
+  step "the merge request deletes {string}", %{args: [path]} = context do
+    context |> gitlab_merge_request(5) |> put_in([:gitlab, :blobs, path], nil) |> answer_gitlab()
+  end
+
+  step "the user marks {string} viewed", %{args: [path]} = context do
+    if context[:gitlab], do: gl_mark(context, path, true), else: mark(context, path, true)
+  end
+
+  step "{string} is not reported as changed on later reads", %{args: [path]} = context do
+    for _ <- 1..2, do: assert(gl_state(context, path) == "viewed")
+    context
+  end
+
+  step "the user marks {string}, {string} and {string} viewed together in a GitLab merge request",
+       %{args: paths} = context do
+    context |> gitlab_merge_request(5) |> Map.put(:batch, paths)
+  end
+
+  step "the environment fails to store the mark for {string}", %{args: [path]} = context do
+    World.put_app_env(:store_hook, {__MODULE__, :refuse_mark, [path]})
+    context = gl_mark_all(context, Enum.map(context.batch, &{&1, true}))
+    Application.delete_env(:hal_c2, :store_hook)
+    context
+  end
+
+  step "none of the three files read as viewed", context do
+    assert {:error, _, _} = context.reply
+    for path <- context.batch, do: assert(gl_state(context, path) == nil)
+    context
+  end
+
+  step "GitLab cannot say which version of {string} the head has", %{args: [_path]} = context do
+    World.cli_rules(context, [
+      %{
+        "cmd" => "glab",
+        "args" => ["api graphql", "blobs("],
+        "exit" => 1,
+        "stderr" => "502 Bad Gateway\n"
+      }
+    ])
+  end
+
+  step "{string} is still viewed", %{args: [path]} = context do
+    assert {:ok, %{"files" => files}} = context.reply
+    assert %{"path" => ^path, "state" => "viewed"} = Enum.find(files, &(&1["path"] == path))
+    context
+  end
+
+  step "reading the marks does not fail", context do
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "GitLab was asked who is signed in once", context do
+    assert [_] = World.cli_calls(context, "api user")
+    context
+  end
+
+  step "a listing of the project's merge requests shows it {word}", %{args: [state]} = context do
+    gl = context.gitlab
+
+    row = %{
+      "iid" => gl.number,
+      "title" => "Cart totals",
+      "web_url" => "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+      "source_branch" => "feature/cart",
+      "target_branch" => "main",
+      "state" => %{"open" => "opened", "closed" => "closed", "merged" => "merged"}[state],
+      "author" => %{"username" => "tanuki"},
+      "created_at" => "2026-12-01T00:00:00Z",
+      "updated_at" => "2026-12-02T00:00:00Z"
+    }
+
+    context =
+      World.cli_rules(context, [
+        %{"cmd" => "glab", "args" => ["api projects/", "/merge_requests?"], "stdout" => [row]}
+      ])
+
+    {reply, context} =
+      World.call(context, "pullRequests.list", %{
+        "projectId" => gl.ref["projectId"],
+        "state" => "all"
+      })
+
+    assert {:ok, %{"entries" => [%{"number" => number, "state" => ^state}]}} = reply
+    assert number == gl.number
+    context
+  end
+
+  step "the merge request's preview shows it merged", context do
+    gl = context.gitlab
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "cmd" => "glab",
+          "args" => ["mr view #{gl.number}"],
+          "stdout" => %{
+            "iid" => gl.number,
+            "title" => "Cart totals",
+            "web_url" =>
+              "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+            "state" => "merged",
+            "author" => %{"username" => "tanuki"},
+            "created_at" => "2026-12-01T00:00:00Z"
+          }
+        }
+      ])
+
+    {reply, context} = World.call(context, "pullRequests.preview", gl.ref)
+    assert {:ok, %{"state" => "merged"}} = reply
+    context
+  end
+
+  step "the environment keeps no viewed marks for the merge request", context do
+    assert kept_marks() == %{}
+    assert gl_state(context, context.viewed_path) == nil
+    context
+  end
+
+  # A record that refuses every change, which is what the user sees of one they cannot reach.
+  step "the environment cannot reach its record of viewed files", context do
+    World.put_app_env(:store_hook, {__MODULE__, :refuse_mark, [""]})
+    context
+  end
+
+  step "a pull request on a host with locally tracked viewed marks has {string} marked viewed",
+       %{args: [path]} = context do
+    context |> gitlab_merge_request(5) |> gl_mark!(path)
+  end
+
+  step "a new commit pushes changes to {string} and the user re-ticks it",
+       %{args: [path]} = context do
+    context |> gl_push(path) |> gl_mark!(path)
+  end
+
+  step "the file is not falsely left marked Viewed against the stale commit state", context do
+    path = context.viewed_path
+    # The mark stands against the version the user re-ticked, so the next push flags it.
+    assert kept_marks()[path] == JSON.encode!(context.gitlab.blobs[path])
+    assert gl_state(context, path) == "viewed"
+    context = gl_push(context, path)
+    assert gl_state(context, path) == "dismissed"
+    context
+  end
+
+  # `:store_hook`: the environment fails to store the mark of a path ending in `path`.
+  def refuse_mark(path, :change_meta, key) do
+    if String.ends_with?(key, path), do: raise("the record of viewed files is unreachable")
+    :ok
+  end
+
+  def refuse_mark(_path, _stage, _key), do: :ok
+
+  defp gitlab_merge_request(context, number, opts \\ [])
+  defp gitlab_merge_request(%{gitlab: _} = context, _number, _opts), do: context
+
+  defp gitlab_merge_request(context, number, opts) do
+    repository = opts[:repository] || "acme/shop"
+    context = World.create_project(context, repository)
+    root = World.project(context, repository).root
+    World.git!(root, ["remote", "add", "origin", "git@gitlab.com:#{repository}.git"])
+
+    context
+    |> World.fake_cli(["glab"])
+    |> Map.merge(%{pr_repository: repository, pr_number: number})
+    |> Map.put(:gitlab, %{
+      number: number,
+      user: Keyword.get(opts, :user, "tanuki"),
+      head: 1,
+      blobs: %{"src/cart.ts" => "blob-cart-1"},
+      answered: true,
+      # Each scenario's tokens are its own: who is signed in is believed per credential
+      # across scenarios of one run.
+      salt: System.unique_integer([:positive]),
+      ref: %{
+        "projectId" => World.project(context, repository).id,
+        "repository" => repository,
+        "number" => number
+      }
+    })
+    |> answer_gitlab()
+  end
+
+  defp answer_gitlab(%{gitlab: gl} = context) do
+    user = if gl.user, do: %{"id" => 7, "username" => gl.user}, else: %{"id" => 7}
+
+    nodes =
+      for {path, oid} <- gl.blobs, is_binary(oid), do: %{"path" => path, "oid" => oid}
+
+    # A path the head cannot give a version for is in a batch GitLab did not answer.
+    answered = gl.answered and not Enum.any?(gl.blobs, fn {_, oid} -> oid == :unanswered end)
+
+    blobs =
+      if answered,
+        do: %{"data" => %{"project" => %{"repository" => %{"blobs" => %{"nodes" => nodes}}}}},
+        else: %{"data" => %{"project" => nil}}
+
+    World.cli_rules(context, [
+      %{"cmd" => "glab", "args" => ["api user"], "stdout" => user},
+      %{
+        "cmd" => "glab",
+        "args" => ["config get token"],
+        "stdout" => "glpat-#{gl.user || "nobody"}-#{gl.salt}\n"
+      },
+      %{
+        "cmd" => "glab",
+        "args" => ["api projects/", "/merge_requests/#{gl.number}"],
+        "stdout" => %{"iid" => gl.number, "diff_refs" => %{"head_sha" => "head-#{gl.head}"}}
+      },
+      %{"cmd" => "glab", "args" => ["api graphql", "blobs("], "stdout" => blobs}
+    ])
+  end
+
+  defp gl_push(context, path) do
+    head = context.gitlab.head + 1
+
+    context
+    |> put_in([:gitlab, :head], head)
+    |> put_in([:gitlab, :blobs, path], "blob-#{Path.basename(path)}-#{head}")
+    |> answer_gitlab()
+  end
+
+  defp gl_mark(context, path, viewed),
+    do: context |> gl_mark_all([{path, viewed}]) |> Map.put(:viewed_path, path)
+
+  defp gl_mark!(context, path) do
+    context = gl_mark(context, path, true)
+    assert {:ok, nil} = context.reply
+    context
+  end
+
+  defp gl_mark_all(context, files) do
+    payload = %{
+      "files" => for({path, viewed} <- files, do: %{"path" => path, "viewed" => viewed})
+    }
+
+    {reply, context} =
+      World.call(context, "pullRequests.setFilesViewed", Map.merge(context.gitlab.ref, payload))
+
+    Map.put(context, :reply, reply)
+  end
+
+  # The state the user reads for `path`, nil for a file with no mark.
+  defp gl_state(context, path) do
+    {reply, _} = World.call(context, "pullRequests.filesViewed", context.gitlab.ref)
+    assert {:ok, %{"files" => files}} = reply
+    Enum.find_value(files, &(&1["path"] == path && &1["state"]))
+  end
+
+  # The marks this environment keeps, as `%{path => stored version}`.
+  defp kept_marks do
+    for {key, value} <- HalC2.Store.metas(HalC2.Store.path(), "pullRequests.viewed "),
+        into: %{} do
+      # The key is the scope as a JSON array, its reader last, then the path.
+      [_scope, path] = String.split(key, "\"]", parts: 2)
+      {path, value}
+    end
   end
 
   # --- code ----------------------------------------------------------------------------------

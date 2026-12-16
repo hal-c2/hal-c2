@@ -1440,23 +1440,23 @@ Feature: Connections settings
 
   # Upstream #25709: secret providers, a vault the provider settings can point at (behind a flag upstream)
   # Upstream #31654: the user guide explains secret providers and secret requests.
-  @backlog @priority-low
+  @priority-low
   Rule: Secret providers
 
-    @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: The user adds a 1Password secret provider and sees it listed
       Given secret providers are turned on in this build
       When the user adds a 1Password secret provider named "Work" for the account "team.1password.com"
       Then Settings > Connections > Secrets lists "Work" with its account hidden until clicked
       And the user can edit or remove "Work"
 
-    @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A session that may not maintain the environment sees secret providers read only
       Given the user's session on "laptop" may not change its provider settings
       When the user opens the Secrets settings for "laptop"
       Then the secret providers are listed without a way to add, edit or remove them
 
-    @shared
+    @backlog @shared
     Scenario: Secret providers stay hidden in builds that do not turn them on
       Given secret providers are not turned on in this build
       Then Settings has no Secrets page and searching settings does not find it
@@ -1481,14 +1481,14 @@ Feature: Connections settings
       Then it sees that provider without its config
       And a 1Password provider's config reaches the client
 
-    @shared
+    @backlog @shared
     Scenario: An environment too old for secret providers asks to be updated
       Given "laptop" does not report that it keeps secret providers
       When the user opens the Secrets settings for "laptop"
       Then the page says to update HAL-C2 on "laptop" instead of showing an empty list
 
     # Upstream #27115: a sensitive provider variable can point at a secret provider instead of holding a value
-    @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A sensitive provider variable reads its value from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the Claude instance's "ANTHROPIC_API_KEY" at "op://vault/item/field" in "Work"
@@ -1503,7 +1503,7 @@ Feature: Connections settings
       Then it reads both references in one 1Password call
       And usage polling, reconnects and model lists never ask 1Password again
 
-    @shared @mc
+    @backlog @shared @mc
     Scenario: Only refreshing a provider in Settings reads its secrets again
       Given the reference behind "ANTHROPIC_API_KEY" now holds a new value
       When the user refreshes the Claude provider in Settings
@@ -1516,7 +1516,7 @@ Feature: Connections settings
       When the user refreshes the provider and 1Password cannot be read
       Then the Claude instance keeps running with its previous value
 
-    @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A locked vault does not hold up the MC's start
       Given 1Password is locked when the MC starts
       Then the MC starts without waiting on it
@@ -1524,7 +1524,7 @@ Feature: Connections settings
 
     # Upstream #31403: a reference saved by hand without "sensitive" showed a blank value, and
     # saving that row could clear it.
-    @mc @shared @priority-high
+    @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
     Scenario Outline: A stored secret reference is always sensitive
       Given the settings file holds "ANTHROPIC_API_KEY" as a reference to "Work" with <sensitive>
       When the user opens the Claude instance in Settings
@@ -1547,7 +1547,7 @@ Feature: Connections settings
       Then the Claude instance reads its secret and becomes available
 
     # Upstream #31652: three credential fields still took only plain text.
-    @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario Outline: The <field> can come from a secret provider
       Given the 1Password secret provider "Work" is set up
       When the user points the <field> at "op://vault/item/field" in "Work"
@@ -1566,7 +1566,7 @@ Feature: Connections settings
         | OpenCode server password | OpenCode instance |
 
     # Upstream #31651: references to a removed provider were left dangling, showing its raw id.
-    @mc @shared
+    @backlog @mc @shared
     Scenario: Removing a secret provider clears the fields that read from it
       Given "ANTHROPIC_API_KEY" and the GitHub token read from "Work"
       And the Codex instance's "OPENAI_API_KEY" reads from "Personal"
@@ -1583,7 +1583,7 @@ Feature: Connections settings
       Then the confirmation lists "Sims · Agent Token" as a field that will be unset
 
     # Upstream #31651
-    @shared
+    @backlog @shared
     Scenario: Removing a secret provider nothing reads from asks only to confirm
       Given nothing reads from the secret provider "Spare"
       When the user removes "Spare"

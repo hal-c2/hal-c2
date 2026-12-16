@@ -111,6 +111,20 @@ defmodule HalC2.ProviderSettingsTest do
     assert {:error, "region", _} = ProviderSettings.validate(omit, %{"region" => ""})
   end
 
+  test "a secret field takes a secret reference, other fields do not" do
+    ref = %{"provider" => "work", "reference" => "op://vault/item/field"}
+
+    for field <- [
+          %{key: "apiKey", label: "API key", type: "secret"},
+          %{key: "token", label: "Token", type: "text", secret: true, pattern: "^tok-"}
+        ] do
+      assert :ok = ProviderSettings.validate([field], %{field.key => ref})
+    end
+
+    assert {:error, "region", _} =
+             ProviderSettings.validate([%{key: "region", type: "text"}], %{"region" => ref})
+  end
+
   test "an object field takes structured JSON, never text" do
     fields = [%{key: "customModels", label: "customModels", type: "object", hidden: true}]
 

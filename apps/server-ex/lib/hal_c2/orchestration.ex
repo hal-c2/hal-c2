@@ -3675,13 +3675,20 @@ defmodule HalC2.Orchestration do
 
   # Asking a provider to stop is its own recorded effect. Work for the run
   # that has not reached the provider yet is cancelled with it.
+  #
+  # The effect carries the provider instance of the run it stops, so its try does not
+  # read the thread's stream, which waits behind the stream's writes however long the
+  # store holds them, past the try's limit (#2822). It cannot name the wrong runtime: a
+  # run keeps the instance it was created with, and the stop is for that run. A run
+  # that ends before the try is asked of that runtime alone, as when the stop came.
   defp interrupt_any(thread_id, run_id) do
-    pending =
-      run_id ||
-        thread_id
-        |> HalC2.Streams.state()
-        |> StreamState.list("run")
-        |> Enum.find_value(&(&1["status"] in @active_statuses && &1["id"]))
+    active =
+      thread_id
+      |> HalC2.Streams.state()
+      |> stop_target(run_id)
+      |> then(&(&1 && &1["status"] in @active_statuses && &1))
+
+    pending = run_id || (active && active["id"])
 
     if pending,
       do: HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", pending)
@@ -3689,7 +3696,7 @@ defmodule HalC2.Orchestration do
     case HalC2.Orchestration.Effects.run_now(
            thread_id,
            "provider-turn.interrupt",
-           %{"runId" => run_id},
+           %{"runId" => run_id, "instanceId" => active && run_instance(active)},
            {thread_id, run_id}
          ) do
       {:ok, :ok} -> :ok
@@ -3697,12 +3704,12 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  defp interrupt_provider(thread_id, run_id) do
+  # `active` is the runtime of the turn the stop is for (`active_runtime/2`), nil
+  # between turns.
+  defp interrupt_provider(thread_id, run_id, active) do
     # A provider plugin that cannot stop a turn is not asked; `interrupt_undriven/2`
     # says so. A bundled provider's runtime is its plugin module, which `runtimes/2`
     # does not list.
-    active = active_runtime(thread_id, run_id)
-
     asked =
       case active do
         nil ->
@@ -3774,9 +3781,12 @@ defmodule HalC2.Orchestration do
   # with no pin; nil between turns.
   defp active_runtime(thread_id, run_id) do
     run = stop_target(HalC2.Streams.state(thread_id), run_id)
-    instance = run && (run["providerInstanceId"] || run["modelSelection"]["instanceId"])
-    if run["status"] in @active_statuses and is_binary(instance), do: runtime(instance)
+    if run["status"] in @active_statuses, do: instance_runtime(run_instance(run))
   end
+
+  defp run_instance(run), do: run["providerInstanceId"] || run["modelSelection"]["instanceId"]
+
+  defp instance_runtime(instance), do: if(is_binary(instance), do: runtime(instance))
 
   # The thread's access changed. The next turn starts with it from the thread record; a
   # runtime that can change a running turn's access (`set_runtime_mode/2`, which must
@@ -3962,11 +3972,19 @@ defmodule HalC2.Orchestration do
 
       "provider-turn.interrupt" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
-        thread_id |> interrupt_provider(run_id) |> retried_stop(effect)
+
+        # A stop recorded before it carried its instance reads the run (`interrupt_any/2`).
+        active =
+          case Map.fetch(args, "instanceId") do
+            {:ok, instance} -> instance_runtime(instance)
+            :error -> active_runtime(thread_id, run_id)
+          end
+
+        thread_id |> interrupt_provider(run_id, active) |> retried_stop(effect)
 
       "provider-turn.restart" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
-        _ = interrupt_provider(thread_id, run_id)
+        _ = interrupt_provider(thread_id, run_id, active_runtime(thread_id, run_id))
         :ok
 
       "provider-turn.steer" ->

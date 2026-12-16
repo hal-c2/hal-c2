@@ -20,13 +20,22 @@ defmodule HalC2.PullRequests do
   require Logger
 
   alias HalC2.GitHub.Limits
-  alias HalC2.PullRequests.{Branches, Forgejo, GitHub, Held, Hosts, Refreshes}
+
+  alias HalC2.PullRequests.{
+    Branches,
+    Forgejo,
+    GitHub,
+    Held,
+    Hosts,
+    Identities,
+    Refreshes,
+    ViewedMarks
+  }
+
   alias HalC2.SourceControl.ChangeRequests
   alias HalC2.SourceControl.Cli
 
   @default_limit 99
-  @viewer_ttl 600_000
-  @viewers {__MODULE__, :viewers}
   @ssh_hosts {__MODULE__, :ssh_hosts}
   @github_hosts {__MODULE__, :github_hosts}
 
@@ -504,6 +513,8 @@ defmodule HalC2.PullRequests do
 
     case Hosts.list(project, %{state: state, query: input["query"], before: before}) do
       {:ok, %{items: items, more: more}} ->
+        if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, items)
+
         kept =
           for item <- items,
               state == "all" or item["state"] == state,
@@ -1062,6 +1073,7 @@ defmodule HalC2.PullRequests do
               {:ok, preview} ->
                 preview = preview_fields(preview, project)
                 Held.put_preview(key, preview, read_at, token)
+                if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
                 {:ok, preview}
 
               error ->
@@ -1197,15 +1209,35 @@ defmodule HalC2.PullRequests do
   def diff_file_contents(input),
     do: read(input, "diffFileContents", fn _project, ctx -> GitHub.file_contents(ctx, input) end)
 
+  # GitHub keeps a reader's viewed marks; for GitLab, which keeps none, this environment
+  # does (`HalC2.PullRequests.ViewedMarks`).
   def files_viewed(ref),
-    do: read(ref, "filesViewed", fn _project, ctx -> GitHub.files_viewed(ctx) end)
+    do:
+      read(
+        ref,
+        "filesViewed",
+        fn
+          %{kind: "gitlab"} = project, ctx -> ViewedMarks.files_viewed(project, ctx.number)
+          _project, ctx -> GitHub.files_viewed(ctx)
+        end,
+        ["github", "gitlab"]
+      )
 
   # Ticking a file says nothing about the pull request, so nobody is told to read again.
   def set_files_viewed(input),
     do:
-      read(input, "setFilesViewed", fn _project, ctx ->
-        GitHub.set_files_viewed(ctx, input["files"] || [])
-      end)
+      read(
+        input,
+        "setFilesViewed",
+        fn
+          %{kind: "gitlab"} = project, ctx ->
+            ViewedMarks.set_files_viewed(project, ctx.number, input["files"] || [])
+
+          _project, ctx ->
+            GitHub.set_files_viewed(ctx, input["files"] || [])
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc "`POST /api/pull-requests/diff`: a slice of the patch (`PullRequestDiffResult`)."
   def diff(input),
@@ -1556,7 +1588,7 @@ defmodule HalC2.PullRequests do
   """
   def invalidate(input) do
     if input["filesViewedOnly"] != true do
-      if input["reference"] == nil, do: :persistent_term.erase(@viewers)
+      if input["reference"] == nil, do: Identities.forget()
       if input["reference"] == nil, do: :persistent_term.erase(@ssh_hosts)
       if input["reference"] == nil, do: :persistent_term.erase(@github_hosts)
       forget(input["reference"])
@@ -2198,23 +2230,11 @@ defmodule HalC2.PullRequests do
   defp ctx(project, number),
     do: %{cwd: project.root, host: project.host, repository: project.repository, number: number}
 
-  # Who is signed in to the project's host, believed for ten minutes per credential:
-  # signing in as someone else is noticed at once.
+  # Who is signed in to the project's GitHub host (`HalC2.PullRequests.Identities`).
   defp identity(%{host: host, root: root}) do
-    now = System.monotonic_time(:millisecond)
-    held = :persistent_term.get(@viewers, %{})
-    key = {host, GitHub.credential_fingerprint(root, host)}
-
-    case held[key] do
-      {at, identity} when now - at < @viewer_ttl ->
-        {:ok, identity}
-
-      _ ->
-        with {:ok, identity} <- GitHub.viewer(root, host) do
-          HalC2.PersistentTerm.put(@viewers, Map.put(held, key, {now, identity}))
-          {:ok, identity}
-        end
-    end
+    Identities.believed("github", host, GitHub.credential_fingerprint(root, host), fn ->
+      GitHub.viewer(root, host)
+    end)
   end
 
   # --- plumbing -----------------------------------------------------------------------

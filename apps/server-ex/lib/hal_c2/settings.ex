@@ -386,6 +386,7 @@ defmodule HalC2.Settings do
     case invalid do
       [] ->
         with :ok <- validate_provider_settings(settings),
+             :ok <- validate_secret_providers(settings),
              :ok <- validate_allowed_hosts(settings),
              do: validate_temporary_files_folder(settings)
 
@@ -400,6 +401,26 @@ defmodule HalC2.Settings do
            "message" =>
              "\"#{name}\" is not a valid environment variable name: use letters, digits and " <>
                "underscores, not starting with a digit."
+         }}
+    end
+  end
+
+  # The secret providers a write adds or edits, and the references it adds
+  # (`HalC2.SecretProviders.validate/2`).
+  defp validate_secret_providers(settings) do
+    current = settings()
+
+    case HalC2.SecretProviders.validate(HalC2.SecretProviders.store(settings, current), current) do
+      :ok ->
+        :ok
+
+      {:error, message} ->
+        {:error,
+         %{
+           "_tag" => "ServerSettingsError",
+           "settingsPath" => path(),
+           "operation" => "normalize",
+           "message" => message
          }}
     end
   end
@@ -1234,6 +1255,10 @@ defmodule HalC2.Settings do
     # Worktrees made at a location the user moved away from stay the MC's own.
     remembered = HalC2.WorktreeLocation.remember(settings, state.settings)
     {settings, locations_changed} = {remembered, remembered != settings}
+
+    # A secret provider's config clients never saw comes back, and what read from a
+    # removed one is cleared (`HalC2.SecretProviders.store/2`).
+    settings = HalC2.SecretProviders.store(settings, state.settings)
 
     {settings, keys_changed, key_pending} =
       HalC2.UsageLimitSources.seal_keys(settings, state.settings)
