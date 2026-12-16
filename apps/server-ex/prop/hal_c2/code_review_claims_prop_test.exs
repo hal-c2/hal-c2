@@ -81,7 +81,22 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     waiting; a look the rate limit cut short retries none; one the user published is
     never retried, and a published review is never posted twice, one whose answer was
     cut off included. This holds whatever the laptop is called, even a name (which
-    its error carries) holding what a rate limit says, such as `laptop429`.
+    its error carries) holding what a rate limit says, such as `laptop429`;
+  - a take the laptop holds when it is cut off (`lose_take`: its answer is lost) is
+    withdrawn, and the review goes on to the next machine: "tower", a second bare
+    `:peer` node connected in some cases where reviews need a sandbox, which holds
+    every take until let go (`release_tower`), or, with none, it runs here. The
+    laptop's take, let go while it is away, leaves a stale queued row there. The
+    review keeps the withdrawal, stopped or discarded or not, and the laptop is told
+    once it connects again, so that row is gone once this machine settles
+    (`reconnect` answers the laptop's rows). A take the tower holds of a review the
+    user stopped is withdrawn once it lands (`release_tower` answers the tower's
+    rows). Between the laptop connecting and the withdrawal landing, the stale row
+    can show here for a moment; the model reads after it landed, and keeps any other
+    review from being handed to the laptop in that moment, which would read it;
+  - a review the user discards (`discard`), one not running, is forgotten with its
+    checkout, while the withdrawals it still owes the machines that took it are kept
+    and told as its own were.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -151,7 +166,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     apps =
       ~w(gh_command codex_command settings_check_ms home cluster_transport cluster_listen github_clock
-         code_review_poll_message)a
+         code_review_poll_message code_review_take_ms)a
 
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
@@ -181,10 +196,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     Application.put_env(:hal_c2, :cluster_listen, "127.0.0.1")
     started_distribution = distribute()
     laptop = start_laptop()
-    :persistent_term.put({__MODULE__, :fx}, %{dir: fx, shas: shas, laptop: laptop})
+    tower = start_laptop("tower", [~c"-kernel", ~c"connect_all", ~c"false"])
+
+    :persistent_term.put({__MODULE__, :fx}, %{
+      dir: fx,
+      shas: shas,
+      laptop: laptop,
+      tower: tower
+    })
 
     on_exit(fn ->
       stop_laptop(laptop)
+      stop_laptop(tower)
       if started_distribution, do: :net_kernel.stop()
 
       for {var, value} <- previous_vars,
@@ -206,12 +229,15 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   property "of two connected machines one reviews each commit, and it posts its review once",
     numtests: HalC2.Prop.numtests(60),
     max_size: 40 do
-    forall {met, sandbox, auto, machine} <-
+    forall {met, sandbox, auto, machine, tower} <-
              {frequency([{3, true}, {1, false}]), frequency([{3, false}, {1, true}]),
-              frequency([{1, false}, {1, true}]), machines()} do
-      forall cmds <- commands(__MODULE__, initial_state(met, sandbox, auto)) do
+              frequency([{1, false}, {1, true}]), machines(), boolean()} do
+      # The tower is connected only in some cases where every review needs a sandbox.
+      tower = sandbox and tower
+
+      forall cmds <- commands(__MODULE__, initial_state(met, sandbox, auto, tower)) do
         trap_exit do
-          begin_case(met, sandbox, auto, machine)
+          begin_case(met, sandbox, auto, machine, tower)
           {history, state, result} = run_commands(__MODULE__, cmds)
           end_case()
 
@@ -412,20 +438,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # `sandbox: true`: every review needs a sandbox this machine cannot open.
   # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
-  # laptop goes by.
+  # laptop goes by. `tower: true`: the tower is connected (with `sandbox`).
   defp replay(steps, opts \\ []) do
     sandbox = Keyword.get(opts, :sandbox, false)
     auto = Keyword.get(opts, :auto, false)
     machine = Keyword.get(opts, :machine, "laptop")
+    tower = Keyword.get(opts, :tower, false)
     Process.flag(:trap_exit, true)
     Process.put(:cr_init_auto, auto)
 
     cmds =
-      [{:init, initial_state(true, sandbox, auto)}] ++
+      [{:init, initial_state(true, sandbox, auto, tower)}] ++
         for {{name, args}, i} <- Enum.with_index(steps, 1),
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
-    begin_case(true, sandbox, auto, machine)
+    begin_case(true, sandbox, auto, machine, tower)
     {history, state, result} = run_commands(__MODULE__, cmds)
     end_case()
 
@@ -473,6 +500,81 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}], sandbox: true)
   end
 
+  # #2754: the laptop is cut off holding the take of #1, so its answer is lost, and the
+  # take lands there with no one asking. #1 runs here instead; the laptop back drops
+  # the row the take left. (#2, which the laptop gone leaves here, is discarded first:
+  # back, the laptop would take it while its stale row of #1 still shows.)
+  test "a take whose answer was lost is withdrawn from the laptop once it is back" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:lose_take, []},
+        {:discard, ["acme/api#2"]},
+        {:reconnect, []}
+      ],
+      sandbox: true
+    )
+  end
+
+  # #2751, #2754: the laptop's answer to the take of #1 is lost, the run goes on to the
+  # tower, and the user stops it there (after discarding #2, which the laptop gone
+  # leaves queued here). Both are told: the tower refuses the take, and
+  # the laptop back drops the row its take left.
+  test "a review stopped after an earlier machine's answer was lost is withdrawn there too" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:lose_take, []},
+        {:discard, ["acme/api#2"]},
+        {:stop, ["acme/api#1"]},
+        {:release_tower, []},
+        {:reconnect, []}
+      ],
+      sandbox: true,
+      tower: true
+    )
+  end
+
+  # #2757: the review the laptop's lost take left behind is discarded before the laptop
+  # is back. The withdrawal outlives it, so the laptop back still drops the row.
+  test "a discarded review is still withdrawn from a laptop that lost its take" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:lose_take, []},
+        {:discard, ["acme/api#2"]},
+        {:stop, ["acme/api#1"]},
+        {:discard, ["acme/api#1"]},
+        {:release_tower, []},
+        {:reconnect, []}
+      ],
+      sandbox: true,
+      tower: true
+    )
+  end
+
+  # #2757: the user stops #1 while the laptop holds its take, and discards it before
+  # the laptop answers, which then refuses the take.
+  test "a review discarded while the laptop holds its take is refused there" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:stop, ["acme/api#1"]},
+        {:discard, ["acme/api#1"]},
+        {:hold_take, [false]}
+      ],
+      sandbox: true
+    )
+  end
+
   # --- model ----------------------------------------------------------------------------
 
   # `prs`: key → its head (1 or 2). `reviews`: key → %{status, run (the run its thread
@@ -496,8 +598,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # `told`: how many of this machine's starts the laptop heard of. `sandbox`: whether
   # every review needs a sandbox, which this machine cannot open; `takes`: whether the
   # laptop takes such a review; `take_hold`: whether the laptop holds its answer to a
-  # take until let go; `handing`: the key of the review it holds the take of and
-  # whether the user stopped it meanwhile (`{key, stopped}`), or nil; `failures`: the
+  # take until let go; `handing`: the key of the review whose take the laptop or the
+  # tower holds, whether the user stopped it meanwhile, and which holds it
+  # (`{key, stopped, :laptop | :tower}`), or nil; `tower`: whether the tower is
+  # connected, which takes every review handed to it and holds its answer until let
+  # go; `stale`: the keys of the laptop's rows its takes left while it was cut off,
+  # which it drops once told; `failures`: the
   # runs that failed in a row, three of which pause the queue; `paused_by`: `:limit`
   # or `:failures`, why it is paused. `hiccup`: how GitHub fails a post, if it does:
   # `:lost` (a 502, the post never reached it) or `:landed` (the post reached it, the
@@ -512,7 +618,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # initial state its commands were set against.
   def initial_state, do: initial_state(true, false, Process.get(:cr_init_auto, false))
 
-  def initial_state(met, sandbox \\ false, auto \\ false) do
+  def initial_state(met, sandbox \\ false, auto \\ false, tower \\ false) do
     look(%{
       prs: Map.new(@keys, &{&1, 1}),
       reviews: %{},
@@ -536,6 +642,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       takes: true,
       take_hold: false,
       handing: nil,
+      tower: tower,
+      stale: [],
       failures: 0,
       paused_by: nil,
       auto: auto,
@@ -548,14 +656,28 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     })
   end
 
-  # While the laptop holds a take, the user may stop that review, the laptop lets go,
-  # or this machine's plugin crashes, so the laptop answers a run that is gone.
-  def command(%{handing: {key, stopped}} = m) do
+  # While the laptop holds a take, the user may stop that review and discard it once
+  # stopped, the laptop lets go or is cut off holding it, or this machine's plugin
+  # crashes, so the laptop answers a run that is gone.
+  def command(%{handing: {key, stopped, :laptop}} = m) do
     frequency(
-      [{2, {:call, __MODULE__, :hold_take, [false]}}] ++
-        if(stopped, do: [], else: [{3, {:call, __MODULE__, :stop, [key]}}]) ++
+      [{2, {:call, __MODULE__, :hold_take, [false]}}, {2, {:call, __MODULE__, :lose_take, []}}] ++
+        if(stopped,
+          do: [{1, {:call, __MODULE__, :discard, [key]}}],
+          else: stop_or_discard(m, key)
+        ) ++
         if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: [])
     )
+  end
+
+  # The tower lets go only of a take the user stopped, which may be discarded first.
+  def command(%{handing: {key, false, :tower}} = m), do: frequency(stop_or_discard(m, key))
+
+  def command(%{handing: {key, true, :tower}}) do
+    frequency([
+      {3, {:call, __MODULE__, :release_tower, []}},
+      {1, {:call, __MODULE__, :discard, [key]}}
+    ])
   end
 
   def command(m) do
@@ -657,9 +779,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
          {:call, __MODULE__, :silent, [not m.silent]}},
         {if(m.hiccup != nil or retrying != [], do: 4, else: 1),
          {:call, __MODULE__, :hiccup, [if(m.hiccup, do: nil, else: oneof([:lost, :landed]))]}},
+        {1, {:call, __MODULE__, :discard, [key]}},
         if(m.laptop,
           do: {if(left?, do: 6, else: 1), {:call, __MODULE__, :disconnect, []}},
-          else: {4, {:call, __MODULE__, :reconnect, []}}
+          else: {if(m.stale == [], do: 4, else: 8), {:call, __MODULE__, :reconnect, []}}
         )
       ] ++
         peer ++
@@ -680,22 +803,46 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
-  # A take held, only its stop (with nothing queued to start in its place) or its end.
-  def precondition(%{handing: {key, stopped}} = m, {:call, _, cmd, args}) do
+  # Stopped, the review whose take is held would leave the next queued to start while
+  # the take is still held, so the queued go first.
+  defp stop_or_discard(m, key) do
+    case for({key, %{status: :queued}} <- m.reviews, do: key) do
+      [] -> [{3, {:call, __MODULE__, :stop, [key]}}]
+      queued -> [{3, {:call, __MODULE__, :discard, [elements(queued)]}}]
+    end
+  end
+
+  # A take held, only its stop (with nothing queued to start in its place), its
+  # discard once stopped or of one queued, or its end.
+  def precondition(%{handing: {key, stopped, who}} = m, {:call, _, cmd, args}) do
     case {cmd, args} do
+      {:discard, [other]} when other != key ->
+        m.reviews[other][:status] == :queued
+
       {:hold_take, [false]} ->
-        true
+        who == :laptop
+
+      {:lose_take, []} ->
+        who == :laptop
+
+      {:release_tower, []} ->
+        who == :tower and stopped
 
       {:stop, [^key]} ->
         not stopped and not Enum.any?(m.reviews, &(elem(&1, 1).status == :queued))
 
+      {:discard, [^key]} ->
+        stopped
+
       {:crash, []} ->
-        crash_while_taken?(m)
+        who == :laptop and crash_while_taken?(m)
 
       _ ->
         false
     end
   end
+
+  def precondition(_m, {:call, _, cmd, _}) when cmd in [:lose_take, :release_tower], do: false
 
   def precondition(_m, {:call, _, :stop, _}), do: false
 
@@ -703,7 +850,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     do: Enum.at(m.runs[key] || [], k - 1) == true
 
   def precondition(m, {:call, _, :disconnect, []}), do: m.laptop
-  def precondition(m, {:call, _, :reconnect, []}), do: not m.laptop
+  def precondition(m, {:call, _, :reconnect, []}), do: not m.laptop and not reads_stale?(m)
   def precondition(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
   def precondition(_m, _call), do: true
 
@@ -712,6 +859,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # again: the plugin back withdraws it, and the laptop refuses it once it answers
   # (#2725).
   defp crash_while_taken?(m), do: not m.hold and m.crashes < 2
+
+  # Whether the laptop connecting again would be handed a review other than one whose
+  # stale row it is told to drop, and so read its claims while the stale rows may
+  # still be there.
+  defp reads_stale?(%{stale: []}), do: false
+
+  defp reads_stale?(m) do
+    back = reoffer(%{m | laptop: true, rows: Map.drop(m.rows, m.stale)})
+
+    Enum.any?(back.reviews, fn {key, r} ->
+      key not in m.stale and r[:handed] == true and m.reviews[key][:handed] != true
+    end)
+  end
 
   def next_state(m, _result, call), do: m |> step(call) |> elem(0)
 
@@ -763,8 +923,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       %{status: :running} ->
         {pump(m), :ok}
 
-      # It reads who supplied the head there is now, as a look does.
-      %{} = r ->
+      # It reads who supplied the head there is now, as a look does; one the user
+      # discarded starts afresh.
+      r ->
+        r = r || fresh(m.prs[key])
         m = put_review(m, key, %{r | trust: m.prs[key]})
         {m |> queue(key, true) |> pump(), :ok}
     end
@@ -810,7 +972,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       else: {m, :ok}
   end
 
-  defp step(m, {:call, _, :reconnect, []}), do: {reoffer(%{m | laptop: true}), :ok}
+  # Back, the laptop is told of the takes withdrawn from it while it was away, and
+  # drops the stale rows they left. The reply is its rows once that settled.
+  defp step(m, {:call, _, :reconnect, []}) do
+    m = reoffer(%{m | laptop: true, rows: Map.drop(m.rows, m.stale), stale: []})
+    {m, m.rows}
+  end
 
   defp step(m, {:call, _, :hold, [true]}), do: {%{m | hold: true}, :ok}
 
@@ -903,7 +1070,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # Let go, the laptop takes the review it held: this machine shows it there, or, the
   # user having stopped it, tells the laptop, which then has none. Its reply is the
   # laptop's rows once all that is settled.
-  defp step(%{handing: {key, stopped}} = m, {:call, _, :hold_take, [false]}) do
+  defp step(%{handing: {key, stopped, :laptop}} = m, {:call, _, :hold_take, [false]}) do
     m = %{m | take_hold: false, handing: nil}
     m = if stopped, do: %{m | rows: Map.delete(m.rows, key)}, else: handed(m, key, m.reviews[key])
     {m, m.rows}
@@ -911,9 +1078,53 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp step(m, {:call, _, :hold_take, [false]}), do: {%{m | take_hold: false}, m.rows}
 
-  # The user stops the review the laptop is taking: it failed here, stopped.
-  defp step(%{handing: {key, false}} = m, {:call, _, :stop, [key]}) do
-    m = %{m | handing: {key, true}}
+  # The laptop is cut off holding the take, which it lets go while away: it has the
+  # review queued at the head there is now, a stale row this machine cannot read. The
+  # run withdraws the take, which the laptop is told of once back (`reconnect`), and
+  # goes on, unless the user stopped it: to the tower, or with none, it runs here, its
+  # thread id the one it had for the take.
+  defp step(%{handing: {key, false, :laptop}} = m, {:call, _, :lose_take, []}) do
+    row = {m.prs[key], "queued", false, nil}
+
+    m = %{
+      m
+      | handing: nil,
+        take_hold: false,
+        rows: Map.put(m.rows, key, row),
+        stale: Enum.uniq(m.stale ++ [key])
+    }
+
+    {m, :ok} = step(m, {:call, __MODULE__, :disconnect, []})
+    {carry_on(m, key), :ok}
+  end
+
+  # One the user stopped the laptop was told of while in reach, and refuses.
+  defp step(%{handing: {key, true, :laptop}} = m, {:call, _, :lose_take, []}) do
+    m = %{m | handing: nil, take_hold: false, rows: Map.delete(m.rows, key)}
+    step(m, {:call, __MODULE__, :disconnect, []})
+  end
+
+  # The tower lets go of the take of a review the user stopped, and is told the review
+  # was withdrawn: it has none. The reply is its rows once that settled.
+  defp step(%{handing: {_key, true, :tower}} = m, {:call, _, :release_tower, []}),
+    do: {%{m | handing: nil}, %{}}
+
+  # The user discards a review not running: it is gone, and the next queued starts. A
+  # look finds its pull request afresh.
+  defp step(m, {:call, _, :discard, [key]}) do
+    case m.reviews[key] do
+      %{status: status} when status != :running ->
+        {pump(%{m | reviews: Map.delete(m.reviews, key)}), :ok}
+
+      _ ->
+        {m, :error}
+    end
+  end
+
+  # The user stops the review the laptop or the tower is taking: it failed here,
+  # stopped.
+  defp step(%{handing: {key, false, who}} = m, {:call, _, :stop, [key]}) do
+    m = %{m | handing: {key, true, who}}
     r = Map.delete(m.reviews[key], :reoffer)
     {m |> put_review(key, %{r | status: :failed}) |> pump(), :ok}
   end
@@ -1218,7 +1429,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   # Starts the oldest queued review while none runs and the queue is not paused, unless
-  # it goes to the laptop first (`hand_off/3`); held at the fetch while the hold is on.
+  # it goes to the laptop or the tower first (`hand_off/4`); held at the fetch while the hold is on.
   defp pump(%{paused: true} = m), do: m
 
   defp pump(m) do
@@ -1233,7 +1444,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     case {running, queued} do
       {false, [{key, r} | _]} ->
         cond do
-          m.sandbox and m.takes and tells?(m) -> hand_off(m, key, r)
+          m.sandbox and m.takes and tells?(m) -> hand_off(m, key, r, :laptop)
+          m.sandbox and m.tower -> hand_off(m, key, r, :tower)
           m.sandbox and r[:reoffer] -> unoffer(m, key, r)
           true -> budget(m, key, Map.delete(r, :reoffer))
         end
@@ -1248,14 +1460,25 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # the checkout of the run before is gone, as when a run starts. The laptop's row of
   # it is a queued one at the head there is now. While the laptop holds its take, the
   # review runs here until it answers.
-  defp hand_off(m, key, r) do
+  # The tower holds every take until let go.
+  defp hand_off(m, key, r, who) do
     runs = (m.runs[key] || []) ++ [false]
     r = Map.delete(%{r | run: length(runs)}, :asked_at)
     m = %{m | runs: Map.put(m.runs, key, runs)}
 
-    if m.take_hold,
-      do: %{m | handing: {key, false}} |> put_review(key, %{r | status: :running}),
+    if who == :tower or m.take_hold,
+      do: %{m | handing: {key, false, who}} |> put_review(key, %{r | status: :running}),
       else: handed(m, key, r)
+  end
+
+  # The run of a take the laptop did not answer goes on: to the tower, or with none, as
+  # one no machine took, its thread id the one it had for the take.
+  defp carry_on(%{tower: true} = m, key), do: %{m | handing: {key, false, :tower}}
+
+  defp carry_on(m, key) do
+    m = %{m | runs: Map.update!(m.runs, key, &Enum.drop(&1, -1))}
+    r = m.reviews[key]
+    if r[:reoffer], do: unoffer(m, key, r), else: budget(m, key, Map.delete(r, :reoffer))
   end
 
   defp handed(m, key, r) do
@@ -1550,21 +1773,16 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # Back once the take the laptop held has answered.
   defp release_take do
     :ok = :peer.call(laptop().pid, :persistent_term, :put, [:cr_peer_take_hold, false])
-
-    case :peer.call(laptop().pid, :erlang, :whereis, [:cr_peer_take]) do
-      pid when is_pid(pid) ->
-        ref = Process.monitor(pid)
-        send(pid, :release)
-        receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
-
-      _ ->
-        :ok
-    end
+    let_go(laptop().pid)
   end
 
-  # The laptop's rows as the model has them, `{head, status, claimed, held status}`.
-  defp peer_rows do
-    for {key, row} <- :peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_rows, %{}]),
+  # On the peer, over its own channel: one cut off from this machine still gets it.
+  defp let_go(peer), do: :ok = :peer.call(peer, HalC2.Plugins.Host, :let_go, [])
+
+  # The laptop's (or `peer`'s) rows as the model has them, `{head, status, claimed, held
+  # status}`.
+  defp peer_rows(peer \\ laptop().pid) do
+    for {key, row} <- :peer.call(peer, :persistent_term, :get, [:cr_peer_rows, %{}]),
         into: %{},
         do: {key, {head(row["sha"]), row["status"], row["claimed"], row["held"]["status"]}}
   end
@@ -1606,6 +1824,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # held one while the laptop was apart before (shown held again), and by the laptop's
   # own nodedown here otherwise.
   def disconnect do
+    cut_off()
+    observe(:ok)
+  end
+
+  defp cut_off do
     node = laptop().node
     gone = to_string(node)
     on? = &match?(%{"node" => ^gone}, &1["elsewhere"])
@@ -1627,13 +1850,32 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           (&1["key"] not in held or apart?.(&1)))
 
     if left?, do: await_topic(&Enum.all?(&1["reviews"], shown?))
+  end
 
+  # The laptop cut off while it holds a take, and kept out of reach until `reconnect`,
+  # so nothing this machine tells it lands before then; away, it lets the take go.
+  def lose_take do
+    HalC2.Prop.Epmd.put(HalC2.Cluster.host(laptop().id), {127, 0, 0, 1}, 1)
+    cut_off()
+    release_take()
     observe(:ok)
   end
 
+  # The tower lets go of the take it holds. The reply is its rows once this machine
+  # settled.
+  def release_tower do
+    let_go(tower().pid)
+    observed = observe(:ok)
+    %{observed | reply: peer_rows(tower().pid)}
+  end
+
+  # The user's discard of the review of `key`.
+  def discard(key), do: observe(reply(call("discard", %{"key" => key})))
+
   # Back: once the plugin heard, by what it publishes when it had left a review to the
   # laptop, no longer shown out of reach, or held one while the laptop was apart, no
-  # longer shown held, and by the laptop's own nodeup here otherwise.
+  # longer shown held, and by the laptop's own nodeup here otherwise. The reply is the
+  # laptop's rows once this machine settled, telling it of the takes withdrawn included.
   def reconnect do
     node = laptop().node
     back = to_string(node)
@@ -1643,6 +1885,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     {:ok, state} = get_state(Process.whereis(@server))
     left? = Enum.any?(state.reviews, fn {_, r} -> on?.(r) end)
+    reach_laptop()
     true = Node.connect(node)
 
     receive do
@@ -1660,8 +1903,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           end)
         )
 
-    :global.sync()
-    observe(:ok)
+    :global.sync([node])
+    observed = observe(:ok)
+    %{observed | reply: peer_rows()}
   end
 
   def hold(true) do
@@ -2124,7 +2368,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # Back on one of `pids` ending (one that already has wakes it at once), or `:stuck`
   # at `until`. A run reaching a hold ends nothing and sends nothing: fake-ssh writes a
-  # file, the laptop keeps its take in a persistent term. So while a hold is set it also
+  # file, the laptop keeps its take in a persistent term, and the tower, while on, holds
+  # every take it gets. So while a hold is set it also
   # looks again every 20 ms, as it does with nothing to wait on: a look that ended
   # between the state read and `kids/1` leaves the server polling until it hears, and
   # nothing to wake on.
@@ -2146,7 +2391,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp holding? do
     File.exists?(fx_path("fetch.hold")) or
-      :peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_take_hold, false])
+      :peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_take_hold, false]) or
+      Process.get(:cr_tower_on, false)
   end
 
   # Where a process of code-review is, for a wait that gave up on it.
@@ -2176,8 +2422,19 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     taking = :peer.call(laptop().pid, :erlang, :whereis, [:cr_peer_take])
     holding = :peer.call(laptop().pid, :persistent_term, :get, [:cr_peer_take_hold, false])
-    asking = Enum.any?(state.runs, fn {_pid, run} -> run.offer != nil end)
-    fetches + if(is_pid(taking) and holding and asking, do: 1, else: 0)
+
+    fetches + if(is_pid(taking) and holding and asking?(state, laptop()), do: 1, else: 0) +
+      if(
+        Process.get(:cr_tower_on) and asking?(state, tower()) and
+          is_pid(:peer.call(tower().pid, :erlang, :whereis, [:cr_peer_take])),
+        do: 1,
+        else: 0
+      )
+  end
+
+  defp asking?(state, %{node: node}) do
+    node = to_string(node)
+    Enum.any?(state.runs, fn {_pid, run} -> run.offer == node end)
   end
 
   # Back once the process replacing `old` publishes, as it does on starting. The
@@ -2207,9 +2464,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # (`HalC2.Prop.Epmd`). Its control runs over standard io, so cutting the
   # distribution connection leaves it running. It stops with a process of its own,
   # as ExUnit's `setup_all` process ends before the tests run.
-  defp start_laptop do
+  # The tower is one too, never connecting to other machines on its own
+  # (`connect_all` false), so the laptop never reaches it.
+  defp start_laptop(kind \\ "laptop", args \\ []) do
     driver = self()
-    id = "laptop#{System.unique_integer([:positive])}"
+    id = "#{kind}#{System.unique_integer([:positive])}"
     epmd = :code.which(HalC2.Cluster.Epmd) |> Path.dirname() |> to_charlist()
     elixir = :code.which(Kernel) |> Path.dirname() |> to_charlist()
 
@@ -2221,16 +2480,17 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             host: to_charlist(HalC2.Cluster.host(id)),
             longnames: true,
             connection: :standard_io,
-            args: [
-              ~c"-setcookie",
-              Atom.to_charlist(Node.get_cookie()),
-              ~c"-epmd_module",
-              ~c"Elixir.HalC2.Cluster.Epmd",
-              ~c"-pa",
-              epmd,
-              ~c"-pa",
-              elixir
-            ]
+            args:
+              [
+                ~c"-setcookie",
+                Atom.to_charlist(Node.get_cookie()),
+                ~c"-epmd_module",
+                ~c"Elixir.HalC2.Cluster.Epmd",
+                ~c"-pa",
+                epmd,
+                ~c"-pa",
+                elixir
+              ] ++ args
           })
 
         send(driver, {:laptop, self(), pid, node})
@@ -2259,11 +2519,22 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp host_stub do
     source = """
     -module('Elixir.HalC2.Plugins.Host').
-    -export([peer/3]).
+    -export([peer/3, let_go/0]).
+    %% Lets go of the take held, once it has answered.
+    let_go() ->
+        case whereis(cr_peer_take) of
+            undefined -> ok;
+            Pid ->
+                Ref = monitor(process, Pid),
+                Pid ! release,
+                receive {'DOWN', Ref, process, _, _} -> ok end
+        end.
     peer(Id, Function, Args) ->
-        case persistent_term:get(cr_peer_silent, false) of
-            true -> exit(busy);
-            false -> answer(Id, Function, Args)
+        Tower = persistent_term:get(cr_peer_tower, false) andalso Function =/= take andalso Function =/= untake,
+        case {persistent_term:get(cr_peer_silent, false), Tower} of
+            {true, _} -> exit(busy);
+            {false, true} -> none;
+            {false, false} -> answer(Id, Function, Args)
         end.
     answer(<<"code-review">>, claims, [Keys]) ->
         Result = case persistent_term:get(cr_peer_restarting, false) of
@@ -2290,31 +2561,31 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             {true, _} -> {error, <<"Code review is not running on this machine.">>};
             {false, false} -> {error, <<"Review sandboxes can't run on this machine either.">>};
             {false, true} ->
-                %% A take held lines up the next behind it, as the laptop's server would
-                %% answer them one at a time: the one of a run that is gone first.
                 case persistent_term:get(cr_peer_take_hold, false) of
                     true ->
-                        Ahead = persistent_term:get(cr_peer_take_last, undefined),
-                        persistent_term:put(cr_peer_take_last, self()),
-                        case is_pid(Ahead) andalso is_process_alive(Ahead) of
-                            true ->
-                                Ref = monitor(process, Ahead),
-                                receive {'DOWN', Ref, process, _, _} -> ok end;
-                            false ->
-                                register(cr_peer_take, self()), receive release -> ok end
+                        %% A take held is held by a process of its own, as the laptop's
+                        %% server holds it, so it lands even once the machine asking is
+                        %% cut off. It lines up the next behind it, as that server
+                        %% answers them one at a time: the one of a run that is gone first.
+                        Caller = self(),
+                        Taker = spawn(fun() ->
+                            Ahead = persistent_term:get(cr_peer_take_last, undefined),
+                            persistent_term:put(cr_peer_take_last, self()),
+                            case is_pid(Ahead) andalso is_process_alive(Ahead) of
+                                true ->
+                                    Ref = monitor(process, Ahead),
+                                    receive {'DOWN', Ref, process, _, _} -> ok end;
+                                false ->
+                                    register(cr_peer_take, self()), receive release -> ok end
+                            end,
+                            Caller ! {cr_peer_took, self(), take(Ask)}
+                        end),
+                        Ref = monitor(process, Taker),
+                        receive
+                            {cr_peer_took, Taker, Took} -> demonitor(Ref, [flush]), Took;
+                            {'DOWN', Ref, process, _, Why} -> exit(Why)
                         end;
-                    false -> ok
-                end,
-                %% A take withdrawn before it landed is refused, as the laptop's server
-                %% remembers the ask it was told of.
-                case lists:member(maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_withdrawn, [])) of
-                    true -> {error, <<"The machine that asked stopped waiting for this answer.">>};
-                    false ->
-                        Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
-                        Row = \#{<<"sha">> => maps:get(Key, persistent_term:get(cr_peer_heads)), <<"status">> => <<"queued">>, <<"claimed">> => false},
-                        persistent_term:put(cr_peer_rows, maps:put(Key, Row, persistent_term:get(cr_peer_rows, \#{}))),
-                        persistent_term:put(cr_peer_asks, maps:put(Key, maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_asks, \#{}))),
-                        {ok, nil}
+                    false -> take(Ask)
                 end
         end,
         {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
@@ -2332,6 +2603,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => {ok, nil}}};
     answer(_, _, _) ->
         none.
+    %% A take withdrawn before it landed is refused, as the laptop's server remembers
+    %% the ask it was told of.
+    take(Ask) ->
+        case lists:member(maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_withdrawn, [])) of
+            true -> {error, <<"The machine that asked stopped waiting for this answer.">>};
+            false ->
+                Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
+                Row = \#{<<"sha">> => maps:get(Key, persistent_term:get(cr_peer_heads)), <<"status">> => <<"queued">>, <<"claimed">> => false},
+                persistent_term:put(cr_peer_rows, maps:put(Key, Row, persistent_term:get(cr_peer_rows, \#{}))),
+                persistent_term:put(cr_peer_asks, maps:put(Key, maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_asks, \#{}))),
+                {ok, nil}
+        end.
     """
 
     {:ok, tokens, _} = :erl_scan.string(String.to_charlist(source))
@@ -2356,6 +2639,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   defp laptop, do: fx().laptop
+  defp tower, do: fx().tower
+
+  # The laptop in reach again, where `lose_take/0` put it out of reach.
+  defp reach_laptop do
+    %{pid: peer, id: id} = laptop()
+    port = :peer.call(peer, HalC2.Cluster.Epmd, :listen_port, [])
+    HalC2.Prop.Epmd.put(HalC2.Cluster.host(id), {127, 0, 0, 1}, port)
+  end
 
   # The name the laptop goes by in this case, as its cluster label and its answers.
   defp machine, do: Process.get(:cr_machine)
@@ -2377,8 +2668,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # `sandbox`: every review needs a sandbox, which this machine cannot open. `machine`:
   # the name the laptop goes by.
-  defp begin_case(met, sandbox, auto, machine) do
+  defp begin_case(met, sandbox, auto, machine, tower) do
     Process.put(:cr_machine, machine)
+    # A take is unanswered only when its machine is cut off.
+    Application.put_env(:hal_c2, :code_review_take_ms, @hang_ms)
     # The clock the plugin reads a rate limit's reset against, which only `tick/1` moves.
     clock = :atomics.new(1, signed: true)
     :atomics.put(clock, 1, @clock_base)
@@ -2424,12 +2717,15 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_takes, true])
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_take_hold, false])
     :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_withdrawn, []])
+    :ok = :peer.call(peer, :persistent_term, :put, [:cr_peer_asks, %{}])
+    :peer.call(peer, :persistent_term, :erase, [:cr_peer_take_last])
+    reach_laptop()
     :net_kernel.monitor_nodes(true)
 
     cond do
       met and node not in Node.list() ->
         true = Node.connect(node)
-        :global.sync()
+        :global.sync([node])
 
       not met and node in Node.list() ->
         true = Node.disconnect(node)
@@ -2438,6 +2734,41 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           {:nodedown, ^node} -> :ok
         after
           10_000 -> raise "#{node} never went down"
+        end
+
+      true ->
+        :ok
+    end
+
+    # The tower, connected or not, holds every take until let go, and answers nothing
+    # else.
+    %{pid: tower_peer, node: tower_node} = tower()
+    Process.put(:cr_tower_on, tower)
+
+    for {term, value} <- [
+          cr_peer_machine: "tower",
+          cr_peer_tower: true,
+          cr_peer_rows: %{},
+          cr_peer_asks: %{},
+          cr_peer_withdrawn: [],
+          cr_peer_takes: true,
+          cr_peer_take_hold: true
+        ],
+        do: :ok = :peer.call(tower_peer, :persistent_term, :put, [term, value])
+
+    :peer.call(tower_peer, :persistent_term, :erase, [:cr_peer_take_last])
+
+    cond do
+      tower and tower_node not in Node.list() ->
+        true = Node.connect(tower_node)
+
+      not tower and tower_node in Node.list() ->
+        true = Node.disconnect(tower_node)
+
+        receive do
+          {:nodedown, ^tower_node} -> :ok
+        after
+          10_000 -> raise "#{tower_node} never went down"
         end
 
       true ->
@@ -2534,6 +2865,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp end_case do
     File.rm(fx_path("fetch.hold"))
     release_take()
+    let_go(tower().pid)
     HalC2.Prop.stop_services()
     # The fake Codex turns still open end, and their processes with them.
     File.write(Path.join(System.get_env("FAKE_CODEX_GATE"), "answer"), "")
@@ -2552,6 +2884,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     Process.put(:cr_world, world)
     heads = Map.new(world, fn {key, head} -> {key, sha(key, head)} end)
     :ok = :peer.call(laptop().pid, :persistent_term, :put, [:cr_peer_heads, heads])
+    :ok = :peer.call(tower().pid, :persistent_term, :put, [:cr_peer_heads, heads])
 
     details =
       for key <- @keys do
