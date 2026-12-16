@@ -13,6 +13,10 @@ import {
   type ServerSettingsPatch,
   type GitPreparePullRequestThreadResult,
   type GitResolvePullRequestResult,
+  type PullRequestActionInput,
+  type PullRequestDetail,
+  type PullRequestListEntry,
+  type PullRequestRef,
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
   type ThreadId,
@@ -82,6 +86,12 @@ export interface TuiFeatureClient {
     readonly mode: "local" | "worktree";
     readonly threadId?: ThreadId;
   }) => Promise<GitPreparePullRequestThreadResult>;
+  /** The project's open pull requests (`pullRequests.list`). */
+  readonly listPullRequests: (projectId: ProjectId) => Promise<ReadonlyArray<PullRequestListEntry>>;
+  /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
+  readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
+  /** Merge, close, mark ready, allow maintainer edits… (`pullRequests.runAction`). */
+  readonly runPullRequestAction: (input: PullRequestActionInput) => Promise<void>;
   /** Create the repository on a provider and make it the remote (`sourceControl.publishRepository`). */
   readonly publishRepository: (
     input: SourceControlPublishRepositoryInput,
@@ -186,6 +196,15 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
           ...(input.threadId ? { threadId: input.threadId } : {}),
         }),
       ),
+    listPullRequests: (projectId) =>
+      runtime.runPromise(
+        request(WS_METHODS.pullRequestsList, { state: "open", projectId }).pipe(
+          Effect.map((result) => result.entries),
+        ),
+      ),
+    pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
+    runPullRequestAction: (input) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsRunAction, input).pipe(Effect.asVoid)),
     publishRepository: (input) =>
       runtime.runPromise(request(WS_METHODS.sourceControlPublishRepository, input)),
     reviewDiff: (cwd, baseRef, ignoreWhitespace) =>
