@@ -39,25 +39,34 @@ defmodule HalC2.VcsWatchPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("vcs-watch")
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        git(work, ~w(init -q -b main))
-        git(work, ~w(-c user.email=p@example.com -c user.name=P commit -q --allow-empty -m one))
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("vcs-watch")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            git(work, ~w(init -q -b main))
 
-        HalC2.Prop.start_services([
-          {Registry, keys: :unique, name: HalC2.Vcs.Registry},
-          {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
-        ])
+            git(
+              work,
+              ~w(-c user.email=p@example.com -c user.name=P commit -q --allow-empty -m one)
+            )
 
-        Process.put(:cwd, work)
-        HalC2.Vcs.Watch.subscribe(work, self(), nil)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            HalC2.Prop.start_services([
+              {Registry, keys: :unique, name: HalC2.Vcs.Registry},
+              {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
+            ])
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            Process.put(:cwd, work)
+            HalC2.Vcs.Watch.subscribe(work, self(), nil)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -94,17 +103,28 @@ defmodule HalC2.VcsWatchPropTest do
         {1, {:call, __MODULE__, :fetch_tick, []}},
         {1, {:call, __MODULE__, :lock, []}},
         {1, {:call, __MODULE__, :unlock, []}},
-        {2, {:call, __MODULE__, :begin_read, [s.next]}}
+        {if(s.branch == s.pr_branch, do: 2, else: 6), {:call, __MODULE__, :begin_read, [s.next]}}
       ] ++
         if(s.locked, do: [], else: [{3, {:call, __MODULE__, :checkout, [oneof(@branches)]}}]) ++
-        if(s.reads == %{},
-          do: [],
-          else: [
-            {3,
-             {:call, __MODULE__, :answer, [oneof(Map.keys(s.reads)), oneof([:publish, :found])]}}
-          ]
-        )
+        answers(s)
     )
+  end
+
+  # A checkout the watcher has not read yet leans toward a read beginning there, and that
+  # read, when it is the newest, toward being published: the sequence that moves the
+  # watcher to a new branch with its pull request (hal-c2#2861), which a uniform draw
+  # rarely builds within the default 100 cases (hal-c2#2863).
+  defp answers(%{reads: reads}) when reads == %{}, do: []
+
+  defp answers(s) do
+    newest = s.next - 1
+    {_, branch} = s.reads[newest]
+    moves = if(branch != s.pr_branch and 2 * newest + 1 > s.read_rank, do: 6, else: 1)
+
+    [
+      {3, {:call, __MODULE__, :answer, [oneof(Map.keys(s.reads)), oneof([:publish, :found])]}},
+      {moves, {:call, __MODULE__, :answer, [newest, :publish]}}
+    ]
   end
 
   def precondition(s, {:call, _, :checkout, _}), do: not s.locked
