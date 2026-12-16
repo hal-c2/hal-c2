@@ -310,8 +310,9 @@ Feature: Layout: sidebar, header, right panel and drawer
       Given the window buttons cover the top right corner of the thread details panel
       Then the thread details header and its close button are below the window buttons
 
-    # Not yet proved by a step (hal-c2/hal-c2#213, #2783); the scenario above
-    # proves the strip's end stays clear of the window buttons.
+    # Sources: packages/qml/HalC2/Bricks/Workspace.qml (tight, narrow), hal-c2/hal-c2#213.
+    # Not yet proved by a step; the scenario above proves the strip's end stays
+    # clear of the window buttons.
     @desktop @backlog-desktop
     Scenario: A tight header never overlaps
       Given the thread's project has an action and an editor to open it in
@@ -320,6 +321,17 @@ Feature: Layout: sidebar, header, right panel and drawer
       And nothing of the header is drawn over the panel beside it
       When the header has room again
       Then the run and open actions are back
+
+    # Sources: hal-c2/hal-c2#2781, hal-c2/hal-c2#2800.
+    @desktop
+    Scenario: The header's "More actions" button shows only with something in its menu
+      Given the thread's project has no actions
+      And the environment has no editors
+      And the window has nowhere to show a terminal
+      When the header has no room for its toggles
+      Then the header has no "More actions" button
+      When the window can show a terminal again
+      Then the header's "More actions" menu offers the terminal
 
     @desktop
     Scenario: The header runs the project's action the user ran last
@@ -588,7 +600,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the "Files" tab is active
       And the right panel takes the new width
 
-    # Sources: hal-c2/hal-c2#1015.
+    # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
     @desktop
     Scenario: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
       Given the user's shell is the built-in layout in a 1280 pixel window
@@ -597,7 +609,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the thread details panel is shown
       And the right panel is closed
 
-    # Sources: hal-c2/hal-c2#1015.
+    # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
     @desktop
     Scenario: Opening the right panel puts the thread details away in a window under 1400 pixels
       Given the user's shell is the built-in layout in a 1280 pixel window
@@ -606,7 +618,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the right panel is open
       And the thread details panel is hidden
 
-    # Sources: hal-c2/hal-c2#1015.
+    # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
     @desktop
     Scenario: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
       Given the user's shell is the built-in layout in a 1500 pixel window

@@ -1440,6 +1440,7 @@ navigation/layout.feature: The header opens the thread's workspace in the prefer
 navigation/layout.feature: The header prefers the host's default editor until the user picks another
 navigation/layout.feature: The header runs any of the project's actions
 navigation/layout.feature: The header runs the project's action the user ran last
+navigation/layout.feature: The header's "More actions" button shows only with something in its menu
 navigation/layout.feature: The right panel's tabs and width survive a restart
 navigation/layout.feature: The sidebar cannot be narrower than its minimum or wider than the window allows
 navigation/layout.feature: The sidebar shortcut hides and shows the sidebar
