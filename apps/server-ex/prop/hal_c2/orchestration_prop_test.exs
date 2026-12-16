@@ -14,7 +14,9 @@ defmodule HalC2.OrchestrationPropTest do
   the agent and its reason as who stopped the run; interrupt a run the thread does
   not have, which is refused and changes nothing, also not the task of a child that
   has not started (#461); interrupt a turn whose runtime is in a write of the MC's
-  slow to finish when the stop reaches it, which still stops it (#648);
+  slow to finish when the stop reaches it, which still stops it (#648), or while the
+  store holds a write on the thread's own stream as the stop's try starts, which the
+  try answers before it is given up and which still stops it (#2822);
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
   for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
@@ -466,6 +468,7 @@ defmodule HalC2.OrchestrationPropTest do
           {4, {:call, __MODULE__, :stop_undriven, [oneof(running)]}},
           {4, {:call, __MODULE__, :interrupt_unknown, [oneof(running)]}},
           {2, {:call, __MODULE__, :interrupt_behind_write, [oneof(running)]}},
+          {1, {:call, __MODULE__, :interrupt_behind_thread_write, [oneof(running)]}},
           {2, {:call, __MODULE__, :restart, []}},
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
@@ -593,8 +596,9 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, :restart, []}),
     do: Enum.any?(threads, fn {_, t} -> running(t) != nil end)
 
-  def precondition(%{threads: threads}, {:call, _, :interrupt_behind_write, [tid]}),
-    do: threads[tid] != nil and running(threads[tid]) != nil
+  def precondition(%{threads: threads}, {:call, _, fun, [tid]})
+      when fun in [:interrupt_behind_write, :interrupt_behind_thread_write],
+      do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, :restart_stuck, [tid]}),
     do: threads[tid] != nil and running(threads[tid]) != nil
@@ -922,8 +926,9 @@ defmodule HalC2.OrchestrationPropTest do
     do: step(state, result, {:call, module, :interrupt, [tid]})
 
   # The store's slow write is not Codex's to answer in: the stop goes as any other.
-  defp step(state, result, {:call, module, :interrupt_behind_write, [tid]}),
-    do: step(state, result, {:call, module, :interrupt, [tid]})
+  defp step(state, result, {:call, module, fun, [tid]})
+       when fun in [:interrupt_behind_write, :interrupt_behind_thread_write],
+       do: step(state, result, {:call, module, :interrupt, [tid]})
 
   # The user's stop holds the queue: nothing queued starts until they resume it or send.
   defp step(state, _result, {:call, _, :interrupt, [tid]}) do
@@ -1407,7 +1412,7 @@ defmodule HalC2.OrchestrationPropTest do
        do: refusal(state, tid, fun) || :ok
 
   defp expected_reply(state, fun, [tid])
-       when fun in [:interrupt_by_agent, :interrupt_behind_write],
+       when fun in [:interrupt_by_agent, :interrupt_behind_write, :interrupt_behind_thread_write],
        do: refusal(state, tid, :interrupt) || :ok
 
   defp expected_reply(state, :stop, [tid, _]),
@@ -2582,6 +2587,65 @@ defmodule HalC2.OrchestrationPropTest do
     Application.delete_env(:hal_c2, :runtime_stop_budget_ms)
     flush_stop_traces()
   end
+
+  # The user stops the running turn while the store holds a write on the thread's own
+  # stream past the stop's try's limit (#2822). The try is held as it starts, given 2 s
+  # past the time it keeps for its answer (`HalC2.RuntimeStop`), and the write made: the
+  # try still answers before it is given up, while the store holds, and the stop goes
+  # as any other once the store lets go.
+  def interrupt_behind_thread_write(tid) do
+    test = self()
+    :erlang.trace_pattern({Orchestration, :execute_effect, 3}, [{:_, [], [{:return_trace}]}], [])
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_try, [test, tid]})
+    ending = active_runs(tid)
+
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      end)
+
+    {try, deadline} = receive do: ({:try, try, deadline} -> {try, deadline})
+    :erlang.trace(try, true, [:call, {:tracer, test}])
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_thread_write, [test, tid]})
+    # An entity of a kind nothing reads, so the thread is as it was.
+    spawn(fn -> HalC2.Streams.commit(tid, :thread, [{"probe", "held", %{"s" => %{}}}]) end)
+    store = receive do: ({:appending, store} -> store)
+    send(try, :go)
+
+    receive do
+      {:trace, ^try, :return_from, {Orchestration, :execute_effect, 3}, _} -> :ok
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
+        raise "the stop's try did not answer before its limit"
+    end
+
+    Application.delete_env(:hal_c2, :store_hook)
+    send(store, :go)
+    reply(Task.await(stop, :infinity), ending)
+  after
+    :erlang.trace_pattern({Orchestration, :execute_effect, 3}, false, [])
+    Application.delete_env(:hal_c2, :effects_hook)
+    Application.delete_env(:hal_c2, :store_hook)
+  end
+
+  # The effects hook (`HalC2.Orchestration.Effects`): holds the thread's stop try as it
+  # starts, with a limit short enough to wait out.
+  def hold_try(test, tid, :execute, %{"type" => "provider-turn.interrupt", "threadId" => tid}) do
+    deadline = System.monotonic_time(:millisecond) + 3_000
+    Process.put(:hal_c2_effect_deadline, deadline)
+    send(test, {:try, self(), deadline})
+    receive do: (:go -> :ok)
+  end
+
+  def hold_try(_test, _tid, _stage, _record), do: :ok
+
+  # The store hook: holds a write on the thread's stream until the test lets go.
+  def hold_thread_write(test, tid, :append_change, tid) do
+    send(test, {:appending, self()})
+    receive do: (:go -> :ok)
+  end
+
+  def hold_thread_write(_test, _tid, _stage, _stream), do: :ok
 
   # The stop waiting on its runtime (first within its limit, then past it for the time
   # the store was busy), or done with it: the runtime answered or the stop gave up on
