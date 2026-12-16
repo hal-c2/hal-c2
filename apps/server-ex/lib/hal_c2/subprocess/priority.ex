@@ -67,7 +67,8 @@ defmodule HalC2.Subprocess.Priority do
     """
     # The program `env` runs, past the options that set its environment (`env -u`, as
     # adapters take an inherited variable away), else `env` itself: for an option
-    # this does not know, or none left to run.
+    # this does not know, a PATH it sets (which would look the program up elsewhere),
+    # or none left to run.
     through_env() {
       case $1 in env|*/env) ;; *) printf '%s' "$1"; return ;; esac
       e=$1; shift
@@ -76,7 +77,7 @@ defmodule HalC2.Subprocess.Priority do
           --) shift; break ;;
           -u|--unset) [ $# -gt 1 ] || { printf '%s' "$e"; return; }; shift 2 ;;
           -u?*|--unset=*|-i|--ignore-environment|-) shift ;;
-          -*) printf '%s' "$e"; return ;;
+          -*|PATH=*) printf '%s' "$e"; return ;;
           *=*) shift ;;
           *) break ;;
         esac
