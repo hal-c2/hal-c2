@@ -49,7 +49,7 @@ defmodule HalC2.Service do
   """
   def claim_launch do
     launch = launch_from_env()
-    :persistent_term.put({__MODULE__, :launch}, launch)
+    HalC2.PersistentTerm.put({__MODULE__, :launch}, launch)
     Enum.each(@launch_vars, &System.delete_env/1)
     launch
   end

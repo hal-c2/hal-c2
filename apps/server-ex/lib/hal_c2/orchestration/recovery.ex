@@ -71,7 +71,7 @@ defmodule HalC2.Orchestration.Recovery do
   def run do
     leaving(false)
     survivors = reattachable()
-    :persistent_term.put({__MODULE__, :survivors}, survivors)
+    HalC2.PersistentTerm.put({__MODULE__, :survivors}, survivors)
     rows = own_rows()
 
     threads = active_threads(rows, Map.keys(survivors))
@@ -80,7 +80,7 @@ defmodule HalC2.Orchestration.Recovery do
     # one that ended, and `continue/0` may resume it to report as it should.
     reconciled = Map.new(threads, &{&1, HalC2.Orchestration.Delegation.reconcile(&1)})
     {shut_down, shut_down_threads} = take_shut_down()
-    :persistent_term.put({__MODULE__, :delegating}, Enum.uniq(threads ++ shut_down_threads))
+    HalC2.PersistentTerm.put({__MODULE__, :delegating}, Enum.uniq(threads ++ shut_down_threads))
 
     settled =
       for thread_id <- threads,
@@ -96,17 +96,17 @@ defmodule HalC2.Orchestration.Recovery do
     # Their sidebar rows too, or a client connecting right away would see "running".
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {__MODULE__, :continuable},
       for({thread_id, %{} = run} <- settled, do: {thread_id, run})
     )
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {__MODULE__, :requeued},
       for({thread_id, :requeued} <- settled, do: thread_id)
     )
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {__MODULE__, :background},
       for({thread_id, {:background, run, commands}} <- settled, do: {thread_id, run, commands})
     )
@@ -280,7 +280,7 @@ defmodule HalC2.Orchestration.Recovery do
     # Before the listener, so a page's agent asked after it is not the reconciliation's.
     HalC2.Space.PageAgent.boot()
 
-    :persistent_term.put({__MODULE__, :failed}, reattach())
+    HalC2.PersistentTerm.put({__MODULE__, :failed}, reattach())
     :ignore
   end
 
@@ -523,7 +523,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   @doc false
   # For tests of a stop in one VM, where `:init` is not stopping.
-  def leaving(leaving?), do: :persistent_term.put({__MODULE__, :leaving}, leaving?)
+  def leaving(leaving?), do: HalC2.PersistentTerm.put({__MODULE__, :leaving}, leaving?)
 
   # Accepted, but the provider never got the turn: no attempt reached it.
   defp unstarted?(state, run) do

@@ -510,7 +510,7 @@ defmodule HalC2.Mcp.Connectors do
     case :persistent_term.get({__MODULE__, :key, home}, nil) do
       nil ->
         key = load_key()
-        :persistent_term.put({__MODULE__, :key, home}, key)
+        HalC2.PersistentTerm.put({__MODULE__, :key, home}, key)
         key
 
       key ->

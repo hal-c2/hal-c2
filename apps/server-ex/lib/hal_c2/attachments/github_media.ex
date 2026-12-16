@@ -423,7 +423,7 @@ defmodule HalC2.Attachments.GitHubMedia do
         case HalC2.PullRequests.GitHub.gh(cwd, ["auth", "token", "--hostname", "github.com"]) do
           {:ok, out} when is_binary(out) and out != "" ->
             token = String.trim(out)
-            :persistent_term.put({__MODULE__, :token}, {now, token})
+            HalC2.PersistentTerm.put({__MODULE__, :token}, {now, token})
             token
 
           _ ->
