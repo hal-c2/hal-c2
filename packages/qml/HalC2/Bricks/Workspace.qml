@@ -55,8 +55,9 @@ Rectangle {
     // cut: first the project segment of the breadcrumb goes whole
     // (`showProject`), then the pills show icons only (`compact`), then the
     // run and open pills fold into one overflow menu (`tight`; the thread
-    // details offer them too), and only then does the title shorten. The
-    // title, the git pill and the toggles always stay.
+    // details offer them too), then the terminal and details toggles join
+    // that menu (`narrow`), and only then does the title shorten. The title,
+    // the git pill and the panel toggle always stay.
     readonly property real room: width - leadingMargin - Math.max(20, trailingInset)
     readonly property bool hasScripts: ready && model.scripts.length > 0
     readonly property bool hasEditors: ready && model.editors.length > 0
@@ -71,14 +72,21 @@ Rectangle {
     readonly property real titleReserve: Math.min(titleSlot.implicitWidth, Theme.type.body.size * 24)
     // Room it keeps before the pills fold away: its start.
     readonly property real titleMinimum: Math.min(titleSlot.implicitWidth, 120)
-    // The toggles and window buttons, whatever the level (each with the gap before it).
-    readonly property real controlsNeed: [terminalToggle, detailsButton, panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
+    // The terminal and details toggles, which the narrowest level folds into
+    // the overflow menu, and the panel toggle and window buttons, which stay.
+    // Each with the gap before it. Counted as if unfolded, so folding them
+    // cannot loosen `tight` and flip the level back.
+    readonly property bool wantsTerminal: Terminals.available
+    readonly property bool wantsDetails: detailsToggle !== null
+    readonly property real foldableNeed: (wantsTerminal ? terminalToggle.implicitWidth + terminalToggle.Layout.leftMargin + rowSpacing : 0) + (wantsDetails ? detailsButton.implicitWidth + detailsButton.Layout.leftMargin + rowSpacing : 0)
+    readonly property real keptNeed: [panelButton, windowButtons].reduce((sum, item) => sum + (item.visible ? item.implicitWidth + item.Layout.leftMargin + rowSpacing : 0), 0)
+    readonly property real controlsNeed: foldableNeed + keptNeed
     // The connection chip's widest: what the tightest level leaves after the
     // title's start (and its "Offline"), the overflow and git pills and the
     // controls. With less than the chip's least the header shows none, and
     // the window's connection goes to its next place, so the chip never
     // pushes the toggles or the window buttons out of the strip.
-    readonly property real chipRoom: room - titleMinimum - (offlineLabel.visible ? offlineLabel.implicitWidth + crumb.spacing : 0) - controlsNeed - rowSpacing - (hasScripts || hasEditors || hasSshNote ? overflowButton.implicitWidth + rowSpacing : 0) - (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
+    readonly property real chipRoom: room - titleMinimum - (offlineLabel.visible ? offlineLabel.implicitWidth + crumb.spacing : 0) - (narrow ? keptNeed : controlsNeed) - rowSpacing - (overflowShown ? overflowButton.implicitWidth + rowSpacing : 0) - (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
     readonly property real fixedNeed: controlsNeed + (connectionChip.visible ? connectionChip.implicitWidth + rowSpacing : 0)
     readonly property real rowSpacing: Theme.space.md
     readonly property real labelledPills: (hasScripts ? scriptsPill.fullWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.fullWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.fullWidth + rowSpacing : 0)
@@ -89,6 +97,16 @@ Rectangle {
     readonly property bool showProject: hasProject && fullNeed <= room
     readonly property bool compact: labelledNeed > room
     readonly property bool tight: iconNeed > room
+    // What the folded strip still needs: the breadcrumb at its least, the
+    // overflow button (when there is anything in it), the git pill and the
+    // toggles. When even that does not fit, the terminal and details toggles
+    // go into the overflow menu too, so the strip never runs under the
+    // window buttons.
+    readonly property real tightNeed: crumb.Layout.minimumWidth + (hasScripts || hasEditors || hasSshNote ? overflowButton.implicitWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0) + controlsNeed
+    readonly property bool narrow: tightNeed > room
+    // The overflow button shows only with something in its menu: the folded
+    // pills, or the toggles `narrow` folds in.
+    readonly property bool overflowShown: hasScripts || hasEditors || hasSshNote || (narrow && (wantsTerminal || wantsDetails))
 
     function beginRename() {
         if (strip.ready && !strip.model.isDraft) {
@@ -510,7 +528,7 @@ Rectangle {
         ShellButton {
             id: overflowButton
             objectName: "headerOverflow"
-            visible: strip.tight && (strip.hasScripts || strip.hasEditors || strip.hasSshNote)
+            visible: strip.narrow ? strip.overflowShown : (strip.tight && (strip.hasScripts || strip.hasEditors || strip.hasSshNote))
             subtle: true
             // The pills' height, in their place.
             implicitHeight: Theme.control.sm
@@ -569,6 +587,25 @@ Rectangle {
                     text: strip.hasSshNote ? strip.model.noSshRoute : ""
                     onTriggered: Shell.dispatch("workspace.openInEditor", {})
                 }
+
+                // The toggles the narrowest level folds in.
+                ShellMenuItem {
+                    objectName: "terminalMenuItem"
+                    visible: strip.narrow && strip.wantsTerminal
+                    height: visible ? implicitHeight : 0
+                    iconName: "panel-bottom"
+                    text: Terminals.open ? qsTr("Hide terminal") : qsTr("Show terminal")
+                    onTriggered: Shell.dispatch("terminal.toggle")
+                }
+
+                ShellMenuItem {
+                    objectName: "detailsMenuItem"
+                    visible: strip.narrow && strip.wantsDetails
+                    height: visible ? implicitHeight : 0
+                    iconName: "info"
+                    text: strip.detailsToggle === true ? qsTr("Hide thread details") : qsTr("Show thread details")
+                    onTriggered: Shell.dispatch("threadPanel.toggle")
+                }
             }
         }
 
@@ -581,7 +618,7 @@ Rectangle {
         // The terminal drawer's toggle is the strip's, next to the panel's.
         ShellButton {
             id: terminalToggle
-            visible: Terminals.available
+            visible: strip.wantsTerminal && !strip.narrow
             subtle: true
             implicitHeight: Theme.control.md
             iconName: "panel-bottom"
@@ -596,7 +633,7 @@ Rectangle {
         ShellButton {
             id: detailsButton
             objectName: "threadDetailsToggle"
-            visible: strip.detailsToggle !== null
+            visible: strip.wantsDetails && !strip.narrow
             subtle: true
             implicitHeight: Theme.control.md
             iconName: "info"
