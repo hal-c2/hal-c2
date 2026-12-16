@@ -8,7 +8,15 @@
 // version of a plugin on several environments is one tab whose page reaches each of them;
 // versions side by side are a tab each, named after its environment. A page is built the
 // first time its tab is shown and kept, hidden, while another tab is, so it keeps its state.
-import type { PluginEntry, PluginPage } from "@hal-c2/contracts";
+//
+// The threads belong to the MC the terminal is connected to, so what a plugin does to them is
+// read from that MC's plugins only: a thread it started is marked in the thread list with its
+// kind's label (the list is drawn as text, so a kind's `rowMark` part has no place there) and
+// shows the kind's `header` part above its conversation, and the plugin's `sidebar.sections`
+// parts sit below the threads. All three follow the plugins list: a plugin that is updated has
+// its parts built again, one that stops running takes them away, and its threads go back to
+// being ordinary (the ones it kept out of the list included).
+import type { PluginEntry, PluginPage, ThreadPluginMark } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
@@ -54,6 +62,36 @@ export const NO_PLUGIN_TABS: TuiPluginTabsState = { tabs: [], selected: "" };
 
 /** The shell object pages are built under (ShellWindow). */
 export const PAGES_PLACE = "pluginPages";
+/** Where the header of a plugin's thread is built (Conversation). */
+export const HEADER_PLACE = "pluginHeader";
+/** Where the plugins' `sidebar.sections` parts are built (Sidebar). */
+export const SECTIONS_PLACE = "sidebarSections";
+
+/** The thread a header is shown for: `{id, title, plugin}`, as the plugin's QML gets it. */
+export interface PluginHeaderThread {
+  readonly id: string;
+  readonly title: string;
+  readonly plugin: ThreadPluginMark;
+}
+
+/** Published under `pluginExtras`: why a header or section did not build, for the shell to say. */
+export interface TuiPluginExtrasState {
+  readonly header: string | null;
+  readonly sections: ReadonlyArray<string>;
+}
+
+export const NO_PLUGIN_EXTRAS: TuiPluginExtrasState = { header: null, sections: [] };
+
+/** One part of a plugin that is not a page: a thread's header or a slot's section. */
+interface Extra {
+  /** What it was built for; a different key is a different part. */
+  readonly key: string;
+  readonly slot: "header" | "sections";
+  readonly plugin: PluginEntry;
+  readonly machine: Machine;
+  readonly path: string;
+  readonly properties: Readonly<Record<string, unknown>>;
+}
 
 interface Tab {
   readonly key: string;
@@ -86,6 +124,8 @@ export interface PluginPartsOptions {
   readonly openThread: (threadId: string) => void;
   /** The threads or a page came into view. */
   readonly selected: () => void;
+  /** What marks or lists the threads changed: the thread list is drawn again. */
+  readonly marksChanged: () => void;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -115,6 +155,12 @@ export function createPluginParts(options: PluginPartsOptions) {
   let selected = "";
   /** The environment of the selected tab, which it follows to a new version. */
   let selectedOn = "";
+  /** The open thread, when a plugin started it: what its header is built for. */
+  let headerThread: PluginHeaderThread | null = null;
+  const extras = new Map<
+    string,
+    { readonly extra: Extra; readonly part: MountedPart | null; readonly unwatch: () => void }
+  >();
 
   const sourceKey = (machine: Machine, plugin: PluginEntry, path: string) =>
     `${machine.id}|${plugin.id}|${plugin.revision ?? plugin.version ?? ""}|${path}`;
@@ -206,7 +252,7 @@ export function createPluginParts(options: PluginPartsOptions) {
   };
 
   /** The `plugin` a part is given (PluginContext on the desktop). */
-  const contextFor = (tab: Tab) => {
+  const contextFor = (tab: { readonly plugin: PluginEntry; readonly machines: Machine[] }) => {
     const handles = new Set<number>();
     const machineOf = (environment?: string) =>
       tab.machines.find((machine) => machine.id === environment) ?? tab.machines[0]!;
@@ -293,37 +339,195 @@ export function createPluginParts(options: PluginPartsOptions) {
     for (const [key, made] of built) made.part?.show(key === selected);
   };
 
+  /** Fetch a part's source from `machine`, once per revision; what is built from it follows. */
+  const ensureSource = (machine: Machine, plugin: PluginEntry, path: string) => {
+    const key = sourceKey(machine, plugin, path);
+    if (sources.has(key) || fetching.has(key)) return;
+    fetching.add(key);
+    void track(
+      client.mcCall<{ content: string; encoding?: string }>(
+        "plugins.file",
+        { id: plugin.id, path },
+        environmentOf(machine),
+      ),
+    )
+      .then(
+        (file) => {
+          sources.set(key, {
+            text:
+              file.encoding === "base64"
+                ? Buffer.from(file.content, "base64").toString("utf8")
+                : file.content,
+          });
+        },
+        (error) => sources.set(key, { error: message(error) }),
+      )
+      .finally(() => {
+        fetching.delete(key);
+        build();
+        syncExtras();
+        publish();
+      });
+  };
+
   /** Fetch each tab's page from the first environment that runs it, once per revision. */
   const fetchPages = () => {
-    for (const tab of tabs) {
-      const machine = tab.machines[0]!;
-      const key = sourceKey(machine, tab.plugin, tab.page.qml);
-      if (sources.has(key) || fetching.has(key)) continue;
-      fetching.add(key);
-      void track(
-        client.mcCall<{ content: string; encoding?: string }>(
-          "plugins.file",
-          { id: tab.plugin.id, path: tab.page.qml },
-          environmentOf(machine),
-        ),
-      )
-        .then(
-          (file) => {
-            sources.set(key, {
-              text:
-                file.encoding === "base64"
-                  ? Buffer.from(file.content, "base64").toString("utf8")
-                  : file.content,
-            });
-          },
-          (error) => sources.set(key, { error: message(error) }),
-        )
-        .finally(() => {
-          fetching.delete(key);
-          build();
-          publish();
-        });
+    for (const tab of tabs) ensureSource(tab.machines[0]!, tab.plugin, tab.page.qml);
+  };
+
+  // --- Marks, headers and sections: what a plugin adds to the threads -----------------------
+
+  /** The MC the terminal is connected to and its plugins, once they are known. */
+  const home = (): {
+    readonly machine: Machine;
+    readonly plugins: ReadonlyArray<PluginEntry>;
+  } | null => {
+    const machine = machines.find((known) => known.local);
+    const plugins = machine ? lists.get(machine.id) : undefined;
+    return machine && plugins ? { machine, plugins } : null;
+  };
+  const running = (id: string) =>
+    home()?.plugins.find((plugin) => plugin.id === id && plugin.status === "running") ?? null;
+  const kindOf = (mark: ThreadPluginMark) =>
+    running(mark.id)?.contributes?.threadKinds?.find((kind) => kind.kind === mark.kind) ?? null;
+
+  /** What the extras are built from (what a failed build was told), by key. */
+  const buildFailures = new Map<string, string>();
+  let sectionsSignature = "";
+  let extrasPublished = "";
+  let marksSignature = "";
+
+  const wantedExtras = (): Extra[] => {
+    const at = home();
+    if (!at) return [];
+    const wanted: Extra[] = [];
+    const revisionOf = (plugin: PluginEntry) => plugin.revision ?? plugin.version ?? "";
+    const plugin = headerThread ? running(headerThread.plugin.id) : null;
+    const header = headerThread && kindOf(headerThread.plugin)?.header;
+    if (headerThread && plugin && header) {
+      wanted.push({
+        key: `header|${plugin.id}|${revisionOf(plugin)}|${header}|${headerThread.id}|${headerThread.title}`,
+        slot: "header",
+        plugin,
+        machine: at.machine,
+        path: header,
+        properties: { thread: { ...headerThread, environmentId: at.machine.id } },
+      });
     }
+    const sections = at.plugins.flatMap((entry) =>
+      entry.status !== "running"
+        ? []
+        : (entry.contributes?.slots ?? [])
+            .filter((slot) => slot.slot === "sidebar.sections")
+            .map((slot) => ({ entry, slot })),
+    );
+    sections.sort(
+      (a, b) => (a.slot.order ?? 0) - (b.slot.order ?? 0) || a.entry.id.localeCompare(b.entry.id),
+    );
+    for (const { entry, slot } of sections) {
+      wanted.push({
+        key: `sections|${entry.id}|${revisionOf(entry)}|${slot.qml}`,
+        slot: "sections",
+        plugin: entry,
+        machine: at.machine,
+        path: slot.qml,
+        properties: {},
+      });
+    }
+    return wanted;
+  };
+
+  const dropExtra = (key: string) => {
+    const made = extras.get(key);
+    if (!made) return;
+    extras.delete(key);
+    made.unwatch();
+    made.part?.destroy();
+  };
+
+  /**
+   * Make what is built match what the plugins ask for now: a header for the open thread, the
+   * `sidebar.sections` parts in order. What no longer applies (a plugin updated, stopped or
+   * removed, another thread opened) is destroyed, so nothing of it stays on screen.
+   */
+  const syncExtras = () => {
+    const wanted = wantedExtras();
+    const keys = new Set(wanted.map((extra) => extra.key));
+    // Sections keep the order the plugins gave: any change to the set builds them again.
+    const signature = wanted
+      .filter((extra) => extra.slot === "sections")
+      .map((extra) => extra.key)
+      .join("\n");
+    const rebuildSections = signature !== sectionsSignature;
+    sectionsSignature = signature;
+    for (const [key, made] of [...extras]) {
+      if (!keys.has(key) || (rebuildSections && made.extra.slot === "sections")) dropExtra(key);
+    }
+    for (const key of buildFailures.keys()) if (!keys.has(key)) buildFailures.delete(key);
+    const problems = new Map(buildFailures);
+    for (const extra of wanted) {
+      if (extras.has(extra.key) || buildFailures.has(extra.key)) continue;
+      const fetched = sources.get(sourceKey(extra.machine, extra.plugin, extra.path));
+      if (!fetched) {
+        ensureSource(extra.machine, extra.plugin, extra.path);
+        // A section waits for the ones before it, which keeps them in order.
+        if (extra.slot === "sections") break;
+        continue;
+      }
+      if ("error" in fetched) {
+        problems.set(
+          extra.key,
+          `The ${extra.slot === "header" ? "header" : "section"} of ${extra.plugin.name} could not be fetched: ${fetched.error}`,
+        );
+        continue;
+      }
+      if (!port) break;
+      const { context, unwatchAll } = contextFor({
+        plugin: extra.plugin,
+        machines: [extra.machine],
+      });
+      try {
+        const part = port.mount(
+          extra.slot === "header" ? HEADER_PLACE : SECTIONS_PLACE,
+          `${extra.machine.id}/${extra.plugin.id}@${extra.plugin.version ?? ""}/${extra.path}`,
+          fetched.text,
+          { plugin: context, ...extra.properties },
+        );
+        part.show(true);
+        extras.set(extra.key, { extra, part, unwatch: unwatchAll });
+      } catch (error) {
+        unwatchAll();
+        const failed = `${extra.plugin.name} failed: ${message(error)}`;
+        buildFailures.set(extra.key, failed);
+        problems.set(extra.key, failed);
+      }
+    }
+    const header = wanted.find((extra) => extra.slot === "header");
+    const next: TuiPluginExtrasState = {
+      header: (header && problems.get(header.key)) ?? null,
+      sections: wanted.flatMap((extra) =>
+        extra.slot === "sections" && problems.has(extra.key) ? [problems.get(extra.key)!] : [],
+      ),
+    };
+    const json = JSON.stringify(next);
+    if (json === extrasPublished) return;
+    extrasPublished = json;
+    state.set("pluginExtras", next);
+  };
+
+  /** The thread list is drawn again when a plugin's kinds or what is running changed. */
+  const announceMarks = () => {
+    const at = home();
+    const signature = JSON.stringify(
+      at
+        ? at.plugins.flatMap((plugin) =>
+            plugin.status === "running" ? [[plugin.id, plugin.contributes?.threadKinds ?? []]] : [],
+          )
+        : null,
+    );
+    if (signature === marksSignature) return;
+    marksSignature = signature;
+    options.marksChanged();
   };
 
   const select = (key: string) => {
@@ -364,6 +568,8 @@ export function createPluginParts(options: PluginPartsOptions) {
     }
     fetchPages();
     build();
+    syncExtras();
+    announceMarks();
     publish();
   };
 
@@ -393,6 +599,7 @@ export function createPluginParts(options: PluginPartsOptions) {
   return {
     attach: (next: PartPort) => {
       port = next;
+      syncExtras();
       stopFollowingMachines ??= options.machines.follow(followMachines);
       // Following delivers the list already known; this read delivers it if it is new.
       void track(options.machines.read().catch(() => undefined));
@@ -408,6 +615,31 @@ export function createPluginParts(options: PluginPartsOptions) {
       return true;
     },
     selected: () => selected,
+    /** Whether the thread list shows the thread: not one a running plugin keeps out of it. */
+    listed: (thread: { readonly plugin?: ThreadPluginMark | null }) => {
+      const mark = thread.plugin;
+      if (!mark || mark.listed) return true;
+      // Until the plugins are known, a thread its plugin keeps out stays out.
+      return home() !== null && running(mark.id) === null;
+    },
+    /** The mark the thread list shows beside a thread a running plugin started. */
+    markOf: (thread: { readonly plugin?: ThreadPluginMark | null }): string | null => {
+      const mark = thread.plugin;
+      const kind = mark ? kindOf(mark) : null;
+      return kind?.rowMark ? kind.label : null;
+    },
+    /** The thread now open (null for none, or one no plugin started): its header follows. */
+    showThread: (thread: PluginHeaderThread | null) => {
+      if (
+        thread?.id === headerThread?.id &&
+        thread?.title === headerThread?.title &&
+        thread?.plugin === headerThread?.plugin
+      ) {
+        return;
+      }
+      headerThread = thread;
+      syncExtras();
+    },
     /** Resolves once the lists, pages and calls in flight have landed. */
     settled: async () => {
       while (pending.size > 0) await Promise.allSettled(pending);
@@ -426,6 +658,7 @@ export function createPluginParts(options: PluginPartsOptions) {
       for (const stop of follows.values()) stop();
       follows.clear();
       for (const key of built.keys()) drop(key);
+      for (const key of [...extras.keys()]) dropExtra(key);
       for (const topic of topics.values()) topic.stop();
       topics.clear();
     },

@@ -123,7 +123,8 @@ Rectangle {
         objectName: "sidebarList"
         visible: bar.sidebar.rows.length > 0
         height: bar.sidebar.listRows
-        flexShrink: 0
+        // Shrinks (clipped) when a plugin's section needs room below it.
+        flexShrink: 1
         flexDirection: "column"
         overflow: "hidden"
         onMouseScroll: (mouse) => {
@@ -134,6 +135,24 @@ Rectangle {
         Repeater {
             model: bar.sidebar.lines
             delegate: SidebarThreadRow { line: modelData }
+        }
+    }
+
+    // What plugins add below the threads ("sidebar.sections"), built by the host.
+    Item {
+        objectName: "sidebarSections"
+        flexShrink: 0
+        flexDirection: "column"
+    }
+    Repeater {
+        model: Shell.state.pluginExtras.sections
+        Text {
+            required property var modelData
+            objectName: "sidebarSectionProblem"
+            flexShrink: 0
+            text: modelData
+            color: Theme.colors.error
+            wrapMode: "word"
         }
     }
 

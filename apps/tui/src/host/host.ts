@@ -59,7 +59,7 @@ import {
 import { createPalette, type PaletteCommand } from "./paletteState.ts";
 import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.ts";
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
-import { createPluginParts, NO_PLUGIN_TABS } from "./pluginParts.ts";
+import { createPluginParts, NO_PLUGIN_EXTRAS, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { createMachineList } from "./sections/shared.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
@@ -360,6 +360,7 @@ export function createHost(options: HostOptions): Host {
     paneScroll,
     plugins: { items: [], disabled: [], sources: {} } satisfies TuiPluginsState,
     pluginTabs: NO_PLUGIN_TABS,
+    pluginExtras: NO_PLUGIN_EXTRAS,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -419,6 +420,8 @@ export function createHost(options: HostOptions): Host {
       else if (mode === "pluginPage") setMode(restingMode());
       publishLayout();
     },
+    // A plugin started, stopped or changed its kinds: marks and what is listed follow.
+    marksChanged: () => publishSidebar(),
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -447,6 +450,7 @@ export function createHost(options: HostOptions): Host {
       next.projectScopeId,
       now(),
       next.showSettledPluginThreads,
+      pluginParts.listed,
     );
 
   // Republish a key only when what it is derived from changed, so bindings
@@ -602,6 +606,7 @@ export function createHost(options: HostOptions): Host {
       viewportRows: resolveSidebarListViewport(box.rows),
       scrollTop,
       followSelection: follow,
+      markOf: pluginParts.markOf,
       ...(box.width > 0 ? { width: box.width } : {}),
     });
     scrollTop = sidebar.scrollTop;
@@ -664,6 +669,13 @@ export function createHost(options: HostOptions): Host {
       prev.shell !== next.shell
     ) {
       publishPage();
+      const open =
+        next.selection?.kind === "thread"
+          ? next.shell?.threads.find((thread) => thread.id === next.selection!.id)
+          : undefined;
+      pluginParts.showThread(
+        open?.plugin ? { id: open.id, title: open.title, plugin: open.plugin } : null,
+      );
     }
     threadView.sync(next, prev);
     sourceControl.publish(prev, next);
