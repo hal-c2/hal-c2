@@ -66,10 +66,13 @@ ColumnLayout {
             blocks.positionViewAtIndex(row, ListView.Center);
     }
 
-    // A hit on this page with no block to show (its title, or a block since deleted) takes the mark
-    // off and goes to the top; pageId does not change then, so it is read from the reveal ending.
+    // A hit on this page with no block to show (its title, or a block since deleted) ends the
+    // reveal: the shell bumps revealSeq with an empty block, whether or not a mark was showing. The
+    // mark comes off and the page goes to the top; pageId does not change then.
     function revealChanged() {
-        if (Spaces.revealBlockId === "" && highlightedBlockId !== "") {
+        const seq = Spaces.revealSeq;
+        if (Spaces.revealBlockId === "" && seq !== 0 && seq !== lastRevealSeq) {
+            lastRevealSeq = seq;
             highlightedBlockId = "";
             blocks.positionViewAtBeginning();
             return;
@@ -157,7 +160,7 @@ ColumnLayout {
 
     Connections {
         target: Spaces
-        function onRevealSeqChanged() { view.applyReveal(); }
+        function onRevealSeqChanged() { view.revealChanged(); }
         function onRevealBlockIdChanged() { view.revealChanged(); }
     }
 

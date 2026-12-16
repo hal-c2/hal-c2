@@ -3353,6 +3353,7 @@ space/prompt.feature: The palette's key opens the palette over a page, whatever 
 space/prompt.feature: The palette's key opens the palette over a page, whatever has the keyboard [the page's title, ]
 space/prompt.feature: The prompt says where an ask would run before it is sent
 space/prompt.feature: Words to @agent on a page's prompt ask an agent
+space/search-and-links.feature: A hit with no block on a page the user has scrolled by hand goes to the top
 space/search-and-links.feature: A hit with no block on the page already open takes the mark off and goes to the top
 space/search-and-links.feature: A link to a page under a trashed parent does not open as live
 space/search-and-links.feature: A wikilink inside code is not drawn as a link
