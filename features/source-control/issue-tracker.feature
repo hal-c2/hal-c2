@@ -230,6 +230,23 @@ Feature: Issue tracker
       And the comment was posted exactly once
       And the triage run is applied
 
+    @mc
+    Scenario: Applying again after the MC stopped mid-apply finds the comment that landed
+      Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
+      And the MC stopped while applying it, after the comment reached GitHub
+      When the user applies the proposal
+      Then GitHub is not asked to comment on #7 again
+      And the triage run is applied
+
+    @mc
+    Scenario: Applying again after the MC stopped before the comment landed posts it once
+      Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
+      And the MC stopped while applying it, before the comment reached GitHub
+      When the user applies the proposal
+      Then GitHub is asked to comment "Which limits, and per what?" on #7
+      And the comment was posted exactly once
+      And the triage run is applied
+
     @desktop @backlog-desktop @tui
     Scenario: The queue shows every triage run and how it stands
       Given triage runs on #7 that are running, failed, and done with nothing to apply

@@ -140,8 +140,10 @@ defmodule HalC2Plugins.IssueTracker do
   # Applying is the only triage path that asks GitHub for anything. The run is
   # claimed first (proposed → applying), so two applies cannot run at once and
   # a dismiss cannot land mid-apply. Each operation that reaches GitHub is
-  # recorded on the run as it lands; a retry after a partial failure replays
-  # only the rest, so nothing is posted or set twice. What could not be done
+  # recorded on the run, and written out, before the next one starts; a retry
+  # replays only the rest. A comment that landed but whose record was lost (the
+  # server died in between) is found on a retry by the hidden marker it was
+  # posted with, so nothing is posted or set twice. What could not be done
   # keeps the run proposed and names the issues that failed. A raise or exit
   # anywhere in here settles the same way — this caller is rescued by the
   # plugin host and stays alive, so the claim's monitor alone would strand it.
@@ -149,6 +151,8 @@ defmodule HalC2Plugins.IssueTracker do
     with {:ok, run} <- GenServer.call(__MODULE__, {:claim_apply, run_id}) do
       try do
         done_before = run["done"] || []
+        # Every claim counts; a run claimed before may have landed more than it recorded.
+        retry? = (run["attempts"] || 1) > 1
 
         failures =
           case current_labels(run) do
@@ -156,7 +160,7 @@ defmodule HalC2Plugins.IssueTracker do
               run["report"]
               |> Triage.operations(current)
               |> Enum.reject(&(operation_tag(&1) in done_before))
-              |> apply_operations(run_id)
+              |> apply_operations(run_id, retry?)
 
             {:error, message} ->
               [{"reading the issues", message}]
@@ -499,13 +503,13 @@ defmodule HalC2Plugins.IssueTracker do
   defp current_labels(_run), do: {:ok, %{}}
 
   # What each failed operation was refused with. One that lands is recorded on
-  # the run as it lands, so even an apply that raises partway has its done
-  # operations kept where a retry can skip them.
-  defp apply_operations(operations, run_id) do
+  # the run, and the record written, before the next starts, so even an apply
+  # that raises partway has its done operations kept where a retry can skip them.
+  defp apply_operations(operations, run_id, retry?) do
     Enum.reduce(operations, [], fn operation, failures ->
-      case apply_operation(operation) do
+      case apply_operation(operation, run_id, retry?) do
         :ok ->
-          GenServer.cast(__MODULE__, {:op_done, run_id, operation_tag(operation)})
+          :ok = GenServer.call(__MODULE__, {:op_done, run_id, operation_tag(operation)})
           failures
 
         {:error, message} ->
@@ -531,7 +535,7 @@ defmodule HalC2Plugins.IssueTracker do
   defp operation_tag({kind, repository, number, _}),
     do: "#{kind}:#{Triage.key(repository, number)}"
 
-  defp apply_operation({:labels, repository, number, labels}) do
+  defp apply_operation({:labels, repository, number, labels}, _run_id, _retry?) do
     with {:ok, project} <- host_project(repository),
          {:ok, _} <-
            Host.issues(@id, "update", %{
@@ -543,16 +547,42 @@ defmodule HalC2Plugins.IssueTracker do
          do: :ok
   end
 
-  defp apply_operation({:comment, repository, number, text}) do
+  # A comment carries its run's marker. On a retry the issue's latest comments
+  # are read first: one with the marker landed before its record was lost, so it
+  # counts as done. A first apply posts without reading.
+  defp apply_operation({:comment, repository, number, text} = operation, run_id, retry?) do
+    tag = operation_tag(operation)
+
     with {:ok, project} <- host_project(repository),
+         {:ok, false} <- posted?(project, repository, number, run_id, tag, retry?),
          {:ok, _} <-
            Host.issues(@id, "comment", %{
              "projectId" => project["id"],
              "repository" => repository,
              "number" => number,
-             "body" => text
-           }),
-         do: :ok
+             "body" => Triage.marked(text, run_id, tag)
+           }) do
+      :ok
+    else
+      {:ok, true} -> :ok
+      error -> error
+    end
+  end
+
+  defp posted?(_project, _repository, _number, _run_id, _tag, false), do: {:ok, false}
+
+  defp posted?(project, repository, number, run_id, tag, true) do
+    case Host.issues(@id, "comments", %{
+           "projectId" => project["id"],
+           "repository" => repository,
+           "number" => number
+         }) do
+      {:ok, %{"comments" => comments}} ->
+        {:ok, Triage.posted?(comments, run_id, tag)}
+
+      {:error, message} ->
+        {:error, "could not tell whether the comment was already posted: #{message}"}
+    end
   end
 
   # This MC's projects, or none when the permission was not granted.
@@ -679,10 +709,14 @@ defmodule HalC2Plugins.IssueTracker do
     saved = read_state()
     # An apply this process did not live to finish leaves its run claimed;
     # proposed again, its done operations still on it, is where a retry goes.
+    # (A run claimed before claims counted is counted once, so its retry checks.)
     runs =
       Enum.map(saved["runs"] || [], fn
-        %{"status" => "applying"} = run -> Map.put(run, "status", "proposed")
-        run -> run
+        %{"status" => "applying"} = run ->
+          run |> Map.put("status", "proposed") |> Map.update("attempts", 1, & &1)
+
+        run ->
+          run
       end)
 
     {:ok,
@@ -867,6 +901,17 @@ defmodule HalC2Plugins.IssueTracker do
     {:reply, offered, state}
   end
 
+  # One operation of the claimed apply reached GitHub: written out before the
+  # apply goes on, so a restart keeps it and a retry skips it.
+  def handle_call({:op_done, run_id, tag}, _from, state) do
+    run =
+      change_run(state, run_id, fn run ->
+        Map.put(run, "done", Enum.uniq((run["done"] || []) ++ [tag]))
+      end)
+
+    {:reply, :ok, put_runs(state, replaced(state.runs, run))}
+  end
+
   defp holder?(state, run_id, caller) do
     case state.claims[run_id] do
       %{pid: ^caller} -> true
@@ -878,7 +923,7 @@ defmodule HalC2Plugins.IssueTracker do
     state = release_claim(state, run["id"])
     ref = Process.monitor(caller)
     claims = Map.put(state.claims, run["id"], %{pid: caller, ref: ref, at: now})
-    run = Map.put(run, "status", "applying")
+    run = run |> Map.put("status", "applying") |> Map.update("attempts", 1, &(&1 + 1))
     {:reply, {:ok, run}, put_runs(%{state | claims: claims}, replaced(state.runs, run))}
   end
 
@@ -891,18 +936,6 @@ defmodule HalC2Plugins.IssueTracker do
         Process.demonitor(ref, [:flush])
         %{state | claims: Map.delete(state.claims, run_id)}
     end
-  end
-
-  # One operation of the claimed apply reached GitHub. Kept in memory until the
-  # apply settles and writes the runs out; a crash in between replays at most
-  # the operations since the last settle.
-  def handle_cast({:op_done, run_id, tag}, state) do
-    run =
-      change_run(state, run_id, fn run ->
-        Map.put(run, "done", Enum.uniq((run["done"] || []) ++ [tag]))
-      end)
-
-    {:noreply, %{state | runs: replaced(state.runs, run)}}
   end
 
   @impl GenServer

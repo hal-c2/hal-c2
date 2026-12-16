@@ -108,6 +108,27 @@ defmodule HalC2.Steps.Plugins.HostIssues do
     context
   end
 
+  step "\#{int} of {string} has the comments {string} and {string}",
+       %{args: [number, repository, first, second]} = context do
+    GitHubIssues.comments(context, repository, number, [first, second])
+  end
+
+  step "a plugin granted {string} reads the latest comments on \#{int} of {string}",
+       %{args: [permission, number, repository]} = context do
+    context
+    |> PluginHost.granted([permission])
+    |> PluginHost.call("issues", "comments", %{
+      "projectId" => project_id(repository),
+      "repository" => repository,
+      "number" => number
+    })
+  end
+
+  step "it gets {string} and {string}, oldest first", %{args: [first, second]} = context do
+    assert {:ok, %{"comments" => [%{"body" => ^first}, %{"body" => ^second}]}} = context.reply
+    context
+  end
+
   # --- milestones ------------------------------------------------------------------------
 
   step "it sets the due date of the milestone {string} of {string} to {string}",
@@ -290,13 +311,15 @@ defmodule HalC2.Steps.Plugins.HostIssues do
     GitHubIssues.assert_related(context, "addBlockedBy", number, blocker)
   end
 
+  # A plugin may end its comment with a hidden marker of its own (the issue
+  # tracker names the run that posted it); what the user reads is the rest.
   step "GitHub is asked to comment {string} on \#{int}", %{args: [body, number]} = context do
-    assert %{"body" => body} in GitHubIssues.rest_calls(
-             context,
-             "POST",
-             "/issues/#{number}/comments"
-           )
+    posted =
+      for %{"body" => posted} <-
+            GitHubIssues.rest_calls(context, "POST", "/issues/#{number}/comments"),
+          do: Regex.replace(~r/\n\n<!-- [^\n]* -->\z/, posted, "")
 
+    assert body in posted, inspect(posted)
     context
   end
 
