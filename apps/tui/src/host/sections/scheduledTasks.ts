@@ -582,6 +582,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
    * not tell this terminal when its URL changes.
    */
   const copyWebhook = async (open: Editor) => {
+    if (open.rotating) {
+      host.status("The webhook URL is being rotated; copy it once that finishes.", "warning");
+      return;
+    }
     const path = await readWebhook(open);
     if (path === null) {
       const why = open.webhookError || "it changed while it was read; copy it again";
