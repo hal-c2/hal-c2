@@ -1147,6 +1147,57 @@ defmodule HalC2.Steps.Orchestration.Threads do
     context
   end
 
+  # hal-c2#612: the turn's runtime starts under the Codex plugin's sessions supervisor,
+  # held until a Then lets it go, so the delete finds no runtime to stop.
+  step "thread {string} has a turn whose provider session has not started yet",
+       %{args: [thread]} = context do
+    context = context |> World.providers() |> World.named_thread(thread)
+    sessions = HalC2.Plugins.sessions("codex")
+
+    HalC2.Test.CallTrace.calls(
+      {DynamicSupervisor, :start_child, 2},
+      [[sessions, {HalC2.Codex.ThreadRuntime, id(context, thread)}]]
+    )
+
+    :ok = :sys.suspend(sessions)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      try do
+        :sys.resume(sessions)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    # The message's dispatch starts the turn, so it waits on the runtime with it.
+    sending = Task.async(fn -> World.dispatch_message(context, thread, "never sent").reply end)
+    assert_receive {:trace, _, :call, {DynamicSupervisor, :start_child, _}}, 10_000
+    [run] = World.entities(context, thread, "run")
+    Map.merge(context, %{starting: run["id"], sessions: sessions, sending: sending})
+  end
+
+  step "the starting turn is cancelled and never reaches the provider", context do
+    assert {:ok, _} = context.reply
+    :ok = :sys.resume(context.sessions)
+    Task.await(context.sending, 20_000)
+    context = drained(context)
+    assert [%{"status" => "cancelled"}] = World.entities(context, context.thread, "run")
+    assert World.codex_requests(context, "turn/start") == []
+    assert Registry.lookup(HalC2.Codex.Registry, id(context, context.thread)) == []
+    context
+  end
+
+  step "stopping that turn answers {string}", %{args: [message]} = context do
+    command = %{
+      "type" => "run.interrupt",
+      "threadId" => id(context, context.thread),
+      "runId" => context.starting
+    }
+
+    assert {:error, ^message, _} = World.command(context, command).reply
+    context
+  end
+
   step "thread {string} waits on an approval and on a question", %{args: [thread]} = context do
     context = World.running_turn(context, thread)
 

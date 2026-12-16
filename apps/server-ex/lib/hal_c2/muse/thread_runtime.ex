@@ -105,7 +105,13 @@ defmodule HalC2.Muse.ThreadRuntime do
   @spec rollback(String.t(), map) :: {:error, String.t()}
   def rollback(_thread_id, _plan), do: {:error, "Muse Code cannot rewind its conversation."}
 
-  def start_link(thread_id),
+  # A deleted thread gets no runtime, not even one asked for just before the delete
+  # (#612): whatever asked for it gets `:noproc` (`ensure/1`).
+  def start_link(thread_id) do
+    if Orchestration.thread_deleted?(thread_id), do: :ignore, else: start_runtime(thread_id)
+  end
+
+  defp start_runtime(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id, name: {:via, Registry, {@registry, thread_id}})
 
@@ -122,6 +128,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     case DynamicSupervisor.start_child(HalC2.Plugins.sessions("muse"), {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
+      :ignore -> exit({:noproc, {__MODULE__, :start_link, [thread_id]}})
     end
   end
 

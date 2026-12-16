@@ -165,7 +165,13 @@ defmodule HalC2.Pi.ThreadRuntime do
   def rollback(thread_id, plan),
     do: thread_id |> ensure() |> GenServer.call({:rollback, plan}, 120_000)
 
-  def start_link(thread_id),
+  # A deleted thread gets no runtime, not even one asked for just before the delete
+  # (#612): whatever asked for it gets `:noproc` (`ensure/1`).
+  def start_link(thread_id) do
+    if Orchestration.thread_deleted?(thread_id), do: :ignore, else: start_runtime(thread_id)
+  end
+
+  defp start_runtime(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id, name: {:via, Registry, {@registry, thread_id}})
 
@@ -182,6 +188,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     case DynamicSupervisor.start_child(HalC2.Plugins.sessions("pi"), {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
+      :ignore -> exit({:noproc, {__MODULE__, :start_link, [thread_id]}})
     end
   end
 

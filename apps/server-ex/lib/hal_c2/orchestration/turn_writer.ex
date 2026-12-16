@@ -872,6 +872,14 @@ defmodule HalC2.Orchestration.TurnWriter do
     StreamState.get(HalC2.Streams.state(thread_id), "turn-item")[request] != nil
   end
 
+  @doc """
+  Whether `state`'s run is no longer active: its thread was deleted, say, while the
+  runtime opened its session (#612). A runtime that sends its prompt before it marks
+  the turn started (`started/1`) checks it there, and sends nothing for an ended run.
+  """
+  def run_ended?(%{thread_id: thread_id, turn: %{ids: %{run: run}}}),
+    do: not active?(HalC2.Streams.state(thread_id), run)
+
   defp mark_started(state) do
     %{turn: turn} = state
     ids = turn.ids
