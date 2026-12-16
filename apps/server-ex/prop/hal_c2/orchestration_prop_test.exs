@@ -2537,7 +2537,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp interrupt_behind_write(tid, pid) do
     test = self()
     Code.ensure_loaded!(HalC2.RuntimeStop)
-    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, true, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, true, [:local])
     :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, [{:_, [], [{:return_trace}]}], [:local])
     :erlang.trace(:all, true, [:call, {:tracer, test}])
     # Long enough for Codex's own answer once the store lets go.
@@ -2572,7 +2572,7 @@ defmodule HalC2.OrchestrationPropTest do
     reply(Task.await(stop, :infinity), ending)
   after
     :erlang.trace(:all, false, [:call])
-    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, false, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, false, [:local])
     :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, false, [:local])
     Application.delete_env(:hal_c2, :store_hook)
     Application.delete_env(:hal_c2, :runtime_stop_budget_ms)

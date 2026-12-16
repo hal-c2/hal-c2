@@ -333,15 +333,30 @@ defmodule HalC2.Store do
   def busy_ms(name \\ __MODULE__) do
     case :persistent_term.get({__MODULE__, :busy, name}, nil) do
       nil -> 0
-      busy -> busy_ms_of(:atomics.get(busy, 1))
+      busy -> busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0)
     end
   end
 
-  # The clock is one number, so a reader never sees half of a call's bookkeeping: the
-  # total between calls, and `total - since` (below 0, as `since` exceeds every total
-  # before it) while a call is in hand.
-  defp busy_ms_of(value) when value >= 0, do: value
-  defp busy_ms_of(value), do: value + clock()
+  @doc false
+  # The busy time from the clock's value (`get`) and the time (`now`). The clock is one
+  # number, so a reader never sees half of a call's bookkeeping: the total between
+  # calls, and `total - since` (below 0, as `since` exceeds every total before it) while
+  # a call is in hand. A value the same on both sides of `now` was in place at `now`, so
+  # a call in hand then was still running and is counted up to `now`, not past its end
+  # (a call ending between one read and `now`) nor short of `total` (one starting
+  # between `now` and the read). A call ending and the next starting within the same
+  # millisecond leave the same value, and `value + now` is right for that too.
+  @spec busy_reading((-> integer), (-> integer)) :: non_neg_integer
+  def busy_reading(get, now) do
+    value = get.()
+    at = now.()
+
+    case get.() do
+      ^value when value < 0 -> value + at
+      ^value -> value
+      _ -> busy_reading(get, now)
+    end
+  end
 
   # The registered store's busy clock, made once and kept across restarts so readings
   # stay monotonic; a restart counts the call it died in up to the restart.

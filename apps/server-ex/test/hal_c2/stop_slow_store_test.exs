@@ -25,10 +25,10 @@ defmodule HalC2.StopSlowStoreTest do
     # Each budget wait is seen as a call to `HalC2.RuntimeStop`'s wait, in this process
     # and the ones it spawns: the second call is the budget spent with the store busy.
     Code.ensure_loaded!(HalC2.RuntimeStop)
-    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, true, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, true, [:local])
     :erlang.trace(self(), true, [:call, :set_on_spawn])
 
-    on_exit(fn -> :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, false, [:local]) end)
+    on_exit(fn -> :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, false, [:local]) end)
     :ok
   end
 
@@ -86,6 +86,100 @@ defmodule HalC2.StopSlowStoreTest do
     release(store)
 
     assert :ok = Task.await(stop)
+  end
+
+  # #2822: Effects gives a stop's try 30 s, then kills it and tries again, with the stop
+  # sent. A stop behind a write the store holds longer answers before then.
+  test "a stop behind a store write held past its try's limit answers held before it" do
+    Application.put_env(:hal_c2, :runtime_stop_budget_ms, 50)
+    stand_in(HalC2.Claude.Registry, "thread-claude")
+    hold_store()
+
+    stop =
+      Task.async(fn ->
+        within_try(fn -> HalC2.Claude.ThreadRuntime.interrupt("thread-claude", "run-1") end)
+      end)
+
+    store = held_write()
+    budget_spent()
+    assert :held = Task.await(stop, 5_000)
+    release(store)
+  end
+
+  # Codex cancels the stop it gave up on before the try is given up, so a stop answered
+  # as not delivered is not delivered once the store lets go.
+  test "a Codex stop behind a store write held past its try's limit is cancelled, not left" do
+    Application.put_env(:hal_c2, :codex_interrupt_timeout_ms, 50)
+    stand_in(HalC2.Codex.Registry, "thread-codex")
+    hold_store()
+
+    stop =
+      Task.async(fn ->
+        within_try(fn -> HalC2.Codex.ThreadRuntime.interrupt("thread-codex", "run-1") end)
+      end)
+
+    assert_receive {:stop, {:interrupt, "run-1", id}}, 5_000
+    store = held_write()
+    budget_spent()
+    assert {:error, "Codex did not start" <> _} = Task.await(stop, 5_000)
+    assert Map.has_key?(:persistent_term.get({HalC2.Codex.ThreadRuntime, :cancelled_stops}), id)
+    release(store)
+  end
+
+  # #2822: a try Effects gave up on may have stopped the turn before it was killed, so
+  # the next try's runtime has no turn (it ended, or its end is not written yet). That
+  # stop is done; a first try's "no running turn" is still a refusal.
+  test "a retried stop whose runtime has no turn left answers done" do
+    for status <- ["running", "interrupted"] do
+      {thread_id, run_id} = recorded_run("claudeAgent")
+      run = run(thread_id, run_id) |> Map.put("status", status)
+      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"run", run_id, %{"s" => run}}])
+
+      effect = fn attempts ->
+        Orchestration.execute_effect(
+          %{
+            "type" => "provider-turn.interrupt",
+            "threadId" => thread_id,
+            "args" => %{"runId" => run_id},
+            "attempts" => attempts
+          },
+          nil,
+          true
+        )
+      end
+
+      assert {:error, "no running turn"} = effect.(1), status
+      assert :ok = effect.(2), status
+    end
+  end
+
+  # Two reads of the clock's value either side of the time: a call ending between the
+  # first read and the time is not counted past its end (it read 65, then 60).
+  test "the busy time is not counted past a call that ends while it is read" do
+    {:ok, values} = Agent.start_link(fn -> [50 - 100, 50 + 10, 50 + 10, 50 + 10] end)
+    {:ok, clock} = Agent.start_link(fn -> [115, 116] end)
+    next = fn agent -> fn -> Agent.get_and_update(agent, fn [x | rest] -> {x, rest} end) end end
+
+    assert HalC2.Store.busy_reading(next.(values), next.(clock)) == 60
+  end
+
+  # A store restarting between the first read and the time counts the call it died in
+  # up to the restart (112), not to the time it was read.
+  test "the busy time is not counted past a restart while it is read" do
+    {:ok, values} = Agent.start_link(fn -> [50 - 100, 50 + 12, 50 + 12, 50 + 12] end)
+    {:ok, clock} = Agent.start_link(fn -> [115, 116] end)
+    next = fn agent -> fn -> Agent.get_and_update(agent, fn [x | rest] -> {x, rest} end) end end
+
+    assert HalC2.Store.busy_reading(next.(values), next.(clock)) == 62
+  end
+
+  # A call starting between the time and the read is counted from where it started.
+  test "the busy time is not short of a call that starts while it is read" do
+    {:ok, values} = Agent.start_link(fn -> [60, 60 - 120, 60 - 120, 60 - 120] end)
+    {:ok, clock} = Agent.start_link(fn -> [119, 121] end)
+    next = fn agent -> fn -> Agent.get_and_update(agent, fn [x | rest] -> {x, rest} end) end end
+
+    assert HalC2.Store.busy_reading(next.(values), next.(clock)) == 61
   end
 
   test "a runtime that does not answer in its budget, with the store idle, holds the stop" do
@@ -154,6 +248,7 @@ defmodule HalC2.StopSlowStoreTest do
 
         receive do
           {:"$gen_call", from, request} when elem(request, 0) == :interrupt ->
+            send(test, {:stop, request})
             {:ok, _} = HalC2.Store.append([{:thread, "slow-#{thread_id}", [change()]}])
             GenServer.reply(from, :ok)
         end
@@ -161,6 +256,13 @@ defmodule HalC2.StopSlowStoreTest do
 
     assert_receive :registered
     on_exit(fn -> Process.exit(pid, :kill) end)
+  end
+
+  # Runs `fun` as a try of a stop that Effects gives up on 300 ms after the stop could
+  # answer (`HalC2.RuntimeStop` keeps a second of it for the answer).
+  defp within_try(fun) do
+    Process.put(:hal_c2_effect_deadline, System.monotonic_time(:millisecond) + 1_300)
+    fun.()
   end
 
   defp change, do: {"turn-item", "progress", %{"s" => %{"n" => 1}}}
@@ -186,8 +288,8 @@ defmodule HalC2.StopSlowStoreTest do
 
   # The first wait is the budget; the second starts once it ran out with the store busy.
   defp budget_spent do
-    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, _budget]}}, 5_000
-    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, store]}}, 5_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, _budget, _]}}, 5_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, store, _]}}, 5_000
     assert store > 0
   end
 

@@ -66,7 +66,9 @@ defmodule HalC2.Codex.ThreadRuntime do
         # that never starts fails the stop rather than holding it forever. The
         # queued call carries an id the runtime checks, so a timed-out stop is
         # not delivered late after all. Time the runtime spends waiting on the store
-        # is not counted (`HalC2.RuntimeStop`), so only Codex's own delay fails it.
+        # is not counted (`HalC2.RuntimeStop`), so only Codex's own delay fails it, up
+        # to the stop's try in Effects: the stop is cancelled before the try is given
+        # up, so one Effects tries again is never also delivered by the earlier try.
         id = System.unique_integer([:positive])
         budget = Application.get_env(:hal_c2, :codex_interrupt_timeout_ms, 10_000)
 

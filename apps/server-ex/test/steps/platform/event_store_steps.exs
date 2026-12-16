@@ -376,12 +376,12 @@ defmodule HalC2.Steps.Platform.EventStore do
     World.put_app_env(:runtime_stop_budget_ms, 50)
     World.put_app_env(:store_hook, {__MODULE__, :hold_slow_write, [self()]})
     Code.ensure_loaded!(HalC2.RuntimeStop)
-    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, true, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, true, [:local])
     :erlang.trace(:all, true, [:call, {:tracer, self()}])
 
     ExUnit.Callbacks.on_exit(fn ->
       :erlang.trace(:all, false, [:call])
-      :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, false, [:local])
+      :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, false, [:local])
     end)
 
     context
@@ -400,8 +400,8 @@ defmodule HalC2.Steps.Platform.EventStore do
 
   step "the stop waits for the store to finish the write", context do
     assert_receive {:appending, store}, 10_000
-    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, _budget]}}, 10_000
-    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, busy]}}, 10_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, _budget, _]}}, 10_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, busy, _]}}, 10_000
     assert busy > 0
     refute_received {:stopped, _}, "the stop answered while the store held the write"
     Application.delete_env(:hal_c2, :store_hook)
