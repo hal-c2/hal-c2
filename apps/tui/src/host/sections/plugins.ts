@@ -63,7 +63,7 @@ export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): Set
     back: () => mc.back(),
     page: () => {
       const detail = mc.detail();
-      if (detail) return { title: "plugins", items: detail.items };
+      if (detail) return { title: detail.title, items: detail.items };
       const view = plugins.view();
       const items: SectionItem[] = [];
       if (view.items.length + view.disabled.length === 0) {

@@ -204,6 +204,44 @@ Feature: What plugins add to the clients
       Then the page says the setting is not valid JSON
       And it can be saved again once the JSON parses
 
+    @tui
+    Scenario: A plugin's own page is titled with the plugin
+      When the user opens the settings of "code-review"
+      Then the page is titled "code-review"
+
+    @tui
+    Scenario: A yes-or-no setting flips and is saved
+      Given the plugin "ntfy" declares a yes-or-no setting that starts off
+      When the user opens the settings of "ntfy"
+      And the user chooses the setting "Sound"
+      Then the setting "Sound" reads "on"
+      And saving it stores "sound" as true
+
+    @tui
+    Scenario: A choice setting cycles through the options that are not disabled
+      Given the plugin "ntfy" declares a priority setting with the options low, high and a disabled urgent
+      When the user opens the settings of "ntfy"
+      And the user chooses the setting "Priority"
+      Then the setting "Priority" reads "Low"
+      And saving it stores "priority" as the text "low"
+
+    @tui
+    Scenario: A number setting refuses what is not a number
+      Given the plugin "ntfy" declares a number setting
+      When the user opens the settings of "ntfy"
+      And the user types "many" into the setting "Retries"
+      Then the status line says "Retries is not a number."
+      And no setting is waiting to be saved
+      When the user types "3" into the setting "Retries"
+      Then saving it stores "retries" as 3
+
+    @tui
+    Scenario: A long text setting keeps its blanks
+      Given the plugin "ntfy" declares a long text setting
+      When the user opens the settings of "ntfy"
+      And the user types " first " into the setting "Message"
+      Then saving it stores "message" as the text " first "
+
     @desktop @mobile @tui @backlog-mobile @backlog-tui
     Scenario: A plugin's own settings page replaces the generated one
       Given "code-review" adds its own settings page

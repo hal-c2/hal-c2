@@ -19,7 +19,7 @@ import {
   type McPluginWorld,
 } from "../mcPluginWorld.ts";
 import { openPluginList, writeFile } from "../pluginWorld.ts";
-import { chooseRow, fillField, mc } from "../settingsWorld.ts";
+import { chooseRow, fillField, mc, sectionState } from "../settingsWorld.ts";
 import { settle } from "../world.ts";
 
 step("an environment whose MC runs the plugin {string}", (ctx: McPluginWorld, id: string) => {
@@ -162,6 +162,86 @@ step("it can be saved again once the JSON parses", async (ctx: McPluginWorld) =>
       .map((call) => call.payload),
   ).toEqual([{ id: "ntfy", settings: { topics: { alerts: true } } }]);
 });
+
+const declare = (ctx: McPluginWorld, settingsSchema: any[]) => {
+  state(ctx).list.push(fakePlugin("ntfy", { settingsSchema }));
+};
+
+const lastSave = (ctx: McPluginWorld) =>
+  mc(ctx)
+    .callsTo("plugins.saveSettings")
+    .map((call) => call.payload as { id: string; settings: Record<string, unknown> })
+    .at(-1);
+
+step("the page is titled {string}", (ctx: McPluginWorld, title: string) => {
+  expect(sectionState(ctx).title).toBe(title);
+});
+
+step("the plugin {string} declares a yes-or-no setting that starts off", (ctx: McPluginWorld) =>
+  declare(ctx, [{ key: "sound", label: "Sound", type: "boolean", default: false }]),
+);
+
+step(
+  "the plugin {string} declares a priority setting with the options low, high and a disabled urgent",
+  (ctx: McPluginWorld) =>
+    declare(ctx, [
+      {
+        key: "priority",
+        label: "Priority",
+        type: "choice",
+        default: "high",
+        options: [
+          { value: "low", label: "Low" },
+          { value: "high", label: "High" },
+          { value: "urgent", label: "Urgent", disabled: true },
+        ],
+      },
+    ]),
+);
+
+step("the plugin {string} declares a number setting", (ctx: McPluginWorld) =>
+  declare(ctx, [{ key: "retries", label: "Retries", type: "number" }]),
+);
+
+step("the plugin {string} declares a long text setting", (ctx: McPluginWorld) =>
+  declare(ctx, [{ key: "message", label: "Message", type: "longText" }]),
+);
+
+step("the user chooses the setting {string}", async (ctx: McPluginWorld, label: string) => {
+  await chooseRow(ctx, label);
+});
+
+step(
+  "the user types {string} into the setting {string}",
+  async (ctx: McPluginWorld, text: string, label: string) => {
+    await chooseRow(ctx, label);
+    await fillField(ctx, text);
+  },
+);
+
+step("the setting {string} reads {string}", (ctx: McPluginWorld, label: string, value: string) => {
+  expect(words(ctx)).toContain(`${label} ${value}`);
+});
+
+step("no setting is waiting to be saved", (ctx: McPluginWorld) => {
+  expect(words(ctx)).not.toContain("Save settings");
+});
+
+step(
+  "saving it stores {string} as {word}",
+  async (ctx: McPluginWorld, key: string, literal: string) => {
+    await chooseRow(ctx, "Save settings");
+    expect(lastSave(ctx)?.settings[key]).toEqual(JSON.parse(literal));
+  },
+);
+
+step(
+  "saving it stores {string} as the text {string}",
+  async (ctx: McPluginWorld, key: string, text: string) => {
+    await chooseRow(ctx, "Save settings");
+    expect(lastSave(ctx)?.settings[key]).toBe(text);
+  },
+);
 
 step("the user saves settings that {string} refuses", async (ctx: McPluginWorld, id: string) => {
   state(ctx).refuseSettings = "Reviewers must name at least one person.";
