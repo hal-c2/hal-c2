@@ -525,8 +525,11 @@ defmodule HalC2.PullRequests.Wakes do
   def event({:activity, _comment}), do: "comments"
 
   # The link list as the thread keeps it; host state is not activity.
+  # `links` are the thread's readable ones (`Links.of/1`); the rest stay as stored.
   defp heard(state, thread_id, links) do
-    case Orchestration.upsert(state, "thread", thread_id, &Map.put(&1, "pullRequests", links)) do
+    put = &Map.put(&1, "pullRequests", Links.store(&1, links))
+
+    case Orchestration.upsert(state, "thread", thread_id, put) do
       nil -> []
       {kind, id, patch} -> [{kind, id, Map.put(patch, "q", true)}]
     end

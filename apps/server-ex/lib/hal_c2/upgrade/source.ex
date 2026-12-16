@@ -235,7 +235,7 @@ defmodule HalC2.Upgrade.Source do
          true <- File.regular?(path),
          :ok <- forwardable(version, path) do
       token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
-      :persistent_term.put({__MODULE__, token}, {path, System.monotonic_time(:millisecond)})
+      HalC2.PersistentTerm.put({__MODULE__, token}, {path, System.monotonic_time(:millisecond)})
 
       offer = %{
         "port" => HalC2.Web.port(),

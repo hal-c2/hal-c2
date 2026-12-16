@@ -695,6 +695,19 @@ defmodule HalC2.Pi.ThreadRuntime do
      }}
   end
 
+  # A turn stuck in a provider retry past its window stops as the user's Stop does, and
+  # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
+  def handle_info({:retry_deadline, token}, state) do
+    case retry_deadline(state, token) do
+      {:stop, state} ->
+        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:noreply, state}
+
+      state ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
@@ -2196,7 +2209,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         ]
       end)
 
-      state
+      retrying(state, native)
     else
       finish_item(state, native, status, &Map.merge(&1, fields))
     end

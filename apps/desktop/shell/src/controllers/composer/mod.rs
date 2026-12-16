@@ -25,7 +25,8 @@
 //! warning}], canRespond, responding, problem}], questions [{requestId,
 //! questions [{id, ..., attachments}], canRespond, responding, problem}],
 //! plan {id, title, markdown} | null, queue, waiting, queueHeld,
-//! queueResuming}: the MC keeps a held queue until it is resumed.
+//! queueResuming, resumable, resuming}: the MC keeps a held queue until it
+//! is resumed; `resumable` is the stopped run Resume continues, else "".
 //!
 //! Actions: composer.text.set {target, text, cursor, edit},
 //! composer.suggest.select {id}, composer.suggest.dismiss,
@@ -33,7 +34,7 @@
 //! model}, composer.model.multiple.toggle, composer.model.favorite.toggle,
 //! composer.usageLimits.dismiss, composer.option.set {id, value},
 //! composer.runtimeMode.set {mode}, composer.interactionMode.set {mode},
-//! composer.submit {text, intent, edit}, composer.interrupt,
+//! composer.submit {text, intent, edit}, composer.interrupt, composer.resume,
 //! composer.attach {files, folders}, composer.attachment.remove {id},
 //! composer.attachment.retry {id}, composer.question.attach {requestId,
 //! questionId, files}, composer.question.attachment.remove {id},
@@ -73,6 +74,7 @@ pub use kept::{
 };
 
 use crate::bridge::Bridge;
+use crate::commands::Commands;
 use crate::composer_model::{self as model, Instance};
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::drafts;
@@ -90,6 +92,10 @@ use crate::store;
 use crate::thread_view::summary::{Obj, as_object, text as field};
 use crate::thread_view::timeline::{Out, Timeline};
 use crate::thread_view::timeline_model::TimelineModel;
+
+/// Resume's keybinding command; runs composer.resume, enabled while the
+/// turn is resumable.
+const RESUME_COMMAND: &str = "thread.resume";
 
 /// The @ menu's search of the route's checkout, and what it found.
 #[derive(Default)]
@@ -203,6 +209,8 @@ pub struct Composer {
     not_connected_toast: String,
     /// The threads whose queue action the MC has not answered.
     queue_busy: HashSet<String>,
+    /// The threads whose Resume the MC has not answered.
+    resuming: HashSet<String>,
     /// The Space page whose prompt this is, while no thread or draft is
     /// open; the project its ask runs in (the MC's), whether it was asked,
     /// and whether the page's agent works. The projects picked, by page key.
@@ -424,6 +432,7 @@ impl Controller for Composer {
             after_own: HashMap::new(),
             not_connected_toast: String::new(),
             queue_busy: HashSet::new(),
+            resuming: HashSet::new(),
             page_id: String::new(),
             page_project: String::new(),
             page_project_asked: false,
@@ -502,6 +511,14 @@ impl Controller for Composer {
                     c.publish(e);
                 }
             }),
+        );
+        // thread.resume, the palette's and Thread menu's Resume: the route
+        // thread's stopped turn, while there is one (`turn.resumable`).
+        Commands::of(engine).add(
+            engine,
+            RESUME_COMMAND,
+            &crate::keybindings::command_label(RESUME_COMMAND),
+            |engine| Bridge::of(engine).dispatch(engine, "composer.resume", Json::Null),
         );
         self.refresh_catalogue(engine);
         self.follow(engine);
@@ -632,6 +649,10 @@ impl Composer {
         if kept::read(engine, |d| d.queued_edits.len()) != edits {
             return;
         }
+        let resumable = turn["resumable"]
+            .as_str()
+            .is_some_and(|run| !run.is_empty());
+        Commands::of(engine).set_enabled(engine, RESUME_COMMAND, resumable);
         let composer = self.composer_state(engine, &turn);
         self.log_missing(engine, &composer);
         let picker = self.picker_state(engine);

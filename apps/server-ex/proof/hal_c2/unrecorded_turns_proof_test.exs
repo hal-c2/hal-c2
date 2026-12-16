@@ -88,6 +88,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take hold refuse-start),
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupt-driven unrecorded),
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _}" => "interrupt-driven",
+      # A provider retry out of budget interrupts as :interrupt does.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_call {:interrupt, _, _}" => "interrupt-driven",
       "HalC2.Codex.ThreadRuntime handle_info {:interrupt_deadline, _}" => "deadline",
       "HalC2.Codex.ThreadRuntime handle_info {:leftover_deadline, _}" => "held-deadline",
@@ -104,6 +106,12 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call _" => ~w(take hold refuse-start interrupt-driven)
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.drivers/0" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Orchestration.TurnWatch handle_call :drivers" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
+        "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
       "HalC2.Orchestration.TurnWatch.ending/2" => @partway,
       "HalC2.Orchestration.TurnWatch.ended/1" => @partway,
       "HalC2.Orchestration.TurnWatch.attempted/2" =>

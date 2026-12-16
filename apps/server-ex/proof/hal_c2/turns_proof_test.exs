@@ -80,6 +80,10 @@ defmodule HalC2.TurnsProofTest do
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
+      # A provider retry that never recovered within its budget: the runtime's own
+      # interrupt, whose end finish/3 turns into the retry's failure.
+      "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
+      "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "interrupted",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
@@ -114,6 +118,14 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.checkpointed/4" => "finish"
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.drivers/0" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Orchestration.TurnWatch handle_call :drivers" =>
+        "lists the claims for Force stop to find a plugin runtime; changes no run",
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
+        "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
+      "HalC2.Orchestration.stop_unanswered/2" =>
+        "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
       "HalC2.Orchestration.handle/2" =>
         "serves reads and other RPCs; messages arrive by dispatch/1",
       "HalC2.Orchestration.launch_thread/2" =>
@@ -155,6 +167,8 @@ defmodule HalC2.TurnsProofTest do
         "reads whether a starting run already ended (its thread was deleted, #612); such a run sends no prompt, as `started` refuses an ended run; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
+      "HalC2.Orchestration.TurnWriter.run_clock/3" =>
+        "the startedAt a run is marked running with; a timestamp, not a state",
       "HalC2.Orchestration.TurnWriter.commit/2" => @items,
       "HalC2.Orchestration.TurnWriter.observed_item/1" => @observe,
       "HalC2.Orchestration.TurnWriter.new_conversation?/1" => @observe,
@@ -175,6 +189,9 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
+      "HalC2.Orchestration.TurnWriter.retrying/2" =>
+        "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
+      "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",

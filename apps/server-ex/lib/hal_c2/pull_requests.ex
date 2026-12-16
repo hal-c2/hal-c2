@@ -1735,19 +1735,25 @@ defmodule HalC2.PullRequests do
   def all_links(row) do
     case fetch_all_links(row) do
       {:ok, links} -> links
-      :error -> raise ArgumentError, "thread #{row["id"]} has malformed pull request links"
+      {:error, _} -> raise ArgumentError, "thread #{row["id"]} has malformed pull request links"
     end
   end
 
-  @doc "`all_links/1`, or `:error` when the thread's stored links are malformed."
+  @doc """
+  `{:ok, all_links}`, or `{:error, readable}` when the thread's stored links are
+  malformed: `readable` are the ones it can read (`HalC2.Projection.PullRequests.of/1`),
+  for a reader that can do with those.
+  """
   def fetch_all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
+    alias HalC2.Projection.PullRequests, as: Links
+
     case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
       nil ->
         {:ok, row["pullRequests"] || []}
 
       thread ->
-        links = HalC2.Projection.PullRequests.stored(thread)
-        if HalC2.Projection.PullRequests.readable?(links), do: {:ok, links}, else: :error
+        links = Links.stored(thread)
+        if Links.readable?(links), do: {:ok, links}, else: {:error, Links.of(thread)}
     end
   end
 
@@ -1853,7 +1859,7 @@ defmodule HalC2.PullRequests do
       :error ->
         hostname = ssh_g_hostname(alias_name, config) || ssh_config_hostname(alias_name, config)
         current = for {{^config, ^stamp, _} = k, v} <- held, into: %{}, do: {k, v}
-        :persistent_term.put(@ssh_hosts, Map.put(current, key, hostname || :none))
+        HalC2.PersistentTerm.put(@ssh_hosts, Map.put(current, key, hostname || :none))
         hostname
     end
   end
@@ -2051,7 +2057,7 @@ defmodule HalC2.PullRequests do
                 MapSet.new()
             end
 
-          :persistent_term.put(@github_hosts, {key, hosts})
+          HalC2.PersistentTerm.put(@github_hosts, {key, hosts})
           hosts
       end
 
@@ -2186,7 +2192,7 @@ defmodule HalC2.PullRequests do
 
       _ ->
         with {:ok, identity} <- GitHub.viewer(root, host) do
-          :persistent_term.put(@viewers, Map.put(held, key, {now, identity}))
+          HalC2.PersistentTerm.put(@viewers, Map.put(held, key, {now, identity}))
           {:ok, identity}
         end
     end

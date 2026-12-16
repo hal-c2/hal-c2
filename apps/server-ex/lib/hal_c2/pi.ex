@@ -285,7 +285,7 @@ defmodule HalC2.Pi do
         }
 
         key = {HalC2.Acp, id, :workspaces}
-        :persistent_term.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
+        HalC2.PersistentTerm.put(key, Map.put(:persistent_term.get(key, %{}), cwd, snapshot))
         HalC2.Settings.notify_providers()
         :ok
 

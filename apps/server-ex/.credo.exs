@@ -8,7 +8,8 @@
       strict: true,
       checks: %{
         enabled: [
-          {HalC2.Credo.WaitsInChangingCode, baseline: "credo/waits_baseline.exs"}
+          {HalC2.Credo.WaitsInChangingCode, baseline: "credo/waits_baseline.exs"},
+          {HalC2.Credo.PersistentTermPut, []}
         ]
       }
     }

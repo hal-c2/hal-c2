@@ -331,7 +331,7 @@ defmodule HalC2.Upgrade do
     # reach GitHub through gh too. It asks SSH off this process, so they do not wait.
     _ = HalC2.Git.use_gh_for_github()
     # Before Recovery and its continuations start, which read it without a call.
-    :persistent_term.put({__MODULE__, :continue_threads}, pending_continue?())
+    HalC2.PersistentTerm.put({__MODULE__, :continue_threads}, pending_continue?())
     {:ok, nil, {:continue, :outcome}}
   end
 
@@ -371,7 +371,7 @@ defmodule HalC2.Upgrade do
       record(outcome)
       if root = release_root(), do: settle_start(root, booted)
     else
-      {:ok, %{} = done} -> :persistent_term.put({__MODULE__, :outcome}, done)
+      {:ok, %{} = done} -> HalC2.PersistentTerm.put({__MODULE__, :outcome}, done)
       _ -> :ok
     end
 
@@ -602,7 +602,7 @@ defmodule HalC2.Upgrade do
 
   # This MC runs `target`'s code now.
   defp moved(target, outcome, status) do
-    :persistent_term.put({__MODULE__, :version}, target)
+    HalC2.PersistentTerm.put({__MODULE__, :version}, target)
     HalC2.Cluster.version_changed()
     HalC2.Shell.announce()
     record(Map.merge(outcome, status))
@@ -888,7 +888,7 @@ defmodule HalC2.Upgrade do
     File.write!(outcome_path(), JSON.encode!(outcome))
 
     if outcome["status"] != "restarting",
-      do: :persistent_term.put({__MODULE__, :outcome}, outcome)
+      do: HalC2.PersistentTerm.put({__MODULE__, :outcome}, outcome)
   end
 
   @doc """
@@ -903,7 +903,7 @@ defmodule HalC2.Upgrade do
     rescue
       error in File.Error ->
         Logger.warning("Could not save a failed desktop update: #{Exception.message(error)}")
-        :persistent_term.put({__MODULE__, :outcome}, outcome)
+        HalC2.PersistentTerm.put({__MODULE__, :outcome}, outcome)
     end
 
     announce()

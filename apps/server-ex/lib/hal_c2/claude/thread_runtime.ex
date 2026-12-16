@@ -35,7 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
   alias HalC2.StreamState
 
   @state_version 14
@@ -1077,11 +1077,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
           unsent(state, state.turn)
-          finish(state, "failed", "Claude exited")
+          finish(state, "failed", UserFacingErrors.turn_failure(:event_stream))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", "Claude exited")
+          end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
 
         true ->
           end_work(state, "failed")
@@ -1090,6 +1090,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     # A wake waiting for its run ends there, cut short.
     wake = if match?(%{buffer: [_ | _]}, state.wake), do: %{state.wake | open: false}
     {:noreply, %{state | session: nil, wake: wake}}
+  end
+
+  # A turn stuck in a provider retry past its window stops as the user's Stop does, and
+  # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
+  def handle_info({:retry_deadline, token}, state) do
+    case retry_deadline(state, token) do
+      {:stop, state} ->
+        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:noreply, state}
+
+      state ->
+        {:noreply, state}
+    end
   end
 
   def handle_info(:flush, state),
@@ -2395,7 +2408,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         state
 
       state.session == nil and (wake.open or buffer != []) ->
-        end_turn(state, "failed", "Claude exited")
+        end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
 
       wake.open ->
         state
@@ -2649,14 +2662,20 @@ defmodule HalC2.Claude.ThreadRuntime do
          do: state |> put_in([:turn, :rate_limited], true) |> embedded_limit(message),
          else: state
 
-    # An answer after a retry means the request went through.
-    state = recover_retry(state)
+    # An answer after a retry means the request went through; the `<synthetic>` answer
+    # Claude Code writes for a failed request does not (upstream #29208).
+    synthetic? = get_in(message, ["message", "model"]) == "<synthetic>"
+    state = if synthetic?, do: state, else: recover_retry(state)
 
     {blocks, placed} = placed(state.placed, id, with_presentation(content, message))
 
-    Enum.reduce(blocks, flush(%{state | placed: placed}), fn {block, index}, state ->
-      assistant_block(block, id, index, state)
-    end)
+    write = fn state ->
+      Enum.reduce(blocks, flush(%{state | placed: placed}), fn {block, index}, state ->
+        assistant_block(block, id, index, state)
+      end)
+    end
+
+    if(synthetic?, do: holding_retry(state, write), else: write.(state))
     |> Map.put(:blocks, %{})
   end
 
@@ -3438,7 +3457,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       ]
     end)
 
-    state
+    retrying(state, native)
   end
 
   # A rejected window pauses Claude inside the turn; the turn's end reports it as a
@@ -3714,8 +3733,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Partial messages: text and thinking stream into their items as they arrive.
+  # The reply starting is a retry recovered: a long text block sends nothing else until
+  # it ends (upstream #33152).
   defp stream_event(%{"type" => "message_start", "message" => %{"id" => id}}, state),
-    do: %{state | message_id: id, blocks: %{}}
+    do: %{recover_retry(state) | message_id: id, blocks: %{}}
 
   defp stream_event(
          %{
