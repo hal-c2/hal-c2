@@ -175,3 +175,22 @@ step("maintainer edits read as off again", async (ctx: World) => {
   await openActions(ctx);
   expect(select(ctx).options.map((option) => option.label)).toContain(EDITS.allows.label);
 });
+
+step(/^"acme\/shop" cannot be read, the host saying "(.*)"$/, (ctx: World, message: string) => {
+  world(ctx).entry = null;
+  world(ctx).listErrors = [{ projectTitle: "shop", message }];
+});
+
+step('"acme/shop" has no open pull requests', (ctx: World) => {
+  world(ctx).entry = null;
+});
+
+step("the user lists the pull requests", async (ctx: World) => {
+  await ready(ctx);
+  await command(ctx, "Pull request actions…");
+  await settle(ctx);
+});
+
+step("the user is not told there are no open pull requests", (ctx: World) => {
+  expect(statusText(ctx)).not.toContain("No open pull requests.");
+});

@@ -178,6 +178,21 @@ Feature: Acting on a pull request
     Given pull request 42 comes from a fork and its workflows wait for approval
     When the user approves its workflows
     Then the workflows start
+  # The terminal lists a project's pull requests from its palette; a project the host could not read
+  # is said so in the host's words, never shown as a project with nothing open.
+  @tui
+  Scenario: A project the host could not read is not taken for one with nothing open
+    Given "acme/shop" cannot be read, the host saying "gh auth login is required."
+    When the user lists the pull requests
+    Then the user is told "shop could not be read: gh auth login is required."
+    And the user is not told there are no open pull requests
+
+  @tui
+  Scenario: A project with nothing open says so
+    Given "acme/shop" has no open pull requests
+    When the user lists the pull requests
+    Then the user is told "No open pull requests."
+
   # Upstream #25588: the author of a fork's pull request can allow or stop maintainer edits from its actions.
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The author lets maintainers edit their pull request's branch, or stops them

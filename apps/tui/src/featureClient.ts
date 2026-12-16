@@ -16,6 +16,8 @@ import {
   type PullRequestActionInput,
   type PullRequestDetail,
   type PullRequestListEntry,
+  type PullRequestListProjectError,
+  type PullRequestProviderSummary,
   type PullRequestRef,
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
@@ -28,6 +30,14 @@ import { request } from "@hal-c2/client-runtime/rpc";
 import * as Effect from "effect/Effect";
 
 import type { TuiRuntime } from "./connection.ts";
+
+/** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
+export interface PullRequestListing {
+  readonly entries: ReadonlyArray<PullRequestListEntry>;
+  readonly errors: ReadonlyArray<PullRequestListProjectError>;
+  /** Only the providers that are not configured; `detail` says which credential is missing. */
+  readonly providers: ReadonlyArray<PullRequestProviderSummary>;
+}
 
 export interface TuiFeatureClient {
   /** Write a workspace file (`projects.writeFile`). */
@@ -86,8 +96,8 @@ export interface TuiFeatureClient {
     readonly mode: "local" | "worktree";
     readonly threadId?: ThreadId;
   }) => Promise<GitPreparePullRequestThreadResult>;
-  /** The project's open pull requests (`pullRequests.list`). */
-  readonly listPullRequests: (projectId: ProjectId) => Promise<ReadonlyArray<PullRequestListEntry>>;
+  /** The project's open pull requests (`pullRequests.list`), with what the MC could not read. */
+  readonly listPullRequests: (projectId: ProjectId) => Promise<PullRequestListing>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Merge, close, mark ready, allow maintainer edits… (`pullRequests.runAction`). */
@@ -199,7 +209,11 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
     listPullRequests: (projectId) =>
       runtime.runPromise(
         request(WS_METHODS.pullRequestsList, { state: "open", projectId }).pipe(
-          Effect.map((result) => result.entries),
+          Effect.map(({ entries, errors, providers }) => ({
+            entries,
+            errors,
+            providers: providers.filter((provider) => !provider.configured),
+          })),
         ),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),

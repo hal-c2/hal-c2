@@ -413,15 +413,29 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   const pullRequestActions = () => {
     const workspace = kit.workspace();
-    if (!workspace?.projectId) return;
+    if (!workspace?.projectId) {
+      kit.status("Open a project to see its pull requests.", "info");
+      return;
+    }
     kit.status("Reading the open pull requests…", "busy");
     void kit.track(
       client.listPullRequests(workspace.projectId as ProjectId).then(
-        (entries) => {
+        ({ entries, errors, providers }) => {
+          // What the MC could not read is said in its own words, so an unreadable host is
+          // never taken for a project with nothing open.
+          const unread = [
+            ...errors.map((error) => `${error.projectTitle} could not be read: ${error.message}`),
+            ...providers.map((provider) =>
+              provider.detail
+                ? `${provider.host} is not set up: ${provider.detail}`
+                : `${provider.host} is not set up.`,
+            ),
+          ].join(" ");
           if (entries.length === 0) {
-            kit.status("No open pull requests.", "info");
+            kit.status(unread || "No open pull requests.", unread ? "error" : "info");
             return;
           }
+          if (unread) kit.status(unread, "error");
           kit.menu({
             title: "pull requests",
             searchable: true,

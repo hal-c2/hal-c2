@@ -63,6 +63,8 @@ export interface FakePullRequestActions {
   maintainerEdits: boolean | null;
   /** What the next read of the pull request shows, once, as a page loaded earlier saw it. */
   staleMaintainerEdits: boolean | null;
+  /** What the next listing could not read: a project's error, as the host words it. */
+  listErrors: Array<{ projectTitle: string; message: string }>;
   /** The host's refusal of the next write, worded as the host words it. */
   refuse: string | null;
   /** Every action the client sent. */
@@ -138,6 +140,7 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       viewerActions: [],
       maintainerEdits: null,
       staleMaintainerEdits: null,
+      listErrors: [],
       refuse: null,
       ran: [],
     },
@@ -198,8 +201,12 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       } as never;
     },
     listPullRequests: async () => {
-      const { entry } = server.pullRequestActions;
-      return entry ? [entry] : [];
+      const { entry, listErrors } = server.pullRequestActions;
+      return {
+        entries: entry ? [entry] : [],
+        errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
+        providers: [],
+      };
     },
     pullRequestDetail: async () => {
       const world = server.pullRequestActions;
