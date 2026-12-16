@@ -64,7 +64,7 @@ Feature: Threads settle on their own
     Then thread "t1" is settled
 
   # Upstream #19937: Bitbucket pull requests settle their thread at the time Bitbucket recorded.
-  @backlog @mc @priority-low
+  @mc
   Scenario Outline: A thread whose Bitbucket pull request <outcome> settles
     Given a thread linked to a Bitbucket pull request
     When Bitbucket reports the pull request <outcome>
@@ -76,7 +76,7 @@ Feature: Threads settle on their own
       | declined |
 
   # Upstream #19937: a merge Bitbucket has not timed yet is read again.
-  @backlog @mc @priority-low
+  @mc
   Scenario: A Bitbucket merge without a merge time yet is read again
     Given a thread linked to a Bitbucket pull request
     When Bitbucket reports the pull request merged but gives no merge time yet
