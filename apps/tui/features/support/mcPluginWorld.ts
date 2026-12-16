@@ -23,6 +23,19 @@ export interface FakePlugin {
   settings: Record<string, unknown>;
   permissions: Array<{ id: string; label: string; reason: string; granted: boolean }>;
   compileCheck?: { ok: boolean; error?: string };
+  /** Its UI parts (`PluginContributions`): pages, thread kinds, slots, a settings page. */
+  contributes?: Record<string, unknown>;
+  /** Changes with each package the MC runs: a client fetches its parts again. */
+  revision?: string;
+}
+
+/** Another environment this MC is linked to, with the plugins it runs. */
+export interface FakePluginEnvironment {
+  readonly id: string;
+  readonly label: string;
+  /** Offline, it sends no plugins. */
+  online: boolean;
+  list: FakePlugin[];
 }
 
 /** What the fake MC runs, and what each `plugins.*` call changed. */
@@ -38,6 +51,54 @@ export interface McPluginState {
   zipUrl?: string;
   /** The plugin whose page is open. */
   open?: string;
+  /** Linked environments (plugins/plugin-contributions.feature, "Pages are tabs"). */
+  environments: FakePluginEnvironment[];
+  /** Environments whose `plugins.file` fails ("" is this machine). */
+  unfetchable: Set<string>;
+  /** UI part files by path, in place of what `partSource` makes. */
+  files: Map<string, string>;
+}
+
+/**
+ * A plugin page as a plugin writes it for the terminal: QtQuick types only. It keeps a
+ * filter (its state), asks its MC (`ask`), follows the `reviews` topic and opens threads.
+ */
+export const reviewsSource = (version: string) => `import QtQuick
+
+Item {
+    id: page
+    objectName: "reviewsPage"
+    property var plugin
+    property string filter: ""
+    property var reviews: null
+    property string answer: ""
+    flexDirection: "column"
+
+    function ask(environment) {
+        page.plugin.call("reviews", { state: "failed" }, (result, error) => { page.answer = error ? "error: " + error : result.from }, environment)
+    }
+    function open(threadId) {
+        page.plugin.openThread(threadId)
+    }
+    Component.onCompleted: {
+        page.plugin.watch("reviews", value => { page.reviews = value })
+    }
+
+    Text { objectName: "reviewsVersion"; text: "Reviews v${version}" }
+    Text { objectName: "reviewsEnvironments"; text: page.plugin.environments.join(",") }
+    Text { objectName: "reviewsFilter"; text: page.filter === "" ? "All reviews" : "Only " + page.filter + " reviews" }
+}
+`;
+
+/** The page's file, as `contributes.pages` names it. */
+export const REVIEWS_PAGE = "ui/ReviewsPage.qml";
+
+/** The plugin adds a page called `title` (its file is `reviewsSource`). */
+export function addPage(target: FakePlugin, title: string): void {
+  target.contributes = {
+    ...target.contributes,
+    pages: [{ id: title.toLowerCase(), title, qml: REVIEWS_PAGE }],
+  };
 }
 
 export interface McPluginWorld extends PluginWorld {
@@ -96,20 +157,53 @@ export function serveMcPlugins(ctx: McPluginWorld, ids: string[]): McPluginState
     installable: null,
     refuseSettings: null,
     compile: { ok: true },
+    environments: [],
+    unfetchable: new Set(),
+    files: new Map(),
   };
   ctx.mcPlugin = created;
   const fake = mc(ctx);
+  // What each machine runs, as its MC publishes it ("" is this machine).
+  const listOf = (environmentId: string | undefined) =>
+    !environmentId
+      ? created.list
+      : (created.environments.find((known) => known.id === environmentId)?.list ?? []);
+  fake.pluginsOf = (environmentId) =>
+    environmentId === "" ||
+    created.environments.some((known) => known.id === environmentId && known.online)
+      ? listOf(environmentId)
+      : null;
+  fake.on("plugins.file", (payload, environmentId) => {
+    if (created.unfetchable.has(environmentId ?? "")) throw new Error("the environment is offline");
+    const target = listOf(environmentId).find((known) => known.id === payload.id);
+    if (!target) throw new Error(`no plugin "${payload.id}"`);
+    return {
+      path: payload.path,
+      encoding: "utf8",
+      content: created.files.get(payload.path) ?? reviewsSource(target.version),
+      revision: target.revision ?? target.version,
+    };
+  });
+  // Answers with the environment that ran it, so a page can tell its MCs apart.
+  fake.on("plugins.call", (_payload, environmentId) => ({ from: environmentId ?? "local" }));
   const find = (id: string) => {
     const found = created.list.find((known) => known.id === id);
     if (!found) throw new Error(`no plugin "${id}"`);
     return found;
   };
+  // A change is published to whoever follows the plugins, as the MC does.
+  const onChange = (method: string, handler: (payload: any) => unknown) =>
+    fake.on(method, (payload, environmentId) => {
+      const result = handler(payload);
+      fake.emitPlugins(environmentId ?? "");
+      return result;
+    });
   fake.on("plugins.list", () => ({ plugins: structuredClone(created.list) }));
-  fake.on("plugins.rescan", () => {
+  onChange("plugins.rescan", () => {
     created.list.push(...created.pending.splice(0));
     return { plugins: structuredClone(created.list) };
   });
-  fake.on("plugins.enable", (payload) => {
+  onChange("plugins.enable", (payload) => {
     const target = find(payload.id);
     for (const permission of target.permissions) {
       permission.granted ||= (payload.acceptPermissions ?? []).includes(permission.id);
@@ -117,11 +211,11 @@ export function serveMcPlugins(ctx: McPluginWorld, ids: string[]): McPluginState
     target.status = "running";
     return { plugin: structuredClone(target) };
   });
-  fake.on("plugins.disable", (payload) => {
+  onChange("plugins.disable", (payload) => {
     find(payload.id).status = "disabled";
     return {};
   });
-  fake.on("plugins.restart", (payload) => {
+  onChange("plugins.restart", (payload) => {
     const target = find(payload.id);
     target.status = "running";
     delete target.lastError;
@@ -141,7 +235,7 @@ export function serveMcPlugins(ctx: McPluginWorld, ids: string[]): McPluginState
     relativeUrl: "/attachments/attachment-zip",
   }));
   fake.on("upload", () => undefined);
-  fake.on("plugins.install", () => {
+  onChange("plugins.install", () => {
     if (!created.installable) throw new Error("not a plugin package");
     created.list.push(created.installable);
     return { plugin: structuredClone(created.installable) };

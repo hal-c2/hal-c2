@@ -143,7 +143,7 @@ export async function boot(
     onWarning: host.reportWarning,
   });
   ctx.cleanups.push(() => app.destroy());
-  const port = enginePluginPort(app.engine);
+  const port = enginePluginPort(app.engine, () => app.root);
   const pluginLoads = (ctx.pluginLoads ??= []);
   host.attachPlugins({
     ...port,

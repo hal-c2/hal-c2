@@ -8,7 +8,10 @@ import {
   unregisterPlugin,
   type PluginInfo,
   type QmlEngine,
+  type QmlObject,
 } from "opentui-qml";
+
+import type { MountedPart } from "./pluginParts.ts";
 
 /** One loaded UI plugin, as `Shell.state.plugins.items` lists it. */
 export interface TuiPluginInfo {
@@ -45,7 +48,29 @@ export interface PluginPort {
    * is reported and the running one is left alone (false).
    */
   readonly reload?: (file: string) => Promise<boolean>;
+  /**
+   * Build a plugin's UI part (QML `source`, called `name` in errors) under the shell
+   * object named `place`, with `properties` it declares set before its bindings run.
+   * Throws what failed; absent before the shell is up.
+   */
+  readonly mount?: (
+    place: string,
+    name: string,
+    source: string,
+    properties: Readonly<Record<string, unknown>>,
+  ) => MountedPart;
 }
+
+/** The object named `objectName` under `root`, breadth first. */
+const named = (root: QmlObject, objectName: string): QmlObject | null => {
+  const queue = [root];
+  while (queue.length > 0) {
+    const object = queue.shift()!;
+    if (object.get("objectName") === objectName) return object;
+    queue.push(...object.children);
+  }
+  return null;
+};
 
 const toInfo = (info: PluginInfo): TuiPluginInfo => ({
   id: info.id,
@@ -54,12 +79,39 @@ const toInfo = (info: PluginInfo): TuiPluginInfo => ({
   order: info.order,
 });
 
-export function enginePluginPort(engine: QmlEngine): PluginPort {
+export function enginePluginPort(engine: QmlEngine, root?: () => QmlObject | null): PluginPort {
   const list = () => (engine.isDestroyed ? [] : listPlugins(engine).map(toInfo));
   return {
     list,
     remove: (id) => !engine.isDestroyed && unregisterPlugin(engine, id),
     load: (file) => addPlugin(engine, NodePath.resolve(file)),
+    mount: (place, name, source, properties) => {
+      const shell = root?.();
+      const parent = shell && !engine.isDestroyed ? named(shell, place) : null;
+      if (!parent) throw new Error(`the shell has no "${place}"`);
+      const component = engine.loadSource(source, name);
+      const part = engine.instantiate(component.document.root, {
+        component,
+        parent,
+        // A part that does not declare a property is not handed it (`plugin`, `thread`).
+        initialProperties: Object.fromEntries(
+          Object.entries(properties).filter(([key]) =>
+            component.document.root.members.some(
+              (member) => member.type === "PropertyDeclaration" && member.name === key,
+            ),
+          ),
+        ),
+      });
+      if (part.hasProperty("flexGrow")) part.set("flexGrow", 1);
+      return {
+        show: (visible) => {
+          if (!engine.isDestroyed && part.hasProperty("visible")) part.set("visible", visible);
+        },
+        destroy: () => {
+          if (!engine.isDestroyed) part.destroy();
+        },
+      };
+    },
     reload: async (file) => {
       if (engine.isDestroyed) return false;
       const path = NodePath.resolve(file);

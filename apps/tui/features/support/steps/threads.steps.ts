@@ -67,6 +67,7 @@ import {
   typeText,
   type World,
 } from "../world.ts";
+import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
 
 interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
@@ -549,7 +550,18 @@ step("the snoozed section holds {string}", (ctx: World, title: string) => {
 
 step("the thread {string} is selected", (ctx: World, title: string) => selectThread(ctx, title));
 
+// A thread in the list, or one of the shell's tabs once a plugin adds a page
+// (plugins/plugin-contributions.feature).
 step("{string} is selected", (ctx: World, title: string) => {
+  const tabs = ctx.host?.state.get("pluginTabs") as TuiPluginTabsState | undefined;
+  if (
+    tabs &&
+    tabs.tabs.length > 0 &&
+    (title === "Threads" || tabs.tabs.some((tab) => tab.title === title))
+  ) {
+    expect(tabs.tabs.find((tab) => tab.key === tabs.selected)?.title ?? "Threads").toBe(title);
+    return;
+  }
   expect(sidebar(ctx).activeThreadKey).toBe(listedRow(ctx, title)!.key);
 });
 
