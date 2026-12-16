@@ -33,7 +33,7 @@ defmodule HalC2.Upgrade.Tree do
 
   @doc "Keeps the specs of every static supervisor of the MC for `sync/0`."
   def snapshot do
-    :persistent_term.put(@key, specs(&own?/1))
+    HalC2.PersistentTerm.put(@key, specs(&own?/1))
     :ok
   end
 
@@ -56,7 +56,7 @@ defmodule HalC2.Upgrade.Tree do
           change <- sync(sup, old, new),
           do: change
 
-    :persistent_term.put(@changes, changes)
+    HalC2.PersistentTerm.put(@changes, changes)
     HalC2.Web.Socket.code_installed()
     {:ok, changes}
   end

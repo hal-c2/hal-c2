@@ -32,7 +32,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   ended: when Codex acknowledges that stop and goes on, the message's run fails and the
   provider turn stays left over (#1398). A runtime that crashes while the store refuses
   the thread's writes, the provider turn left over or its end refused, still has that
-  end recorded once the store recovers: as Codex said, or interrupted (#1436).
+  end recorded once the store recovers: as Codex said, or interrupted (#1436). A run
+  that ends outside the runtime (cancelled, rolled back) while Codex goes on with its
+  turn leaves that turn over the same way: the next message stops it first (#34639).
 
   After a turn Codex reported ended, the next message's turn runs on the same
   app-server, which keeps the subagents the earlier turn left running: an app-server
@@ -246,8 +248,14 @@ defmodule HalC2.CodexTurnEndPropTest do
              {:call, __MODULE__, :fail_end, [oneof([:completed, :failed, :interrupted]), scope()]}},
             {2, {:call, __MODULE__, :end_turn, [:deaf]}},
             {2, {:call, __MODULE__, :end_turn, [:mute]}}
-          ] ++ reports
+          ] ++ reports ++ abandons(state)
         )
+
+      :abandoned ->
+        frequency([
+          {1, {:call, __MODULE__, :observe, []}},
+          {4, {:call, __MODULE__, :follow_up, [oneof([:honoured, :ignored])]}}
+        ])
 
       :unrecorded ->
         frequency(
@@ -281,6 +289,13 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
+  # A run that ends outside the runtime, before any subagent started (whose ends a
+  # cancelled run leaves to its own threads).
+  defp abandons(%{subs: []}),
+    do: [{4, {:call, __MODULE__, :abandon, [oneof(~w(cancelled rolled_back))]}}]
+
+  defp abandons(_state), do: []
+
   # What the store refuses: the thread's writes, or every stream's, its subagents'
   # threads too.
   defp scope, do: oneof([:thread, :all])
@@ -299,7 +314,13 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :fail_write, [_how, _scope]}), do: state.phase == :running
   def precondition(state, {:call, _, :fail_end, [_kind, _scope]}), do: state.phase == :running
-  def precondition(state, {:call, _, :follow_up, [_how]}), do: state.phase == :leftover
+
+  def precondition(state, {:call, _, :follow_up, [_how]}),
+    do: state.phase in [:leftover, :abandoned]
+
+  def precondition(state, {:call, _, :abandon, [_status]}),
+    do: state.phase == :running and state.subs == []
+
   def precondition(state, {:call, _, :crash_leftover, [_ended]}), do: state.phase == :leftover
   def precondition(state, {:call, _, :recover, []}), do: state.phase == :unrecorded
   def precondition(state, {:call, _, :end_stream, []}), do: state.phase == :reported
@@ -378,7 +399,13 @@ defmodule HalC2.CodexTurnEndPropTest do
     do: %{state | phase: :ended, pt: "interrupted", follows: state.follows ++ ["completed"]}
 
   def next_state(state, _result, {:call, _, :follow_up, [:ignored]}),
-    do: %{state | follows: state.follows ++ ["failed"]}
+    do: %{state | phase: :leftover, follows: state.follows ++ ["failed"]}
+
+  # The run ends outside the runtime (cancelled, rolled back) while Codex goes on with
+  # its turn: the provider turn still reads running, and the next message stops it
+  # first, as a left-over one (#34639).
+  def next_state(state, _result, {:call, _, :abandon, [status]}),
+    do: %{state | phase: :abandoned, run: status, pt: "running"}
 
   def next_state(state, _result, {:call, _, :end_held_stream, []}), do: %{state | lost: true}
 
@@ -669,6 +696,32 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     HalC2.Test.Machines.refuse_changes(nil)
     await_until(fn -> observed().pt != "running" end, "the left-over turn never ended")
+    observed()
+  end
+
+  # The run and its attempt end in the store as `status`, the provider turn left
+  # running and the runtime still driving it, as a cancel or rollback that missed the
+  # runtime leaves them.
+  def abandon(status) do
+    run_id = Process.get(:run)
+    at = HalC2.Orchestration.Entities.now()
+
+    :ok =
+      HalC2.Streams.transact(@tid, :thread, fn stream ->
+        run = StreamState.get(stream, "run")[run_id]
+        ended = &Map.merge(&1, %{"status" => status, "completedAt" => at})
+
+        changes =
+          [
+            Orchestration.upsert(stream, "run", run_id, ended),
+            Orchestration.upsert(stream, "run-attempt", run["activeAttemptId"], ended)
+          ]
+          |> Enum.filter(&is_tuple/1)
+
+        {changes, :ok}
+      end)
+
+    HalC2.Orchestration.TurnWatch.release(run_id)
     observed()
   end
 

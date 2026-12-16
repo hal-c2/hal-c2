@@ -916,9 +916,17 @@ defmodule HalC2.Steps.Parity.Fixtures do
   # the keys each encoded success carries and the `_tag`s of each error union.
   @contract_script Path.expand("../../support/contract_keys.ts", __DIR__)
   @external_resource @contract_script
-  @contract (case System.cmd("bun", [@contract_script], stderr_to_stdout: true) do
-               {out, 0} -> out |> String.split("\n", trim: true) |> List.last() |> JSON.decode!()
-               {out, _} -> raise "cannot read the rpc contract: #{out}"
+  # `mix features.compile` only compiles the steps and has no bun (nor a JS workspace).
+  @contract (if System.get_env("HAL_C2_STEPS_COMPILE_ONLY") do
+               %{}
+             else
+               case System.cmd("bun", [@contract_script], stderr_to_stdout: true) do
+                 {out, 0} ->
+                   out |> String.split("\n", trim: true) |> List.last() |> JSON.decode!()
+
+                 {out, _} ->
+                   raise "cannot read the rpc contract: #{out}"
+               end
              end)
 
   # Results the adapter does not decode as the contract's (`UNDECODED_RESULTS` in

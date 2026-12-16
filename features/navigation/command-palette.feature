@@ -29,6 +29,8 @@
 #   action:change-theme, action:change-appearance,
 #   action:theme-editor (plugins/theme-editor.feature), action:pull-requests,
 #   action:usage, action:settings, action:project-settings, setting:<id>, theme:<id>, appearance:<mode>
+#   command:thread.forceStop, listed only while the agent leaves a Stop unanswered
+#   (navigation/keybindings.feature, "Force stop is reached from the keys and the menus")
 #   https://github.com/pingdotgg/t3code/pull/35430
 #   https://github.com/pingdotgg/t3code/pull/29288
 

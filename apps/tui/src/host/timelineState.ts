@@ -206,6 +206,8 @@ export interface TimelineState {
   } | null;
   /** The MC holds the queue: what it says, and the keys that resume it (`composer.queue.resume`). */
   readonly queueHeld: { readonly text: StyledText; readonly hint: string } | null;
+  /** The latest run was stopped and nothing runs: the way back in (`composer.run.resume`). */
+  readonly stopped: { readonly text: StyledText; readonly hint: string } | null;
 }
 
 export interface TimelineInput {
@@ -298,6 +300,7 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
       working: null,
       plan: null,
       queueHeld: null,
+      stopped: null,
     };
   }
 
@@ -506,11 +509,10 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
             elapsed === null
               ? 0
               : 1000 - ((((input.nowMs - Date.parse(workingFrom!)) % 1000) + 1000) % 1000),
-          text: styled(
-            chunk("● ", { fg: palette.accent }),
-            elapsed === null
-              ? chunk("Working…", { fg: palette.dim })
-              : chunk(`Working for ${formatWorkingTimer(elapsed)}`, { fg: palette.dim }),
+          text: workingText(
+            (detail as OrchestrationThread & TuiThreadExtras).runStop,
+            elapsed,
+            palette,
           ),
         }
       : null,
@@ -533,7 +535,43 @@ export function buildTimelineState(input: TimelineInput): TimelineState {
             hint: "^X q resume",
           }
         : null,
+    stopped:
+      showingLatest && (detail as OrchestrationThread & TuiThreadExtras).resumableRunId
+        ? {
+            text: styled(
+              chunk("■ Stopped", { fg: palette.warning, bold: true }),
+              chunk("  Resume continues the turn.", { fg: palette.dim }),
+            ),
+            hint: "^X r resume",
+          }
+        : null,
   };
+}
+
+/**
+ * The working row: the turn's time, or "Stopping" from the user's Stop until the turn really
+ * ends (upstream #27252 `presentRunStop`), saying so once the agent left the Stop unanswered.
+ */
+function workingText(
+  stop: TuiThreadExtras["runStop"],
+  elapsed: number | null,
+  palette: Palette,
+): StyledText {
+  if (stop?.unresponsive) {
+    return styled(
+      chunk("● ", { fg: palette.warning }),
+      chunk("Agent not responding to Stop", { fg: palette.warning, bold: true }),
+      chunk("  ^X x Force stop", { fg: palette.dim }),
+    );
+  }
+  if (stop)
+    return styled(chunk("● ", { fg: palette.warning }), chunk("Stopping…", { fg: palette.dim }));
+  return styled(
+    chunk("● ", { fg: palette.accent }),
+    elapsed === null
+      ? chunk("Working…", { fg: palette.dim })
+      : chunk(`Working for ${formatWorkingTimer(elapsed)}`, { fg: palette.dim }),
+  );
 }
 
 function headerLine(

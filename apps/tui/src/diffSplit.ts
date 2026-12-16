@@ -140,6 +140,38 @@ function pathForSection(lines: ReadonlyArray<string>): string {
   return chosen ? stripGitPrefix(chosen) : "(unknown)";
 }
 
+const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/**
+ * Under `diff.suppressBlankEmpty` git writes a blank context line as an empty row, not " ";
+ * the hunk's own counts tell it from the blank row that ends the diff. Without the space
+ * the viewer drops the row and numbers every later line of the hunk wrong.
+ */
+function restoreBlankContext(lines: ReadonlyArray<string>): string[] {
+  let oldLeft = 0;
+  let newLeft = 0;
+  return lines.map((line) => {
+    const header = HUNK_HEADER.exec(line);
+    if (header) {
+      oldLeft = Number(header[1] ?? 1);
+      newLeft = Number(header[2] ?? 1);
+      return line;
+    }
+    if (oldLeft <= 0 && newLeft <= 0) return line;
+    if (line.startsWith("-")) oldLeft -= 1;
+    else if (line.startsWith("+")) newLeft -= 1;
+    else if (line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
+    } else if (line === "") {
+      oldLeft -= 1;
+      newLeft -= 1;
+      return " ";
+    }
+    return line;
+  });
+}
+
 /**
  * Split a unified diff into per-file sections. Files are delimited by `diff --git`
  * lines; a diff with none (a bare `--- / +++` patch) is returned as one section.
@@ -157,14 +189,14 @@ export function splitUnifiedDiff(diff: string): DiffFile[] {
 
   if (starts.length === 0) {
     const path = pathForSection(lines);
-    return [{ path, filetype: filetypeForPath(path), body: diff }];
+    return [{ path, filetype: filetypeForPath(path), body: restoreBlankContext(lines).join("\n") }];
   }
 
   const files: DiffFile[] = [];
   for (let s = 0; s < starts.length; s += 1) {
     const from = starts[s] ?? 0;
     const to = s + 1 < starts.length ? (starts[s + 1] ?? lines.length) : lines.length;
-    const sectionLines = lines.slice(from, to);
+    const sectionLines = restoreBlankContext(lines.slice(from, to));
     const path = pathForSection(sectionLines);
     files.push({ path, filetype: filetypeForPath(path), body: sectionLines.join("\n") });
   }

@@ -245,7 +245,10 @@ defmodule HalC2.Import.V1Thread do
               do: [manual_link(linked, p["updatedAt"])],
               else: []
 
-          %{"linkedPullRequest" => linked, "pullRequests" => upsert_links(kept, added)}
+          %{
+            "linkedPullRequest" => linked,
+            "pullRequests" => PullRequests.store(thread, upsert_links(kept, added))
+          }
 
         :error ->
           %{}
@@ -258,16 +261,22 @@ defmodule HalC2.Import.V1Thread do
     |> Map.put("updatedAt", p["updatedAt"])
   end
 
-  # A link that is not an object is a damaged event: the import skips it.
-  defp fields("thread.pull-request-linked", %{"link" => link} = p, thread) when is_map(link),
-    do: %{
-      "pullRequests" => upsert_links(PullRequests.of(thread), [link]),
-      "updatedAt" => p["updatedAt"]
-    }
+  # A link no reader can read (`PullRequests.link?/1`) is a damaged event: the import
+  # skips it. The thread's own unreadable records stay (`PullRequests.store/2`).
+  defp fields("thread.pull-request-linked", %{"link" => link} = p, thread) do
+    if PullRequests.link?(link) do
+      %{
+        "pullRequests" =>
+          PullRequests.store(thread, upsert_links(PullRequests.of(thread), [link])),
+        "updatedAt" => p["updatedAt"]
+      }
+    end
+  end
 
   defp fields("thread.pull-request-unlinked", p, thread),
     do: %{
-      "pullRequests" => Enum.reject(PullRequests.of(thread), &same_link?(&1, p)),
+      "pullRequests" =>
+        PullRequests.store(thread, Enum.reject(PullRequests.of(thread), &same_link?(&1, p))),
       "updatedAt" => p["updatedAt"]
     }
 
@@ -278,11 +287,14 @@ defmodule HalC2.Import.V1Thread do
     if Enum.any?(links, &same_link?(&1, p)) do
       %{
         "pullRequests" =>
-          Enum.map(
-            links,
-            &if(same_link?(&1, p),
-              do: Map.merge(&1, %{"snapshot" => p["snapshot"], "stack" => p["stack"]}),
-              else: &1
+          PullRequests.store(
+            thread,
+            Enum.map(
+              links,
+              &if(same_link?(&1, p),
+                do: Map.merge(&1, %{"snapshot" => p["snapshot"], "stack" => p["stack"]}),
+                else: &1
+              )
             )
           ),
         "updatedAt" => p["updatedAt"]

@@ -479,7 +479,11 @@ for line in sys.stdin:
         level = (params.get("_meta") or {}).get("reasoningEffort") or REASONING.get(model)
         send({"id": mid, "result": {}})
     elif method == "session/prompt":
-        prompt(mid, params["sessionId"], "\n".join(b.get("text", "") for b in params["prompt"]))
+        text = "\n".join(b.get("text", "") for b in params["prompt"])
+        # HAL-C2's instructions ride a session's first prompts in a wrapper; only the
+        # user's own request picks the script, never words like "approve" in them.
+        wrapped = re.search(r"<user_request>\n(.*)\n</user_request>\Z", text, flags=re.S)
+        prompt(mid, params["sessionId"], wrapped.group(1) if wrapped else text)
     elif method == "session/cancel":
         if held:
             send({"id": held[0], "result": {"stopReason": "cancelled"}})

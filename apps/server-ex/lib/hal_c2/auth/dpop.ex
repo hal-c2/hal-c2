@@ -29,7 +29,7 @@ defmodule HalC2.Auth.Dpop do
   table the heir kept across an Auth crash still holds its claims and needs none.
   """
   def note_boot(now_seconds),
-    do: :persistent_term.put({__MODULE__, :refused_through}, now_seconds + @max_skew)
+    do: HalC2.PersistentTerm.put({__MODULE__, :refused_through}, now_seconds + @max_skew)
 
   # The last `iat` this VM refuses, or 0 when no boot was noted (a table the heir
   # kept, or code taken in place over a running MC).

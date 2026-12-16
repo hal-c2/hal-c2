@@ -90,7 +90,7 @@ defmodule HalC2.Bwrap do
         error in ErlangError -> {:unrunnable, Exception.message(error)}
       end
 
-    if :persistent_term.get(key, nil) != answer, do: :persistent_term.put(key, answer)
+    if :persistent_term.get(key, nil) != answer, do: HalC2.PersistentTerm.put(key, answer)
     answer
   end
 end

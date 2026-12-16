@@ -35,6 +35,21 @@ defmodule HalC2.Plugins.Run do
     end
   end
 
+  @doc """
+  The process under a provider plugin's `Sessions` that `pid` runs in: `pid` itself
+  when `Sessions` started it, else its ancestor `Sessions` started. Nil for a process
+  outside every plugin's `Sessions`. Force stop kills a plugin runtime from there.
+  """
+  def session_root(pid) when is_pid(pid) do
+    with {:dictionary, dict} <- Process.info(pid, :dictionary),
+         ancestors = List.wrap(dict[:"$ancestors"]),
+         index when is_integer(index) <- Enum.find_index(ancestors, &(mark(&1) == :mc)) do
+      if index == 0, do: pid, else: Enum.at(ancestors, index - 1)
+    else
+      _ -> nil
+    end
+  end
+
   # Registered names are the MC's own supervisors: a run is never named.
   defp mark(pid) when is_pid(pid) and node(pid) == node() do
     case :erlang.process_info(pid, {:dictionary, @key}) do

@@ -997,12 +997,14 @@ Feature: Updating the server, the desktop app and providers
       When a server asks the desktop app to update
       Then the request fails with "<reason>"
 
-      # A check that never reports fails on the desktop app's own limit, inside the MC's deadline.
+      # A check that never reports, or a download that stops making progress, fails on the desktop
+      # app's own limit, inside the MC's deadline. A download that keeps moving is waited for.
       Examples:
-        | situation                                         | reason                                              |
-        | automatic updates are disabled on this machine    | Automatic updates are disabled on this machine.     |
-        | the downloaded update is gone before it is ready  | The desktop app lost the downloaded update.         |
-        | the check never reports a result                  | The desktop app did not report an update result.    |
+        | situation                                         | reason                                                                 |
+        | automatic updates are disabled on this machine    | Automatic updates are disabled on this machine.                        |
+        | the downloaded update is gone before it is ready  | The desktop app lost the downloaded update.                            |
+        | the check never reports a result                  | The desktop app did not report an update result.                       |
+        | the download stops making progress                | The desktop app's update download stalled: no progress for 2 minutes. |
 
     @desktop
     Scenario: A prepared update that is not confirmed in five minutes is dropped

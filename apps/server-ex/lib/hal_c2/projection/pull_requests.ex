@@ -12,7 +12,7 @@ defmodule HalC2.Projection.PullRequests do
 
   @doc """
   The thread's links. A stored `pullRequests` that is not a list reads as no links,
-  and a link that is not an object is left out, so no reader crashes on a malformed
+  and a link that is not `link?/1` is left out, so no reader crashes on a malformed
   record; the first such read of a thread logs a warning. Readers that must see every
   link check `readable?/1` on `stored/1` instead.
   """
@@ -24,20 +24,58 @@ defmodule HalC2.Projection.PullRequests do
       links
     else
       warn_malformed(thread)
-      if is_list(links), do: Enum.filter(links, &is_map/1), else: []
+      if is_list(links), do: Enum.filter(links, &link?/1), else: []
     end
   end
 
-  @doc "Whether stored links `links` are a list of objects."
+  @doc "Whether stored links `links` are a list of readable links (`link?/1`)."
   @spec readable?(term) :: boolean
-  def readable?(links), do: is_list(links) and Enum.all?(links, &is_map/1)
+  def readable?(links), do: is_list(links) and Enum.all?(links, &link?/1)
+
+  @doc """
+  Whether `link` has what every reader needs of it: a `host` and `repository` string,
+  an `authority` string if any, and a `number`, an integer or its decimal digits as a
+  string (`normalize/1` keys on them, both forms alike). The one check for a stored
+  link.
+  """
+  @spec link?(term) :: boolean
+  def link?(link) when is_map(link) do
+    authority = get(link, "authority")
+
+    is_binary(get(link, "host")) and is_binary(get(link, "repository")) and
+      (is_nil(authority) or is_binary(authority)) and is_integer(number(get(link, "number")))
+  end
+
+  def link?(_link), do: false
+
+  @doc """
+  The `pullRequests` a writer stores once it changed the thread's links it read
+  (`of/1`) into `links`: them, then every stored object `of/1` left out, as it was. A
+  writer owns only what it can read, so a best-effort read never becomes the stored
+  list. A stored value that is not an object carries no link to keep: the write
+  leaves it out, and the thread reads whole again.
+  """
+  @spec store(map, [map]) :: [map]
+  def store(thread, links) do
+    case stored(thread) do
+      stored when is_list(stored) -> links ++ Enum.filter(stored, &(is_map(&1) and not link?(&1)))
+      _ -> links
+    end
+  end
+
+  # A link's number as an integer: older payloads stored its decimal digits.
+  defp number(number) when is_binary(number) do
+    if number =~ ~r/\A[0-9]+\z/, do: String.to_integer(number), else: number
+  end
+
+  defp number(number), do: number
 
   # Once per thread per MC run: a malformed record is read on every row build.
   defp warn_malformed(thread) do
     key = {__MODULE__, :malformed, get(thread, "id")}
 
     unless :persistent_term.get(key, false) do
-      :persistent_term.put(key, true)
+      HalC2.PersistentTerm.put(key, true)
 
       Logger.warning(
         "thread #{inspect(get(thread, "id"))} has malformed pull request links; reading them as none"
@@ -59,6 +97,9 @@ defmodule HalC2.Projection.PullRequests do
         case get(thread, "linkedPullRequest") do
           nil ->
             []
+
+          linked when not is_map(linked) ->
+            [linked]
 
           linked ->
             [
@@ -88,12 +129,12 @@ defmodule HalC2.Projection.PullRequests do
   """
   @spec for_row(term) :: {[map], non_neg_integer}
   # `links` are the stored ones (`stored/1`), which can be malformed: not a list, or a
-  # list with a link that is not an object. The row keeps the readable links and counts
+  # list with a link that is not `link?/1`. The row keeps the readable links and counts
   # the rest as left out, so readers that must see every link
   # (`HalC2.PullRequests.linked_threads/1`) read the thread instead of trusting the row,
   # and the stream server never crashes building it.
   def for_row(links) when is_list(links) do
-    {readable, unreadable} = Enum.split_with(links, &is_map/1)
+    {readable, unreadable} = Enum.split_with(links, &link?/1)
     {row, omitted} = bound(readable)
     {row, omitted + length(unreadable)}
   end
@@ -143,7 +184,7 @@ defmodule HalC2.Projection.PullRequests do
   @spec normalize(map) :: map
   def normalize(link) do
     repository = link |> get("repository") |> trim() |> String.downcase()
-    number = get(link, "number")
+    number = number(get(link, "number"))
     parsed = parse_change_request_url(get(link, "url"))
 
     authority =
@@ -212,11 +253,17 @@ defmodule HalC2.Projection.PullRequests do
 
       %{
         "host" => if(host == "", do: "unknown", else: host),
-        "repository" => get(linked, "repository") |> trim() |> String.downcase(),
+        "repository" => legacy_repository(get(linked, "repository")),
         "number" => number
       }
     end
   end
+
+  # A legacy link without a repository string stays unreadable (`link?/1`).
+  defp legacy_repository(repository) when is_binary(repository),
+    do: repository |> trim() |> String.downcase()
+
+  defp legacy_repository(_repository), do: nil
 
   defp normalize_key(key) do
     canonical =

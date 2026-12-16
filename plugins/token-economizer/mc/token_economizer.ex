@@ -2978,7 +2978,10 @@ defmodule HalC2Plugins.TokenEconomizer do
   A plugin hears only the last `#{@observed_chars}` characters of a command
   (`HalC2.Orchestration.TurnWriter.observed_item/1`), so a longer one may have lost its
   start, a heredoc's opening line with it, and what is left can be the body of a file it
-  writes. Its text is not read at all.
+  writes. Its text is not read at all. A tool's structured input over that keeps its keys
+  with its long strings cut to their start (`"inputCut"`), so two long calls that differ
+  stay different calls; a shell command cut that way may have lost what its exit status
+  hides, and gets no exit reading.
   """
   def call_of(%{"status" => status}) when status in ["cancelled", "declined"], do: nil
 
@@ -3019,6 +3022,7 @@ defmodule HalC2Plugins.TokenEconomizer do
               1
 
             status == "completed" and String.downcase(name) in ["bash", "shell"] and
+              item["inputCut"] != true and
                 Turn.exit_status_covers(text(parsed["command"] || parsed["cmd"])) ->
               0
 

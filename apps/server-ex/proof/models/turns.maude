@@ -313,7 +313,8 @@ mod TURNS is
   --- the runtime: HalC2.Codex.ThreadRuntime ------------------------------------------
 
   --- handle_call({:start_turn, _}): it takes the turn, over any it had, and the work
-  --- left running.
+  --- left running. A native turn still running there, its run ended elsewhere, is left
+  --- over and stopped first, as unrecorded_turns.maude models a left-over turn.
   rl [take] : { rt(idle) mbox(R ; L) C } => { rt(begun(R)) mbox(L) own(R, C) } .
   rl [take] : { rt(turn(R', I)) mbox(R ; L) C } => { rt(begun(R)) mbox(L) own(R, C) } .
 

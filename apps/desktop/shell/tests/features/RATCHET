@@ -983,8 +983,17 @@ flows/plugin-flows.feature: The user duplicates a plugin's flow from the editor
 flows/plugin-flows.feature: The user resets a plugin's flow from the editor
 flows/plugin-flows.feature: The user resets one node from the editor
 mc/orchestration/queue-and-steering.feature: A usage limit keeps the queue as it was
+mc/orchestration/runs.feature: A Stop the agent does not answer within 15 seconds says so and offers Force stop
 mc/orchestration/runs.feature: A failed turn keeps the output it had already produced
 mc/orchestration/runs.feature: A provider retry is recorded as a retry
+mc/orchestration/runs.feature: A steer that restarts a turn keeps the run clock
+mc/orchestration/runs.feature: A temporary database lock cannot strand a turn in startup
+mc/orchestration/runs.feature: Exhausting turn start retries releases the thread once storage recovers
+mc/orchestration/runs.feature: Force stop ends the turn and kills the thread's own agent
+mc/orchestration/runs.feature: Resume explains when the provider cannot continue natively
+mc/orchestration/runs.feature: Resume uses the original unsent request
+mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Force stop]
+mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Stop]
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
 mc/platform/openshell.feature: Settings installs OpenShell and shows each step
@@ -1346,6 +1355,8 @@ navigation/keybindings.feature: Terminal shortcuts act on the focused terminal [
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.new, a new terminal]
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.split, a second terminal side by side]
 navigation/keybindings.feature: Terminal shortcuts open the terminal when it is hidden [terminal.splitVertical, a second terminal stacked below]
+navigation/keybindings.feature: The Force stop command runs only while the agent leaves a Stop unanswered
+navigation/keybindings.feature: The Thread menu and the command palette offer Force stop only while the agent leaves a Stop unanswered
 navigation/keybindings.feature: The back shortcut returns where the user came from
 navigation/keybindings.feature: The new thread shortcut starts one in the project the window shows
 navigation/keybindings.feature: The next and previous thread follow the sidebar
@@ -1353,6 +1364,7 @@ navigation/keybindings.feature: The next thread reaches a thread on another mach
 navigation/keybindings.feature: The preview shortcut shows and hides the preview
 navigation/keybindings.feature: The same key runs different commands in different contexts
 navigation/keybindings.feature: The terminal shortcut shows and hides the thread's terminal
+navigation/keybindings.feature: The thread's own menu offers Force stop only while the agent leaves a Stop unanswered
 navigation/keybindings.feature: There is no thread past either end of the sidebar
 navigation/keybindings.feature: Undo expires after 5 seconds
 navigation/keybindings.feature: Undo leaves text fields alone
@@ -2723,6 +2735,7 @@ settings/updates.feature: A requested update is acknowledged before any step fin
 settings/updates.feature: A requested update looks again before saying the app is current
 settings/updates.feature: A requested update that cannot start says why [automatic updates are disabled on this machine, Automatic updates are disabled on this machine.]
 settings/updates.feature: A requested update that cannot start says why [the check never reports a result, The desktop app did not report an update result.]
+settings/updates.feature: A requested update that cannot start says why [the download stops making progress, The desktop app's update download stalled: no progress for 2 minutes.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
