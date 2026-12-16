@@ -463,13 +463,11 @@ defmodule HalC2.Git do
     case stopped do
       {:stopped, reason} ->
         on_stop.()
-        # Not trapping, the signal to itself ends the caller before the receive does.
+        # Not trapping, the signal to itself ends the caller before `Process.exit/2`
+        # returns. Were it ever handled later, it would still end the caller past any
+        # `catch` of the `exit/1` that follows.
         Process.exit(self(), reason)
-
-        receive do
-        after
-          :infinity -> :ok
-        end
+        exit(reason)
 
       result ->
         result
