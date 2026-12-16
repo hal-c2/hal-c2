@@ -172,6 +172,18 @@ export const sameView = (a: PlanView | null, b: PlanView | null) =>
 const projectTitle = (plan: Plan, id: string) =>
   plan.projects?.find((project) => project.id === id)?.title ?? id;
 
+/**
+ * The progress the user typed, as `updateItem` takes it: empty hands the task back to its
+ * subtasks (`null`), a whole number from 0 to 100 sets it, anything else is not a progress.
+ */
+export function progressInput(text: string): number | null | undefined {
+  const trimmed = text.trim().replace(/%$/, "");
+  if (trimmed === "") return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const value = Number(trimmed);
+  return value <= 100 ? value : undefined;
+}
+
 /** A field of `item` as a list row or a card shows it. */
 export function fieldText(plan: Plan, item: PlanItem, field: string): string {
   switch (field) {

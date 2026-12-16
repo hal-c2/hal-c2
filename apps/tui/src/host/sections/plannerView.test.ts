@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import {
+  progressInput,
   columns,
   fieldText,
   groups,
@@ -141,5 +142,22 @@ describe("moveCall", () => {
     expect(moveCall("parent", item("API"), "", "API")).toBeNull();
     expect(moveCall("milestone", item("Beta", { kind: "milestone" }), "Beta", "x")).toBeNull();
     expect(moveCall("none", item("API"), "", "x")).toBeNull();
+  });
+});
+
+describe("progressInput", () => {
+  it("sets a whole number from 0 to 100, with or without a percent sign", () => {
+    expect(progressInput("0")).toBe(0);
+    expect(progressInput(" 80% ")).toBe(80);
+    expect(progressInput("100")).toBe(100);
+  });
+
+  it("hands the task back to its subtasks when empty", () => {
+    expect(progressInput("")).toBeNull();
+    expect(progressInput("  ")).toBeNull();
+  });
+
+  it("is not a progress past 100, negative or fractional", () => {
+    for (const text of ["101", "-1", "50.5", "half"]) expect(progressInput(text)).toBeUndefined();
   });
 });

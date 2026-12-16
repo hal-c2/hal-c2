@@ -10,6 +10,7 @@ import {
   columns,
   fieldLabel,
   fieldText,
+  progressInput,
   FIELDS,
   GROUPINGS,
   groups,
@@ -419,16 +420,27 @@ export function plannerSection(host: SectionHost): SettingsSection {
       },
       date("start", "Start"),
       date("due", "Due"),
-      ...(view.fields.includes("progress")
-        ? [
-            {
-              kind: "row",
-              id: "progress",
-              label: "Progress",
-              value: fieldText(current, item, "progress"),
-            } as const,
-          ]
-        : []),
+      {
+        kind: "row",
+        id: "progress",
+        label: "Progress",
+        value:
+          typeof item.progress === "number"
+            ? `${item.progress}%`
+            : `${fieldText(current, item, "progress")} from its subtasks`,
+        run: () =>
+          ask(
+            "progress",
+            typeof item.progress === "number" ? String(item.progress) : "",
+            "0 to 100, empty to follow its subtasks",
+            (text) => {
+              const progress = progressInput(text);
+              if (progress === undefined)
+                host.status("Progress is a whole number from 0 to 100.", "warning");
+              else update(item.id, { progress });
+            },
+          ),
+      },
     ];
     if (item.notes) items.push({ kind: "blank" }, { kind: "note", text: item.notes });
     // The board's columns this task can move to, as a card dragged there.
