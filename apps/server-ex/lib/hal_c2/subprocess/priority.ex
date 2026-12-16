@@ -27,6 +27,25 @@ defmodule HalC2.Subprocess.Priority do
   @agent_nice 10
   @probe "ps -o nice= -p $$"
 
+  @doc """
+  What to tell the user when the program of provider `label` could not be started:
+  where its binary is set. For a failure that is the spawner's report (`not_started?/1`).
+  """
+  @spec binary_hint(String.t()) :: String.t()
+  def binary_hint(label),
+    do:
+      "Check Settings → Providers → #{label} → Binary path on the server. " <>
+        "Make sure the configured executable exists and can be run."
+
+  @doc """
+  Whether `reason`, how a JSON-RPC program ended (`HalC2.JsonRpc.Connection`), is the
+  spawner's exit 125: the program could not be exec'd, which no program of ours exits with
+  by itself.
+  """
+  @spec not_started?(term) :: boolean
+  def not_started?(%{"exitCode" => 125}), do: true
+  def not_started?(_reason), do: false
+
   @doc "The nice every agent program starts at."
   @spec agent_nice() :: integer
   def agent_nice, do: @agent_nice

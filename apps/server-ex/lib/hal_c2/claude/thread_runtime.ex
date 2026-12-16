@@ -41,6 +41,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   @state_version 14
 
   # Claude 5's task tools (`task_tools/2`).
+  # Where a Claude that cannot be started is fixed.
+  @binary_hint "Check Settings → Providers → Claude → Binary path on the server. Make sure the configured executable exists and can be run."
+
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
 
   # How to sign in, naming where when this instance runs under its own config
@@ -547,6 +550,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         Logger.warning("claude turn failed to start: #{inspect(reason)}")
         unsent(state, turn)
+        reason = if reason == :cannot_start, do: @binary_hint, else: reason
         finish(state, "failed", start_failure("Claude", reason))
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
@@ -1053,7 +1057,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  def handle_info({:EXIT, session, _reason}, %{session: session} = state) do
+  def handle_info({:EXIT, session, reason}, %{session: session} = state) do
     state =
       cond do
         state.turn && state.interrupted ->
@@ -1070,7 +1074,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # the conversation.
         state.turn && prompt_unstarted?(state) ->
           unsent(state, state.turn)
-          finish(state, "failed", "Claude exited")
+          finish(state, "failed", exit_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
@@ -2115,9 +2119,9 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     case found && File.stat(found) do
       {:ok, %{type: :regular}} -> :ok
-      {:ok, _} -> {:error, "#{exe} is not a file"}
-      _ when found == nil -> {:error, "#{exe} was not found on PATH"}
-      _ -> {:error, "#{exe}: no such file or directory"}
+      {:ok, _} -> {:error, "#{exe} is not a file. #{@binary_hint}"}
+      _ when found == nil -> {:error, "#{exe} was not found on PATH. #{@binary_hint}"}
+      _ -> {:error, "#{exe}: no such file or directory. #{@binary_hint}"}
     end
   end
 
@@ -4422,6 +4426,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: answerless?(state)
 
   defp prompt_unstarted?(_state), do: false
+
+  # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
+  defp exit_failure({:shutdown, {:cannot_start, _line}}),
+    do: "Claude could not start: #{@binary_hint}"
+
+  defp exit_failure(_reason), do: "Claude exited"
 
   defp answered(state), do: put_in(state.turn[:answered], true)
 

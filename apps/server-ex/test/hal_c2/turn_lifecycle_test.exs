@@ -111,6 +111,54 @@ defmodule HalC2.TurnLifecycleTest do
     assert StreamState.list(HalC2.Streams.state(thread_id), "provider-turn") == []
   end
 
+  # A file that is there but cannot be run passes the check above; the spawner says
+  # so on stderr (exit 125), and the turn names where to fix the path instead of
+  # reporting that Claude exited.
+  test "a Claude turn whose binary is not executable says where to fix it", %{
+    work: work,
+    dir: dir
+  } do
+    claude = Path.join(dir, "unrunnable-claude")
+    File.write!(claude, "#!/bin/sh\n")
+    File.chmod!(claude, 0o644)
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    refute run["failure"] =~ "Claude exited"
+  end
+
+  # The same for the agents that speak ACP and for Pi: a binary the spawner cannot exec
+  # ends the program at once (exit 125), and the run names where to fix the path.
+  test "an ACP turn whose binary is not executable says where to fix it", %{work: work, dir: dir} do
+    agent = Path.join(dir, "unrunnable-acp")
+    File.write!(agent, "#!/bin/sh\n")
+    File.chmod!(agent, 0o644)
+    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "could not start"
+    assert run["failure"] =~ "Settings → Providers → "
+    assert run["failure"] =~ "Binary path"
+    refute run["failure"] =~ "exited with code"
+  end
+
+  test "a Pi turn whose binary is not executable says where to fix it", %{work: work, dir: dir} do
+    pi = Path.join([dir, "bin", "pi"])
+    File.chmod!(pi, 0o644)
+    thread_id = create_thread(work, "pi", "default")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Pi could not start"
+    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+  end
+
   # The check looks for a bare `claude` on the PATH the program starts with, which
   # the turn's environment can change, not on the MC's own.
   test "a Claude turn whose binary is only on the turn's own PATH starts", %{work: work, dir: dir} do

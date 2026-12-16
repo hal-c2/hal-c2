@@ -405,8 +405,16 @@ defmodule HalC2.Acp.ThreadRuntime do
       {:error, reason, state} ->
         reason = Antigravity.failure(driver, reason)
         Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
-        failure = if reason == :closed, do: reason, else: format(reason)
-        finish(state, "failed", start_failure(HalC2.Acp.label(driver), failure))
+        label = HalC2.Acp.label(driver)
+
+        failure =
+          cond do
+            reason == :closed -> reason
+            HalC2.Subprocess.Priority.not_started?(reason) -> binary_hint(label)
+            true -> format(reason)
+          end
+
+        finish(state, "failed", start_failure(label, failure))
         {:reply, :ok, %{state | turn: nil}}
     end
   end
@@ -5301,6 +5309,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp answer_values(value) when is_binary(value), do: answer_values([value])
   defp answer_values(_value), do: []
+
+  defp binary_hint(label), do: HalC2.Subprocess.Priority.binary_hint(label)
 
   defp format(reason) when is_binary(reason), do: reason
   defp format(%{"message" => message}), do: message
