@@ -116,16 +116,56 @@ defmodule HalC2.Subprocess.PriorityTest do
     end
   end
 
+  # `env` is there, but what it runs is not: a script naming a gone program after
+  # `#!/usr/bin/env` (an npm-installed `claude` without node) cannot be started.
   @tag :tmp_dir
-  test "a program env cannot run fails at its run, not its start", %{tmp_dir: dir} do
+  test "a script whose env interpreter cannot find its program fails as one that could not be started",
+       %{tmp_dir: dir} do
     script = Path.join(dir, "env-missing")
     File.write!(script, "#!/usr/bin/env hal-c2-no-such-program\n")
     File.chmod!(script, 0o755)
 
     [cmd | args] = Priority.wrap([script])
-    assert {out, 127} = System.cmd(cmd, args, stderr_to_stdout: true)
-    assert out =~ "hal-c2-no-such-program"
-    refute out =~ "[spawner]"
+    assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert out =~ "[spawner] execvp(): failed"
+    assert out =~ script
+  end
+
+  # Adapters take an inherited variable away with `env -u`; the program `env` runs
+  # is the one that has to start (hal-c2/hal-c2#2794).
+  @tag :tmp_dir
+  test "a program run through env -u is checked, not env", %{tmp_dir: dir} do
+    bad = Path.join(dir, "bad-interpreter")
+    File.write!(bad, "#!/nonexistent/hal-c2-no-interpreter\n")
+    File.chmod!(bad, 0o755)
+
+    good = Path.join(dir, "good-script")
+    File.write!(good, "#!/bin/sh\necho \"started ${HAL_C2_GONE-unset}\"\n")
+    File.chmod!(good, 0o755)
+
+    for env <- ["env", System.find_executable("env")] do
+      [cmd | args] = Priority.wrap([env, "-u", "HAL_C2_GONE", "--", bad])
+      assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+      assert out =~ "[spawner] execvp(): failed"
+      assert out =~ bad
+
+      [cmd | args] = Priority.wrap([env, "-u", "HAL_C2_GONE", good])
+
+      assert {"started unset\n", 0} =
+               System.cmd(cmd, args, env: [{"HAL_C2_GONE", "x"}], stderr_to_stdout: true)
+    end
+  end
+
+  # An `env` option the check does not know leaves `env` to run what it names.
+  @tag :tmp_dir
+  test "a script through env with an option the check does not know still starts",
+       %{tmp_dir: dir} do
+    script = Path.join(dir, "env-split")
+    File.write!(script, "#!/usr/bin/env -S sh -e\necho started\n")
+    File.chmod!(script, 0o755)
+
+    [cmd | args] = Priority.wrap([script])
+    assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
   end
 
   # No `exec` runs a builtin: like the spawner, the prelude reports one no PATH
