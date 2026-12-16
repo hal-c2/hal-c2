@@ -29,13 +29,18 @@ defmodule HalC2.HomeLockPropTest do
 
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start_case(sqlite3)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        end_case()
+        HalC2.Prop.explain(
+          fn ->
+            start_case(sqlite3)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            end_case()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

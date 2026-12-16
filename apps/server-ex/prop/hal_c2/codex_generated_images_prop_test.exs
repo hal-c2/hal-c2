@@ -40,14 +40,19 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
     forall sandboxed <- boolean() do
       forall cmds <- commands(__MODULE__, %{initial_state() | sandboxed: sandboxed}) do
         trap_exit do
-          start(sandboxed)
-          {history, state, result} = run_commands(__MODULE__, cmds)
-          HalC2.Prop.stop_services()
-          HalC2.Prop.restore_env()
+          HalC2.Prop.explain(
+            fn ->
+              start(sandboxed)
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              HalC2.Prop.stop_services()
+              HalC2.Prop.restore_env()
 
-          (result == :ok)
-          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-          |> aggregate(command_names(cmds))
+              (result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{sandboxed: sandboxed, cmds: cmds} end
+          )
         end
       end
     end

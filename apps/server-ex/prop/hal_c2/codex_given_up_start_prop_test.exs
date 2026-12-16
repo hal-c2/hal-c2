@@ -39,17 +39,22 @@ defmodule HalC2.CodexGivenUpStartPropTest do
     max_size: 8 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        saved = Map.new(@env, &{&1, System.get_env(&1)})
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            saved = Map.new(@env, &{&1, System.get_env(&1)})
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        for {name, value} <- saved,
-            do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+            for {name, value} <- saved,
+                do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
