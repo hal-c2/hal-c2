@@ -85,6 +85,8 @@ const KEY: Record<string, string> = {
   "composer.forceStop": "leader.run.x",
   "composer.run.resume": "leader.run.r",
   "agents.parent": "agents.parent",
+  // Ctrl+PageDown / Ctrl+PageUp cycle the plugin page tabs.
+  "pluginTabs.select": "tabs.next",
 };
 /** A palette entry: a command that dispatches this action is defined. */
 const PALETTE: Record<string, string> = {
