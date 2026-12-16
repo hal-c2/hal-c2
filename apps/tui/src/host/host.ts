@@ -1783,6 +1783,7 @@ export function createHost(options: HostOptions): Host {
     {
       client,
       store,
+      machines,
       state,
       mode: () => mode,
       setMode: (next) => setMode(next),

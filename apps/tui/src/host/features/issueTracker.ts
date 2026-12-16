@@ -1,4 +1,5 @@
 import { wrapWords } from "../settingsSections.ts";
+import { environmentOf, type Machine } from "../sections/shared.ts";
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
 
 interface Issue {
@@ -34,6 +35,16 @@ interface Snapshot {
   readonly runs?: ReadonlyArray<Run>;
   readonly problem?: string | null;
 }
+
+const LOCAL: Machine = {
+  id: "local",
+  label: "This machine",
+  local: true,
+  online: true,
+  version: null,
+  capabilities: null,
+  host: null,
+};
 
 const runTitle = (run: Run) =>
   run.title ||
@@ -93,8 +104,14 @@ export function proposalLines(run: Run, width: number): string[] {
  * only Apply sends to GitHub.
  */
 export function createIssueTrackerFeature(kit: FeatureKit): Feature {
-  const call = <T>(method: string, input: unknown = {}) =>
-    kit.client.mcCall<T>("plugins.call", { id: "issue-tracker", method, input });
+  // Every call and watch below addresses the machine whose queue is open, as Settings does:
+  // nothing for the MC the terminal is connected to, else the member's environment id.
+  const call = <T>(machine: Machine, method: string, input: unknown = {}) =>
+    kit.client.mcCall<T>(
+      "plugins.call",
+      { id: "issue-tracker", method, input },
+      environmentOf(machine),
+    );
 
   // Runs whose Apply is still settling, each with its `tracker` watch.
   const following = new Map<string, () => void>();
@@ -111,30 +128,36 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
     return true;
   };
 
-  const follow = (run: Run) => {
-    if (following.has(run.id)) return;
+  const follow = (machine: Machine, run: Run) => {
+    const key = `${machine.id}|${run.id}`;
+    if (following.has(key)) return;
     kit.status(`Applying: ${runTitle(run)}…`, "info");
     let done = false;
     let stop: (() => void) | null = null;
     const finish = () => {
       done = true;
-      following.delete(run.id);
+      following.delete(key);
       stop?.();
     };
     // The topic answers with its last value at once, so this can finish before it returns.
-    stop = kit.client.subscribePluginTopic("issue-tracker", "tracker", (value) => {
-      const now = (value as Snapshot | null)?.runs?.find((each) => each.id === run.id);
-      if (now && settled(now)) finish();
-    });
+    stop = kit.client.subscribePluginTopic(
+      "issue-tracker",
+      "tracker",
+      (value) => {
+        const now = (value as Snapshot | null)?.runs?.find((each) => each.id === run.id);
+        if (now && settled(now)) finish();
+      },
+      environmentOf(machine),
+    );
     if (done) stop();
-    else following.set(run.id, stop);
+    else following.set(key, stop);
   };
 
-  const apply = (run: Run) =>
+  const apply = (machine: Machine, run: Run) =>
     kit.track(
-      call("apply", { runId: run.id }).then(
+      call(machine, "apply", { runId: run.id }).then(
         (result) => {
-          if (!isRun(result) || !settled(result)) follow(run);
+          if (!isRun(result) || !settled(result)) follow(machine, run);
         },
         (error: unknown) => kit.status(`Could not apply: ${errorText(error)}`, "error"),
       ),
@@ -143,7 +166,7 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
   // A run as the user reads it: why it failed, then its proposal, then what it still takes.
   // Its text rows come first, so the cursor walks past everything Apply sends before it
   // reaches Apply; Enter on a text row keeps the run open where it was.
-  const runView = (run: Run, index?: number) => {
+  const runView = (machine: Machine, run: Run, index?: number) => {
     const width = kit.textWidth();
     const lines = [...(run.error ? wrapWords(run.error, width) : []), ...proposalLines(run, width)];
     const actions = [
@@ -178,15 +201,15 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
       returnMode: "compose",
       onChoose: (method) => {
         if (method.startsWith("read:")) {
-          runView(run, Number(method.slice("read:".length)));
+          runView(machine, run, Number(method.slice("read:".length)));
           return;
         }
         if (method === "apply") {
-          void apply(run);
+          void apply(machine, run);
           return;
         }
         void kit.track(
-          call("discard", { runId: run.id }).then(
+          call(machine, "discard", { runId: run.id }).then(
             () => kit.status("Proposal dismissed.", "success"),
             (error: unknown) => kit.status(`Could not discard: ${errorText(error)}`, "error"),
           ),
@@ -195,30 +218,54 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
     });
   };
 
-  const issue = (entry: Issue) =>
+  const issue = (machine: Machine, entry: Issue) =>
     kit.menu({
       title: `${entry.repository}#${entry.number}`,
       options: [
         { label: "Ask for a follow-up", description: entry.title, value: "followUp" },
         { label: "Summarise", description: entry.title, value: "summarise" },
+        {
+          label: "Implement",
+          description: "Starts the implementing agent on this issue in a worktree of its own.",
+          value: "implement",
+        },
       ],
       onChoose: (method) => {
+        const told =
+          method === "implement"
+            ? "Asked to implement"
+            : `Asked for a ${method === "followUp" ? "follow-up" : "summary"} on`;
         void kit.track(
-          call(method, { repository: entry.repository, number: entry.number }).then(
+          call(machine, method, { repository: entry.repository, number: entry.number }).then(
             () =>
               kit.status(
-                `Asked for a ${method === "followUp" ? "follow-up" : "summary"} on ${entry.repository}#${entry.number}; the queue shows how it goes.`,
+                method === "implement"
+                  ? `${told} ${entry.repository}#${entry.number}; its thread starts in a worktree of its own.`
+                  : `${told} ${entry.repository}#${entry.number}; the queue shows how it goes.`,
                 "info",
               ),
-            (error: unknown) => kit.status(`Could not ask: ${errorText(error)}`, "error"),
+            (error: unknown) =>
+              kit.status(
+                `Could not ${method === "implement" ? "implement" : "ask"}: ${errorText(error)}`,
+                "error",
+              ),
           ),
         );
       },
     });
 
-  const open = () => {
+  const prioritise = (machine: Machine, repository: string) =>
+    kit.track(
+      call(machine, "prioritise", { repository }).then(
+        () => kit.status(`Asked to prioritise ${repository}; the queue shows how it goes.`, "info"),
+        (error: unknown) => kit.status(`Could not prioritise: ${errorText(error)}`, "error"),
+      ),
+    );
+
+  // One machine's queue: its `tracker` snapshot, read on that machine.
+  const openQueue = (machine: Machine, several: boolean) => {
     void kit.track(
-      call<Snapshot>("tracker").then(
+      call<Snapshot>(machine, "tracker").then(
         (snapshot) => {
           // Every run, newest first as the plugin keeps them, each saying how it stands, so
           // one still running, failed, or with nothing to apply is not mistaken for none.
@@ -230,8 +277,10 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
             if (!snapshot.problem) kit.status("The issue queue is empty.", "info");
             return;
           }
+          // Like the page: prioritising works on a repository that has issues listed.
+          const repositories = [...new Set(issues.map((entry) => entry.repository))];
           kit.menu({
-            title: "issue queue",
+            title: several ? `issue queue · ${machine.label}` : "issue queue",
             searchable: true,
             options: [
               ...runs.map((run) => {
@@ -247,17 +296,60 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
                 description: (entry.labels ?? []).join(", "),
                 value: `issue:${entry.repository}#${entry.number}`,
               })),
+              ...repositories.map((repository) => ({
+                label: `Prioritise ${repository}`,
+                description: "Starts the prioritising agent on this repository's queue.",
+                value: `prioritise:${repository}`,
+              })),
             ],
             onChoose: (value) => {
               if (value.startsWith("run:")) {
                 const run = runs.find((each) => `run:${each.id}` === value);
-                if (run) runView(run);
+                if (run) runView(machine, run);
+                return;
+              }
+              if (value.startsWith("prioritise:")) {
+                void prioritise(machine, value.slice("prioritise:".length));
                 return;
               }
               const entry = issues.find(
                 (each) => `issue:${each.repository}#${each.number}` === value,
               );
-              if (entry) issue(entry);
+              if (entry) issue(machine, entry);
+            },
+          });
+        },
+        (error: unknown) =>
+          kit.status(`Could not read the issue queue: ${errorText(error)}`, "error"),
+      ),
+    );
+  };
+
+  // This machine and the rest of its cluster, as the plugin tabs list them: with more than
+  // one, the user picks whose queue to read; an offline machine says so.
+  const open = () => {
+    void kit.track(
+      kit.machines.read().then(
+        (machines) => {
+          if (machines.length <= 1) {
+            openQueue(machines[0] ?? LOCAL, false);
+            return;
+          }
+          kit.menu({
+            title: "issue queue · machine",
+            options: machines.map((machine) => ({
+              label: machine.label,
+              description: machine.online ? (machine.local ? "this machine" : "") : "offline",
+              value: machine.id,
+            })),
+            onChoose: (id) => {
+              const machine = machines.find((each) => each.id === id);
+              if (!machine) return;
+              if (!machine.online) {
+                kit.status(`${machine.label} is offline; its issue queue cannot be read.`, "error");
+                return;
+              }
+              openQueue(machine, true);
             },
           });
         },

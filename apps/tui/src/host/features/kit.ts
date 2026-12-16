@@ -3,6 +3,7 @@ import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../../connection.ts";
 import type { StatusKind, Store } from "../../store.ts";
+import type { MachineList } from "../sections/shared.ts";
 import type { AskSpec } from "../askState.ts";
 import type { PickRequest } from "../composerState.ts";
 import type { TuiMode } from "../layoutState.ts";
@@ -29,6 +30,8 @@ export interface FeatureWorkspace {
 export interface FeatureKit {
   readonly client: TuiClient;
   readonly store: Store;
+  /** This machine and the rest of its cluster, followed as they come and go. */
+  readonly machines: MachineList;
   readonly state: PropertyMap;
   readonly mode: () => TuiMode;
   readonly setMode: (mode: TuiMode) => void;

@@ -371,25 +371,48 @@ interface TrackerRun {
 
 type TrackerWorld = World & {
   /** `takenOver`: the next Apply's claim goes to another caller, which then holds it. */
-  tracker?: { runs: TrackerRun[]; comments: string[]; takenOver: boolean };
+  tracker?: {
+    runs: TrackerRun[];
+    comments: string[];
+    takenOver: boolean;
+    /** What the plugin was asked to start, with the environment it was asked on ("" is this machine). */
+    started: Array<{ method: string; input: unknown; environment: string }>;
+  };
 };
 
 const ISSUES = [
   { repository: "acme/api", number: 7, title: "Crash on an empty cart", labels: ["bug"] },
 ];
+const STUDIO_ISSUES = [{ repository: "acme/web", number: 3, title: "Typo on the pricing page" }];
 
 // The plugin's own proofs are the MC's; this plays its `tracker`, `apply` and `discard` calls
 // for the terminal's queue.
 step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: TrackerWorld) => {
   scm(ctx);
-  const state = { runs: [] as TrackerRun[], comments: [] as string[], takenOver: false };
+  const state = {
+    runs: [] as TrackerRun[],
+    comments: [] as string[],
+    takenOver: false,
+    started: [] as Array<{ method: string; input: unknown; environment: string }>,
+  };
   ctx.tracker = state;
   // The terminal offers the queue only on an MC that runs the plugin.
   mc(ctx).pluginsOf = () => [{ id: "issue-tracker", enabled: true, status: "running" }];
-  mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
+  mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }, env) => {
     expect(payload.id).toBe("issue-tracker");
+    // Another machine of the cluster keeps its own queue.
     if (payload.method === "tracker") {
-      return { repositories: ["acme/api"], issues: ISSUES, runs: state.runs };
+      return env === undefined
+        ? { repositories: ["acme/api"], issues: ISSUES, runs: state.runs }
+        : { repositories: ["acme/web"], issues: STUDIO_ISSUES, runs: [] };
+    }
+    if (payload.method === "prioritise" || payload.method === "implement") {
+      state.started.push({
+        method: payload.method,
+        input: payload.input,
+        environment: env ?? "",
+      });
+      return {};
     }
     const run = state.runs.find((each) => each.id === payload.input.runId);
     // Like the plugin, Apply answers with the run as it stands once the caller is done.
@@ -447,6 +470,7 @@ step(
     expect(select(ctx).options.map((option) => option.label)).toEqual([
       "Waiting for you: Follow up on acme/api#7",
       "acme/api#7 Crash on an empty cart",
+      "Prioritise acme/api",
     ]);
     await pick(ctx, "Waiting for you: Follow up on acme/api#7");
     // The proposal shows the comment and labels Apply sends before it is applied.
@@ -501,6 +525,7 @@ step("the queue lists each run with how it stands", async (ctx: TrackerWorld) =>
     ["Failed: Follow up on acme/api#7", "The agent finished without reporting."],
     ["Nothing to apply: Follow up on acme/api#7", "Ready to work on."],
     ["acme/api#7 Crash on an empty cart", "bug"],
+    ["Prioritise acme/api", "Starts the prioritising agent on this repository's queue."],
   ]);
 });
 
@@ -561,3 +586,61 @@ step("the user is told applying failed with {string}", (ctx: TrackerWorld, why: 
   );
   expect(ctx.tracker!.comments).toEqual([]);
 });
+
+step("the user opens the issue queue of {string}", async (ctx: TrackerWorld, label: string) => {
+  await command(ctx, "Issue queue…");
+  // With a cluster the terminal first asks whose queue to read.
+  expect(select(ctx).options.map((option) => option.label)).toContain(label);
+  await pick(ctx, label);
+});
+
+step("the queue lists #{int} of {string}", (ctx: TrackerWorld, number: number, repo: string) => {
+  expect(select(ctx).options.map((option) => option.label)).toContain(
+    `${repo}#${number} Typo on the pricing page`,
+  );
+});
+
+step("the user is told {string} is offline", (ctx: TrackerWorld, label: string) => {
+  expect(statusText(ctx)).toBe(`${label} is offline; its issue queue cannot be read.`);
+});
+
+step("the user asks the queue to prioritise {string}", async (ctx: TrackerWorld, repo: string) => {
+  await command(ctx, "Issue queue…");
+  await pick(ctx, `Prioritise ${repo}`);
+});
+
+step("the prioritising agent is started on {string}", (ctx: TrackerWorld, repo: string) => {
+  expect(ctx.tracker!.started).toEqual([
+    { method: "prioritise", input: { repository: repo }, environment: "" },
+  ]);
+});
+
+step("the user implements #{int} from the queue", async (ctx: TrackerWorld, number: number) => {
+  await command(ctx, "Issue queue…");
+  await pick(ctx, `acme/api#${number} Crash on an empty cart`);
+  await pick(ctx, "Implement");
+});
+
+step("the implementing agent is started on #{int}", (ctx: TrackerWorld, number: number) => {
+  expect(ctx.tracker!.started).toEqual([
+    { method: "implement", input: { repository: "acme/api", number }, environment: "" },
+  ]);
+});
+
+step(
+  "the user prioritises {string} from the queue of {string}",
+  async (ctx: TrackerWorld, repo: string, label: string) => {
+    await command(ctx, "Issue queue…");
+    await pick(ctx, label);
+    await pick(ctx, `Prioritise ${repo}`);
+  },
+);
+
+step(
+  "{string} is asked to prioritise {string}, not this machine",
+  (ctx: TrackerWorld, label: string, repo: string) => {
+    expect(ctx.tracker!.started).toEqual([
+      { method: "prioritise", input: { repository: repo }, environment: label },
+    ]);
+  },
+);
