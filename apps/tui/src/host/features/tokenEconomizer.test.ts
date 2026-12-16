@@ -154,13 +154,14 @@ describe("the machine picker and the redirects list", () => {
     const world = setup();
     world.feature.dispatch("tokenEconomizer.open", undefined);
     await settle();
+    // Newest first, as the plugin publishes them.
     const recent = Array.from({ length: 6 }, (_, index) => ({
       runId: `r${index}`,
       threadId: index === 5 ? "t1" : `gone${index}`,
       at: `2026-12-16T10:0${index}:00Z`,
       action: index === 5 ? "stop" : "nudge",
       reason: `reason ${index}`,
-    }));
+    })).toReversed();
     world.topics.get("loopGuard")!({ mode: "nudge", recent });
     const rows = world.menus.at(-1)!.options.filter((o) => o.value.startsWith("recent:"));
     expect(rows.map((row) => row.label)).toEqual([
@@ -175,6 +176,29 @@ describe("the machine picker and the redirects list", () => {
     world.menus.at(-1)!.onChoose!("recent:gone4");
     expect(world.dispatched).toHaveLength(1);
     expect(world.statuses.at(-1)).toContain("no longer here");
+  });
+
+  it("says where a redirect's thread is when it is on another machine", async () => {
+    const world = setup();
+    world.machines([world.local, studio]);
+    world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
+    world.menus.at(-1)!.onChoose!("env-studio");
+    world.topics.get("loopGuard")!({
+      mode: "nudge",
+      recent: [
+        {
+          runId: "r1",
+          threadId: "far",
+          at: "2026-12-16T10:00:00Z",
+          action: "nudge",
+          reason: "stuck",
+        },
+      ],
+    });
+    world.menus.at(-1)!.onChoose!("recent:far");
+    expect(world.dispatched).toHaveLength(0);
+    expect(world.statuses.at(-1)).toContain("That thread is on studio");
   });
 });
 

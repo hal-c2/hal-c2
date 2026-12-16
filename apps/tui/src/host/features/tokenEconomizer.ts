@@ -258,8 +258,8 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
     const options: Array<{ label: string; description?: string; value: string }> = [
       { label: "Loop guard", description: guardLine(), value: "guard" },
     ];
-    // The five latest, newest first, each with its way to the thread it was about.
-    for (const recent of (guard?.recent ?? []).slice(-5).toReversed())
+    // The plugin keeps them newest first: the five latest, each with its way to its thread.
+    for (const recent of (guard?.recent ?? []).slice(0, 5))
       options.push({
         label: recentLine(recent),
         description: "Open thread",
