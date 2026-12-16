@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use hal_c2_shell::controllers::navigation::{Navigation, Route};
-use hal_c2_shell::controllers::scheduled_tasks::relative_label;
+use hal_c2_shell::controllers::scheduled_tasks::{local_run_at, relative_label};
 use serde_json::{Map, Value, json};
 
 use super::settings::{document_of, fake_config, publish_providers};
@@ -16,6 +16,9 @@ use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
 use crate::{expect, fail};
+
+/// Why the MC skips a timed run whose last prompt still waits in its thread.
+const QUEUED: &str = "Skipped: its last prompt is still waiting in the thread's queue.";
 
 #[derive(Default)]
 struct FakeTasks {
@@ -27,6 +30,9 @@ struct FakeTasks {
     /// Why a task's flow cannot start, by task id: the MC's `triggerError`
     /// on the task while it is on.
     cannot_start: HashMap<String, String>,
+    /// Each task's run log, newest first, by task id
+    /// (`scheduledTasks.listWebhookDeliveries`).
+    logs: HashMap<String, Vec<Value>>,
 }
 
 fn environment_of(mc: &FakeMc, rpc: &Rpc) -> String {
@@ -80,6 +86,11 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
     let id = text(&rpc.payload["id"]);
     let fake = mc.part::<FakeTasks>();
     let at = index_of(fake.tasks.get(&environment).map_or(&[], Vec::as_slice), &id);
+    // A read: the MC tells its watchers nothing.
+    if rpc.method == "scheduledTasks.listWebhookDeliveries" && at.is_some() {
+        let deliveries = fake.logs.get(&id).cloned().unwrap_or_default();
+        return mc.reply(rpc, json!({"deliveries": deliveries}));
+    }
     if rpc.method == "scheduledTasks.upsert" {
         let mut task = rpc.payload.clone();
         if at.is_none() && task["requireExisting"].as_bool() == Some(true) {
@@ -1398,6 +1409,117 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // HAL-C2 #2790: the task editor lists the task's run log.
+    steps.step(
+        &format!(
+            "the task {Q} ran on its schedule, failed when run by hand with {Q}, and then skipped a run because its last prompt was still queued"
+        ),
+        |world, c, _| {
+            let failed = json!({"lastRunStatus": "failed", "lastRunError": c[1]});
+            seed(world, task("task-sentry", &c[0], "api", failed));
+            world.mc.part::<FakeTasks>().logs.insert(
+                "task-sentry".to_owned(),
+                vec![
+                    json!({"id": "skip", "receivedAt": "2026-06-01T09:00:00.000Z",
+                        "outcome": "busy", "detail": QUEUED, "status": null, "error": null}),
+                    json!({"id": "manual", "receivedAt": "2026-05-31T14:30:00.000Z",
+                        "outcome": "accepted", "trigger": "manual", "detail": null,
+                        "status": "failed", "error": c[1]}),
+                    json!({"id": "scheduled", "receivedAt": "2026-05-31T09:00:00.000Z",
+                        "outcome": "accepted", "trigger": "scheduled", "detail": null,
+                        "status": "succeeded", "error": null}),
+                ],
+            );
+            Ok(())
+        },
+    );
+    steps.step(&format!("the user edits the task {Q}"), |world, c, _| {
+        open_tasks(world)?;
+        let id = text(&row(world, &c[0])?["id"]);
+        let environment_id = world.mc.environment_id.clone();
+        world.dispatch(
+            "scheduledTasks.edit",
+            json!({"environmentId": environment_id, "id": id}),
+        )?;
+        world.wait_for_with(
+            |w| editor(w)["editing"].as_bool() == Some(true),
+            |w| format!("the editor to open; the section is {}", show(&section(w))),
+        )
+    });
+    steps.step(
+        "its recent runs list, newest first, the skipped run, the failed run by hand and the run on its schedule, each with its time",
+        |world, _, _| {
+            let wanted = [
+                ("skip", "Skipped", "Busy", "2026-06-01T09:00:00.000Z"),
+                ("manual", "Run now", "Failed", "2026-05-31T14:30:00.000Z"),
+                ("scheduled", "On schedule", "Succeeded", "2026-05-31T09:00:00.000Z"),
+            ];
+            crate::surface::scheduled_tasks_page(world)?;
+            let brick = crate::brick::shown(world)?;
+            world.wait_for_with(
+                |w| {
+                    let mut above = f64::MIN;
+                    wanted.iter().all(|(id, title, status, at)| {
+                        let Some(run) = brick.find(w, &format!("run:{id}")).ok().flatten() else {
+                            return false;
+                        };
+                        let says = |name: &str, wanted: &str| {
+                            brick
+                                .find_under(w, run, name)
+                                .ok()
+                                .flatten()
+                                .is_some_and(|label| {
+                                    brick.flag(w, label, "visible")
+                                        && brick.text_of(w, label, "text") == wanted
+                                })
+                        };
+                        let y: f64 = brick.text_of(w, run, "y").parse().unwrap_or(f64::MIN);
+                        let below = y > above;
+                        above = y;
+                        brick.flag(w, run, "visible")
+                            && below
+                            && says("runTitle", title)
+                            && says("runStatus", status)
+                            && says("runWhen", &local_run_at(at))
+                    })
+                },
+                |w| {
+                    format!(
+                        "the editor to list the runs; its history is {}",
+                        show(&editor(w)["history"])
+                    )
+                },
+            )
+        },
+    );
+    steps.step(
+        r#"the (skipped|failed) run says "([^"]*)""#,
+        |world, c, _| {
+            let id = if c[0] == "skipped" { "skip" } else { "manual" };
+            let why = c[1].clone();
+            crate::surface::scheduled_tasks_page(world)?;
+            let brick = crate::brick::shown(world)?;
+            world.wait_for_with(
+                |w| {
+                    brick
+                        .find(w, &format!("run:{id}"))
+                        .ok()
+                        .flatten()
+                        .and_then(|run| brick.find_under(w, run, "runDetail").ok().flatten())
+                        .is_some_and(|label| {
+                            brick.flag(w, label, "visible")
+                                && brick.text_of(w, label, "text") == why
+                        })
+                },
+                |w| {
+                    format!(
+                        "the {id} run to say {why:?}; the editor's history is {}",
+                        show(&editor(w)["history"])
+                    )
+                },
+            )
+        },
+    );
     steps.step("each task shows its prompt", |world, _, _| {
         for title in ["Nightly build", "Check Sentry"] {
             let shown = row(world, title)?;

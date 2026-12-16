@@ -438,6 +438,15 @@ Feature: Scheduled tasks
     When those due intervals elapse
     Then at most one occurrence of that task sits queued in the thread while its next scheduled run time keeps advancing
     And manual "Run now" triggers, webhooks and fresh-thread scheduled tasks are unaffected
+
+  # HAL-C2 #2790: a task's log (scheduledTasks.listWebhookDeliveries) held only webhook
+  # requests and timed runs it skipped, so a client showing it could not show what ran.
+  @mc
+  Scenario: A task's log keeps the runs it made beside the runs it skipped
+    Given a recurring scheduled task is bound to an existing thread whose active run stays busy across three due intervals
+    When those due intervals elapse
+    And the task is run by hand
+    Then the task's log lists, newest first, the run by hand, the two skipped runs as busy and the run on its schedule
   # Upstream #34801: updating a scheduled task ignored changes to freshSession.
   @backlog @mc
   Scenario: Updating a scheduled task applies changes to freshSession

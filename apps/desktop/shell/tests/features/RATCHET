@@ -2351,6 +2351,7 @@ settings/scheduled-tasks.feature: The next run is said relative to now [2 days a
 settings/scheduled-tasks.feature: The next run is said relative to now [3 hours away, in 3h]
 settings/scheduled-tasks.feature: The next run is said relative to now [45 seconds away, in under a minute]
 settings/scheduled-tasks.feature: The next run turns at its moment with no tick in between
+settings/scheduled-tasks.feature: The task editor lists the task's recent runs and the runs it skipped
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
 settings/scopes-and-inheritance.feature: A device preference is saved on this device only
