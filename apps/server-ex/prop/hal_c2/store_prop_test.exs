@@ -1,7 +1,8 @@
 defmodule HalC2.StorePropTest do
   @moduledoc """
   `HalC2.Store` against a model of the event log: a list of events per stream, the
-  snapshots, sidebar rows, indexed messages and meta values last put (and not deleted),
+  snapshots, sidebar rows, indexed messages and meta values last put (and not deleted;
+  a batch of meta changes lands whole or, when one cannot be written, not at all),
   the store's id,
   and the next `seq`. Commands append batches (some of which fail and must leave no
   trace), read streams back in every way the MC reads them, put the derived rows,
@@ -84,6 +85,9 @@ defmodule HalC2.StorePropTest do
           [batches(state), oneof([:first, :last]), stream_id()]}},
         {2, {:call, __MODULE__, :put_meta, [meta_key(), utf8()]}},
         {1, {:call, __MODULE__, :delete_meta, [meta_key()]}},
+        {1,
+         {:call, __MODULE__, :change_metas,
+          [resize(4, list({meta_key(), oneof([utf8(), nil])})), oneof([:none, :first, :last])]}},
         {1, {:call, __MODULE__, :meta, [meta_key()]}},
         {1, {:call, __MODULE__, :metas, [oneof(["k", "p.", "p", "p.\u{10FFFF}"])]}},
         {2, {:call, __MODULE__, :stream_tail, [stream_id()]}},
@@ -400,6 +404,17 @@ defmodule HalC2.StorePropTest do
   def next_state(state, _result, {:call, _, :delete_meta, [key]}),
     do: %{state | meta: Map.delete(state.meta, key)}
 
+  # A batch with a change the store cannot write leaves no trace.
+  def next_state(state, _result, {:call, _, :change_metas, [changes, :none]}) do
+    meta =
+      Enum.reduce(changes, state.meta, fn
+        {key, nil}, meta -> Map.delete(meta, key)
+        {key, value}, meta -> Map.put(meta, key, value)
+      end)
+
+    %{state | meta: meta}
+  end
+
   def next_state(%{store_id: nil} = state, result, {:call, _, :store_id, []}),
     do: %{state | store_id: result}
 
@@ -503,6 +518,11 @@ defmodule HalC2.StorePropTest do
   def postcondition(state, {:call, _, :read?, []}, result), do: result == model_read?(state)
 
   def postcondition(state, {:call, _, :meta, [key]}, result), do: result == state.meta[key]
+
+  def postcondition(_state, {:call, _, :change_metas, [_, :none]}, result), do: result == :ok
+
+  def postcondition(_state, {:call, _, :change_metas, _}, result),
+    do: match?({:error, _}, result)
 
   def postcondition(state, {:call, _, :metas, [prefix]}, result),
     do: result == Map.filter(state.meta, fn {key, _} -> String.starts_with?(key, prefix) end)
@@ -789,6 +809,21 @@ defmodule HalC2.StorePropTest do
   def put_meta(key, value), do: Store.put_meta(key, value)
   def meta(key), do: Store.meta(Store.home_path(), key)
   def delete_meta(key), do: Store.delete_meta(key)
+
+  # `where` puts a change the store cannot write (a value that is no text) first or
+  # last in the batch, or nowhere.
+  def change_metas(changes, where) do
+    bad = {"bad", {:not_text}}
+
+    Store.change_metas(
+      case where do
+        :none -> changes
+        :first -> [bad | changes]
+        :last -> changes ++ [bad]
+      end
+    )
+  end
+
   def metas(prefix), do: Store.metas(Store.home_path(), prefix)
   def stream_tail(id), do: Store.stream_tail(Store.home_path(), id)
   def streams_present(ids), do: Store.streams_present(Store.home_path(), ids)

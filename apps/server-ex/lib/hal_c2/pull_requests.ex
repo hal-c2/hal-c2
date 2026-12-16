@@ -20,7 +20,7 @@ defmodule HalC2.PullRequests do
   require Logger
 
   alias HalC2.GitHub.Limits
-  alias HalC2.PullRequests.{Branches, Forgejo, GitHub, Held, Hosts, Refreshes}
+  alias HalC2.PullRequests.{Branches, Forgejo, GitHub, Held, Hosts, Refreshes, ViewedMarks}
   alias HalC2.SourceControl.ChangeRequests
   alias HalC2.SourceControl.Cli
 
@@ -1197,15 +1197,35 @@ defmodule HalC2.PullRequests do
   def diff_file_contents(input),
     do: read(input, "diffFileContents", fn _project, ctx -> GitHub.file_contents(ctx, input) end)
 
+  # GitHub keeps a reader's viewed marks; for GitLab, which keeps none, this environment
+  # does (`HalC2.PullRequests.ViewedMarks`).
   def files_viewed(ref),
-    do: read(ref, "filesViewed", fn _project, ctx -> GitHub.files_viewed(ctx) end)
+    do:
+      read(
+        ref,
+        "filesViewed",
+        fn
+          %{kind: "gitlab"} = project, ctx -> ViewedMarks.files_viewed(project, ctx.number)
+          _project, ctx -> GitHub.files_viewed(ctx)
+        end,
+        ["github", "gitlab"]
+      )
 
   # Ticking a file says nothing about the pull request, so nobody is told to read again.
   def set_files_viewed(input),
     do:
-      read(input, "setFilesViewed", fn _project, ctx ->
-        GitHub.set_files_viewed(ctx, input["files"] || [])
-      end)
+      read(
+        input,
+        "setFilesViewed",
+        fn
+          %{kind: "gitlab"} = project, ctx ->
+            ViewedMarks.set_files_viewed(project, ctx.number, input["files"] || [])
+
+          _project, ctx ->
+            GitHub.set_files_viewed(ctx, input["files"] || [])
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc "`POST /api/pull-requests/diff`: a slice of the patch (`PullRequestDiffResult`)."
   def diff(input),

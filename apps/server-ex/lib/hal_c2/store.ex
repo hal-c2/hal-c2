@@ -447,6 +447,13 @@ defmodule HalC2.Store do
   def delete_meta(store \\ __MODULE__, key), do: write(store, {:delete_meta, key})
 
   @doc """
+  Puts and deletes `meta` entries in one transaction: `{key, value}` puts, `{key, nil}`
+  deletes. Every change lands, or `{:error, reason}` and none does.
+  """
+  def change_metas(store \\ __MODULE__, changes) when is_list(changes),
+    do: write(store, {:change_metas, changes})
+
+  @doc """
   Records a command's outcome under `key`, unless another outcome is there already:
   it replaces only `provisional`, the receipt its own commit carried (`append/4`).
   """
@@ -1291,6 +1298,13 @@ defmodule HalC2.Store do
     {:reply, :ok, state}
   end
 
+  def handle_call({:change_metas, changes}, _from, state) do
+    case begin_immediate(state.db) do
+      :ok -> {:reply, change_metas_in(state.db, changes), state}
+      {:error, _} = error -> {:reply, error, state}
+    end
+  end
+
   def handle_call({:put_meta, key, value}, _from, state) do
     :ok =
       exec(
@@ -1346,6 +1360,28 @@ defmodule HalC2.Store do
     end
   end
 
+  defp change_metas_in(db, changes) do
+    Enum.each(changes, fn {key, value} ->
+      hook(:change_meta, key)
+
+      :ok =
+        if value == nil,
+          do: exec(db, "DELETE FROM meta WHERE key = ?1", [key]),
+          else:
+            exec(
+              db,
+              "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+              [key, value]
+            )
+    end)
+
+    :ok = Sqlite3.execute(db, "COMMIT")
+  rescue
+    error ->
+      Sqlite3.execute(db, "ROLLBACK")
+      {:error, error}
+  end
+
   defp put_new_receipt(_db, nil), do: :ok
 
   defp put_new_receipt(db, {key, value}) do
@@ -1389,7 +1425,8 @@ defmodule HalC2.Store do
   end
 
   # Tests break a recording at a stage: `{module, function, args}`, called with
-  # the stage and the stream id, inside the append transaction.
+  # the stage and the stream id, inside the append transaction (or with
+  # `:change_meta` and the key, inside `change_metas/2`'s).
   defp hook(stage, stream_id) do
     case Application.get_env(:hal_c2, :store_hook) do
       {m, f, a} -> apply(m, f, a ++ [stage, stream_id])

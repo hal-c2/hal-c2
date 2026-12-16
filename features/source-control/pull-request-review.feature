@@ -358,69 +358,69 @@ Feature: Reviewing a pull request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
-  @backlog @mc
+  @mc
   Scenario: Hosts without viewed marks keep them in the environment
     Given a GitLab project with the open merge request 5
     When the user marks "src/cart.ts" viewed in merge request 5
     Then the environment keeps the mark with the revision it was made against
     And the file reads as viewed in HAL-C2
 
-  # Blocked: needs "Hosts without viewed marks keep them in the environment" first.
-  @backlog @blocked @mc
+  # GitLab leaves a path out when it does not answer the batch it was asked in.
+  @mc
   Scenario: A file missing from the host's answer is not treated as deleted
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     When the host answers without "src/cart.ts"
     Then the mark is kept
 
-  @backlog @mc
+  @mc
   Scenario: Viewed marks kept in the environment belong to one reader
     Given the user marked "src/cart.ts" viewed in a GitLab merge request as "alice"
     When the user signs in to the same host as "bob" and opens that merge request
     Then "src/cart.ts" does not read as viewed
     And "alice" still sees "src/cart.ts" as viewed when they sign in again
 
-  @backlog @mc
+  @mc
   Scenario: Viewed marks kept in the environment belong to one host
     Given the user marked "src/cart.ts" viewed in merge request 5 of "group/project" on gitlab.com
     When the user opens merge request 5 of "group/project" on a self-managed GitLab
     Then "src/cart.ts" does not read as viewed
 
-  @backlog @mc
+  @mc
   Scenario: A host that does not say who the reader is has one reader
     Given a host that does not say who the signed-in user is
     And the user marked "src/cart.ts" viewed in merge request 5
     When the user opens merge request 5 again
     Then "src/cart.ts" reads as viewed
 
-  @backlog @mc
+  @mc
   Scenario: Unmarking a file kept in the environment forgets it
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     When the user marks "src/cart.ts" not viewed
     Then the environment keeps no mark for "src/cart.ts"
     And the file is not reported as changed after the author pushes to it
 
-  @backlog @mc
+  @mc
   Scenario: Marking a file again replaces the version it was viewed at
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     And the author pushes a change to "src/cart.ts"
     When the user marks "src/cart.ts" viewed again
     Then the file is no longer reported as changed since it was viewed
 
-  @backlog @mc
+  @mc
   Scenario: A mark made when the host could not give the file's version stays cleared
     Given the host cannot say what version "src/cart.ts" is at
     When the user marks "src/cart.ts" viewed in a GitLab merge request
     Then "src/cart.ts" reads as viewed
     And "src/cart.ts" is not reported as changed when the host later gives a version for it
 
-  @backlog @mc
+  @mc
   Scenario: A file the merge request deletes can be marked viewed once
     Given the merge request deletes "src/legacy.ts"
     When the user marks "src/legacy.ts" viewed
     Then "src/legacy.ts" reads as viewed
     And "src/legacy.ts" is not reported as changed on later reads
 
-  @backlog @mc
+  @mc
   Scenario: Marking several files viewed on GitLab is all or nothing
     Given the user marks "a.ts", "b.ts" and "c.ts" viewed together in a GitLab merge request
     When the environment fails to store the mark for "c.ts"
@@ -2688,7 +2688,7 @@ Feature: Reviewing a pull request
     Then the marks of the first 500 files are returned
     And the answer says it was cut short
 
-  @backlog @mc
+  @mc
   Scenario: A viewed mark survives a host that cannot report file versions
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     And GitLab cannot say which version of "src/cart.ts" the head has
@@ -2696,19 +2696,20 @@ Feature: Reviewing a pull request
     Then "src/cart.ts" is still viewed
     And reading the marks does not fail
 
-  @backlog @mc
+  @mc
   Scenario: A file that changed again is flagged where marks are kept in the environment
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
+  # Left for the MC: it has no Bitbucket pull request provider to read a patch from yet.
   @backlog @mc
   Scenario: A run of viewed marks reads the host's file versions once
     Given a Bitbucket pull request that changes 40 files
     When the user marks 12 files viewed one after another
     Then the host is asked for the pull request's patch once for the whole run
 
-  @backlog @mc
+  @mc
   Scenario: A viewed mark cannot be saved while the environment's record is unreachable
     Given the environment cannot reach its record of viewed files
     When the user marks "src/cart.ts" viewed in a GitLab merge request
@@ -3146,6 +3147,8 @@ Feature: Reviewing a pull request
     When the user marks "src/cart.ts" viewed
     Then the next read of the diff comes without asking the host
 
+  # Left for the MC: it holds no file versions between reads yet; each read of the marks asks
+  # GitLab for the versions of the marked files, so there is nothing to bound.
   @backlog @mc
   Scenario: The environment remembers a bounded number of file versions per pull request
     Given pull request 42 has more than 1000 files the user marked viewed on a host that keeps none
@@ -3681,6 +3684,8 @@ Feature: Reviewing a pull request
 
   # Upstream #35114: marking a file Viewed sent the latest PR head SHA rather than the revision
   # actually drawn in the diff, hiding commits pushed right before the user clicked Viewed.
+  # Left for the MC: `pullRequests.setFilesViewed` carries no revision, so the MC cannot tell
+  # which commit the client drew; the contract needs one first.
   @backlog @mc @desktop
   Scenario: Marking a file Viewed records the revision currently drawn in the diff
     Given the user is reviewing a pull request diff drawn from commit A
@@ -3989,7 +3994,7 @@ Feature: Reviewing a pull request
 
     # Upstream #24151: on hosts whose viewed marks are tracked locally, re-ticking a file after a
     # new push left it falsely displayed as Viewed even though the underlying revision changed.
-    @backlog @desktop @mobile @mc
+    @desktop @mobile @mc @backlog-desktop @backlog-mobile
     Scenario: Re-ticking a viewed file after a new push reflects the latest commit state
       Given a pull request on a host with locally tracked viewed marks has "src/cart.ts" marked viewed
       When a new commit pushes changes to "src/cart.ts" and the user re-ticks it
