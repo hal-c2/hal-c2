@@ -27,4 +27,70 @@ defmodule HalC2.LogFileTest do
 
     assert File.read!(HalC2.LogFile.path()) =~ "log-file-test-marker"
   end
+
+  test "the file has no ANSI escape codes, whatever the console's colors" do
+    {:ok, %{formatter: original}} = :logger.get_handler_config(:default)
+    on_exit(fn -> :logger.update_handler_config(:default, :formatter, original) end)
+
+    :ok =
+      :logger.update_handler_config(
+        :default,
+        :formatter,
+        Logger.default_formatter(colors: [enabled: true])
+      )
+
+    assert :ok = HalC2.LogFile.install()
+
+    Logger.error("log-file-color-marker")
+    Logger.flush()
+    :logger_std_h.filesync(:hal_c2_log_file)
+
+    contents = File.read!(HalC2.LogFile.path())
+    assert contents =~ "log-file-color-marker"
+    refute contents =~ "\e["
+  end
+
+  describe "console quieting" do
+    setup do
+      {:ok, default} = :logger.get_handler_config(:default)
+      previous_env = System.get_env("HAL_C2_WAIT_FOR_HOME")
+
+      on_exit(fn ->
+        :logger.set_handler_config(:default, :level, default.level)
+
+        if previous_env,
+          do: System.put_env("HAL_C2_WAIT_FOR_HOME", previous_env),
+          else: System.delete_env("HAL_C2_WAIT_FOR_HOME")
+      end)
+
+      :ok = :logger.set_handler_config(:default, :level, :all)
+      previous_level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous_level) end)
+      :ok
+    end
+
+    test "under a unit the console takes warnings only; the file takes everything" do
+      System.put_env("HAL_C2_WAIT_FOR_HOME", "1")
+      assert :ok = HalC2.LogFile.install()
+
+      {:ok, %{level: console}} = :logger.get_handler_config(:default)
+      {:ok, %{level: file}} = :logger.get_handler_config(:hal_c2_log_file)
+      assert console == :warning
+      assert file == :all
+      assert :logger.compare_levels(:info, console) == :lt
+      assert :logger.compare_levels(:warning, console) != :lt
+
+      Logger.info("log-file-info-marker")
+      Logger.flush()
+      :logger_std_h.filesync(:hal_c2_log_file)
+      assert File.read!(HalC2.LogFile.path()) =~ "log-file-info-marker"
+    end
+
+    test "outside a unit the console is left as it was" do
+      System.delete_env("HAL_C2_WAIT_FOR_HOME")
+      assert :ok = HalC2.LogFile.install()
+      assert {:ok, %{level: :all}} = :logger.get_handler_config(:default)
+    end
+  end
 end

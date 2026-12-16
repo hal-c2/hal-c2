@@ -4,8 +4,9 @@ defmodule HalC2.LogFile do
   too), so an incident can be traced after its terminal is gone.
 
   An Erlang `:logger` file handler (`logger_std_h`) with the console's formatter does
-  the writing, and its own rotation bounds the disk: 4 files of 2 MB, 8 MB at most
-  (`server.log`, then `server.log.0` to `.2`, compressed as they rotate). The
+  the writing, and its own rotation bounds the disk: the live
+  `server.log` and 4 rotated (`server.log.0` to `.3`, compressed as they rotate), 5 files
+  of 2 MB, 10 MB at most. The
   console keeps its output.
 
   An installed MC's unit also sends stdout to `boot-service.log`, which is where the
@@ -60,11 +61,15 @@ defmodule HalC2.LogFile do
     end
   end
 
-  # The console handler's own formatter, so the two read alike.
+  # The console handler's own formatter, so the two read alike, with colors off: the
+  # console's `enabled` follows its terminal, and a file must never hold ANSI codes.
   defp console_formatter do
     case :logger.get_handler_config(:default) do
-      {:ok, %{formatter: formatter}} -> formatter
-      _ -> {Logger.Formatter, Logger.Formatter.new()}
+      {:ok, %{formatter: {Logger.Formatter, %{colors: colors} = formatter}}} ->
+        {Logger.Formatter, %{formatter | colors: Map.put(colors, :enabled, false)}}
+
+      _ ->
+        Logger.default_formatter(colors: [enabled: false])
     end
   end
 
