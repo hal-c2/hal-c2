@@ -1765,6 +1765,8 @@ export function createHost(options: HostOptions): Host {
       setMode: (next) => setMode(next),
       menu: (spec) => composer!.pick(spec),
       closeMenu: (title) => composer!.closeMenu(title),
+      // SelectOverlay's label room (Composer's `selectRows`).
+      textWidth: () => Math.max(8, popoverViewport().width - 6),
       ask: (spec) => ask.ask(spec),
       status: (text, kind) => store.setStatus(text, kind),
       copy: (text) => options.copyToClipboard?.(text) === true,

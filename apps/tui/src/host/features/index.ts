@@ -8,6 +8,7 @@ import { createArchiveFeature } from "./archive.ts";
 import { createContextFeature } from "./context.ts";
 import { createConversationFeature } from "./conversation.ts";
 import { createEditorFeature, type EditorOptions } from "./editor.ts";
+import { createIssueTrackerFeature } from "./issueTracker.ts";
 import { createKeysFeature } from "./keys.ts";
 import { createPlansFeature, type PlansOptions } from "./plans.ts";
 import { createReachFeature } from "./reach.ts";
@@ -56,6 +57,7 @@ export function createFeatures(
     createServerFeature(kit),
     createWorkspaceFeature(kit),
     createRepositoryFeature(kit),
+    createIssueTrackerFeature(kit),
     createAppearanceFeature(kit),
     createContextFeature(kit),
     createReachFeature(kit),

@@ -162,7 +162,9 @@ export function fakeFeatureClient(shell: FakeShellPort): {
   const client: TuiFeatureClient = {
     refreshVcsStatus: async () => status(),
     reviewDiff: async (_cwd, baseRef, ignoreWhitespace) =>
-      server.reviewDiffs.get(`${baseRef}:${ignoreWhitespace ? "no-whitespace" : "all"}`) ?? "",
+      server.reviewDiffs.get(
+        `${baseRef ?? "working-tree"}:${ignoreWhitespace ? "no-whitespace" : "all"}`,
+      ) ?? "",
     createRef: async (_cwd, refName) => {
       shell.setVcs({ ...status(), refName, isDefaultRef: false, hasUpstream: false } as never);
       return refName;

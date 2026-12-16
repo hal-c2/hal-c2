@@ -2121,7 +2121,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
-  step "the thread says the worktree could not be made, naming the branch and the path, without raw git output",
+  step "the thread says it could not make the worktree again, naming the branch and the path and how to retry, without raw git output",
        context do
     %{path: path, branch: branch} = context.lost
     item = await_error_item(World.thread_id(context, context.thread))
