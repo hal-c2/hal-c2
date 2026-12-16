@@ -317,6 +317,13 @@ Feature: Issue tracker
       Then the user is told "attic" is offline
 
     @tui
+    Scenario: The terminal reaches a queue on another machine when its own MC lacks the plugin
+      Given this machine is clustered with "studio", which is connected
+      And only "studio" runs the plugin "issue-tracker"
+      When the user opens the issue queue, which offers only "studio"
+      Then the queue lists #3 of "acme/web"
+
+    @tui
     Scenario: The terminal asks for a repository's queue to be prioritised
       When the user asks the queue to prioritise "acme/api"
       Then the prioritising agent is started on "acme/api"

@@ -587,6 +587,24 @@ step("the user is told applying failed with {string}", (ctx: TrackerWorld, why: 
   expect(ctx.tracker!.comments).toEqual([]);
 });
 
+// The plugin is a machine's own: the terminal's MC lacks it and the member runs it.
+step('only {string} runs the plugin "issue-tracker"', (ctx: TrackerWorld, label: string) => {
+  mc(ctx).pluginsOf = (environmentId) =>
+    environmentId === `env-${label}`
+      ? [{ id: "issue-tracker", enabled: true, status: "running" }]
+      : [];
+});
+
+// The command shows only because a member runs the plugin, and the picker leaves this machine out.
+step(
+  "the user opens the issue queue, which offers only {string}",
+  async (ctx: TrackerWorld, label: string) => {
+    await command(ctx, "Issue queue…");
+    expect(select(ctx).options.map((option) => option.label)).toEqual([label]);
+    await pick(ctx, label);
+  },
+);
+
 step("the user opens the issue queue of {string}", async (ctx: TrackerWorld, label: string) => {
   await command(ctx, "Issue queue…");
   // With a cluster the terminal first asks whose queue to read.

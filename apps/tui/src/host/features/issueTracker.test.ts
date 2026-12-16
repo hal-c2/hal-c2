@@ -18,12 +18,14 @@ function setup(
   tracker: unknown = {},
   answers: Record<string, unknown> = {},
   machines: unknown[] = [{ id: "local", label: "This machine", local: true, online: true }],
+  // Whether every online machine runs the plugin to begin with.
+  runs = true,
 ) {
   const calls: Array<{ method: string; input: unknown; environment?: string }> = [];
   const menus: Menu[] = [];
   const statuses: Array<{ text: string; kind: string | undefined }> = [];
   const pending: Array<Promise<unknown>> = [];
-  let publish: (plugins: unknown[]) => void = () => {};
+  const publishers = new Map<string, (plugins: unknown[]) => void>();
   const topic = new Set<(value: unknown) => void>();
   let topicValue: unknown = null;
   let changed = 0;
@@ -43,9 +45,10 @@ function setup(
         if (failWith) throw failWith;
         return payload.method === "tracker" ? tracker : (answers[payload.method] ?? {});
       },
-      subscribePlugins: (onPlugins: (plugins: unknown[]) => void) => {
-        publish = onPlugins;
-        return () => {};
+      // One list per machine ("" is the one the terminal is connected to).
+      subscribePlugins: (onPlugins: (plugins: unknown[]) => void, environment?: string) => {
+        publishers.set(environment ?? "", onPlugins);
+        return () => publishers.delete(environment ?? "");
       },
       // Like the MC: the topic's last value at once, then each new one.
       subscribePluginTopic: (
@@ -60,7 +63,10 @@ function setup(
         return () => topic.delete(onValue);
       },
     },
-    machines: { read: async () => machines },
+    machines: {
+      read: async () => machines,
+      follow: (onChange: (list: unknown[]) => void) => (onChange(machines), () => {}),
+    },
     menu: (spec: Menu) => menus.push(spec),
     textWidth: () => 40,
     status: (text: string, kind?: string) => statuses.push({ text, kind }),
@@ -68,13 +74,16 @@ function setup(
     commandsChanged: () => changed++,
   } as unknown as FeatureKit;
   const feature = createIssueTrackerFeature(kit);
+  if (runs)
+    for (const [, publish] of publishers)
+      publish([{ id: "issue-tracker", enabled: true, status: "running" }]);
   return {
     feature,
     calls,
     menus,
     statuses,
     settled: () => Promise.allSettled(pending),
-    publish: (plugins: unknown[]) => publish(plugins),
+    publish: (plugins: unknown[], environment = "") => publishers.get(environment)?.(plugins),
     changed: () => changed,
     fail: (error: Error) => (failWith = error),
     publishTracker: (value: unknown) => {
@@ -95,14 +104,14 @@ const ids = (world: ReturnType<typeof setup>) =>
 
 describe("the Issue queue command follows the plugin", () => {
   it("is absent until the MC runs the plugin", () => {
-    const world = setup();
+    const world = setup({}, {}, undefined, false);
     expect(ids(world)).toEqual([]);
     world.publish([{ id: "code-review", enabled: true, status: "running" }]);
     expect(ids(world)).toEqual([]);
   });
 
   it("appears when the plugin joins and goes when it stops or is turned off", () => {
-    const world = setup();
+    const world = setup({}, {}, undefined, false);
     world.publish([tracker()]);
     expect(ids(world)).toEqual(["issues.queue"]);
     expect(world.changed()).toBe(1);
@@ -400,6 +409,29 @@ describe("the queue of a machine in the cluster", () => {
       text: "Laptop is offline; its issue queue cannot be read.",
       kind: "error",
     });
+  });
+
+  it("lists only the machines that run the plugin, and offers the command if any does", async () => {
+    const world = setup(snapshot, {}, cluster, false);
+    expect(ids(world)).toEqual([]);
+    world.publish([], "");
+    world.publish([tracker()], "env-b");
+    expect(ids(world)).toEqual(["issues.queue"]);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    // The machine without it is left out; the offline one cannot say, so it stays and says so.
+    expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
+      "Build box",
+      "Laptop",
+    ]);
+  });
+
+  it("says so when no machine runs the plugin", async () => {
+    const world = setup(snapshot, {}, cluster, false);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    expect(world.menus).toEqual([]);
+    expect(world.statuses.at(-1)?.text).toBe("No machine runs the issue tracker plugin.");
   });
 
   it("asks nothing of the user with one machine", async () => {
