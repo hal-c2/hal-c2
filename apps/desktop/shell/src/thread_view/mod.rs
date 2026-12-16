@@ -21,6 +21,7 @@ pub mod pull_request_links;
 pub mod pull_request_review;
 pub mod pull_requests;
 pub mod rows;
+pub mod run_stop;
 pub mod summary;
 pub mod thread_diff;
 pub mod time;

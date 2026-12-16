@@ -793,13 +793,15 @@ defmodule HalC2.Subprocess.OrphansTest do
 
   test "a program that ends takes its record with it" do
     tracker = boot(:mc)
+    # The tracker's own DOWN, not the test's: nothing orders the two (#460).
+    :erlang.trace(tracker, true, [:receive])
     {:ok, sub} = Subprocess.start(["sh", "-c", @echo])
-    ref = Process.monitor(sub.proc.pid)
+    proc = sub.proc.pid
     assert [_record] = File.ls!(Orphans.dir())
 
     assert {:ok, 0} = Subprocess.stop(sub)
-    assert_receive {:DOWN, ^ref, :process, _, _}
-    # Its own DOWN is in the tracker's mailbox by now; a call is answered after it.
+    assert_receive {:trace, ^tracker, :receive, {:DOWN, _, :process, ^proc, _}}
+    # The DOWN is in the tracker's mailbox; a call is answered after it.
     :sys.get_state(tracker)
     assert File.ls!(Orphans.dir()) == []
   end

@@ -52,6 +52,21 @@ defmodule HalC2.ProjectFile do
   end
 
   @doc """
+  The checkout's file as a map, read as lenient JSON (comments, trailing commas) and
+  otherwise as it is, with no check of its settings: `{:ok, file}`, or `:error` when
+  there is no file, it cannot be read or it is not an object. For readers that take one
+  setting and fall back on their own default; `parse/1` is the whole-file check.
+  """
+  def load(root) do
+    with {:ok, text} <- read(root),
+         {:ok, %{} = file} <- HalC2.Claude.Skills.decode_lenient(text) do
+      {:ok, file}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
   The file's contents, read as the clients read it (`packages/contracts`
   `HalC2ProjectFile`, the desktop's `ProjectFile.cpp`): JSON that may carry comments and
   trailing commas, whose scripts get trimmed names and commands. A file that does not

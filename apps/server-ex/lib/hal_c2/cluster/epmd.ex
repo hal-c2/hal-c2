@@ -40,7 +40,7 @@ defmodule HalC2.Cluster.Epmd do
   def listen_port, do: :persistent_term.get(@port, 0)
 
   @doc false
-  def put_listen_port(port), do: :persistent_term.put(@port, port)
+  def put_listen_port(port), do: HalC2.PersistentTerm.put(@port, port)
 
   @doc "Reaches the MC named after `host` at `ip` and `port` from now on."
   def put(host, ip, port), do: :ets.insert(@table, {{:address, host}, {ip, port}})

@@ -446,13 +446,25 @@ defmodule HalC2.Projection.ShellTest do
     assert shell["pullRequestsOmitted"] == 1
   end
 
+  @link %{"host" => "github.com", "repository" => "a/b", "number" => 1}
+
   test "a link that is not an object is left out of the row, which points at the thread" do
     shell =
       Shell.thread_shell(
-        state([{"thread", Map.put(@thread, "pullRequests", [%{"url" => "u"}, "unreadable"])}])
+        state([{"thread", Map.put(@thread, "pullRequests", [@link, "unreadable"])}])
       )
 
-    assert shell["pullRequests"] == [%{"url" => "u"}]
+    assert shell["pullRequests"] == [@link]
+    assert shell["pullRequestsOmitted"] == 1
+  end
+
+  test "a link missing a field readers need is left out of the row, which points at the thread" do
+    broken = Map.delete(@link, "repository")
+
+    shell =
+      Shell.thread_shell(state([{"thread", Map.put(@thread, "pullRequests", [broken, @link])}]))
+
+    assert shell["pullRequests"] == [@link]
     assert shell["pullRequestsOmitted"] == 1
   end
 

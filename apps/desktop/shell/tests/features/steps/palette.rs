@@ -883,12 +883,15 @@ pub fn register(steps: &mut Steps) {
     });
 
     // Choosing entries.
-    steps.step(&format!("the command palette lists {Q}"), |world, c, _| {
-        open(world)?;
-        let row = index_of(world, &c[0], "")?;
-        expect!(row.is_some(), "{}", describe(world));
-        Ok(())
-    });
+    steps.step(
+        &format!("the command palette (lists|does not list) {Q}"),
+        |world, c, _| {
+            open(world)?;
+            let row = index_of(world, &c[1], "")?;
+            expect!(row.is_some() == (c[0] == "lists"), "{}", describe(world));
+            Ok(())
+        },
+    );
     steps.step(
         &format!("the user moves the highlight to {Q} and presses Enter"),
         |world, c, _| {

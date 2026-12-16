@@ -206,7 +206,7 @@ defmodule HalC2.Subprocess.Orphans do
               "not starting programs: an agent scope was left running: #{inspect(reason)}"
             )
 
-        :persistent_term.put(__MODULE__, {:unavailable, mark})
+        HalC2.PersistentTerm.put(__MODULE__, {:unavailable, mark})
     end
 
     :ok
@@ -313,7 +313,7 @@ defmodule HalC2.Subprocess.Orphans do
   defp untracked do
     if Application.get_env(:hal_c2, :start_mc, false) and
          not :persistent_term.get({__MODULE__, :untracked}, false) do
-      :persistent_term.put({__MODULE__, :untracked}, true)
+      HalC2.PersistentTerm.put({__MODULE__, :untracked}, true)
       Logger.warning("programs are not tracked: #{inspect(__MODULE__)} is not running")
     end
 
@@ -438,7 +438,7 @@ defmodule HalC2.Subprocess.Orphans do
                 ""
 
               id ->
-                :persistent_term.put({__MODULE__, :boot_id}, id)
+                HalC2.PersistentTerm.put({__MODULE__, :boot_id}, id)
                 id
             end
 
@@ -610,7 +610,7 @@ defmodule HalC2.Subprocess.Orphans do
     cond do
       :persistent_term.get(__MODULE__, nil) == {:unavailable, :scope_unmarked} -> :ok
       mark == nil -> :persistent_term.erase(__MODULE__)
-      true -> :persistent_term.put(__MODULE__, mark)
+      true -> HalC2.PersistentTerm.put(__MODULE__, mark)
     end
   end
 
@@ -802,6 +802,46 @@ defmodule HalC2.Subprocess.Orphans do
     if killed != [],
       do: Logger.warning("killed #{length(killed)} programs an earlier MC left running")
   end
+
+  @doc """
+  Kills program `os_pid`, which this MC runs, as a boot kills one an earlier MC left
+  (`reap_record/2`): its process group with SIGKILL, then what carries its mark. For
+  the user's Force stop (`HalC2.Subprocess.kill_thread/2`). `:killed`, `:gone`, or
+  `:kept` for one that could not be proven gone.
+  """
+  # Reads only a record file `record/6` wrote under `dir/0`, named from an integer OS pid.
+  # sobelow_skip ["Traversal.FileModule"]
+  def kill_program(os_pid) when is_integer(os_pid) and os_pid > 1 do
+    record =
+      with [path | _] <- Path.wildcard(Path.join(dir(), "#{os_pid}-*.json")),
+           {:ok, text} <- File.read(path),
+           {:ok, %{"started" => started} = record} <- JSON.decode(text) do
+        {path, started, record["mark"]}
+      else
+        _ -> nil
+      end
+
+    case {process_result(os_pid), record} do
+      {{:ok, {_state, started, group}}, {path, started, mark}} ->
+        kill(path, os_pid, started, group == os_pid, mark)
+
+      # Not recorded (tracking off): the program and its group, nothing it marked.
+      {{:ok, {_state, started, group}}, _} ->
+        send_kill(os_pid, started, group == os_pid)
+        if await_left(os_pid, started), do: :killed, else: :kept
+
+      {:unknown, _} ->
+        :kept
+
+      {_gone, {path, started, mark}} ->
+        sweep(path, :any, mark, started)
+
+      {_gone, nil} ->
+        :gone
+    end
+  end
+
+  def kill_program(_os_pid), do: :gone
 
   @doc false
   # `-KILL`, not `-s KILL`: the one-dash form is the one both GNU and BSD `kill`

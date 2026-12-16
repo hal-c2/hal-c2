@@ -10,7 +10,8 @@ import HalC2.Shell
 // stacks on top of its prompt: the pending approval (one at a time, with its position), the
 // agent's question, the proposed plan once the turn is over (with its other
 // actions: a new thread, copy, download, save to the workspace), and the queued
-// follow-ups with the task results waiting behind them. Rendered from
+// follow-ups with the task results waiting behind them, and Resume once the
+// user stopped the turn. Rendered from
 // Shell.state.turn (ComposerController) for the thread the composer shows;
 // every answer is a composer.* action the shell sends to the MC.
 Item {
@@ -43,6 +44,10 @@ Item {
     readonly property bool queueBusy: shown && turn.queueBusy === true
     // Why the queued messages cannot be edited now (an open question), else "".
     readonly property string queueEditBlocked: shown ? turn.queueEditBlocked ?? "" : ""
+    // The stopped run Resume continues, else "", and whether the MC has yet
+    // to answer one.
+    readonly property string resumable: shown ? turn.resumable ?? "" : ""
+    readonly property bool resuming: shown && turn.resuming === true
     property int approvalIndex: 0
     readonly property var approval: approvals.length > 0 ? approvals[Math.min(approvalIndex, approvals.length - 1)] : null
     readonly property var question: questions.length > 0 ? questions[0] : null
@@ -75,7 +80,7 @@ Item {
 
     // Whether the turn waits on anything. The height follows this and not
     // `visible`, which a host may bind to more than this.
-    readonly property bool pending: approval !== null || question !== null || plan !== null || tasks !== null || queue.length > 0 || waiting.length > 0 || outbox.length > 0
+    readonly property bool pending: approval !== null || question !== null || plan !== null || tasks !== null || queue.length > 0 || waiting.length > 0 || outbox.length > 0 || resumable.length > 0
 
     visible: pending
     implicitHeight: pending ? column.implicitHeight + 8 : 0
@@ -1338,6 +1343,45 @@ Item {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // The user stopped the turn: Resume continues it (the MC sends the
+        // request again, or says why it cannot), and leaves the draft alone.
+        ShellCard {
+            objectName: "resumeCard"
+            visible: requests.resumable.length > 0
+            Layout.fillWidth: true
+            implicitHeight: 32
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: Theme.space.sm
+                spacing: Theme.space.sm
+
+                ShellIcon {
+                    name: "pause"
+                    size: 13
+                    color: requests.muted
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: qsTr("You stopped this turn.")
+                    color: requests.foreground
+                    font.family: requests.uiFont
+                    font.pixelSize: Theme.type.meta.size
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                }
+                ShellButton {
+                    objectName: "turnResume"
+                    implicitHeight: 24
+                    subtle: true
+                    text: requests.resuming ? qsTr("Resuming…") : qsTr("Resume")
+                    enabled: !requests.resuming
+                    onClicked: Shell.dispatch("composer.resume", {})
                 }
             }
         }

@@ -2569,7 +2569,7 @@ defmodule HalC2.Plugins do
         case :persistent_term.get(key, nil) do
           nil ->
             result = compile_now(file)
-            with {:ok, modules} <- result, do: :persistent_term.put(key, modules)
+            with {:ok, modules} <- result, do: HalC2.PersistentTerm.put(key, modules)
             result
 
           modules ->

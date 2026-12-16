@@ -290,6 +290,57 @@ impl Composer {
         true
     }
 
+    /// The thread's latest run when the user stopped it and nothing runs
+    /// now: the run Resume continues. A run a steer replaced is not one.
+    pub(super) fn resumable_run(&self, engine: &Engine) -> Option<String> {
+        if !self.draft_id.is_empty() {
+            return None;
+        }
+        let thread = thread_of(engine, &self.thread)?;
+        if thread.active_run_id.is_some() {
+            return None;
+        }
+        let latest = thread.latest_run_id?;
+        self.read_timeline(engine, |t| {
+            let run = t.entities("run").get(&latest)?;
+            (field(run, "status") == "interrupted" && field(run, "steeredByRunId").is_empty())
+                .then_some(latest)
+        })
+    }
+
+    /// Resume: the MC sends the stopped run's request again when its
+    /// provider never accepted it, and otherwise refuses with why, which
+    /// the user is told. The draft stays as it is. One Resume at a time per
+    /// thread (`turn.resuming`).
+    pub(super) fn resume(&mut self, engine: &Engine) -> bool {
+        let Some(thread) = thread_of(engine, &self.thread) else {
+            return false;
+        };
+        let Some(run_id) = self.resumable_run(engine) else {
+            return true;
+        };
+        let key = self.thread.clone();
+        if !self.resuming.insert(key.clone()) {
+            return true;
+        }
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            json!({"type": "message.dispatch", "createdBy": "user", "creationSource": "web",
+                   "threadId": thread.id, "messageId": uuid(), "text": "", "attachments": [],
+                   "manualContinuationOfRunId": run_id,
+                   "dispatchMode": {"type": "start_immediately"}}),
+            back(&self.me, move |c, engine, result| {
+                c.resuming.remove(&key);
+                if let Err(error) = result {
+                    toast_error(engine, "Failed to resume the turn.", &error.message);
+                }
+                c.publish(engine);
+            }),
+        );
+        self.publish(engine);
+        true
+    }
+
     /// A refused-host notice's Allow (`item_id`): the thread's MC adds the
     /// host to the project's allowed hosts, from the thread's next turn.
     pub(super) fn allow_sandbox_host(&mut self, engine: &Engine, item_id: &str) -> bool {
