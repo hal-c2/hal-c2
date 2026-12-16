@@ -10,13 +10,19 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   alias HalC2.Steps.Plugins.Fixtures
 
   # As a flow runs a plugin's node (`HalC2.Flows.NodeTypes.run/4`), once the host has the
-  # receipt of the sandbox's first boot: the sandbox sends it from the boot it runs before
-  # any message, so its answer to `:sys` comes after, and the host's after it handled it.
+  # receipt of the sandbox's first boot.
   defp run(type) do
     [id | _] = String.split(type, ".")
+    first_boot(id)
+    HalC2.Plugins.run_node(type, %{"a" => 1}, %{"b" => 1}, %{})
+  end
+
+  # Once the host has the receipt of plugin `id`'s sandbox's first boot (`{:sandbox_down, ...}`
+  # on a machine that refuses it): the sandbox sends it from the boot it runs before any
+  # message, so its answer to `:sys` comes after, and the host's after it handled it.
+  defp first_boot(id) do
     :sys.get_state({:via, Registry, {HalC2.Plugins.Sandbox.Registry, id}})
     :sys.get_state(HalC2.Plugins)
-    HalC2.Plugins.run_node(type, %{"a" => 1}, %{"b" => 1}, %{})
   end
 
   step "{string} is marked as unable to start its sandbox, saying the machine's AppArmor blocks user namespaces",
@@ -76,8 +82,10 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   end
 
   # The same bwrap now hands its arguments to the real one: the refusal the MC kept
-  # must be asked again for the plugin to run.
+  # must be asked again for the plugin to run. The machine is fixed after the plugin's
+  # sandbox was refused, not while its first boot is still asking bwrap.
   step "the user lets bubblewrap create user namespaces on this machine", context do
+    first_boot(context.plugin)
     real = System.find_executable("bwrap") || flunk("this machine has no bubblewrap")
     File.write!(context.fake_bwrap, "#!/bin/sh\nexec '#{real}' \"$@\"\n")
     context
