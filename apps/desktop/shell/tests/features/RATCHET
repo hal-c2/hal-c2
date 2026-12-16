@@ -2331,6 +2331,7 @@ settings/scheduled-tasks.feature: A task's schedule is described in words [at 09
 settings/scheduled-tasks.feature: A task's schedule is described in words [at 18:30 on Saturday and Sunday, Sun, Sat at 18:30]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 15 minutes, Every 15 min]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 90 seconds, Every 90 sec]
+settings/scheduled-tasks.feature: A webhook task's editor shows its URL to copy
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
@@ -2355,6 +2356,7 @@ settings/scheduled-tasks.feature: The next run turns at its moment with no tick 
 settings/scheduled-tasks.feature: The task editor lists the task's recent runs and the runs it skipped
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
+settings/scheduled-tasks.feature: The user rotates a webhook task's URL after a confirmation
 settings/scopes-and-inheritance.feature: A device preference is saved on this device only
 settings/scopes-and-inheritance.feature: A model missing on one environment cannot be applied to all of them
 settings/scopes-and-inheritance.feature: A project change is saved as an override for that project

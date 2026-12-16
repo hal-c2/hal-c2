@@ -582,6 +582,7 @@ settings/scheduled-tasks.feature: A task resumed whose flow cannot start says wh
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a new worktree, a fresh worktree from the base]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [a specific checkout, the chosen checkout path]
 settings/scheduled-tasks.feature: A task runs in the workspace the user chose [the project checkout, the project root]
+settings/scheduled-tasks.feature: A webhook task's editor shows its URL to copy
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that uses a specific checkout with no path, Checkout path is required]
@@ -597,6 +598,7 @@ settings/scheduled-tasks.feature: The list follows the settings scope
 settings/scheduled-tasks.feature: The task editor lists the task's recent runs and the runs it skipped
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
+settings/scheduled-tasks.feature: The user rotates a webhook task's URL after a confirmation
 settings/storage.feature: A machine too old for storage cleanup asks to be updated
 settings/storage.feature: Blanking the temporary files folder goes back to the default
 settings/storage.feature: Delete now runs the cleanup rules at once and says what happened

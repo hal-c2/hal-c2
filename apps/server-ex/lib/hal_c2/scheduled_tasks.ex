@@ -557,10 +557,15 @@ defmodule HalC2.ScheduledTasks do
   @doc "A webhook task's URL path, `/hooks/scheduled-tasks/<id>/<token>`."
   def webhook_url(%{"id" => id}), do: with_webhook(id, fn -> url_answer(id) end)
 
-  @doc "Gives a webhook task a new URL; the old one stops working at once."
+  @doc """
+  Gives a webhook task a new URL; the old one stops working at once. Watchers are
+  told, with the view they hold (it never carries the URL), so a client showing
+  the old URL reads the new one.
+  """
   def rotate_webhook_token(%{"id" => id}) do
     with_webhook(id, fn ->
       put_webhook_secrets(id, nil, :rotate)
+      GenServer.call(__MODULE__, :tell)
       url_answer(id)
     end)
   end
@@ -1212,6 +1217,11 @@ defmodule HalC2.ScheduledTasks do
   end
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
+
+  def handle_call(:tell, _from, state) do
+    tell(state)
+    {:reply, :ok, state}
+  end
 
   def handle_call(:flow_tasks, _from, state),
     do: {:reply, state |> sorted() |> Enum.filter(& &1["flow"]), state}

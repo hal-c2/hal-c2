@@ -1036,6 +1036,7 @@ export function createHost(options: HostOptions): Host {
     restingMode,
     pane: () => ({ width: layout.chatWidth, rows: layout.panesRows }),
     copyToClipboard: options.copyToClipboard,
+    ...(options.origin ? { origin: options.origin } : {}),
     now: () => Date.parse(now()),
     publish: (next) => state.set("settingsSection", next),
     openChanged: () => publishLayout(),

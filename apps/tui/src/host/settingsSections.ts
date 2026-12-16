@@ -82,6 +82,8 @@ export interface SectionHost {
   /** Move the selection to a row (a page that opened on something new). */
   readonly select: (rowId: string) => void;
   readonly copyToClipboard: (text: string) => boolean;
+  /** The address this terminal reached its MC at, when known. */
+  readonly origin?: string;
   readonly now: () => number;
   readonly store: Store;
 }
@@ -271,6 +273,7 @@ export function createSettingsSections(ctx: {
   /** The conversation pane's size: the page fills it. */
   readonly pane: () => { readonly width: number; readonly rows: number };
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
+  readonly origin?: string;
   readonly now: () => number;
   readonly publish: (state: TuiSettingsSectionState) => void;
   /** A page opened or closed: the layout hides the detail panel under it. */
@@ -394,6 +397,7 @@ export function createSettingsSections(ctx: {
       if (current?.id === id) publish();
     },
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
+    ...(ctx.origin ? { origin: ctx.origin } : {}),
     now: ctx.now,
   });
 
