@@ -179,6 +179,45 @@ defmodule HalC2.PluginsTurnHooksTest do
     assert String.ends_with?(text, "end")
   end
 
+  # hal-c2#1754: a long structured input was its JSON's last 4,000 characters, no JSON.
+  test "a plugin can read a long structured input: its long strings keep their start" do
+    heard = fn input -> Orchestration.TurnWriter.observed_item(%{"input" => input}) end
+    prompt = "Review the parser\n" <> String.duplicate("é and \"quotes\" ", 1_000)
+    input = %{"title" => "Parser review", "prompt" => prompt, "n" => 3, "to" => ["a", "b"]}
+
+    assert %{"input" => json, "inputCut" => true} = heard.(input)
+    assert String.length(json) <= 4_000
+
+    assert {:ok, %{"title" => "Parser review", "n" => 3, "to" => ["a", "b"]} = read} =
+             JSON.decode(json)
+
+    assert String.ends_with?(read["prompt"], "…")
+    assert String.starts_with?(prompt, String.trim_trailing(read["prompt"], "…"))
+    # It keeps all of the start that fits.
+    assert String.length(json) > 3_900
+
+    # Two long strings share what fits.
+    json = heard.(%{"a" => prompt, "b" => prompt})["input"]
+    assert String.length(json) in 3_900..4_000
+    assert %{"a" => same, "b" => same} = JSON.decode!(json)
+
+    short = %{"title" => "Parser review", "prompt" => "Look"}
+    assert %{"input" => whole, "inputCut" => false} = heard.(short)
+    assert whole == JSON.encode!(short)
+
+    # A command keeps its end, and says it was cut.
+    command = "cat > a.py <<'EOF'\n" <> String.duplicate("x = 1\n", 700) <> "EOF\npytest -q"
+    assert %{"input" => cut, "inputCut" => true} = heard.(command)
+    assert String.length(cut) == 4_000 and String.ends_with?(cut, "pytest -q")
+    assert %{"input" => "ls", "inputCut" => false} = heard.("ls")
+
+    # Keys alone past the bound: its JSON's start, still said to be cut.
+    keys = Map.new(1..1_000, &{"key#{&1}", &1})
+    assert %{"input" => start, "inputCut" => true} = heard.(keys)
+    assert String.length(start) == 4_000
+    assert String.starts_with?(JSON.encode!(keys), start)
+  end
+
   test "a plugin not granted turns:observe hears nothing of a turn", %{thread_id: thread_id} do
     grant(%{"listener" => ["turns:observe"], "deaf" => []})
     feed("listener")

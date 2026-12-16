@@ -501,20 +501,29 @@ defmodule HalC2.Orchestration.TurnWriter do
   name for the tool, where it has one), `"title", "status"` (`"completed"`, `"failed"`,
   `"interrupted"` or `"cancelled"` once it ended), `"input", "output", "text"` (an
   assistant message's), `"exitCode", "path"`, `"ordinal"` (its place in the thread,
-  given as it started), the input, output and text cut to their last
-  #{@observed_chars} characters, a value that is not text as its JSON. A file
-  edit's output is its diff (`diffStr`), and a web call's input what it searched for or
-  fetched (`patterns`); its result is heard as the call ends (`finish_item/5`), and not
-  kept for history.
+  given as it started), and `"inputCut"`, whether the input was cut. A value that is
+  not text is heard as its JSON. The output and text are cut to their last
+  #{@observed_chars} characters, and so is an input that is text, such as a command. A
+  structured input stays JSON a plugin can parse, of at most #{@observed_chars}
+  characters: one longer keeps every key and every value that is not text, and cuts its
+  strings to the same most characters that fits, each cut one ending in `…`, so short
+  values stay whole and long ones keep their start. Only one whose keys and other values
+  alone pass that is heard as its JSON's first #{@observed_chars} characters, which do not
+  parse. A file edit's output is its diff (`diffStr`), and a web call's input what it
+  searched for or fetched (`patterns`); its result is heard as the call ends
+  (`finish_item/5`), and not kept for history.
   """
   def observed_item(item) do
+    {input, input_cut} = observed_input(item["input"] || nonempty(item["patterns"]))
+
     %{
       "itemId" => item["id"],
       "itemType" => item["type"],
       "tool" => item["providerToolName"] || item["toolName"],
       "title" => item["title"],
       "status" => heard_status(item["status"]),
-      "input" => observed(item["input"] || nonempty(item["patterns"])),
+      "input" => input,
+      "inputCut" => input_cut,
       "output" => observed(item["output"] || nonempty(item["diffStr"])),
       "text" => if(item["type"] == "assistant_message", do: observed(item["text"])),
       "exitCode" => item["exitCode"],
@@ -540,6 +549,55 @@ defmodule HalC2.Orchestration.TurnWriter do
       do: String.slice(text, -@observed_chars, @observed_chars),
       else: text
   end
+
+  # The input as `observed_item/1` gives it, and whether it was cut. The bound is the
+  # text's: an input crosses to every plugin that hears turns on each tool call, and
+  # history pages carry one per item.
+  defp observed_input(nil), do: {nil, false}
+
+  defp observed_input(text) when is_binary(text),
+    do: {cut_text(text), String.length(text) > @observed_chars}
+
+  defp observed_input(value) do
+    json = JSON.encode!(value)
+    if fits?(json), do: {json, false}, else: {shortened(value, json), true}
+  end
+
+  defp shortened(value, json) do
+    # No string needs more than the bound, so each is cut to it once before the search.
+    value = shorten(value, @observed_chars)
+
+    if fits?(value |> shorten(0) |> JSON.encode!()),
+      do: value |> shorten(widest(value, 0, @observed_chars)) |> JSON.encode!(),
+      else: String.slice(json, 0, @observed_chars)
+  end
+
+  defp fits?(json), do: String.length(json) <= @observed_chars
+
+  # The most characters every string of `value` can keep with its JSON in the bound,
+  # given that `low` can.
+  defp widest(_value, low, high) when low >= high, do: low
+
+  defp widest(value, low, high) do
+    mid = div(low + high + 1, 2)
+
+    if fits?(value |> shorten(mid) |> JSON.encode!()),
+      do: widest(value, mid, high),
+      else: widest(value, low, mid - 1)
+  end
+
+  defp shorten(text, most) when is_binary(text) do
+    if byte_size(text) > most and String.length(text) > most,
+      do: String.slice(text, 0, most) <> "…",
+      else: text
+  end
+
+  defp shorten(list, most) when is_list(list), do: Enum.map(list, &shorten(&1, most))
+
+  defp shorten(%{} = map, most) when not is_struct(map),
+    do: Map.new(map, fn {key, value} -> {key, shorten(value, most)} end)
+
+  defp shorten(value, _most), do: value
 
   # What the thread keeps of a command's output: the provider's own account of it, or
   # what was printed while it ran, cut to the last `CommandTail.kept/0` bytes.
