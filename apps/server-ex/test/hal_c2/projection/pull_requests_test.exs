@@ -55,6 +55,39 @@ defmodule HalC2.Projection.PullRequestsTest do
     end
   end
 
+  describe "for_row/1" do
+    # A merge the host has not timed yet stays on the row, however many finished after it.
+    test "keeps a merge or close with no time yet past the finished links it bounds" do
+      untimed = [
+        Map.merge(@link, %{
+          "number" => 1,
+          "linkedAt" => "2026-01-01T00:00:00Z",
+          "snapshot" => %{"state" => "merged", "mergedAt" => nil}
+        }),
+        Map.merge(@link, %{
+          "number" => 2,
+          "linkedAt" => "2026-01-01T00:00:00Z",
+          "snapshot" => %{"state" => "closed"}
+        })
+      ]
+
+      finished =
+        for n <- 3..23,
+            do:
+              Map.merge(@link, %{
+                "number" => n,
+                "linkedAt" => "2026-02-01T00:00:00Z",
+                "snapshot" => %{"state" => "merged", "mergedAt" => "2026-02-02T00:00:00Z"}
+              })
+
+      {row, 1} = PullRequests.for_row(untimed ++ finished)
+      assert Enum.map(row, & &1["number"]) -- Enum.to_list(4..23) == [1, 2]
+      assert PullRequests.untimed?(hd(untimed)["snapshot"])
+      refute PullRequests.untimed?(hd(finished)["snapshot"])
+      refute PullRequests.untimed?(nil)
+    end
+  end
+
   describe "a link's number" do
     test "reads as its decimal digits too, keyed as the integer" do
       digits = %{@link | "number" => "1"}
