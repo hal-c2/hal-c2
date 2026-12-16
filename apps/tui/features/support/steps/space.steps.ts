@@ -3910,6 +3910,16 @@ step("the block {string} is in view and marked", async (ctx: SpaceWorld, text: s
   ).toBe(false);
 });
 
+step("the user scrolls the page by hand", async (ctx: SpaceWorld) => {
+  const row = pane(ctx).rows.find(
+    (entry) => entry.kind === "block" && entry.text.includes("Paragraph 20"),
+  );
+  expect(row).toBeDefined();
+  await selectRow(ctx, row!.key);
+  await settle(ctx);
+  expect(pane(ctx).rows.some((entry) => entry.highlighted === true)).toBe(false);
+});
+
 step(
   "the page {string} is open at the top without a marked block",
   async (ctx: SpaceWorld, title: string) => {
