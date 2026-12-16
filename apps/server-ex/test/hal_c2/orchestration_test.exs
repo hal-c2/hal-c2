@@ -218,6 +218,34 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # main-check #2579: the process starting a turn was stopped (its effect worker shut
+  # down) while git ran, took the stop for the turn's failure, and recorded it, which
+  # opened the thread's stream after its MC was gone. It ends instead, its run as it was.
+  test "a turn start stopped while git runs ends without failing its run" do
+    Application.put_env(:hal_c2, :prepare_hook, {__MODULE__, :wait_in_git, [self()]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :prepare_hook) end)
+    spawn(fn -> launch("hello") end)
+
+    assert_receive {:preparing, starter, thread_id}, 10_000
+    ref = Process.monitor(starter)
+    Process.exit(starter, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^starter, :shutdown}, 10_000
+    assert [%{"status" => status}] = runs(current(thread_id))
+    refute status == "failed"
+  end
+
+  @doc false
+  # The turn's preparation, waiting in a git call until it is stopped.
+  def wait_in_git(test, thread_id) do
+    starter = self()
+
+    HalC2.Git.within(:infinity, fn ->
+      send(test, {:preparing, starter, thread_id})
+      Process.sleep(:infinity)
+    end)
+  end
+
   # An archive's release_session/2 and IdleSessions' can both find the thread idle
   # before a message starts its turn, and each release the session under the start:
   # the start goes to a new session after each, and the turn runs.

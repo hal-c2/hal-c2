@@ -4,9 +4,11 @@ defmodule HalC2.GitChildrenPropTest do
   once: each git starts a program of its own that outlives git unless something stops
   it. A run that finishes leaves nothing behind and answers; a caller that exits mid-run
   for any reason (killed outright, stopped by its supervisor, taken down by a linked
-  process's crash) never answers, also from a `catch` around the run that would take
-  the stop for git's failure (hal-c2/hal-c2#2579), and what its git started is gone with
-  it (hal-c2/hal-c2#1714), while the other runs, its key's included, carry on.
+  process's crash) never answers, also from a catch-all around the run that checks
+  `Git.exit_if_stopped/0` before taking the stop for git's failure
+  (hal-c2/hal-c2#2579); one not killed outright runs the cleanups around the run on its
+  way out; and what its git started is gone with it (hal-c2/hal-c2#1714), while the
+  other runs, its key's included, carry on.
   `stop_children/1` stops every run's git under the key, the rest carry on, and it
   stops nothing when no run has the key. Runs draw their keys from a small pool, so
   several are often in progress under one key. Throughout, `state/git` holds one file for each run in progress and
@@ -120,8 +122,8 @@ defmodule HalC2.GitChildrenPropTest do
   def postcondition(state, {:call, _, :finish, _}, result),
     do: result == {:answered, 0, :gone, map_size(state.running) - 1, true}
 
-  def postcondition(state, {:call, _, :exit_caller, _}, result),
-    do: result == {:silent, :gone, map_size(state.running) - 1, true}
+  def postcondition(state, {:call, _, :exit_caller, [_id, reason]}, result),
+    do: result == {:silent, reason != :kill, :gone, map_size(state.running) - 1, true}
 
   # Every git under the key, killed mid-run, answers with whatever its status was.
   def postcondition(state, {:call, _, :stop, [key]}, result) do
@@ -130,8 +132,8 @@ defmodule HalC2.GitChildrenPropTest do
   end
 
   # A caller running git in a directory of its own, back once git said it is running.
-  # A `catching` caller answers what it caught, as an effect's catch-all does (an
-  # orchestration's `start_turn_now`).
+  # Its cleanup says it ran. A `catching` caller answers what it caught, as an effect's
+  # catch-all does (an orchestration's `start_turn_now`), once its check let it go on.
   def start(id, key, catching) do
     test = self()
     dir = Path.join(Process.get({__MODULE__, :home}), "run-#{id}")
@@ -153,14 +155,20 @@ defmodule HalC2.GitChildrenPropTest do
         end
 
         result =
-          if catching do
-            try do
+          try do
+            if catching do
+              try do
+                run.()
+              catch
+                kind, reason ->
+                  Git.exit_if_stopped()
+                  {:caught, kind, reason}
+              end
+            else
               run.()
-            catch
-              kind, reason -> {:caught, kind, reason}
             end
-          else
-            run.()
+          after
+            send(test, {:cleaned, id})
           end
 
         send(test, {:answered, id, result})
@@ -273,10 +281,18 @@ defmodule HalC2.GitChildrenPropTest do
     ended(id)
     others = untouched(live())
 
+    # Sent before the caller ended, so here before its `:DOWN`.
+    cleaned =
+      receive do
+        {:cleaned, ^id} -> true
+      after
+        0 -> false
+      end
+
     receive do
-      {:answered, ^id, _} -> {:answered, gone(dir), files(), others}
+      {:answered, ^id, _} -> {:answered, cleaned, gone(dir), files(), others}
     after
-      0 -> {:silent, gone(dir), files(), others}
+      0 -> {:silent, cleaned, gone(dir), files(), others}
     end
   end
 
@@ -298,7 +314,7 @@ defmodule HalC2.GitChildrenPropTest do
       for id <- Map.keys(state.running),
           {caller, _ref, dir} = Process.get({__MODULE__, id}),
           ended = if(Process.alive?(caller), do: exit_caller(id, :kill), else: gone(dir)),
-          not match?({:silent, :gone, _, _}, ended) and ended != :gone,
+          not match?({:silent, _, :gone, _, _}, ended) and ended != :gone,
           do: id
 
     flush()
@@ -308,7 +324,7 @@ defmodule HalC2.GitChildrenPropTest do
   defp flush do
     receive do
       {kind, _, _} when kind in [:ready, :answered] -> flush()
-      {:ready, _} -> flush()
+      {kind, _} when kind in [:ready, :cleaned] -> flush()
       {:DOWN, _, :process, _, _} -> flush()
     after
       0 -> :ok

@@ -2082,6 +2082,8 @@ defmodule HalC2.Orchestration do
     :ok
   catch
     kind, reason ->
+      HalC2.Git.exit_if_stopped()
+
       unless will_retry,
         do:
           HalC2.Orchestration.TurnWatch.unrecorded(thread_id, turn.ids.run, %{
@@ -2299,6 +2301,10 @@ defmodule HalC2.Orchestration do
     end
   catch
     kind, reason ->
+      # Stopped while git ran (its effect's worker shut down, main-check #2579), the
+      # process ends: the stop is not the turn's failure, and recording one would open
+      # the thread's stream after its MC stopped.
+      HalC2.Git.exit_if_stopped()
       require Logger
       Logger.warning("turn failed to start in #{thread_id}: #{inspect({kind, reason})}")
 
