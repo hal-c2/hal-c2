@@ -58,6 +58,29 @@ defmodule HalC2.Test.ScenarioHomeTest do
     assert File.read(calls) == {:error, :enoent}
   end
 
+  # hal-c2/hal-c2#2682: as for Claude, no Codex check in a test runs the machine's `codex`.
+  test "no Codex check in a test runs a codex on the machine's PATH", %{tmp_dir: dir} do
+    calls = Path.join(dir, "calls")
+    bin = Path.join(dir, "machine-bin")
+    File.mkdir_p!(bin)
+    codex = Path.join(bin, "codex")
+    File.write!(codex, "#!/bin/sh\necho \"$@\" >> '#{calls}'\necho 'codex-cli 0.1.0'\n")
+    File.chmod!(codex, 0o755)
+
+    previous = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> previous)
+    on_exit(fn -> System.put_env("PATH", previous) end)
+
+    HalC2.Test.Env.put_app(:codex_command, nil)
+    HalC2.Test.Mc.World.reset_provider_caches()
+
+    assert hd(HalC2.Codex.Installation.default_command()) == "hal-c2-test-no-codex"
+    assert hd(HalC2.Codex.Installation.command("codex")) == "hal-c2-test-no-codex"
+
+    HalC2.Codex.Provider.entry()
+    assert File.read(calls) == {:error, :enoent}
+  end
+
   # Bounded: a shim that fetched a Node.js would otherwise hold the test for minutes.
   # On a timeout the `node` this spawned, by the pid it was spawned with, is killed too.
   defp exec_path(node, cwd) do
