@@ -34,6 +34,7 @@ mod composer_selection_prop;
 mod composer_suggestions_parity_prop;
 mod composer_suggestions_prop;
 mod connection_health;
+mod connection_notice_places;
 mod connections;
 mod desktop_update_requests_prop;
 mod desktop_updater_parity_prop;
