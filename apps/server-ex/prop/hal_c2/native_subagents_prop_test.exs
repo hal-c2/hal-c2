@@ -51,15 +51,20 @@ defmodule HalC2.NativeSubagentsPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :acp_commands)
-        HalC2.Acp.forget("kimi")
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :acp_commands)
+            HalC2.Acp.forget("kimi")
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

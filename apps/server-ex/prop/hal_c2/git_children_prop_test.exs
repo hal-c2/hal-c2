@@ -39,31 +39,36 @@ defmodule HalC2.GitChildrenPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("git-children")
-        git = Path.join(home, "fake-git")
-        File.write!(git, @git)
-        File.chmod!(git, 0o755)
-        HalC2.Prop.put_env(:git_command, git)
-        Process.put({__MODULE__, :home}, home)
-        Process.put({__MODULE__, :live}, %{})
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("git-children")
+            git = Path.join(home, "fake-git")
+            File.write!(git, @git)
+            File.chmod!(git, 0o755)
+            HalC2.Prop.put_env(:git_command, git)
+            Process.put({__MODULE__, :home}, home)
+            Process.put({__MODULE__, :live}, %{})
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
+            {history, state, result} = run_commands(__MODULE__, cmds)
 
-        {survivors, left} =
-          try do
-            {cleanup(state), files()}
-          after
-            HalC2.Prop.restore_env()
-          end
+            {survivors, left} =
+              try do
+                {cleanup(state), files()}
+              after
+                HalC2.Prop.restore_env()
+              end
 
-        (result == :ok and survivors == [] and left == 0)
-        |> when_fail(
-          IO.puts([
-            HalC2.Prop.report(cmds, history, state, result),
-            "\nsurvivors: #{inspect(survivors)}, files left: #{left}"
-          ])
+            (result == :ok and survivors == [] and left == 0)
+            |> when_fail(
+              IO.puts([
+                HalC2.Prop.report(cmds, history, state, result),
+                "\nsurvivors: #{inspect(survivors)}, files left: #{left}"
+              ])
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end

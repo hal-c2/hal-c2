@@ -142,67 +142,72 @@ defmodule HalC2.MuseRuntimePropTest do
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("muse-runtime")
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-        Process.put(:work, work)
-        Process.put(:mode, "approval-required")
-        bin = install_fake(home)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("muse-runtime")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+            Process.put(:work, work)
+            Process.put(:mode, "approval-required")
+            bin = install_fake(home)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Orchestration.TurnWatch,
-          # A request's answer is offered to every built-in runtime.
-          {Registry, keys: :unique, name: HalC2.Muse.Registry},
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
-            id: :codex_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-            id: :claude_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-            id: :acp_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-            id: :pi_registry
-          ),
-          {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-          HalC2.Settings
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              HalC2.Orchestration.TurnWatch,
+              # A request's answer is offered to every built-in runtime.
+              {Registry, keys: :unique, name: HalC2.Muse.Registry},
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
+                id: :codex_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+                id: :claude_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+                id: :acp_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+                id: :pi_registry
+              ),
+              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+              HalC2.Settings
+            ])
 
-        HalC2.Acp.forget("muse")
+            HalC2.Acp.forget("muse")
 
-        # The thread's project; a new project begins untrusted.
-        {:ok, %{"trusted" => false}} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "project-1",
-            "workspaceRoot" => work
-          })
+            # The thread's project; a new project begins untrusted.
+            {:ok, %{"trusted" => false}} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "project-1",
+                "workspaceRoot" => work
+              })
 
-        HalC2.Streams.flush_shell("project-1")
+            HalC2.Streams.flush_shell("project-1")
 
-        {:ok, _} =
-          HalC2.Settings.put(
-            %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
-            0
-          )
+            {:ok, _} =
+              HalC2.Settings.put(
+                %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
+                0
+              )
 
-        create()
-        :ok = HalC2.Streams.subscribe(@tid, self(), nil)
-        Application.put_env(:hal_c2, :muse_interrupt_timeout_ms, 3_600_000)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :muse_interrupt_timeout_ms)
-        HalC2.Test.Machines.refuse_changes(nil)
-        HalC2.Acp.forget("muse")
+            create()
+            :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+            Application.put_env(:hal_c2, :muse_interrupt_timeout_ms, 3_600_000)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :muse_interrupt_timeout_ms)
+            HalC2.Test.Machines.refuse_changes(nil)
+            HalC2.Acp.forget("muse")
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

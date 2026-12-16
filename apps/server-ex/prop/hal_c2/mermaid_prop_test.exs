@@ -44,18 +44,23 @@ defmodule HalC2.MermaidPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start_case()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        leftovers = end_case()
+        HalC2.Prop.explain(
+          fn ->
+            start_case()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            leftovers = end_case()
 
-        (result == :ok and leftovers == [])
-        |> when_fail(
-          IO.puts(
-            HalC2.Prop.report(cmds, history, state, result) <>
-              "\nleftovers: #{inspect(leftovers)}"
-          )
+            (result == :ok and leftovers == [])
+            |> when_fail(
+              IO.puts(
+                HalC2.Prop.report(cmds, history, state, result) <>
+                  "\nleftovers: #{inspect(leftovers)}"
+              )
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end

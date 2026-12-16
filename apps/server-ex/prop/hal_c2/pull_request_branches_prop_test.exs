@@ -109,19 +109,24 @@ defmodule HalC2.PullRequestBranchesPropTest do
     max_size: 60 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        clock = :atomics.new(1, signed: true)
-        answers = :ets.new(:answers, [:public])
-        :persistent_term.put({__MODULE__, :world}, {clock, answers, self()})
-        Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
-        HalC2.Prop.start_services([{Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :github_clock)
-        :ets.delete(answers)
+        HalC2.Prop.explain(
+          fn ->
+            clock = :atomics.new(1, signed: true)
+            answers = :ets.new(:answers, [:public])
+            :persistent_term.put({__MODULE__, :world}, {clock, answers, self()})
+            Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
+            HalC2.Prop.start_services([{Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :github_clock)
+            :ets.delete(answers)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

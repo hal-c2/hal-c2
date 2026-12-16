@@ -56,20 +56,25 @@ defmodule HalC2.CodexGoalsPropTest do
     forall answered_last <- frequency([{3, false}, {1, true}]) do
       forall cmds <- commands(__MODULE__, initial(answered_last)) do
         trap_exit do
-          started = start(answered_last)
-          {history, state, result} = run_commands(__MODULE__, cmds)
-          HalC2.Prop.stop_services()
+          HalC2.Prop.explain(
+            fn ->
+              started = start(answered_last)
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              HalC2.Prop.stop_services()
 
-          for key <- [:codex_command, :codex_goal_grace_ms],
-              do: Application.delete_env(:hal_c2, key)
+              for key <- [:codex_command, :codex_goal_grace_ms],
+                  do: Application.delete_env(:hal_c2, key)
 
-          for key <- ~w(FAKE_CODEX_TRACE FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_ANSWER_LAST),
-              do: System.delete_env(key)
+              for key <- ~w(FAKE_CODEX_TRACE FAKE_CODEX_GOAL_STALL FAKE_CODEX_GOAL_ANSWER_LAST),
+                  do: System.delete_env(key)
 
-          (started == started(answered_last) and result == :ok)
-          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-          |> when_fail(IO.puts("started as #{inspect(started)}"))
-          |> aggregate(command_names(cmds))
+              (started == started(answered_last) and result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> when_fail(IO.puts("started as #{inspect(started)}"))
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{answered_last: answered_last, cmds: cmds} end
+          )
         end
       end
     end

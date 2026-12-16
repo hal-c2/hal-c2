@@ -47,18 +47,23 @@ defmodule HalC2.WebSocketServiceRestartPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
+        HalC2.Prop.explain(
+          fn ->
+            start()
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            stop()
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                stop()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

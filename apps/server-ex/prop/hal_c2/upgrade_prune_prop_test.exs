@@ -32,18 +32,23 @@ defmodule HalC2.UpgradePrunePropTest do
   property "a prune removes exactly what nothing can use", numtests: HalC2.Prop.numtests(40) do
     forall cmds <- resize(12, commands(__MODULE__)) do
       trap_exit do
-        setup()
+        HalC2.Prop.explain(
+          fn ->
+            setup()
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            teardown()
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                teardown()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

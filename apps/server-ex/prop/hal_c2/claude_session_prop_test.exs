@@ -119,13 +119,18 @@ defmodule HalC2.ClaudeSessionPropTest do
     forall {relative?, access} <- {boolean(), boolean()} do
       forall cmds <- commands(__MODULE__, %{initial_state() | access: access}) do
         trap_exit do
-          start(relative?, access)
-          {history, state, result} = run_commands(__MODULE__, cmds)
-          stop_case()
+          HalC2.Prop.explain(
+            fn ->
+              start(relative?, access)
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              stop_case()
 
-          (result == :ok)
-          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-          |> aggregate(command_names(cmds))
+              (result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{access: access, relative: relative?, cmds: cmds} end
+          )
         end
       end
     end

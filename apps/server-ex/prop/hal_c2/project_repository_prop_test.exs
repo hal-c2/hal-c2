@@ -61,41 +61,46 @@ defmodule HalC2.ProjectRepositoryPropTest do
     max_size: 12 do
     forall {remotes, stale} <- {hosted_remotes(), stale()} do
       trap_exit do
-        home = HalC2.Prop.scratch_home("project_repository_identify")
-        root = Path.join(home, "checkout")
-        File.mkdir_p!(root)
-        git!(root, ~w(init -q))
-        for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("project_repository_identify")
+            root = Path.join(home, "checkout")
+            File.mkdir_p!(root)
+            git!(root, ~w(init -q))
+            for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Settings,
-          HalC2.Streams,
-          HalC2.Shell
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Settings,
+              HalC2.Streams,
+              HalC2.Shell
+            ])
 
-        {:ok, _} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "p1",
-            "workspaceRoot" => root
-          })
+            {:ok, _} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "p1",
+                "workspaceRoot" => root
+              })
 
-        computed = HalC2.Projects.repository_identity(root)
-        :ok = store("p1", stale.(computed))
-        HalC2.Streams.flush_shell("p1")
-        :ok = HalC2.Projects.identify_repositories()
-        HalC2.Streams.flush_shell("p1")
-        converged = stored("p1")["repositoryIdentity"]
-        seq = seq("p1")
+            computed = HalC2.Projects.repository_identity(root)
+            :ok = store("p1", stale.(computed))
+            HalC2.Streams.flush_shell("p1")
+            :ok = HalC2.Projects.identify_repositories()
+            HalC2.Streams.flush_shell("p1")
+            converged = stored("p1")["repositoryIdentity"]
+            seq = seq("p1")
 
-        :ok = HalC2.Projects.identify_repositories()
-        HalC2.Streams.flush_shell("p1")
-        again = seq("p1")
-        HalC2.Prop.stop_services()
+            :ok = HalC2.Projects.identify_repositories()
+            HalC2.Streams.flush_shell("p1")
+            again = seq("p1")
+            HalC2.Prop.stop_services()
 
-        (converged == computed and again == seq)
-        |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
+            (converged == computed and again == seq)
+            |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
+          end,
+          fn -> %{stale: stale, remotes: remotes} end
+        )
       end
     end
   end

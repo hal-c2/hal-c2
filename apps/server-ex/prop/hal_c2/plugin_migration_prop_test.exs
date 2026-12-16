@@ -273,20 +273,25 @@ defmodule HalC2.PluginMigrationHeldPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        problems = Process.get({__MODULE__, :problems})
-        stop()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            problems = Process.get({__MODULE__, :problems})
+            stop()
 
-        (result == :ok)
-        |> when_fail(
-          IO.puts("""
-          #{HalC2.Prop.report(cmds, history, state, result)}
-          Mismatches:
-          #{inspect(problems, pretty: true, limit: :infinity)}
-          """)
+            (result == :ok)
+            |> when_fail(
+              IO.puts("""
+              #{HalC2.Prop.report(cmds, history, state, result)}
+              Mismatches:
+              #{inspect(problems, pretty: true, limit: :infinity)}
+              """)
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end

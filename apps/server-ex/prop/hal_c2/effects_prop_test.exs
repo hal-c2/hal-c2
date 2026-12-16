@@ -35,36 +35,41 @@ defmodule HalC2.EffectsPropTest do
                 ])}
              ) do
       trap_exit do
-        home = services()
-        Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :note, [self()]})
+        HalC2.Prop.explain(
+          fn ->
+            home = services()
+            Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :note, [self()]})
 
-        enqueued =
-          for {thread, type} <- work do
-            {:ok, id} = Effects.enqueue(thread, type, args(type, thread, home))
-            {thread, type, id}
-          end
+            enqueued =
+              for {thread, type} <- work do
+                {:ok, id} = Effects.enqueue(thread, type, args(type, thread, home))
+                {thread, type, id}
+              end
 
-        :ok = Effects.drain(nil, 30_000)
-        executed = collect_executed([])
+            :ok = Effects.drain(nil, 30_000)
+            executed = collect_executed([])
 
-        in_order =
-          Enum.all?(@threads, fn thread ->
-            mine = for {^thread, _type, id} <- enqueued, do: id
-            Enum.filter(executed, &(&1 in mine)) == mine
-          end)
+            in_order =
+              Enum.all?(@threads, fn thread ->
+                mine = for {^thread, _type, id} <- enqueued, do: id
+                Enum.filter(executed, &(&1 in mine)) == mine
+              end)
 
-        settled =
-          Enum.all?(enqueued, fn {thread, type, id} ->
-            case Enum.find(Effects.effects(thread), &(&1["id"] == id)) do
-              nil -> type != "unknown.kind"
-              %{"status" => "failed", "attempts" => 1} -> type == "unknown.kind"
-              _ -> false
-            end
-          end)
+            settled =
+              Enum.all?(enqueued, fn {thread, type, id} ->
+                case Enum.find(Effects.effects(thread), &(&1["id"] == id)) do
+                  nil -> type != "unknown.kind"
+                  %{"status" => "failed", "attempts" => 1} -> type == "unknown.kind"
+                  _ -> false
+                end
+              end)
 
-        Application.delete_env(:hal_c2, :effects_hook)
-        HalC2.Prop.stop_services()
-        in_order and settled
+            Application.delete_env(:hal_c2, :effects_hook)
+            HalC2.Prop.stop_services()
+            in_order and settled
+          end,
+          fn -> %{work: work} end
+        )
       end
     end
   end
@@ -77,54 +82,59 @@ defmodule HalC2.EffectsPropTest do
                 oneof([exactly("pending"), exactly("running")]), integer(0, 2)}
              ) do
       trap_exit do
-        home = services()
-        sup = Process.get({HalC2.Prop, :services})
-        :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
+        HalC2.Prop.explain(
+          fn ->
+            home = services()
+            sup = Process.get({HalC2.Prop, :services})
+            :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
 
-        fabricated =
-          left
-          |> Enum.with_index(1)
-          |> Enum.map(fn {{type, status, attempts}, index} ->
-            record = %{
-              "id" => "effect:left-#{index}",
-              "threadId" => "t1",
-              "type" => type,
-              "lane" => if(type == "thread-title.generate", do: "title", else: "provider"),
-              "status" => status,
-              "attempts" => attempts,
-              "delays" => [],
-              "error" => nil,
-              "args" => args(type, "t1", home),
-              "createdAt" => Entities.now(),
-              "updatedAt" => Entities.now()
-            }
+            fabricated =
+              left
+              |> Enum.with_index(1)
+              |> Enum.map(fn {{type, status, attempts}, index} ->
+                record = %{
+                  "id" => "effect:left-#{index}",
+                  "threadId" => "t1",
+                  "type" => type,
+                  "lane" => if(type == "thread-title.generate", do: "title", else: "provider"),
+                  "status" => status,
+                  "attempts" => attempts,
+                  "delays" => [],
+                  "error" => nil,
+                  "args" => args(type, "t1", home),
+                  "createdAt" => Entities.now(),
+                  "updatedAt" => Entities.now()
+                }
 
-            HalC2.Store.put_meta("effect:t1:#{record["id"]}", JSON.encode!(record))
-            record
-          end)
+                HalC2.Store.put_meta("effect:t1:#{record["id"]}", JSON.encode!(record))
+                record
+              end)
 
-        {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
-        :ok = Effects.drain(nil, 30_000)
-        records = Effects.effects("t1")
+            {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
+            :ok = Effects.drain(nil, 30_000)
+            records = Effects.effects("t1")
 
-        classified =
-          Enum.all?(fabricated, fn record ->
-            after_restart = Enum.find(records, &(&1["id"] == record["id"]))
+            classified =
+              Enum.all?(fabricated, fn record ->
+                after_restart = Enum.find(records, &(&1["id"] == record["id"]))
 
-            if record["type"] in @bound do
-              after_restart != nil and after_restart["status"] == "cancelled" and
-                after_restart["error"] == @process_ended and
-                after_restart["attempts"] == record["attempts"]
-            else
-              # Ran again: done (its record is deleted) or failed with a try spent.
-              after_restart == nil or
-                (after_restart["status"] == "failed" and
-                   after_restart["attempts"] > record["attempts"])
-            end
-          end)
+                if record["type"] in @bound do
+                  after_restart != nil and after_restart["status"] == "cancelled" and
+                    after_restart["error"] == @process_ended and
+                    after_restart["attempts"] == record["attempts"]
+                else
+                  # Ran again: done (its record is deleted) or failed with a try spent.
+                  after_restart == nil or
+                    (after_restart["status"] == "failed" and
+                       after_restart["attempts"] > record["attempts"])
+                end
+              end)
 
-        HalC2.Prop.stop_services()
-        classified
+            HalC2.Prop.stop_services()
+            classified
+          end,
+          fn -> %{left: left} end
+        )
       end
     end
   end
@@ -142,59 +152,64 @@ defmodule HalC2.EffectsPropTest do
                  )
              ) do
       trap_exit do
-        _home = services()
-        sup = Process.get({HalC2.Prop, :services})
-        :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
-        now = DateTime.utc_now()
+        HalC2.Prop.explain(
+          fn ->
+            _home = services()
+            sup = Process.get({HalC2.Prop, :services})
+            :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
+            now = DateTime.utc_now()
 
-        fabricated =
-          settled
-          |> Enum.with_index(1)
-          |> Enum.map(fn {{status, days}, index} ->
-            at =
-              now
-              |> DateTime.add(-days, :day)
-              |> DateTime.add(-index, :minute)
-              |> DateTime.truncate(:millisecond)
+            fabricated =
+              settled
+              |> Enum.with_index(1)
+              |> Enum.map(fn {{status, days}, index} ->
+                at =
+                  now
+                  |> DateTime.add(-days, :day)
+                  |> DateTime.add(-index, :minute)
+                  |> DateTime.truncate(:millisecond)
 
-            record = %{
-              "id" => "effect:settled-#{index}",
-              "threadId" => "t1",
-              "type" => "terminal.cleanup",
-              "lane" => "provider",
-              "status" => status,
-              "attempts" => 1,
-              "delays" => [],
-              "error" => "earlier",
-              "args" => %{},
-              "createdAt" => DateTime.to_iso8601(at),
-              "updatedAt" => DateTime.to_iso8601(at)
-            }
+                record = %{
+                  "id" => "effect:settled-#{index}",
+                  "threadId" => "t1",
+                  "type" => "terminal.cleanup",
+                  "lane" => "provider",
+                  "status" => status,
+                  "attempts" => 1,
+                  "delays" => [],
+                  "error" => "earlier",
+                  "args" => %{},
+                  "createdAt" => DateTime.to_iso8601(at),
+                  "updatedAt" => DateTime.to_iso8601(at)
+                }
 
-            HalC2.Store.put_meta("effect:t1:#{record["id"]}", JSON.encode!(record))
-            record
-          end)
+                HalC2.Store.put_meta("effect:t1:#{record["id"]}", JSON.encode!(record))
+                record
+              end)
 
-        {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
-        # Through the worker, so its boot sweep has run before rows are read.
-        :ok = Effects.drain(nil, 30_000)
+            {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
+            # Through the worker, so its boot sweep has run before rows are read.
+            :ok = Effects.drain(nil, 30_000)
 
-        want =
-          fabricated
-          |> Enum.sort_by(& &1["updatedAt"], :desc)
-          |> Enum.take(100)
-          |> Enum.filter(fn record ->
-            {:ok, at, _} = DateTime.from_iso8601(record["updatedAt"])
-            DateTime.diff(now, at, :millisecond) <= 7 * 24 * 60 * 60 * 1000
-          end)
-          |> MapSet.new(& &1["id"])
+            want =
+              fabricated
+              |> Enum.sort_by(& &1["updatedAt"], :desc)
+              |> Enum.take(100)
+              |> Enum.filter(fn record ->
+                {:ok, at, _} = DateTime.from_iso8601(record["updatedAt"])
+                DateTime.diff(now, at, :millisecond) <= 7 * 24 * 60 * 60 * 1000
+              end)
+              |> MapSet.new(& &1["id"])
 
-        kept = MapSet.new(Effects.effects("t1"), & &1["id"])
-        :ok = Effects.drop_thread("t1")
-        dropped = Effects.effects("t1") == []
+            kept = MapSet.new(Effects.effects("t1"), & &1["id"])
+            :ok = Effects.drop_thread("t1")
+            dropped = Effects.effects("t1") == []
 
-        HalC2.Prop.stop_services()
-        kept == want and dropped
+            HalC2.Prop.stop_services()
+            kept == want and dropped
+          end,
+          fn -> %{settled: settled} end
+        )
       end
     end
   end
@@ -213,20 +228,25 @@ defmodule HalC2.EffectsPropTest do
                {oneof(Enum.map(@threads, &exactly/1)), oneof([integer(0, 5), exactly(:restart)])}
              ) do
       trap_exit do
-        _home = services()
-        Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hang, [self()]})
-        Application.put_env(:hal_c2, :effects_timer, {__MODULE__, :clock, [self()]})
+        HalC2.Prop.explain(
+          fn ->
+            _home = services()
+            Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hang, [self()]})
+            Application.put_env(:hal_c2, :effects_timer, {__MODULE__, :clock, [self()]})
 
-        ok =
-          Enum.all?(stops, fn {thread, hangs} ->
-            (stop(thread, hangs) and lane_free?(thread))
-            |> when_fail(IO.puts("stop #{inspect({thread, hangs})} failed"))
-          end)
+            ok =
+              Enum.all?(stops, fn {thread, hangs} ->
+                (stop(thread, hangs) and lane_free?(thread))
+                |> when_fail(IO.puts("stop #{inspect({thread, hangs})} failed"))
+              end)
 
-        Application.delete_env(:hal_c2, :effects_hook)
-        Application.delete_env(:hal_c2, :effects_timer)
-        HalC2.Prop.stop_services()
-        ok
+            Application.delete_env(:hal_c2, :effects_hook)
+            Application.delete_env(:hal_c2, :effects_timer)
+            HalC2.Prop.stop_services()
+            ok
+          end,
+          fn -> %{stops: stops} end
+        )
       end
     end
   end
@@ -362,51 +382,57 @@ defmodule HalC2.EffectsPropTest do
                ])
              ) do
       trap_exit do
-        home = services(terminals: true)
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        shell = System.get_env("SHELL")
-        System.put_env("SHELL", System.find_executable("cat"))
-        Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold, [self()]})
+        HalC2.Prop.explain(
+          fn ->
+            home = services(terminals: true)
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            shell = System.get_env("SHELL")
+            System.put_env("SHELL", System.find_executable("cat"))
+            Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold, [self()]})
 
-        {:ok, _} =
-          HalC2.Orchestration.dispatch(%{
-            "type" => "thread.create",
-            "threadId" => "t1",
-            "projectId" => "project-1",
-            "title" => "Thread t1",
-            "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-            "runtimeMode" => "full-access",
-            "interactionMode" => "default",
-            "worktreePath" => work
-          })
+            {:ok, _} =
+              HalC2.Orchestration.dispatch(%{
+                "type" => "thread.create",
+                "threadId" => "t1",
+                "projectId" => "project-1",
+                "title" => "Thread t1",
+                "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+                "runtimeMode" => "full-access",
+                "interactionMode" => "default",
+                "worktreePath" => work
+              })
 
-        {:ok, held} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-held"})
+            {:ok, held} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-held"})
 
-        holder =
-          receive do
-            {:held, ^held, pid} -> pid
-          after
-            10_000 -> raise "the held provider work never started"
-          end
+            holder =
+              receive do
+                {:held, ^held, pid} -> pid
+              after
+                10_000 -> raise "the held provider work never started"
+              end
 
-        {model, agreed} =
-          Enum.reduce(ops, {%{archived: false, open: MapSet.new()}, true}, fn op, {model, ok} ->
-            model = step(op, model, work)
-            {model, ok and live("t1") == model.open}
-          end)
+            {model, agreed} =
+              Enum.reduce(ops, {%{archived: false, open: MapSet.new()}, true}, fn op,
+                                                                                  {model, ok} ->
+                model = step(op, model, work)
+                {model, ok and live("t1") == model.open}
+              end)
 
-        send(holder, {:release, held})
-        :ok = Effects.drain(nil, 30_000)
-        settled = live("t1") == model.open
+            send(holder, {:release, held})
+            :ok = Effects.drain(nil, 30_000)
+            settled = live("t1") == model.open
 
-        HalC2.Terminal.close(%{"threadId" => "t1"})
-        Application.delete_env(:hal_c2, :effects_hook)
-        HalC2.Prop.stop_services()
-        if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+            HalC2.Terminal.close(%{"threadId" => "t1"})
+            Application.delete_env(:hal_c2, :effects_hook)
+            HalC2.Prop.stop_services()
+            if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
 
-        (agreed and settled)
-        |> when_fail(IO.puts("ops: #{inspect(ops)}\nmodel: #{inspect(model)}"))
+            (agreed and settled)
+            |> when_fail(IO.puts("ops: #{inspect(ops)}\nmodel: #{inspect(model)}"))
+          end,
+          fn -> %{ops: ops} end
+        )
       end
     end
   end

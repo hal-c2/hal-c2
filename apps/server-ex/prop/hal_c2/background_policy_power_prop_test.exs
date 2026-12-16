@@ -25,23 +25,28 @@ defmodule HalC2.BackgroundPolicyPowerPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("background_policy_power")
-        supply = Path.join(home, "power_supply/AC")
-        File.mkdir_p!(supply)
-        File.write!(Path.join(supply, "type"), "Mains\n")
-        File.write!(Path.join(supply, "online"), "1\n")
-        HalC2.Prop.put_env(:power_supply_dir, Path.dirname(supply))
-        HalC2.Prop.put_env(:os_type, {:unix, :linux})
-        # Client stamps count from here; the MC stamps its readings with its own clock.
-        Process.put(:base, DateTime.utc_now())
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("background_policy_power")
+            supply = Path.join(home, "power_supply/AC")
+            File.mkdir_p!(supply)
+            File.write!(Path.join(supply, "type"), "Mains\n")
+            File.write!(Path.join(supply, "online"), "1\n")
+            HalC2.Prop.put_env(:power_supply_dir, Path.dirname(supply))
+            HalC2.Prop.put_env(:os_type, {:unix, :linux})
+            # Client stamps count from here; the MC stamps its readings with its own clock.
+            Process.put(:base, DateTime.utc_now())
 
-        HalC2.Prop.start_services([HalC2.Settings, BackgroundPolicy])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            HalC2.Prop.start_services([HalC2.Settings, BackgroundPolicy])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

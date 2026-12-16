@@ -48,43 +48,48 @@ defmodule HalC2.DesktopUpdatePropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("desktop-update")
-        previous = System.get_env("HAL_C2_DESKTOP_HOST")
-        System.put_env("HAL_C2_DESKTOP_HOST", "1")
-        Application.put_env(:hal_c2, :desktop_update_timeout, :infinity)
-        Application.put_env(:hal_c2, :desktop_install_timeout, :infinity)
-        Application.put_env(:hal_c2, :desktop_ack_timeout, :infinity)
-        :persistent_term.erase({HalC2.Upgrade, :outcome})
-        Process.put(:ids, %{})
-        Process.put(:owners, %{})
-        Process.put(:refs, %{})
-        drain()
-
-        HalC2.Prop.start_services([DesktopUpdate])
-        :ok = DesktopUpdate.attach(self())
-
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            Enum.each(Process.get(:owners), fn {_, pid} -> Process.exit(pid, :kill) end)
-
-            if previous,
-              do: System.put_env("HAL_C2_DESKTOP_HOST", previous),
-              else: System.delete_env("HAL_C2_DESKTOP_HOST")
-
-            Application.delete_env(:hal_c2, :desktop_update_timeout)
-            Application.delete_env(:hal_c2, :desktop_install_timeout)
-            Application.delete_env(:hal_c2, :desktop_ack_timeout)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("desktop-update")
+            previous = System.get_env("HAL_C2_DESKTOP_HOST")
+            System.put_env("HAL_C2_DESKTOP_HOST", "1")
+            Application.put_env(:hal_c2, :desktop_update_timeout, :infinity)
+            Application.put_env(:hal_c2, :desktop_install_timeout, :infinity)
+            Application.put_env(:hal_c2, :desktop_ack_timeout, :infinity)
             :persistent_term.erase({HalC2.Upgrade, :outcome})
-            File.rm_rf!(home)
+            Process.put(:ids, %{})
+            Process.put(:owners, %{})
+            Process.put(:refs, %{})
             drain()
-          end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            HalC2.Prop.start_services([DesktopUpdate])
+            :ok = DesktopUpdate.attach(self())
+
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                Enum.each(Process.get(:owners), fn {_, pid} -> Process.exit(pid, :kill) end)
+
+                if previous,
+                  do: System.put_env("HAL_C2_DESKTOP_HOST", previous),
+                  else: System.delete_env("HAL_C2_DESKTOP_HOST")
+
+                Application.delete_env(:hal_c2, :desktop_update_timeout)
+                Application.delete_env(:hal_c2, :desktop_install_timeout)
+                Application.delete_env(:hal_c2, :desktop_ack_timeout)
+                :persistent_term.erase({HalC2.Upgrade, :outcome})
+                File.rm_rf!(home)
+                drain()
+              end
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

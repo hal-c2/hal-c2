@@ -88,29 +88,34 @@ defmodule HalC2.SubprocessScopesPropTest do
     max_size: 24 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        {history, state, result} =
-          try do
-            home = HalC2.Prop.scratch_home("scopes")
-            other_home = Path.join(home, "other-mc")
-            File.mkdir_p!(other_home)
-            Application.put_env(:hal_c2, :durable_programs, true)
-            FakeSystemd.install!(probe: :ok)
-            Process.put(:other_home, other_home)
-            start_other_mc_agent!(other_home)
+        HalC2.Prop.explain(
+          fn ->
+            {history, state, result} =
+              try do
+                home = HalC2.Prop.scratch_home("scopes")
+                other_home = Path.join(home, "other-mc")
+                File.mkdir_p!(other_home)
+                Application.put_env(:hal_c2, :durable_programs, true)
+                FakeSystemd.install!(probe: :ok)
+                Process.put(:other_home, other_home)
+                start_other_mc_agent!(other_home)
 
-            run_commands(__MODULE__, cmds)
-          after
-            try do
-              cleanup()
-            after
-              FakeSystemd.uninstall!()
-              HalC2.Prop.stop_services()
-            end
-          end
+                run_commands(__MODULE__, cmds)
+              after
+                try do
+                  cleanup()
+                after
+                  FakeSystemd.uninstall!()
+                  HalC2.Prop.stop_services()
+                end
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

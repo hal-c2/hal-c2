@@ -84,29 +84,34 @@ defmodule HalC2.PullRequestWakesPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("pull-request-wakes")
-        HalC2.Prop.put_env(:settings_check_ms, nil)
-        HalC2.Prop.put_env(:auto_actions, true)
-        HalC2.Prop.put_env(:bundled_plugins, [HalC2.Plugins.Bundled.Codex])
-        HalC2.Prop.put_env(:bundled_packages, ["github"])
-        HalC2.Prop.put_env(:bundled_packages_dir, Path.expand("../../../../plugins", __DIR__))
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("pull-request-wakes")
+            HalC2.Prop.put_env(:settings_check_ms, nil)
+            HalC2.Prop.put_env(:auto_actions, true)
+            HalC2.Prop.put_env(:bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+            HalC2.Prop.put_env(:bundled_packages, ["github"])
+            HalC2.Prop.put_env(:bundled_packages_dir, Path.expand("../../../../plugins", __DIR__))
 
-        HalC2.Prop.start_services([
-          HalC2.Settings,
-          HalC2.Plugins,
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Orchestration.TurnWatch
-        ])
+            HalC2.Prop.start_services([
+              HalC2.Settings,
+              HalC2.Plugins,
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              HalC2.Orchestration.TurnWatch
+            ])
 
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

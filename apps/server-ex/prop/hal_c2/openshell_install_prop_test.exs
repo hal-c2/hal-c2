@@ -100,26 +100,31 @@ defmodule HalC2.OpenShellInstallPropTest do
 
       forall cmds <- commands(__MODULE__) do
         trap_exit do
-          home = HalC2.Prop.scratch_home("openshell-install")
-          level = Logger.level()
-          # A drain's connection to a stopped gateway logs its retries.
-          Logger.configure(level: :none)
-          prepare_case(home, platform)
+          HalC2.Prop.explain(
+            fn ->
+              home = HalC2.Prop.scratch_home("openshell-install")
+              level = Logger.level()
+              # A drain's connection to a stopped gateway logs its retries.
+              Logger.configure(level: :none)
+              prepare_case(home, platform)
 
-          {history, state, result} =
-            try do
-              run_commands(__MODULE__, cmds)
-            after
-              Logger.configure(level: level)
-              drop_retained()
-              stop_gateways()
-              for key <- @env, do: Application.delete_env(:hal_c2, key)
-              File.rm_rf!(home)
-            end
+              {history, state, result} =
+                try do
+                  run_commands(__MODULE__, cmds)
+                after
+                  Logger.configure(level: level)
+                  drop_retained()
+                  stop_gateways()
+                  for key <- @env, do: Application.delete_env(:hal_c2, key)
+                  File.rm_rf!(home)
+                end
 
-          (result == :ok)
-          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-          |> aggregate(command_names(cmds))
+              (result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{cmds: cmds} end
+          )
         end
       end
     end

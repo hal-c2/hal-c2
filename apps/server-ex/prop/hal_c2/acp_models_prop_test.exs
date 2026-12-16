@@ -20,23 +20,28 @@ defmodule HalC2.AcpModelsPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        Enum.all?([false, true], fn legacy ->
-          start_case(legacy)
+        HalC2.Prop.explain(
+          fn ->
+            Enum.all?([false, true], fn legacy ->
+              start_case(legacy)
 
-          try do
-            {history, state, result} = run_commands(__MODULE__, cmds)
+              try do
+                {history, state, result} = run_commands(__MODULE__, cmds)
 
-            if result != :ok,
-              do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
+                if result != :ok,
+                  do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
 
-            result == :ok
-          after
-            HalC2.Prop.stop_services()
-            HalC2.Acp.forget("grok")
-            Application.delete_env(:hal_c2, :acp_commands)
-          end
-        end)
-        |> aggregate(command_names(cmds))
+                result == :ok
+              after
+                HalC2.Prop.stop_services()
+                HalC2.Acp.forget("grok")
+                Application.delete_env(:hal_c2, :acp_commands)
+              end
+            end)
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

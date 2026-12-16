@@ -49,20 +49,25 @@ defmodule HalC2.ProviderAuthPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start_case()
+        HalC2.Prop.explain(
+          fn ->
+            start_case()
 
-        try do
-          {history, state, result} = run_commands(__MODULE__, cmds)
+            try do
+              {history, state, result} = run_commands(__MODULE__, cmds)
 
-          if result != :ok,
-            do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
+              if result != :ok,
+                do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
 
-          result == :ok
-        after
-          HalC2.Prop.stop_services()
-          Application.delete_env(:hal_c2, :provider_auth_module)
-        end
-        |> aggregate(command_names(cmds))
+              result == :ok
+            after
+              HalC2.Prop.stop_services()
+              Application.delete_env(:hal_c2, :provider_auth_module)
+            end
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

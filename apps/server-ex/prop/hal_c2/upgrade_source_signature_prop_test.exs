@@ -31,36 +31,41 @@ defmodule HalC2.UpgradeSourceSignaturePropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        dir = HalC2.Prop.scratch_home("upgrade-source-signature")
-        {:ok, _} = Application.ensure_all_started(:inets)
+        HalC2.Prop.explain(
+          fn ->
+            dir = HalC2.Prop.scratch_home("upgrade-source-signature")
+            {:ok, _} = Application.ensure_all_started(:inets)
 
-        key = Minisign.generate_key()
-        public = Minisign.public_key_file(%{key_id: key.key_id, public_key: key.public_key})
-        trusted = Application.get_env(:hal_c2, :minisign_public_key)
-        Application.put_env(:hal_c2, :minisign_public_key, public)
+            key = Minisign.generate_key()
+            public = Minisign.public_key_file(%{key_id: key.key_id, public_key: key.public_key})
+            trusted = Application.get_env(:hal_c2, :minisign_public_key)
+            Application.put_env(:hal_c2, :minisign_public_key, public)
 
-        url = Application.get_env(:hal_c2, :upgrade_url)
-        Application.put_env(:hal_c2, :upgrade_url, "http://127.0.0.1:1/{version}/{platform}")
-        Process.put(:bundles, Map.new(@markers, &{&1, bundles(dir, &1, key)}))
+            url = Application.get_env(:hal_c2, :upgrade_url)
+            Application.put_env(:hal_c2, :upgrade_url, "http://127.0.0.1:1/{version}/{platform}")
+            Process.put(:bundles, Map.new(@markers, &{&1, bundles(dir, &1, key)}))
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            if trusted,
-              do: Application.put_env(:hal_c2, :minisign_public_key, trusted),
-              else: Application.delete_env(:hal_c2, :minisign_public_key)
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                if trusted,
+                  do: Application.put_env(:hal_c2, :minisign_public_key, trusted),
+                  else: Application.delete_env(:hal_c2, :minisign_public_key)
 
-            if url,
-              do: Application.put_env(:hal_c2, :upgrade_url, url),
-              else: Application.delete_env(:hal_c2, :upgrade_url)
+                if url,
+                  do: Application.put_env(:hal_c2, :upgrade_url, url),
+                  else: Application.delete_env(:hal_c2, :upgrade_url)
 
-            File.rm_rf(dir)
-          end
+                File.rm_rf(dir)
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

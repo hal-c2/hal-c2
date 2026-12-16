@@ -43,28 +43,37 @@ defmodule HalC2.SubprocessSandboxedPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("sandboxed")
-        level = Logger.level()
-        Logger.configure(level: :none)
-        gateway = FakeOpenShell.start(Path.join(home, "pki"), exec: &gateway_exec/2)
-        FakeOpenShell.put_sandbox(gateway, "box", %{OpenShell.owner_label() => OpenShell.owner()})
-        {:ok, conn} = Client.connect(gateway.endpoint, gateway.credentials)
-        Process.put(:sandboxed_prop, %{conn: conn, subs: %{}})
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("sandboxed")
+            level = Logger.level()
+            Logger.configure(level: :none)
+            gateway = FakeOpenShell.start(Path.join(home, "pki"), exec: &gateway_exec/2)
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            for {_, sub} <- Process.get(:sandboxed_prop).subs, do: Subprocess.stop(sub, 0)
-            Client.disconnect(conn)
-            Supervisor.stop(gateway.server)
-            Logger.configure(level: level)
-            File.rm_rf!(home)
-          end
+            FakeOpenShell.put_sandbox(gateway, "box", %{
+              OpenShell.owner_label() => OpenShell.owner()
+            })
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            {:ok, conn} = Client.connect(gateway.endpoint, gateway.credentials)
+            Process.put(:sandboxed_prop, %{conn: conn, subs: %{}})
+
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                for {_, sub} <- Process.get(:sandboxed_prop).subs, do: Subprocess.stop(sub, 0)
+                Client.disconnect(conn)
+                Supervisor.stop(gateway.server)
+                Logger.configure(level: level)
+                File.rm_rf!(home)
+              end
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

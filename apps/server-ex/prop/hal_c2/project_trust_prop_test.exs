@@ -17,31 +17,36 @@ defmodule HalC2.ProjectTrustPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("project_trust")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("project_trust")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell
+            ])
 
-        root = Path.join(home, "checkout")
-        File.mkdir_p!(root)
+            root = Path.join(home, "checkout")
+            File.mkdir_p!(root)
 
-        {:ok, %{"trusted" => false}} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "p1",
-            "workspaceRoot" => root
-          })
+            {:ok, %{"trusted" => false}} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "p1",
+                "workspaceRoot" => root
+              })
 
-        HalC2.Streams.flush_shell("p1")
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            HalC2.Streams.flush_shell("p1")
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

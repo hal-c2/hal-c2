@@ -45,19 +45,24 @@ defmodule HalC2.AuthPropTest do
     max_size: 60 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("auth")
-        # The clock first: Auth notes its boot second from it, and proofs made
-        # up to five seconds past it are refused (#1034).
-        Reg.setup()
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        stop_sockets()
-        Reg.teardown()
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("auth")
+            # The clock first: Auth notes its boot second from it, and proofs made
+            # up to five seconds past it are refused (#1034).
+            Reg.setup()
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            stop_sockets()
+            Reg.teardown()
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -1135,19 +1140,24 @@ defmodule HalC2.AuthConcurrentPropTest do
     max_size: 12 do
     forall cmds <- parallel_commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("auth-concurrent")
-        # The clock first: Auth notes its boot second from it, and proofs made
-        # up to five seconds past it are refused (#1034).
-        Reg.setup()
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
-        seed()
-        {history, state, result} = run_parallel_commands(__MODULE__, cmds)
-        Reg.teardown()
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("auth-concurrent")
+            # The clock first: Auth notes its boot second from it, and proofs made
+            # up to five seconds past it are refused (#1034).
+            Reg.setup()
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+            seed()
+            {history, state, result} = run_parallel_commands(__MODULE__, cmds)
+            Reg.teardown()
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -1220,28 +1230,33 @@ defmodule HalC2.AuthConcurrentPropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall callers <- integer(2, 4) do
       trap_exit do
-        previous = Application.fetch_env(:hal_c2, :desktop_token)
-        Application.put_env(:hal_c2, :desktop_token, "desktop-token")
-        HalC2.Prop.scratch_home("auth-exchange-proof")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
-        proof = %{thumbprint: "key", jti: "shared-proof", iat: div(Auth.now(), 1000)}
+        HalC2.Prop.explain(
+          fn ->
+            previous = Application.fetch_env(:hal_c2, :desktop_token)
+            Application.put_env(:hal_c2, :desktop_token, "desktop-token")
+            HalC2.Prop.scratch_home("auth-exchange-proof")
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+            proof = %{thumbprint: "key", jti: "shared-proof", iat: div(Auth.now(), 1000)}
 
-        tasks =
-          for _ <- 1..callers do
-            Task.async(fn ->
-              Auth.exchange("desktop-token", %{proof_jkt: proof.thumbprint, proof: proof})
-            end)
-          end
+            tasks =
+              for _ <- 1..callers do
+                Task.async(fn ->
+                  Auth.exchange("desktop-token", %{proof_jkt: proof.thumbprint, proof: proof})
+                end)
+              end
 
-        results = Enum.map(tasks, &Task.await/1)
-        HalC2.Prop.stop_services()
+            results = Enum.map(tasks, &Task.await/1)
+            HalC2.Prop.stop_services()
 
-        if match?({:ok, _}, previous),
-          do: Application.put_env(:hal_c2, :desktop_token, elem(previous, 1)),
-          else: Application.delete_env(:hal_c2, :desktop_token)
+            if match?({:ok, _}, previous),
+              do: Application.put_env(:hal_c2, :desktop_token, elem(previous, 1)),
+              else: Application.delete_env(:hal_c2, :desktop_token)
 
-        Enum.count(results, &match?({:ok, _, _, _}, &1)) == 1 and
-          Enum.count(results, &(&1 == {:error, :dpop, :replay})) == callers - 1
+            Enum.count(results, &match?({:ok, _, _, _}, &1)) == 1 and
+              Enum.count(results, &(&1 == {:error, :dpop, :replay})) == callers - 1
+          end,
+          fn -> %{callers: callers} end
+        )
       end
     end
   end
@@ -1288,17 +1303,22 @@ defmodule HalC2.AuthDevTokenPropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        previous = Application.fetch_env(:hal_c2, :dev_auth_token)
-        Application.delete_env(:hal_c2, :dev_auth_token)
-        HalC2.Prop.scratch_home("auth-dev-token")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        restore_dev_token(previous)
+        HalC2.Prop.explain(
+          fn ->
+            previous = Application.fetch_env(:hal_c2, :dev_auth_token)
+            Application.delete_env(:hal_c2, :dev_auth_token)
+            HalC2.Prop.scratch_home("auth-dev-token")
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}, Auth])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            restore_dev_token(previous)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

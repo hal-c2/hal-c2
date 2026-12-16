@@ -55,17 +55,22 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     numtests: HalC2.Prop.numtests(20) do
     trap_exit do
       forall cmds <- commands(__MODULE__) do
-        {history, state, result} =
-          try do
-            begin_case()
-            run_commands(__MODULE__, cmds)
-          after
-            end_case()
-          end
+        HalC2.Prop.explain(
+          fn ->
+            {history, state, result} =
+              try do
+                begin_case()
+                run_commands(__MODULE__, cmds)
+              after
+                end_case()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

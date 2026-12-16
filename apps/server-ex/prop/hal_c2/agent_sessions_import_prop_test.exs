@@ -35,52 +35,57 @@ defmodule HalC2.AgentSessionsImportPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("agent-sessions-import")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("agent-sessions-import")
 
-        agents =
-          Path.join(
-            System.tmp_dir!(),
-            "hal-c2-prop-agents-#{System.pid()}-#{System.unique_integer([:positive])}"
-          )
+            agents =
+              Path.join(
+                System.tmp_dir!(),
+                "hal-c2-prop-agents-#{System.pid()}-#{System.unique_integer([:positive])}"
+              )
 
-        app = Path.join(agents, "code/app")
-        File.mkdir_p!(app)
-        File.mkdir_p!(Path.join(agents, ".claude/projects"))
-        File.mkdir_p!(Path.join(agents, ".codex/sessions"))
-        HalC2.Prop.put_system_env("CLAUDE_CONFIG_DIR", Path.join(agents, ".claude"))
-        HalC2.Prop.put_system_env("CODEX_HOME", Path.join(agents, ".codex"))
-        HalC2.Prop.put_env(:agent_sessions_home, agents)
-        HalC2.Prop.put_env(:agent_sessions_max_records, @max_records)
-        HalC2.Prop.put_env(:agent_sessions_max_history_bytes, @max_history)
-        HalC2.Prop.put_env(:agent_sessions_header_timeout, 200)
+            app = Path.join(agents, "code/app")
+            File.mkdir_p!(app)
+            File.mkdir_p!(Path.join(agents, ".claude/projects"))
+            File.mkdir_p!(Path.join(agents, ".codex/sessions"))
+            HalC2.Prop.put_system_env("CLAUDE_CONFIG_DIR", Path.join(agents, ".claude"))
+            HalC2.Prop.put_system_env("CODEX_HOME", Path.join(agents, ".codex"))
+            HalC2.Prop.put_env(:agent_sessions_home, agents)
+            HalC2.Prop.put_env(:agent_sessions_max_records, @max_records)
+            HalC2.Prop.put_env(:agent_sessions_max_history_bytes, @max_history)
+            HalC2.Prop.put_env(:agent_sessions_header_timeout, 200)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell
+            ])
 
-        {:ok, _} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "p1",
-            "workspaceRoot" => app
-          })
+            {:ok, _} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "p1",
+                "workspaceRoot" => app
+              })
 
-        Process.put(:case, %{agents: agents, app: app})
+            Process.put(:case, %{agents: agents, app: app})
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            File.rm_rf(agents)
-            File.rm_rf(home)
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                File.rm_rf(agents)
+                File.rm_rf(home)
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

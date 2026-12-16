@@ -45,29 +45,34 @@ defmodule HalC2.ShellAgentSandboxPropTest do
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("shell_agent_sandbox")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("shell_agent_sandbox")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Settings,
-          Shell
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Settings,
+              Shell
+            ])
 
-        # The shell's own checks are no longer listened to (and any answer they
-        # already gave is forgotten): the case gives every answer.
-        :sys.replace_state(
-          Shell,
-          &(&1 |> Map.put(:providers_read, make_ref()) |> Map.delete(:sandbox_machines))
+            # The shell's own checks are no longer listened to (and any answer they
+            # already gave is forgotten): the case gives every answer.
+            :sys.replace_state(
+              Shell,
+              &(&1 |> Map.put(:providers_read, make_ref()) |> Map.delete(:sandbox_machines))
+            )
+
+            for id <- @projects, do: put_project(id)
+
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-
-        for id <- @projects, do: put_project(id)
-
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
       end
     end
   end

@@ -66,28 +66,33 @@ defmodule HalC2.SpacePageAgentPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("space-page-agent")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("space-page-agent")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams
+            ])
 
-        test = self()
-        Application.put_env(:hal_c2, :page_agent_launch, &fake_thread(&1, test))
-        {:ok, space} = Space.create("Prop")
-        Process.put(:space, space["id"])
-        :persistent_term.erase({PageAgent, :boot})
-        Process.put(:names, %{})
-        Process.put(:threads, %{})
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        Application.delete_env(:hal_c2, :page_agent_launch)
-        :persistent_term.erase({PageAgent, :boot})
-        HalC2.Prop.stop_services()
+            test = self()
+            Application.put_env(:hal_c2, :page_agent_launch, &fake_thread(&1, test))
+            {:ok, space} = Space.create("Prop")
+            Process.put(:space, space["id"])
+            :persistent_term.erase({PageAgent, :boot})
+            Process.put(:names, %{})
+            Process.put(:threads, %{})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            Application.delete_env(:hal_c2, :page_agent_launch)
+            :persistent_term.erase({PageAgent, :boot})
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

@@ -131,90 +131,95 @@ defmodule HalC2.OrchestrationPropTest do
     max_size: 60 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("orchestration")
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-        Process.put(:work, work)
-        log = Path.join(home, "codex-requests.log")
-        Process.put(:codex_log, log)
-        Process.put(:reject_steer, Path.join(home, "reject-steer"))
-        Process.put(:hold_steer, Path.join(home, "hold-steer"))
-        Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
-        Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
-        Process.put(:refused_steers, [])
-        Process.put(:steer_log, {0, []})
-        # The plugin starts enabled each run; a run that ended with it gone must not leak.
-        Process.put(:gone, false)
-        Process.put(:gave_up, false)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("orchestration")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+            Process.put(:work, work)
+            log = Path.join(home, "codex-requests.log")
+            Process.put(:codex_log, log)
+            Process.put(:reject_steer, Path.join(home, "reject-steer"))
+            Process.put(:hold_steer, Path.join(home, "hold-steer"))
+            Process.put(:hold_interrupt, Path.join(home, "hold-interrupt"))
+            Process.put(:ignore_interrupt, Path.join(home, "ignore-interrupt"))
+            Process.put(:refused_steers, [])
+            Process.put(:steer_log, {0, []})
+            # The plugin starts enabled each run; a run that ended with it gone must not leak.
+            Process.put(:gone, false)
+            Process.put(:gave_up, false)
 
-        Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
+            Application.put_env(:hal_c2, :bundled_plugins, [HalC2.Plugins.Bundled.Codex])
 
-        Application.put_env(:hal_c2, :codex_command, [
-          "env",
-          "FAKE_CODEX_LOG=#{log}",
-          "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
-          "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
-          "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
-          "python3",
-          "-u",
-          @fake_codex
-        ])
+            Application.put_env(:hal_c2, :codex_command, [
+              "env",
+              "FAKE_CODEX_LOG=#{log}",
+              "FAKE_CODEX_REJECT_STEER=#{Process.get(:reject_steer)}",
+              "FAKE_CODEX_HOLD_STEER=#{Process.get(:hold_steer)}",
+              "FAKE_CODEX_IGNORE_INTERRUPT_FILE=#{Process.get(:ignore_interrupt)}",
+              "python3",
+              "-u",
+              @fake_codex
+            ])
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Orchestration.TurnWatch,
-          HalC2.Orchestration.Effects,
-          {Registry, keys: :unique, name: HalC2.Codex.Registry},
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-            id: :claude_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-            id: :acp_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-            id: :pi_registry
-          ),
-          {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-          HalC2.Settings,
-          HalC2.Plugins
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              HalC2.Orchestration.TurnWatch,
+              HalC2.Orchestration.Effects,
+              {Registry, keys: :unique, name: HalC2.Codex.Registry},
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+                id: :claude_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+                id: :acp_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+                id: :pi_registry
+              ),
+              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+              HalC2.Settings,
+              HalC2.Plugins
+            ])
 
-        # A call behind the plugin host's first scan: Codex runs as the bundled plugin
-        # it is on an MC, so its runtime is the plugin's module.
-        _ = :sys.get_state(HalC2.Plugins, 60_000)
+            # A call behind the plugin host's first scan: Codex runs as the bundled plugin
+            # it is on an MC, so its runtime is the plugin's module.
+            _ = :sys.get_state(HalC2.Plugins, 60_000)
 
-        # Each instance's fake Codex names its threads and turns after the instance and
-        # cannot resume another's thread, as a Codex in another home cannot.
-        named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
+            # Each instance's fake Codex names its threads and turns after the instance and
+            # cannot resume another's thread, as a Codex in another home cannot.
+            named = &[%{"name" => "FAKE_CODEX_INSTANCE", "value" => &1}]
 
-        {:ok, _} =
-          HalC2.Settings.put(
-            %{
-              "providerInstances" => %{
-                "codex" => %{"environment" => named.("codex")},
-                "codex-work" => %{
-                  "driver" => "codex",
-                  "enabled" => true,
-                  "environment" => named.("codex-work")
+            {:ok, _} =
+              HalC2.Settings.put(
+                %{
+                  "providerInstances" => %{
+                    "codex" => %{"environment" => named.("codex")},
+                    "codex-work" => %{
+                      "driver" => "codex",
+                      "enabled" => true,
+                      "environment" => named.("codex-work")
+                    },
+                    @disabled => %{"driver" => "codex", "enabled" => false}
+                  }
                 },
-                @disabled => %{"driver" => "codex", "enabled" => false}
-              }
-            },
-            0
-          )
+                0
+              )
 
-        subscribe()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        File.rm(Process.get(:hold_interrupt))
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :bundled_plugins)
+            subscribe()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            File.rm(Process.get(:hold_interrupt))
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :bundled_plugins)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

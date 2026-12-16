@@ -36,30 +36,35 @@ defmodule HalC2.NativeSubagentSettlePropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("native-subagent-settle")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("native-subagent-settle")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          {Registry, keys: :unique, name: HalC2.Plugins.Hooks}
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              {Registry, keys: :unique, name: HalC2.Plugins.Hooks}
+            ])
 
-        # This process hears turns as a plugin's feed would.
-        {:ok, _} =
-          Registry.register(HalC2.Plugins.Hooks, {:observe, "listener"}, %{
-            id: "listener",
-            dropped: :counters.new(1, [])
-          })
+            # This process hears turns as a plugin's feed would.
+            {:ok, _} =
+              Registry.register(HalC2.Plugins.Hooks, {:observe, "listener"}, %{
+                id: "listener",
+                dropped: :counters.new(1, [])
+              })
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        # Registering linked this process to the registry, which must not end it.
-        Registry.unregister(HalC2.Plugins.Hooks, {:observe, "listener"})
-        HalC2.Prop.stop_services()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            # Registering linked this process to the registry, which must not end it.
+            Registry.unregister(HalC2.Plugins.Hooks, {:observe, "listener"})
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
