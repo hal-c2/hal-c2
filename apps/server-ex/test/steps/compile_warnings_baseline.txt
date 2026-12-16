@@ -1,0 +1,21 @@
+# Warnings the MC step files had when `mix features.compile` arrived (hal-c2/hal-c2#2691).
+test/steps/connections/device_hub_steps.exs: Tuple.append/2 is deprecated. Use insert_at instead
+test/steps/flows/sandbox_steps.exs: the default value for the last optional argument in the private function run/5 is never used
+test/steps/orchestration/runs_steps.exs: variable "context" is unused (there is a variable with the same name in the context, use the pin operator (^) to match on it or prefix this variable with underscore if it is not meant to be used)
+test/steps/parity/protocol_steps.exs: variable "form" is unused (if the variable is not meant to be used, prefix it with an underscore)
+test/steps/platform/auth_and_scopes_steps.exs: the variable "id" is accessed inside size(...) of a bitstring but it was defined outside of the match. You must precede it with the pin operator
+test/steps/platform/event_store_steps.exs: the following clause is redundant:
+test/steps/platform/event_store_steps.exs: this clause for step_N/1 cannot match because a previous clause at line 958 always matches
+test/steps/platform/storage_layout_steps.exs: this clause of defp pair_lines/1 is never used (or it will always fail/warn when invoked)
+test/steps/platform/upgrades_steps.exs: the variable "size" is accessed inside size(...) of a bitstring but it was defined outside of the match. You must precede it with the pin operator
+test/steps/plugins/cliproxyapi_steps.exs: default values for the optional arguments in the private function call/3 are never used
+test/steps/plugins/turn_hooks_steps.exs: the following clause is redundant:
+test/steps/plugins/turn_hooks_steps.exs: this clause for step_N/1 cannot match because a previous clause at line 49 always matches
+test/steps/preview/automation_steps.exs: default values for the optional arguments in the private function hold/3 are never used
+test/steps/providers/acp_registry_steps.exs: default values for the optional arguments in the private function prepare/2 are never used
+test/steps/providers/pi_steps.exs: the default value for the last optional argument in the private function event_thread/4 is never used
+test/steps/providers/pi_steps.exs: the following conditional expression:
+test/steps/source_control/pull_request_list_steps.exs: default values for the optional arguments in the private function head/3 are never used
+test/steps/source_control/pull_request_list_steps.exs: default values for the optional arguments in the private function shop_rule/3 are never used
+test/steps/support/github_issues.exs: variable "repository" is unused (if the variable is not meant to be used, prefix it with an underscore)
+test/steps/threads/moving_between_machines_steps.exs: clauses with the same name and arity (number of arguments) should be grouped together, "defp ensure_file/2" was previously defined (test/steps/threads/moving_between_machines_steps.exs)

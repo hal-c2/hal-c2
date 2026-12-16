@@ -228,3 +228,82 @@ defmodule HalC2.Test.Features do
     "mc" in tags and "dropped" not in (inherited ++ scenario.tags)
   end
 end
+
+defmodule Mix.Tasks.Features.Compile do
+  @shortdoc "Compiles every MC step and support file, failing on a new warning"
+  @moduledoc """
+  `mix features.compile` compiles `test/steps/**` as `mix features` loads it, without
+  running a scenario, and fails on a compiler warning that
+  `test/steps/compile_warnings_baseline.txt` does not list. The step files are scripts
+  (`.exs`), so `mix compile --warnings-as-errors` never sees them: a call to a removed
+  function in one surfaced only when a scenario ran that step (#2691).
+
+  The baseline holds the warnings the steps had when the gate arrived, one per line as
+  `file: message`; it only shrinks. A listed warning that is gone fails the check too, so
+  the line is removed with it. A call into a plugin module (`HalC2Plugins.*`) is not a
+  warning: scenarios load those at run time. Runs in the test environment; starts nothing.
+  """
+  use Mix.Task
+
+  @baseline "test/steps/compile_warnings_baseline.txt"
+
+  @impl true
+  def run(_args) do
+    Mix.Task.run("compile")
+
+    # The files are compiled together, so a module one defines and another calls is
+    # known to the compiler's checks, as it is when `mix features` loads them.
+    files =
+      Enum.uniq(
+        Path.wildcard("test/steps/support/**/*.exs") ++ Path.wildcard("test/steps/**/*_steps.exs")
+      )
+
+    # Reading the rpc contract takes bun and the JS workspace, which this check has none
+    # of and has no use for (`test/steps/parity/rpc_steps.exs`).
+    System.put_env("HAL_C2_STEPS_COMPILE_ONLY", "1")
+
+    case Kernel.ParallelCompiler.compile(files, return_diagnostics: true) do
+      {:ok, _modules, %{compile_warnings: compile, runtime_warnings: runtime}} ->
+        check(files, compile ++ runtime)
+
+      {:error, errors, _warnings} ->
+        Mix.raise("#{length(errors)} error(s) compiling the step files")
+    end
+  end
+
+  defp check(files, diagnostics) do
+    found =
+      diagnostics
+      |> Enum.reject(&plugin_module?/1)
+      |> MapSet.new(&key/1)
+
+    baseline =
+      @baseline
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.reject(&String.starts_with?(&1, "#"))
+      |> MapSet.new()
+
+    new = found |> MapSet.difference(baseline) |> Enum.sort()
+    fixed = baseline |> MapSet.difference(found) |> Enum.sort()
+
+    Enum.each(new, &Mix.shell().error("new warning: #{&1}"))
+    Enum.each(fixed, &Mix.shell().error("no longer warns, remove it from #{@baseline}: #{&1}"))
+
+    if new == [] and fixed == [],
+      do: Mix.shell().info("#{length(files)} step and support files compile with no new warning"),
+      else: Mix.raise("#{length(new)} new warning(s), #{length(fixed)} fixed in the step files")
+  end
+
+  # Plugin modules compile when a scenario installs the plugin, not with the steps.
+  defp plugin_module?(%{message: message}),
+    do: message =~ ~r/module HalC2Plugins\.[\w.]+ is not available/
+
+  # The warning without its line numbers, which move with every edit above it.
+  defp key(%{file: file, message: message}) do
+    [first | _] = String.split(message, "\n")
+    first = Regex.replace(~r/\.exs:\d+/, first, ".exs")
+    first = Regex.replace(~r/\bstep_\d+\b/, first, "step_N")
+    "#{Path.relative_to_cwd(to_string(file))}: #{first}"
+  end
+end
