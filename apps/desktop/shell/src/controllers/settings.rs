@@ -93,6 +93,7 @@ static ROWS: &[Row] = rows![
     "sidebarAutoSettleOnMerge", false, true;
     "pullRequestWakesEnabled", false, true;
     "sidebarAutoSettleAfterDays", false, 3;
+    "sidebarAutoSettleKeepPullRequests", false, false;
     "sidebarShowSettledPluginThreads", false, false;
     "sidebarWorkingShelfEnabled", true, true;
     "notificationMode", true, "off";
@@ -175,6 +176,7 @@ pub fn project_overridable(key: &str) -> bool {
         "newWorktreesStartFromOrigin"
             | "sidebarAutoSettleOnMerge"
             | "sidebarAutoSettleAfterDays"
+            | "sidebarAutoSettleKeepPullRequests"
             | "continueThreadsAfterServerUpdate"
             | "responseStreamingMode"
             | "disabledMcpConnectors"

@@ -2117,6 +2117,7 @@ settings/general.feature: Environments with different streaming modes read as mi
 settings/general.feature: Follow-up behaviour decides what a message sent during a run does [Queue, waits until the run ends]
 settings/general.feature: Follow-up behaviour decides what a message sent during a run does [Steer, is sent into the current run]
 settings/general.feature: Hold mode also quits on two quick presses
+settings/general.feature: Keeping threads with a PR is offered only while inactive settling is on
 settings/general.feature: Legacy features are folded away until asked for
 settings/general.feature: Proactive panels open the linked pull request first
 settings/general.feature: Proactive panels open the working tree diff for large changes

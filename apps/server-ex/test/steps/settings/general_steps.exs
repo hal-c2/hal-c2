@@ -54,11 +54,11 @@ defmodule HalC2.Steps.Settings.General do
     context
     |> ship_checkout()
     |> World.add_message(@thread, "user", "Ship it", World.iso_from_now(-World.days(1)))
-    |> merged_pull_request()
+    |> pull_request("merged")
   end
 
   step "every pull request linked to a thread has merged", context do
-    context |> ship_checkout() |> merged_pull_request()
+    context |> ship_checkout() |> pull_request("merged")
   end
 
   step "a thread has had no activity for {int} day(s)", %{args: [days]} = context do
@@ -68,6 +68,48 @@ defmodule HalC2.Steps.Settings.General do
     |> ship_checkout()
     |> World.patch_thread(@thread, %{"createdAt" => at})
     |> World.add_message(@thread, "user", "Ship it", at)
+  end
+
+  step "a thread with an open pull request has had no activity for {int} day(s)",
+       %{args: [days]} = context do
+    at = World.iso_from_now(-World.days(days) - 60_000)
+
+    context
+    |> ship_checkout()
+    |> World.patch_thread(@thread, %{"createdAt" => at})
+    |> World.add_message(@thread, "user", "Ship it", at)
+    |> pull_request("open")
+  end
+
+  # Settling on the merge would end the scenario's thread, so this asks the MC whether
+  # the thread's row would settle now were its pull request merged a moment ago, by the
+  # settings as they are with merge settling turned on.
+  step "it still settles when its pull requests merge and merge settling is on", context do
+    context = World.update_settings(context, %{"sidebarAutoSettleOnMerge" => true})
+    row = World.row(context, @thread)
+    merged = %{"state" => "merged", "mergedAt" => World.iso_from_now(0)}
+
+    merged_row =
+      Map.update!(row, "pullRequests", fn links ->
+        Enum.map(
+          links,
+          &Map.update!(&1, "snapshot", fn snapshot -> Map.merge(snapshot, merged) end)
+        )
+      end)
+
+    refute Settlement.settles_now?(row)
+    assert Settlement.settles_now?(merged_row)
+    context
+  end
+
+  step "the user turns \"Keep threads with a PR\" off", context do
+    World.update_settings(context, %{"sidebarAutoSettleKeepPullRequests" => false})
+  end
+
+  # The settlement service sweeps when the settings it reads change, with no sweep asked for.
+  step "the MC sweeps at once and the thread is settled", context do
+    World.await_row(World.thread_id(context, @thread), &(&1["settledOverride"] == "settled"))
+    context
   end
 
   step "the MC sweeps threads", context do
@@ -280,7 +322,7 @@ defmodule HalC2.Steps.Settings.General do
     Map.put(context, :thread, @thread)
   end
 
-  defp merged_pull_request(context) do
+  defp pull_request(context, state) do
     id = World.thread_id(context, @thread)
     base = %{"threadId" => id, "host" => "github.com", "repository" => "acme/shop", "number" => 5}
 
@@ -298,9 +340,9 @@ defmodule HalC2.Steps.Settings.General do
         Map.merge(base, %{
           "type" => "thread.pull-request-link.sync",
           "snapshot" => %{
-            "state" => "merged",
+            "state" => state,
             "title" => "PR 5",
-            "mergedAt" => World.iso_from_now(0),
+            "mergedAt" => if(state == "merged", do: World.iso_from_now(0)),
             "syncedAt" => World.iso_from_now(0)
           },
           "stack" => nil
@@ -308,7 +350,7 @@ defmodule HalC2.Steps.Settings.General do
       )
 
     World.await_row(id, fn row ->
-      Enum.any?(row["pullRequests"] || [], &(&1["snapshot"]["state"] == "merged"))
+      Enum.any?(row["pullRequests"] || [], &(&1["snapshot"]["state"] == state))
     end)
 
     context
