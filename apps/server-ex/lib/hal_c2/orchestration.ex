@@ -3446,6 +3446,9 @@ defmodule HalC2.Orchestration do
   defp interrupt_result(runtime, thread_id, run_id) do
     case runtime.interrupt(thread_id, run_id) do
       :ok -> :ok
+      # The runtime has the stop and takes it in turn (`HalC2.RuntimeStop`): the run is
+      # stopping, not gone, so the answer is not "no running turn" (#648).
+      :held -> :ok
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> :gone
     end

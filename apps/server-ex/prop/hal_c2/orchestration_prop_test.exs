@@ -13,7 +13,8 @@ defmodule HalC2.OrchestrationPropTest do
   client that read it as active does (#403, #474), or as an agent does, which records
   the agent and its reason as who stopped the run; interrupt a run the thread does
   not have, which is refused and changes nothing, also not the task of a child that
-  has not started (#461);
+  has not started (#461); interrupt a turn whose runtime is in a write of the MC's
+  slow to finish when the stop reaches it, which still stops it (#648);
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
   for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
@@ -459,6 +460,7 @@ defmodule HalC2.OrchestrationPropTest do
           {4, {:call, __MODULE__, :end_stream_leaving, [oneof(running)]}},
           {4, {:call, __MODULE__, :stop_undriven, [oneof(running)]}},
           {4, {:call, __MODULE__, :interrupt_unknown, [oneof(running)]}},
+          {2, {:call, __MODULE__, :interrupt_behind_write, [oneof(running)]}},
           {2, {:call, __MODULE__, :restart, []}},
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
@@ -585,6 +587,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   def precondition(%{threads: threads}, {:call, _, :restart, []}),
     do: Enum.any?(threads, fn {_, t} -> running(t) != nil end)
+
+  def precondition(%{threads: threads}, {:call, _, :interrupt_behind_write, [tid]}),
+    do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, :restart_stuck, [tid]}),
     do: threads[tid] != nil and running(threads[tid]) != nil
@@ -896,6 +901,10 @@ defmodule HalC2.OrchestrationPropTest do
   # An agent's stop ends the turn and holds the queue as the user's does; who asked is
   # the wrapper's to check on the run's interrupt items (`interrupt_by_agent/1`).
   defp step(state, result, {:call, module, :interrupt_by_agent, [tid]}),
+    do: step(state, result, {:call, module, :interrupt, [tid]})
+
+  # The store's slow write is not Codex's to answer in: the stop goes as any other.
+  defp step(state, result, {:call, module, :interrupt_behind_write, [tid]}),
     do: step(state, result, {:call, module, :interrupt, [tid]})
 
   # The user's stop holds the queue: nothing queued starts until they resume it or send.
@@ -1376,8 +1385,9 @@ defmodule HalC2.OrchestrationPropTest do
        when fun in [:archive, :unarchive, :delete, :interrupt],
        do: refusal(state, tid, fun) || :ok
 
-  defp expected_reply(state, :interrupt_by_agent, [tid]),
-    do: refusal(state, tid, :interrupt) || :ok
+  defp expected_reply(state, fun, [tid])
+       when fun in [:interrupt_by_agent, :interrupt_behind_write],
+       do: refusal(state, tid, :interrupt) || :ok
 
   defp expected_reply(state, :stop, [tid, _]),
     do: if(state.threads[tid], do: :ok, else: {:error, "unknown thread #{tid}"})
@@ -2448,6 +2458,102 @@ defmodule HalC2.OrchestrationPropTest do
     ending = active_runs(tid)
     reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid}), ending)
   end
+
+  # The user stops the running turn while its runtime is in a write of the MC's that the
+  # store holds past the stop's time limit (#648), as a runtime busy saving Codex's
+  # output is. The runtime is held still until the stop is in its mailbox, then makes
+  # the write (`:sys.replace_state/3` runs in a suspended process), so the stop's own
+  # write lands first and the store's wait falls inside the stop's limit. The store
+  # lets go once the limit has run out on the stop with the store busy, and then Codex
+  # takes the stop as any other.
+  def interrupt_behind_write(tid) do
+    case Registry.lookup(HalC2.Codex.Registry, tid) do
+      [] -> interrupt(tid)
+      [{pid, _}] -> interrupt_behind_write(tid, pid)
+    end
+  end
+
+  defp interrupt_behind_write(tid, pid) do
+    test = self()
+    Code.ensure_loaded!(HalC2.RuntimeStop)
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, true, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, [{:_, [], [{:return_trace}]}], [:local])
+    :erlang.trace(:all, true, [:call, {:tracer, test}])
+    # Long enough for Codex's own answer once the store lets go.
+    Application.put_env(:hal_c2, :runtime_stop_budget_ms, 500)
+    :ok = :sys.suspend(pid)
+    ending = active_runs(tid)
+    # Only the stop runs apart: `reply/2` reads this process's dictionary.
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      end)
+
+    with :waiting <- await_stop(stop) do
+      Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_slow_write, [test]})
+
+      spawn(fn ->
+        write = fn runtime ->
+          {:ok, _} = HalC2.Store.append([{:thread, "slow-" <> tid, [slow_change()]}])
+          runtime
+        end
+
+        :sys.replace_state(pid, write, :infinity)
+      end)
+
+      store = receive do: ({:appending, store} -> store)
+      await_stop(stop)
+      Application.delete_env(:hal_c2, :store_hook)
+      send(store, :go)
+    end
+
+    :ok = :sys.resume(pid, :infinity)
+    reply(Task.await(stop, :infinity), ending)
+  after
+    :erlang.trace(:all, false, [:call])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 2}, false, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, false, [:local])
+    Application.delete_env(:hal_c2, :store_hook)
+    Application.delete_env(:hal_c2, :runtime_stop_budget_ms)
+    flush_stop_traces()
+  end
+
+  # The stop waiting on its runtime (first within its limit, then past it for the time
+  # the store was busy), or done with it: the runtime answered or the stop gave up on
+  # it, which a stop that waited out the store's time does not do while the store is
+  # held. A stop answered without its runtime answers, kept for `Task.await/2`.
+  defp await_stop(%Task{ref: ref}) do
+    receive do
+      {:trace, _, :call, {HalC2.RuntimeStop, :await, _}} ->
+        :waiting
+
+      {:trace, _, :return_from, {HalC2.RuntimeStop, :call, 3}, _} ->
+        :answered
+
+      {^ref, _} = answer ->
+        send(self(), answer)
+        :answered
+    end
+  end
+
+  defp flush_stop_traces do
+    receive do
+      {:trace, _, _, {HalC2.RuntimeStop, _, _}} -> flush_stop_traces()
+      {:trace, _, :return_from, {HalC2.RuntimeStop, _, _}, _} -> flush_stop_traces()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp slow_change, do: {"turn-item", "progress", %{"s" => %{"n" => 1}}}
+
+  # The store hook (`HalC2.Store`): holds the runtime's slow write until the test lets go.
+  def hold_slow_write(test, :append_change, "slow-" <> _) do
+    send(test, {:appending, self()})
+    receive do: (:go -> :ok)
+  end
+
+  def hold_slow_write(_test, _stage, _stream), do: :ok
 
   # An agent's stop, as `hal_c2_thread_interrupt` sends it: the run it ended records
   # the agent as who asked, with its reason, and its outcome says so (upstream

@@ -65,14 +65,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         # behind its start: it is delivered as soon as the turn starts, and a turn
         # that never starts fails the stop rather than holding it forever. The
         # queued call carries an id the runtime checks, so a timed-out stop is
-        # not delivered late after all.
+        # not delivered late after all. Time the runtime spends waiting on the store
+        # is not counted (`HalC2.RuntimeStop`), so only Codex's own delay fails it.
         id = System.unique_integer([:positive])
         budget = Application.get_env(:hal_c2, :codex_interrupt_timeout_ms, 10_000)
 
         try do
-          GenServer.call(pid, {:interrupt, run_id, id}, budget)
+          HalC2.RuntimeStop.call(pid, {:interrupt, run_id, id}, budget)
         catch
-          :exit, {:timeout, _} ->
+          :exit, _ -> {:error, "no active Codex turn in this thread"}
+        else
+          :held ->
             now = System.monotonic_time(:millisecond)
 
             cancelled =
@@ -84,8 +87,8 @@ defmodule HalC2.Codex.ThreadRuntime do
             :persistent_term.put({__MODULE__, :cancelled_stops}, cancelled)
             {:error, @queued_stop}
 
-          :exit, _ ->
-            {:error, "no active Codex turn in this thread"}
+          answer ->
+            answer
         end
 
       [] ->
