@@ -139,13 +139,14 @@ defmodule HalC2.VcsWatchPropTest do
 
     cond do
       kind == :publish and at > s.read_rank ->
-        s = %{s | shown: branch, read_rank: at, pr_branch: branch}
+        pr =
+          cond do
+            at > s.rank -> i
+            branch == s.pr_branch -> s.pr
+            true -> nil
+          end
 
-        cond do
-          at > s.rank -> %{s | rank: at, pr: i}
-          branch == pr_branch -> s
-          true -> %{s | pr: nil}
-        end
+        %{s | shown: branch, read_rank: at, pr_branch: branch, rank: max(at, s.rank), pr: pr}
 
       at > s.rank and
           ((kind == :publish and branch == s.pr_branch) or
