@@ -1061,11 +1061,31 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   step "the task's URL is rotated", context do
     {reply, context} =
-      World.call(context, "scheduledTasks.rotateWebhookToken", %{"id" => context.task["id"]})
+      World.call(context, "scheduledTasks.rotateWebhookToken", %{
+        "id" => context.task["id"],
+        "path" => context.hook
+      })
 
     assert {:ok, %{"path" => "/hooks/scheduled-tasks/" <> _ = path}} = reply
     refute path == context.hook
     Map.merge(context, %{hook: path, old_hook: context.hook})
+  end
+
+  step "a client rotates the URL the task had before", context do
+    {reply, context} =
+      World.call(context, "scheduledTasks.rotateWebhookToken", %{
+        "id" => context.task["id"],
+        "path" => context.old_hook
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the rotation is refused because the URL changed since it was shown", context do
+    assert {:error, "This task's webhook URL changed since it was shown." <> _,
+            %{"_tag" => "ScheduledTaskError"}} = context.reply
+
+    context
   end
 
   step "a request to the old URL is answered 404 and does not run the task", context do

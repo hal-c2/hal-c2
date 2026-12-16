@@ -106,6 +106,17 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
         if !hook {
             return mc.refuse(rpc, "Schedule task not found.");
         }
+        // A rotation names the URL it was shown; the MC refuses another.
+        let shown = fake
+            .tokens
+            .get(&id)
+            .map(|t| format!("/hooks/scheduled-tasks/{id}/{t}"));
+        if rotate && shown.as_deref() != rpc.payload["path"].as_str() {
+            return mc.refuse(
+                rpc,
+                "This task's webhook URL changed since it was shown. Check the URL shown now, then rotate it again if you still want to.",
+            );
+        }
         if rotate || !fake.tokens.contains_key(&id) {
             fake.next += 1;
             let token = format!("token-{}", fake.next);

@@ -573,8 +573,28 @@ fn a_webhook_tasks_editor_shows_its_url_and_rotates_it_once_confirmed() {
         "confirmation.answer",
         json!({"requestId": question["requestId"], "accepted": true}),
     );
-    // A failed rotation keeps the URL shown.
+    // The rotation names the URL shown, so the MC refuses one that changed.
+    assert_eq!(
+        last(&hub, "env-1", ROTATE),
+        json!({"id": "hook", "path": "/hooks/scheduled-tasks/hook/t1"})
+    );
+    assert_eq!(state(&hub)["editor"]["webhook"]["rotating"], true);
+    // While it waits, nothing else starts: not a read a list frame asks for,
+    // not a second rotation.
+    listed(&hub, &[hook_task(), task("a", true)]);
+    hub.dispatch("scheduledTasks.rotateWebhookUrl", json!({}));
+    let question = hub.published("confirmation");
+    if question.is_object() {
+        hub.dispatch(
+            "confirmation.answer",
+            json!({"requestId": question["requestId"], "accepted": true}),
+        );
+    }
+    assert_eq!(count(&hub, ROTATE), 1);
+    let reads = count(&hub, WEBHOOK_URL);
+    // A failed rotation keeps the URL shown, and reads the one the task has.
     answer(&hub, "env-1", ROTATE, Err(failure("no")));
+    assert_eq!(state(&hub)["editor"]["webhook"]["rotating"], false);
     assert_eq!(
         state(&hub)["editor"]["webhook"]["url"],
         "/hooks/scheduled-tasks/hook/t1"
@@ -583,6 +603,13 @@ fn a_webhook_tasks_editor_shows_its_url_and_rotates_it_once_confirmed() {
         toasts(&hub)
             .iter()
             .any(|(t, d)| t == "Could not rotate the webhook URL" && d == "no")
+    );
+    assert_eq!(count(&hub, WEBHOOK_URL), reads + 1);
+    answer(
+        &hub,
+        "env-1",
+        WEBHOOK_URL,
+        Ok(json!({"path": "/hooks/scheduled-tasks/hook/t1"})),
     );
 
     hub.dispatch("scheduledTasks.rotateWebhookUrl", json!({}));
@@ -601,6 +628,19 @@ fn a_webhook_tasks_editor_shows_its_url_and_rotates_it_once_confirmed() {
         state(&hub)["editor"]["webhook"]["url"],
         "/hooks/scheduled-tasks/hook/t2"
     );
+    assert_eq!(state(&hub)["editor"]["webhook"]["copyable"], true);
+
+    // A failed refresh keeps the URL in sight but says it may no longer
+    // work, and does not offer it to copy.
+    listed(&hub, &[hook_task(), task("a", true)]);
+    answer(&hub, "env-1", WEBHOOK_URL, Err(failure("offline")));
+    let shown = state(&hub)["editor"]["webhook"].clone();
+    assert_eq!(shown["url"], "/hooks/scheduled-tasks/hook/t2");
+    assert_eq!(
+        shown["note"],
+        "Could not refresh the webhook URL: offline. This URL may no longer work."
+    );
+    assert_eq!(shown["copyable"], false);
 }
 
 #[derive(Clone, Debug)]
