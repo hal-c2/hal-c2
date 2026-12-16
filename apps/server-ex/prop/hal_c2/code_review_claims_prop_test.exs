@@ -450,6 +450,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
   # laptop goes by. `tower: true`: the tower is connected (with `sandbox`).
   defp replay(steps, opts \\ []) do
+    {cmds, history, state, result, left} = run_replay(steps, opts)
+
+    assert result == :ok and left == [],
+           HalC2.Prop.report(cmds, history, state, result) <> after_case(left)
+  end
+
+  # `before`: run once the case has begun, before the first step.
+  defp run_replay(steps, opts) do
     sandbox = Keyword.get(opts, :sandbox, false)
     auto = Keyword.get(opts, :auto, false)
     machine = Keyword.get(opts, :machine, "laptop")
@@ -463,11 +471,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
     begin_case(true, sandbox, auto, machine, tower)
+    Keyword.get(opts, :before, fn -> :ok end).()
     {history, state, result} = run_commands(__MODULE__, cmds)
-    left = end_case()
-
-    assert result == :ok and left == [],
-           HalC2.Prop.report(cmds, history, state, result) <> after_case(left)
+    {cmds, history, state, result, end_case()}
   end
 
   defp after_case([]), do: ""
@@ -512,6 +518,25 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # this machine, which cannot sandbox it, started it again.
   test "a review handed to the laptop stays there as the laptop moves on to a newer head" do
     replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}], sandbox: true)
+  end
+
+  # hal-c2/hal-c2#2719: a process linked to the case that crashes fails the step it
+  # crashed in, and the step's check names the process and its reason. The exit is
+  # taken first and put back, so it is waiting when the first step looks.
+  test "a process linked to the case that crashes fails the step, naming why" do
+    crash = fn ->
+      pid = spawn_link(fn -> exit(:claims_prop_crash) end)
+      receive do: ({:EXIT, ^pid, _} = exit -> send(self(), exit))
+    end
+
+    {_cmds, history, _state, result, _left} =
+      run_replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}],
+        sandbox: true,
+        before: crash
+      )
+
+    refute result == :ok
+    assert inspect(history, limit: :infinity) =~ "linked to the case, exited: :claims_prop_crash"
   end
 
   # #2754: the laptop is cut off holding the take of #1, so its answer is lost, and the
@@ -767,7 +792,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   def command(m) do
-    key = oneof(if m.closed == @keys, do: @keys, else: @keys -- m.closed)
+    key = oneof(if @keys -- m.closed == [], do: @keys, else: @keys -- m.closed)
     row = {oneof([1, 2]), elements(@rows), oneof([nil, nil, "published", "failed"])}
 
     launched = for {key, runs} <- m.runs, {true, k} <- Enum.with_index(runs, 1), do: {key, k}
