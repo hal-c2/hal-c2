@@ -21,13 +21,13 @@ const entry = (
   status: string,
   contributes: unknown,
   revision = "1",
-): Record<string, unknown> => ({ id, status, revision, version: "1.0.0", contributes });
+): Record<string, unknown> => ({ id, name: id, status, revision, version: "1.0.0", contributes });
 
 const kinds = (label: string, header?: string) => ({
   threadKinds: [{ kind: "review", label, rowMark: "mark.qml", ...(header ? { header } : {}) }],
 });
 
-function setup() {
+function setup(fails: (place: string, name: string) => boolean = () => false) {
   const state = createPropertyMap();
   let push: (plugins: unknown[]) => void = () => undefined;
   const mounted: Array<{ place: string; name: string; destroyed: boolean }> = [];
@@ -57,6 +57,8 @@ function setup() {
   });
   const port: PartPort = {
     mount: (place, name) => {
+      // A part built from types the terminal does not have fails to build, as here.
+      if (fails(place, name)) throw new Error(`cannot build ${name}`);
       const record = { place, name, destroyed: false };
       mounted.push(record);
       return {
@@ -74,7 +76,7 @@ function setup() {
   };
   const alive = (place: string) =>
     mounted.filter((record) => record.place === place && !record.destroyed);
-  return { parts, publish, mounted, alive, announced: () => announced };
+  return { parts, state, publish, mounted, alive, announced: () => announced };
 }
 
 const mark = { id: "code-review", kind: "review", listed: false };
@@ -132,6 +134,47 @@ describe("plugin thread marks", () => {
       entry("a", "running", section("a.qml")),
       entry("b", "stopped", section("b.qml")),
     ]);
+    expect(at.alive("sidebarSections")).toHaveLength(1);
+  });
+});
+
+describe("plugin parts that cannot be built", () => {
+  const extras = (at: ReturnType<typeof setup>) =>
+    at.state.get("pluginExtras") as { header: string | null; sections: string[] };
+
+  it("says why a header could not be built and drops the message with the header", async () => {
+    const at = setup((place) => place === "pluginHeader");
+    await at.publish([entry("code-review", "running", kinds("Review", "header.qml"))]);
+    at.parts.showThread({ id: "t1", title: "One", plugin: mark });
+    await at.parts.settled();
+    expect(at.alive("pluginHeader")).toHaveLength(0);
+    expect(extras(at).header).toContain("code-review failed: cannot build");
+
+    at.parts.showThread(null);
+    expect(extras(at).header).toBeNull();
+  });
+
+  it("says why a section could not be built and still builds the ones after it, in order", async () => {
+    const at = setup((_place, name) => name.includes("a.qml"));
+    const section = (qml: string) => ({ slots: [{ slot: "sidebar.sections", qml }] });
+    await at.publish([
+      entry("a", "running", section("a.qml")),
+      entry("b", "running", section("b.qml")),
+      entry("c", "running", section("c.qml")),
+    ]);
+    expect(extras(at).sections).toHaveLength(1);
+    expect(extras(at).sections[0]).toContain("a failed: cannot build");
+    expect(at.alive("sidebarSections").map((record) => record.name)).toEqual([
+      "local/b@1.0.0/b.qml",
+      "local/c@1.0.0/c.qml",
+    ]);
+
+    // The failure is remembered, not retried on every change, and goes with its plugin.
+    await at.publish([
+      entry("a", "stopped", section("a.qml")),
+      entry("b", "running", section("b.qml")),
+    ]);
+    expect(extras(at).sections).toEqual([]);
     expect(at.alive("sidebarSections")).toHaveLength(1);
   });
 });

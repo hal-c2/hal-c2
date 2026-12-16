@@ -586,6 +586,8 @@ export function createHost(options: HostOptions): Host {
     rows: size.rows,
   });
   let sidebarSized = "";
+  // The rows below the list (plugin sections, the footer), as the Sidebar reports them.
+  let sidebarReserved = 0;
   /** `follow`: scroll the selection back into view (not after the mouse wheel). */
   const publishSidebar = (follow = true) => {
     const next = store.getState();
@@ -603,7 +605,7 @@ export function createHost(options: HostOptions): Host {
       now: at,
       settlementSupported,
       draft: sidebarDraft(),
-      viewportRows: resolveSidebarListViewport(box.rows),
+      viewportRows: Math.max(1, resolveSidebarListViewport(box.rows) - sidebarReserved),
       scrollTop,
       followSelection: follow,
       markOf: pluginParts.markOf,
@@ -1425,6 +1427,15 @@ export function createHost(options: HostOptions): Host {
       case "sidebar.more":
         store.loadMore(SIDEBAR_SETTLED_SECTION_ID);
         return true;
+      case "sidebar.reserve": {
+        // The Sidebar reports the rows it gives to what sits below the list.
+        const rows = Math.trunc(Number(payloadField(payload, "rows")));
+        if (Number.isFinite(rows) && rows >= 0 && rows !== sidebarReserved) {
+          sidebarReserved = rows;
+          publishSidebar();
+        }
+        return true;
+      }
       case "sidebar.scroll": {
         // The mouse wheel scrolls the list without moving the selection.
         const by = Number(payloadField(payload, "by"));
