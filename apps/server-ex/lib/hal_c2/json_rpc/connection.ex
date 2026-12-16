@@ -141,7 +141,7 @@ defmodule HalC2.JsonRpc.Connection do
   @spec respond(GenServer.server(), JsonRpc.id(), {:ok, term} | {:error, map}) :: :ok
   def respond(conn, id, reply), do: GenServer.cast(conn, {:respond, id, reply})
 
-  @spec os_pid(GenServer.server()) :: pos_integer
+  @spec os_pid(GenServer.server()) :: pos_integer | nil
   def os_pid(conn), do: GenServer.call(conn, :os_pid)
 
   # A connection whose program already exited has stopped on its own.

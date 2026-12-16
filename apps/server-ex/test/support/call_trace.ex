@@ -15,9 +15,11 @@ defmodule HalC2.Test.CallTrace do
   `args_patterns` (argument lists, `:_` for any) sends the test
   `{:trace, pid, :call, {module, function, args}}`. `tracee` is the one process to
   trace (`:all` by default, which also tells of calls in other tests' processes: match
-  the pid you want). `delivered/1` waits for the messages of calls already made.
+  the pid you want). `scope` is `:global` (calls from other modules) or `:local` (every
+  call, a private function's included). `delivered/1` waits for the messages of calls
+  already made.
   """
-  def calls({module, _, _} = mfa, args_patterns, tracee \\ :all) do
+  def calls({module, _, _} = mfa, args_patterns, tracee \\ :all, scope \\ :global) do
     # A pattern applies only to loaded code: set on a module not loaded yet, it matches
     # nothing and the call is never traced (hal-c2#2585).
     Code.ensure_loaded!(module)
@@ -26,7 +28,7 @@ defmodule HalC2.Test.CallTrace do
     on_exit(fn -> :trace.session_destroy(session) end)
 
     specs = for args <- args_patterns, do: {args, [], []}
-    assert :trace.function(session, mfa, specs, [:global]) == 1, "#{inspect(mfa)} is not traced"
+    assert :trace.function(session, mfa, specs, [scope]) == 1, "#{inspect(mfa)} is not traced"
     :trace.process(session, tracee, true, [:call])
     :ok
   end
