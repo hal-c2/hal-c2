@@ -93,7 +93,7 @@ Feature: TokenEconomizer learns from a project's earlier threads
     When the person sets "historyDays" to 0
     Then the settings are refused, naming "historyDays"
 
-  @desktop @mobile @tui @backlog-mobile @backlog-tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: The person sees a project's import and forgets what it learned from the plugin's page
     Given TokenEconomizer's history import on a project is under way
     When the person opens TokenEconomizer's page
