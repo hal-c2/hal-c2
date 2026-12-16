@@ -55,6 +55,26 @@ defmodule HalC2.StopSlowStoreTest do
   # Codex fails a stop it could not deliver within its budget, and cancels it; a stop
   # that only waited on the store is delivered.
   test "a Codex stop behind a held store write is delivered, not failed as queued" do
+    codex_stop_behind_held_write()
+  end
+
+  # A release upgrade runs `code_change/3` on the running store instead of `init/1`.
+  test "a store upgraded in place from before the busy clock still times its writes" do
+    store = Process.whereis(HalC2.Store)
+
+    :sys.replace_state(store, fn state ->
+      Process.delete(:busy_clock)
+      state
+    end)
+
+    :ok = :sys.suspend(store)
+    :ok = :sys.change_code(store, HalC2.Store, :old, nil)
+    :ok = :sys.resume(store)
+
+    codex_stop_behind_held_write()
+  end
+
+  defp codex_stop_behind_held_write do
     Application.put_env(:hal_c2, :codex_interrupt_timeout_ms, 50)
     stand_in(HalC2.Codex.Registry, "thread-codex")
     hold_store()

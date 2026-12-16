@@ -48,9 +48,6 @@ defmodule HalC2.Store do
   # How long a write waits for the store to restart, and how often it looks.
   @restart_wait 5_000
   @restart_poll 5
-  # The slots of `busy_ms/1`'s clock: when the call in hand began, and the total so far.
-  @busy_since 1
-  @busy_total 2
   @checkpoint_every :timer.seconds(10)
   # The largest SQLite integer: a read with no `:through`.
   @no_seq_limit 9_223_372_036_854_775_807
@@ -336,23 +333,18 @@ defmodule HalC2.Store do
   def busy_ms(name \\ __MODULE__) do
     case :persistent_term.get({__MODULE__, :busy, name}, nil) do
       nil -> 0
-      busy -> busy_ms(busy, :atomics.get(busy, @busy_total))
+      busy -> busy_ms_of(:atomics.get(busy, 1))
     end
   end
 
-  # Read again when a call ends between the two reads, which would count it twice.
-  defp busy_ms(busy, total) do
-    since = :atomics.get(busy, @busy_since)
-
-    case :atomics.get(busy, @busy_total) do
-      ^total when since == 0 -> total
-      ^total -> total + max(clock() - since, 0)
-      total -> busy_ms(busy, total)
-    end
-  end
+  # The clock is one number, so a reader never sees half of a call's bookkeeping: the
+  # total between calls, and `total - since` (below 0, as `since` exceeds every total
+  # before it) while a call is in hand.
+  defp busy_ms_of(value) when value >= 0, do: value
+  defp busy_ms_of(value), do: value + clock()
 
   # The registered store's busy clock, made once and kept across restarts so readings
-  # stay monotonic; a restart clears only the call it died in.
+  # stay monotonic; a restart counts the call it died in up to the restart.
   defp busy_clock do
     case Process.info(self(), :registered_name) do
       {:registered_name, name} ->
@@ -360,12 +352,12 @@ defmodule HalC2.Store do
 
         busy =
           with nil <- :persistent_term.get(key, nil) do
-            busy = :atomics.new(2, signed: true)
+            busy = :atomics.new(1, signed: true)
             HalC2.PersistentTerm.put(key, busy)
             busy
           end
 
-        :atomics.put(busy, @busy_since, 0)
+        if :atomics.get(busy, 1) < 0, do: :atomics.add(busy, 1, clock())
         busy
 
       _ ->
@@ -379,19 +371,17 @@ defmodule HalC2.Store do
         work.()
 
       busy ->
-        since = clock()
-        :atomics.put(busy, @busy_since, since)
+        :atomics.sub(busy, 1, clock())
 
         try do
           work.()
         after
-          :atomics.add(busy, @busy_total, clock() - since)
-          :atomics.put(busy, @busy_since, 0)
+          :atomics.add(busy, 1, clock())
         end
     end
   end
 
-  # Milliseconds since the VM started, never 0, so 0 can mean "no call in hand".
+  # Milliseconds since the VM started, from 1, so a call's start exceeds every busy total before it.
   defp clock,
     do:
       System.monotonic_time(:millisecond) -
@@ -1557,9 +1547,11 @@ defmodule HalC2.Store do
   # `:shutdown` on the assumption that a taken call always finishes first. Only the
   # trap arrives this way: the supervisor keeps the child spec it started the store
   # with, so `child_spec/1`'s longer shutdown applies only from the next restart.
+  # The busy clock `init/1` starts is started here too, for a store from before it.
   @impl true
   def code_change(_old, state, _extra) do
     Process.flag(:trap_exit, true)
+    if Process.get(:busy_clock) == nil, do: Process.put(:busy_clock, busy_clock())
     {:ok, state}
   end
 
