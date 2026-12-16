@@ -272,7 +272,7 @@ Feature: Issue tracker
 
   Rule: The other clients come later
 
-    @backlog-mobile @backlog-tui @mobile @tui
+    @backlog-mobile @mobile @tui
     Scenario: The queue and its proposals show on the phone and in the terminal
       Given #7 is listed with a proposed follow-up
       Then the phone and the terminal show the queue, the proposal, and applying it posts its comment

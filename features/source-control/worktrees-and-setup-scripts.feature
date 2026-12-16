@@ -893,7 +893,7 @@ Feature: Worktrees and setup scripts
       | a local branch named exactly <prefix> | "<prefix>-<hex>" |
 
   # The clients' half is the worktree location field, in settings/storage.feature.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The user chooses where new worktrees are created
     Given the worktree location setting holds an absolute path, including on another drive
     When a worktree is created
@@ -904,7 +904,7 @@ Feature: Worktrees and setup scripts
   # Upstream #18359: a thread whose worktree was deleted could never start another turn.
   # Upstream #26758: a deleted thread branch is restored from its fetched copy before the project's
   # branch is used, and a detached project checkout no longer breaks the recovery.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario Outline: A thread whose worktree was deleted gets it back on its next message
     Given the thread "Fix checkout" worked in its own worktree on "feature/cart"
     And the worktree was deleted and <branch>
@@ -920,7 +920,7 @@ Feature: Worktrees and setup scripts
       | "feature/cart" was deleted too and the project checkout is detached | with "feature/cart" started from the project's remote default branch, or its commit when there is none |
 
   # Upstream #18359: a thread whose worktree could not be made again stops before the agent starts.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A worktree that cannot be made again stops before the agent starts
     Given the thread "Fix checkout" lost its worktree and making it again fails
     When the user sends the next message in "Fix checkout"

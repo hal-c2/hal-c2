@@ -63,7 +63,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #22807: after a git switch in a terminal, the picker kept the old branch as
   # current, even once that branch was deleted.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the branch list picks up a branch switched outside HAL-C2
     Given the user ran "git switch main" in a terminal of the thread
     When the user opens the branch list

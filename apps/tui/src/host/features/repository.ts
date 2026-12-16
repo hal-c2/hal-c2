@@ -39,6 +39,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
   const switchRef = () => {
     const where = cwd();
     if (!where) return;
+    // A branch switched in a terminal shows on the thread now, not at the stream's next look.
+    store.refreshGit();
     void kit.track(
       client.listRefs(where).then(
         (listed) =>
