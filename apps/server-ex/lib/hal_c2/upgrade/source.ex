@@ -286,7 +286,10 @@ defmodule HalC2.Upgrade.Source do
           do: {String.to_charlist(entry), String.to_charlist(Path.join(root, entry))}
 
     File.mkdir_p!(Path.dirname(path))
-    :ok = :erl_tar.create(String.to_charlist(path), files, [:compressed])
+    # The bundle goes to other machines: a link to a file on this one (an OTP library a
+    # release links in, a dev build's `priv`) carries what it points to instead, and
+    # an unpacker refuses a link out of the bundle (`unsafe_symlink`).
+    :ok = :erl_tar.create(String.to_charlist(path), files, [:compressed, :dereference])
   end
 
   # The applications of release `version` as its release file names them (a
