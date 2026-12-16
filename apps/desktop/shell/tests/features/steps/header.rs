@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::stream::THREAD;
-use crate::brick::{Brick, Shown};
+use crate::brick::Brick;
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show};
 use crate::world::World;
