@@ -3399,6 +3399,62 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The user discards the stopped review on the peer before this machine's read of the
+  # pull request ends: its row is gone when this machine's take is answered (#2755).
+  step "the user stops the review of \#{int} on {string} while this machine takes it, and discards it before it is answered",
+       %{args: [number, label]} = context do
+    %{held: held, release: release} = context.handoff_hold
+    reading = Task.async(fn -> :file.read_file(held, [:raw]) end)
+    assert {:ok, "held" <> _} = Task.await(reading, 15_000)
+
+    key = "#{context.repository}##{number}"
+    assert {:ok, _} = on_plugin(context, label, "stop", %{"key" => key})
+    assert {:ok, _} = on_plugin(context, label, "discard", %{"key" => key})
+    letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
+    assert :ok = Task.await(letting_go, 15_000)
+    context
+  end
+
+  # The peer goes offline (a laptop closed, say) between the user's Stop and this
+  # machine's read of the pull request ending: no run is left there to tell it.
+  step "the user stops the review of \#{int} on {string} while this machine takes it, and {string} goes offline before it is answered",
+       %{args: [number, label, label]} = context do
+    %{held: held, release: release} = context.handoff_hold
+    reading = Task.async(fn -> :file.read_file(held, [:raw]) end)
+    assert {:ok, "held" <> _} = Task.await(reading, 15_000)
+
+    key = "#{context.repository}##{number}"
+    assert {:ok, _} = on_plugin(context, label, "stop", %{"key" => key})
+    data = Machines.on(context, label, HalC2.Plugins.Host, :data_dir, [@id])
+    :ok = Machines.stop(Machines.machine(context, label))
+    letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
+    assert :ok = Task.await(letting_go, 15_000)
+    Map.put(context, :peer_data, data)
+  end
+
+  step "this machine takes \#{int} all the same", %{args: [number]} = context do
+    {_, context} = await_review(context, number, &(&1["status"] in ~w(queued running)))
+    context
+  end
+
+  # The peer's clock moves on while it is off: its Stop is from longer ago than a
+  # machine remembers a withdrawn take (`@withdrawn_ms`).
+  step "{string} stays away longer than a machine remembers a withdrawn take",
+       %{args: [_label]} = context do
+    file = Path.join(context.peer_data, "reviews.json")
+    saved = file |> File.read!() |> JSON.decode!()
+    long_ago = DateTime.utc_now() |> DateTime.add(-11, :minute) |> DateTime.to_iso8601()
+
+    reviews =
+      Map.new(saved["reviews"], fn
+        {key, %{"stopped" => true} = review} -> {key, Map.put(review, "finishedAt", long_ago)}
+        entry -> entry
+      end)
+
+    File.write!(file, JSON.encode!(Map.put(saved, "reviews", reviews)))
+    context
+  end
+
   step "this machine stops its review of \#{int}", %{args: [number]} = context do
     {review, context} = await_review(context, number, &(&1["stopped"] == true))
     assert review["status"] == "failed" and review["error"] == "Stopped.", inspect(review)

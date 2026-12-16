@@ -423,7 +423,7 @@ SettingsPage {
                             Label {
                                 Layout.fillWidth: true
                                 text: [result.modelData.outcome, result.modelData.threadTitle, result.modelData.size, result.modelData.reason].filter(part => !!part).join(" · ")
-                                color: result.modelData.outcome === "failed" ? Theme.palette.color("error", "#f87171") : Theme.palette.color("ink", "#e4e4e7")
+                                color: result.modelData.outcome === "failed" ? Theme.palette.color("errorForeground", "#f87171") : Theme.palette.color("ink", "#e4e4e7")
                                 font.pixelSize: Theme.type.meta.size
                                 elide: Text.ElideRight
                             }

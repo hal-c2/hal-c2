@@ -476,6 +476,8 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   step ~r/^the first run started the thread "(?<title>[^"]+)"$/, %{args: [title]} = context do
     context = run_now(context)
     assert [thread] = run_threads(context)
+    # The sidebar row follows the thread's changes after a debounce.
+    :ok = HalC2.Streams.flush_shell(thread)
     assert {"thread", %{"title" => ^title}} = HalC2.Shell.row(node(), thread)
     Map.update(context, :threads, %{title => thread}, &Map.put(&1, title, thread))
   end

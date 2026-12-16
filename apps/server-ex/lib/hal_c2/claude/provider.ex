@@ -116,7 +116,7 @@ defmodule HalC2.Claude.Provider do
           end
         end)
         |> then(fn entry ->
-          case workspace_snapshots(id) do
+          case workspace_snapshots(id, path) do
             [] -> entry
             snapshots -> Map.put(entry, "workspaceSnapshots", snapshots)
           end
@@ -141,22 +141,15 @@ defmodule HalC2.Claude.Provider do
         do: HalC2.Claude.Skills.discover(id, cwd),
         else: []
 
+    # Claude reports its commands for the MC's own folder; the thread's project adds
+    # those under its `.claude/commands`. Only the project's are kept here: Claude's
+    # are joined from its cached capabilities each time the entry is built, so this
+    # term never holds strings taken out of that other persistent term (a snapshot
+    # that did was later found holding freed memory in place of descriptions).
     snapshot = %{
       "cwd" => cwd,
       "checkedAt" => HalC2.Orchestration.Entities.now(),
-      # Claude reports its commands for the MC's own folder; the thread's project adds
-      # those under its `.claude/commands`.
-      "slashCommands" =>
-        case executable(id) do
-          nil ->
-            []
-
-          path ->
-            Enum.uniq_by(
-              slash_commands(id, path) ++ HalC2.Claude.Skills.commands(cwd),
-              & &1["name"]
-            )
-        end,
+      "projectCommands" => HalC2.Claude.Skills.commands(cwd),
       "skills" => skills
     }
 
@@ -166,11 +159,12 @@ defmodule HalC2.Claude.Provider do
     :ok
   end
 
-  defp workspace_snapshots(id) do
-    @workspaces
-    |> :persistent_term.get(%{})
-    |> Enum.filter(fn {{instance, _cwd}, _} -> instance == id end)
-    |> Enum.map(fn {_, snapshot} -> snapshot end)
+  defp workspace_snapshots(id, path) do
+    for {{^id, _cwd}, snapshot} <- :persistent_term.get(@workspaces, %{}) do
+      {project, snapshot} = Map.pop(snapshot, "projectCommands", [])
+      commands = Enum.uniq_by(slash_commands(id, path) ++ project, & &1["name"])
+      Map.put(snapshot, "slashCommands", commands)
+    end
   end
 
   defp slash_commands(id, path) do

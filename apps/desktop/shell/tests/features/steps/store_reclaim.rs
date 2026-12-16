@@ -367,16 +367,19 @@ pub fn register(steps: &mut Steps) {
         &format!("the user dismisses the row for {Q}"),
         |world, c, _| dismiss(world, &c[0]),
     );
-    steps.step(&format!("only {Q} is listed"), |world, c, _| {
-        wait_rows(world, 1)?;
-        expect!(
-            labels(world) == vec![c[0].clone()],
-            "only {} to be listed; the notice is {}",
-            c[0],
-            show(&world.state("storeReclaim"))
-        );
-        Ok(())
-    });
+    steps.step(
+        &format!("the reclaim notice lists only {Q}"),
+        |world, c, _| {
+            wait_rows(world, 1)?;
+            expect!(
+                labels(world) == vec![c[0].clone()],
+                "only {} to be listed; the notice is {}",
+                c[0],
+                show(&world.state("storeReclaim"))
+            );
+            Ok(())
+        },
+    );
     steps.step(
         &format!("{Q} stays hidden after HAL-C2 restarts"),
         |world, c, _| {

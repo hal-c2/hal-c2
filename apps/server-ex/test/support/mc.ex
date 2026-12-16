@@ -991,6 +991,9 @@ defmodule HalC2.Test.Mc.World do
         trusted: Map.get(fields, "trusted", true)
       )
 
+    # A project created again over one of the same id only changes its row after the
+    # stream's debounce; flushing the row is the receipt that the sidebar has it.
+    :ok = HalC2.Streams.flush_shell(id)
     await_row(id, & &1)
     put_in(context, [:projects, title], %{id: id, root: root})
   end
@@ -1028,6 +1031,9 @@ defmodule HalC2.Test.Mc.World do
         )
       )
 
+    # Flushing the stream's debounced row is the receipt that the sidebar has it; a
+    # scenario creating hundreds of threads would otherwise wait out each debounce.
+    :ok = HalC2.Streams.flush_shell(id)
     await_row(id, & &1)
     put_in(context, [:threads, title], id)
   end

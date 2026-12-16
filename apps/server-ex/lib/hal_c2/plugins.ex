@@ -1428,7 +1428,15 @@ defmodule HalC2.Plugins do
     :exit, reason -> {:error, describe(reason)}
   end
 
-  defp json(value), do: value |> JSON.encode!() |> JSON.decode!()
+  # A value a plugin hands the MC, as the wire carries it. Text that is not UTF-8 is
+  # repaired and logged (`HalC2.TextJSON`) rather than failing the whole answer: a
+  # bad provider entry otherwise failed every picker and `orchestrator_capabilities`.
+  defp json(value),
+    do:
+      value
+      |> HalC2.TextJSON.encode_to_iodata!("plugin value")
+      |> IO.iodata_to_binary()
+      |> JSON.decode!()
 
   defp text(message) when is_binary(message), do: message
   defp text(message), do: inspect(message)

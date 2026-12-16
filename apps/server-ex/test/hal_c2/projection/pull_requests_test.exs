@@ -9,9 +9,10 @@ defmodule HalC2.Projection.PullRequestsTest do
     test "reads a value that is not a list as no links, and warns once per thread" do
       thread = %{"id" => "malformed-#{System.unique_integer([:positive])}", "pullRequests" => "x"}
 
-      log = capture_log(fn -> assert PullRequests.of(thread) == [] end)
-      assert log =~ "#{inspect(thread["id"])} has malformed pull request links"
-      assert capture_log(fn -> assert PullRequests.of(thread) == [] end) == ""
+      # capture_log also catches other async tests' warnings, so look for this one only.
+      warning = "#{inspect(thread["id"])} has malformed pull request links"
+      assert capture_log(fn -> assert PullRequests.of(thread) == [] end) =~ warning
+      refute capture_log(fn -> assert PullRequests.of(thread) == [] end) =~ warning
     end
 
     test "leaves out a link that is not an object" do

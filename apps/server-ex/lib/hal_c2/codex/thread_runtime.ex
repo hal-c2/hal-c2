@@ -1263,8 +1263,10 @@ defmodule HalC2.Codex.ThreadRuntime do
       :ok ->
         state = state |> Map.put(:last_turn, native_turn) |> Map.put(:turn, turn)
         observe_started(state)
+        # The model Codex opened the thread on, else the one `turn/start` named, which
+        # Codex runs unless it reroutes the turn (`model/rerouted`).
         {opened, state} = Map.pop(state, :opened_model)
-        {:ok, AppliedModel.record(state, opened)}
+        {:ok, AppliedModel.record(state, opened || turn.model)}
 
       # The run ended while Codex started its turn: nothing wants the turn now. Codex
       # took the prompt all the same, which the run's start says: a run that ended
