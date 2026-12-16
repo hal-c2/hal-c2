@@ -327,6 +327,100 @@ defmodule HalC2.Steps.Platform.EventStore do
     context
   end
 
+  # --- a stop behind a held write (#648) ---------------------------------------------------
+
+  # The thread's runtime stands in its registry: it takes the stop, writes to the store as
+  # a runtime records a turn's progress, and answers once the write is done.
+  step "the thread's turn runs on {string}, which takes a stop only after its next write",
+       %{args: [instance]} = context do
+    registry = if instance == "codex", do: HalC2.Codex.Registry, else: HalC2.Claude.Registry
+    Mc.ensure(Supervisor.child_spec({Registry, keys: :unique, name: registry}, id: registry))
+    thread_id = World.thread_id(context, "main")
+    run_id = "run-#{System.unique_integer([:positive])}"
+    selection = %{"instanceId" => instance, "model" => "gpt-5.4"}
+
+    context =
+      World.add_run(context, "main", "running", nil, %{
+        "id" => run_id,
+        "providerInstanceId" => instance,
+        "modelSelection" => selection
+      })
+
+    test = self()
+
+    runtime =
+      spawn(fn ->
+        {:ok, _} = Registry.register(registry, thread_id, nil)
+        send(test, :registered)
+
+        receive do
+          {:"$gen_call", from, request} when elem(request, 0) == :interrupt ->
+            {:ok, _} =
+              Store.append([
+                {:thread, "slow-" <> thread_id,
+                 [{"turn-item", "progress", %{"s" => %{"n" => 1}}}]}
+              ])
+
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    assert_receive :registered
+    ExUnit.Callbacks.on_exit(fn -> Process.exit(runtime, :kill) end)
+    Map.put(context, :running, run_id)
+  end
+
+  # Each wait of the stop is traced (`HalC2.RuntimeStop`): a second one starts only once
+  # the stop's time limit ran out while the store was busy.
+  step "the store holds that write past the stop's time limit", context do
+    World.put_app_env(:runtime_stop_budget_ms, 50)
+    World.put_app_env(:store_hook, {__MODULE__, :hold_slow_write, [self()]})
+    Code.ensure_loaded!(HalC2.RuntimeStop)
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, true, [:local])
+    :erlang.trace(:all, true, [:call, {:tracer, self()}])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      :erlang.trace(:all, false, [:call])
+      :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, false, [:local])
+    end)
+
+    context
+  end
+
+  @doc false
+  def hold_slow_write(test, :append_change, "slow-" <> _) do
+    send(test, {:appending, self()})
+
+    receive do
+      :go -> :ok
+    end
+  end
+
+  def hold_slow_write(_test, _stage, _stream), do: :ok
+
+  step "the stop waits for the store to finish the write", context do
+    assert_receive {:appending, store}, 10_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, _budget, _]}}, 10_000
+    assert_receive {:trace, _, :call, {HalC2.RuntimeStop, :await, [_, busy, _]}}, 10_000
+    assert busy > 0
+    refute_received {:stopped, _}, "the stop answered while the store held the write"
+    Application.delete_env(:hal_c2, :store_hook)
+    send(store, :go)
+    context
+  end
+
+  step "the stop is accepted and the turn shows as stopping", context do
+    assert_receive {:stopped, {:ok, _}}, 10_000
+    state = World.state(context, "main")
+    assert StreamState.get(state, "run")[context.running]["status"] == "running"
+
+    assert StreamState.get(state, "turn-item")[
+             "turn-item:run:#{context.running}:signal:interrupt-request"
+           ]
+
+    context
+  end
+
   defp resume_store do
     Application.delete_env(:hal_c2, :store_slow_write_ms)
     :ok = :sys.resume(Store)

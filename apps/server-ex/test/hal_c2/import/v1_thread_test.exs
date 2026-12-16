@@ -80,6 +80,23 @@ defmodule HalC2.Import.V1ThreadTest do
     assert [%{"number" => 5}] = state.thread["pullRequests"]
   end
 
+  # hal-c2#2795: an unlink or sync event with no repository crashed the fold.
+  test "an unlink or sync event no reader can read is skipped" do
+    damaged = Map.delete(pr_link(5, "agent"), "repository")
+
+    state =
+      fold([
+        created(),
+        {"thread.pull-request-linked", %{"link" => pr_link(5, "agent")}},
+        {"thread.pull-request-synced",
+         Map.merge(damaged, %{"snapshot" => %{"state" => "merged"}, "stack" => nil})},
+        {"thread.pull-request-unlinked", damaged},
+        {"thread.pull-request-unlinked", Map.put(damaged, "repository", nil)}
+      ])
+
+    assert [%{"number" => 5, "snapshot" => nil}] = state.thread["pullRequests"]
+  end
+
   test "updates with unknown modes fall back to the defaults" do
     state =
       fold([

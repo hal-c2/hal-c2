@@ -263,10 +263,10 @@ defmodule HalC2.Projection.PullRequests do
       normalize_key(parsed)
     else
       host =
-        case URI.new(url) do
+        case is_binary(url) && URI.new(url) do
           {:ok, %URI{host: host}} when is_binary(host) -> host
           {:ok, _} -> ""
-          {:error, _} -> "unknown"
+          _ -> "unknown"
         end
 
       host = host |> trim() |> String.downcase()
@@ -278,6 +278,18 @@ defmodule HalC2.Projection.PullRequests do
       }
     end
   end
+
+  @doc """
+  `legacy_key/1` of a `linkedPullRequest` a reader can read (`link?/1`), else nil. A
+  legacy link with no repository is kept as it is, but nothing keys on it.
+  """
+  @spec legacy_link(term) :: map | nil
+  def legacy_link(linked) when is_map(linked) do
+    key = legacy_key(linked)
+    if link?(key), do: key
+  end
+
+  def legacy_link(_linked), do: nil
 
   # A legacy link without a repository string stays unreadable (`link?/1`).
   defp legacy_repository(repository) when is_binary(repository),

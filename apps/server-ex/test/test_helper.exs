@@ -17,12 +17,14 @@ HalC2.Test.TmpDir.ensure_short!()
 # data; see HalC2.Projection.ShellParityTest.
 # `HAL_C2_TEST_SLOWEST=25` ends the run with the 25 slowest tests and modules.
 slowest = if HalC2.Test.SlowestFormatter.count() > 0, do: [HalC2.Test.SlowestFormatter], else: []
+# `HAL_C2_TEST_TRACE=<file>` notes each test's start and end there, for a run that never ends.
+trace = if HalC2.Test.TraceFormatter.path(), do: [HalC2.Test.TraceFormatter], else: []
 
 ExUnit.start(
   # Scaled with the waits on subprocess work (`HalC2.Test.Wait`, hal-c2#2112).
   timeout: round(60_000 * HalC2.Test.Wait.scale()),
   exclude: [:codex, :claude, :opencode, :parity, :backlog, :systemd_scope],
-  formatters: [ExUnit.CLIFormatter | slowest]
+  formatters: [ExUnit.CLIFormatter | slowest ++ trace]
 )
 
 # Keep the MC's git include, if we run inside one, out of the tests.

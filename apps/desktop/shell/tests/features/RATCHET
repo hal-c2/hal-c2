@@ -1397,6 +1397,7 @@ navigation/landing.feature: Opening the app lands on a new thread in the most re
 navigation/landing.feature: The first project added lands on its draft
 navigation/landing.feature: The open thread going away lands on a new thread
 navigation/landing.feature: With no projects the window stays home
+navigation/layout.feature: A header too narrow for its toggles folds the thread details into its menu
 navigation/layout.feature: A hidden right panel does no work
 navigation/layout.feature: A hidden sidebar stays hidden after a restart
 navigation/layout.feature: A hidden sidebar stays hidden in a narrow window
@@ -1416,7 +1417,9 @@ navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
 navigation/layout.feature: Off macOS the sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: Opening and closing the right panel
+navigation/layout.feature: Opening the right panel puts the thread details away in a window under 1400 pixels
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
+navigation/layout.feature: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
 navigation/layout.feature: Resetting the sidebar width
 navigation/layout.feature: Resizing the right panel
 navigation/layout.feature: Resizing the sidebar is remembered
@@ -1426,6 +1429,7 @@ navigation/layout.feature: Right panel contents survive closing the panel
 navigation/layout.feature: Settings replace the thread list with the settings sections
 navigation/layout.feature: Showing the sidebar again from the header
 navigation/layout.feature: Showing the terminal from the header
+navigation/layout.feature: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
 navigation/layout.feature: Switching between right panel tabs
 navigation/layout.feature: The header gives up its project, labels, then pills, only when they do not fit
 navigation/layout.feature: The header names the project and thread
@@ -1446,6 +1450,7 @@ navigation/layout.feature: The sidebar's rows follow the window's width [1100, t
 navigation/layout.feature: The sidebar's rows follow the window's width [1280, two-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [800, a rail of icons]
 navigation/layout.feature: The sidebar's rows follow the window's width [860, one-line rows]
+navigation/layout.feature: The thread details header sits below the window buttons that cover its corner
 navigation/layout.feature: The thread details panel leads to the thread it was forked from
 navigation/layout.feature: The thread title uses the room it has
 navigation/layout.feature: The thread's git actions are in the header
@@ -2112,6 +2117,7 @@ settings/general.feature: Environments with different streaming modes read as mi
 settings/general.feature: Follow-up behaviour decides what a message sent during a run does [Queue, waits until the run ends]
 settings/general.feature: Follow-up behaviour decides what a message sent during a run does [Steer, is sent into the current run]
 settings/general.feature: Hold mode also quits on two quick presses
+settings/general.feature: Keeping threads with a PR is offered only while inactive settling is on
 settings/general.feature: Legacy features are folded away until asked for
 settings/general.feature: Proactive panels open the linked pull request first
 settings/general.feature: Proactive panels open the working tree diff for large changes

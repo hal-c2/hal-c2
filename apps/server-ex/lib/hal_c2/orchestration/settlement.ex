@@ -197,9 +197,13 @@ defmodule HalC2.Orchestration.Settlement do
     pull_request != nil and settle(row, pull_request, settings, now)
   end
 
+  # A legacy link no reader can read (`Links.legacy_link/1`) is not asked about: the
+  # branch's pull request is.
   defp summary_ref(row) do
-    with %{} = reference <- row["linkedPullRequest"] || row["branchPullRequest"],
-         do: reference |> Links.legacy_key() |> Map.take(~w(host repository number))
+    with %{} = key <-
+           Links.legacy_link(row["linkedPullRequest"]) ||
+             Links.legacy_link(row["branchPullRequest"]),
+         do: Map.take(key, ~w(host repository number))
   end
 
   # A finished pull request that would settle the thread, unless its branch now shows an

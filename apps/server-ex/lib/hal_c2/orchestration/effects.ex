@@ -15,7 +15,9 @@ defmodule HalC2.Orchestration.Effects do
   with its error. A stop (`provider-turn.interrupt`) whose try has not
   answered in 30 seconds gives up that try, so a provider that never answers
   a stop holds its thread's lane for a bounded time, not forever: a timed out
-  stop has reached nothing that later work waits on. `run_now/5` effects
+  stop has reached nothing that later work waits on. A try knows when it is
+  given up (`deadline/0`), so a stop that waits on its runtime answers before
+  then rather than being killed with the stop sent (`HalC2.RuntimeStop`). `run_now/5` effects
   answer their caller when they finish, which is how dispatch keeps its
   replies; `enqueue/4` effects run in the background.
 
@@ -73,6 +75,15 @@ defmodule HalC2.Orchestration.Effects do
 
   @doc "How long one try of an effect of `type` may run, in milliseconds; `nil` for no limit."
   def attempt_limit(type), do: @attempt_limits[type]
+
+  @doc """
+  When the try of an effect running in this process is given up, in
+  `System.monotonic_time(:millisecond)`; `nil` outside a try with a limit. Work in a try
+  that may wait long answers before it (`HalC2.RuntimeStop`): a try given up is killed
+  where it stands and tried again.
+  """
+  @spec deadline :: integer | nil
+  def deadline, do: Process.get(:hal_c2_effect_deadline)
 
   # The worker records effects in the store as it takes them, so its calls wait as
   # long as the store's writes do (hal-c2/hal-c2#644).
@@ -481,19 +492,21 @@ defmodule HalC2.Orchestration.Effects do
     # restart that would sweep its record as if it had ended; monitored, so
     # its own end is reported whichever way it goes.
     attempt = record["attempts"]
+    limit = attempt_limit(record["type"])
+    deadline = limit && System.monotonic_time(:millisecond) + limit
 
     {pid, ref} =
       :erlang.spawn_opt(
         fn ->
           Process.put(:hal_c2_effect_key, key)
+          if deadline, do: Process.put(:hal_c2_effect_deadline, deadline)
           result = execute(record, payload, will_retry)
           send(worker, {:effect_result, record["id"], attempt, result})
         end,
         [:link, :monitor]
       )
 
-    if limit = attempt_limit(record["type"]),
-      do: after_ms(limit, {:attempt_timeout, record["id"], attempt})
+    if limit, do: after_ms(limit, {:attempt_timeout, record["id"], attempt})
 
     effect = %{effect | record: record, pid: pid, ref: ref}
     put_in(state, [Access.key(:effects), record["id"]], effect)

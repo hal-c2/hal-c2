@@ -273,18 +273,22 @@ defmodule HalC2.Import.V1Thread do
     end
   end
 
-  defp fields("thread.pull-request-unlinked", p, thread),
-    do: %{
-      "pullRequests" =>
-        PullRequests.store(thread, Enum.reject(PullRequests.of(thread), &same_link?(&1, p))),
-      "updatedAt" => p["updatedAt"]
-    }
+  # An unlink or sync that names no link a reader can read is damaged too: skipped.
+  defp fields("thread.pull-request-unlinked", p, thread) do
+    if PullRequests.link?(p) do
+      %{
+        "pullRequests" =>
+          PullRequests.store(thread, Enum.reject(PullRequests.of(thread), &same_link?(&1, p))),
+        "updatedAt" => p["updatedAt"]
+      }
+    end
+  end
 
   # A sync for a link removed in the meantime is stale.
   defp fields("thread.pull-request-synced", p, thread) do
     links = PullRequests.of(thread)
 
-    if Enum.any?(links, &same_link?(&1, p)) do
+    if PullRequests.link?(p) and Enum.any?(links, &same_link?(&1, p)) do
       %{
         "pullRequests" =>
           PullRequests.store(

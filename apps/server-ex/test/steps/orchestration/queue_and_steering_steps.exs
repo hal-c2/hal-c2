@@ -202,7 +202,10 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     run = state.entities["run"][id]
     interrupted = state.entities["run"][context.running]
     assert interrupted["status"] == "interrupted"
-    assert run["startedAt"] >= interrupted["completedAt"]
+    # The run keeps the clock of the run it cut off (Upstream #31640, runs.feature), so
+    # when it reached its provider is its attempt's start.
+    attempt = state.entities["run-attempt"][run["activeAttemptId"]]
+    assert attempt["startedAt"] >= interrupted["completedAt"]
     assert run["queuePosition"] == nil
     context
   end
@@ -1857,7 +1860,9 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
       })
 
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
-    assert [_] = World.codex_requests(context, "turn/interrupt")
+    # The runtime asks Codex to stop without awaiting its answer, so the dispatch can
+    # reply before the fake has logged the request.
+    assert [_] = await_codex_requests(context, "turn/interrupt")
     Map.put(context, :sent, text)
   end
 
@@ -2206,6 +2211,26 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
     for id <- context[:queued] || [], id != run["id"] do
       assert Enum.any?(positions(context, id), &(&1 >= 2)), "#{id} never moved behind #{text}"
+    end
+  end
+
+  # The fake Codex's requests of `method` once it has logged one. It logs from another
+  # OS process, so there is no message to wait on (`World.await_provider_log/4`).
+  defp await_codex_requests(context, method, deadline \\ nil) do
+    deadline = deadline || System.monotonic_time(:millisecond) + 5_000
+
+    case World.codex_requests(context, method) do
+      [] ->
+        if System.monotonic_time(:millisecond) > deadline,
+          do: flunk("the fake Codex was never sent #{method}")
+
+        receive do
+        after
+          20 -> await_codex_requests(context, method, deadline)
+        end
+
+      requests ->
+        requests
     end
   end
 

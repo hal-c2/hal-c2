@@ -3739,6 +3739,16 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # A try of a stop follows one cut off on its way (given up by Effects, or crashed)
+  # after it may have reached the runtime, so a runtime with no turn left now may be
+  # that try's work: the stop is done, not refused as "no running turn" (#2822). A stop
+  # refused outright is never tried again, so only a cut off one is.
+  defp retried_stop({:error, _} = refusal, %{"attempts" => attempts})
+       when is_integer(attempts) and attempts > 1,
+       do: if(no_turn?(refusal), do: :ok, else: refusal)
+
+  defp retried_stop(result, _effect), do: result
+
   defp no_turn?({:error, message}),
     do: String.starts_with?(message, "no active") or String.starts_with?(message, "no running")
 
@@ -3747,6 +3757,9 @@ defmodule HalC2.Orchestration do
   defp interrupt_result(runtime, thread_id, run_id) do
     case runtime.interrupt(thread_id, run_id) do
       :ok -> :ok
+      # The runtime has the stop and takes it in turn (`HalC2.RuntimeStop`): the run is
+      # stopping, not gone, so the answer is not "no running turn" (#648).
+      :held -> :ok
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> :gone
     end
@@ -3949,7 +3962,7 @@ defmodule HalC2.Orchestration do
 
       "provider-turn.interrupt" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
-        interrupt_provider(thread_id, run_id)
+        thread_id |> interrupt_provider(run_id) |> retried_stop(effect)
 
       "provider-turn.restart" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
@@ -5158,10 +5171,10 @@ defmodule HalC2.Orchestration do
         end
 
       branch = JS.json(JS.get(thread, "branchPullRequest"))
-      branch_key = branch && PullRequests.legacy_key(branch)
+      branch_key = PullRequests.legacy_link(branch)
 
       kept_branch =
-        if source == "manual" and command["automatic"] != true and branch != nil and
+        if source == "manual" and command["automatic"] != true and branch_key != nil and
              PullRequests.visible(links) == [] and
              PullRequests.key(branch_key) != key and
              not Enum.any?(links, &(PullRequests.key(&1) == PullRequests.key(branch_key))),
@@ -5925,17 +5938,18 @@ defmodule HalC2.Orchestration do
         "stack" => nil
       })
 
-  # The legacy `linkedPullRequest` lasts only while a visible link still names it.
+  # The legacy `linkedPullRequest` lasts only while a visible link still names it; one
+  # no reader can read (`PullRequests.legacy_link/1`) names none and is kept as it is.
   # `pull_requests` are the thread's readable links (`PullRequests.of/1`) as changed;
   # the stored records they leave out are kept (`PullRequests.store/2`).
   defp pull_request_fields(thread, pull_requests) do
-    linked = JS.json(JS.get(thread, "linkedPullRequest"))
+    legacy = PullRequests.legacy_link(JS.json(JS.get(thread, "linkedPullRequest")))
     stored = PullRequests.store(thread, pull_requests)
 
-    if linked == nil or
+    if legacy == nil or
          Enum.any?(
            PullRequests.visible(pull_requests),
-           &(PullRequests.key(&1) == PullRequests.key(PullRequests.legacy_key(linked)))
+           &(PullRequests.key(&1) == PullRequests.key(legacy))
          ),
        do: %{"pullRequests" => stored},
        else: %{"pullRequests" => stored, "linkedPullRequest" => nil}
@@ -5943,23 +5957,23 @@ defmodule HalC2.Orchestration do
 
   # A legacy update that names a pull request the thread already shows keeps that link,
   # with what it heard and what it is subscribed to, at the update's URL; a new one
-  # starts from a baseline.
+  # starts from a baseline. A legacy link no reader can read names no link.
   defp replace_linked(thread, linked, at) do
     replaced =
       for l <- [JS.json(JS.get(thread, "linkedPullRequest")), linked],
-          l,
-          do: PullRequests.key(PullRequests.legacy_key(l))
+          legacy = PullRequests.legacy_link(l),
+          do: PullRequests.key(legacy)
 
     links = PullRequests.of(thread)
     kept = Enum.reject(links, &(PullRequests.key(&1) in replaced))
 
     added =
-      if linked do
-        key = PullRequests.key(PullRequests.legacy_key(linked))
+      if legacy = PullRequests.legacy_link(linked) do
+        key = PullRequests.key(legacy)
 
         case Enum.find(PullRequests.visible(links), &(PullRequests.key(&1) == key)) do
           nil ->
-            [new_link(PullRequests.legacy_key(linked), linked["url"], "manual", at)]
+            [new_link(legacy, linked["url"], "manual", at)]
 
           # It shows the address the update gave, as `linkedPullRequest` does.
           existing ->

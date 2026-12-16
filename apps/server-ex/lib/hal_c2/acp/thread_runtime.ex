@@ -119,11 +119,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   def start_turn(thread_id, turn),
     do: thread_id |> ensure(turn.ids.instance) |> GenServer.call({:start_turn, turn}, 120_000)
 
-  @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
+  @spec interrupt(String.t(), String.t() | nil) :: :ok | :held | {:error, String.t()}
   def interrupt(thread_id, run_id) do
     case lookup(thread_id) do
       nil -> {:error, "no active ACP turn in this thread"}
-      pid -> GenServer.call(pid, {:interrupt, run_id}, 15_000)
+      pid -> HalC2.RuntimeStop.call(pid, {:interrupt, run_id}, 15_000)
     end
   end
 

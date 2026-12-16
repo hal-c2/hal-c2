@@ -1,4 +1,13 @@
-import type { SourceControlProviderKind, ThreadId } from "@hal-c2/contracts";
+import type {
+  ProjectId,
+  PullRequestAction,
+  PullRequestDetail,
+  PullRequestListEntry,
+  PullRequestMergeMethod,
+  PullRequestUpdateMethod,
+  SourceControlProviderKind,
+  ThreadId,
+} from "@hal-c2/contracts";
 import * as Option from "effect/Option";
 
 import { errorText, type Feature, type FeatureKit } from "./kit.ts";
@@ -249,6 +258,225 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     });
   };
 
+  // --- pull request actions ------------------------------------------------------
+
+  /** What the MC said, without the operation's name in front of its reason. */
+  const reasonText = (error: unknown) =>
+    typeof error === "object" &&
+    error !== null &&
+    typeof (error as { detail?: unknown }).detail === "string"
+      ? (error as { detail: string }).detail
+      : errorText(error);
+
+  const actionDone: Partial<Record<PullRequestAction, string>> = {
+    merge: "Merged",
+    ready: "Marked ready for review",
+    draft: "Returned to draft",
+    close: "Closed",
+    reopen: "Reopened",
+    "update-branch": "Updated the branch of",
+    "enable-auto-merge": "Auto-merge is on for",
+    "disable-auto-merge": "Auto-merge is off for",
+    revert: "Opened a revert of",
+    "approve-workflows": "Approved the workflows of",
+    "allow-maintainer-edits": "Maintainers can now edit the branch of",
+    "stop-maintainer-edits": "Maintainers can no longer edit the branch of",
+  };
+
+  const runPullRequestAction = (
+    entry: PullRequestListEntry,
+    action: PullRequestAction,
+    extra: { mergeMethod?: PullRequestMergeMethod; updateMethod?: PullRequestUpdateMethod } = {},
+    notice?: string,
+  ) => {
+    kit.status("Asking the host…", "busy");
+    void kit.track(
+      client
+        .runPullRequestAction({
+          projectId: entry.projectId,
+          host: entry.host,
+          repository: entry.repository,
+          number: entry.number,
+          action,
+          ...extra,
+        })
+        .then(
+          () =>
+            kit.status(
+              `${actionDone[action] ?? action} #${entry.number}.${notice ? ` ${notice}` : ""}`,
+              "success",
+            ),
+          // The host's own words: it says why, and what already holds.
+          (error: unknown) => kit.status(reasonText(error), "error"),
+        ),
+    );
+  };
+
+  /**
+   * The actions the host and this viewer both allow, as menu entries for the state the
+   * pull request is in now. Nothing is remembered: each open reads the pull request again,
+   * so a change that failed shows as the choice it was.
+   */
+  const actionMenu = (entry: PullRequestListEntry, detail: PullRequestDetail) => {
+    const can = (action: PullRequestAction) =>
+      detail.viewerPermissions.actions.includes(action) &&
+      detail.capabilities.actions.includes(action);
+    const open = detail.state === "open";
+    const options: Array<{ label: string; description: string; value: string }> = [];
+    const offer = (action: PullRequestAction, label: string, description: string) =>
+      options.push({ label, description, value: action });
+    if (open && can("merge")) offer("merge", "Merge…", "Choose how it is merged.");
+    if (open && detail.isDraft && can("ready")) {
+      offer("ready", "Mark ready for review", "It stops being a draft.");
+    }
+    if (open && !detail.isDraft && can("draft")) {
+      offer("draft", "Return to draft", "Reviewers are no longer asked.");
+    }
+    if (open && can("update-branch") && (detail.behindBy ?? 0) > 0) {
+      offer("update-branch", "Update the branch…", `It is ${detail.behindBy} behind its base.`);
+    }
+    if (open && can("enable-auto-merge") && detail.autoMergeEnabled !== true) {
+      offer("enable-auto-merge", "Turn on auto-merge…", "The host merges it once it is ready.");
+    }
+    if (open && can("disable-auto-merge") && detail.autoMergeEnabled === true) {
+      offer("disable-auto-merge", "Turn off auto-merge", "It will not be merged by itself.");
+    }
+    if (open && can("close")) offer("close", "Close", "Without merging.");
+    if (detail.state === "closed" && can("reopen")) offer("reopen", "Reopen", "It is open again.");
+    if (detail.state === "merged" && can("revert")) {
+      offer("revert", "Revert…", "Opens a new pull request that reverses it.");
+    }
+    if (open && can("approve-workflows") && (detail.workflowApprovalsRequired ?? 0) > 0) {
+      offer(
+        "approve-workflows",
+        "Approve workflows",
+        `${detail.workflowApprovalsRequired} waiting for a maintainer.`,
+      );
+    }
+    const edits = detail.maintainerEdits;
+    if (open && edits && edits.allowed && can("stop-maintainer-edits")) {
+      offer("stop-maintainer-edits", "Stop maintainers editing this branch", edits.notice);
+    }
+    if (open && edits && !edits.allowed && can("allow-maintainer-edits")) {
+      offer("allow-maintainer-edits", "Let maintainers edit this branch", edits.notice);
+    }
+    if (options.length === 0) {
+      kit.status(`Nothing to do with #${entry.number} here.`, "info");
+      return;
+    }
+    kit.menu({
+      title: `#${entry.number} ${detail.title}`,
+      options,
+      onChoose: (value) => {
+        const action = value as PullRequestAction;
+        // A host that names no method for an action it offers uses its own default.
+        if (action === "merge" || action === "enable-auto-merge") {
+          const methods = (["merge", "squash", "rebase"] as const).filter(
+            (method) => detail.mergeCapabilities[method],
+          );
+          if (methods.length === 0) return runPullRequestAction(entry, action);
+          kit.menu({
+            title: action === "merge" ? "merge method" : "auto-merge method",
+            options: methods.map((method) => ({ label: method, description: "", value: method })),
+            onChoose: (method) =>
+              runPullRequestAction(entry, action, {
+                mergeMethod: method as PullRequestMergeMethod,
+              }),
+          });
+        } else if (action === "update-branch") {
+          const methods = detail.viewerPermissions.updateMethods ?? [];
+          if (methods.length === 0) return runPullRequestAction(entry, action);
+          kit.menu({
+            title: "update method",
+            options: methods.map((method) => ({ label: method, description: "", value: method })),
+            onChoose: (method) =>
+              runPullRequestAction(entry, action, {
+                updateMethod: method as PullRequestUpdateMethod,
+              }),
+          });
+        } else if (action === "revert") {
+          kit.menu({
+            title: `Open a revert of #${entry.number}?`,
+            options: [
+              { label: "Open the revert", description: "A new pull request.", value: "go" },
+              { label: "Cancel", description: "", value: "no" },
+            ],
+            onChoose: (answer) => {
+              if (answer === "go") runPullRequestAction(entry, action);
+            },
+          });
+        } else {
+          // The host's notice about secrets goes with either choice: it is what the setting is.
+          const isEdits = action === "allow-maintainer-edits" || action === "stop-maintainer-edits";
+          runPullRequestAction(entry, action, {}, isEdits ? edits?.notice : undefined);
+        }
+      },
+    });
+  };
+
+  const pullRequestActions = () => {
+    const workspace = kit.workspace();
+    if (!workspace?.projectId) {
+      kit.status("Open a project to see its pull requests.", "info");
+      return;
+    }
+    kit.status("Reading the open pull requests…", "busy");
+    void kit.track(
+      client.listPullRequests(workspace.projectId as ProjectId).then(
+        ({ entries, errors, providers }) => {
+          // What the MC could not read is said in its own words, so an unreadable host is
+          // never taken for a project with nothing open.
+          const unread = [
+            ...errors.map((error) => `${error.projectTitle} could not be read: ${error.message}`),
+            ...providers.map((provider) =>
+              provider.detail
+                ? `${provider.host} is not set up: ${provider.detail}`
+                : `${provider.host} is not set up.`,
+            ),
+          ].join(" ");
+          if (entries.length === 0) {
+            kit.status(unread || "No open pull requests.", unread ? "error" : "info");
+            return;
+          }
+          if (unread) kit.status(unread, "error");
+          kit.menu({
+            title: "pull requests",
+            searchable: true,
+            options: entries.map((entry) => ({
+              label: `#${entry.number} ${entry.title}`,
+              description: `${entry.headBranch} → ${entry.baseBranch}${entry.isDraft ? " · draft" : ""}`,
+              value: String(entry.number),
+            })),
+            onChoose: (value) => {
+              const entry = entries.find((candidate) => String(candidate.number) === value);
+              if (!entry) return;
+              kit.status(`Reading #${entry.number}…`, "busy");
+              void kit.track(
+                client
+                  .pullRequestDetail({
+                    projectId: entry.projectId,
+                    host: entry.host,
+                    repository: entry.repository,
+                    number: entry.number,
+                  })
+                  .then(
+                    (detail) => {
+                      kit.status(`#${entry.number} ${detail.title}`, "info");
+                      actionMenu(entry, detail);
+                    },
+                    (error: unknown) =>
+                      kit.status(`Could not read #${entry.number}: ${reasonText(error)}`, "error"),
+                  ),
+              );
+            },
+          });
+        },
+        (error: unknown) =>
+          kit.status(`Could not list pull requests: ${reasonText(error)}`, "error"),
+      ),
+    );
+  };
+
   // --- providers and publishing ------------------------------------------------
 
   const discover = () => client.discoverSourceControl();
@@ -378,6 +606,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 action: "repo.pullRequest",
               },
               {
+                id: "repo.pullRequestActions",
+                title: "Pull request actions…",
+                keywords: "pr merge close draft ready reopen revert auto-merge maintainer edits",
+                action: "repo.pullRequestActions",
+              },
+              {
                 id: "repo.review",
                 title: "Review changes against a base…",
                 keywords: "diff compare branch whitespace",
@@ -423,6 +657,9 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           return true;
         case "repo.pullRequest":
           checkOutPullRequest();
+          return true;
+        case "repo.pullRequestActions":
+          pullRequestActions();
           return true;
         case "repo.init": {
           const where = cwd();

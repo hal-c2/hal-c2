@@ -278,6 +278,14 @@ Feature: Approvals, questions and plans
     When the running turn of "t1" completes and Codex refuses to start the next
     Then the question is still pending
 
+  # A locked store fails every try of the turn start: the agent never got the message.
+  @mc
+  Scenario: A queued message whose turn cannot read the thread leaves the question open
+    Given the provider asked a question the user can answer with a message
+    And the user queued "Use Postgres" behind the running turn of "t1"
+    When the running turn of "t1" completes and the next turn cannot read the thread's state
+    Then the question is still pending
+
   @mc @priority-high
   Scenario: Cancelling a queued message leaves the question open
     Given the provider asked a question the user can answer with a message

@@ -235,10 +235,13 @@ Rectangle {
 
                     Layout.fillWidth: true
                     Layout.topMargin: onHairline ? Theme.space.md : 0
-                    // A row every selected environment must support is listed once they do.
+                    // A row every selected environment must support is listed once they do,
+                    // and one shown with inactive settling while it is on.
                     visible: {
                         Settings.document;
+                        Shell.state.settingsScope;
                         if (page.scopeNotice !== null) return false;
+                        if (modelData.shownWith && !Rows.settleOn(Settings.setting(modelData.shownWith))) return false;
                         return !modelData.requires || Settings.supports(modelData.requires);
                     }
                     sourceComponent: modelData.section !== undefined ? heading : modelData.link !== undefined ? linkRow : modelData.component === "textGeneration" ? textGenerationRow : modelData.component === "backgroundActivity" ? backgroundActivityRow : settingRow
