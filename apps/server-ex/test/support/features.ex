@@ -272,20 +272,23 @@ defmodule Mix.Tasks.Features.Compile do
   end
 
   defp check(files, diagnostics) do
+    # Counted, not a set: two warnings that differ only in their line numbers share a
+    # key, and a third one like them is still new.
     found =
       diagnostics
       |> Enum.reject(&plugin_module?/1)
-      |> MapSet.new(&key/1)
+      |> Enum.map(&key/1)
+      |> Enum.frequencies()
 
     baseline =
       @baseline
       |> File.read!()
       |> String.split("\n", trim: true)
       |> Enum.reject(&String.starts_with?(&1, "#"))
-      |> MapSet.new()
+      |> Enum.frequencies()
 
-    new = found |> MapSet.difference(baseline) |> Enum.sort()
-    fixed = baseline |> MapSet.difference(found) |> Enum.sort()
+    new = surplus(found, baseline)
+    fixed = surplus(baseline, found)
 
     Enum.each(new, &Mix.shell().error("new warning: #{&1}"))
     Enum.each(fixed, &Mix.shell().error("no longer warns, remove it from #{@baseline}: #{&1}"))
@@ -293,6 +296,13 @@ defmodule Mix.Tasks.Features.Compile do
     if new == [] and fixed == [],
       do: Mix.shell().info("#{length(files)} step and support files compile with no new warning"),
       else: Mix.raise("#{length(new)} new warning(s), #{length(fixed)} fixed in the step files")
+  end
+
+  # Each key `a` holds more often than `b`, once per extra occurrence, sorted.
+  defp surplus(a, b) do
+    a
+    |> Enum.flat_map(fn {key, n} -> List.duplicate(key, max(n - Map.get(b, key, 0), 0)) end)
+    |> Enum.sort()
   end
 
   # Plugin modules compile when a scenario installs the plugin, not with the steps.
@@ -304,6 +314,7 @@ defmodule Mix.Tasks.Features.Compile do
     [first | _] = String.split(message, "\n")
     first = Regex.replace(~r/\.exs:\d+/, first, ".exs")
     first = Regex.replace(~r/\bstep_\d+\b/, first, "step_N")
+    first = Regex.replace(~r/\bline \d+\b/, first, "line N")
     "#{Path.relative_to_cwd(to_string(file))}: #{first}"
   end
 end
