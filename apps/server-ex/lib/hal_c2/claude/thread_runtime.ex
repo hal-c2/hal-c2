@@ -31,6 +31,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.Claude.Budget
+  alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
@@ -235,6 +236,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   def set_runtime_mode(thread_id, mode) do
     case Registry.lookup(HalC2.Claude.Registry, thread_id) do
       [{pid, _}] -> send(pid, {:runtime_mode, mode})
+      [] -> :ok
+    end
+
+    :ok
+  end
+
+  @doc """
+  The thread's model selection changed. A running turn's session takes the model,
+  effort and fast mode at once (`HalC2.Claude.LiveSettings`), so the turn goes on with
+  them; a change that needs a new session waits for the next turn, which starts with
+  it. Sent without waiting, as `set_runtime_mode/2` is.
+  """
+  @spec apply_selection(String.t(), map) :: :ok
+  def apply_selection(thread_id, selection) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] -> send(pid, {:selection, selection})
       [] -> :ok
     end
 
@@ -516,6 +533,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         finish(state, "failed", message)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
 
+      # The session kept, with what it now knows of its launch (`retune/2`).
+      {:error, {:refused, message, kept}} ->
+        unsent(kept, turn)
+        finish(kept, "failed", message)
+        {:reply, :ok, %{kept | turn: nil, last_ids: last_ids}}
+
       {:ok, state, turn} ->
         # A session Claude could not resume starts afresh with the whole thread, in a
         # conversation that holds no message of the old one: a turn stopped before
@@ -642,6 +665,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # after it, which the thread takes as a wake.
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
+    # A steer sent on another model or effort is answered with it (Upstream #34564).
+    state = take_selection(state, Map.get(message, :selection))
     content = claude_content(Map.put(message, :launch, state.turn.launch))
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
@@ -1108,6 +1133,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
+
+  # `apply_selection/2`.
+  def handle_info({:selection, selection}, %{turn: turn, session: session} = state)
+      when turn != nil and session != nil,
+      do: {:noreply, take_selection(state, selection)}
+
+  def handle_info({:selection, _selection}, state), do: {:noreply, state}
 
   # `set_runtime_mode/2`. The turn is judged again as it was at its start
   # (`bypass_policy/1`), so Full access where Claude's settings forbid bypassing runs as
@@ -1941,42 +1973,54 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp semver(_text), do: nil
 
   # Fast mode left off launches as it does unset.
-  defp same_launch?(launch, other), do: plain_launch(launch) == plain_launch(other)
-
   defp plain_launch(%{settings: %{"fastMode" => false} = settings} = launch),
     do: %{launch | settings: Map.delete(settings, "fastMode")}
 
   defp plain_launch(launch), do: launch
 
   # A new process would end the background work Claude runs, so a turn on another model
-  # or other options waits until the user stops that work. Only what the user picks
-  # counts: a turn that needs a new process for anything else still gets one.
+  # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
+  # waits until the user stops that work. Only what the user picks counts: a turn that
+  # needs a new process for anything else still gets one.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
-    if picked.(state.launch) != picked.(turn.launch) and
-         Enum.any?(state.work, fn {_, work} -> work.background end),
+    if picked.(state.launch) != picked.(turn.launch) and background?(state) and
+         LiveSettings.change(state.launch, turn.launch) == :restart,
        do:
          "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
   end
 
   defp background_change(_state, _turn), do: nil
 
-  # The CLI takes its model, options and MCP server at launch, so a turn on others
-  # resumes the conversation in a new process.
+  defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
+
+  # The CLI takes its options and MCP server at launch, so a turn on others resumes the
+  # conversation in a new process. The model, effort and fast mode it takes live
+  # (`retune/2`); a change it fails to take is refused while background work runs, which
+  # a new process would end.
   defp ensure_session(%{session: session} = state, turn) when session != nil do
-    if same_launch?(state.launch, turn.launch) do
-      mode = permission_mode(turn)
+    case retune(state, turn.launch) do
+      {:ok, state} ->
+        mode = permission_mode(turn)
 
-      if state.permission_mode != mode do
-        _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
-      end
+        if state.permission_mode != mode do
+          _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
+        end
 
-      {:ok, %{state | permission_mode: mode}}
-    else
-      state = end_work(state, "interrupted")
-      GenServer.stop(session)
-      ensure_session(%{state | session: nil}, turn)
+        {:ok, %{state | permission_mode: mode}}
+
+      {:failed, state} ->
+        if background?(state),
+          do:
+            {:error,
+             {:refused,
+              "Claude could not take the change of model or options, and a new session would end the background work it is running. Stop it first, or send the message with the current selection.",
+              state}},
+          else: restart_session(state, turn)
+
+      :restart ->
+        restart_session(state, turn)
     end
   end
 
@@ -2008,6 +2052,87 @@ defmodule HalC2.Claude.ThreadRuntime do
               )
         end
     end
+  end
+
+  # The running turn's session takes the selection's model, effort and fast mode live
+  # (`retune/2`), and the turn goes on with them. A selection on another provider, one
+  # whose launch cannot be read, or one that needs a new session is left to the next
+  # turn, which starts with it.
+  defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
+       when is_binary(model) do
+    instance = Entities.instance(turn.ids)
+
+    if selection["instanceId"] in [nil, instance] do
+      options =
+        for %{"id" => id, "value" => value} <- List.wrap(selection["options"]),
+            into: %{},
+            do: {id, value}
+
+      picked =
+        model
+        |> Provider.launch(options, instance)
+        |> auto_compact(instance)
+        |> with_launch_args(turn, instance)
+
+      wanted =
+        Map.merge(
+          turn.launch,
+          Map.take(picked, [:model, :effort, :settings, :prompt_effort, :context_window])
+        )
+
+      with nil <- picked[:launch_error],
+           {:ok, state} <- retune(state, wanted) do
+        %{state | turn: %{state.turn | launch: wanted}}
+      else
+        {:failed, state} -> state
+        _ -> state
+      end
+    else
+      state
+    end
+  end
+
+  defp take_selection(state, _selection), do: state
+
+  defp restart_session(state, turn) do
+    state = end_work(state, "interrupted")
+    GenServer.stop(state.session)
+    ensure_session(%{state | session: nil}, turn)
+  end
+
+  # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
+  # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
+  # so the next change sends the model, effort and toggles whole), `:restart` when it needs a
+  # new process.
+  defp retune(state, wanted) do
+    case LiveSettings.change(state.launch, wanted) do
+      :restart ->
+        :restart
+
+      {:live, flags} ->
+        case apply_flags(state, flags) do
+          :ok ->
+            {:ok, %{state | launch: LiveSettings.applied(state.launch, wanted)}}
+
+          {:error, reason} ->
+            Logger.warning("claude did not take #{inspect(flags)}: #{inspect(reason)}")
+            {:failed, %{state | launch: LiveSettings.unsure(state.launch)}}
+        end
+    end
+  end
+
+  defp apply_flags(_state, flags) when flags == %{}, do: :ok
+
+  defp apply_flags(state, flags) do
+    timeout = Application.get_env(:hal_c2, :claude_reattach_timeout_ms, 10_000)
+
+    case Session.control(state.session, "apply_flag_settings", %{"settings" => flags}, timeout) do
+      {:error, reason} -> {:error, reason}
+      # Answered, or held for a CLI still taking its MCP servers, which sends it next.
+      _ -> :ok
+    end
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).

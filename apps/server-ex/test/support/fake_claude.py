@@ -290,6 +290,16 @@ for line in sys.stdin:
             continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]
+        # Flag settings the session takes live; a model among them is the one it runs now.
+        # FAKE_CLAUDE_FLAGS_FAIL names a file: while it exists the next change fails, once.
+        if sub == "apply_flag_settings":
+            fail = os.environ.get("FAKE_CLAUDE_FLAGS_FAIL")
+            if fail and os.path.exists(fail):
+                os.remove(fail)
+                send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not apply the settings"}})
+                continue
+            if msg["request"].get("settings", {}).get("model"):
+                running = msg["request"]["settings"]["model"]
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
@@ -360,7 +370,9 @@ for line in sys.stdin:
             pending_tool = None
         if "fold" not in steer_text:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
-        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": "steered: " + steer_text}]}})
+        # A steer asking "what model are you?" is answered by the model the session runs now.
+        answer = f"I am {running}" if "what model are you?" in steer_text else "steered: " + steer_text
+        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
         # The answer names only the steer's prompt, not the one the turn started with.
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})

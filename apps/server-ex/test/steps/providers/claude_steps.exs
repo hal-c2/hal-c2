@@ -4432,12 +4432,17 @@ defmodule HalC2.Steps.Providers.Claude do
   # --- background work and a change of selection ---------------------------------------
   # The fake's "in the background" turn ends with a subagent (agent-1) and a command
   # (bash-1) still running. The thread runs on Opus 4.6, whose fast mode it left unset.
-  defp left_running(context) do
+  defp left_running(context, model \\ "claude-opus-4-6", options \\ []) do
     context =
       context
       |> World.fake_providers()
       |> World.launch_on(@thread, "claudeAgent", "survey in the background", %{
-        "model" => "claude-opus-4-6"
+        "model" => model,
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => model,
+          "options" => options
+        }
       })
 
     World.await_runs(context, @thread, ["completed"])
@@ -4456,10 +4461,10 @@ defmodule HalC2.Steps.Providers.Claude do
       )
   end
 
-  defp send_on(context, options, statuses) do
+  defp send_on(context, options, statuses, model \\ "claude-opus-4-6") do
     selection = %{
       "instanceId" => "claudeAgent",
-      "model" => "claude-opus-4-6",
+      "model" => model,
       "options" => options
     }
 
@@ -4467,6 +4472,10 @@ defmodule HalC2.Steps.Providers.Claude do
     World.await_runs(context, @thread, statuses)
     context
   end
+
+  # A change the running session cannot take (`HalC2.Claude.LiveSettings`): Haiku 4.5
+  # runs without an effort, which only a new process can drop.
+  defp send_restart(context, statuses), do: send_on(context, [], statuses, "claude-haiku-4-5")
 
   defp refused?(context) do
     [session] = StreamState.list(World.stream(context, @thread), "provider-session")
@@ -4486,7 +4495,7 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "Claude refuses the user's next turn because of that work", context do
-    context = send_on(context, [%{"id" => "fastMode", "value" => true}], ["completed", "failed"])
+    context = send_restart(context, ["completed", "failed"])
     assert refused?(context)
     context
   end
@@ -4563,12 +4572,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "Claude refuses the message after those because of that work", context do
     context =
-      send_on(context, [%{"id" => "fastMode", "value" => true}], [
-        "completed",
-        "failed",
-        "failed",
-        "failed"
-      ])
+      send_restart(context, ["completed", "failed", "failed", "failed"])
 
     assert refused?(context)
     Map.put(context, :never_started, true)
@@ -4585,12 +4589,7 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "Claude refuses the message after that because of that work too", context do
-    selection = %{
-      "instanceId" => "claudeAgent",
-      "model" => "claude-opus-4-6",
-      "options" => [%{"id" => "fastMode", "value" => true}]
-    }
-
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-haiku-4-5", "options" => []}
     context = World.post_message(context, @thread, "and then?", %{"modelSelection" => selection})
     World.await_runs(context, @thread, ["completed", "failed", "failed", "failed"])
     assert refused?(context)
@@ -4697,7 +4696,7 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends a message on a different model or option", context do
-    send_on(context, [%{"id" => "fastMode", "value" => true}], ["completed", "failed"])
+    send_restart(context, ["completed", "failed"])
   end
 
   step "the send fails with a visible reason", context do
@@ -4730,23 +4729,8 @@ defmodule HalC2.Steps.Providers.Claude do
       )
     end)
 
-    context =
-      send_on(
-        context,
-        [%{"id" => "fastMode", "value" => true}],
-        ["completed", "failed", "completed"]
-      )
-
-    assert ["--settings", settings] =
-             context
-             |> World.provider_log("claude")
-             |> Enum.filter(&Map.has_key?(&1, "argv"))
-             |> List.last()
-             |> Map.fetch!("argv")
-             |> pairs()
-             |> Enum.find(&match?(["--settings", _], &1))
-
-    assert JSON.decode!(settings)["fastMode"] == true
+    context = send_restart(context, ["completed", "failed", "completed"])
+    assert flag_value(last_argv(context), "--model") == "claude-haiku-4-5"
     context
   end
 
@@ -4766,14 +4750,258 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "a real model or settings change is still refused while that command runs", context do
     context =
-      send_on(
-        context,
-        [%{"id" => "fastMode", "value" => true}],
-        ["completed", "completed", "failed"]
-      )
+      send_restart(context, ["completed", "completed", "failed"])
 
     assert refused?(context)
     assert untouched?(context)
+    context
+  end
+
+  # --- settings a running session takes (`HalC2.Claude.LiveSettings`) ------------------
+
+  # Each change: the selection the work starts on, the one the message is sent on, and
+  # the flag settings the running session takes (nil when it needs a new session).
+  # Ultracode is an option of Opus 4.8 and thinking one of Haiku 4.5, so the work starts
+  # once the change is known (`left_running/3`).
+  @live_changes %{
+    "the effort raised from high to ultracode" =>
+      {{"claude-opus-4-8", [%{"id" => "effort", "value" => "high"}]},
+       {"claude-opus-4-8", [%{"id" => "effort", "value" => "ultracode"}]},
+       %{"effortLevel" => "xhigh", "ultracode" => true}},
+    "fast mode turned on" =>
+      {{"claude-opus-4-6", []}, {"claude-opus-4-6", [%{"id" => "fastMode", "value" => true}]},
+       %{"fastMode" => true}},
+    "another model with an effort" =>
+      {{"claude-opus-4-6", [%{"id" => "effort", "value" => "high"}]},
+       {"claude-sonnet-5", [%{"id" => "effort", "value" => "high"}]},
+       %{"model" => "claude-sonnet-5[1m]"}},
+    "thinking turned off" =>
+      {{"claude-haiku-4-5", [%{"id" => "thinking", "value" => true}]},
+       {"claude-haiku-4-5", [%{"id" => "thinking", "value" => false}]}, nil},
+    "a model that has no effort, such as Haiku 4.5" =>
+      {{"claude-opus-4-6", [%{"id" => "effort", "value" => "high"}]}, {"claude-haiku-4-5", []},
+       nil}
+  }
+
+  # Opus 4.8 needs a newer Claude Code than the fake's own 2.1.0.
+  step "Claude has a background agent or workflow still running", context do
+    context = World.fake_providers(context)
+    File.write!(Path.join(context.fakes.dir, "claude.version"), "2.1.200")
+    World.put_os_env("FAKE_CLAUDE_VERSION", "2.1.200")
+    World.reset_provider_caches()
+    context
+  end
+
+  step ~r/^the user sends a message with (?<change>the effort raised from high to ultracode|fast mode turned on|another model with an effort|thinking turned off|a model that has no effort, such as Haiku 4\.5)$/,
+       %{args: [change]} = context do
+    {{from, from_options}, {to, to_options}, flags} = Map.fetch!(@live_changes, change)
+    context = left_running(context, from, from_options)
+    statuses = if flags, do: ["completed", "completed"], else: ["completed", "failed"]
+    context = send_on(context, to_options, statuses, to)
+    Map.put(context, :live_flags, flags)
+  end
+
+  # Every set of flag settings Claude's session was sent.
+  defp flag_changes(context) do
+    for %{"in" => %{"type" => "control_request", "request" => request}} <-
+          World.provider_log(context, "claude"),
+        request["subtype"] == "apply_flag_settings",
+        do: request["settings"]
+  end
+
+  defp argv_count(context),
+    do: Enum.count(World.provider_log(context, "claude"), &Map.has_key?(&1, "argv"))
+
+  step "Claude's running session takes the change for that turn", context do
+    assert flag_changes(context) == [context.live_flags]
+    assert "Hello from claude" in World.replies(context, @thread)
+    assert argv_count(context) == 1
+    context
+  end
+
+  step "the background work keeps running", context do
+    assert untouched?(context)
+    context
+  end
+
+  # Upstream #22272: the fake's init reports the model a custom binary runs, not the
+  # one the thread picked.
+  step "a running Claude thread whose session runs the model its claude binary chose",
+       context do
+    World.put_os_env("FAKE_CLAUDE_RUNS_MODEL", "custom-claude-model")
+    gate = Path.join(context.mc.home, "flags-fail")
+    World.put_os_env("FAKE_CLAUDE_FLAGS_FAIL", gate)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "hello", %{"model" => "claude-opus-4-6"})
+
+    World.await_runs(context, @thread, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+
+    Map.merge(context, %{
+      runtime: runtime,
+      first_session: :sys.get_state(runtime).session,
+      flags_fail: gate
+    })
+  end
+
+  step "the user changes only the effort or fast mode and sends a message", context do
+    send_on(
+      context,
+      [%{"id" => "effort", "value" => "max"}, %{"id" => "fastMode", "value" => true}],
+      ["completed", "completed"]
+    )
+  end
+
+  step "Claude's session takes the new effort or fast mode", context do
+    assert flag_changes(context) == [%{"effortLevel" => "max", "fastMode" => true}]
+    assert :sys.get_state(context.runtime).session == context.first_session
+    context
+  end
+
+  step "the session's model is not set again", context do
+    refute Enum.any?(flag_changes(context), &Map.has_key?(&1, "model"))
+    assert argv_count(context) == 1
+    context
+  end
+
+  # The change fails during a turn, which goes on as it was; the next change carries
+  # the model again, as the session may have taken part of the failed one.
+  step "after a failed change the model is set again with the next change", context do
+    context = World.post_message(context, @thread, "leave a tool pending")
+
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    File.write!(context.flags_fail, "")
+    select(context, "claude-opus-4-6", [%{"id" => "effort", "value" => "low"}])
+    assert :sys.get_state(context.runtime).launch[:unsure] == true
+    refute File.exists?(context.flags_fail)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_runs(context, @thread, ["completed", "completed", "interrupted"])
+
+    send_on(context, [%{"id" => "effort", "value" => "medium"}], [
+      "completed",
+      "completed",
+      "interrupted",
+      "completed"
+    ])
+
+    assert List.last(flag_changes(context)) == %{
+             "model" => "claude-opus-4-6[1m]",
+             "effortLevel" => "medium",
+             "fastMode" => false,
+             "ultracode" => false
+           }
+
+    assert :sys.get_state(context.runtime).session == context.first_session
+    context
+  end
+
+  # The composer's switch: the thread's selection, which a running turn takes. The
+  # runtime is told without waiting, so reading its state waits for it to take it.
+  defp select(context, model, options) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.model-selection.set",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread),
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => model,
+          "options" => options
+        }
+      })
+
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    :sys.get_state(runtime)
+    context
+  end
+
+  # The fake's turn calls Bash and the call runs on, reading what it is sent meanwhile.
+  defp running_on(context, model, options) do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "leave a tool pending", %{
+        "model" => model,
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => model,
+          "options" => options
+        }
+      })
+
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    [run] = World.runs(context, @thread)
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+
+    Map.merge(context, %{
+      active_run: run["id"],
+      runtime: runtime,
+      first_session: :sys.get_state(runtime).session
+    })
+  end
+
+  # Upstream #34563. Opus 4.6 has no extra high effort; Sonnet 5 has.
+  step "a Claude turn is running at high effort", context do
+    running_on(context, "claude-sonnet-5", [%{"id" => "effort", "value" => "high"}])
+  end
+
+  step "the user switches the effort to extra high", context do
+    select(context, "claude-sonnet-5", [%{"id" => "effort", "value" => "xhigh"}])
+  end
+
+  step "the running turn continues at extra high effort", context do
+    state = :sys.get_state(context.runtime)
+    assert state.turn.ids.run == context.active_run
+    assert state.turn.launch.effort == "xhigh"
+    assert state.session == context.first_session
+    assert flag_changes(context) == [%{"effortLevel" => "xhigh"}]
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  # Upstream #34564. Neither model is in the manifest, so each runs by its name.
+  step "a Claude turn is running on Claude Sonnet 5.5", context do
+    running_on(context, "claude-sonnet-5-5", [])
+  end
+
+  step "the user switches to Claude Haiku 5.5 and steers with \"what model are you?\"",
+       context do
+    World.send_turn(context, @thread, "what model are you?", %{
+      "modelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-haiku-5-5",
+        "options" => []
+      },
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => context.active_run}
+    })
+  end
+
+  step "the steer is answered by Claude Haiku 5.5", context do
+    World.await_runs(context, @thread, ["completed"])
+    assert "I am claude-haiku-5-5" in World.replies(context, @thread)
+    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5"}]
+    assert :sys.get_state(context.runtime).session == context.first_session
     context
   end
 
