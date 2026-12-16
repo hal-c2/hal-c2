@@ -73,82 +73,87 @@ defmodule HalC2.OpenShellReviewPropTest do
     max_size: 15 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("openshell-review")
-        level = Logger.level()
-        Logger.configure(level: :none)
-        key = System.get_env("OPENAI_API_KEY")
-        System.put_env("OPENAI_API_KEY", "sk-prop-key")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("openshell-review")
+            level = Logger.level()
+            Logger.configure(level: :none)
+            key = System.get_env("OPENAI_API_KEY")
+            System.put_env("OPENAI_API_KEY", "sk-prop-key")
 
-        Application.put_env(:hal_c2, :openshell_broker,
-          host: "127.0.0.1",
-          bind: "127.0.0.1",
-          ips: ["127.0.0.1"]
+            Application.put_env(:hal_c2, :openshell_broker,
+              host: "127.0.0.1",
+              bind: "127.0.0.1",
+              ips: ["127.0.0.1"]
+            )
+
+            Application.put_env(:hal_c2, :service_user_home, Path.join(home, "user"))
+            Application.put_env(:hal_c2, :service_platform, {:unix, :linux})
+            Application.put_env(:hal_c2, :openshell_setup_backoff, 0)
+
+            roots = Path.join(home, "sandboxes")
+            sink = spawn(fn -> discard() end)
+
+            gateway =
+              FakeOpenShell.start(OpenShell.pki_dir(),
+                notify: self(),
+                exec: fn command, io, start ->
+                  root = Path.join(roots, start.sandbox)
+                  File.mkdir_p!(root)
+                  checkout_hold(command)
+
+                  FakeSandbox.exec(root, sink, fn ->
+                    :persistent_term.get({__MODULE__, :sandbox}, [])
+                  end).(command, io, start)
+                end
+              )
+
+            FakeOpenShell.install!(gateway)
+
+            Process.put(:review_prop, %{
+              gateway: gateway,
+              repo: repo!(home),
+              roots: roots,
+              left: [],
+              others: [],
+              deleted: [],
+              swept: []
+            })
+
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Settings,
+              Review
+            ])
+
+            settle()
+
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                Supervisor.stop(gateway.server)
+                Process.exit(sink, :kill)
+                Application.delete_env(:hal_c2, :openshell_broker)
+                Application.delete_env(:hal_c2, :service_user_home)
+                Application.delete_env(:hal_c2, :service_platform)
+                Application.delete_env(:hal_c2, :openshell_setup_backoff)
+
+                if key,
+                  do: System.put_env("OPENAI_API_KEY", key),
+                  else: System.delete_env("OPENAI_API_KEY")
+
+                Logger.configure(level: level)
+                File.rm_rf!(home)
+              end
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-
-        Application.put_env(:hal_c2, :service_user_home, Path.join(home, "user"))
-        Application.put_env(:hal_c2, :service_platform, {:unix, :linux})
-        Application.put_env(:hal_c2, :openshell_setup_backoff, 0)
-
-        roots = Path.join(home, "sandboxes")
-        sink = spawn(fn -> discard() end)
-
-        gateway =
-          FakeOpenShell.start(OpenShell.pki_dir(),
-            notify: self(),
-            exec: fn command, io, start ->
-              root = Path.join(roots, start.sandbox)
-              File.mkdir_p!(root)
-              checkout_hold(command)
-
-              FakeSandbox.exec(root, sink, fn ->
-                :persistent_term.get({__MODULE__, :sandbox}, [])
-              end).(command, io, start)
-            end
-          )
-
-        FakeOpenShell.install!(gateway)
-
-        Process.put(:review_prop, %{
-          gateway: gateway,
-          repo: repo!(home),
-          roots: roots,
-          left: [],
-          others: [],
-          deleted: [],
-          swept: []
-        })
-
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Settings,
-          Review
-        ])
-
-        settle()
-
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            Supervisor.stop(gateway.server)
-            Process.exit(sink, :kill)
-            Application.delete_env(:hal_c2, :openshell_broker)
-            Application.delete_env(:hal_c2, :service_user_home)
-            Application.delete_env(:hal_c2, :service_platform)
-            Application.delete_env(:hal_c2, :openshell_setup_backoff)
-
-            if key,
-              do: System.put_env("OPENAI_API_KEY", key),
-              else: System.delete_env("OPENAI_API_KEY")
-
-            Logger.configure(level: level)
-            File.rm_rf!(home)
-          end
-
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
       end
     end
   end

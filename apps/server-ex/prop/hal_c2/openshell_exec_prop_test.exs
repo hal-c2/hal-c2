@@ -45,34 +45,43 @@ defmodule HalC2.OpenShellExecPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("openshell-exec")
-        level = Logger.level()
-        # A stream the MC closes under a handler logs on the fake's side.
-        Logger.configure(level: :none)
-        gateway = FakeOpenShell.start(Path.join(home, "pki"), exec: &gateway_exec/2)
-        FakeOpenShell.put_sandbox(gateway, "box", %{OpenShell.owner_label() => OpenShell.owner()})
-        FakeOpenShell.put_sandbox(gateway, "theirs", %{OpenShell.owner_label() => "env-b"})
-        {:ok, conn} = Client.connect(gateway.endpoint, gateway.credentials)
-        Process.put(:exec_prop, %{conn: conn, execs: %{}})
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("openshell-exec")
+            level = Logger.level()
+            # A stream the MC closes under a handler logs on the fake's side.
+            Logger.configure(level: :none)
+            gateway = FakeOpenShell.start(Path.join(home, "pki"), exec: &gateway_exec/2)
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            for {_, e} <- Process.get(:exec_prop).execs do
-              Exec.cancel(e.exec)
-              Process.exit(e.owner, :kill)
-            end
+            FakeOpenShell.put_sandbox(gateway, "box", %{
+              OpenShell.owner_label() => OpenShell.owner()
+            })
 
-            Client.disconnect(conn)
-            Supervisor.stop(gateway.server)
-            Logger.configure(level: level)
-            File.rm_rf!(home)
-          end
+            FakeOpenShell.put_sandbox(gateway, "theirs", %{OpenShell.owner_label() => "env-b"})
+            {:ok, conn} = Client.connect(gateway.endpoint, gateway.credentials)
+            Process.put(:exec_prop, %{conn: conn, execs: %{}})
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                for {_, e} <- Process.get(:exec_prop).execs do
+                  Exec.cancel(e.exec)
+                  Process.exit(e.owner, :kill)
+                end
+
+                Client.disconnect(conn)
+                Supervisor.stop(gateway.server)
+                Logger.configure(level: level)
+                File.rm_rf!(home)
+              end
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

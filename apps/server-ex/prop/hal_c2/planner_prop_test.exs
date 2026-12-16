@@ -340,13 +340,18 @@ defmodule HalC2.PlannerPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        begin_case()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        end_case()
+        HalC2.Prop.explain(
+          fn ->
+            begin_case()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            end_case()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -357,13 +362,18 @@ defmodule HalC2.PlannerPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__, %{initial_state() | focus: @focus}) do
       trap_exit do
-        begin_case()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        end_case()
+        HalC2.Prop.explain(
+          fn ->
+            begin_case()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            end_case()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -450,13 +460,18 @@ defmodule HalC2.PlannerPropTest do
     forall cmds <-
              more_commands(4, commands(__MODULE__, %{initial_state() | focus: @owner_focus})) do
       trap_exit do
-        begin_case()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        end_case()
+        HalC2.Prop.explain(
+          fn ->
+            begin_case()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            end_case()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

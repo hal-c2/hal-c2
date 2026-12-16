@@ -62,26 +62,31 @@ defmodule HalC2.MemoryPropTest do
     numtests: HalC2.Prop.numtests(60) do
     trap_exit do
       forall cmds <- commands(__MODULE__) do
-        home = HalC2.Prop.scratch_home("memory")
-        Process.put(:home, home)
-        Process.put(:feed, feed())
-        Process.put(:issued, MapSet.new())
-        Process.put(:unreadable, 0)
-        Process.put(:kept, [])
-        Process.put(:set_aside, [])
-        HalC2.Prop.start_services([{Memory, %{}}])
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("memory")
+            Process.put(:home, home)
+            Process.put(:feed, feed())
+            Process.put(:issued, MapSet.new())
+            Process.put(:unreadable, 0)
+            Process.put(:kept, [])
+            Process.put(:set_aside, [])
+            HalC2.Prop.start_services([{Memory, %{}}])
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            Process.exit(Process.get(:feed), :kill)
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                Process.exit(Process.get(:feed), :kill)
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
