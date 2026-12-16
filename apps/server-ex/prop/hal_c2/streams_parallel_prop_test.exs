@@ -29,26 +29,34 @@ defmodule HalC2.StreamsParallelPropTest do
     max_size: 20 do
     forall cmds <- parallel_commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("streams-parallel")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}, Streams])
-        table = :ets.new(@subscribed, [:named_table, :public, :bag])
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("streams-parallel")
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}, Streams])
+            table = :ets.new(@subscribed, [:named_table, :public, :bag])
 
-        try do
-          {sequential, branches, result} = run_parallel_commands(__MODULE__, cmds)
-          settled = settled()
+            try do
+              {sequential, branches, result} = run_parallel_commands(__MODULE__, cmds)
+              settled = settled()
 
-          (result == :ok and settled == :ok)
-          |> when_fail(
-            IO.puts(
-              HalC2.Prop.report(cmds, sequential, branches, %{result: result, settled: settled})
-            )
-          )
-          |> aggregate(command_names(cmds))
-        after
-          for {_id, pid, _mode} <- :ets.tab2list(table), do: Process.exit(pid, :kill)
-          :ets.delete(table)
-          HalC2.Prop.stop_services()
-        end
+              (result == :ok and settled == :ok)
+              |> when_fail(
+                IO.puts(
+                  HalC2.Prop.report(cmds, sequential, branches, %{
+                    result: result,
+                    settled: settled
+                  })
+                )
+              )
+              |> aggregate(command_names(cmds))
+            after
+              for {_id, pid, _mode} <- :ets.tab2list(table), do: Process.exit(pid, :kill)
+              :ets.delete(table)
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

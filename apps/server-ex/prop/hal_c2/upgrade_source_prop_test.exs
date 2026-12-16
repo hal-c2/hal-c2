@@ -34,26 +34,31 @@ defmodule HalC2.UpgradeSourcePropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        dir = HalC2.Prop.scratch_home("upgrade-source")
-        {:ok, _} = Application.ensure_all_started(:inets)
-        url = Application.get_env(:hal_c2, :upgrade_url)
-        Application.put_env(:hal_c2, :upgrade_url, "http://127.0.0.1:1/{version}/{platform}")
-        Process.put(:archives, Map.new(@markers, &{&1, tarball(dir, &1)}))
+        HalC2.Prop.explain(
+          fn ->
+            dir = HalC2.Prop.scratch_home("upgrade-source")
+            {:ok, _} = Application.ensure_all_started(:inets)
+            url = Application.get_env(:hal_c2, :upgrade_url)
+            Application.put_env(:hal_c2, :upgrade_url, "http://127.0.0.1:1/{version}/{platform}")
+            Process.put(:archives, Map.new(@markers, &{&1, tarball(dir, &1)}))
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            if url,
-              do: Application.put_env(:hal_c2, :upgrade_url, url),
-              else: Application.delete_env(:hal_c2, :upgrade_url)
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                if url,
+                  do: Application.put_env(:hal_c2, :upgrade_url, url),
+                  else: Application.delete_env(:hal_c2, :upgrade_url)
 
-            File.rm_rf(dir)
-          end
+                File.rm_rf(dir)
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

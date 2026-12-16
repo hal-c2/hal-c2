@@ -20,31 +20,36 @@ defmodule HalC2.CodexHomePropTest do
     numtests: HalC2.Prop.numtests(100) do
     forall layout <- layout() do
       trap_exit do
-        home = HalC2.Prop.scratch_home("codex-home")
-        HalC2.Prop.start_services([Settings])
-        shared = Path.join(home, "shared")
-        shadow = Path.join(home, "shadow")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("codex-home")
+            HalC2.Prop.start_services([Settings])
+            shared = Path.join(home, "shared")
+            shadow = Path.join(home, "shadow")
 
-        {:ok, _} =
-          Settings.update(fn settings ->
-            put_in(settings, [Access.key("providers", %{}), "codex"], %{
-              "homePath" => shared,
-              "shadowHomePath" => shadow
-            })
-          end)
+            {:ok, _} =
+              Settings.update(fn settings ->
+                put_in(settings, [Access.key("providers", %{}), "codex"], %{
+                  "homePath" => shared,
+                  "shadowHomePath" => shadow
+                })
+              end)
 
-        build(shared, shadow, layout)
+            build(shared, shadow, layout)
 
-        first = Home.env("codex")
-        second = Home.env("codex")
+            first = Home.env("codex")
+            second = Home.env("codex")
 
-        result = check(shared, shadow, layout, first, second)
+            result = check(shared, shadow, layout, first, second)
 
-        HalC2.Prop.stop_services()
-        File.rm_rf!(home)
+            HalC2.Prop.stop_services()
+            File.rm_rf!(home)
 
-        result
-        |> when_fail(IO.inspect({layout, first, second}, label: "codex home layout"))
+            result
+            |> when_fail(IO.inspect({layout, first, second}, label: "codex home layout"))
+          end,
+          fn -> %{layout: layout} end
+        )
       end
     end
   end

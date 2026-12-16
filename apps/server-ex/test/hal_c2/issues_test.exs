@@ -311,6 +311,21 @@ defmodule HalC2.IssuesTest do
     assert graphql_calls(dir) == []
   end
 
+  test "an issue's latest comments are read, oldest first, at most 100", %{dir: dir} do
+    nodes = [%{"body" => "First.", "url" => "u1"}, %{"body" => "Second.", "url" => "u2"}]
+
+    rules!(dir, [
+      graphql(["comments(last: $last)", ~s("number":9)], %{
+        "repository" => %{"issue" => %{"comments" => %{"nodes" => nodes}}}
+      })
+    ])
+
+    assert {:ok, %{"comments" => ^nodes}} =
+             Issues.handle("comments", Map.merge(@input, %{"number" => 9, "last" => 500}))
+
+    assert [%{"number" => 9, "last" => 100}] = graphql_calls(dir)
+  end
+
   test "a comment is posted as written, its indentation kept", %{dir: dir} do
     rules!(dir, [
       %{

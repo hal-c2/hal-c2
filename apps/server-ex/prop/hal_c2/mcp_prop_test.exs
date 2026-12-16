@@ -43,11 +43,16 @@ defmodule HalC2.McpPropTest do
     max_size: 50 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        {history, state, result} = run_case(cmds)
+        HalC2.Prop.explain(
+          fn ->
+            {history, state, result} = run_case(cmds)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

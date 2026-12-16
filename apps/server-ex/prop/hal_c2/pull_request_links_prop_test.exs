@@ -47,29 +47,34 @@ defmodule HalC2.PullRequestLinksPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("pull-request-links")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("pull-request-links")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams
+            ])
 
-        {:ok, _} =
-          Orchestration.dispatch(%{
-            "type" => "thread.create",
-            "threadId" => @thread,
-            "projectId" => "project-1",
-            "title" => "Links",
-            "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-            "branch" => "feature/x"
-          })
+            {:ok, _} =
+              Orchestration.dispatch(%{
+                "type" => "thread.create",
+                "threadId" => @thread,
+                "projectId" => "project-1",
+                "title" => "Links",
+                "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+                "branch" => "feature/x"
+              })
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

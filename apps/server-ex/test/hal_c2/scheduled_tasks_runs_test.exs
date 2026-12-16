@@ -394,6 +394,54 @@ defmodule HalC2.ScheduledTasksRunsTest do
     assert %{"runCount" => 2, "lastRunStatus" => "succeeded"} = task("hook")
   end
 
+  # #2849: a turned-away request was logged without telling watchers, so an open
+  # editor listed it only once the task next changed.
+  test "a webhook request turned away tells watchers once it is logged, and only then" do
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ ->
+      send(test, {:fired, self()})
+
+      receive do
+        :release -> {:ok, %{}}
+      end
+    end)
+
+    token = webhook_task()
+    request = HalC2.ScheduledTasks.Webhook.request([], "", "{}")
+    assert {:accepted, _} = ScheduledTasks.deliver("hook", token, request)
+    assert_receive {:fired, running}, @wait
+    told()
+
+    # A telling is sent before the reply, so it is in the mailbox by now.
+    for n <- 1..10 do
+      assert {:refused, 503, _} = ScheduledTasks.deliver("hook", token, request)
+      assert told() == 1
+      assert busy_logged() == n
+    end
+
+    # Ten turned away are logged a minute; the rest are neither logged nor told.
+    assert {:refused, 503, _} = ScheduledTasks.deliver("hook", token, request)
+    assert told() == 0
+    assert busy_logged() == 10
+
+    send(running, :release)
+    await_idle("hook")
+  end
+
+  defp busy_logged do
+    {:ok, %{"deliveries" => log}} = ScheduledTasks.webhook_deliveries(%{"id" => "hook"})
+    Enum.count(log, &(&1["outcome"] == "busy"))
+  end
+
+  defp told(n \\ 0) do
+    receive do
+      {:hal_c2_scheduled_tasks, _, _} -> told(n + 1)
+    after
+      0 -> n
+    end
+  end
+
   # A client without webhook forms sent back the schedule it could show, a daily
   # 09:00, which silently made the task timed and dropped its URL and secret.
   test "a client save keeps a webhook task's trigger unless it says it replaces it" do

@@ -15,6 +15,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.WsClient
 
   @monday ~D[2026-09-21]
   @clock {__MODULE__, :clock}
@@ -861,6 +862,91 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     World.put_client(context, "second", client)
   end
 
+  # --- an open editor's recent runs -------------------------------------------------------
+
+  # The thread's turn keeps running, so the run's prompt waits in its queue and the
+  # next run finds it there.
+  step ~r/^the task "(?<title>[^"]+)" ran on its schedule and its prompt still waits in its thread's queue$/,
+       %{args: [title]} = context do
+    context = context |> start() |> World.running_turn("Sentry")
+
+    context =
+      save_task(context, %{
+        "title" => title,
+        "schedule" => every(1),
+        "threadId" => World.thread_id(context, "Sentry")
+      })
+
+    context = pass(context, 1)
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    assert [%{"outcome" => "accepted"}] = deliveries(context)
+    context
+  end
+
+  # The run its request started is held by the fake fire until the scenario lets it go.
+  step ~r/^the task "(?<title>[^"]+)" runs on a webhook and is still running its last request$/,
+       %{args: [title]} = context do
+    test = self()
+
+    World.put_app_env(:scheduled_tasks_fire, fn _record, _fire_key ->
+      send(test, {:webhook_fired, self()})
+
+      receive do
+        :release -> {:ok, %{}}
+      end
+    end)
+
+    context = save_hook(context, %{}, %{"title" => title, "prompt" => "Triage"})
+    {202, _, %{"outcome" => "accepted"}} = Mc.request(context.mc, :post, context.hook, body: "{}")
+
+    receive do
+      {:webhook_fired, pid} -> Map.put(context, :held_run, pid)
+    after
+      5_000 -> flunk("the request never ran")
+    end
+  end
+
+  # The editor watches the tasks, as an open one does, and has read the task's log.
+  step "the user edits the task {string}", %{args: [_title]} = context do
+    shape = %{"type" => "scheduledTasks", "mc" => Atom.to_string(node())}
+    client = context |> World.client("editor") |> Mc.sub(7, shape)
+    {_frame, client} = Mc.await(client, &(&1["t"] == "scheduledTasks"))
+    # Whatever the MC had queued for the socket is past by the pong.
+    client = WsClient.send_json(client, %{"t" => "ping"})
+    {_pong, _skipped, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 10_000)
+    {log, context} = context |> World.put_client("editor", client) |> editor_log()
+    refute Enum.any?(log, &(&1["outcome"] == "busy"))
+    context
+  end
+
+  step "its next run on its schedule comes", context do
+    set_clock(DateTime.add(now(), 1, :minute))
+    send(HalC2.ScheduledTasks, :tick)
+    settle()
+    context
+  end
+
+  # A minute after the one still running, so the log's order is plain.
+  step "another request reaches its webhook", context do
+    set_clock(DateTime.add(now(), 1, :minute))
+    assert {503, _, _} = Mc.request(context.mc, :post, context.hook, body: "{}")
+    context
+  end
+
+  # The skip is logged by the time the step before ends. The MC telling the editor of
+  # a change is its cue to read the log again; it reads nothing otherwise.
+  step "its recent runs list the skipped run first, saying {string}, without the editor being reopened",
+       %{args: [reason]} = context do
+    {_frame, client} =
+      Mc.await(World.client(context, "editor"), &(&1["t"] == "scheduledTasks"), 10_000)
+
+    {log, context} = context |> World.put_client("editor", client) |> editor_log()
+    assert [%{"outcome" => "busy", "detail" => ^reason} | _] = log
+    if context[:held_run], do: send(context.held_run, :release)
+    settle()
+    context
+  end
+
   step "an agent in a thread with the MC's tools", context do
     context
     |> start()
@@ -1497,6 +1583,20 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  # The task's log as the editor's socket reads it, and the context with that socket.
+  defp editor_log(context) do
+    {reply, context} =
+      World.call(
+        context,
+        "scheduledTasks.listWebhookDeliveries",
+        %{"id" => context.task["id"]},
+        "editor"
+      )
+
+    assert {:ok, %{"deliveries" => deliveries}} = reply
+    {deliveries, context}
+  end
 
   # --- webhook helpers -------------------------------------------------------------------
 

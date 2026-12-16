@@ -51,8 +51,13 @@ defmodule HalC2.DelegationWakesPropTest do
       max_size: 30 do
       forall cmds <- commands(__MODULE__) do
         trap_exit do
-          Process.put(:caller_instance, unquote(instance))
-          run(cmds)
+          HalC2.Prop.explain(
+            fn ->
+              Process.put(:caller_instance, unquote(instance))
+              run(cmds)
+            end,
+            fn -> %{cmds: cmds} end
+          )
         end
       end
     end

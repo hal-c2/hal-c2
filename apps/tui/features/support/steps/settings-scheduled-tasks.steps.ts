@@ -771,6 +771,67 @@ step(
   },
 );
 
+// HAL-C2 #2849: an open editor lists a skipped run once the MC tells it the tasks changed.
+const LAST_RUN_AT = "2026-06-01T09:00:00.000Z";
+const SKIPPED_AT = "2026-06-01T09:01:00.000Z";
+
+step(
+  /^the task "([^"]*)" (ran on its schedule and its prompt still waits in its thread's queue|runs on a webhook and is still running its last request)$/,
+  (ctx: TasksWorld, title: string, how: string) => {
+    const hook = how.startsWith("runs on a webhook");
+    seed(
+      ctx,
+      task("task-sentry", title, "api", hook ? { schedule: WEBHOOK, nextRunAt: null } : {}),
+    );
+    fakeTasks(ctx).logs.set("task-sentry", [
+      {
+        id: "last",
+        receivedAt: LAST_RUN_AT,
+        outcome: "accepted",
+        trigger: hook ? "webhook" : "scheduled",
+        detail: null,
+        status: hook ? "running" : "succeeded",
+        error: null,
+      },
+    ] as ScheduledTaskWebhookDelivery[]);
+  },
+);
+
+step(
+  /^(its next run on its schedule comes|another request reaches its webhook)$/,
+  async (ctx: TasksWorld, how: string) => {
+    expect(await recentRuns(ctx)).not.toContain("Skipped");
+    const why = how.startsWith("its next run")
+      ? QUEUED
+      : "The task is still running its last request. Send it again later.";
+    const fake = fakeTasks(ctx);
+    fake.logs.set("task-sentry", [
+      {
+        id: "skip",
+        receivedAt: SKIPPED_AT,
+        outcome: "busy",
+        detail: why,
+        status: null,
+        error: null,
+      },
+      ...(fake.logs.get("task-sentry") ?? []),
+    ] as ScheduledTaskWebhookDelivery[]);
+    // The MC tells its watchers the tasks changed; nothing reopens the editor.
+    mc(ctx).emitScheduledTasks([...stored(ctx)]);
+  },
+);
+
+step(
+  "its recent runs list the skipped run first, saying {string}, without the editor being reopened",
+  async (ctx: TasksWorld, why: string) => {
+    expect(sectionState(ctx).title).toBe("scheduled tasks · Check Sentry");
+    const runs = await recentRuns(ctx);
+    const skipped = `Skipped · Busy · ${localDateTime(new Date(SKIPPED_AT))} ${why}`;
+    expect(runs).toContain(skipped);
+    expect(runs.indexOf(skipped)).toBeLessThan(runs.indexOf(localDateTime(new Date(LAST_RUN_AT))));
+  },
+);
+
 // HAL-C2 #2637: the editor has no webhook form; it carries the trigger through.
 const WEBHOOK = {
   type: "webhook",

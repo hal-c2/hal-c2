@@ -92,32 +92,37 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
            %{fx: fx} do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("code-review-budget")
-        Process.put(:case, %{fx: fx, home: home, clone: Path.join(home, "api.git")})
-        HalC2.Prop.put_system_env("GIT_SSH_COMMAND", Path.join(fx, "fake-ssh"))
-        # The plugin fetches GitHub over HTTPS, which the fake remote answers over SSH.
-        HalC2.Prop.put_system_env("GIT_CONFIG_COUNT", "1")
-        HalC2.Prop.put_system_env("GIT_CONFIG_KEY_0", "url.git@github.com:.insteadOf")
-        HalC2.Prop.put_system_env("GIT_CONFIG_VALUE_0", "https://github.com/")
-        HalC2.Prop.put_system_env("GIT_CONFIG_PARAMETERS", nil)
-        HalC2.Prop.put_env(:git_command, Path.join(fx, "git"))
-        HalC2.Prop.put_env(:code_review_fetch_bytes, @fetch_bytes)
-        HalC2.Prop.put_env(:code_review_checkout_bytes, @checkout_bytes)
-        own_table()
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("code-review-budget")
+            Process.put(:case, %{fx: fx, home: home, clone: Path.join(home, "api.git")})
+            HalC2.Prop.put_system_env("GIT_SSH_COMMAND", Path.join(fx, "fake-ssh"))
+            # The plugin fetches GitHub over HTTPS, which the fake remote answers over SSH.
+            HalC2.Prop.put_system_env("GIT_CONFIG_COUNT", "1")
+            HalC2.Prop.put_system_env("GIT_CONFIG_KEY_0", "url.git@github.com:.insteadOf")
+            HalC2.Prop.put_system_env("GIT_CONFIG_VALUE_0", "https://github.com/")
+            HalC2.Prop.put_system_env("GIT_CONFIG_PARAMETERS", nil)
+            HalC2.Prop.put_env(:git_command, Path.join(fx, "git"))
+            HalC2.Prop.put_env(:code_review_fetch_bytes, @fetch_bytes)
+            HalC2.Prop.put_env(:code_review_checkout_bytes, @checkout_bytes)
+            own_table()
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            let_all_go(fx)
-            disown_table()
-            HalC2.Prop.restore_env()
-            File.rm_rf(home)
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                let_all_go(fx)
+                disown_table()
+                HalC2.Prop.restore_env()
+                File.rm_rf(home)
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

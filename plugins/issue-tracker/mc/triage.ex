@@ -188,6 +188,21 @@ defmodule HalC2Plugins.IssueTracker.Triage do
 
   def operations(_report, _current), do: []
 
+  @doc """
+  A comment as an apply posts it: `text`, then a hidden line naming the run and
+  the operation (`comment:owner/name#7`) that posted it, so a retry can tell it
+  already landed.
+  """
+  def marked(text, run_id, tag), do: text <> "\n\n" <> marker(run_id, tag)
+
+  @doc "Whether one of `comments` (`%{\"body\" => …}`) is the one `run_id` posted for `tag`."
+  def posted?(comments, run_id, tag) do
+    marker = marker(run_id, tag)
+    Enum.any?(comments, &String.contains?(&1["body"] || "", marker))
+  end
+
+  defp marker(run_id, tag), do: "<!-- hal-c2 issue-tracker run=#{run_id} op=#{tag} -->"
+
   @doc "Whether applying this report would ask GitHub for anything."
   def applicable?(report), do: operations(report, %{}) != []
 

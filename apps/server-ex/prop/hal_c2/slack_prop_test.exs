@@ -64,19 +64,24 @@ defmodule HalC2.SlackPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        heard = if result == :ok, do: heard(state), else: :skipped
-        stop()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            heard = if result == :ok, do: heard(state), else: :skipped
+            stop()
 
-        (result == :ok and heard == :ok)
-        |> when_fail(
-          IO.puts("""
-          #{HalC2.Prop.report(cmds, history, state, result)}
-          Plugins heard: #{inspect(heard, pretty: true)}
-          """)
+            (result == :ok and heard == :ok)
+            |> when_fail(
+              IO.puts("""
+              #{HalC2.Prop.report(cmds, history, state, result)}
+              Plugins heard: #{inspect(heard, pretty: true)}
+              """)
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end

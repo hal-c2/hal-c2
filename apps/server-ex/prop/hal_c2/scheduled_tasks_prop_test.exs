@@ -102,13 +102,18 @@ defmodule HalC2.ScheduledTasksPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        teardown()
+        HalC2.Prop.explain(
+          fn ->
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            teardown()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -120,13 +125,18 @@ defmodule HalC2.ScheduledTasksPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :queue, true)) do
       trap_exit do
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        teardown()
+        HalC2.Prop.explain(
+          fn ->
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            teardown()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

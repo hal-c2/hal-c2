@@ -60,18 +60,23 @@ defmodule HalC2.StorageCleanupPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start_case()
+        HalC2.Prop.explain(
+          fn ->
+            start_case()
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            end_case()
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                end_case()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

@@ -83,39 +83,44 @@ defmodule HalC2.SpaceFilesPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("space-files")
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("space-files")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Settings,
-          HalC2.Streams,
-          HalC2.Shell,
-          Files
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Settings,
+              HalC2.Streams,
+              HalC2.Shell,
+              Files
+            ])
 
-        {:ok, _} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "demo",
-            "title" => "demo",
-            "workspaceRoot" => work
-          })
+            {:ok, _} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "demo",
+                "title" => "demo",
+                "workspaceRoot" => work
+              })
 
-        HalC2.Streams.flush_shell("demo")
-        :sys.get_state(HalC2.Shell)
+            HalC2.Streams.flush_shell("demo")
+            :sys.get_state(HalC2.Shell)
 
-        {:ok, space} = Space.create("Prop")
-        Process.put(:space, space["id"])
-        Process.put(:root, Path.expand(work))
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            {:ok, space} = Space.create("Prop")
+            Process.put(:space, space["id"])
+            Process.put(:root, Path.expand(work))
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

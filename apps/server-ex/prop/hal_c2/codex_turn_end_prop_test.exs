@@ -78,18 +78,23 @@ defmodule HalC2.CodexTurnEndPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        # A case's own teardown, even when its start raised.
-        {history, state, result} =
-          try do
-            start()
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-          end
+        HalC2.Prop.explain(
+          fn ->
+            # A case's own teardown, even when its start raised.
+            {history, state, result} =
+              try do
+                start()
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

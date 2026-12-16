@@ -31,19 +31,24 @@ defmodule HalC2.LocalServersPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        Application.put_env(:hal_c2, :local_servers_listeners, [])
-        Application.put_env(:hal_c2, :local_servers_probe, fn _ -> true end)
-        HalC2.Prop.start_services([LocalServers])
-        for client <- @clients, do: spawn_client(client)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        for client <- @clients, do: Process.exit(pid(client), :kill)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :local_servers_listeners)
-        Application.delete_env(:hal_c2, :local_servers_probe)
+        HalC2.Prop.explain(
+          fn ->
+            Application.put_env(:hal_c2, :local_servers_listeners, [])
+            Application.put_env(:hal_c2, :local_servers_probe, fn _ -> true end)
+            HalC2.Prop.start_services([LocalServers])
+            for client <- @clients, do: spawn_client(client)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            for client <- @clients, do: Process.exit(pid(client), :kill)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :local_servers_listeners)
+            Application.delete_env(:hal_c2, :local_servers_probe)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

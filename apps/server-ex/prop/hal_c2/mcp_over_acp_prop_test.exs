@@ -20,25 +20,30 @@ defmodule HalC2.McpOverAcpPropTest do
   property "connections keep their promises", numtests: HalC2.Prop.numtests(100), max_size: 50 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        {:ok, registry} = Agent.start_link(fn -> %{bridge: nil, ids: %{}, next: 1} end)
-        Process.put(:over_acp_registry, registry)
+        HalC2.Prop.explain(
+          fn ->
+            {:ok, registry} = Agent.start_link(fn -> %{bridge: nil, ids: %{}, next: 1} end)
+            Process.put(:over_acp_registry, registry)
 
-        {:ok, bridge} =
-          HalC2.Mcp.OverAcp.start_link(
-            endpoint: "http://mc.invalid/mcp",
-            authorization: @bearer,
-            post: &post/4,
-            delete: fn _endpoint, _headers -> {:ok, 200} end
-          )
+            {:ok, bridge} =
+              HalC2.Mcp.OverAcp.start_link(
+                endpoint: "http://mc.invalid/mcp",
+                authorization: @bearer,
+                post: &post/4,
+                delete: fn _endpoint, _headers -> {:ok, 200} end
+              )
 
-        :ok = :sys.log(bridge, true)
-        Agent.update(registry, &%{&1 | bridge: bridge})
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        if Process.alive?(bridge), do: GenServer.stop(bridge)
-        Agent.stop(registry)
+            :ok = :sys.log(bridge, true)
+            Agent.update(registry, &%{&1 | bridge: bridge})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            if Process.alive?(bridge), do: GenServer.stop(bridge)
+            Agent.stop(registry)
 
-        result == :ok or
-          (IO.inspect({history, state, result}, label: "over-acp counterexample") and false)
+            result == :ok or
+              (IO.inspect({history, state, result}, label: "over-acp counterexample") and false)
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

@@ -18,6 +18,7 @@ defmodule HalC2.Issues do
   @methods %{
     "list" => :list,
     "detail" => :detail,
+    "comments" => :comments,
     "milestones" => :milestones,
     "boards" => :boards,
     "board" => :board,
@@ -86,6 +87,14 @@ defmodule HalC2.Issues do
     repository(owner: $owner, name: $name) { issue(number: $number) { ...IssueFields } }
   }
   #{@issue_fields}
+  """
+
+  @comments_query """
+  query($owner: String!, $name: String!, $number: Int!, $last: Int!) {
+    repository(owner: $owner, name: $name) {
+      issue(number: $number) { comments(last: $last) { nodes { body url } } }
+    }
+  }
   """
 
   @pair_query """
@@ -294,6 +303,28 @@ defmodule HalC2.Issues do
       {:ok, %{"repository" => %{"issue" => %{} = raw}}} -> {:ok, issue(raw)}
       {:ok, _} -> not_found(ctx.repository, number)
       error -> error
+    end
+  end
+
+  @doc false
+  # An issue's latest comments, oldest first: `last` of them (default and most 100).
+  def comments(input) do
+    with {:ok, ctx} <- repository(input),
+         {:ok, number} <- number(input["number"]) do
+      {owner, name} = split(ctx.repository)
+      last = input["last"] |> integer(100) |> min(100) |> max(1)
+      variables = %{"owner" => owner, "name" => name, "number" => number, "last" => last}
+
+      case GitHub.graphql(ctx, @comments_query, variables) do
+        {:ok, %{"repository" => %{"issue" => %{"comments" => %{"nodes" => nodes}}}}} ->
+          {:ok, %{"comments" => Enum.map(nodes, &Map.take(&1, ~w(body url)))}}
+
+        {:ok, _} ->
+          not_found(ctx.repository, number)
+
+        error ->
+          error
+      end
     end
   end
 

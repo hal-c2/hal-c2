@@ -40,21 +40,26 @@ defmodule HalC2.AcpModelSwitchPropTest do
     forall switchable <- boolean() do
       forall cmds <- commands(__MODULE__, initial_state(switchable)) do
         trap_exit do
-          start_case(switchable)
+          HalC2.Prop.explain(
+            fn ->
+              start_case(switchable)
 
-          try do
-            {history, state, result} = run_commands(__MODULE__, cmds)
+              try do
+                {history, state, result} = run_commands(__MODULE__, cmds)
 
-            if result != :ok,
-              do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
+                if result != :ok,
+                  do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
 
-            result == :ok
-          after
-            HalC2.Prop.stop_services()
-            HalC2.Acp.forget("grok")
-            Application.delete_env(:hal_c2, :acp_commands)
-          end
-          |> aggregate(command_names(cmds))
+                result == :ok
+              after
+                HalC2.Prop.stop_services()
+                HalC2.Acp.forget("grok")
+                Application.delete_env(:hal_c2, :acp_commands)
+              end
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{switchable: switchable, cmds: cmds} end
+          )
         end
       end
     end
@@ -354,21 +359,26 @@ defmodule HalC2.AcpOpencodeVariantPropTest do
     forall keep <- boolean() do
       forall cmds <- commands(__MODULE__) do
         trap_exit do
-          start_case(keep)
+          HalC2.Prop.explain(
+            fn ->
+              start_case(keep)
 
-          try do
-            {history, state, result} = run_commands(__MODULE__, cmds)
+              try do
+                {history, state, result} = run_commands(__MODULE__, cmds)
 
-            if result != :ok,
-              do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
+                if result != :ok,
+                  do: IO.puts(HalC2.Prop.report(cmds, history, state, result))
 
-            result == :ok
-          after
-            HalC2.Prop.stop_services()
-            HalC2.Acp.forget("opencode")
-            Application.delete_env(:hal_c2, :acp_commands)
-          end
-          |> aggregate(command_names(cmds))
+                result == :ok
+              after
+                HalC2.Prop.stop_services()
+                HalC2.Acp.forget("opencode")
+                Application.delete_env(:hal_c2, :acp_commands)
+              end
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{keep: keep, cmds: cmds} end
+          )
         end
       end
     end

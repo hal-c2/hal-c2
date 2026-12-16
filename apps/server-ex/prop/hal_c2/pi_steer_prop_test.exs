@@ -326,61 +326,66 @@ defmodule HalC2.PiSteerPropTest do
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("pi-steer")
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-        bin = install_fake(home)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("pi-steer")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+            bin = install_fake(home)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Orchestration.TurnWatch,
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
-            id: :codex_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
-            id: :claude_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
-            id: :acp_registry
-          ),
-          Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
-            id: :pi_registry
-          ),
-          {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-          HalC2.Settings
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              HalC2.Orchestration.TurnWatch,
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
+                id: :codex_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
+                id: :claude_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Acp.Registry},
+                id: :acp_registry
+              ),
+              Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
+                id: :pi_registry
+              ),
+              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+              HalC2.Settings
+            ])
 
-        HalC2.Acp.forget("pi")
-        Application.put_env(:hal_c2, :pi_steer_answer_ms, @answer_ms)
-        # Long enough that a working turn's first event always lands first:
-        # the fake calls itself idle whenever it is asked.
-        Application.put_env(:hal_c2, :pi_turn_watchdog_ms, 1_000)
-        Application.put_env(:hal_c2, :pi_abort_deadline_ms, 3_600_000)
+            HalC2.Acp.forget("pi")
+            Application.put_env(:hal_c2, :pi_steer_answer_ms, @answer_ms)
+            # Long enough that a working turn's first event always lands first:
+            # the fake calls itself idle whenever it is asked.
+            Application.put_env(:hal_c2, :pi_turn_watchdog_ms, 1_000)
+            Application.put_env(:hal_c2, :pi_abort_deadline_ms, 3_600_000)
 
-        {:ok, _} =
-          HalC2.Settings.put(
-            %{"providers" => %{"pi" => %{"enabled" => true, "binaryPath" => bin}}},
-            0
-          )
+            {:ok, _} =
+              HalC2.Settings.put(
+                %{"providers" => %{"pi" => %{"enabled" => true, "binaryPath" => bin}}},
+                0
+              )
 
-        create(work)
-        Application.put_env(:hal_c2, :pi_prop_fake_dir, Path.join(home, "fake-pi"))
-        :ok = HalC2.Streams.subscribe(@tid, self(), nil)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        HalC2.Acp.forget("pi")
-        Application.delete_env(:hal_c2, :pi_steer_answer_ms)
-        Application.delete_env(:hal_c2, :pi_turn_watchdog_ms)
-        Application.delete_env(:hal_c2, :pi_abort_deadline_ms)
-        HalC2.Test.Machines.refuse_changes(nil)
-        Application.delete_env(:hal_c2, :pi_prop_fake_dir)
+            create(work)
+            Application.put_env(:hal_c2, :pi_prop_fake_dir, Path.join(home, "fake-pi"))
+            :ok = HalC2.Streams.subscribe(@tid, self(), nil)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            HalC2.Acp.forget("pi")
+            Application.delete_env(:hal_c2, :pi_steer_answer_ms)
+            Application.delete_env(:hal_c2, :pi_turn_watchdog_ms)
+            Application.delete_env(:hal_c2, :pi_abort_deadline_ms)
+            HalC2.Test.Machines.refuse_changes(nil)
+            Application.delete_env(:hal_c2, :pi_prop_fake_dir)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

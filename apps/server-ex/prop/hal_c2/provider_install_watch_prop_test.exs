@@ -21,24 +21,29 @@ defmodule HalC2.ProviderInstallWatchPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("provider-install-watch")
-        HalC2.Prop.put_env(:codex_command, ["codex", "app-server"])
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("provider-install-watch")
+            HalC2.Prop.put_env(:codex_command, ["codex", "app-server"])
 
-        HalC2.Prop.start_services([
-          Settings,
-          {Registry, keys: :unique, name: HalC2.Codex.Registry},
-          HalC2.Codex.Installation,
-          HalC2.Acp.Antigravity.Installation
-        ])
+            HalC2.Prop.start_services([
+              Settings,
+              {Registry, keys: :unique, name: HalC2.Codex.Registry},
+              HalC2.Codex.Installation,
+              HalC2.Acp.Antigravity.Installation
+            ])
 
-        _ = home
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        HalC2.Prop.restore_env()
+            _ = home
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            HalC2.Prop.restore_env()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

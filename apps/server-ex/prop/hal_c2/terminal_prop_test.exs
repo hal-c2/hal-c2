@@ -199,33 +199,38 @@ defmodule HalC2.TerminalPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("terminal")
-        shell = System.get_env("SHELL")
-        System.put_env("SHELL", System.find_executable("cat"))
-        Process.put(:seen_pids, MapSet.new())
-        Process.put(:clients, [])
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("terminal")
+            shell = System.get_env("SHELL")
+            System.put_env("SHELL", System.find_executable("cat"))
+            Process.put(:seen_pids, MapSet.new())
+            Process.put(:clients, [])
 
-        HalC2.Prop.start_services([
-          {Registry, keys: :unique, name: @registry},
-          {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
-          Hub
-        ])
+            HalC2.Prop.start_services([
+              {Registry, keys: :unique, name: @registry},
+              {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
+              Hub
+            ])
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        note_pids()
-        for pid <- Process.get(:clients), do: Process.exit(pid, :kill)
-        HalC2.Prop.stop_services()
-        leaked = Enum.reject(Process.get(:seen_pids), &gone?/1)
-        if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            note_pids()
+            for pid <- Process.get(:clients), do: Process.exit(pid, :kill)
+            HalC2.Prop.stop_services()
+            leaked = Enum.reject(Process.get(:seen_pids), &gone?/1)
+            if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
 
-        (result == :ok and leaked == [])
-        |> when_fail(
-          IO.puts(
-            HalC2.Prop.report(cmds, history, state, result) <>
-              "\nleaked OS pids: #{inspect(leaked)}"
-          )
+            (result == :ok and leaked == [])
+            |> when_fail(
+              IO.puts(
+                HalC2.Prop.report(cmds, history, state, result) <>
+                  "\nleaked OS pids: #{inspect(leaked)}"
+              )
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end
@@ -235,39 +240,44 @@ defmodule HalC2.TerminalPropTest do
     max_size: 20 do
     forall ends <- list(elements(@ended_keys)) do
       trap_exit do
-        HalC2.Prop.scratch_home("terminal")
-        shell = System.get_env("SHELL")
-        System.put_env("SHELL", System.find_executable("cat"))
-        Application.put_env(:hal_c2, :terminal_ended_limit, @ended_limit)
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("terminal")
+            shell = System.get_env("SHELL")
+            System.put_env("SHELL", System.find_executable("cat"))
+            Application.put_env(:hal_c2, :terminal_ended_limit, @ended_limit)
 
-        HalC2.Prop.start_services([
-          {Registry, keys: :unique, name: @registry},
-          {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
-          Hub
-        ])
+            HalC2.Prop.start_services([
+              {Registry, keys: :unique, name: @registry},
+              {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
+              Hub
+            ])
 
-        running = {"th-kept", "running"}
-        {:ok, _} = Terminal.open(launch(running))
+            running = {"th-kept", "running"}
+            {:ok, _} = Terminal.open(launch(running))
 
-        bad =
-          ends
-          |> Enum.with_index(1)
-          |> Enum.find_value(fn {key, n} ->
-            {:ok, _} = Terminal.open(launch(key))
-            end_shell(key)
-            settle_evictions(@ended_keys)
-            summaries = Hub.summaries()
-            ended = Enum.count(summaries, &(&1["status"] == "exited"))
+            bad =
+              ends
+              |> Enum.with_index(1)
+              |> Enum.find_value(fn {key, n} ->
+                {:ok, _} = Terminal.open(launch(key))
+                end_shell(key)
+                settle_evictions(@ended_keys)
+                summaries = Hub.summaries()
+                ended = Enum.count(summaries, &(&1["status"] == "exited"))
 
-            if ended > @ended_limit or live_pid(running) == nil or
-                 not Enum.all?(Enum.take(ends, n), &output_kept?/1),
-               do: {key, summaries}
-          end)
+                if ended > @ended_limit or live_pid(running) == nil or
+                     not Enum.all?(Enum.take(ends, n), &output_kept?/1),
+                   do: {key, summaries}
+              end)
 
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :terminal_ended_limit)
-        if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
-        (bad == nil) |> when_fail(IO.inspect(bad, label: "over the limit or lost"))
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :terminal_ended_limit)
+            if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+            (bad == nil) |> when_fail(IO.inspect(bad, label: "over the limit or lost"))
+          end,
+          fn -> %{ends: ends} end
+        )
       end
     end
   end
@@ -836,50 +846,59 @@ defmodule HalC2.TerminalPropTest do
                })
              ) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("terminal")
-        shell = System.get_env("SHELL")
-        System.put_env("SHELL", System.find_executable("cat"))
-        table = Path.join(home, "ps-table")
-        ps = Path.join(home, "ps")
-        File.write!(ps, "#!/bin/sh\nexec cat #{sh(table)}\n")
-        File.chmod!(ps, 0o755)
-        File.write!(table, "")
-        Application.put_env(:hal_c2, :terminal_ps, ps)
-        # The test asks the hub to look; its own timer stays out of the way.
-        Application.put_env(:hal_c2, :terminal_poll_ms, 3_600_000)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("terminal")
+            shell = System.get_env("SHELL")
+            System.put_env("SHELL", System.find_executable("cat"))
+            table = Path.join(home, "ps-table")
+            ps = Path.join(home, "ps")
+            File.write!(ps, "#!/bin/sh\nexec cat #{sh(table)}\n")
+            File.chmod!(ps, 0o755)
+            File.write!(table, "")
+            Application.put_env(:hal_c2, :terminal_ps, ps)
+            # The test asks the hub to look; its own timer stays out of the way.
+            Application.put_env(:hal_c2, :terminal_poll_ms, 3_600_000)
 
-        HalC2.Prop.start_services([
-          {Registry, keys: :unique, name: @registry},
-          {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
-          Hub
-        ])
+            HalC2.Prop.start_services([
+              {Registry, keys: :unique, name: @registry},
+              {DynamicSupervisor, name: HalC2.Terminal.Supervisor, strategy: :one_for_one},
+              Hub
+            ])
 
-        key = {"th-busy", "busy"}
-        {:ok, _} = Terminal.open(launch(key))
-        # The terminal's report to the hub is a cast; the call is answered after it.
-        _ = Hub.summaries()
-        {:ok, _} = Terminal.open(launch(key))
+            key = {"th-busy", "busy"}
+            {:ok, _} = Terminal.open(launch(key))
+            # The terminal's report to the hub is a cast; the call is answered after it.
+            _ = Hub.summaries()
+            {:ok, _} = Terminal.open(launch(key))
 
-        bad =
-          Enum.find_value(polls, fn {children, foreground} ->
-            observed = poll_children(key, table, children, foreground)
+            bad =
+              Enum.find_value(polls, fn {children, foreground} ->
+                observed = poll_children(key, table, children, foreground)
 
-            expected =
-              case Enum.find(children, fn {group, _} -> group == :own or foreground == :other end) do
-                nil -> {false, nil}
-                {_, name} -> {true, name}
-              end
+                expected =
+                  case Enum.find(children, fn {group, _} ->
+                         group == :own or foreground == :other
+                       end) do
+                    nil -> {false, nil}
+                    {_, name} -> {true, name}
+                  end
 
-            if observed != expected, do: {children, foreground, observed}
-          end)
+                if observed != expected, do: {children, foreground, observed}
+              end)
 
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :terminal_ps)
-        Application.delete_env(:hal_c2, :terminal_poll_ms)
-        if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :terminal_ps)
+            Application.delete_env(:hal_c2, :terminal_poll_ms)
+            if shell, do: System.put_env("SHELL", shell), else: System.delete_env("SHELL")
 
-        (bad == nil)
-        |> when_fail(IO.inspect(bad, label: "children, foreground, then busy and its command"))
+            (bad == nil)
+            |> when_fail(
+              IO.inspect(bad, label: "children, foreground, then busy and its command")
+            )
+          end,
+          fn -> %{polls: polls} end
+        )
       end
     end
   end

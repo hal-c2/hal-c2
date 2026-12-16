@@ -25,11 +25,13 @@ defmodule HalC2.ScheduledTasks do
   does every due run on an MC without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`), where a task only runs when asked
   (`scheduledTasks.runNow`). Watchers (client sockets) get
-  `{:hal_c2_scheduled_tasks, mc, tasks}` (the view) whenever a task changes:
-  the process keeps the view's shape from `refresh_flow/1` and merges each
-  task's timer fields into it as it tells them, so it never reads a flow's
-  stream itself — nothing that holds a stream's transaction may call this
-  process, because it writes to those streams.
+  `{:hal_c2_scheduled_tasks, mc, tasks}` (the view) whenever a task changes
+  or its run log gains an entry, a skipped or turned-away run too, which an
+  open editor reads again. The process keeps the view's shape from
+  `refresh_flow/1` and merges each task's timer fields into it as it tells
+  them, so it never reads a flow's stream itself — nothing that holds a
+  stream's transaction may call this process, because it writes to those
+  streams.
 
   A run gets an hour. For a flow that hour ends when the flow's run does
   (`HalC2.Flows.scheduled/2` waits for it). One that has not finished by then
@@ -1977,7 +1979,8 @@ defmodule HalC2.ScheduledTasks do
           |> Map.put("nextRunAt", if(task["enabled"], do: next_run(task["schedule"], at)))
           |> unlogged(run[:log])
 
-        state = ignored(put(state, task), task, "busy", @still_queued, at)
+        # Saved and told by the caller (`changed/1`), once, with the skip logged.
+        {_, state, _} = skipped(put(state, task), task, "busy", @still_queued, at)
         {state, state.tasks[id]}
 
       task ->
@@ -2078,20 +2081,36 @@ defmodule HalC2.ScheduledTasks do
     end)
   end
 
-  # Logs a delivery the task turned away, at most 10 a minute, kept apart from
-  # the ones that ran so a flood of them cannot push those out. Saved without
-  # telling watchers: nothing they hold changed.
+  # Logs a delivery the task turned away, saves it and tells watchers: an open
+  # editor reads the task's log again on each telling, so it lists the entry as
+  # it happens (#2849). At most 10 are logged a minute, which also bounds how often
+  # a flood of turned-away requests tells; one past them tells nothing.
   defp ignored(state, task, outcome, detail, at),
     do: elem(ignored_entry(state, task, outcome, detail, at), 0)
 
   defp ignored_entry(state, task, outcome, detail, at) do
+    case skipped(state, task, outcome, detail, at) do
+      {:logged, state, delivery} ->
+        save(state.path, sorted(state))
+        tell(state)
+        {state, delivery}
+
+      {:capped, state, delivery} ->
+        {state, delivery}
+    end
+  end
+
+  # Adds a turned-away entry to the task's log, kept apart from the runs so a flood
+  # of them cannot push those out, unless 10 were logged this minute. Neither saves
+  # nor tells; the caller does.
+  defp skipped(state, task, outcome, detail, at) do
     id = task["id"]
     ms = DateTime.to_unix(at, :millisecond)
     logged = recent(state.webhook_logged[id], ms)
     delivery = HalC2.Environment.uuid4()
 
     if length(logged) >= @webhook_ignored_rate do
-      {state, delivery}
+      {:capped, state, delivery}
     else
       entry = %{
         "id" => delivery,
@@ -2110,8 +2129,7 @@ defmodule HalC2.ScheduledTasks do
         | webhook_logged: Map.put(state.webhook_logged, id, [ms | logged])
       }
 
-      save(state.path, sorted(state))
-      {state, delivery}
+      {:logged, state, delivery}
     end
   end
 

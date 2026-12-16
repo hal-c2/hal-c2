@@ -33,14 +33,19 @@ defmodule HalC2.StorePropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("store")
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("store")
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -939,16 +944,21 @@ defmodule HalC2.StoreParallelPropTest do
     max_size: 20 do
     forall cmds <- parallel_commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("store-parallel")
-        Application.put_env(:hal_c2, :store_slow_write_ms, 0)
-        HalC2.Prop.start_services([{Store, path: Store.home_path()}])
-        {sequential, parallel, result} = run_parallel_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :store_slow_write_ms)
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("store-parallel")
+            Application.put_env(:hal_c2, :store_slow_write_ms, 0)
+            HalC2.Prop.start_services([{Store, path: Store.home_path()}])
+            {sequential, parallel, result} = run_parallel_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :store_slow_write_ms)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, sequential, parallel, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, sequential, parallel, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -984,19 +994,24 @@ defmodule HalC2.StoreRestartPropTest do
     max_size: 20 do
     forall cmds <- parallel_commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("store-restart")
-        Application.put_env(:hal_c2, :store_slow_write_ms, 0)
-        sup = HalC2.Prop.start_services([{Store, path: Store.home_path()}])
-        # The branches run in processes of their own, which do not have the case's
-        # process dictionary.
-        :persistent_term.put({__MODULE__, :services}, sup)
-        {sequential, parallel, result} = run_parallel_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :store_slow_write_ms)
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("store-restart")
+            Application.put_env(:hal_c2, :store_slow_write_ms, 0)
+            sup = HalC2.Prop.start_services([{Store, path: Store.home_path()}])
+            # The branches run in processes of their own, which do not have the case's
+            # process dictionary.
+            :persistent_term.put({__MODULE__, :services}, sup)
+            {sequential, parallel, result} = run_parallel_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :store_slow_write_ms)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, sequential, parallel, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, sequential, parallel, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

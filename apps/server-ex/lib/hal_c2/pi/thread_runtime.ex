@@ -367,7 +367,13 @@ defmodule HalC2.Pi.ThreadRuntime do
     else
       {:error, reason, state} ->
         Logger.warning("pi turn failed to start: #{inspect(reason)}")
-        finish(state, "failed", "Pi could not start: #{format(reason)}")
+
+        why =
+          if HalC2.Subprocess.Priority.not_started?(reason),
+            do: HalC2.Subprocess.Priority.binary_hint("Pi"),
+            else: format(reason)
+
+        finish(state, "failed", "Pi could not start: #{why}")
         # A Pi that could not finish setting up its session is not left running.
         {:reply, :ok, stop_session(%{state | turn: nil})}
     end
@@ -1204,7 +1210,17 @@ defmodule HalC2.Pi.ThreadRuntime do
         reply
     end
   catch
-    :exit, _ -> {:error, "Pi session could not be opened"}
+    # A Pi that died as it started: its exit (125 when it could not be run) is
+    # what the failed start reports.
+    :exit, exit ->
+      try do
+        case Connection.gone(state.conn, exit) do
+          {:error, %{"exitCode" => _} = ended} -> {:error, ended}
+          _ -> {:error, "Pi session could not be opened"}
+        end
+      catch
+        :exit, _ -> {:error, "Pi session could not be opened"}
+      end
   end
 
   defp open_ms, do: Application.get_env(:hal_c2, :pi_open_ms, @call_ms)

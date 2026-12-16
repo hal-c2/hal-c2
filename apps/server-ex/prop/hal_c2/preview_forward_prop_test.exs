@@ -46,21 +46,26 @@ defmodule HalC2.PreviewForwardPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("preview-forward")
-        Application.put_env(:hal_c2, :preview_forward_loopback, [@dev])
-        Application.put_env(:hal_c2, :preview_forward_send_timeout, 1_000)
-        servers = start_dev_servers()
-        HalC2.Prop.start_services([HalC2.Preview, PreviewForward])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        for server <- servers, do: DevServer.stop(server)
-        Application.delete_env(:hal_c2, :preview_forward_loopback)
-        Application.delete_env(:hal_c2, :preview_forward_send_timeout)
-        flush()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("preview-forward")
+            Application.put_env(:hal_c2, :preview_forward_loopback, [@dev])
+            Application.put_env(:hal_c2, :preview_forward_send_timeout, 1_000)
+            servers = start_dev_servers()
+            HalC2.Prop.start_services([HalC2.Preview, PreviewForward])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            for server <- servers, do: DevServer.stop(server)
+            Application.delete_env(:hal_c2, :preview_forward_loopback)
+            Application.delete_env(:hal_c2, :preview_forward_send_timeout)
+            flush()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

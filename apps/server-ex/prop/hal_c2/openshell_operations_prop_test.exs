@@ -45,39 +45,44 @@ defmodule HalC2.OpenShellOperationsPropTest do
     max_size: 60 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("openshell-operations")
-        Process.put(:runners, [])
-        Process.put(:numbers, [])
-        Process.put(:boots, [])
-        drain()
-        # The run the last case's runners were killed under is not this case's to
-        # take back.
-        :persistent_term.erase({Operations, :running, Operations})
-
-        test = self()
-        clock = :atomics.new(1, signed: true)
-        :atomics.put(clock, 1, System.os_time(:microsecond))
-        Process.put(:clock, clock)
-
-        HalC2.Prop.start_services([
-          {Operations, runner: &runner(test, &1, &2), clock: fn -> :atomics.get(clock, 1) end}
-        ])
-
-        {:ok, _} = Operations.subscribe(self())
-
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            Enum.each(Process.get(:runners), &Process.exit(&1, :kill))
-            File.rm_rf!(home)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("openshell-operations")
+            Process.put(:runners, [])
+            Process.put(:numbers, [])
+            Process.put(:boots, [])
             drain()
-          end
+            # The run the last case's runners were killed under is not this case's to
+            # take back.
+            :persistent_term.erase({Operations, :running, Operations})
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            test = self()
+            clock = :atomics.new(1, signed: true)
+            :atomics.put(clock, 1, System.os_time(:microsecond))
+            Process.put(:clock, clock)
+
+            HalC2.Prop.start_services([
+              {Operations, runner: &runner(test, &1, &2), clock: fn -> :atomics.get(clock, 1) end}
+            ])
+
+            {:ok, _} = Operations.subscribe(self())
+
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                Enum.each(Process.get(:runners), &Process.exit(&1, :kill))
+                File.rm_rf!(home)
+                drain()
+              end
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

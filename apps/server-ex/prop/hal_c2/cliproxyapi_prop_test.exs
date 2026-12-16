@@ -263,25 +263,30 @@ defmodule HalC2.CliProxyApiPropTest do
     numtests: HalC2.Prop.numtests(40) do
     trap_exit do
       forall cmds <- commands(__MODULE__) do
-        home = HalC2.Prop.scratch_home("cliproxyapi")
-        HalC2.Prop.put_env(:cliproxyapi, backoff_ms: @backoff)
-        Process.put(:home, home)
-        Process.put(:pids, [])
-        put_binary()
-        put_config(home)
-        start_proxy()
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("cliproxyapi")
+            HalC2.Prop.put_env(:cliproxyapi, backoff_ms: @backoff)
+            Process.put(:home, home)
+            Process.put(:pids, [])
+            put_binary()
+            put_config(home)
+            start_proxy()
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            cleanup()
-            HalC2.Prop.stop_services()
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                cleanup()
+                HalC2.Prop.stop_services()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

@@ -278,6 +278,25 @@ defmodule HalC2.Steps.Support.GitHubIssues do
     )
   end
 
+  @doc "GitHub answering that issue `#number` has the comments `bodies`, oldest first."
+  def comments(context, _repository, number, bodies) do
+    World.cli_rules(context, [
+      graphql(["comments(last: $last)", ~s("number":#{number})], %{
+        "repository" => %{
+          "issue" => %{
+            "comments" => %{
+              "nodes" =>
+                for(
+                  {body, i} <- Enum.with_index(bodies, 1),
+                  do: %{"body" => body, "url" => "c#{i}"}
+                )
+            }
+          }
+        }
+      })
+    ])
+  end
+
   @doc "The REST calls with `method` to a path ending in `suffix`, with their decoded input."
   def rest_calls(context, method, suffix) do
     for call <- World.cli_calls(context, "--method #{method}"),

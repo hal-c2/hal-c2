@@ -45,31 +45,36 @@ defmodule HalC2.PullRequestSyncPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("pull-request-sync")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("pull-request-sync")
 
-        {history, state, result} =
-          try do
-            fake_host(home)
+            {history, state, result} =
+              try do
+                fake_host(home)
 
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Settings,
-              HalC2.Streams,
-              HalC2.Shell,
-              {HalC2.PullRequests.Sync, interval: nil}
-            ])
+                HalC2.Prop.start_services([
+                  {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+                  HalC2.Settings,
+                  HalC2.Streams,
+                  HalC2.Shell,
+                  {HalC2.PullRequests.Sync, interval: nil}
+                ])
 
-            project(home)
-            host(initial_state().host)
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-            HalC2.Prop.restore_env()
-          end
+                project(home)
+                host(initial_state().host)
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+                HalC2.Prop.restore_env()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

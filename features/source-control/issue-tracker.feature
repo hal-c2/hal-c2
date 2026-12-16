@@ -230,6 +230,23 @@ Feature: Issue tracker
       And the comment was posted exactly once
       And the triage run is applied
 
+    @mc
+    Scenario: Applying again after the MC stopped mid-apply finds the comment that landed
+      Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
+      And the MC stopped while applying it, after the comment reached GitHub
+      When the user applies the proposal
+      Then GitHub is not asked to comment on #7 again
+      And the triage run is applied
+
+    @mc
+    Scenario: Applying again after the MC stopped before the comment landed posts it once
+      Given a proposed follow-up run on #7 with the comment "Which limits, and per what?"
+      And the MC stopped while applying it, before the comment reached GitHub
+      When the user applies the proposal
+      Then GitHub is asked to comment "Which limits, and per what?" on #7
+      And the comment was posted exactly once
+      And the triage run is applied
+
     @desktop @backlog-desktop @tui
     Scenario: The queue shows every triage run and how it stands
       Given triage runs on #7 that are running, failed, and done with nothing to apply
@@ -284,6 +301,37 @@ Feature: Issue tracker
         | no agent for prioritising           | prioritising: name the agent that runs it.      |
         | an empty follow-up prompt           | followUpPrompt: the prompt cannot be empty.     |
         | looking every 0 minutes             | pollMinutes: look at most once a minute.        |
+
+  Rule: The terminal reaches every machine's queue and starts agents from it
+
+    @tui
+    Scenario: The terminal picks whose queue to read
+      Given this machine is clustered with "studio", which is connected
+      When the user opens the issue queue of "studio"
+      Then the queue lists #3 of "acme/web"
+
+    @tui
+    Scenario: A machine that is offline says so instead of showing an empty queue
+      Given this machine is clustered with "studio", which is connected, and "attic", which is offline
+      When the user opens the issue queue of "attic"
+      Then the user is told "attic" is offline
+
+    @tui
+    Scenario: The terminal asks for a repository's queue to be prioritised
+      When the user asks the queue to prioritise "acme/api"
+      Then the prioritising agent is started on "acme/api"
+
+    @tui
+    Scenario: The terminal asks the prioritising agent on another machine
+      Given this machine is clustered with "studio", which is connected
+      When the user prioritises "acme/web" from the queue of "studio"
+      Then "env-studio" is asked to prioritise "acme/web", not this machine
+
+    @tui
+    Scenario: The terminal starts the implementing agent on an issue
+      Given #7 is listed with a proposed follow-up
+      When the user implements #7 from the queue
+      Then the implementing agent is started on #7
 
   Rule: The other clients come later
 

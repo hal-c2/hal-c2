@@ -34,15 +34,20 @@ defmodule HalC2.SpacePresencePropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.start_services([Presence])
-        for viewer <- @viewers, do: spawn_viewer(viewer)
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        for viewer <- @viewers, do: Process.exit(pid(viewer), :kill)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.start_services([Presence])
+            for viewer <- @viewers, do: spawn_viewer(viewer)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            for viewer <- @viewers, do: Process.exit(pid(viewer), :kill)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

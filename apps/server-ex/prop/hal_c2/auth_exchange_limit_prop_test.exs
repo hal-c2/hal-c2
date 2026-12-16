@@ -41,15 +41,20 @@ defmodule HalC2.AuthExchangeLimitPropTest do
     max_size: 60 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        fresh_table()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        drop_table()
+        HalC2.Prop.explain(
+          fn ->
+            fresh_table()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            drop_table()
 
-        (result == :ok)
-        |> when_fail(
-          IO.puts(HalC2.Prop.report(cmds, history, Map.delete(state, :entries), result))
+            (result == :ok)
+            |> when_fail(
+              IO.puts(HalC2.Prop.report(cmds, history, Map.delete(state, :entries), result))
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end
@@ -59,13 +64,18 @@ defmodule HalC2.AuthExchangeLimitPropTest do
     max_size: 60 do
     forall cmds <- parallel_commands(__MODULE__, %{initial_state() | concurrent: true}) do
       trap_exit do
-        fresh_table()
-        {history, state, result} = run_parallel_commands(__MODULE__, cmds)
-        drop_table()
+        HalC2.Prop.explain(
+          fn ->
+            fresh_table()
+            {history, state, result} = run_parallel_commands(__MODULE__, cmds)
+            drop_table()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

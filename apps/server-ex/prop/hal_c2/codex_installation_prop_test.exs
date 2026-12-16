@@ -32,13 +32,18 @@ defmodule HalC2.CodexInstallationPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        teardown(state)
+        HalC2.Prop.explain(
+          fn ->
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            teardown(state)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

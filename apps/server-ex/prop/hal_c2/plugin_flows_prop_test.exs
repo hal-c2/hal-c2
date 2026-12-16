@@ -33,13 +33,18 @@ defmodule HalC2.PluginFlowsPropTest do
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -373,13 +378,18 @@ defmodule HalC2.PlannerActionsFlowPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -393,21 +403,26 @@ defmodule HalC2.PlannerActionsFlowPropTest do
 
     forall {old, canvas, early?} <- {old, canvas, boolean()} do
       trap_exit do
-        try do
-          {read_early, held, nodes} = migrate(old, canvas, early?)
-          labels = @shipped |> Map.merge(old) |> Map.merge(canvas)
-          shown = Map.new(actions(nodes), fn {id, action} -> {id, action["label"]} end)
+        HalC2.Prop.explain(
+          fn ->
+            try do
+              {read_early, held, nodes} = migrate(old, canvas, early?)
+              labels = @shipped |> Map.merge(old) |> Map.merge(canvas)
+              shown = Map.new(actions(nodes), fn {id, action} -> {id, action["label"]} end)
 
-          (read_early in [nil, {%{}, false}] and held.actions_moved and
-             held.actions == actions(nodes) and shown == labels)
-          |> when_fail(
-            IO.puts(
-              "early read #{inspect(read_early)}, moved #{held.actions_moved}, labels #{inspect(shown)}, wanted #{inspect(labels)}"
-            )
-          )
-        after
-          HalC2.Prop.stop_services()
-        end
+              (read_early in [nil, {%{}, false}] and held.actions_moved and
+                 held.actions == actions(nodes) and shown == labels)
+              |> when_fail(
+                IO.puts(
+                  "early read #{inspect(read_early)}, moved #{held.actions_moved}, labels #{inspect(shown)}, wanted #{inspect(labels)}"
+                )
+              )
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{early: early?, canvas: canvas, old: old} end
+        )
       end
     end
   end

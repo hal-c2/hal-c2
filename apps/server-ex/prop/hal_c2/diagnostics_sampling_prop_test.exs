@@ -27,17 +27,22 @@ defmodule HalC2.DiagnosticsSamplingPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("diagnostics_sampling")
-        # Client stamps count from here, skewed by whole minutes.
-        Process.put(:base, DateTime.utc_now())
-        HalC2.Prop.start_services([HalC2.Settings, HalC2.BackgroundPolicy, Diagnostics])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        for {_, pid} <- Process.get(:watchers, %{}), do: Process.exit(pid, :kill)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("diagnostics_sampling")
+            # Client stamps count from here, skewed by whole minutes.
+            Process.put(:base, DateTime.utc_now())
+            HalC2.Prop.start_services([HalC2.Settings, HalC2.BackgroundPolicy, Diagnostics])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            for {_, pid} <- Process.get(:watchers, %{}), do: Process.exit(pid, :kill)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

@@ -32,43 +32,48 @@ defmodule HalC2.LaunchPropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("launch")
-        # No commits, so the worktree is never added: each run waits, then fails,
-        # and no turn ever starts in it.
-        work = Path.join(home, "work")
-        File.mkdir_p!(work)
-        {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-        Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("launch")
+            # No commits, so the worktree is never added: each run waits, then fails,
+            # and no turn ever starts in it.
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+            Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Settings,
-          HalC2.Streams,
-          HalC2.Shell,
-          HalC2.Orchestration.TurnWatch,
-          {Registry, keys: :unique, name: HalC2.Codex.Registry},
-          {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-          HalC2.WorktreeSetup
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Settings,
+              HalC2.Streams,
+              HalC2.Shell,
+              HalC2.Orchestration.TurnWatch,
+              {Registry, keys: :unique, name: HalC2.Codex.Registry},
+              {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
+              HalC2.WorktreeSetup
+            ])
 
-        {:ok, _} =
-          HalC2.Projects.mutate(%{
-            "type" => "project.create",
-            "projectId" => "demo",
-            "title" => "demo",
-            "workspaceRoot" => work
-          })
+            {:ok, _} =
+              HalC2.Projects.mutate(%{
+                "type" => "project.create",
+                "projectId" => "demo",
+                "title" => "demo",
+                "workspaceRoot" => work
+              })
 
-        HalC2.Streams.flush_shell("demo")
-        :sys.get_state(HalC2.Shell)
+            HalC2.Streams.flush_shell("demo")
+            :sys.get_state(HalC2.Shell)
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :streams_hook)
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :streams_hook)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

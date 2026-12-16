@@ -28,18 +28,23 @@ defmodule HalC2.GitHubRoutePropTest do
     max_size: 20 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        restore = setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        leftover = teardown(restore)
+        HalC2.Prop.explain(
+          fn ->
+            restore = setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            leftover = teardown(restore)
 
-        (result == :ok and leftover == [])
-        |> when_fail(
-          IO.puts("""
-          #{HalC2.Prop.report(cmds, history, state, result)}
-          ssh still running: #{inspect(leftover)}
-          """)
+            (result == :ok and leftover == [])
+            |> when_fail(
+              IO.puts("""
+              #{HalC2.Prop.report(cmds, history, state, result)}
+              ssh still running: #{inspect(leftover)}
+              """)
+            )
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
         )
-        |> aggregate(command_names(cmds))
       end
     end
   end
