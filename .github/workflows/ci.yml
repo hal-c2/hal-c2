@@ -352,6 +352,14 @@ jobs:
         timeout-minutes: 10
         run: '"$GITHUB_WORKSPACE"/.github/scripts/install-ripgrep.sh'
 
+      # Formatting of the native helpers that no workspace's `cargo fmt` reaches (mermaid has its own
+      # check below; native/syntax is checked in desktop.yml).
+      - name: Check the native helpers are rustfmt-clean
+        run: |
+          for crate in machine-files pid-kill resource-monitor agent-microvm hyprland-snap-shot kde-snap-shot; do
+            cargo fmt --check --manifest-path ../../native/$crate/Cargo.toml
+          done
+
       - name: Build the machine-files helper
         run: |
           cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml
