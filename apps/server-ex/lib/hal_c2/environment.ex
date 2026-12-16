@@ -346,22 +346,25 @@ defmodule HalC2.Environment do
 
   @doc "`ServerConfig.providers`: the agents this MC can run."
   def providers do
+    # Read once for every entry: settings are a call to `HalC2.Settings`.
+    settings = HalC2.Settings.settings() || %{}
+
     (HalC2.Plugins.providers() || builtin_providers())
     |> Enum.map(
       &(&1
-        |> with_identity()
+        |> with_identity(settings)
         |> with_custom_models()
         |> HalC2.ProviderCompatibility.put()
         |> HalC2.ProviderUsageLimits.put()
-        |> with_secrets())
+        |> with_secrets(settings))
     )
   end
 
   # An instance whose credentials come from a secret provider cannot run until they
   # are read (`HalC2.SecretResolver`): it shows as unavailable while they are, and
   # with the reason when they could not be.
-  defp with_secrets(%{"instanceId" => id} = entry) do
-    case HalC2.SecretResolver.instance_issue(id) do
+  defp with_secrets(%{"instanceId" => id} = entry, settings) do
+    case HalC2.SecretResolver.instance_issue(id, settings) do
       {_status, message} ->
         Map.merge(entry, %{"availability" => "unavailable", "unavailableReason" => message})
 
@@ -370,12 +373,12 @@ defmodule HalC2.Environment do
     end
   end
 
-  defp with_secrets(entry), do: entry
+  defp with_secrets(entry, _settings), do: entry
 
   # The name and accent colour the user gave an instance in settings, which every
   # picker shows it by.
-  defp with_identity(%{"instanceId" => id} = entry) do
-    instance = (HalC2.Settings.settings()["providerInstances"] || %{})[id]
+  defp with_identity(%{"instanceId" => id} = entry, settings) do
+    instance = (settings["providerInstances"] || %{})[id]
 
     for key <- ["displayName", "accentColor"],
         is_map(instance),
@@ -384,7 +387,7 @@ defmodule HalC2.Environment do
         do: (entry -> Map.put(entry, key, String.trim(instance[key])))
   end
 
-  defp with_identity(entry), do: entry
+  defp with_identity(entry, _settings), do: entry
 
   # Until the plugin host has scanned, the bundled plugins (on by default) are
   # what offers providers, so a driver whose bundled plugin this MC lacks, such
