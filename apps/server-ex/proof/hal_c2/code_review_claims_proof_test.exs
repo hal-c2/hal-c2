@@ -98,6 +98,10 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       # failed answer on its way back, `nk`) is there once, a trigger meanwhile
       # marking it to be made again (`ag`).
       "HalC2Plugins.CodeReview state :untaking" => ~w(try nk ag tell rearm retry),
+      # The withdrawals a review gone from here (discarded, say) still owes, kept apart
+      # from its row until answered (#2755): the model's saved withdrawal is apart from
+      # its review's row already, and goes only once answered.
+      "HalC2Plugins.CodeReview state :discarded" => ~w(wd kept answered),
       "HalC2Plugins.CodeReview handle_call {:unoffered, _, _}" => ~w(unoffered unoffer onceMore),
       "HalC2Plugins.CodeReview handle_info {:nodeup, _}" =>
         ~w(connect wake reoffer offerable tells retry),

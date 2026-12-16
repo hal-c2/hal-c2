@@ -3399,6 +3399,22 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  # The user discards the stopped review on the peer before this machine's read of the
+  # pull request ends: its row is gone when this machine's take is answered (#2755).
+  step "the user stops the review of \#{int} on {string} while this machine takes it, and discards it before it is answered",
+       %{args: [number, label]} = context do
+    %{held: held, release: release} = context.handoff_hold
+    reading = Task.async(fn -> :file.read_file(held, [:raw]) end)
+    assert {:ok, "held" <> _} = Task.await(reading, 15_000)
+
+    key = "#{context.repository}##{number}"
+    assert {:ok, _} = on_plugin(context, label, "stop", %{"key" => key})
+    assert {:ok, _} = on_plugin(context, label, "discard", %{"key" => key})
+    letting_go = Task.async(fn -> File.write(release, "go\n", [:raw]) end)
+    assert :ok = Task.await(letting_go, 15_000)
+    context
+  end
+
   # The peer goes offline (a laptop closed, say) between the user's Stop and this
   # machine's read of the pull request ending: no run is left there to tell it.
   step "the user stops the review of \#{int} on {string} while this machine takes it, and {string} goes offline before it is answered",
