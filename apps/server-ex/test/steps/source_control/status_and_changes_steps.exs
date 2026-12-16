@@ -931,9 +931,10 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert HalC2.Git.upstream(context.cwd, git(context, ~w(branch --show-current))) ==
              %{remote: remote, ref: upstream}
 
-    # The refresh fetched the remote that was named, not "remotes".
+    # The refresh fetched the remote that was named, not "remotes": the remote is the
+    # fetch's last argument, whatever flags come before it.
     calls = File.read!(context.git_log)
-    assert calls =~ "fetch --quiet --no-tags #{remote}\n"
+    assert calls =~ ~r/ fetch [^\n]* #{Regex.escape(remote)}\n/
     context
   end
 
