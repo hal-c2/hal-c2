@@ -5144,6 +5144,66 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- resuming a stopped turn ----------------------------------------------------
+
+  # The user stops a turn OpenCode had taken up, then resumes the thread with nothing
+  # new to say.
+  step "the user resumes a stopped OpenCode turn whose input was accepted", context do
+    context = context |> World.agents() |> World.launch_on("Resumed", "opencode", "wait for it")
+
+    World.await_thread(context, "Resumed", fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, "Resumed")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Resumed"),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, "Resumed", ["interrupted"])
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.resume",
+        "commandId" => "resume-1",
+        "threadId" => World.thread_id(context, "Resumed")
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :stopped_run, running["id"])
+  end
+
+  # OpenCode's ACP prompt with no content blocks runs its loop on the session's history
+  # without adding a user message.
+  step "OpenCode continues its saved session with an empty prompt", context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+    [first, again] = World.acp_requests(context, "session/prompt")
+    assert again["sessionId"] == first["sessionId"]
+    assert again["prompt"] == []
+
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["wait for it"]
+
+    assert Enum.any?(
+             messages,
+             &(&1["role"] == "assistant" and &1["text"] =~ "continued the stopped turn")
+           )
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed the stopped turn")
+           )
+
+    context
+  end
+
   step "the thread no longer shows an agent working in the background", context do
     await_no_background(context)
   end

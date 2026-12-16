@@ -3221,8 +3221,12 @@ Feature: Claude
     When Claude resumes it under its original task while the parent is idle
     Then the same subagent shows as running in the thread and lineage with live progress
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
+  # starts a fresh Claude process on the saved session at the entry before the
+  # interruption markers (`--resume-session-at`) and sends it an empty message, which
+  # Claude Code runs as the stopped turn going on (hal-c2/hal-c2#2717). The TUI holds
+  # it; the desktop and phone offer it from the MC's resumesStoppedTurns, unrun.
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Claude resumes a stopped thread from its last valid entry
     When the user resumes an interrupted Claude turn whose input was accepted
     Then Claude continues from the last valid history entry without interruption markers or another user message

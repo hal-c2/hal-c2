@@ -2017,8 +2017,9 @@ Feature: Codex
     Then the session and usage for that turn come from the configured CODEX_HOME
 
   # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
-  # starts a turn with no input on the saved Codex thread (hal-c2/hal-c2#2713); the
-  # other providers resume only a message they never sent. The TUI holds it; the
+  # starts a turn with no input on the saved Codex thread (hal-c2/hal-c2#2713); Claude
+  # and OpenCode resume theirs too (#2717), and the other ACP agents resume only a
+  # message they never sent. The TUI holds it; the
   # desktop and phone steps are written (codex_resume.rs) but not yet run.
   @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Codex resumes a stopped thread without a new user message

@@ -38,6 +38,9 @@ pub struct Instance {
     /// setup.canInstall or setup.canAuthenticate.
     pub can_set_up: bool,
     pub requires_new_thread_for_model_change: bool,
+    /// The MC continues a stopped turn without a new message (`run.resume`).
+    /// An MC that does not say is taken to resume Codex only, as it did first.
+    pub resumes_stopped_turns: bool,
     pub show_interaction_mode_toggle: bool,
     /// supportedRuntimeModes; empty: all.
     pub runtime_modes: Vec<String>,
@@ -278,6 +281,10 @@ pub fn instances(providers: &[Json]) -> Vec<Instance> {
                 flag(setup, "canInstall") || flag(setup, "canAuthenticate")
             },
             requires_new_thread_for_model_change: flag(provider, "requiresNewThreadForModelChange"),
+            resumes_stopped_turns: provider
+                .get("resumesStoppedTurns")
+                .and_then(Json::as_bool)
+                .unwrap_or(driver == "codex"),
             show_interaction_mode_toggle: provider.get("showInteractionModeToggle")
                 != Some(&Json::Bool(false)),
             runtime_modes: array(provider, "supportedRuntimeModes")

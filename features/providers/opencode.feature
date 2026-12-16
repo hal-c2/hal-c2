@@ -1590,8 +1590,12 @@ Feature: OpenCode
     When the user sends "/goal clear" or "/goal pause"
     Then the turn completes with no change
 
-  # Upstream #36526: resume stopped provider threads natively.
-  @backlog @shared @priority-high
+  # Upstream #36526: resume stopped provider threads natively. The MC's `run.resume`
+  # sends OpenCode an ACP prompt with no content blocks, which runs its loop on the
+  # saved session with no new user message (hal-c2/hal-c2#2717). Other ACP agents ask
+  # for the user's words in every prompt and keep refusing. The TUI holds it; the
+  # desktop and phone offer it from the MC's resumesStoppedTurns, unrun.
+  @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: OpenCode resumes a stopped thread without a new user message
     When the user resumes a stopped OpenCode turn whose input was accepted
     Then OpenCode continues its saved session with an empty prompt

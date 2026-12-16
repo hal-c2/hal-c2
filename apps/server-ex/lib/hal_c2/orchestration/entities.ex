@@ -135,6 +135,16 @@ defmodule HalC2.Orchestration.Entities do
         (HalC2.Acp.driver(driver) || driver) in ["opencode", "pi", "muse"]
 
   @doc """
+  Whether a built-in driver continues a stopped turn without a new message
+  (`run.resume`): Codex takes a turn with empty input, Claude Code resumes its session
+  at the turn's last entry with an empty message (`CLAUDE_CODE_RESUME_INTERRUPTED_TURN`),
+  and OpenCode takes a `session/prompt` with no parts. Other ACP agents have no
+  prompt-less continue: their protocol's `session/prompt` asks for the user's words.
+  """
+  def resumes?(driver),
+    do: driver in ["codex", "claudeAgent"] or (HalC2.Acp.driver(driver) || driver) == "opencode"
+
+  @doc """
   The capabilities a session of `driver` declares: what commands on its threads
   may ask of it (`HalC2.Orchestration.CommandPolicy`).
 

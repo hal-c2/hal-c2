@@ -1,16 +1,18 @@
-defmodule HalC2.CodexResumePropTest do
+defmodule HalC2.ResumePropTest do
   @moduledoc """
-  `run.resume` (`HalC2.Orchestration`) against a model of one Codex thread's runs:
-  the user sends turns that finish or keep working, stops a working one, and asks
-  to resume the thread with nothing new to say.
+  `run.resume` (`HalC2.Orchestration`) against a model of one thread's runs, on one
+  provider each case: the user sends turns that finish or keep working, stops a
+  working one, and asks to resume the thread with nothing new to say.
 
-  The promise: a resume is taken exactly when the thread's latest run was stopped
-  after Codex took it up and nothing is running. It then starts one more run, whose
-  turn reaches Codex with no input, and shows no message of the user's. Any other
-  resume is refused and changes nothing.
+  The promise: on a provider that resumes stopped turns (`Entities.resumes?/1`: Codex,
+  Claude, OpenCode), a resume is taken exactly when the thread's latest run was stopped
+  after the provider took it up and nothing is running. It then starts one more run,
+  whose turn reaches the provider with no input, and shows no message of the user's.
+  On one that cannot (Grok, as every other ACP agent), and on any provider otherwise,
+  a resume is refused and changes nothing.
 
-  The turns run on the fake app-server in `test/support/fake_codex.py`, which keeps a
-  turn saying "wait" open and ends one with no input at once.
+  The turns run on the fakes in `test/support` (`fake_codex.py`, `fake_claude.py`,
+  `fake_acp.py`), which keep a turn saying "wait" open and end one with no input at once.
   """
 
   use ExUnit.Case, async: false
@@ -22,19 +24,32 @@ defmodule HalC2.CodexResumePropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
 
-  @tid "codex-resume"
-  @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
-  @selection %{"instanceId" => "codex", "model" => "gpt-5.4"}
+  @tid "provider-resume"
+  @support Path.expand("../../test/support", __DIR__)
+  @models %{
+    "codex" => "gpt-5.4",
+    "claudeAgent" => "sonnet",
+    "opencode" => "default",
+    "grok" => "default"
+  }
+  @resumes ["codex", "claudeAgent", "opencode"]
   @wait_ms 10_000
 
-  property "a stopped Codex turn resumes with no input, and nothing else resumes",
-    numtests: HalC2.Prop.numtests(20),
+  setup_all do
+    HalC2.Prop.trap_real_clis()
+  end
+
+  property "a stopped turn resumes with no input where the provider can, and nothing else resumes",
+    numtests: HalC2.Prop.numtests(40),
     max_size: 10 do
-    forall cmds <- commands(__MODULE__) do
+    forall {driver, cmds} <-
+             (let driver <- oneof(Map.keys(@models)) do
+                {driver, commands(__MODULE__, initial_state(driver))}
+              end) do
       trap_exit do
         {history, state, result} =
           try do
-            start()
+            start(driver)
             run_commands(__MODULE__, cmds)
           after
             HalC2.Prop.stop_services()
@@ -43,20 +58,32 @@ defmodule HalC2.CodexResumePropTest do
 
         (result == :ok)
         |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+        |> aggregate([driver | command_names(cmds)])
       end
     end
   end
 
-  defp start do
-    home = HalC2.Prop.scratch_home("codex-resume")
+  defp start(driver) do
+    home = HalC2.Prop.scratch_home("provider-resume")
     work = Path.join(home, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    inputs = Path.join(home, "codex-inputs.jsonl")
-    Process.put(:inputs, inputs)
-    HalC2.Prop.put_system_env("FAKE_CODEX_INPUT_LOG", inputs)
-    HalC2.Prop.put_env(:codex_command, ["python3", "-u", @fake_codex])
+    fake = &["python3", "-u", Path.join(@support, &1)]
+    Process.put(:driver, driver)
+    Process.put(:home, home)
+    HalC2.Prop.put_system_env("FAKE_CODEX_INPUT_LOG", Path.join(home, "codex-inputs.jsonl"))
+    HalC2.Prop.put_system_env("FAKE_CLAUDE_TRACE", Path.join(home, "claude-trace.jsonl"))
+    HalC2.Prop.put_system_env("FAKE_ACP_LOG", Path.join(home, "acp-requests.log"))
+    # Claude resumes from the transcript it keeps in its config directory.
+    HalC2.Prop.put_system_env("FAKE_SESSIONS", "1")
+    HalC2.Prop.put_system_env("CLAUDE_CONFIG_DIR", Path.join(home, "claude"))
+    HalC2.Prop.put_env(:codex_command, fake.("fake_codex.py"))
+    HalC2.Prop.put_env(:claude_command, fake.("fake_claude.py"))
+
+    HalC2.Prop.put_env(:acp_commands, %{
+      "opencode" => fake.("fake_acp.py"),
+      "grok" => fake.("fake_acp.py")
+    })
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -78,6 +105,8 @@ defmodule HalC2.CodexResumePropTest do
       HalC2.Settings
     ])
 
+    # What an earlier case's fake agent told about itself is probed again.
+    for id <- ["opencode", "grok"], do: HalC2.Acp.forget(id)
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
 
     {:ok, _} =
@@ -85,8 +114,8 @@ defmodule HalC2.CodexResumePropTest do
         "type" => "thread.create",
         "threadId" => @tid,
         "projectId" => "project-1",
-        "title" => "Codex",
-        "modelSelection" => @selection,
+        "title" => driver,
+        "modelSelection" => selection(),
         "runtimeMode" => "full-access",
         "interactionMode" => "default",
         "worktreePath" => work
@@ -95,10 +124,11 @@ defmodule HalC2.CodexResumePropTest do
 
   # --- model ---------------------------------------------------------------------
   #
-  # The thread's runs' statuses, oldest first, and how many of its user messages
-  # carry text.
+  # The provider, the thread's runs' statuses, oldest first, and how many of its user
+  # messages carry text.
 
-  def initial_state, do: %{runs: [], said: 0, next: 1}
+  def initial_state, do: initial_state("codex")
+  def initial_state(driver), do: %{driver: driver, runs: [], said: 0, next: 1}
 
   def command(state) do
     frequency(
@@ -132,7 +162,7 @@ defmodule HalC2.CodexResumePropTest do
   end
 
   defp running?(state), do: List.last(state.runs) == "running"
-  defp resumable?(state), do: List.last(state.runs) == "interrupted"
+  defp resumable?(state), do: state.driver in @resumes and List.last(state.runs) == "interrupted"
 
   def postcondition(state, {:call, _, :resume, _} = call, result) do
     after_call = next_state(state, result, call)
@@ -147,16 +177,17 @@ defmodule HalC2.CodexResumePropTest do
 
   # --- commands ------------------------------------------------------------------
 
-  # Sends a turn and waits until Codex took it up, then until it ended when it finishes.
+  # Sends a turn and waits until the provider took it up, then until it ended when it
+  # finishes.
   def send(n, how) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => "m#{n}",
-        "text" => if(how == :works, do: "wait for it", else: "say done"),
+        "text" => if(how == :works, do: working(), else: "say done"),
         "attachments" => [],
-        "modelSelection" => @selection,
+        "modelSelection" => selection(),
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
@@ -210,8 +241,33 @@ defmodule HalC2.CodexResumePropTest do
         &(&1["role"] == "user" and &1["text"] != "")
       )
 
+  defp selection,
+    do: %{"instanceId" => Process.get(:driver), "model" => @models[Process.get(:driver)]}
+
+  # A turn the provider takes up and keeps working on until it is stopped.
+  defp working,
+    do:
+      if(Process.get(:driver) == "claudeAgent", do: "start and wait for it", else: "wait for it")
+
+  # What each turn the provider took up was sent: Codex's turn input, the content of
+  # Claude's user messages, OpenCode's prompts.
   defp inputs do
-    case File.read(Process.get(:inputs)) do
+    case Process.get(:driver) do
+      "codex" ->
+        log("codex-inputs.jsonl")
+
+      "claudeAgent" ->
+        for %{"in" => %{"type" => "user"} = m} <- log("claude-trace.jsonl"),
+            do: m["message"]["content"]
+
+      _ ->
+        for %{"method" => "session/prompt", "params" => p} <- log("acp-requests.log"),
+            do: p["prompt"]
+    end
+  end
+
+  defp log(name) do
+    case File.read(Path.join(Process.get(:home), name)) do
       {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
       {:error, :enoent} -> []
     end

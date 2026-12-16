@@ -343,7 +343,7 @@ impl Composer {
                 .collect();
             // The latest run, stopped, when it can go on without a new
             // message (`run.resume`): one its provider never took sends its
-            // message again, and Codex continues one it took.
+            // message again, and a provider the MC resumes continues one it took.
             let latest = runs.values().max_by(|a, b| {
                 let ordinal = |run: &Obj| run.get("ordinal").map_or(0.0, text::number);
                 ordinal(a).total_cmp(&ordinal(b))
@@ -352,7 +352,7 @@ impl Composer {
                 field(run, "status") == "interrupted"
                     && (run.get("startedAt").is_none_or(Json::is_null)
                         || model::find(&self.catalogue, field(run, "providerInstanceId"))
-                            .is_some_and(|instance| instance.driver == "codex"))
+                            .is_some_and(|instance| instance.resumes_stopped_turns))
             });
             (
                 approvals, questions, plan, tasks, queued, pending, resumable,

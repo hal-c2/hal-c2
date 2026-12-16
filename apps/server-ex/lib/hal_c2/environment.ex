@@ -337,10 +337,23 @@ defmodule HalC2.Environment do
       &(&1
         |> with_identity()
         |> with_custom_models()
+        |> with_resume()
         |> HalC2.ProviderCompatibility.put()
         |> HalC2.ProviderUsageLimits.put())
     )
   end
+
+  # Whether the composer may offer to resume a stopped turn on the instance: the MC
+  # honours `run.resume` there (`HalC2.Orchestration.Entities.resumes?/1`).
+  defp with_resume(%{"instanceId" => id} = entry),
+    do:
+      Map.put(
+        entry,
+        "resumesStoppedTurns",
+        HalC2.Orchestration.Entities.resumes?(HalC2.TextGeneration.driver(id))
+      )
+
+  defp with_resume(entry), do: entry
 
   # The name and accent colour the user gave an instance in settings, which every
   # picker shows it by.

@@ -9992,6 +9992,89 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- resuming a stopped turn ----------------------------------------------------
+
+  # The user stops a turn Claude had taken up, then resumes the thread with nothing new
+  # to say. Claude keeps its transcript (FAKE_SESSIONS) and traces what it reads.
+  step "the user resumes an interrupted Claude turn whose input was accepted", context do
+    World.put_os_env("FAKE_SESSIONS", "1")
+    World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-resume"))
+    trace = Path.join(context.mc.home, "claude-resume-trace.jsonl")
+    World.put_os_env("FAKE_CLAUDE_TRACE", trace)
+
+    context =
+      context
+      |> World.agents()
+      |> World.launch_on("Resumed", "claudeAgent", "start and wait for it")
+
+    World.await_thread(context, "Resumed", fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, "Resumed")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Resumed"),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, "Resumed", ["interrupted"])
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "run.resume",
+        "commandId" => "resume-1",
+        "threadId" => World.thread_id(context, "Resumed")
+      })
+
+    assert {:ok, _} = reply
+    Map.merge(context, %{stopped_run: running["id"], claude_trace: trace})
+  end
+
+  # A fresh process resumes the session at the stopped prompt, behind the interruption
+  # marker the stop left, and is sent an empty message that tells it to go on.
+  step "Claude continues from the last valid history entry without interruption markers or another user message",
+       context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+
+    trace =
+      context.claude_trace
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+
+    [again] = for %{"argv" => argv} = start <- trace, "--resume" in argv, do: start
+    sent = for %{"in" => %{"type" => "user"} = message} <- trace, do: message
+
+    {before, [%{"message" => %{"content" => []}}]} =
+      Enum.split_while(sent, &(&1["message"]["content"] != []))
+
+    %{"uuid" => prompt} = List.last(before)
+    assert "--resume-session-at=#{prompt}" in again["argv"]
+    assert again["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"] == "1"
+    assert again["env"]["CLAUDE_CODE_RESUME_REASON"] == "user_resume"
+
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["start and wait for it"]
+    # Claude went on from the prompt with no interruption marker left in its history.
+    assert Enum.any?(
+             messages,
+             &(&1["role"] == "assistant" and &1["text"] =~ "markers 0 resume 1")
+           )
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed the stopped turn")
+           )
+
+    context
+  end
+
   defp prompt_uuid(context) do
     [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
     :sys.get_state(pid).turn.prompt.uuid
