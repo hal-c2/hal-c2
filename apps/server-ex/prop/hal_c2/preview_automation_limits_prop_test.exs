@@ -38,23 +38,28 @@ defmodule HalC2.PreviewAutomationLimitsPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("preview-automation-limits")
-        Application.put_env(:hal_c2, :preview_tab_limits, @limits)
-        HalC2.Prop.start_services([HalC2.Preview, PreviewAutomation])
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("preview-automation-limits")
+            Application.put_env(:hal_c2, :preview_tab_limits, @limits)
+            HalC2.Prop.start_services([HalC2.Preview, PreviewAutomation])
 
-        {:ok, connection} =
-          PreviewAutomation.connect(%{"clientId" => "desk", "environmentId" => "env"}, self())
+            {:ok, connection} =
+              PreviewAutomation.connect(%{"clientId" => "desk", "environmentId" => "env"}, self())
 
-        Process.put(:connection, connection)
-        Process.put(:made, %{})
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :preview_tab_limits)
-        flush()
+            Process.put(:connection, connection)
+            Process.put(:made, %{})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :preview_tab_limits)
+            flush()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

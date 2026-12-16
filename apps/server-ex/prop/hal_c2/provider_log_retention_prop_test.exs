@@ -29,20 +29,25 @@ defmodule HalC2.ProviderLogRetentionPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        HalC2.Prop.scratch_home("provider-log-retention")
-        HalC2.Prop.put_env(:provider_event_log, true)
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("provider-log-retention")
+            HalC2.Prop.put_env(:provider_event_log, true)
 
-        HalC2.Prop.start_services([
-          HalC2.Heir,
-          {Retention, removing: &restart_removing/1}
-        ])
+            HalC2.Prop.start_services([
+              HalC2.Heir,
+              {Retention, removing: &restart_removing/1}
+            ])
 
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

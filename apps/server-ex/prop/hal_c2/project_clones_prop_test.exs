@@ -56,48 +56,53 @@ defmodule HalC2.ProjectClonesPropTest do
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("project-clones")
-        root = Path.join(home, "fs")
-        File.mkdir_p!(root)
-        File.write!(Path.join(root, "outside.txt"), "not a clone's")
-        Process.put(:root, root)
-        port = CloneGate.listen()
-        Process.put(:port, port)
-        Process.put(:bare, CloneGate.repo(Path.join(home, "repos"), @files))
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("project-clones")
+            root = Path.join(home, "fs")
+            File.mkdir_p!(root)
+            File.write!(Path.join(root, "outside.txt"), "not a clone's")
+            Process.put(:root, root)
+            port = CloneGate.listen()
+            Process.put(:port, port)
+            Process.put(:bare, CloneGate.repo(Path.join(home, "repos"), @files))
 
-        unset =
-          CloneGate.git_config(%{
-            "protocol.ext.allow" => "always",
-            "filter.gate.smudge" => CloneGate.smudge(port, "@cwd"),
-            "filter.gate.required" => "true"
-          })
+            unset =
+              CloneGate.git_config(%{
+                "protocol.ext.allow" => "always",
+                "filter.gate.smudge" => CloneGate.smudge(port, "@cwd"),
+                "filter.gate.required" => "true"
+              })
 
-        drain()
+            drain()
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          ProjectClones
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              ProjectClones
+            ])
 
-        {:ok, _} = ProjectClones.subscribe(self())
-        {history, state, result} = run_commands(__MODULE__, cmds)
+            {:ok, _} = ProjectClones.subscribe(self())
+            {history, state, result} = run_commands(__MODULE__, cmds)
 
-        # Stops every git still running before the services go.
-        for {id, %{phase: :stopping}} <- state.clones, do: let_go(id)
+            # Stops every git still running before the services go.
+            for {id, %{phase: :stopping}} <- state.clones, do: let_go(id)
 
-        for {id, %{phase: :running}} <- state.clones,
-            do: ProjectClones.cancel(%{"projectId" => id})
+            for {id, %{phase: :running}} <- state.clones,
+                do: ProjectClones.cancel(%{"projectId" => id})
 
-        HalC2.Prop.stop_services()
-        CloneGate.stop()
-        unset.()
-        drain()
+            HalC2.Prop.stop_services()
+            CloneGate.stop()
+            unset.()
+            drain()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

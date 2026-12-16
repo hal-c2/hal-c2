@@ -44,32 +44,37 @@ defmodule HalC2.ProjectCommandPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("project_command")
-        for folder <- @folders, do: File.mkdir_p!(Path.join(home, folder))
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("project_command")
+            for folder <- @folders, do: File.mkdir_p!(Path.join(home, folder))
 
-        Application.put_env(:hal_c2, :port, 0)
-        :persistent_term.erase({HalC2.Web, :token})
+            Application.put_env(:hal_c2, :port, 0)
+            :persistent_term.erase({HalC2.Web, :token})
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: HalC2.Store.home_path()},
-          HalC2.Streams,
-          HalC2.Shell,
-          Supervisor.child_spec(HalC2.Web, id: HalC2.Web)
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: HalC2.Store.home_path()},
+              HalC2.Streams,
+              HalC2.Shell,
+              Supervisor.child_spec(HalC2.Web, id: HalC2.Web)
+            ])
 
-        listen()
-        Process.put(:home, home)
+            listen()
+            Process.put(:home, home)
 
-        {history, state, result} =
-          try do
-            run_commands(__MODULE__, cmds)
-          after
-            HalC2.Prop.stop_services()
-          end
+            {history, state, result} =
+              try do
+                run_commands(__MODULE__, cmds)
+              after
+                HalC2.Prop.stop_services()
+              end
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
