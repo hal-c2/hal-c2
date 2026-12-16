@@ -44,6 +44,16 @@ defmodule HalC2.PersistentTermTest do
     :persistent_term.erase(key)
   end
 
+  test "a bitstring that is not a whole number of bytes is stored equal" do
+    key = {__MODULE__, "bits"}
+    value = %{bits: <<"abcdef", 5::3>>, nested: [<<1::5>>, {<<"xy", 1::1>>}]}
+
+    HalC2.PersistentTerm.put(key, value)
+
+    assert :persistent_term.get(key) == value
+    :persistent_term.erase(key)
+  end
+
   defp run(fun) do
     {pid, ref} = spawn_monitor(fun)
 

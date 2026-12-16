@@ -24,6 +24,15 @@ defmodule HalC2.PersistentTerm do
   def put(key, value), do: :persistent_term.put(own(key), own(value))
 
   defp own(value) when is_binary(value), do: :binary.copy(value)
+
+  # A bitstring that is not a whole number of bytes is not a binary, but can still be a
+  # reference into one: rebuild it from a copy of its whole bytes plus its trailing bits.
+  defp own(value) when is_bitstring(value) do
+    bytes = div(bit_size(value), 8)
+    <<whole::binary-size(^bytes), rest::bitstring>> = value
+    <<:binary.copy(whole)::binary, rest::bitstring>>
+  end
+
   defp own([head | tail]), do: [own(head) | own(tail)]
 
   defp own(value) when is_map(value),
