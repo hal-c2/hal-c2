@@ -189,12 +189,10 @@ status=$?
 kill "$watchdog" 2>/dev/null
 wait "$watchdog" 2>/dev/null
 snapshot after
-# The watchdog's kill took the run's sentinel with the rest.
+# The watchdog's kill took the run's sentinel with the rest, and fails the run through its
+# status. A run that ended well just before the kill keeps its 0.
 stopped_why=$(cat "$stopped")
 rm -f "$stopped"
-if [ -n "$stopped_why" ]; then
-  [ "$status" = 0 ] && status=1
-fi
 
 beside=$(cat "$pids")
 if [ -z "$stopped_why" ] && [ -n "$beside" ] && ! alive "$beside"; then

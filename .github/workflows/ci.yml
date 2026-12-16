@@ -734,13 +734,14 @@ jobs:
       # shard that hangs or takes the runner down fails with its log, which the job's limit
       # throws away. mc/platform's shard lost five main checks' logs, the last two with a
       # runner lost around this step's limit (#2579), so mc-capped.sh stops the run itself
-      # three minutes before it, naming the tests still running from the trace, and says
-      # every five minutes how far the run got. A shard that ends prints its slowest tests.
+      # 90 s before it, naming the tests still running from the trace, and says every five
+      # minutes how far the run got. A shard that ends prints its slowest tests. Healthy
+      # shards have taken up to 34 minutes here, so the deadline sits as late as it can.
       - name: Scenarios
         timeout-minutes: 37
         env:
           DIRS: ${{ matrix.dirs }}
-          MC_DEADLINE: 2040
+          MC_DEADLINE: 2130
           HAL_C2_TEST_TRACE: ${{ runner.temp }}/scenarios-trace.tsv
           HAL_C2_TEST_SLOWEST: 20
         run: |
