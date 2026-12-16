@@ -75,7 +75,7 @@ defmodule HalC2.Projection.PullRequests do
     key = {__MODULE__, :malformed, get(thread, "id")}
 
     unless :persistent_term.get(key, false) do
-      :persistent_term.put(key, true)
+      HalC2.PersistentTerm.put(key, true)
 
       Logger.warning(
         "thread #{inspect(get(thread, "id"))} has malformed pull request links; reading them as none"

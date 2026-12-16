@@ -81,7 +81,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               |> Map.new()
               |> Map.put(id, now)
 
-            :persistent_term.put({__MODULE__, :cancelled_stops}, cancelled)
+            HalC2.PersistentTerm.put({__MODULE__, :cancelled_stops}, cancelled)
             {:error, @queued_stop}
 
           :exit, _ ->
@@ -449,7 +449,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     cancelled = :persistent_term.get({__MODULE__, :cancelled_stops}, %{})
 
     if cancelled[id] do
-      :persistent_term.put({__MODULE__, :cancelled_stops}, Map.delete(cancelled, id))
+      HalC2.PersistentTerm.put({__MODULE__, :cancelled_stops}, Map.delete(cancelled, id))
       {:reply, {:error, @queued_stop}, state}
     else
       handle_call({:interrupt, run_id}, from, state)
