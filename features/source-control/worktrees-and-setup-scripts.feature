@@ -246,18 +246,20 @@ Feature: Worktrees and setup scripts
     Then the "Check out files" stage reports the share of files checked out as it grows
     And the stage ends at its full share when the checkout finishes
 
+  # A launched thread's checkout has no time limit (launching-threads.feature, upstream
+  # #23802), so these are the worktree the user creates by hand.
   @mc
   Scenario: A checkout stopped by the time limit leaves nothing behind
     Given git hangs on "shop" once its new worktree is made
-    When the user sends the first message of a thread in a new worktree
-    Then the setup fails when the limit stops git
+    When the user creates a worktree for a new branch
+    Then it fails when the limit stops git
     And neither the worktree nor its new branch is left in "shop"
 
   @mc
   Scenario: A checkout stopped while it is filling the worktree leaves nothing behind
     Given git is stopped on "shop" while it is still filling its new worktree
-    When the user sends the first message of a thread in a new worktree
-    Then the setup fails when the limit stops git
+    When the user creates a worktree for a new branch
+    Then it fails when the limit stops git
     And nothing is still writing where the worktree was
     And neither the worktree nor its new branch is left in "shop"
 
