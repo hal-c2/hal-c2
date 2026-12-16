@@ -12,7 +12,7 @@ import type { PluginEntry, PluginPage } from "@hal-c2/contracts";
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
-import { environmentOf, type Machine, readMachines } from "./sections/shared.ts";
+import { environmentOf, type Machine, type MachineList } from "./sections/shared.ts";
 
 /** What the host needs from the QML engine to build a part. */
 export interface PartPort {
@@ -78,10 +78,9 @@ interface Topic {
 }
 
 export interface PluginPartsOptions {
-  readonly client: Pick<
-    TuiClient,
-    "mcCall" | "getServerConfig" | "clusterStatus" | "subscribePlugins" | "subscribePluginTopic"
-  >;
+  readonly client: Pick<TuiClient, "mcCall" | "subscribePlugins" | "subscribePluginTopic">;
+  /** The machines whose plugins add tabs, followed as they come and go. */
+  readonly machines: MachineList;
   readonly state: PropertyMap;
   /** Show the thread; opening one shows the threads, so the tab is left. */
   readonly openThread: (threadId: string) => void;
@@ -101,8 +100,10 @@ export function createPluginParts(options: PluginPartsOptions) {
     return request;
   };
   let port: PartPort | null = null;
-  let machines: Machine[] = [];
-  let follows: Array<() => void> = [];
+  let machines: ReadonlyArray<Machine> = [];
+  /** Each followed machine's plugins subscription, by machine id. */
+  const follows = new Map<string, () => void>();
+  let stopFollowingMachines: (() => void) | null = null;
   const lists = new Map<string, ReadonlyArray<PluginEntry>>();
   /** Fetched sources by `<machine>|<plugin>|<revision>|<path>`: the text, or why not. */
   const sources = new Map<string, { readonly text: string } | { readonly error: string }>();
@@ -334,13 +335,18 @@ export function createPluginParts(options: PluginPartsOptions) {
     options.selected();
   };
 
-  /** A machine's list changed: retab, follow the selected tab, drop what went away. */
+  /** A machine's list changed: retab. */
   const relist = (machineId: string, plugins: ReadonlyArray<PluginEntry>) => {
     lists.set(machineId, plugins);
     // A page that could not be fetched is asked for again once its environment answers.
     for (const [key, fetched] of sources) {
       if (key.startsWith(`${machineId}|`) && "error" in fetched) sources.delete(key);
     }
+    retab();
+  };
+
+  /** The machines or their lists changed: retab, follow the selected tab, drop what went away. */
+  const retab = () => {
     const before = tabs.find((tab) => tab.key === selected);
     tabs = tabsNow();
     for (const key of built.keys()) if (!tabs.some((tab) => tab.key === key)) drop(key);
@@ -361,20 +367,34 @@ export function createPluginParts(options: PluginPartsOptions) {
     publish();
   };
 
-  /** Follow every machine's plugins (this one, linked environments, cluster members). */
-  const follow = async () => {
-    for (const stop of follows) stop();
-    follows = [];
-    machines = await readMachines(client as TuiClient);
-    follows = machines.map((machine) =>
-      client.subscribePlugins((plugins) => relist(machine.id, plugins), environmentOf(machine)),
-    );
+  /**
+   * Follow every machine's plugins (this one and the members of its cluster): a machine that
+   * came is followed, one that went is let go and its tabs with it.
+   */
+  const followMachines = (next: ReadonlyArray<Machine>) => {
+    machines = next;
+    for (const [id, stop] of follows) {
+      if (next.some((machine) => machine.id === id)) continue;
+      stop();
+      follows.delete(id);
+      lists.delete(id);
+    }
+    for (const machine of next) {
+      if (follows.has(machine.id)) continue;
+      follows.set(
+        machine.id,
+        client.subscribePlugins((plugins) => relist(machine.id, plugins), environmentOf(machine)),
+      );
+    }
+    // Tabs are named after their machines, so a renamed one retabs too.
+    retab();
   };
 
   return {
     attach: (next: PartPort) => {
       port = next;
-      void track(follow());
+      stopFollowingMachines ??= options.machines.follow(followMachines);
+      void track(options.machines.read().then(followMachines, () => undefined));
       publish();
     },
     select,
@@ -401,7 +421,9 @@ export function createPluginParts(options: PluginPartsOptions) {
         payload: { key: tab.key },
       })),
     dispose: () => {
-      for (const stop of follows) stop();
+      stopFollowingMachines?.();
+      for (const stop of follows.values()) stop();
+      follows.clear();
       for (const key of built.keys()) drop(key);
       for (const topic of topics.values()) topic.stop();
       topics.clear();

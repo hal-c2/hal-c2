@@ -61,6 +61,7 @@ import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
 import { createPluginParts, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
+import { createMachineList } from "./sections/shared.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
 import {
   createSettingsSections,
@@ -398,9 +399,19 @@ export function createHost(options: HostOptions): Host {
     download: options.downloadPlugin,
     watch: options.watchPlugins,
   });
+  // This machine and the rest of its cluster, read again whenever the MC says a machine came,
+  // went or changed and whenever a connection comes up (`followMachines`).
+  const machines = createMachineList(client);
+  const machineReads = new Set<Promise<unknown>>();
+  const followMachines = () => {
+    const read = machines.read().catch(() => undefined);
+    machineReads.add(read);
+    void read.finally(() => machineReads.delete(read));
+  };
   // The pages, marks and places the MCs' plugins add (`pluginTabs`); built once the shell is up.
   const pluginParts = createPluginParts({
     client,
+    machines,
     state,
     openThread: (threadId) => dispatch("thread.open", { key: threadKey(threadId) }),
     selected: () => {
@@ -1004,6 +1015,7 @@ export function createHost(options: HostOptions): Host {
   let sections: SettingsSections | null = null;
   sections = createSettingsSections({
     client,
+    machines,
     store,
     mode: () => mode,
     setMode: (next) => setMode(next),
@@ -1884,12 +1896,16 @@ export function createHost(options: HostOptions): Host {
       diagrams.retry();
       // Whether threads can move depends on the cluster this connection reaches.
       void cluster.refresh();
+      followMachines();
       // And the server may have come back on another version.
       updateNotice.check();
     }
   });
   // A machine that joins, leaves or drops is followed as it happens, not when settings next open.
-  const unsubscribeCluster = client.subscribeCluster(() => void cluster.refresh());
+  const unsubscribeCluster = client.subscribeCluster(() => {
+    void cluster.refresh();
+    followMachines();
+  });
   store.start();
 
   return {
@@ -1921,6 +1937,7 @@ export function createHost(options: HostOptions): Host {
       await terminal.settled();
       await threadView.settled();
       await cluster.settled();
+      while (machineReads.size > 0) await Promise.allSettled(machineReads);
       await features.settled();
       await sections!.settled();
       await plugins.settled();

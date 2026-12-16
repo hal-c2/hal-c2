@@ -119,6 +119,43 @@ export async function readMachines(client: TuiClient): Promise<Machine[]> {
   return machines;
 }
 
+/**
+ * The host's one list of machines, which follows them as they come and go. `read` asks
+ * the MC again and resolves with what it says; whenever a read finds the list changed,
+ * each `follow`er hears the new one. The host reads it when the MC says the cluster
+ * changed and when a connection comes up; a page reads it when it opens.
+ */
+export interface MachineList {
+  readonly read: () => Promise<Machine[]>;
+  /** Called with every list that differs from the last one read. */
+  readonly follow: (onChange: (machines: ReadonlyArray<Machine>) => void) => () => void;
+}
+
+export function createMachineList(client: TuiClient): MachineList {
+  const followers = new Set<(machines: ReadonlyArray<Machine>) => void>();
+  let last: string | null = null;
+  // Reads answer concurrently: only the latest one asked tells the followers.
+  let generation = 0;
+  return {
+    read: async () => {
+      const asked = ++generation;
+      const machines = await readMachines(client);
+      const seen = JSON.stringify(machines);
+      if (asked === generation && seen !== last) {
+        last = seen;
+        for (const onChange of followers) onChange(machines);
+      }
+      return machines;
+    },
+    follow: (onChange) => {
+      followers.add(onChange);
+      return () => {
+        followers.delete(onChange);
+      };
+    },
+  };
+}
+
 /** A machine's settings document and the version a write must name (`hal-c2.readSettings`). */
 export interface SettingsDocument {
   readonly settings: Readonly<Record<string, unknown>>;

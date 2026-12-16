@@ -60,6 +60,7 @@ export function pluginsSection(host: SectionHost, plugins: PluginsPageHost): Set
     ],
     open: () => mc.open(),
     close: () => mc.close(),
+    machinesChanged: () => mc.machinesChanged(),
     back: () => mc.back(),
     page: () => {
       const detail = mc.detail();

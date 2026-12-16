@@ -9,7 +9,7 @@ import {
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { errorText, type Machine, readMachines } from "./shared.ts";
+import { errorText, type Machine } from "./shared.ts";
 
 // Scheduled tasks: a saved prompt the MC sends to a project on a timer. The
 // page lists a machine's tasks (all projects or one), and its editor creates
@@ -452,7 +452,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      Promise.all([readMachines(client), client.listModels().catch(() => [])]).then(
+      Promise.all([host.machines(), client.listModels().catch(() => [])]).then(
         ([nextMachines, nextModels]) => {
           if (asked !== generation) return;
           machines = nextMachines;
@@ -577,7 +577,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     }
     // Another machine may have dropped off since the editor opened: ask again.
     void host.track(
-      readMachines(client).then((next) => {
+      host.machines().then((next) => {
         machines = next;
         if (next.find((candidate) => candidate.id === saving.machineId)?.online !== true) {
           fail(saving, {
@@ -1075,6 +1075,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
 
   return {
     id: "scheduledTasks",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.scheduledTasks",
