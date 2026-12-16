@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
 
-import { createIssueTrackerFeature } from "./issueTracker.ts";
+import { createIssueTrackerFeature, proposalLines } from "./issueTracker.ts";
 import type { FeatureKit } from "./kit.ts";
 
 type Menu = {
   title: string;
+  index?: number;
   options: Array<{ label: string; value: string }>;
   onChoose: (value: string) => void;
 };
@@ -31,6 +32,7 @@ function setup(tracker: unknown = {}) {
       },
     },
     menu: (spec: Menu) => menus.push(spec),
+    textWidth: () => 40,
     status: (text: string, kind?: string) => statuses.push({ text, kind }),
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
     commandsChanged: () => changed++,
@@ -118,6 +120,69 @@ describe("what the queue's menus send", () => {
     expect(world.statuses.at(-1)).toEqual({ text: "Could not ask: no gh", kind: "error" });
   });
 
+  it("a queue that could not read every repository says so beside the rows it has", async () => {
+    const world = setup({ ...snapshot, problem: "acme/web could not be read: no gh" });
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    expect(world.statuses).toEqual([{ text: "acme/web could not be read: no gh", kind: "error" }]);
+    expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
+      "Proposal: Follow up on acme/api#7",
+      "acme/api#7 Crash on an empty cart",
+    ]);
+  });
+
+  it("an empty queue says it is empty, or why", async () => {
+    const empty = setup({});
+    empty.feature.dispatch("issues.queue", undefined);
+    await empty.settled();
+    expect(empty.statuses).toEqual([{ text: "The issue queue is empty.", kind: "info" }]);
+    const failed = setup({ problem: "acme/api could not be read: no gh" });
+    failed.feature.dispatch("issues.queue", undefined);
+    await failed.settled();
+    expect(failed.statuses).toEqual([{ text: "acme/api could not be read: no gh", kind: "error" }]);
+    expect(failed.menus).toEqual([]);
+  });
+
+  it("the proposal shows what Apply sends before Apply, and reading it sends nothing", async () => {
+    const world = setup({
+      runs: [
+        {
+          ...snapshot.runs[0],
+          summary: "Short",
+          report: {
+            summary: "The reporter did not say which cart crashes.",
+            items: [
+              {
+                repository: "acme/api",
+                number: 7,
+                priority: "high",
+                labels: ["needs-info"],
+                comment: "Which cart crashes? Paste the items in it.",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    const proposal = await open(world, "Proposal");
+    expect(proposal.options.map((option) => option.label)).toEqual([
+      "The reporter did not say which cart",
+      "crashes.",
+      "acme/api#7 · priority: high · labels:",
+      "needs-info",
+      "  Comment: Which cart crashes? Paste the",
+      "  items in it.",
+      "Apply",
+      "Dismiss",
+    ]);
+    const calls = world.calls.length;
+    proposal.onChoose("read:3");
+    await world.settled();
+    expect(world.calls.length).toBe(calls);
+    expect(world.menus.at(-1)!.index).toBe(3);
+    expect(world.menus.at(-1)!.options).toEqual(proposal.options);
+  });
+
   it("Dismiss discards the run by id and Apply applies it", async () => {
     const world = setup(snapshot);
     const proposal = await open(world, "Proposal");
@@ -129,5 +194,22 @@ describe("what the queue's menus send", () => {
     await world.settled();
     expect(world.calls.at(-1)).toEqual({ method: "apply", input: { runId: "run-1" } });
     expect(world.statuses.at(-1)?.text).toBe("Applied: Follow up on acme/api#7.");
+  });
+});
+
+describe("proposalLines", () => {
+  it("falls back to the run's summary and leaves out what an item does not set", () => {
+    expect(
+      proposalLines(
+        {
+          id: "r",
+          status: "proposed",
+          action: "prioritise",
+          summary: "Ranked",
+          report: { items: [{ repository: "acme/api", number: 9 }] },
+        },
+        40,
+      ),
+    ).toEqual(["Ranked", "acme/api#9"]);
   });
 });

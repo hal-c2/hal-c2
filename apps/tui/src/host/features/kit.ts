@@ -34,6 +34,8 @@ export interface FeatureKit {
   readonly setMode: (mode: TuiMode) => void;
   readonly menu: (spec: PickRequest) => void;
   readonly closeMenu: (title?: string) => void;
+  /** The cells a `menu` option's label holds before it is clipped. */
+  readonly textWidth: () => number;
   readonly ask: (spec: AskSpec) => void;
   readonly status: (text: string, kind?: StatusKind) => void;
   /** Put text on the clipboard; false when the terminal cannot. */

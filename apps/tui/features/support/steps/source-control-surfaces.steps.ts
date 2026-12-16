@@ -27,10 +27,11 @@ import {
 } from "../settingsWorld.ts";
 import { typeText, pressKey, settle as settled, type World } from "../world.ts";
 import { project, shell } from "../fakeClient.ts";
+import { timelineText } from "../threadWorld.ts";
 import { typeIntoPrompt } from "./composer.steps.ts";
 import { runPaletteCommand, select } from "./controls.steps.ts";
 import { openStorage } from "./settings-storage.steps.ts";
-import { answer, command, pick, serveRefs } from "./slice-repository.steps.ts";
+import { answer, command, pick } from "./slice-repository.steps.ts";
 
 const callsTo = (ctx: World, method: string) =>
   ctx
@@ -59,26 +60,24 @@ step('the user ran "git switch main" in a terminal of the thread', async (ctx: W
   );
   await ready(ctx);
   expect(gitState(ctx)).toMatchObject({ branch: "feature/tax", prState: "open" });
-  // The MC reads git when asked: the checkout is on main, the stream has not looked yet.
-  ctx.fake!.override("refreshVcsStatus", async () =>
-    vcsStatus({ refName: "main", isDefaultRef: true, hasUpstream: true }),
-  );
-  ctx.fake!.override(
-    "listRefs",
-    async () =>
-      ({
-        refs: ["main", "feature/tax"].map((name) => ({
-          name,
-          current: name === "main",
-          isDefault: name === "main",
-          worktreePath: null,
-        })),
-        isRepo: true,
-        hasPrimaryRemote: true,
-        nextCursor: null,
-        totalCount: 2,
-      }) as never,
-  );
+  // The checkout is on main and the stream has not looked yet. Listing the refs (no search)
+  // makes the MC read the checkout again and publish it on the stream (`vcs.listRefs`), with
+  // no fetch and no pull request lookup.
+  ctx.fake!.override("listRefs", async () => {
+    setCheckout(ctx, vcsStatus({ refName: "main", isDefaultRef: true, hasUpstream: true }));
+    return {
+      refs: ["main", "feature/tax"].map((name) => ({
+        name,
+        current: name === "main",
+        isDefault: name === "main",
+        worktreePath: null,
+      })),
+      isRepo: true,
+      hasPrimaryRemote: true,
+      nextCursor: null,
+      totalCount: 2,
+    } as never;
+  });
 });
 
 step("the user opens the branch list", async (ctx: World) => {
@@ -93,6 +92,8 @@ step("{string} is marked current", (ctx: World, branch: string) => {
 step(
   "the thread shows {string} with no ahead or behind counts or pull request left from {string}",
   (ctx: World, branch: string) => {
+    // The branch list does not fetch or look the pull request up afresh to get there.
+    expect(callsTo(ctx, "refreshVcsStatus")).toEqual([]);
     expect(gitState(ctx)).toMatchObject({
       branch,
       syncLine: "up to date with upstream",
@@ -256,7 +257,8 @@ step(
               updatedAt: "2026-07-13T00:00:00.000Z",
               session: {
                 status: "error",
-                lastError: `The worktree for "feature/cart" at ${WORKTREE} could not be made. Send again to retry.`,
+                // The MC's text (`Orchestration.restore_worktree` and the turn's retry hint).
+                lastError: `Could not make the worktree of "feature/cart" again at ${WORKTREE}. Send the message again to retry.`,
               },
               latestTurn: null,
             },
@@ -294,13 +296,14 @@ step("the agent is not started", (ctx: World) => {
 });
 
 step(
-  "the thread says the worktree could not be made, naming the branch and the path, without raw git output",
+  "the thread says it could not make the worktree again, naming the branch and the path and how to retry, without raw git output",
   async (ctx: World) => {
-    const screen = await settled(ctx);
-    expect(screen).toContain("could not be made");
-    expect(screen).toContain("feature/cart");
-    expect(screen).toContain(WORKTREE);
-    expect(screen).not.toContain("fatal:");
+    await settled(ctx);
+    // The thread's error line, unwrapped: the MC's text as it composed it.
+    expect(timelineText(ctx)).toContainEqual(
+      `✖ Could not make the worktree of "feature/cart" again at ${WORKTREE}. Send the message again to retry.\t✕ dismiss`,
+    );
+    expect(timelineText(ctx).join("\n")).not.toContain("fatal:");
   },
 );
 
@@ -319,9 +322,9 @@ step(
     const state = scm(ctx, { title: "Work" });
     setDetail(ctx, { ...state.detail, branch: "feature/tax", worktreePath: OUTSIDE } as never);
     await ready(ctx);
-    serveRefs(ctx, ["main", "feature/tax"]);
+    // The MC's working-tree source: the worktree's uncommitted edit.
     ctx.fake!.server.reviewDiffs.set(
-      "main:all",
+      "working-tree:all",
       [
         "diff --git a/src/cart.ts b/src/cart.ts",
         "--- a/src/cart.ts",
@@ -335,14 +338,14 @@ step(
 );
 
 step('the user reviews the working tree of "Work"', async (ctx: World) => {
-  await command(ctx, "Review changes against a base…");
-  await pick(ctx, "main");
+  await command(ctx, "Review uncommitted changes…");
   await pick(ctx, "Every change");
 });
 
 step("the changes in that worktree are shown", async (ctx: World) => {
-  // The review asks for the thread's own folder, not the project's.
-  expect(callsTo(ctx, "reviewDiff")[0]!.args.slice(0, 3)).toEqual([OUTSIDE, "main", false]);
+  // The review asks for the thread's own folder, not the project's, and for its uncommitted
+  // changes (no base: the working-tree source), not its commits since a base.
+  expect(callsTo(ctx, "reviewDiff")[0]!.args.slice(0, 3)).toEqual([OUTSIDE, null, false]);
   expect(hostMode(ctx)).toBe("diff");
   expect((ctx.host!.state.get("diff") as { files: Array<{ path: string }> }).files).toEqual([
     expect.objectContaining({ path: "src/cart.ts" }),
@@ -359,6 +362,10 @@ interface TrackerRun {
   number: number;
   title: string;
   summary: string;
+  report: {
+    summary: string;
+    items: Array<{ repository: string; number: number; labels: string[]; comment: string }>;
+  };
 }
 
 type TrackerWorld = World & {
@@ -387,7 +394,8 @@ step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: Tracke
     const run = state.runs.find((each) => each.id === payload.input.runId);
     if (payload.method === "apply" && run?.status === "proposed") {
       run.status = "applied";
-      state.comments.push(`acme/api#${run.number}: ${run.summary}`);
+      for (const item of run.report.items)
+        state.comments.push(`${item.repository}#${item.number}: ${item.comment}`);
     }
     if (payload.method === "discard" && run) run.status = "discarded";
     return {};
@@ -411,6 +419,17 @@ step("#7 is listed with a proposed follow-up", (ctx: TrackerWorld) => {
     number: 7,
     title: "Follow up on acme/api#7",
     summary: "Ask for the cart that crashes",
+    report: {
+      summary: "Ask for the cart that crashes",
+      items: [
+        {
+          repository: "acme/api",
+          number: 7,
+          labels: ["needs-info"],
+          comment: "Which cart crashes?",
+        },
+      ],
+    },
   });
 });
 
@@ -424,11 +443,18 @@ step(
       "acme/api#7 Crash on an empty cart",
     ]);
     await pick(ctx, "Proposal: Follow up on acme/api#7");
-    expect(select(ctx).options.map((option) => option.label)).toEqual(["Apply", "Dismiss"]);
+    // The proposal shows the comment and labels Apply sends before it is applied.
+    expect(select(ctx).options.map((option) => option.label)).toEqual([
+      "Ask for the cart that crashes",
+      "acme/api#7 · labels: needs-info",
+      "  Comment: Which cart crashes?",
+      "Apply",
+      "Dismiss",
+    ]);
     // Nothing reaches GitHub until Apply is chosen.
     expect(ctx.tracker!.comments).toEqual([]);
     await pick(ctx, "Apply");
-    expect(ctx.tracker!.comments).toEqual(["acme/api#7: Ask for the cart that crashes"]);
+    expect(ctx.tracker!.comments).toEqual(["acme/api#7: Which cart crashes?"]);
     expect(statusText(ctx)).toBe("Applied: Follow up on acme/api#7.");
   },
 );

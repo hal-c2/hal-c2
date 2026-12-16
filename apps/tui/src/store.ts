@@ -118,8 +118,6 @@ export interface Store {
       readonly featureBranch?: boolean;
     },
   ) => void;
-  /** Read the selected thread's checkout again now, in place of waiting for the stream. */
-  readonly refreshGit: () => void;
   /** Pull the selected thread's worktree from upstream. */
   readonly pullGit: () => void;
   /** Clear the last git action's log (its error with it). */
@@ -202,18 +200,6 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     set({ vcsStatus: null });
     if (!cwd) return;
     unsubVcs = client.subscribeVcsStatus(cwd, (status) => set({ vcsStatus: status }));
-  };
-
-  /** Read the checkout's status now; the stream follows git only when it next looks. */
-  const refreshGit = () => {
-    const cwd = currentCwd();
-    if (!cwd) return;
-    void client.refreshVcsStatus(cwd).then(
-      (status) => {
-        if (currentCwd() === cwd) set({ vcsStatus: status });
-      },
-      () => {},
-    );
   };
 
   const subscribeDetail = (threadId: string | null) => {
@@ -450,10 +436,14 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           });
           // A failed action may have got part of the way (a commit made before the
           // push was refused): read the checkout again rather than wait for the stream.
-          refreshGit();
+          void client.refreshVcsStatus(cwd).then(
+            (status) => {
+              if (currentCwd() === cwd) set({ vcsStatus: status });
+            },
+            () => {},
+          );
         });
     },
-    refreshGit,
     dismissGitLog: () => {
       if (state.gitLog.length > 0) set({ gitLog: [], gitRemedy: null });
     },

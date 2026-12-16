@@ -925,7 +925,7 @@ Feature: Worktrees and setup scripts
     Given the thread "Fix checkout" lost its worktree and making it again fails
     When the user sends the next message in "Fix checkout"
     Then the agent is not started
-    And the thread says the worktree could not be made, naming the branch and the path, without raw git output
+    And the thread says it could not make the worktree again, naming the branch and the path and how to retry, without raw git output
     And the user can send again to retry
 
   # Each would only fail the same way, so the rest of the queue waits, as it does behind a usage limit.

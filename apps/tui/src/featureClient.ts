@@ -109,11 +109,29 @@ export interface TuiFeatureClient {
   /**
    * The checkout's changes since `baseRef` as one unified diff, whitespace-only
    * changes left out on request (`review.getDiffPreview`, its branch-range source).
+   * A null `baseRef` asks for the uncommitted changes instead, untracked files
+   * included (its working-tree source).
    */
-  readonly reviewDiff: (cwd: string, baseRef: string, ignoreWhitespace: boolean) => Promise<string>;
+  readonly reviewDiff: (
+    cwd: string,
+    baseRef: string | null,
+    ignoreWhitespace: boolean,
+  ) => Promise<string>;
 }
 
 const text = (value: string) => TrimmedNonEmptyString.make(value);
+
+/**
+ * The diff `reviewDiff` asked for from the MC's preview: its commits since the base
+ * (`branch-range`), or with no base its uncommitted changes (`working-tree`).
+ */
+export const reviewSourceDiff = (
+  sources: ReadonlyArray<{ readonly kind: string; readonly diff: string }>,
+  baseRef: string | null,
+): string => {
+  const kind = baseRef === null ? "working-tree" : "branch-range";
+  return sources.find((source) => source.kind === kind)?.diff ?? "";
+};
 
 export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
   return {
@@ -225,15 +243,9 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
       runtime.runPromise(
         request(WS_METHODS.reviewGetDiffPreview, {
           cwd: text(cwd),
-          baseRef: text(baseRef),
+          ...(baseRef === null ? {} : { baseRef: text(baseRef) }),
           ignoreWhitespace,
-        }).pipe(
-          Effect.map(
-            (result) =>
-              (result.sources.find((source) => source.kind === "branch-range") ?? result.sources[0])
-                ?.diff ?? "",
-          ),
-        ),
+        }).pipe(Effect.map(({ sources }) => reviewSourceDiff(sources, baseRef))),
       ),
   };
 }
