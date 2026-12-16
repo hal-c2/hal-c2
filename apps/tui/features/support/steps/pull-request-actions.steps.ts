@@ -194,3 +194,46 @@ step("the user lists the pull requests", async (ctx: World) => {
 step("the user is not told there are no open pull requests", (ctx: World) => {
   expect(statusText(ctx)).not.toContain("No open pull requests.");
 });
+
+step("pull request {int} is behind its base", (ctx: World) => {
+  world(ctx).detail = { ...world(ctx).detail!, behindBy: 3 } as PullRequestDetail;
+});
+
+step(
+  /^the host names no (update|merge) methods for pull request 42$/,
+  (ctx: World, kind: string) => {
+    const detail = world(ctx).detail!;
+    // Both are optional on the wire: a host that says nothing about them has none.
+    world(ctx).detail =
+      kind === "update"
+        ? ({
+            ...detail,
+            viewerPermissions: { ...detail.viewerPermissions, updateMethods: undefined },
+          } as PullRequestDetail)
+        : ({
+            ...detail,
+            mergeCapabilities: { merge: false, squash: false, rebase: false },
+          } as PullRequestDetail);
+    world(ctx).viewerActions.push("update-branch");
+  },
+);
+
+step(
+  /^the user chooses "(.*)" from the actions of pull request 42$/,
+  async (ctx: World, choice: string) => {
+    await openActions(ctx);
+    await pick(ctx, choice);
+    await settle(ctx);
+  },
+);
+
+step(
+  /^the host is asked to (\S+) pull request 42 with no method$/,
+  (ctx: World, action: string) => {
+    expect(world(ctx).ran).toHaveLength(1);
+    const ran = world(ctx).ran[0]!;
+    expect(ran).toMatchObject({ number: 42, action });
+    expect(ran.mergeMethod).toBeUndefined();
+    expect(ran.updateMethod).toBeUndefined();
+  },
+);

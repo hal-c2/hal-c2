@@ -142,6 +142,21 @@ Feature: Acting on a pull request
       | merge  |
       | rebase |
 
+  # The merge and update methods are optional on the wire: a host that names none for an action it
+  # offers is asked with no method and uses its own default; the terminal opens no empty picker.
+  @tui
+  Scenario Outline: An action the host offers without naming its methods runs with the host's default
+    Given pull request 42 is behind its base
+    And the host names no <methods> for pull request 42
+    When the user chooses "<choice>" from the actions of pull request 42
+    Then the host is asked to <action> pull request 42 with no method
+    And the user is told "<told>"
+
+    Examples:
+      | methods        | choice             | action        | told                           |
+      | update methods | Update the branch… | update-branch | Updated the branch of #42.     |
+      | merge methods  | Merge…             | merge         | Merged #42.                    |
+
   @mc
   Scenario: Arranging auto-merge
     Given pull request 42 has pending checks
