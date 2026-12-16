@@ -176,6 +176,29 @@ defmodule HalC2.ScheduledTasksQueueTest do
            ]
   end
 
+  # The cap is lowered so two runs fill the log.
+  test "a run skipped at a full log keeps the oldest run that happened" do
+    Application.put_env(:hal_c2, :scheduled_tasks_logged_runs, 2)
+    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_logged_runs) end)
+
+    hold_queue("busy")
+    continue_task("busy")
+
+    next_minute()
+    {:ok, _} = ScheduledTasks.run_now(%{"id" => "t1"})
+    await_idle()
+    next_minute()
+
+    assert {:ok, %{"deliveries" => deliveries}} =
+             ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
+
+    assert Enum.map(deliveries, &{&1["outcome"], &1["trigger"]}) == [
+             {"busy", nil},
+             {"accepted", "manual"},
+             {"accepted", "scheduled"}
+           ]
+  end
+
   test "a prompt the user cancelled from the queue no longer holds the next one back" do
     hold_queue("busy")
     continue_task("busy")

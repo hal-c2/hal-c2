@@ -1999,6 +1999,11 @@ defmodule HalC2.ScheduledTasks do
   defp webhook_keys,
     do: Application.get_env(:hal_c2, :scheduled_tasks_webhook_keys, @webhook_keys)
 
+  # How many runs a task's log keeps; `:scheduled_tasks_logged_runs` lowers it for
+  # the property test, so a few commands fill it.
+  defp logged_runs,
+    do: Application.get_env(:hal_c2, :scheduled_tasks_logged_runs, @webhook_deliveries)
+
   defp release_key(task, nil), do: task
   defp release_key(task, key), do: Map.update(task, "webhookKeys", %{}, &Map.delete(&1, key))
 
@@ -2016,12 +2021,14 @@ defmodule HalC2.ScheduledTasks do
           entry
       end)
 
-    %{task | "webhookDeliveries" => deliveries}
+    %{task | "webhookDeliveries" => Enum.take(deliveries, logged_runs())}
   end
 
   defp stopped_deliveries(task), do: task
 
-  # A run that started, logged as running until it ends (`delivered/3`).
+  # A run that started, logged as running until it ends (`delivered/3`). The log is
+  # cut to its cap only once the run is kept, so a run that never began
+  # (`unlogged/2`) cannot push out the oldest one that did.
   defp logged(task, id, trigger, at) do
     entry = %{
       "id" => id,
@@ -2033,11 +2040,7 @@ defmodule HalC2.ScheduledTasks do
       "error" => nil
     }
 
-    Map.put(
-      task,
-      "webhookDeliveries",
-      Enum.take([entry | task["webhookDeliveries"] || []], @webhook_deliveries)
-    )
+    Map.put(task, "webhookDeliveries", [entry | task["webhookDeliveries"] || []])
   end
 
   # A run that never began (flows down, or its last prompt still queued) leaves no entry.
@@ -2050,7 +2053,9 @@ defmodule HalC2.ScheduledTasks do
 
   defp delivered(task, delivery, result) do
     Map.update(task, "webhookDeliveries", [], fn entries ->
-      Enum.map(entries, fn
+      entries
+      |> Enum.take(logged_runs())
+      |> Enum.map(fn
         %{"id" => ^delivery} = entry ->
           case result do
             :ok -> %{entry | "status" => "succeeded"}

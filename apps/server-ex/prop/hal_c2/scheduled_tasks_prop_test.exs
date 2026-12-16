@@ -67,6 +67,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   the user cancelled what waited in it (`cancel_queued/1`), the next due run sends
   again.
 
+  A task's log keeps its last runs, its cap lowered here so it fills: a run held back
+  while flows were down, or skipped while its last copy waits, never pushes the oldest
+  run that did happen out of a full log.
+
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
   """
@@ -82,9 +86,11 @@ defmodule HalC2.ScheduledTasksPropTest do
   @day 86_400_000
   @grace 600_000
   @min_interval 60_000
-  # What a task's run log keeps (`HalC2.ScheduledTasks`): its last 50 runs, and its
+  # What a task's run log keeps (`HalC2.ScheduledTasks`): its last runs, lowered
+  # from 50 (`:scheduled_tasks_logged_runs`) so a few commands fill it and a run
+  # held back or skipped at the cap must keep the oldest one that ran, and its
   # last 20 turned away.
-  @logged_runs 50
+  @logged_runs 1
   @logged_skips 20
   @start ~U[2026-06-01 00:00:00.000Z]
   @clock {__MODULE__, :clock}
@@ -110,7 +116,7 @@ defmodule HalC2.ScheduledTasksPropTest do
   # The same model, its commands narrowed to tasks sending into threads whose
   # queue is held, so the runs that must not queue a second copy come up often.
   property "a due task never queues a second copy while its last one waits",
-    numtests: HalC2.Prop.numtests(50),
+    numtests: HalC2.Prop.numtests(100),
     max_size: 30 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :queue, true)) do
       trap_exit do
@@ -141,6 +147,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     # to have succeeded, which reads as a property failure nowhere
     # reproducible.
     Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
+    Application.put_env(:hal_c2, :scheduled_tasks_logged_runs, @logged_runs)
 
     test = self()
 
@@ -244,6 +251,7 @@ defmodule HalC2.ScheduledTasksPropTest do
     Application.delete_env(:hal_c2, :scheduled_tasks_clock)
     Application.delete_env(:hal_c2, :scheduled_tasks_fire)
     Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
+    Application.delete_env(:hal_c2, :scheduled_tasks_logged_runs)
     Application.delete_env(:hal_c2, :auto_actions)
     Application.delete_env(:hal_c2, :store_hook)
   end
