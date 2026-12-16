@@ -47,7 +47,8 @@ defmodule HalC2.OrchestrationPropTest do
   one, so the MC dismisses it at once: it is cancelled and the turn does not wait on it.
 
   A turn that cannot read the thread's state on any try of its start, as a locked
-  store fails it, fails its run, and the queue behind it goes on (#35013).
+  store fails it, fails its run, and the queue behind it goes on (#35013). Its
+  provider never had the message, so it closes no question (#2801).
 
   A thread can hold a proposed plan, which a message to it or to the other thread
   implements (the composer's "Implement it" and "Implement in a new thread"): the plan
@@ -751,11 +752,14 @@ defmodule HalC2.OrchestrationPropTest do
 
   # A message sent as any queued one, whose turn, if it starts now, cannot read the
   # thread's state on any try: its run fails and the queue behind it goes on (#35013).
+  # Its provider never had it, so it closes none of the questions its start would have
+  # (`close_written_over/2`), as a start Codex refuses closes none (#2801).
   defp step(state, result, {:call, m, :send_unreadable, [tid, msg, instance]}) do
+    asked = state.threads[tid] && state.threads[tid].requests
     state = step(state, result, {:call, m, :send, [tid, msg, :queue, instance]})
 
     if match?(%{msg: ^msg}, state.threads[tid] && running(state.threads[tid])),
-      do: update(state, tid, &(&1 |> end_running(:failed) |> start_next())),
+      do: update(state, tid, &(%{&1 | requests: asked} |> end_running(:failed) |> start_next())),
       else: state
   end
 

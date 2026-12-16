@@ -17,9 +17,10 @@ mod FAIR is
   op model : -> Module [memo] .
   op labels : -> QidSet .
 
-  --- The rule that led to a state, the fair labels left this round and all of them, and
-  --- the state, as a meta term.
-  op fair : Qid QidList QidList Term -> Fair [ctor] .
+  --- The fair labels left this round and all of them, and the state, as a meta term. The
+  --- rule that led to a state is left out: it would count each state once per rule into
+  --- it. HalC2.Proof.assert_ltl/4 finds a counterexample's rules again with `led`.
+  op fair : QidList QidList Term -> Fair [ctor] .
 
   op done : -> Steps [ctor] .
   op step : Term Qid -> Steps [ctor] .
@@ -34,7 +35,7 @@ mod FAIR is
   var P : Prop .
   var R : Result4Tuple .
 
-  op steps : Term QidSet -> Steps .
+  op steps : Term QidSet -> Steps [memo] .
   op steps : Term Qid Nat -> Steps .
   eq steps(T, none) = done .
   eq steps(T, L ; LS) = steps(T, L, 0) & steps(T, LS) .
@@ -42,14 +43,19 @@ mod FAIR is
     if R := metaXapply(model, T, L, none, 0, unbounded, J) .
   eq steps(T, L, J) = done [owise] .
 
-  crl [step] : fair(L, QL, QL', T) => fair(L', left(L', T', if QL == nil then QL' else QL fi), QL', T')
+  crl [step] : fair(QL, QL', T) => fair(left(L', T', if QL == nil then QL' else QL fi), QL', T')
     if step(T', L') & SS := steps(T, labels) .
+
+  --- A rule that steps T to T'; a state with no steps loops by itself, as `deadlock`.
+  op led : Term Term -> Qid .
+  ceq led(T, T') = L' if step(T', L') & SS := steps(T, labels) .
+  eq led(T, T') = 'deadlock [owise] .
 
   op left : Qid Term QidList -> QidList .
   eq left(L, T, nil) = nil .
   eq left(L, T, L' QL) = if L == L' or not enabled(T, L') then left(L, T, QL) else L' QL fi .
 
-  op enabled : Term Qid -> Bool .
+  op enabled : Term Qid -> Bool [memo] .
   eq enabled(T, L) = metaXapply(model, T, L, none, 0, unbounded, 0) :: Result4Tuple .
 
   --- No rule but those left out can happen: HalC2.Proof.refute_deadlock/4.
@@ -58,7 +64,9 @@ mod FAIR is
   eq stuck(T, L ; LS) = not enabled(T, L) and stuck(T, LS) .
 
   op round : -> Prop [ctor] .
-  eq fair(L, nil, QL, T) |= round = true .
+  eq fair(nil, QL, T) |= round = true .
   --- The model's own propositions.
-  eq fair(L, QL, QL', T) |= P = getTerm(metaReduce(model, '_|=_[T, upTerm(P)])) == 'true.Bool [owise] .
+  eq fair(QL, QL', T) |= P = holds(T, P) [owise] .
+  op holds : Term Prop -> Bool [memo] .
+  eq holds(T, P) = getTerm(metaReduce(model, '_|=_[T, upTerm(P)])) == 'true.Bool .
 endm

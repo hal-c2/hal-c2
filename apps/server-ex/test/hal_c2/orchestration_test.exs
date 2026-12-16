@@ -6625,6 +6625,58 @@ defmodule HalC2.OrchestrationTest do
              StreamState.get(current(thread_id), "turn-item")["turn-item:q1"]
   end
 
+  # A run whose turn start cannot read the thread's state on any try fails before its
+  # provider has the message (#2801): the agent never got it, so the question stays open,
+  # as for a start Codex refuses.
+  test "a message whose turn start cannot read the thread leaves the question open" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "q1",
+         %{
+           "s" => %{
+             "id" => "q1",
+             "status" => "pending",
+             "kind" => "user-input",
+             "nodeId" => "node:q1",
+             "createdAt" => HalC2.Orchestration.Entities.now(),
+             "responseCapability" => %{"type" => "message"}
+           }
+         }}
+      ])
+
+    request = fn -> StreamState.get(current(thread_id), "runtime-request")["q1"] end
+
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :unreadable_start, []})
+    on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
+
+    {:ok, _} = send_message(thread_id, "m-unreadable", "hello")
+    state = await_statuses(thread_id, ~w(completed failed))
+    assert List.last(runs(state))["failure"] == "The turn could not start: database is locked"
+    assert %{"status" => "pending"} = request.()
+
+    # The question is still answered by the next message the agent gets.
+    Application.delete_env(:hal_c2, :effects_hook)
+    {:ok, _} = send_message(thread_id, "m-user", "hello")
+    _ = await_statuses(thread_id, ~w(completed failed completed))
+
+    _ =
+      await_state(
+        thread_id,
+        &(StreamState.get(&1, "runtime-request")["q1"]["status"] == "cancelled")
+      )
+
+    assert %{"status" => "cancelled", "closedBy" => "message"} = request.()
+  end
+
+  # The effects hook for a store that is locked on every try of a turn start.
+  def unreadable_start(:execute, %{"type" => "provider-turn.start"}),
+    do: raise("database is locked")
+
+  def unreadable_start(_stage, _record), do: :ok
+
   defp send_message(thread_id, message_id, text, extra \\ %{}) do
     Orchestration.dispatch(
       Map.merge(

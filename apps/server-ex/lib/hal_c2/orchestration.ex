@@ -5154,10 +5154,10 @@ defmodule HalC2.Orchestration do
         end
 
       branch = JS.json(JS.get(thread, "branchPullRequest"))
-      branch_key = branch && PullRequests.legacy_key(branch)
+      branch_key = PullRequests.legacy_link(branch)
 
       kept_branch =
-        if source == "manual" and command["automatic"] != true and branch != nil and
+        if source == "manual" and command["automatic"] != true and branch_key != nil and
              PullRequests.visible(links) == [] and
              PullRequests.key(branch_key) != key and
              not Enum.any?(links, &(PullRequests.key(&1) == PullRequests.key(branch_key))),
@@ -5921,17 +5921,18 @@ defmodule HalC2.Orchestration do
         "stack" => nil
       })
 
-  # The legacy `linkedPullRequest` lasts only while a visible link still names it.
+  # The legacy `linkedPullRequest` lasts only while a visible link still names it; one
+  # no reader can read (`PullRequests.legacy_link/1`) names none and is kept as it is.
   # `pull_requests` are the thread's readable links (`PullRequests.of/1`) as changed;
   # the stored records they leave out are kept (`PullRequests.store/2`).
   defp pull_request_fields(thread, pull_requests) do
-    linked = JS.json(JS.get(thread, "linkedPullRequest"))
+    legacy = PullRequests.legacy_link(JS.json(JS.get(thread, "linkedPullRequest")))
     stored = PullRequests.store(thread, pull_requests)
 
-    if linked == nil or
+    if legacy == nil or
          Enum.any?(
            PullRequests.visible(pull_requests),
-           &(PullRequests.key(&1) == PullRequests.key(PullRequests.legacy_key(linked)))
+           &(PullRequests.key(&1) == PullRequests.key(legacy))
          ),
        do: %{"pullRequests" => stored},
        else: %{"pullRequests" => stored, "linkedPullRequest" => nil}
@@ -5939,23 +5940,23 @@ defmodule HalC2.Orchestration do
 
   # A legacy update that names a pull request the thread already shows keeps that link,
   # with what it heard and what it is subscribed to, at the update's URL; a new one
-  # starts from a baseline.
+  # starts from a baseline. A legacy link no reader can read names no link.
   defp replace_linked(thread, linked, at) do
     replaced =
       for l <- [JS.json(JS.get(thread, "linkedPullRequest")), linked],
-          l,
-          do: PullRequests.key(PullRequests.legacy_key(l))
+          legacy = PullRequests.legacy_link(l),
+          do: PullRequests.key(legacy)
 
     links = PullRequests.of(thread)
     kept = Enum.reject(links, &(PullRequests.key(&1) in replaced))
 
     added =
-      if linked do
-        key = PullRequests.key(PullRequests.legacy_key(linked))
+      if legacy = PullRequests.legacy_link(linked) do
+        key = PullRequests.key(legacy)
 
         case Enum.find(PullRequests.visible(links), &(PullRequests.key(&1) == key)) do
           nil ->
-            [new_link(PullRequests.legacy_key(linked), linked["url"], "manual", at)]
+            [new_link(legacy, linked["url"], "manual", at)]
 
           # It shows the address the update gave, as `linkedPullRequest` does.
           existing ->

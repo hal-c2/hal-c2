@@ -172,7 +172,7 @@ defmodule HalC2.Proof do
         "red in #{proof.check}-PROOF : modelCheck(#{init}, #{formula}) ."
       else
         labels = Enum.map_join(fair, " ", &"'#{&1}")
-        start = "fair('init, #{labels}, #{labels}, upTerm(#{init}))"
+        start = "fair(#{labels}, #{labels}, upTerm(#{init}))"
         "red in #{proof.check}-PROOF : modelCheck(#{start}, ([] <> round) -> (#{formula})) ."
       end
 
@@ -181,6 +181,7 @@ defmodule HalC2.Proof do
     # ex_maude answers a reduction with its value alone.
     unless String.trim(out) == "true" do
       {path, loop} = counterexample(out)
+      {path, loop} = if fair == [], do: {path, loop}, else: led(proof, path, loop)
       start = loop |> hd() |> elem(0) |> shown(proof, init)
 
       flunk("""
@@ -249,18 +250,36 @@ defmodule HalC2.Proof do
     do: split_top(rest, d + depth(c), acc <> <<c::utf8>>)
 
   # `{state, 'label} {state, 'label} ...` as {state, label}; for the fair model,
-  # `{fair('label, left, all, state), 'step}`, its label the rule that led to the state.
+  # `{fair(left, all, state), 'step}` as {state, "step"}, relabelled by led/3.
   defp elements(text) do
     text
     |> chunks(0, "", [])
     |> Enum.map(fn chunk ->
       {state, label} = last_label(chunk)
 
-      case Regex.run(~r/^fair\('([^,]+), [^,]*, [^,]*, (.*)\)$/s, state) do
-        [_, label, state] -> {String.trim(state), label}
+      case Regex.run(~r/^fair\([^,]*, [^,]*, (.*)\)$/s, state) do
+        [_, state] -> {String.trim(state), label}
         nil -> {state, label}
       end
     end)
+  end
+
+  # The fair model's states leave out the rule that led to them (fair.maude), so each
+  # state's label is found again from the state before it; the first state's is init.
+  defp led(proof, path, loop) do
+    states = Enum.map(path ++ loop, &elem(&1, 0))
+
+    labels =
+      Enum.zip_with(states, tl(states), fn from, to ->
+        proof
+        |> maude("red in #{proof.check}-PROOF : led(#{from}, #{to}) .")
+        |> String.trim()
+        |> String.trim_leading("'")
+      end)
+
+    {path_labels, loop_labels} = Enum.split(["init" | labels], length(path))
+    relabel = fn steps, labels -> Enum.zip_with(steps, labels, fn {s, _}, l -> {s, l} end) end
+    {relabel.(path, path_labels), relabel.(loop, loop_labels)}
   end
 
   defp chunks("", _d, _acc, out), do: Enum.reverse(out)
@@ -278,9 +297,10 @@ defmodule HalC2.Proof do
   defp depth(c) when c in ~c")]}", do: -1
   defp depth(_), do: 0
 
+  # A state the model cannot leave loops by itself, labelled `deadlock` without a quote.
   defp last_label(text) do
-    [label | state] = text |> String.split(", '") |> Enum.reverse()
-    {state |> Enum.reverse() |> Enum.join(", '") |> String.trim(), label |> String.trim()}
+    [_, state, label] = Regex.run(~r/^(.*), '?([^\s,']+)\s*$/s, text)
+    {String.trim(state), label}
   end
 
   # A state as the model writes it: the fair model's states are meta terms.
