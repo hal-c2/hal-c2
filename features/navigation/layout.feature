@@ -601,7 +601,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       And the right panel takes the new width
 
     # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
-    @desktop
+    @desktop @mobile
     Scenario: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
       Given the user's shell is the built-in layout in a 1280 pixel window
       And the right panel is open
@@ -610,7 +610,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       And the right panel is closed
 
     # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
-    @desktop
+    @desktop @mobile
     Scenario: Opening the right panel puts the thread details away in a window under 1400 pixels
       Given the user's shell is the built-in layout in a 1280 pixel window
       And the thread details panel is shown
@@ -619,7 +619,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       And the thread details panel is hidden
 
     # Sources: hal-c2/hal-c2#1015, hal-c2/hal-c2#2783.
-    @desktop
+    @desktop @mobile
     Scenario: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
       Given the user's shell is the built-in layout in a 1500 pixel window
       And the right panel is open

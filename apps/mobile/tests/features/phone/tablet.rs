@@ -440,6 +440,32 @@ pub fn register(steps: &mut Steps) {
         open_thread(world, &c[0])
     });
 
+    // The one-side-column rule (navigation/layout.feature): the tablet's
+    // desktop layout is DefaultLayout in MobileShell, so the window is the
+    // app's own at the width, reading a thread, with the controllers the
+    // rule lives in. 800 tall, as the desktop's built-in layout steps have.
+    steps.surface_step(
+        "the user's shell is the built-in layout in a (\\d+) pixel window",
+        |world, c, _| {
+            let width: f64 = c[0].parse().unwrap_or(1280.0);
+            resize(world, (width, 800.0))?;
+            if world.state("connection")["phase"] != "connected" {
+                pair_with_environment(world, true)?;
+            } else {
+                world.open()?;
+            }
+            let id = have_thread(world, "Fix login");
+            world.phone().thread = id;
+            open_thread(world, "Fix login")?;
+            wait_side_by_side(world, "Fix login")
+        },
+    );
+
+    steps.surface_step("the window is resized to (\\d+) pixels", |world, c, _| {
+        let width: f64 = c[0].parse().unwrap_or(1280.0);
+        resize(world, (width, 800.0))
+    });
+
     steps.step(
         &format!("the user is reading {Q} side by side with the list"),
         |world, c, _| {
