@@ -8,8 +8,8 @@ defmodule HalC2.PullRequests.Sync do
   A sweep a minute asks the host once per pull request however many threads link it,
   in one batch per host (`HalC2.PullRequests.summaries/1`), every host at once, and
   only for links that are due: unsynced, open on an unsettled thread, or closed less
-  than a day ago and last read 15 minutes ago. Merged ones, a settled thread's and
-  long-closed ones are left alone. The stack is read only when the snapshot changed. A
+  than a day ago or merged with no merge time yet, and last read 15 minutes ago. Other
+  merged ones, a settled thread's and long-closed ones are left alone. The stack is read only when the snapshot changed. A
   newly linked pull request, `request/1` (after an action or a refresh) and a read
   anywhere that saw a state the link does not show (`seen/1`) sync at once. `sweep/0`
   runs a sweep now and returns when it is done. A sidebar row leaves out a busy thread's
@@ -355,7 +355,7 @@ defmodule HalC2.PullRequests.Sync do
       Enum.any?(live, &(&1["state"] == "open")) ->
         true
 
-      Enum.any?(live, &(&1["state"] == "closed" and not long_closed?(&1, now))) ->
+      Enum.any?(live, &((&1["state"] == "closed" and not long_closed?(&1, now)) or untimed?(&1))) ->
         last == nil or now - last >= @slow_interval
 
       true ->
@@ -371,6 +371,10 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   defp long_closed?(_snapshot, _now), do: false
+
+  # A merge the host has not timed yet (Bitbucket, upstream #19937) is read again until
+  # it is, since settling judges a merge by its time.
+  defp untimed?(snapshot), do: snapshot["state"] == "merged" and snapshot["mergedAt"] == nil
 
   defp sync_group({state, linked}, key, ref, entries, fields, now) do
     needs_stack? =
