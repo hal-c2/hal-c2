@@ -16,8 +16,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   was seen in the last 7 days is ignored as a duplicate (and counts toward the 60), and
   one with a new key while the task holds its most keys (2 here, 2000 in the MC) is
   refused (429, counted too) rather than forgetting a key early; anything else runs
-  the task once. The log keeps the last 50
-  accepted and the last 20 ignored, at most 10 ignored written a minute. A restart
+  the task once, and one that would run it while its last request still runs is
+  turned away as busy (503, counted too). The log keeps the last 50
+  accepted and the last 20 ignored, at most 10 ignored written a minute. Each entry
+  written tells the watchers, so an open editor lists it as it happens (#2849), and a
+  request turned away past the minute's 10 tells nothing. A restart
   forgets the minute's counts and keeps the log and the keys; a delivery whose run was
   in flight shows as failed after it, its key still held. A new token turns the
   old one away at once, for a request already past the URL check too. A client's edit that sends the schedule as read, or none, keeps
@@ -30,7 +33,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   Runs go to a fake that reports each firing to the test and returns at once, and
   each command waits for a started run to be recorded, so no request finds the task
-  still running. The clock is the model's.
+  still running but the second of a `busy` pair, sent while the first one's run is
+  held. The clock is the model's.
   """
 
   use ExUnit.Case, async: false
@@ -51,6 +55,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   @token {__MODULE__, :token}
   @hang {__MODULE__, :hang}
   @tokens {__MODULE__, :tokens}
+  @told {__MODULE__, :told}
   @keys 2
 
   property "a webhook task lets through what it promises, across restarts",
@@ -85,7 +90,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     :persistent_term.put(@hang, false)
 
     # Returns at once, or, while `@hang` is set, reports its process and waits to be
-    # killed, a run the service stops during.
+    # released, or killed, a run the service stops during.
     Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _record, _key ->
       send(test, :fired)
 
@@ -93,7 +98,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
         send(test, {:hung, self()})
 
         receive do
-          :never -> :ok
+          :release -> :ok
         end
       end
 
@@ -130,6 +135,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # keys: duplicate key => when it was seen. accepted: the accepted log's run statuses,
   # newest first (≤ 50).
   # ignored: the ignored log's outcomes, newest first (≤ 20).
+  # running: whether a request's run is in flight (only within `busy`).
   def initial_state do
     %{
       now: DateTime.to_unix(@start, :millisecond),
@@ -140,7 +146,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       secret: false,
       auto: true,
       accepted: [],
-      ignored: []
+      ignored: [],
+      running: false
     }
   end
 
@@ -169,6 +176,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       {1, auto},
       {2, {:call, __MODULE__, :edit, [oneof([:as_read, :omitted, :timed, :replace])]}},
       {10, {:call, __MODULE__, :deliver, [oneof([:match, :miss, :forged]), key()]}},
+      {2, {:call, __MODULE__, :busy, [key(), key()]}},
       {1, {:call, __MODULE__, :burst, []}},
       {3, {:call, __MODULE__, :advance, [advance()]}},
       {2, {:call, __MODULE__, :restart, []}},
@@ -215,6 +223,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :deliver, [kind, key]}),
     do: elem(delivered(state, kind, key), 0)
 
+  def next_state(state, _result, {:call, _, :busy, [first, second]}),
+    do: elem(busy_model(state, first, second), 0)
+
   def next_state(state, _result, {:call, _, :burst, []}), do: burst_model(state)
   def next_state(state, _result, {:call, _, :advance, [ms]}), do: %{state | now: state.now + ms}
   def next_state(state, _result, {:call, _, :restart, []}), do: %{state | hits: [], logged: []}
@@ -228,11 +239,23 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :delete, []}),
     do: %{initial_state() | now: state.now, auto: state.auto}
 
-  def postcondition(state, {:call, _, :deliver, [kind, key]}, {outcome, fired, log}) do
+  # Watchers are told when the request wrote an entry, and only then.
+  def postcondition(state, {:call, _, :deliver, [kind, key]}, {outcome, fired, log, told}) do
     {next, expected} = delivered(state, kind, key)
 
     outcome == expected and fired == if(expected == :accepted, do: 1, else: 0) and
-      log == log_of(next)
+      log == log_of(next) and told == written?(state, next, expected)
+  end
+
+  # The second request comes while the first one's run is held, and tells watchers as
+  # the one above does.
+  def postcondition(state, {:call, _, :busy, [first, second]}, {outcomes, fired, log, told}) do
+    {next, [expected_first, expected_second], during, after_second} =
+      busy_model(state, first, second)
+
+    outcomes == [expected_first, expected_second] and
+      fired == Enum.count(outcomes, &(&1 == :accepted)) and log == log_of(next) and
+      told == written?(during, after_second, expected_second)
   end
 
   def postcondition(state, {:call, _, :burst, []}, {outcomes, fired, log}) do
@@ -311,12 +334,32 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       task.replay and map_size(keys) >= @keys ->
         {ignore(%{state | hits: [now | hits]}, "rateLimited"), :rate_limited}
 
+      state.running ->
+        {ignore(%{state | hits: [now | hits]}, "busy"), :busy}
+
       true ->
         keys = if task.replay, do: Map.put(keys, key, now), else: keys
 
         accepted = Enum.take(["succeeded" | state.accepted], 50)
         {%{state | hits: [now | hits], keys: keys, accepted: accepted}, :accepted}
     end
+  end
+
+  # Whether a request that took the model from `state` to `next` wrote a log entry.
+  defp written?(_state, _next, :accepted), do: true
+
+  defp written?(state, next, _outcome),
+    do: length(next.logged) > length(recent(state.logged, state.now))
+
+  # Two matching requests in one instant, the second while the first's run (if it
+  # started one) is still in flight; that run then ends. Also gives the model just
+  # before and after the second, to say whether it wrote an entry.
+  defp busy_model(state, first, second) do
+    {after_first, expected_first} = delivered(state, :match, first)
+    during = %{after_first | running: expected_first == :accepted}
+    {after_second, expected_second} = delivered(during, :match, second)
+
+    {%{after_second | running: false}, [expected_first, expected_second], during, after_second}
   end
 
   # Writes an ignored entry when fewer than 10 were written this minute.
@@ -453,7 +496,38 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def deliver(kind, key) do
     flush()
     outcome = request(kind, key)
-    {outcome, fired(), log()}
+    {outcome, fired(), log(), told?()}
+  end
+
+  # A matching request whose run is held, then a second one while it runs; the
+  # first's run is then let go.
+  def busy(first, second) do
+    flush()
+    :persistent_term.put(@hang, true)
+    outcome = request(:match, first, false)
+
+    run =
+      if outcome == :accepted do
+        receive do
+          {:hung, pid} -> pid
+        after
+          5_000 -> nil
+        end
+      end
+
+    :persistent_term.put(@hang, false)
+    # The first request's telling is in the mailbox before its answer.
+    flush()
+    # Runs only when the first did not, and is waited for like any other.
+    second_outcome = request(:match, second)
+    told = told?()
+
+    if run do
+      send(run, :release)
+      settle()
+    end
+
+    {[outcome, second_outcome], fired(), log(), told}
   end
 
   def burst do
@@ -537,6 +611,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       {:refused, 429, _} ->
         :rate_limited
 
+      {:refused, 503, _} ->
+        :busy
+
       other ->
         other
     end
@@ -571,13 +648,28 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     end
   end
 
+  # Whether the watchers were told since the last `flush/0`: a telling is sent before
+  # the request's answer, so it is in the mailbox by the time the answer comes, unless
+  # `settle/0` took it.
+  defp told? do
+    receive do
+      {:hal_c2_scheduled_tasks, _, _} ->
+        flush()
+        true
+    after
+      0 -> Process.delete(@told) == true
+    end
+  end
+
   # Waits, on the service's own notifications, until no run is in flight.
   defp settle do
     {:ok, %{"tasks" => tasks}} = ScheduledTasks.list()
 
     if Enum.any?(tasks, &(&1["lastRunStatus"] == "running")) do
       receive do
-        {:hal_c2_scheduled_tasks, _node, _tasks} -> settle()
+        {:hal_c2_scheduled_tasks, _node, _tasks} ->
+          Process.put(@told, true)
+          settle()
       after
         5_000 -> :timeout
       end
@@ -587,6 +679,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   end
 
   defp flush do
+    Process.delete(@told)
+
     receive do
       {:hal_c2_scheduled_tasks, _, _} -> flush()
     after
