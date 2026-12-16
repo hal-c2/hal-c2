@@ -865,6 +865,11 @@ defmodule HalC2.Vcs do
   branch remembers the branch it started from, for its pull request. `:on_progress` is
   called with the share of files checked out as git reports it; `:timeout` replaces the
   checkout's deadline (`worktree_timeout/0`), `:infinity` for none.
+
+  Git registers the worktree locked with a reason of its own (`worktree_lock/0`), so what
+  it made is told apart from what another process registered at the same path in the
+  meantime. It is unlocked when the add ends, unless the caller passed `:lock`: then the
+  worktree stays locked with that reason until the caller has it (`release_worktree/2`).
   """
   def create_worktree(%{"cwd" => cwd, "refName" => ref} = input, opts \\ []) do
     branch = input["newRefName"] || ref
@@ -876,12 +881,14 @@ defmodule HalC2.Vcs do
   end
 
   defp add_worktree_at(cwd, ref, branch, path, input, opts) do
+    lock = opts[:lock] || worktree_lock()
+    add = @long_paths ++ ["worktree", "add", "--lock", "--reason", lock]
+
     args =
       if input["newRefName"],
         # No upstream yet: a new branch started from `origin/dev` must not push to `dev`.
-        do:
-          @long_paths ++ ["worktree", "add", "--no-track", "-b", input["newRefName"], path, ref],
-        else: @long_paths ++ ["worktree", "add", path, ref]
+        do: add ++ ["--no-track", "-b", input["newRefName"], path, ref],
+        else: add ++ [path, ref]
 
     fresh = not File.exists?(path)
     new_branch = input["newRefName"] && not branch?(cwd, input["newRefName"])
@@ -898,8 +905,9 @@ defmodule HalC2.Vcs do
              args,
              [timeout: Keyword.get(opts, :timeout, worktree_timeout()), stop_children: path] ++
                checkout_progress(opts[:on_progress]),
-             &clear_cut_short(&1, cwd, path, fresh, if(new_branch, do: branch))
+             &clear_cut_short(&1, cwd, lock, fresh, if(new_branch, do: branch))
            ) do
+      unless opts[:lock], do: release_worktree(cwd, lock)
       if input["newRefName"], do: remember_base(cwd, input["newRefName"], ref)
 
       # `git worktree add` leaves submodules empty; filling them is best effort.
@@ -935,21 +943,54 @@ defmodule HalC2.Vcs do
   end
 
   # Git stopped before it could say anything, by the time limit, has not cleaned up after
-  # itself as a git that fails does: what it left is the locked worktree and the branch
-  # it was to make (`branch`, nil when there was none or it was there before), taken away
-  # whole when the path was free (`fresh`). A git that fails cleans up its worktree but
-  # keeps the branch, which goes whether the path was free or not: an add tried again
-  # makes it again.
-  defp clear_cut_short({:error, error}, cwd, path, true, branch)
-       when not is_map_key(error, "exitCode"),
-       do: clear_worktree(cwd, path, branch)
+  # itself as a git that fails does: what it left is the worktree locked with `lock` and
+  # the branch it was to make (`branch`, nil when there was none or it was there before),
+  # taken away whole when the path was free (`fresh`). Only a worktree with that lock is
+  # this add's: one another process registered at the path in the meantime stays, and so
+  # does its branch. A git that fails cleans up its worktree, or keeps one whose hook
+  # failed, and keeps the branch, which goes whether the path was free or not: an add
+  # tried again makes it again.
+  defp clear_cut_short({:error, error}, cwd, lock, true, branch)
+       when not is_map_key(error, "exitCode") do
+    for path <- locked_worktrees(cwd, lock), do: clear_worktree(cwd, path, branch)
+    :ok
+  end
 
-  defp clear_cut_short({:error, _}, cwd, _path, _fresh, branch) when is_binary(branch) do
-    Git.run(cwd, ["branch", "-D", "--", branch])
+  defp clear_cut_short({:error, _}, cwd, lock, _fresh, branch) do
+    release_worktree(cwd, lock)
+    if is_binary(branch), do: Git.run(cwd, ["branch", "-D", "--", branch])
     changed(cwd)
   end
 
-  defp clear_cut_short(_result, _cwd, _path, _fresh, _branch), do: :ok
+  defp clear_cut_short(_result, _cwd, _lock, _fresh, _branch), do: :ok
+
+  @doc """
+  A lock reason no other `git worktree add` uses: an add marks its worktree with it
+  (`create_worktree/2`'s `:lock`) so that only what it made is taken away after it.
+  """
+  def worktree_lock, do: "hal-c2-" <> Base.encode16(:crypto.strong_rand_bytes(12), case: :lower)
+
+  @doc "The paths of `cwd`'s worktrees that are locked with the reason `lock`."
+  def locked_worktrees(cwd, lock) do
+    case Git.ok(cwd, ["worktree", "list", "--porcelain"]) do
+      {:ok, out} ->
+        for "worktree " <> entry <- String.split(out, "\n\n", trim: true),
+            [path | lines] <- [String.split(entry, "\n")],
+            ("locked " <> lock) in lines,
+            do: path
+
+      {:error, _} ->
+        []
+    end
+  end
+
+  @doc "Unlocks the worktrees locked with `lock` and returns their paths."
+  def release_worktree(cwd, lock) do
+    for path <- locked_worktrees(cwd, lock) do
+      Git.run(cwd, ["worktree", "unlock", path])
+      path
+    end
+  end
 
   @doc """
   Takes away a worktree this MC made in a folder that was free, whole or cut short: the

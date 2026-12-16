@@ -1319,6 +1319,95 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     Map.put(context, :settled, snapshot)
   end
 
+  # Git is still in the setup's post-checkout hook, so the setup has not recorded its
+  # worktree; another process has a worktree of its own, locked with its own reason.
+  step "a new worktree setup is running a slow post-checkout hook before the caller claims the worktree",
+       context do
+    context = hold_checkout(context)
+    root = context.worktree.root
+    path = Path.join(Mc.tmp_dir(context.mc, "competitor"), "wt")
+
+    World.git!(
+      root,
+      ~w(-c core.hooksPath=/dev/null worktree add --lock --reason) ++
+        ["another process", "-b", "competitor", path, "HEAD"]
+    )
+
+    File.write!(Path.join(path, "theirs.txt"), "theirs")
+    Map.put(context, :competitor, path)
+  end
+
+  # The setup's claim of its folder reaches the server after the setup found the folder
+  # free and before its `git worktree add`; the server holds it there (a `:sys` debug
+  # function runs before the call is handled) while the other process adds its worktree.
+  step "another process registers a worktree in the folder a new worktree setup has just found free, on the branch the setup is about to make",
+       context do
+    root = World.project(context).root
+    test = self()
+
+    competitor = fn _, event, _ ->
+      case event do
+        {:in, {:"$gen_call", _, {:claim, _, %{fresh: true, claimed: path, new_branch: branch}}}} ->
+          World.git!(
+            root,
+            ~w(-c core.hooksPath=/dev/null worktree add -b) ++ [branch, path, "HEAD"]
+          )
+
+          File.write!(Path.join(path, "theirs.txt"), "theirs")
+          send(test, {:competed, self(), path, branch})
+          receive(do: (:go -> :done), after: (30_000 -> :done))
+
+        _ ->
+          :keep
+      end
+    end
+
+    World.worktree_services()
+    server = Process.whereis(HalC2.WorktreeSetup)
+    :sys.install(server, {competitor, :keep})
+    context = launch(context, "list the files")
+    assert_receive {:competed, ^server, path, branch}, 20_000
+    Map.merge(context, %{held: server, worktree: %{path: path, root: root}, branch: branch})
+  end
+
+  step "the user cancels the worktree setup", context do
+    context =
+      if server = context[:held],
+        do: cancel_behind_claim(context, server),
+        else: cancel_setup(context)
+
+    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
+    assert snapshot["phase"] == "cancelled", inspect(snapshot)
+    context
+  end
+
+  step "the MC removes that invocation's unclaimed worktree registration and deletes its newly created branch without disturbing a competing process",
+       context do
+    root = context.worktree.root
+
+    assert World.worktrees(root) |> Enum.map(&World.logical/1) |> Enum.sort() ==
+             Enum.sort([World.logical(root), context.competitor])
+
+    refute File.exists?(context.worktree.path)
+    branches = World.git!(root, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+    assert Enum.sort(String.split(branches, "\n")) == ["competitor", "main"]
+
+    assert World.git!(root, ~w(worktree list --porcelain)) =~ "locked another process"
+    assert File.read!(Path.join(context.competitor, "theirs.txt")) == "theirs"
+    context
+  end
+
+  step "that process's worktree, its files and its branch are left as they were", context do
+    %{path: path, root: root} = context.worktree
+    assert World.logical(path) in World.worktrees(root)
+    assert File.read!(Path.join(path, "theirs.txt")) == "theirs"
+
+    assert World.git!(root, ~w(worktree list --porcelain)) =~
+             "branch refs/heads/#{context.branch}"
+
+    context
+  end
+
   step "that stage is reported as {string}", %{args: [status]} = context do
     stage = Enum.find(context.settled["stages"], &(&1["id"] == "checkout"))
     assert stage["status"] == status
@@ -2168,6 +2257,29 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
       World.message_command(context, context.thread, text, %{"modelSelection" => selection})
     )
     |> tap(&assert({:ok, _} = &1.reply, "message.dispatch failed: #{inspect(&1.reply)}"))
+  end
+
+  # The cancel is queued behind the claim the server holds, then the server goes on.
+  defp cancel_behind_claim(context, server) do
+    :erlang.trace(server, true, [:receive])
+    thread_id = context.setup_thread
+    cancel = Task.async(fn -> HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id}) end)
+
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", _, {:cancel, ^thread_id}}},
+                   20_000
+
+    :erlang.trace(server, false, [:receive])
+    send(server, :go)
+    assert {:ok, %{"cancelled" => true}} = Task.await(cancel, 20_000)
+    context
+  end
+
+  defp cancel_setup(context) do
+    {reply, context} =
+      World.call(context, "worktreeSetup.cancel", %{"threadId" => context.setup_thread})
+
+    assert {:ok, %{"cancelled" => true}} = reply
+    context
   end
 
   defp hold_checkout(context) do
