@@ -515,6 +515,14 @@ defmodule HalC2.ScheduledTasksRunsTest do
     path |> String.split("/") |> List.last()
   end
 
+  # Rotates the URL the client was shown, `token`'s.
+  defp rotate(token),
+    do:
+      ScheduledTasks.rotate_webhook_token(%{
+        "id" => "hook",
+        "path" => "/hooks/scheduled-tasks/hook/#{token}"
+      })
+
   defp webhook_task(schedule \\ %{}, extra \\ %{}) do
     {:ok, _} =
       ScheduledTasks.upsert(
@@ -625,7 +633,7 @@ defmodule HalC2.ScheduledTasksRunsTest do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
     token = webhook_task()
     assert {:ok, _} = ScheduledTasks.webhook("hook", token)
-    {:ok, _} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+    {:ok, _} = rotate(token)
 
     request = HalC2.ScheduledTasks.Webhook.request([], "", "{}")
     assert ScheduledTasks.deliver("hook", token, request) == :not_found
@@ -635,15 +643,45 @@ defmodule HalC2.ScheduledTasksRunsTest do
   # A client showing the URL re-reads it when told; the view it is told never carries it.
   test "a new URL tells watchers, with nothing of the URL" do
     token = webhook_task()
-    {:ok, _} = ScheduledTasks.subscribe(self())
-    {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+    told()
+    {:ok, %{"path" => path}} = rotate(token)
 
-    # Told before the rotation answers.
+    # The telling is cast after the rotation; a call after it finds it sent.
+    {:ok, _} = ScheduledTasks.list()
     assert_received {:hal_c2_scheduled_tasks, _, tasks}
     new_token = path |> String.split("/") |> List.last()
     told = inspect(tasks)
     refute told =~ token
     refute told =~ new_token
+  end
+
+  # The old URL is gone once the token is written: the answer carries the new one even
+  # when the scheduler is not there to tell watchers.
+  test "a new URL is answered while the scheduler is down" do
+    token = webhook_task()
+    :ok = stop_supervised(ScheduledTasks)
+
+    assert {:ok, %{"path" => path}} = rotate(token)
+    new_token = path |> String.split("/") |> List.last()
+    refute new_token == token
+    assert webhook_token("hook") == new_token
+  end
+
+  # A confirmation asked against one URL never replaces another: a rotation since, or
+  # a task made again under the id.
+  test "a rotation of a URL the task no longer has is refused and changes nothing" do
+    token = webhook_task()
+    {:ok, _} = rotate(token)
+    current = webhook_token("hook")
+
+    assert {:error, %{"message" => message}} = rotate(token)
+    assert message =~ "changed since it was shown"
+    assert {:error, _} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+    assert webhook_token("hook") == current
+
+    {:ok, _} = ScheduledTasks.delete(%{"id" => "hook"})
+    webhook_task()
+    assert {:error, _} = rotate(current)
   end
 
   test "a new URL keeps the task's signing secret" do
@@ -653,7 +691,7 @@ defmodule HalC2.ScheduledTasksRunsTest do
       "signature" => %{"header" => "X-Sig", "encoding" => "hex", "secret" => "s3cret"}
     })
 
-    {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+    {:ok, %{"path" => path}} = rotate(webhook_token("hook"))
     token = path |> String.split("/") |> List.last()
     mac = :crypto.mac(:hmac, :sha256, "s3cret", "{}") |> Base.encode16(case: :lower)
     request = HalC2.ScheduledTasks.Webhook.request([{"x-sig", mac}], "", "{}")

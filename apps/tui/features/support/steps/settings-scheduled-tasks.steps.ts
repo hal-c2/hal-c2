@@ -115,7 +115,11 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     return { path: `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}` };
   };
   server.on("scheduledTasks.webhookUrl", hookPath);
+  // A rotation names the URL the client showed; one the task no longer has is refused.
   server.on("scheduledTasks.rotateWebhookToken", (payload, environmentId) => {
+    if (payload.path !== hookPath(payload, environmentId).path) {
+      throw new Error("This task's webhook URL changed since it was shown.");
+    }
     fake.tokens.set(String(payload.id), `token-${++fake.next}`);
     if (environmentId === undefined) broadcast();
     return hookPath(payload, environmentId);

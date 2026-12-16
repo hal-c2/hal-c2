@@ -26,7 +26,9 @@
 //! HH:MM")}]}, webhook (a saved webhook task's URL, read with
 //! scheduledTasks.webhookUrl alone, never sent with the list): null | {url
 //! (empty until read), note ("Loading the webhook URL…", why it could not
-//! load, or where to send a path when the origin is not this connection's)}}.
+//! load or refresh, or where to send a path when the origin is not this
+//! connection's), copyable (false after a failed refresh: the URL may no
+//! longer work), rotating (a rotation waits on its answer)}}.
 //!
 //! A draft is {title, prompt, enabled, scheduleMode: fixed | interval | once
 //! | kept (a trigger with no form here, a webhook's: saved as it was read),
@@ -311,9 +313,12 @@ struct Editor {
     /// The edited task's run log, once it has loaded.
     history: Option<Vec<Json>>,
     history_error: String,
-    /// A webhook task's URL path, once read.
+    /// A webhook task's URL path, once read; why the last read failed (the
+    /// path then may no longer work, and is not offered to copy).
     webhook_path: Option<String>,
     webhook_error: String,
+    /// A rotation waits on its answer: no other rotation or read starts.
+    rotating: bool,
 }
 
 #[derive(Default)]
@@ -776,28 +781,38 @@ impl ScheduledTasks {
             && at(schedule, "type") == "webhook"
     }
 
-    /// Reads the edited webhook task's URL, or gives it a new one. Only the
-    /// latest answer for the editor still open is kept; a rotation is told
-    /// in a toast whichever editor shows.
+    /// Reads the edited webhook task's URL, or gives it a new one, naming
+    /// the URL shown so the MC refuses a task that has another by now. Only
+    /// the latest answer for the editor still open is kept; while a rotation
+    /// waits nothing else starts, since its answer is newer. A rotation is
+    /// told in a toast whichever editor shows; a failed one reads the URL the
+    /// task has now.
     fn webhook(&mut self, _engine: &Engine, rotate: bool) {
-        if !self.edits_webhook() {
+        if !self.edits_webhook() || self.editor.rotating {
             return;
         }
         let id = at(&self.editor.task, "id").to_owned();
+        let (method, payload) = if rotate {
+            let Some(path) = self.editor.webhook_path.clone() else {
+                return;
+            };
+            self.editor.rotating = true;
+            (
+                "scheduledTasks.rotateWebhookToken",
+                json!({"id": id, "path": path}),
+            )
+        } else {
+            ("scheduledTasks.webhookUrl", json!({"id": id}))
+        };
         let environment_id = self.editor.environment_id.clone();
         let seq = self.editor_seq;
         self.webhook_request += 1;
         let request = self.webhook_request;
-        let method = if rotate {
-            "scheduledTasks.rotateWebhookToken"
-        } else {
-            "scheduledTasks.webhookUrl"
-        };
         let me = self.me.clone();
         self.mc.call(
             &environment_id,
             method,
-            json!({"id": id}),
+            payload,
             Box::new(move |engine: &Engine, result: Result<Json, McError>| {
                 me.run(engine, |c, engine| {
                     if rotate {
@@ -821,17 +836,25 @@ impl ScheduledTasks {
                             }
                         });
                     }
-                    if c.editor_seq != seq || c.webhook_request != request || !c.editor.open {
+                    if c.editor_seq != seq || !c.editor.open {
                         return;
                     }
+                    if rotate {
+                        c.editor.rotating = false;
+                    }
                     match result {
-                        Ok(answer) => {
+                        Ok(answer) if c.webhook_request == request => {
                             c.editor.webhook_path = Some(at(&answer, "path").to_owned());
                             c.editor.webhook_error.clear();
                         }
-                        // A failed rotation leaves the URL shown as it was.
-                        Err(_) if rotate => {}
-                        Err(e) => c.editor.webhook_error = e.message,
+                        Ok(_) => {}
+                        // Refused for a URL the task no longer has, or not
+                        // answered: show the one it has now.
+                        Err(_) if rotate => c.webhook(engine, false),
+                        Err(e) if c.webhook_request == request => {
+                            c.editor.webhook_error = e.message;
+                        }
+                        Err(_) => {}
                     }
                     c.publish(engine);
                 });
@@ -852,9 +875,9 @@ impl ScheduledTasks {
     }
 
     /// Asks before giving the edited webhook task a new URL; a yes for an
-    /// editor since closed does nothing.
+    /// editor since closed, or while a rotation waits, does nothing.
     fn ask_to_rotate(&self, engine: &Engine) {
-        if !self.edits_webhook() {
+        if !self.edits_webhook() || self.editor.rotating {
             return;
         }
         let seq = self.editor_seq;
@@ -863,6 +886,7 @@ impl ScheduledTasks {
             me.run(engine, |c, engine| {
                 if c.editor_seq == seq {
                     c.webhook(engine, true);
+                    c.publish(engine);
                 }
             });
         });
@@ -884,7 +908,7 @@ impl ScheduledTasks {
             .editor
             .webhook_path
             .as_deref()
-            .filter(|_| self.edits_webhook())
+            .filter(|_| self.edits_webhook() && self.editor.webhook_error.is_empty())
         else {
             return;
         };
@@ -1361,6 +1385,14 @@ impl ScheduledTasks {
             return Json::Null;
         }
         let (url, note) = match &self.editor.webhook_path {
+            // A failed read leaves the URL read before, which may no longer work.
+            Some(path) if !self.editor.webhook_error.is_empty() => (
+                self.webhook_url(path),
+                format!(
+                    "Could not refresh the webhook URL: {}. This URL may no longer work.",
+                    self.editor.webhook_error
+                ),
+            ),
             Some(path) => {
                 let url = self.webhook_url(path);
                 let note = if url == *path {
@@ -1382,7 +1414,12 @@ impl ScheduledTasks {
             ),
             None => (String::new(), "Loading the webhook URL…".to_owned()),
         };
-        json!({"url": url, "note": note})
+        json!({
+            "url": url,
+            "note": note,
+            "copyable": self.editor.webhook_error.is_empty(),
+            "rotating": self.editor.rotating,
+        })
     }
 
     fn editor_state(&self, engine: &Engine, scope: &SettingsScope) -> Json {

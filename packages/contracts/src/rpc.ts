@@ -346,6 +346,7 @@ import {
   ScheduledTaskWebhookDeliveriesResult,
   ScheduledTaskWebhookInput,
   ScheduledTaskWebhookUrlResult,
+  ScheduledTaskRotateWebhookTokenInput,
 } from "./scheduledTask.ts";
 import { MermaidRenderInput, MermaidRenderResult } from "./mermaid.ts";
 import {
@@ -2086,7 +2087,7 @@ const WsScheduledTasksWebhookUrlRpc = Rpc.make(WS_METHODS.scheduledTasksWebhookU
 const WsScheduledTasksRotateWebhookTokenRpc = Rpc.make(
   WS_METHODS.scheduledTasksRotateWebhookToken,
   {
-    payload: ScheduledTaskWebhookInput,
+    payload: ScheduledTaskRotateWebhookTokenInput,
     success: ScheduledTaskWebhookUrlResult,
     error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
   },
