@@ -152,6 +152,7 @@ defmodule HalC2.WorktreeSetup do
       launch: {project, strategy, text},
       root: project["workspaceRoot"],
       claimed: nil,
+      fresh: false,
       new_branch: nil,
       lock: nil,
       naming: nil,
@@ -212,22 +213,26 @@ defmodule HalC2.WorktreeSetup do
       else: {:reply, :ok, state}
   end
 
-  # The worktree's folder when it was free, its branch if the add will make one, and the
-  # reason the add locks its worktree with, known before `git worktree add` so a cancel
-  # during the checkout still removes them, and only them: another process can register
-  # the folder between the look and the add, and its worktree is not locked so.
-  def handle_call({:claim, thread_id, path, new_branch, lock}, _from, state) do
+  # What `claim/4` found, known before `git worktree add` so a cancel during the checkout
+  # still removes what the add made, and only that.
+  def handle_call({:claim, thread_id, claim}, _from, state) when is_map(claim) do
     state =
       if setup = state.setups[thread_id],
-        do: put_in(state.setups[thread_id], claimed(setup, path, new_branch, lock)),
+        do: put_in(state.setups[thread_id], Map.merge(setup, claim)),
         else: state
 
     {:reply, :ok, state}
   end
 
-  # A worker from before the lock, running across a release upgrade.
+  # A worker from before the lock, running across a release upgrade: it claims only a
+  # folder that was free.
   def handle_call({:claim, thread_id, path, new_branch}, from, state),
-    do: handle_call({:claim, thread_id, path, new_branch, nil}, from, state)
+    do:
+      handle_call(
+        {:claim, thread_id, %{claimed: path, fresh: true, new_branch: new_branch, lock: nil}},
+        from,
+        state
+      )
 
   # Started here so that no cancel falls between the task starting and it being known.
   # A cancel can kill the worker while this call waits in the queue.
@@ -389,6 +394,7 @@ defmodule HalC2.WorktreeSetup do
     setups =
       Map.new(state.setups, fn {id, setup} ->
         setup = Map.put_new(setup, :superseded, not is_map_key(setup, :launch))
+        setup = Map.put_new(setup, :fresh, Map.get(setup, :claimed) != nil)
         {id, Map.put_new(setup, :lock, nil)}
       end)
 
@@ -570,28 +576,40 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
-  @doc "`setup` as its claim (`{:claim, ...}`) leaves it."
-  def claimed(setup, path, new_branch, lock),
-    do: %{setup | claimed: path, new_branch: new_branch, lock: lock}
+  @doc """
+  What a setup claims before its `git worktree add` of `branch` at `path`, locked with
+  `lock`: the folder (`claimed`), whether it was free (`fresh`), and the branch when the
+  add will make it (`new_branch`, nil when it was there before). Merged into the setup.
+  """
+  def claim(root, path, branch, lock) do
+    %{
+      claimed: path,
+      fresh: not File.exists?(path),
+      new_branch: if(not HalC2.Vcs.branch?(root, branch), do: branch),
+      lock: lock
+    }
+  end
 
   @doc """
-  Takes away the worktree `setup` made, with the branch it made when its folder was free
-  (all of it is the setup's then; a folder that was there keeps the branch it was given),
-  and returns the worktree's paths. Until the setup has
-  recorded its worktree, the one git registered with the setup's lock is the setup's; a
-  worktree another process registered in the claimed folder meanwhile stays, and its
-  branch with it.
+  Takes away the worktree `setup` made, with the branch it made, and returns the
+  worktree's paths. A folder that was free is all the setup's and goes whole; one that
+  was there loses only the worktree. Until the setup has recorded its worktree, the one
+  git registered with the setup's lock is the setup's; a worktree another process
+  registered in the claimed folder meanwhile stays, and its branch with it. A branch
+  that was there before the setup stays.
   """
   def discard(setup) do
     paths = own_worktrees(setup)
+    branches = Enum.reject([setup.new_branch, setup.renaming], &is_nil/1)
 
     for path <- paths do
-      if setup.claimed do
-        branches = Enum.reject([setup.new_branch, setup.renaming], &is_nil/1)
+      if setup.fresh do
         HalC2.Vcs.clear_worktree(setup.root, path, branches)
       else
         HalC2.Git.run(setup.root, ["worktree", "unlock", path])
         HalC2.Vcs.remove_worktree(%{"cwd" => setup.root, "path" => path, "force" => true})
+        for name <- branches, do: HalC2.Git.run(setup.root, ["branch", "-D", "--", name])
+        if branches != [], do: HalC2.Vcs.Watch.refresh(setup.root)
       end
     end
 
@@ -670,13 +688,7 @@ defmodule HalC2.WorktreeSetup do
       end
 
     lock = HalC2.Vcs.worktree_lock()
-
-    if File.exists?(path) do
-      GenServer.call(server, {:claim, thread_id, nil, nil, lock})
-    else
-      new_branch = if not HalC2.Vcs.branch?(root, branch), do: branch
-      GenServer.call(server, {:claim, thread_id, path, new_branch, lock})
-    end
+    GenServer.call(server, {:claim, thread_id, claim(root, path, branch, lock)})
 
     {path, branch} =
       case HalC2.Vcs.create_worktree(

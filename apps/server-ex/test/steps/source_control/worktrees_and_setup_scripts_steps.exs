@@ -1347,10 +1347,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     competitor = fn _, event, _ ->
       case event do
-        {:in, {:"$gen_call", _, claim}}
-        when tuple_size(claim) >= 4 and elem(claim, 0) == :claim and is_binary(elem(claim, 2)) ->
-          {path, branch} = {elem(claim, 2), elem(claim, 3)}
-
+        {:in, {:"$gen_call", _, {:claim, _, %{fresh: true, claimed: path, new_branch: branch}}}} ->
           World.git!(
             root,
             ~w(-c core.hooksPath=/dev/null worktree add -b) ++ [branch, path, "HEAD"]

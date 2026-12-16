@@ -610,8 +610,8 @@ defmodule HalC2.WorktreeSetupTest do
     path = Path.join(dir, "worktrees/claimed")
     lock = HalC2.Vcs.worktree_lock()
 
-    setup = %{snapshot: %{}, claimed: nil, new_branch: nil, renaming: nil, root: repo, lock: nil}
-    setup = HalC2.WorktreeSetup.claimed(setup, path, "setup-branch", lock)
+    claim = HalC2.WorktreeSetup.claim(repo, path, "setup-branch", lock)
+    setup = Map.merge(%{snapshot: %{}, renaming: nil, root: repo}, claim)
 
     {_, 0} = System.cmd("git", ["worktree", "add", "-b", "theirs", path, "main"], cd: repo)
     File.write!(Path.join(path, "theirs.txt"), "kept")
@@ -630,13 +630,45 @@ defmodule HalC2.WorktreeSetupTest do
     path = Path.join(dir, "worktrees/claimed")
     lock = HalC2.Vcs.worktree_lock()
 
-    setup = %{snapshot: %{}, claimed: nil, new_branch: nil, renaming: nil, root: repo, lock: nil}
-    setup = HalC2.WorktreeSetup.claimed(setup, path, "setup-branch", lock)
+    claim = HalC2.WorktreeSetup.claim(repo, path, "setup-branch", lock)
+    setup = Map.merge(%{snapshot: %{}, renaming: nil, root: repo}, claim)
     assert {:ok, _} = HalC2.Vcs.create_worktree(add_input(repo, path), lock: lock)
 
     assert HalC2.WorktreeSetup.discard(setup) == [path]
     refute File.exists?(path)
     refute HalC2.Vcs.branch?(repo, "setup-branch")
+  end
+
+  # The worktree's folder was there, empty, so git's add went ahead in it and made the
+  # branch; the cancel came while its post-checkout hook ran.
+  test "a cancel in a folder that was there takes away the branch the setup's add made", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    project(repo, [])
+    {:ok, path} = HalC2.Vcs.worktree_path(repo, "setup-branch")
+    File.mkdir_p!(path)
+
+    [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    hook = Path.join(repo, ".git/hooks/post-checkout")
+
+    File.write!(hook, """
+    #!/bin/sh
+    echo > #{sh(started)}
+    cat #{sh(hold)} > /dev/null
+    """)
+
+    File.chmod!(hook, 0o755)
+
+    thread_id = launch("list the files", %{"branch" => "setup-branch"})
+    HalC2.Test.Fifo.read!(started)
+    assert HalC2.Vcs.branch?(repo, "setup-branch")
+
+    assert {:ok, %{"cancelled" => true}} = HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id})
+    await_phase(thread_id, "cancelled")
+    refute HalC2.Vcs.branch?(repo, "setup-branch")
+    refute File.exists?(path)
   end
 
   defp add_input(repo, path) do
