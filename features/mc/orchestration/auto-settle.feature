@@ -68,7 +68,7 @@ Feature: Threads settle on their own
   Scenario Outline: A thread whose Bitbucket pull request <outcome> settles
     Given a thread linked to a Bitbucket pull request
     When Bitbucket reports the pull request <outcome>
-    Then the thread settles as of the time Bitbucket recorded
+    Then the thread settles, judged by the time Bitbucket recorded the pull request closing
 
     Examples:
       | outcome  |

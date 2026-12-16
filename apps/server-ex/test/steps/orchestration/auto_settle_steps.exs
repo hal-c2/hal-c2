@@ -661,7 +661,8 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   # Settling judges a pull request by when it merged or closed (`Settlement.settled_at/4`):
   # that is Bitbucket's `closed_on`, not its later `updated_on`.
-  step "the thread settles as of the time Bitbucket recorded", context do
+  step "the thread settles, judged by the time Bitbucket recorded the pull request closing",
+       context do
     row = World.await_row(World.thread_id(context, "t1"), &(&1["settledOverride"] == "settled"))
     [%{"snapshot" => snapshot}] = row["pullRequests"]
     at = snapshot["mergedAt"] || snapshot["closedAt"]
