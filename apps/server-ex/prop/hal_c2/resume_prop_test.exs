@@ -11,6 +11,11 @@ defmodule HalC2.ResumePropTest do
   On one that cannot (Grok, as every other ACP agent), and on any provider otherwise,
   a resume is refused and changes nothing.
 
+  On Claude, a subagent left running can start background work of its own between
+  turns, which a stop ends with its turn. A resume while that work runs would take a
+  new process and end it, so its run fails before reaching Claude: no input is sent,
+  and the process and the work stay as they were.
+
   The turns run on the fakes in `test/support` (`fake_codex.py`, `fake_claude.py`,
   `fake_acp.py`), which keep a turn saying "wait" open and end one with no input at once.
   """
@@ -43,7 +48,7 @@ defmodule HalC2.ResumePropTest do
     numtests: HalC2.Prop.numtests(40),
     max_size: 10 do
     forall {driver, cmds} <-
-             (let driver <- oneof(Map.keys(@models)) do
+             (let driver <- driver() do
                 {driver, commands(__MODULE__, initial_state(driver))}
               end) do
       trap_exit do
@@ -62,6 +67,13 @@ defmodule HalC2.ResumePropTest do
       end
     end
   end
+
+  # Claude, with the most ways to refuse a resume, is drawn twice as often.
+  defp driver,
+    do:
+      frequency([
+        {2, "claudeAgent"} | for(d <- Map.keys(@models), d != "claudeAgent", do: {1, d})
+      ])
 
   defp start(driver) do
     home = HalC2.Prop.scratch_home("provider-resume")
@@ -128,20 +140,28 @@ defmodule HalC2.ResumePropTest do
   # messages carry text.
 
   def initial_state, do: initial_state("codex")
-  def initial_state(driver), do: %{driver: driver, runs: [], said: 0, next: 1}
+
+  def initial_state(driver),
+    do: %{driver: driver, runs: [], said: 0, next: 1, background: false}
 
   def command(state) do
     frequency(
       [
         {4, {:call, __MODULE__, :send, [state.next, oneof([:works, :works, :finishes])]}},
         {2, {:call, __MODULE__, :resume, [state.next]}}
-      ] ++ if(running?(state), do: [{8, {:call, __MODULE__, :stop, []}}], else: [])
+      ] ++
+        if(running?(state), do: [{8, {:call, __MODULE__, :stop, []}}], else: []) ++
+        if(background?(state),
+          do: [{background_weight(state), {:call, __MODULE__, :background, [state.next]}}],
+          else: []
+        )
     )
   end
 
   # A message sent while a turn works would steer it; the model sends between turns.
   def precondition(state, {:call, _, :send, _}), do: not running?(state)
   def precondition(state, {:call, _, :stop, []}), do: running?(state)
+  def precondition(state, {:call, _, :background, _}), do: background?(state)
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :send, [_, how]}),
@@ -152,25 +172,61 @@ defmodule HalC2.ResumePropTest do
         next: state.next + 1
     }
 
+  # A stop ends the background work with the stopped turn.
   def next_state(state, _result, {:call, _, :stop, []}),
-    do: %{state | runs: List.replace_at(state.runs, -1, "interrupted")}
+    do: %{state | runs: List.replace_at(state.runs, -1, "interrupted"), background: false}
+
+  def next_state(state, _result, {:call, _, :background, _}),
+    do: %{state | background: true, next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :resume, _}) do
-    if resumable?(state),
-      do: %{state | runs: state.runs ++ ["completed"], next: state.next + 1},
-      else: %{state | next: state.next + 1}
+    cond do
+      resumable?(state) and state.background ->
+        %{state | runs: state.runs ++ ["failed"], next: state.next + 1}
+
+      resumable?(state) ->
+        %{state | runs: state.runs ++ ["completed"], next: state.next + 1}
+
+      true ->
+        %{state | next: state.next + 1}
+    end
   end
 
   defp running?(state), do: List.last(state.runs) == "running"
   defp resumable?(state), do: state.driver in @resumes and List.last(state.runs) == "interrupted"
+
+  # Mostly drawn after a stop, where a resume can then meet the work.
+  defp background_weight(state), do: if(List.last(state.runs) == "interrupted", do: 10, else: 2)
+
+  # Claude's process is up between turns once it took one. One piece of work at a time
+  # is enough for a resume to meet.
+  defp background?(state),
+    do:
+      state.driver == "claudeAgent" and state.runs != [] and not running?(state) and
+        not state.background
 
   def postcondition(state, {:call, _, :resume, _} = call, result) do
     after_call = next_state(state, result, call)
 
     match?({:ok, _}, result) == resumable?(state) and observed() == after_call.runs and
       said() == after_call.said and
-      (not resumable?(state) or List.last(inputs()) == [])
+      cond do
+        # Refused for the background work: nothing reached Claude, and its process and
+        # the work it runs are as they were.
+        resumable?(state) and state.background ->
+          List.last(inputs()) != [] and Process.get(:kept_session) == true and
+            background_running?()
+
+        resumable?(state) ->
+          List.last(inputs()) == []
+
+        true ->
+          true
+      end
   end
+
+  def postcondition(state, {:call, _, :background, _}, result),
+    do: result == :ok and observed() == state.runs
 
   def postcondition(state, call, result),
     do: observed() == next_state(state, result, call).runs
@@ -209,8 +265,40 @@ defmodule HalC2.ResumePropTest do
     await_until(fn -> List.last(runs())["status"] == "interrupted" end)
   end
 
+  # A subagent Claude still runs reports a command it started in the background, as
+  # its own (sidechain) message between the MC's turns.
+  def background(n) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, @tid)
+    session = :sys.get_state(pid).session
+
+    Kernel.send(
+      pid,
+      {:claude, session,
+       {:message,
+        %{
+          "type" => "assistant",
+          "parent_tool_use_id" => "agent-gone",
+          "message" => %{
+            "id" => "m-bg-#{n}",
+            "role" => "assistant",
+            "content" => [
+              %{
+                "type" => "tool_use",
+                "id" => "bash-bg-#{n}",
+                "name" => "Bash",
+                "input" => %{"command" => "npm run watch", "run_in_background" => true}
+              }
+            ]
+          }
+        }}}
+    )
+
+    await_until(fn -> "bash-bg-#{n}" in background_commands() end)
+  end
+
   def resume(n) do
     before = length(runs())
+    session = claude_session()
 
     case Orchestration.dispatch(%{
            "type" => "run.resume",
@@ -219,8 +307,13 @@ defmodule HalC2.ResumePropTest do
          }) do
       {:ok, _} = ok ->
         await_until(fn ->
-          length(runs()) > before and List.last(runs())["status"] == "completed"
+          length(runs()) > before and List.last(runs())["status"] in ["completed", "failed"]
         end)
+
+        Process.put(
+          :kept_session,
+          session != nil and claude_session() == session and Process.alive?(session)
+        )
 
         ok
 
@@ -240,6 +333,27 @@ defmodule HalC2.ResumePropTest do
         StreamState.list(state(), "message"),
         &(&1["role"] == "user" and &1["text"] != "")
       )
+
+  defp claude_session do
+    case Registry.lookup(HalC2.Claude.Registry, @tid) do
+      [{pid, _}] -> :sys.get_state(pid).session
+      [] -> nil
+    end
+  end
+
+  # The tool ids of the commands Claude's subagents started in the background, still
+  # running.
+  defp background_commands,
+    do:
+      for(
+        %{"type" => "command_execution", "status" => "running"} = item <-
+          StreamState.list(state(), "turn-item"),
+        id = get_in(item, ["nativeItemRef", "nativeId"]),
+        is_binary(id) and String.starts_with?(id, "bash-bg-"),
+        do: id
+      )
+
+  defp background_running?, do: background_commands() != []
 
   defp selection,
     do: %{"instanceId" => Process.get(:driver), "model" => @models[Process.get(:driver)]}
