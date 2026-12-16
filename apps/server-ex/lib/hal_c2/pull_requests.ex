@@ -1246,7 +1246,8 @@ defmodule HalC2.PullRequests do
   no checkout (`HalC2.PullRequests.Bitbucket`). A ref the host left unanswered is
   absent; one no checkout here can answer for, or whose read failed (the host
   unreachable, a rate limit), is `{:error, reason}`, so a caller can tell the host
-  saying nothing from not being heard.
+  saying nothing from not being heard. Bitbucket answers every ref: a pull request it
+  does not have is `{:error, :unreadable}` there, like a failed read.
   """
   def summaries(refs) do
     # A host whose plugin is off answers no summaries, so thread wakes and
