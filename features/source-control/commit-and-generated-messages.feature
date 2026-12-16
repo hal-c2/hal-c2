@@ -60,7 +60,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #19605: a message the user wrote skips building the diff the writer model would
   # need; a blank message still gets the full context.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A commit with the user's own message does not need a readable diff
     Given a git text converter configured for "src/tax.ts" fails
     When the user commits with the message "Add tax to the cart"
@@ -266,7 +266,7 @@ Feature: Committing with written or generated messages
     Then the action fails with "Current branch has not been pushed. Push before creating a PR."
 
   # Legacy: apps/server/src/git/GitManager.ts (runPrStep)
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request is not created from a detached checkout
     Given the checkout is on a detached HEAD
     When the user runs "Create PR"
