@@ -13,9 +13,7 @@ import { step } from "../../steps.ts";
 import {
   chooseRow,
   connected,
-  fillField,
   fixture,
-  linkMachine,
   mc,
   pageText,
   paneWords,
@@ -35,15 +33,12 @@ interface Session {
 interface ConnectionsWorld extends SettingsWorld {
   /** The MC's access list: its unused pairing links and its paired clients. */
   access?: { links: Array<{ id: string; label: string }>; sessions: Session[]; revision: number };
-  /** The pairing link the scenario holds for another environment. */
-  pairingLink?: string;
   /** The client the scenario is about. */
   subject?: string;
   /** How "the client connects" connects, when a Given set up a client other than the in-process one. */
   connectBy?: () => Promise<void>;
 }
 
-const PAIRING_LINK = "http://beast.example:3773/pair#token=one-time";
 const statusOf = (ctx: World) => ctx.host!.state.get("status") as { kind: string; text: string };
 const words = (text: string) => text.replace(/[│╭╮╰╯─]/g, " ").replace(/\s+/g, " ");
 
@@ -214,69 +209,6 @@ step("only the terminal client's own session remains", async (ctx: ConnectionsWo
   expect(text).toContain("1 paired client");
   expect(text).toContain("Terminal this client");
   expect(text).not.toContain("Revoke every other client");
-});
-
-// --- Linked environments ----------------------------------------------------------------
-
-step("another MC {string} outside the MC's cluster", (ctx: ConnectionsWorld, label: string) => {
-  const links = fixture(ctx).links;
-  // Linking pairs the MC with the environment behind the link and keeps it.
-  mc(ctx).on("hal-c2.linkEnvironment", (payload) => {
-    if (payload.pairingUrl !== PAIRING_LINK)
-      throw new Error("the pairing link is invalid or expired");
-    const link = linkMachine(ctx, label);
-    return { environmentId: link.id, label: link.label };
-  });
-  mc(ctx).on("hal-c2.unlinkEnvironment", (payload) => {
-    const index = links.findIndex((link) => link.id === payload.environmentId);
-    if (index < 0) throw new Error("no such link");
-    links.splice(index, 1);
-    return null;
-  });
-});
-
-step("the user has a pairing link from {string}", (ctx: ConnectionsWorld, _label: string) => {
-  ctx.pairingLink = PAIRING_LINK;
-});
-
-step(
-  "the user adds it as a linked environment in the connection settings",
-  async (ctx: ConnectionsWorld) => {
-    await connected(ctx);
-    await runPaletteCommand(ctx, "Connections");
-    await settle(ctx);
-    expect(pageText(ctx)).toContain("None. A link lets this machine reach an environment");
-    await chooseRow(ctx, "+ Link an environment");
-    await fillField(ctx, ctx.pairingLink!);
-  },
-);
-
-step(
-  "the connection settings list {string} as linked and online",
-  async (ctx: ConnectionsWorld, label: string) => {
-    expect(
-      mc(ctx)
-        .callsTo("hal-c2.linkEnvironment")
-        .map((call) => call.payload),
-    ).toEqual([{ pairingUrl: PAIRING_LINK }]);
-    expect(await paneWords(ctx)).toContain(`${label} linked · online`);
-    expect(statusOf(ctx)).toEqual({ kind: "success", text: `Linked ${label}.` });
-  },
-);
-
-step("the user can remove the link there", async (ctx: ConnectionsWorld) => {
-  await chooseRow(ctx, "beast");
-  expect(sectionState(ctx).confirm?.lines.join(" ")).toContain("Remove the link to beast?");
-  await pressKey(ctx, "y");
-  await settle(ctx);
-  expect(
-    mc(ctx)
-      .callsTo("hal-c2.unlinkEnvironment")
-      .map((call) => call.payload),
-  ).toEqual([{ environmentId: "env-beast" }]);
-  expect(fixture(ctx).links).toEqual([]);
-  expect(await paneWords(ctx)).not.toContain("beast linked");
-  expect(statusOf(ctx)).toEqual({ kind: "success", text: "Unlinked beast." });
 });
 
 // --- A server on another HAL-C2 version ---------------------------------------------------

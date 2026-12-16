@@ -46,6 +46,11 @@ pub const CONTENT_MIN_WIDTH: i32 = 480;
 /// The window widths under which the rows go slim, and the list a rail.
 pub const SLIM_BELOW: i32 = 1100;
 pub const RAIL_BELOW: i32 = 860;
+/// The window width under which the thread details and the right panel are
+/// not both open (`oneSideColumn`, which the panel keeps to): together they
+/// would leave the thread under its minimum, with the composer under a
+/// sheet.
+pub const ONE_SIDE_COLUMN_BELOW: i32 = 1400;
 
 const SIDEBAR_COLLAPSED: &str = "sidebarCollapsed";
 const SIDEBAR_WIDTH_KEY: &str = "sidebarWidth";
@@ -196,6 +201,11 @@ impl Layout {
             SIDEBAR_MIN_WIDTH + CONTENT_MIN_WIDTH
         };
         self.window_width > 0 && self.window_width < below
+    }
+
+    /// The thread details and the right panel are not both open.
+    pub fn one_side_column(&self) -> bool {
+        self.window_width > 0 && self.window_width < ONE_SIDE_COLUMN_BELOW
     }
 
     /// The rail is drawn beside the thread.
@@ -399,6 +409,7 @@ impl Layout {
             "sidebarWidth": self.sidebar_width(),
             "sidebarMode": self.sidebar_mode(),
             "sidebarOverlay": self.sidebar_overlay(),
+            "oneSideColumn": self.one_side_column(),
             "contentMinimumWidth": CONTENT_MIN_WIDTH,
             "zoom": 1.2_f64.powf(self.zoom_level),
         })

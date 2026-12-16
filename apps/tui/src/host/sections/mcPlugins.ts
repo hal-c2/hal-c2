@@ -2,7 +2,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
-import { canChange, environmentOf, errorText, type Machine, plural } from "./shared.ts";
+import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
 
 // The plugins the MCs run (`plugins.list`), as the plugins page's second half: each
 // machine's plugins with what they are and why one did not load, and a page per plugin
@@ -385,8 +385,6 @@ export function mcPlugins(host: SectionHost) {
     items: (): SectionItem[] => {
       const items: SectionItem[] = [];
       for (const target of groups) {
-        const actions = canChange(target.machine);
-        if (target.plugins.length === 0 && target.error === null && !actions) continue;
         items.push({ kind: "blank" });
         items.push({ kind: "heading", text: `Plugins on ${target.machine.label}` });
         if (target.error !== null) {
@@ -420,27 +418,25 @@ export function mcPlugins(host: SectionHost) {
           }
           items.push(...noteRows(plugin, 2));
         }
-        if (actions) {
-          items.push({
-            kind: "row",
-            id: `look-${target.machine.id}`,
-            label: "Look for plugins…",
-            value: "in this MC's plugins folder",
-            run: () => act(target, "plugins.rescan", {}, () => null),
-          });
-          items.push({
-            kind: "row",
-            id: `install-url-${target.machine.id}`,
-            label: "Install a plugin from an address…",
-            run: () => installFromAddress(target),
-          });
-          items.push({
-            kind: "row",
-            id: `install-zip-${target.machine.id}`,
-            label: "Install a plugin from a zip file…",
-            run: () => installFromZip(target),
-          });
-        }
+        items.push({
+          kind: "row",
+          id: `look-${target.machine.id}`,
+          label: "Look for plugins…",
+          value: "in this MC's plugins folder",
+          run: () => act(target, "plugins.rescan", {}, () => null),
+        });
+        items.push({
+          kind: "row",
+          id: `install-url-${target.machine.id}`,
+          label: "Install a plugin from an address…",
+          run: () => installFromAddress(target),
+        });
+        items.push({
+          kind: "row",
+          id: `install-zip-${target.machine.id}`,
+          label: "Install a plugin from a zip file…",
+          run: () => installFromZip(target),
+        });
       }
       return items;
     },

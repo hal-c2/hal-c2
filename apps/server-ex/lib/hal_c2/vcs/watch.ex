@@ -8,14 +8,17 @@ defmodule HalC2.Vcs.Watch do
   ended, a git action ran); remote status is fetched on the background activity
   settings' `automaticGitFetchInterval` (never at 0) while a client in front shows
   this checkout (`HalC2.BackgroundPolicy`), and a clean checkout of its default branch
-  that fell behind is fast-forwarded when the project says `defaultAutoPull`. An MC
+  that fell behind is fast-forwarded when the project says `defaultAutoPull`; the local
+  status is read again after, so it is never older than the counts beside it. An MC
   without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) only fetches when asked (`vcs.refreshStatus`).
 
-  The pull request is read in several places at once (a turn's end looks it up off this
-  process, `vcs.refreshStatus` reads it in its caller), so each read is stamped when it
-  begins (`stamp/0`) and one that began before the pull request held was read is dropped:
-  a slow check cannot hide a pull request a later one found.
+  The status is read in several places at once (a turn's end looks the pull request up
+  off this process, `vcs.refreshStatus` reads it all in its caller), so each read is
+  stamped when it begins (`stamp/0`). One that began before the status held was read
+  leaves its local status and counts out, and one that began before the pull request
+  held was read leaves the pull request: a slow read cannot put back a branch switched
+  away from, nor hide a pull request a later one found.
   """
 
   use GenServer, restart: :temporary
@@ -72,14 +75,14 @@ defmodule HalC2.Vcs.Watch do
 
   @doc """
   Hands freshly read status to the watcher, if any, to publish. `read_at` is the
-  `stamp/0` taken before the remote status was read.
+  `stamp/0` taken before the status was read.
   """
   def publish(cwd, local, remote, read_at) do
     if watch = lookup(cwd), do: GenServer.cast(watch, {:publish, local, remote, read_at})
     :ok
   end
 
-  @doc "Orders reads of the pull request: take one before reading, for `publish/4`."
+  @doc "Orders reads of the status: take one before reading, for `publish/4`."
   def stamp, do: System.unique_integer([:monotonic])
 
   def start_link(cwd),
@@ -97,7 +100,7 @@ defmodule HalC2.Vcs.Watch do
 
   @impl true
   def init(cwd) do
-    pr_read = stamp()
+    read = stamp()
 
     {:ok,
      %{
@@ -107,7 +110,8 @@ defmodule HalC2.Vcs.Watch do
        remote: Vcs.remote_status(cwd, pr: true),
        timer: schedule_fetch(),
        pr_branch: Git.current_branch(cwd),
-       pr_read: pr_read,
+       read: read,
+       pr_read: read,
        lookup: nil
      }}
   end
@@ -143,7 +147,8 @@ defmodule HalC2.Vcs.Watch do
 
     # A switched branch has no pull request yet; none read before the switch is its.
     pr_read = if same?, do: state.pr_read, else: read_at
-    {:noreply, update(%{state | pr_branch: branch, pr_read: pr_read}, read_local(state), remote)}
+    state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
+    {:noreply, update(state, read_local(state), remote)}
   end
 
   # A turn's end looks the pull request up afresh, off this process so subscribers are not
@@ -173,26 +178,40 @@ defmodule HalC2.Vcs.Watch do
 
   def handle_cast({:pr_found, _branch, _remote, _read_at}, state), do: {:noreply, state}
 
-  # A read that began before the pull request held was read keeps that pull request.
+  # A read that began before the status held was read keeps that local status and those
+  # counts, and one that began before the pull request held was read keeps that pull
+  # request. An older read's pull request is taken only for the branch it is held for.
   def handle_cast({:publish, local, remote, read_at}, state) do
-    if read_at > state.pr_read do
-      {:noreply, update(%{state | pr_read: read_at}, local, remote)}
-    else
-      held = state.remote && state.remote["pr"]
-      {:noreply, update(state, local, remote && Map.put(remote, "pr", held))}
+    newer_pr? = read_at > state.pr_read
+
+    cond do
+      read_at > state.read ->
+        held = state.remote && state.remote["pr"]
+        pr = if newer_pr?, do: remote && remote["pr"], else: held
+        state = %{state | read: read_at, pr_read: max(read_at, state.pr_read)}
+        {:noreply, update(state, local, remote && Map.put(remote, "pr", pr))}
+
+      newer_pr? and state.remote != nil and local["refName"] == state.pr_branch ->
+        remote = Map.put(state.remote, "pr", remote && remote["pr"])
+        {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
+
+      true ->
+        {:noreply, state}
     end
   end
 
   # Casts queued across a hot upgrade, from before reads were stamped: their read began
-  # before the upgrade, so before any read this code stamps.
+  # before the upgrade, so before any read this code stamps, and loses to what is held.
   def handle_cast({:pr_found, branch, found}, state),
     do: handle_cast({:pr_found, branch, found, state.pr_read}, state)
 
   def handle_cast({:publish, local, remote}, state),
-    do: handle_cast({:publish, local, remote, state.pr_read}, state)
+    do: handle_cast({:publish, local, remote, min(state.read, state.pr_read)}, state)
 
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :pr_read, stamp())}
+  def code_change(_old, state, _extra) do
+    {:ok, state |> Map.put_new(:pr_read, stamp()) |> Map.put_new(:read, stamp())}
+  end
 
   @impl true
   def handle_info(:fetch, state) do
@@ -205,8 +224,9 @@ defmodule HalC2.Vcs.Watch do
         remote = Vcs.remote_status(state.cwd, fetch: true, pr: true)
         remote = maybe_auto_pull(state, remote)
         branch = Git.current_branch(state.cwd)
+        state = %{state | pr_branch: branch, read: read_at, pr_read: read_at}
 
-        update(%{state | pr_branch: branch, pr_read: read_at}, state.local, remote)
+        update(state, read_local(state), remote)
       else
         state
       end

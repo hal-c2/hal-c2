@@ -65,6 +65,7 @@ mod navigation;
 mod navigation_prop;
 mod notice_stack_parity_prop;
 mod onboarding;
+mod one_side_column_prop;
 mod overlay;
 mod page;
 mod palette;

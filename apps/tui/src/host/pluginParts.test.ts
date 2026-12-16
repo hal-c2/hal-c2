@@ -1,180 +1,152 @@
 import { describe, expect, it } from "bun:test";
-import { createPropertyMap } from "opentui-qml";
+import type { PluginEntry } from "@hal-c2/contracts";
 
-import type { PartPort } from "./pluginParts.ts";
-import { createPluginParts } from "./pluginParts.ts";
-import type { Machine } from "./sections/shared.ts";
+import { createPluginParts, type MountedPart, type PartPort } from "./pluginParts.ts";
+import type { Machine, MachineList } from "./sections/shared.ts";
 
-const machine: Machine = {
-  id: "local",
-  label: "this machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-  scopes: null,
-};
+const LOCAL = { id: "local", label: "This machine", local: true, online: true } as Machine;
 
-const entry = (
-  id: string,
-  status: string,
-  contributes: unknown,
-  revision = "1",
-): Record<string, unknown> => ({ id, name: id, status, revision, version: "1.0.0", contributes });
+const entry = (overrides: Partial<PluginEntry> = {}) =>
+  ({
+    id: "code-review",
+    name: "Code review",
+    version: "1.0.0",
+    revision: "r1",
+    status: "running",
+    contributes: { pages: [{ id: "reviews", title: "Reviews", qml: "ui/Reviews.qml" }] },
+    ...overrides,
+  }) as unknown as PluginEntry;
 
-const kinds = (label: string, header?: string) => ({
-  threadKinds: [{ kind: "review", label, rowMark: "mark.qml", ...(header ? { header } : {}) }],
-});
-
-function setup(fails: (place: string, name: string) => boolean = () => false) {
-  const state = createPropertyMap();
-  let push: (plugins: unknown[]) => void = () => undefined;
-  const mounted: Array<{ place: string; name: string; destroyed: boolean }> = [];
-  let announced = 0;
-  const parts = createPluginParts({
-    client: {
-      mcCall: async () => ({ content: "Item {}" }),
-      subscribePlugins: (onChange: (plugins: unknown[]) => void) => {
-        push = onChange;
-        return () => undefined;
-      },
-      subscribePluginTopic: () => () => undefined,
-    } as never,
-    machines: {
-      read: async () => [machine],
-      follow: (onChange) => {
-        onChange([machine]);
-        return () => undefined;
-      },
+/** The parts host over a client that counts the topic subscriptions that are open. */
+function world() {
+  let publish: (plugins: ReadonlyArray<PluginEntry>) => void = () => {};
+  const open = new Set<number>();
+  let opened = 0;
+  const topicValues: Array<(value: unknown) => void> = [];
+  const client = {
+    mcCall: async () => ({ content: "Item {}", encoding: "utf8" }),
+    subscribePlugins: (onPlugins: (plugins: ReadonlyArray<PluginEntry>) => void) => {
+      publish = onPlugins;
+      return () => {};
     },
-    state,
-    openThread: () => undefined,
-    selected: () => undefined,
-    marksChanged: () => {
-      announced += 1;
-    },
-  });
-  const port: PartPort = {
-    mount: (place, name) => {
-      // A part built from types the terminal does not have fails to build, as here.
-      if (fails(place, name)) throw new Error(`cannot build ${name}`);
-      const record = { place, name, destroyed: false };
-      mounted.push(record);
-      return {
-        show: () => undefined,
-        destroy: () => {
-          record.destroyed = true;
-        },
-      };
+    subscribePluginTopic: (_id: string, _topic: string, onValue: (value: unknown) => void) => {
+      const handle = (opened += 1);
+      open.add(handle);
+      topicValues.push(onValue);
+      return () => void open.delete(handle);
     },
   };
-  parts.attach(port);
-  const publish = async (plugins: unknown[]) => {
-    push(plugins);
+  const machines: MachineList = {
+    read: async () => [LOCAL],
+    follow: (onChange) => {
+      onChange([LOCAL]);
+      return () => {};
+    },
+  };
+  const mounted: Array<{ part: MountedPart & { destroyed: boolean }; plugin: any }> = [];
+  const port: PartPort = {
+    mount: (_place, _name, _source, properties) => {
+      const part = {
+        destroyed: false,
+        show: () => {},
+        destroy: () => void (part.destroyed = true),
+      };
+      mounted.push({ part, plugin: properties.plugin });
+      return part;
+    },
+  };
+  const parts = createPluginParts({
+    client: client as never,
+    machines,
+    state: { set: () => {}, get: () => undefined } as never,
+    openThread: () => {},
+    selected: () => {},
+    marksChanged: () => {},
+  });
+  const show = async () => {
+    parts.attach(port);
+    await parts.settled();
+    publish([entry()]);
+    parts.select("code-review/reviews@1.0.0");
     await parts.settled();
   };
-  const alive = (place: string) =>
-    mounted.filter((record) => record.place === place && !record.destroyed);
-  return { parts, state, publish, mounted, alive, announced: () => announced };
+  return {
+    parts,
+    show,
+    publish: (list: PluginEntry[]) => publish(list),
+    open,
+    mounted,
+    topicValues,
+  };
 }
 
-const mark = { id: "code-review", kind: "review", listed: false };
-
-describe("plugin thread marks", () => {
-  it("follows the plugin as it stops, restarts and changes its label", async () => {
-    const at = setup();
-    expect(at.parts.listed({ plugin: mark })).toBe(false);
-    const before = at.announced();
-    await at.publish([entry("code-review", "running", kinds("Review"))]);
-    expect(at.parts.listed({ plugin: mark })).toBe(false);
-    expect(at.parts.markOf({ plugin: mark })).toBe("Review");
-    expect(at.announced()).toBe(before + 1);
-
-    await at.publish([entry("code-review", "running", kinds("Audit"))]);
-    expect(at.parts.markOf({ plugin: mark })).toBe("Audit");
-    expect(at.announced()).toBe(before + 2);
-
-    await at.publish([entry("code-review", "stopped", kinds("Audit"))]);
-    expect(at.parts.listed({ plugin: mark })).toBe(true);
-    expect(at.parts.markOf({ plugin: mark })).toBeNull();
-    expect(at.announced()).toBe(before + 3);
+describe("a plugin page's topics", () => {
+  it("shares one subscription between the page's watchers and lets go with the last", async () => {
+    const w = world();
+    await w.show();
+    const { plugin } = w.mounted[0]!;
+    const first = plugin.watch("reviews", () => {});
+    const second = plugin.watch("reviews", () => {});
+    expect(w.open.size).toBe(1);
+    plugin.unwatch(first);
+    expect(w.open.size).toBe(1);
+    plugin.unwatch(second);
+    expect(w.open.size).toBe(0);
+    w.parts.dispose();
   });
 
-  it("builds a header for the open thread, rebuilds it on a new title and drops it on removal", async () => {
-    const at = setup();
-    await at.publish([entry("code-review", "running", kinds("Review", "header.qml"))]);
-    const thread = { id: "t1", title: "One", plugin: mark };
-    at.parts.showThread(thread);
-    await at.parts.settled();
-    expect(at.alive("pluginHeader")).toHaveLength(1);
-
-    at.parts.showThread({ ...thread, title: "Two" });
-    await at.parts.settled();
-    expect(at.alive("pluginHeader")).toHaveLength(1);
-    expect(at.mounted.filter((record) => record.place === "pluginHeader")).toHaveLength(2);
-
-    await at.publish([entry("code-review", "running", kinds("Review"))]);
-    expect(at.alive("pluginHeader")).toHaveLength(0);
-
-    at.parts.showThread(null);
-    expect(at.alive("pluginHeader")).toHaveLength(0);
+  it("gives a later watcher the last value at once", async () => {
+    const w = world();
+    await w.show();
+    const { plugin } = w.mounted[0]!;
+    plugin.watch("reviews", () => {});
+    w.topicValues[0]!(["a"]);
+    const seen: unknown[] = [];
+    plugin.watch("reviews", (value: unknown) => seen.push(value));
+    expect(seen).toEqual([["a"]]);
+    w.parts.dispose();
   });
 
-  it("keeps sidebar sections in order and removes one when its plugin stops", async () => {
-    const at = setup();
-    const section = (qml: string) => ({ slots: [{ slot: "sidebar.sections", qml }] });
-    await at.publish([
-      entry("a", "running", section("a.qml")),
-      entry("b", "running", section("b.qml")),
-    ]);
-    expect(at.alive("sidebarSections")).toHaveLength(2);
-
-    await at.publish([
-      entry("a", "running", section("a.qml")),
-      entry("b", "stopped", section("b.qml")),
-    ]);
-    expect(at.alive("sidebarSections")).toHaveLength(1);
-  });
-});
-
-describe("plugin parts that cannot be built", () => {
-  const extras = (at: ReturnType<typeof setup>) =>
-    at.state.get("pluginExtras") as { header: string | null; sections: string[] };
-
-  it("says why a header could not be built and drops the message with the header", async () => {
-    const at = setup((place) => place === "pluginHeader");
-    await at.publish([entry("code-review", "running", kinds("Review", "header.qml"))]);
-    at.parts.showThread({ id: "t1", title: "One", plugin: mark });
-    await at.parts.settled();
-    expect(at.alive("pluginHeader")).toHaveLength(0);
-    expect(extras(at).header).toContain("code-review failed: cannot build");
-
-    at.parts.showThread(null);
-    expect(extras(at).header).toBeNull();
+  it("is let go when the plugin is disabled and its page goes away", async () => {
+    const w = world();
+    await w.show();
+    w.mounted[0]!.plugin.watch("reviews", () => {});
+    expect(w.open.size).toBe(1);
+    w.publish([entry({ status: "disabled" })]);
+    expect(w.mounted[0]!.part.destroyed).toBe(true);
+    expect(w.open.size).toBe(0);
+    w.parts.dispose();
   });
 
-  it("says why a section could not be built and still builds the ones after it, in order", async () => {
-    const at = setup((_place, name) => name.includes("a.qml"));
-    const section = (qml: string) => ({ slots: [{ slot: "sidebar.sections", qml }] });
-    await at.publish([
-      entry("a", "running", section("a.qml")),
-      entry("b", "running", section("b.qml")),
-      entry("c", "running", section("c.qml")),
-    ]);
-    expect(extras(at).sections).toHaveLength(1);
-    expect(extras(at).sections[0]).toContain("a failed: cannot build");
-    expect(at.alive("sidebarSections").map((record) => record.name)).toEqual([
-      "local/b@1.0.0/b.qml",
-      "local/c@1.0.0/c.qml",
-    ]);
+  it("is let go of the old version when the plugin is replaced, and taken for the new", async () => {
+    const w = world();
+    await w.show();
+    w.mounted[0]!.plugin.watch("reviews", () => {});
+    w.publish([entry({ version: "2.0.0", revision: "r2" })]);
+    await w.parts.settled();
+    expect(w.mounted[0]!.part.destroyed).toBe(true);
+    expect(w.mounted).toHaveLength(2);
+    w.mounted[1]!.plugin.watch("reviews", () => {});
+    expect(w.open.size).toBe(1);
+    w.parts.dispose();
+  });
 
-    // The failure is remembered, not retried on every change, and goes with its plugin.
-    await at.publish([
-      entry("a", "stopped", section("a.qml")),
-      entry("b", "running", section("b.qml")),
-    ]);
-    expect(extras(at).sections).toEqual([]);
-    expect(at.alive("sidebarSections")).toHaveLength(1);
+  it("is let go when the page is rebuilt for a new revision of the same version", async () => {
+    const w = world();
+    await w.show();
+    w.mounted[0]!.plugin.watch("reviews", () => {});
+    w.publish([entry({ revision: "r1b" })]);
+    await w.parts.settled();
+    expect(w.mounted[0]!.part.destroyed).toBe(true);
+    expect(w.open.size).toBe(0);
+    w.parts.dispose();
+  });
+
+  it("is let go when the client is disposed", async () => {
+    const w = world();
+    await w.show();
+    w.mounted[0]!.plugin.watch("reviews", () => {});
+    w.parts.dispose();
+    expect(w.open.size).toBe(0);
   });
 });

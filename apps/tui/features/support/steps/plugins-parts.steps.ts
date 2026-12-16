@@ -17,7 +17,7 @@ import {
   type McPluginWorld,
 } from "../mcPluginWorld.ts";
 import { mc } from "../settingsWorld.ts";
-import { boot, findObject, pressKey, settle, snapshot } from "../world.ts";
+import { boot, findObject, pressKey, settle, snapshot, useClient } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 
 const PLUGIN = "code-review";
@@ -69,7 +69,7 @@ async function withReviewsPage(ctx: PartsWorld): Promise<void> {
   }
 }
 
-/** Link a second environment; it runs `code-review` at `version`. */
+/** A second machine joins the cluster; it runs `code-review` at `version`. */
 function linkSecond(ctx: PartsWorld, version: string): FakePlugin {
   const current = state(ctx);
   // The plugin is the same one: it adds its page on both.
@@ -77,12 +77,11 @@ function linkSecond(ctx: PartsWorld, version: string): FakePlugin {
   const second = fakePlugin(PLUGIN, { version, revision: `r-${version}` });
   addPage(second, "Reviews");
   current.environments.push({ ...SECOND, online: true, list: [second] });
-  mc(ctx).on("hal-c2.environmentLinks", () =>
-    current.environments.map((environment) => ({
-      environment: { environmentId: environment.id, label: environment.label },
-      online: environment.online,
-    })),
-  );
+  (ctx.fake ?? useClient(ctx)).cluster.members.push({
+    ...SECOND,
+    addresses: ["work:47730"],
+    connected: true,
+  });
   return second;
 }
 
@@ -507,4 +506,83 @@ step("that machine leaves the cluster", async (ctx: PartsWorld) => {
   world.environments = world.environments.filter((known) => known.id !== JOINED.id);
   ctx.fake!.emitCluster();
   await settle(ctx);
+});
+
+// --- Calls, topics and new versions -----------------------------------------------------------
+
+/** The followers of the Reviews topic on this machine's MC (the "" environment). */
+const reviewsTopic = (ctx: PartsWorld) =>
+  mc(ctx)
+    .topicWatchers()
+    .filter((key) => key === `/${PLUGIN}/reviews`);
+
+step(/^the "([^"]+)" page is shown$/, clickTab);
+
+step("the page asks {string} for its reviews", async (ctx: PartsWorld, id: string) => {
+  expect(id).toBe(PLUGIN);
+  shownPage(ctx).call("ask", undefined);
+  await settle(ctx);
+});
+
+step("the answer comes from the MC that runs {string}", (ctx: PartsWorld, id: string) => {
+  expect(id).toBe(PLUGIN);
+  // The fake MC answers with the environment that ran the call; this machine is "local".
+  expect(shownPage(ctx).get("answer")).toBe("local");
+});
+
+step(/^the "([^"]+)" page watches the "([^"]+)" topic$/, async (ctx: PartsWorld, title: string) => {
+  await clickTab(ctx, title);
+  expect(reviewsTopic(ctx)).toHaveLength(1);
+});
+
+step("{string} publishes a new list of reviews", async (ctx: PartsWorld, id: string) => {
+  expect(id).toBe(PLUGIN);
+  mc(ctx).emitPluginTopic("", id, "reviews", ["r1", "r2"]);
+  await settle(ctx);
+});
+
+step("the page shows the new list without reloading", async (ctx: PartsWorld) => {
+  const page = shownPage(ctx);
+  expect(page).toBe(ctx.builtPages!.get(tabsState(ctx).selected)!);
+  expect(objectText(page, "reviewsList")).toBe("Reviews: r1,r2");
+  expect(await snapshot(ctx)).toContain("Reviews: r1,r2");
+});
+
+step("another part of {string} watches the {string} topic", async (ctx: PartsWorld) => {
+  mc(ctx).emitPluginTopic("", PLUGIN, "reviews", ["r1"]);
+  shownPage(ctx).call("watchAgain");
+  await settle(ctx);
+});
+
+step("the other part is given the last list at once", (ctx: PartsWorld) => {
+  expect(shownPage(ctx).get("other")).toEqual(["r1"]);
+});
+
+step("the MC sends the {string} topic to the client once", (ctx: PartsWorld, topic: string) => {
+  expect(topic).toBe("reviews");
+  expect(reviewsTopic(ctx)).toHaveLength(1);
+});
+
+const NEW_VERSION = "2.0.0";
+
+step("the MC runs a new version of {string}", async (ctx: PartsWorld, id: string) => {
+  Object.assign(plugin(ctx, id), { version: NEW_VERSION, revision: `r-${NEW_VERSION}` });
+  mc(ctx).emitPlugins("");
+  await settle(ctx);
+});
+
+step("the page is loaded again from the new version", async (ctx: PartsWorld) => {
+  const [, kept] = [...ctx.builtPages!.entries()].at(-1)!;
+  const page = shownPage(ctx);
+  expect(page).not.toBe(kept);
+  expect(kept.isDestroyed).toBe(true);
+  expect(objectText(page, "reviewsVersion")).toBe(`Reviews v${NEW_VERSION}`);
+  expect(await snapshot(ctx)).toContain(`Reviews v${NEW_VERSION}`);
+});
+
+step("only the new version's UI parts are kept", (ctx: PartsWorld) => {
+  expect(tabsState(ctx).tabs.map((tab) => tab.key)).toEqual([`${PLUGIN}/reviews@${NEW_VERSION}`]);
+  expect(objectsNamed(ctx, "reviewsPage")).toHaveLength(1);
+  // The old page let go of its topic; the new one follows it.
+  expect(reviewsTopic(ctx)).toHaveLength(1);
 });

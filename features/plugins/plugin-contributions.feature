@@ -315,32 +315,32 @@ Feature: What plugins add to the clients
       When the thread list is shown
       Then the plugin's section is shown below the threads
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The UI part of an MC plugin can call its MC part
       Given the "Reviews" page is shown
       When the page asks "code-review" for its reviews
       Then the answer comes from the MC that runs "code-review"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A UI part follows the state its MC part publishes
       Given the "Reviews" page watches the "reviews" topic
       When "code-review" publishes a new list of reviews
       Then the page shows the new list without reloading
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: UI parts that watch the same topic share it
       Given the "Reviews" page watches the "reviews" topic
       When another part of "code-review" watches the "reviews" topic
       Then the other part is given the last list at once
       And the MC sends the "reviews" topic to the client once
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An updated plugin's UI parts replace the old ones
       Given the "Reviews" page is shown
       When the MC runs a new version of "code-review"
       Then the page is loaded again from the new version
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An updated plugin's old UI parts are not kept
       Given the "Reviews" page is shown
       When the MC runs a new version of "code-review"

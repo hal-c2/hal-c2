@@ -59,7 +59,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       else: World.put_client(ctx, "ops", Mc.connect(ctx.mc))
   end
 
-  defp prepare(ctx, id \\ "acme") do
+  defp prepare(ctx, id) do
     ctx = ops(ctx)
     {reply, ctx} = World.call(ctx, "server.prepareAcpRegistryAgent", %{"agentId" => id}, "ops")
     Map.put(ctx, :reply, reply)

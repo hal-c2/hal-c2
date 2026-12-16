@@ -72,10 +72,14 @@ Item {
     property string filter: ""
     property var reviews: null
     property string answer: ""
+    property var other: null
     flexDirection: "column"
 
     function ask(environment) {
         page.plugin.call("reviews", { state: "failed" }, (result, error) => { page.answer = error ? "error: " + error : result.from }, environment)
+    }
+    function watchAgain() {
+        page.plugin.watch("reviews", value => { page.other = value })
     }
     function open(threadId) {
         page.plugin.openThread(threadId)
@@ -86,6 +90,7 @@ Item {
 
     Text { objectName: "reviewsVersion"; text: "Reviews v${version}" }
     Text { objectName: "reviewsEnvironments"; text: page.plugin.environments.join(",") }
+    Text { objectName: "reviewsList"; text: page.reviews === null ? "No reviews yet" : "Reviews: " + page.reviews.join(",") }
     Text { objectName: "reviewsFilter"; text: page.filter === "" ? "All reviews" : "Only " + page.filter + " reviews" }
 }
 `;

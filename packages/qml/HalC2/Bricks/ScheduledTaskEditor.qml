@@ -340,6 +340,64 @@ Dialog {
                 onTextEdited: dialog.set("checkoutPath", text)
             }
 
+            // What a saved task ran lately and the runs it skipped, newest first.
+            Caption {
+                visible: dialog.editor?.editing ?? false
+                Layout.topMargin: 8
+                text: qsTr("Recent runs")
+            }
+            Caption {
+                objectName: "historyNote"
+                Layout.fillWidth: true
+                visible: (dialog.editor?.editing ?? false) && text.length > 0
+                text: dialog.editor?.history?.note ?? ""
+                wrapMode: Text.Wrap
+            }
+            Repeater {
+                model: dialog.editor?.history?.entries ?? []
+
+                delegate: ColumnLayout {
+                    id: run
+
+                    required property var modelData
+
+                    objectName: "run:" + modelData.id
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.space.sm
+
+                        Label {
+                            objectName: "runTitle"
+                            text: run.modelData.title
+                            color: Theme.palette.color("ink", "#e4e4e7")
+                            font.pixelSize: Theme.type.meta.size
+                        }
+                        Label {
+                            objectName: "runStatus"
+                            Layout.fillWidth: true
+                            text: run.modelData.status
+                            elide: Text.ElideRight
+                            color: run.modelData.failed ? Theme.palette.color("errorForeground", "#ef4444") : Theme.palette.color("inkTertiary", "#a1a1aa")
+                            font.pixelSize: Theme.type.meta.size
+                        }
+                        Caption {
+                            objectName: "runWhen"
+                            text: run.modelData.when
+                        }
+                    }
+                    Caption {
+                        objectName: "runDetail"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: run.modelData.detail
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 8

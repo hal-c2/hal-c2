@@ -16,7 +16,14 @@
 //! legacyInterval (the task runs more often than once a minute), scheduleLabel
 //! (the edited task's schedule, as its row says it), draft
 //! (below), projects [{id, title}], models [{key, label}], branches [{name,
-//! current, isDefault, isRemote}] with branchesTotal and branchesLoading}}.
+//! current, isDefault, isRemote}] with branchesTotal and branchesLoading,
+//! history (a saved task's recent runs and the runs it skipped, newest
+//! first, from scheduledTasks.listWebhookDeliveries): {note ("Loading…",
+//! "No runs yet.", why it could not load, or empty), entries [{id, title
+//! ("On schedule", "Run now", "Webhook", "Skipped"), status ("Succeeded",
+//! "Failed", "Running", or why it skipped: "Busy", "Filtered"...), failed,
+//! detail (the error, or the reason it skipped), when (local "YYYY-MM-DD
+//! HH:MM")}]}}}.
 //!
 //! A draft is {title, prompt, enabled, scheduleMode: fixed | interval | once
 //! | kept (a trigger with no form here, a webhook's: saved as it was read),
@@ -218,6 +225,44 @@ fn offers(entries: &[Json], selection: &Json) -> bool {
     false
 }
 
+/// One entry of a task's run log as the editor lists it (`history.entries`).
+pub fn run_entry(entry: &Json) -> Json {
+    let outcome = at(entry, "outcome");
+    let (title, status, detail) = if outcome == "accepted" {
+        let title = match at(entry, "trigger") {
+            "scheduled" => "On schedule",
+            "manual" => "Run now",
+            // An older MC logged only a webhook's runs, without a trigger.
+            _ => "Webhook",
+        };
+        let status = match at(entry, "status") {
+            "succeeded" => "Succeeded",
+            "failed" => "Failed",
+            _ => "Running",
+        };
+        (title, status, at(entry, "error"))
+    } else {
+        let status = match outcome {
+            "busy" => "Busy",
+            "filtered" => "Filtered",
+            "duplicate" => "Duplicate",
+            "paused" => "Paused",
+            "rejected" => "Rejected",
+            "rateLimited" => "Rate limited",
+            _ => "Turned away",
+        };
+        ("Skipped", status, at(entry, "detail"))
+    };
+    json!({
+        "id": at(entry, "id"),
+        "title": title,
+        "status": status,
+        "failed": outcome == "accepted" && at(entry, "status") == "failed",
+        "detail": detail,
+        "when": local_run_at(at(entry, "receivedAt")),
+    })
+}
+
 /// The badge for a task's last run; none before its first.
 fn last_run_label(status: &str) -> &'static str {
     match status {
@@ -257,6 +302,9 @@ struct Editor {
     branches: Vec<Json>,
     branches_total: i64,
     branches_loading: bool,
+    /// The edited task's run log, once it has loaded.
+    history: Option<Vec<Json>>,
+    history_error: String,
 }
 
 #[derive(Default)]
@@ -280,6 +328,8 @@ pub struct ScheduledTasks {
     editor_seq: u64,
     /// The latest branch listing asked for.
     branches_request: u64,
+    /// The latest run log asked for.
+    history_request: u64,
     /// The next moment a shown "Next run" label reads otherwise, while the
     /// section shows.
     turn: Option<crate::schedule::Schedule>,
@@ -299,6 +349,7 @@ impl Controller for ScheduledTasks {
             link: Link::default(),
             editor_seq: 0,
             branches_request: 0,
+            history_request: 0,
             turn: None,
         }
     }
@@ -491,6 +542,10 @@ impl ScheduledTasks {
             }
             "error" => listing.error = at(frame, "reason").to_owned(),
             _ => {}
+        }
+        // A change to the tasks may be a run of the one edited: its log moved on.
+        if at(frame, "t") == "scheduledTasks" && self.editor.environment_id == environment_id {
+            self.history(engine);
         }
         self.publish(engine);
     }
@@ -693,6 +748,45 @@ impl ScheduledTasks {
             ..Editor::default()
         };
         self.editor_seq += 1;
+        self.history(engine);
+    }
+
+    /// Fetches the edited task's run log; a new task has none.
+    fn history(&mut self, _engine: &Engine) {
+        let id = at(&self.editor.task, "id").to_owned();
+        if !self.editor.open || id.is_empty() {
+            return;
+        }
+        let environment_id = self.editor.environment_id.clone();
+        let seq = self.editor_seq;
+        self.history_request += 1;
+        let request = self.history_request;
+        let me = self.me.clone();
+        self.mc.call(
+            &environment_id,
+            "scheduledTasks.listWebhookDeliveries",
+            json!({"id": id}),
+            Box::new(move |engine: &Engine, result: Result<Json, McError>| {
+                me.run(engine, |c, engine| {
+                    if c.editor_seq != seq || c.history_request != request || !c.editor.open {
+                        return;
+                    }
+                    match result {
+                        Ok(list) => {
+                            c.editor.history = Some(
+                                list.get("deliveries")
+                                    .and_then(Json::as_array)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            );
+                            c.editor.history_error.clear();
+                        }
+                        Err(e) => c.editor.history_error = e.message,
+                    }
+                    c.publish(engine);
+                });
+            }),
+        );
     }
 
     fn fail(&self, engine: &Engine, title: &str, description: &str) {
@@ -1082,6 +1176,26 @@ impl ScheduledTasks {
         ));
     }
 
+    fn history_state(&self) -> Json {
+        let entries: Vec<Json> = self
+            .editor
+            .history
+            .iter()
+            .flatten()
+            .map(run_entry)
+            .collect();
+        let note = if !self.editor.history_error.is_empty() && self.editor.history.is_none() {
+            format!("Could not load recent runs: {}", self.editor.history_error)
+        } else if self.editor.history.is_none() {
+            "Loading…".to_owned()
+        } else if entries.is_empty() {
+            "No runs yet.".to_owned()
+        } else {
+            String::new()
+        };
+        json!({"note": note, "entries": entries})
+    }
+
     fn editor_state(&self, engine: &Engine, scope: &SettingsScope) -> Json {
         if !self.editor.open {
             return Json::Null;
@@ -1131,6 +1245,7 @@ impl ScheduledTasks {
             "branches": refs,
             "branchesTotal": self.editor.branches_total,
             "branchesLoading": self.editor.branches_loading,
+            "history": self.history_state(),
             "draft": self.editor.draft,
             "projects": self.projects(engine, environment_id),
             "models": self.models(engine, environment_id, at(&self.editor.draft, "modelKey")),
