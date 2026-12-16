@@ -14,8 +14,12 @@ type Menu = {
  * A kit whose MC answers `plugins.call` (`tracker` with the snapshot, the rest from
  * `answers`), and whose plugins list and `tracker` topic the test publishes.
  */
-function setup(tracker: unknown = {}, answers: Record<string, unknown> = {}) {
-  const calls: Array<{ method: string; input: unknown }> = [];
+function setup(
+  tracker: unknown = {},
+  answers: Record<string, unknown> = {},
+  machines: unknown[] = [{ id: "local", label: "This machine", local: true, online: true }],
+) {
+  const calls: Array<{ method: string; input: unknown; environment?: string }> = [];
   const menus: Menu[] = [];
   const statuses: Array<{ text: string; kind: string | undefined }> = [];
   const pending: Array<Promise<unknown>> = [];
@@ -26,8 +30,16 @@ function setup(tracker: unknown = {}, answers: Record<string, unknown> = {}) {
   let failWith: Error | null = null;
   const kit = {
     client: {
-      mcCall: async (_rpc: string, payload: { method: string; input: unknown }) => {
-        calls.push({ method: payload.method, input: payload.input });
+      mcCall: async (
+        _rpc: string,
+        payload: { method: string; input: unknown },
+        environment?: string,
+      ) => {
+        calls.push({
+          method: payload.method,
+          input: payload.input,
+          ...(environment === undefined ? {} : { environment }),
+        });
         if (failWith) throw failWith;
         return payload.method === "tracker" ? tracker : (answers[payload.method] ?? {});
       },
@@ -36,13 +48,19 @@ function setup(tracker: unknown = {}, answers: Record<string, unknown> = {}) {
         return () => {};
       },
       // Like the MC: the topic's last value at once, then each new one.
-      subscribePluginTopic: (id: string, name: string, onValue: (value: unknown) => void) => {
+      subscribePluginTopic: (
+        id: string,
+        name: string,
+        onValue: (value: unknown) => void,
+        _environment?: string,
+      ) => {
         expect([id, name]).toEqual(["issue-tracker", "tracker"]);
         topic.add(onValue);
         onValue(topicValue);
         return () => topic.delete(onValue);
       },
     },
+    machines: { read: async () => machines },
     menu: (spec: Menu) => menus.push(spec),
     textWidth: () => 40,
     status: (text: string, kind?: string) => statuses.push({ text, kind }),
@@ -145,6 +163,7 @@ describe("what the queue's menus send", () => {
     expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
       "Waiting for you: Follow up on acme/api#7",
       "acme/api#7 Crash on an empty cart",
+      "Prioritise acme/api",
     ]);
   });
 
@@ -321,6 +340,122 @@ describe("what the queue's menus send", () => {
     expect(world.watching()).toBe(1);
     world.feature.dispose?.();
     expect(world.watching()).toBe(0);
+  });
+});
+
+describe("the queue of a machine in the cluster", () => {
+  const snapshot = {
+    issues: [{ repository: "acme/api", number: 7, title: "Crash on an empty cart" }],
+  };
+  const cluster = [
+    { id: "local", label: "This machine", local: true, online: true },
+    { id: "env-b", label: "Build box", local: false, online: true },
+    { id: "env-c", label: "Laptop", local: false, online: false },
+  ];
+
+  it("lists the machines, and reads and acts on the one picked by its environment id", async () => {
+    const world = setup(snapshot, {}, cluster);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    const picker = world.menus.at(-1)!;
+    expect(picker.options.map((option) => option.label)).toEqual([
+      "This machine",
+      "Build box",
+      "Laptop",
+    ]);
+    picker.onChoose("env-b");
+    await world.settled();
+    expect(world.calls.at(-1)).toEqual({ method: "tracker", input: {}, environment: "env-b" });
+    const queue = world.menus.at(-1)!;
+    expect(queue.title).toBe("issue queue · Build box");
+    queue.onChoose("issue:acme/api#7");
+    world.menus.at(-1)!.onChoose("implement");
+    await world.settled();
+    expect(world.calls.at(-1)).toEqual({
+      method: "implement",
+      input: { repository: "acme/api", number: 7 },
+      environment: "env-b",
+    });
+  });
+
+  it("reads this machine's queue without an environment", async () => {
+    const world = setup(snapshot, {}, cluster);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    world.menus.at(-1)!.onChoose("local");
+    await world.settled();
+    expect(world.calls.at(-1)).toEqual({ method: "tracker", input: {} });
+  });
+
+  it("says an offline machine is offline instead of showing an empty queue", async () => {
+    const world = setup(snapshot, {}, cluster);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    const picker = world.menus.at(-1)!;
+    expect(picker.options.at(-1)).toMatchObject({ description: "offline" });
+    picker.onChoose("env-c");
+    await world.settled();
+    expect(world.calls).toEqual([]);
+    expect(world.statuses.at(-1)).toEqual({
+      text: "Laptop is offline; its issue queue cannot be read.",
+      kind: "error",
+    });
+  });
+
+  it("asks nothing of the user with one machine", async () => {
+    const world = setup(snapshot);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    expect(world.menus.at(-1)!.title).toBe("issue queue");
+  });
+});
+
+describe("prioritise and implement", () => {
+  const snapshot = {
+    issues: [
+      { repository: "acme/api", number: 7, title: "Crash" },
+      { repository: "acme/api", number: 8, title: "Slow" },
+      { repository: "acme/web", number: 1, title: "Typo" },
+    ],
+  };
+
+  it("prioritise starts the agent on a repository that has issues listed", async () => {
+    const world = setup(snapshot);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    const queue = world.menus.at(-1)!;
+    expect(
+      queue.options.filter((option) => option.value.startsWith("prioritise:")).map((o) => o.label),
+    ).toEqual(["Prioritise acme/api", "Prioritise acme/web"]);
+    queue.onChoose("prioritise:acme/web");
+    await world.settled();
+    expect(world.calls.at(-1)).toEqual({ method: "prioritise", input: { repository: "acme/web" } });
+    expect(world.statuses.at(-1)).toEqual({
+      text: "Asked to prioritise acme/web; the queue shows how it goes.",
+      kind: "info",
+    });
+  });
+
+  it("implement starts the agent on the issue and says when the plugin refuses", async () => {
+    const world = setup(snapshot);
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    world.menus.at(-1)!.onChoose("issue:acme/api#8");
+    const issue = world.menus.at(-1)!;
+    issue.onChoose("implement");
+    await world.settled();
+    expect(world.calls.at(-1)).toEqual({
+      method: "implement",
+      input: { repository: "acme/api", number: 8 },
+    });
+    expect(world.statuses.at(-1)?.kind).toBe("info");
+    world.fail(new Error("add a checkout of acme/api as a project"));
+    issue.onChoose("implement");
+    await world.settled();
+    expect(world.statuses.at(-1)).toEqual({
+      text: "Could not implement: add a checkout of acme/api as a project",
+      kind: "error",
+    });
   });
 });
 
