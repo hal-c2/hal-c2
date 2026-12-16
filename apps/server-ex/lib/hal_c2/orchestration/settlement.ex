@@ -307,7 +307,9 @@ defmodule HalC2.Orchestration.Settlement do
   When a thread settles, as an ISO time, or nil (`resolveAutoSettlementAt`), by `rules`
   (`%{on_merge, after_days, keep}`, see `resolved/2`). `pull_request`
   (`%{"state", "mergedAt", "closedAt"}`) stands in for a thread without visible links;
-  linked threads decide from their snapshots. A link not synced yet holds the thread; an
+  linked threads decide from their snapshots. A link not synced yet, or merged or closed
+  with no time from its host yet (`HalC2.Projection.PullRequests.untimed?/1`), holds the
+  thread, so no other link's time and no inactivity settles it first; an
   open one holds back settling on a merge or close, and inactivity too while the user
   keeps threads with a pull request (`sidebarAutoSettleKeepPullRequests`, upstream #24617).
   """
@@ -315,7 +317,7 @@ defmodule HalC2.Orchestration.Settlement do
     visible = Links.visible(row["pullRequests"] || [])
     links = Enum.reject(visible, &record?/1)
 
-    if Enum.any?(links, &(&1["snapshot"] == nil)) do
+    if Enum.any?(links, &(&1["snapshot"] == nil or Links.untimed?(&1["snapshot"]))) do
       nil
     else
       pull_request =

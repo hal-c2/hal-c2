@@ -355,7 +355,10 @@ defmodule HalC2.PullRequests.Sync do
       Enum.any?(live, &(&1["state"] == "open")) ->
         true
 
-      Enum.any?(live, &((&1["state"] == "closed" and not long_closed?(&1, now)) or untimed?(&1))) ->
+      Enum.any?(
+        live,
+        &((&1["state"] == "closed" and not long_closed?(&1, now)) or Links.untimed?(&1))
+      ) ->
         last == nil or now - last >= @slow_interval
 
       true ->
@@ -371,10 +374,6 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   defp long_closed?(_snapshot, _now), do: false
-
-  # A merge the host has not timed yet (Bitbucket, upstream #19937) is read again until
-  # it is, since settling judges a merge by its time.
-  defp untimed?(snapshot), do: snapshot["state"] == "merged" and snapshot["mergedAt"] == nil
 
   defp sync_group({state, linked}, key, ref, entries, fields, now) do
     needs_stack? =

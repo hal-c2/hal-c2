@@ -121,11 +121,12 @@ defmodule HalC2.Projection.PullRequests do
 
   @doc """
   The links a sidebar row carries: every unfinished one, and the #{@finished_kept}
-  finished (merged or closed) ones that most recently were linked or finished, but no
+  finished (merged or closed, with the time the host recorded) ones that most recently were linked or finished, but no
   finished tombstone. The thread itself keeps every link; a row is broadcast on every
   change, so it stays bounded however many pull requests a thread finishes. Unfinished
   links stay unbounded: they are the ones a thread acts on, and stack syncing reads their
-  tombstones from the row. Returns the links in their order and how many were left out.
+  tombstones from the row. A merge or close the host has not timed yet (`untimed?/1`) is
+  unfinished here: `HalC2.PullRequests.Sync` reads it again from the row until it is. Returns the links in their order and how many were left out.
   """
   @spec for_row(term) :: {[map], non_neg_integer}
   # `links` are the stored ones (`stored/1`), which can be malformed: not a list, or a
@@ -162,7 +163,26 @@ defmodule HalC2.Projection.PullRequests do
     {row, length(links) - length(row)}
   end
 
-  defp finished?(link), do: get(get(link, "snapshot") || %{}, "state") in ["merged", "closed"]
+  defp finished?(link) do
+    snapshot = get(link, "snapshot") || %{}
+    get(snapshot, "state") in ["merged", "closed"] and not untimed?(snapshot)
+  end
+
+  @doc """
+  Whether a link's host `snapshot` says it merged or closed but not when: a merge
+  Bitbucket has not timed yet (upstream #19937). Such a link is read again until the time
+  arrives, and holds its thread from settling (`HalC2.Orchestration.Settlement`).
+  """
+  @spec untimed?(map | nil) :: boolean
+  def untimed?(nil), do: false
+
+  def untimed?(snapshot) do
+    case get(snapshot, "state") do
+      "merged" -> get(snapshot, "mergedAt") == nil
+      "closed" -> get(snapshot, "closedAt") == nil
+      _ -> false
+    end
+  end
 
   # ISO timestamps sort as strings; the later of when it was linked and when it finished.
   defp recency(link) do

@@ -572,6 +572,46 @@ defmodule HalC2.PullRequestSyncTest do
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
   end
 
+  # A merge the host has not timed yet (Bitbucket, upstream #19937) is not finished: the
+  # row keeps it however many pull requests the thread finished after it, so the periodic
+  # sweep, which reads only what rows carry, reads it until the time arrives.
+  test "a merge with no time yet is read by the periodic sweep, though its thread finished many after it",
+       %{dir: dir} do
+    id = thread!("t-untimed")
+    {:ok, _} = link(id, 1, "manual")
+    {:ok, _} = sync_link(id, 1, %{"state" => "merged", "title" => "PR 1"}, nil)
+
+    for n <- 2..22 do
+      {:ok, _} = link(id, n, "manual")
+      closed = %{"state" => "closed", "title" => "PR #{n}", "closedAt" => "2026-03-01T00:00:00Z"}
+      {:ok, _} = sync_link(id, n, closed, nil)
+    end
+
+    await_row(id, &(&1["pullRequestsOmitted"] == 1))
+    rules!(dir, [stack_rule(404)])
+    test_pid = self()
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      send(test_pid, {:read, Enum.map(refs, & &1["number"])})
+
+      for %{"number" => 1} = ref <- refs,
+          into: %{},
+          do:
+            {ref, %{"state" => "merged", "title" => "PR 1", "mergedAt" => "2026-03-02T00:00:00Z"}}
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    start_supervised!({Sync, interval: nil})
+
+    :ok = Sync.sweep()
+    assert_received {:read, [1]}
+
+    assert %{"snapshot" => %{"state" => "merged", "mergedAt" => at}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert at != nil
+  end
+
   # hal-c2#2581: the row counts an unreadable link as left out, and reading the
   # thread's every link raised in Sync.
   test "a thread with an unreadable link still syncs the links its row carries", %{dir: dir} do
