@@ -1006,7 +1006,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   # --- GitHub's own numbers, from the headers `gh api --include` shows -----------------
 
   # Puts `status` and `headers` ahead of the answer to every GraphQL read.
-  defp head(context, status, headers \\ %{}) do
+  defp head(context, status, headers) do
     World.cli_rules(context, %{
       "args" => ["api graphql"],
       "head" => %{"status" => status, "headers" => headers}
@@ -1182,7 +1182,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
   # --- GitHub's own review decision, search text and continuations ----------------
 
-  defp shop_rule(context, pulls, extra \\ %{}) do
+  defp shop_rule(context, pulls, extra) do
     World.cli_rules(
       context,
       Map.merge(

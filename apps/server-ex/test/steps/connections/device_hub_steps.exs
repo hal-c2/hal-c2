@@ -1146,7 +1146,10 @@ defmodule HalC2.Steps.Connections.DeviceHub do
         else: {"networkEnabled", {~r"^adb shell svc data enable$", adb_get("global wifi_on")}}
 
     context
-    |> Map.put(:change, Tuple.append(change, &(&1["settings"][setting] == true)))
+    |> Map.put(
+      :change,
+      Tuple.insert_at(change, tuple_size(change), &(&1["settings"][setting] == true))
+    )
     |> action(platform, %{"type" => "setToggle", "setting" => setting, "value" => true})
   end
 
