@@ -3022,6 +3022,7 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   end
 
   defp ensure_file(%{thread_file: _} = context, _name), do: context
+  defp ensure_file(context, name), do: context |> furnish("Alpha") |> export("Alpha", name)
 
   defp imported_id(context),
     do: (context[:legacy] || %{})[:id] || World.thread_id(context, "Alpha")
@@ -3041,8 +3042,6 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
 
     %{refs: refs, sessions: Enum.sort(sessions)}
   end
-
-  defp ensure_file(context, name), do: context |> furnish("Alpha") |> export("Alpha", name)
 
   defp import_file(context, machine, opts) do
     result =

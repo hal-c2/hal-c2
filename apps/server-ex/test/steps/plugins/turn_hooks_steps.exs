@@ -41,15 +41,17 @@ defmodule HalC2.Steps.Plugins.TurnHooks do
     install(context, ["runs:shape"])
   end
 
-  for {how, shape} <- [
-        {"raises", :raise},
-        {"dies with a process it linked", :linked_exit},
-        {"answers with what is not JSON", :not_json}
-      ] do
-    step "a plugin that #{how} when asked to shape a run", context do
-      World.put_app_env(:turn_probe_shape, unquote(shape))
-      install(context, ["runs:shape"])
-    end
+  step ~r/^a plugin that (raises|dies with a process it linked|answers with what is not JSON) when asked to shape a run$/,
+       %{args: [how]} = context do
+    shape =
+      case how do
+        "raises" -> :raise
+        "dies with a process it linked" -> :linked_exit
+        "answers with what is not JSON" -> :not_json
+      end
+
+    World.put_app_env(:turn_probe_shape, shape)
+    install(context, ["runs:shape"])
   end
 
   step "a plugin on turns granted {string}", %{args: [permission]} = context do

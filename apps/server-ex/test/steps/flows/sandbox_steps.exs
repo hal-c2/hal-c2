@@ -134,7 +134,7 @@ defmodule HalC2.Steps.Flows.Sandbox do
     context
   end
 
-  defp run(context, type, inputs, config \\ %{}, timeout \\ 5_000) do
+  defp run(context, type, inputs, config, timeout \\ 5_000) do
     Map.put(
       context,
       :result,

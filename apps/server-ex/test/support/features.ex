@@ -230,22 +230,17 @@ defmodule HalC2.Test.Features do
 end
 
 defmodule Mix.Tasks.Features.Compile do
-  @shortdoc "Compiles every MC step and support file, failing on a new warning"
+  @shortdoc "Compiles every MC step and support file, failing on a warning"
   @moduledoc """
   `mix features.compile` compiles `test/steps/**` as `mix features` loads it, without
-  running a scenario, and fails on a compiler warning that
-  `test/steps/compile_warnings_baseline.txt` does not list. The step files are scripts
+  running a scenario, and fails on any compiler warning. The step files are scripts
   (`.exs`), so `mix compile --warnings-as-errors` never sees them: a call to a removed
   function in one surfaced only when a scenario ran that step (#2691).
 
-  The baseline holds the warnings the steps had when the gate arrived, one per line as
-  `file: message`; it only shrinks. A listed warning that is gone fails the check too, so
-  the line is removed with it. A call into a plugin module (`HalC2Plugins.*`) is not a
-  warning: scenarios load those at run time. Runs in the test environment; starts nothing.
+  A call into a plugin module (`HalC2Plugins.*`) is not a warning: scenarios load those at
+  run time. Runs in the test environment; starts nothing.
   """
   use Mix.Task
-
-  @baseline "test/steps/compile_warnings_baseline.txt"
 
   @impl true
   def run(_args) do
@@ -280,59 +275,18 @@ defmodule Mix.Tasks.Features.Compile do
   end
 
   defp check(files, diagnostics) do
-    # Counted, not a set: two warnings that differ only in their line numbers share a
-    # key, and a third one like them is still new.
-    found =
-      diagnostics
-      |> Enum.reject(&plugin_module?/1)
-      |> Enum.map(&key/1)
-      |> Enum.frequencies()
+    warnings = Enum.reject(diagnostics, &plugin_module?/1)
 
-    baseline =
-      @baseline
-      |> File.read!()
-      |> String.split("\n", trim: true)
-      |> Enum.reject(&String.starts_with?(&1, "#"))
-      |> Enum.frequencies()
+    Enum.each(warnings, fn %{file: file, message: message} ->
+      Mix.shell().error("warning: #{Path.relative_to_cwd(to_string(file))}: #{message}")
+    end)
 
-    new = surplus(found, baseline)
-    fixed = surplus(baseline, found)
-
-    Enum.each(new, &Mix.shell().error("new warning: #{&1}"))
-    Enum.each(fixed, &Mix.shell().error("no longer warns, remove it from #{@baseline}: #{&1}"))
-
-    if new == [] and fixed == [],
-      do: Mix.shell().info("#{length(files)} step and support files compile with no new warning"),
-      else: Mix.raise("#{length(new)} new warning(s), #{length(fixed)} fixed in the step files")
-  end
-
-  @doc false
-  # Each key `a` holds more often than `b`, once per extra occurrence, sorted.
-  def surplus(a, b) do
-    a
-    |> Enum.flat_map(fn {key, n} -> List.duplicate(key, max(n - Map.get(b, key, 0), 0)) end)
-    |> Enum.sort()
+    if warnings == [],
+      do: Mix.shell().info("#{length(files)} step and support files compile with no warning"),
+      else: Mix.raise("#{length(warnings)} warning(s) in the step files")
   end
 
   # Plugin modules compile when a scenario installs the plugin, not with the steps.
   defp plugin_module?(%{message: message}),
     do: message =~ ~r/module HalC2Plugins\.[\w.]+ is not available/
-
-  @doc false
-  # The whole warning on one line, without the line numbers and step names that move
-  # with every edit above it. Every line is kept, since a header such as "the following
-  # conditional expression:" is shared and only the code after it tells two apart.
-  def key(%{file: file, message: message}) do
-    text =
-      message
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 in ["", "│", "┃"]))
-      |> Enum.join(" ⏎ ")
-
-    text = Regex.replace(~r/\.exs:\d+(:\d+)?/, text, ".exs")
-    text = Regex.replace(~r/\bstep_\d+\b/, text, "step_N")
-    text = Regex.replace(~r/\bline \d+\b/, text, "line N")
-    "#{Path.relative_to_cwd(to_string(file))}: #{text}"
-  end
 end

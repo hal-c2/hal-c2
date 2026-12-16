@@ -274,11 +274,8 @@ defmodule HalC2.Steps.Platform.StorageLayout do
 
   # `the user runs "hal-c2 pair"` is the shared step in common_steps.exs
   # (`HalC2.Test.Storage.pair/1`).
-  # The command's lines, whether the step collected one string or one entry per line.
-  defp pair_lines(output) when is_list(output),
-    do: Enum.flat_map(output, &String.split(&1, "\n"))
-
-  defp pair_lines(output), do: output
+  # The command's lines, one entry per line of output.
+  defp pair_lines(output), do: Enum.flat_map(output, &String.split(&1, "\n"))
 
   step "it prints a pairing link for that server", context do
     [link, _expires] = pair_lines(context.pair_output)

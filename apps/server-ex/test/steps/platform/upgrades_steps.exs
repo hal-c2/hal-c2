@@ -1774,7 +1774,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     do: :gen_tcp.send(socket, body)
 
   defp send_slowly(socket, body, size, ms) do
-    <<chunk::binary-size(size), rest::binary>> = body
+    <<chunk::binary-size(^size), rest::binary>> = body
     :gen_tcp.send(socket, chunk)
     # The release location is slow, not the test: the download is what waits on it.
     Process.sleep(ms)

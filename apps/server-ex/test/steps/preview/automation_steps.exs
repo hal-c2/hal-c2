@@ -1939,7 +1939,7 @@ defmodule HalC2.Steps.Preview.Automation do
 
   # Starts an action and returns once its request reached a desktop, unanswered
   # (`context.held`), with the call still waiting (`context.task`).
-  defp hold(context, action, extra \\ %{}) do
+  defp hold(context, action, extra) do
     {tool, args, operation} = Map.fetch!(@actions, action)
     context = default_desktop(context)
     scope = caller(context)

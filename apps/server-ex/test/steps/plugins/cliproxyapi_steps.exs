@@ -991,7 +991,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  defp call(context, method, input \\ %{}) do
+  defp call(context, method, input) do
     World.call(context, "plugins.call", %{"id" => @id, "method" => method, "input" => input})
   end
 

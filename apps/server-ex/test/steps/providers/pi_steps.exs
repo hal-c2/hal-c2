@@ -1616,10 +1616,8 @@ defmodule HalC2.Steps.Providers.Pi do
           flunk("the Pi read never started")
 
         true ->
-          receive do
-          after
-            10 -> :ok
-          end && await.(await)
+          Process.sleep(10)
+          await.(await)
       end
     end
 
@@ -2547,7 +2545,7 @@ defmodule HalC2.Steps.Providers.Pi do
 
   # --- retries, compactions, failures ---
 
-  defp event_thread(context, steps, prompt \\ "do the thing", await \\ "completed") do
+  defp event_thread(context, steps, prompt \\ "do the thing", await) do
     turns = [%{"match" => prompt, "steps" => steps}]
     context = context |> with_turns(turns) |> FakeAcp.thread()
 
@@ -4064,10 +4062,8 @@ defmodule HalC2.Steps.Providers.Pi do
           flunk("Pi (pid #{alive}) is still running")
 
         true ->
-          receive do
-          after
-            50 -> :ok
-          end && await.(await)
+          Process.sleep(50)
+          await.(await)
       end
     end
 
