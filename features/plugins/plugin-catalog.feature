@@ -183,14 +183,14 @@ Feature: Plugin catalog
 
   Rule: A plugin is installed on an MC from a zip of its package
 
-    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: A plugin is installed from a zip file
       Given a zip file of the package "gitea"
       When the user installs it on an environment
       Then "gitea" is listed on that environment as disabled
       And turning it on asks for its permissions like any plugin
 
-    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: A plugin is installed from the address of its zip
       Given the package "gitea" is served as a zip at an address
       When the user installs that address on an environment

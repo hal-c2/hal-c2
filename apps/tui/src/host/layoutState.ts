@@ -41,6 +41,8 @@ export type TuiMode =
   | "sectionConfirm"
   // Spaces and their pages (`spaceState.ts`).
   | "space"
+  // A plugin page's tab is shown in place of the threads (`pluginParts.ts`).
+  | "pluginPage"
   // The prompt writes to the open Space page (`spaceState.ts`).
   | "pagePrompt"
   // The file viewer's editor has the keys (`filesState.ts`).

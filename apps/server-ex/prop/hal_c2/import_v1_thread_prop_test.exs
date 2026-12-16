@@ -119,7 +119,15 @@ defmodule HalC2.ImportV1ThreadPropTest do
          link <- oneof([pr_link(), pr_link(), "broken", nil]),
          do: {"thread.pull-request-linked", %{"link" => link}}
        )},
-      {1, let(link <- pr_link(), do: {"thread.pull-request-unlinked", link})},
+      {1,
+       let(link <- oneof([pr_link(), damaged_link()]), do: {"thread.pull-request-unlinked", link})},
+      {1,
+       let(
+         [link <- oneof([pr_link(), damaged_link()]), state <- oneof(["open", "merged"])],
+         do:
+           {"thread.pull-request-synced",
+            Map.merge(link, %{"snapshot" => %{"state" => state}, "stack" => nil})}
+       )},
       {1, exactly({"thread.deleted", %{"deletedAt" => "2026-09-01T00:00:00Z"}})},
       {1,
        exactly({"thread.pinned", %{"pinnedAt" => "2026-09-01T00:00:00Z", "pinOrderKey" => " "}})},
@@ -137,7 +145,15 @@ defmodule HalC2.ImportV1ThreadPropTest do
         oneof([nil, 5, %{"instanceId" => "claudeAgent", "model" => "opus"}, %{"instanceId" => 1}]),
       branch <- oneof(["main", " ", ""]),
       order <- oneof(["a0", "", nil]),
-      linked <- oneof([nil, legacy_link(7), legacy_link(8), %{"url" => "nope"}, "broken"])
+      linked <-
+        oneof([
+          nil,
+          legacy_link(7),
+          legacy_link(8),
+          Map.delete(legacy_link(7), "repository"),
+          %{"url" => "nope"},
+          "broken"
+        ])
     ] do
       %{
         "title" => title,
@@ -206,6 +222,15 @@ defmodule HalC2.ImportV1ThreadPropTest do
         "snapshot" => nil,
         "stack" => nil
       }
+    end
+  end
+
+  # hal-c2#2795: an earlier install's event for a link with no repository.
+  defp damaged_link do
+    let [link <- pr_link(), how <- oneof([:missing, nil, 7])] do
+      if how == :missing,
+        do: Map.delete(link, "repository"),
+        else: Map.put(link, "repository", how)
     end
   end
 

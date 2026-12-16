@@ -149,9 +149,12 @@ plugins you would consider running.
 What a running plugin adds reaches every app connected to that machine:
 
 - **Pages** are tabs next to **Threads** at the top of the window. Switch with a
-  click or **Ctrl+Alt+]** and **Ctrl+Alt+[** (**⌘⌥]** and **⌘⌥[** on macOS). A
-  plugin on several machines has one tab, or one per version when they run
-  different versions, each named with its machines.
+  click, the command palette or **Ctrl+Alt+]** and **Ctrl+Alt+[** (**⌘⌥]** and
+  **⌘⌥[** on macOS; **Ctrl+PgDn** and **Ctrl+PgUp** in the terminal client, where
+  **Esc** also goes back to the threads). A plugin on several machines has one
+  tab, or one per version when they run different versions, each named with its
+  machines. The terminal client draws a page written with plain QtQuick types; a
+  page that needs the desktop's own components says so in its tab.
 - **Threads it starts** carry its mark in the thread list and its header above
   the conversation. A plugin can keep its threads out of the list and show them
   on its page instead. They stay on their machine while the plugin runs there.

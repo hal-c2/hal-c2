@@ -867,7 +867,7 @@ defmodule HalC2.Store do
     # exit `:shutdown` having written nothing, which `write/3` makes again.
     Process.flag(:trap_exit, true)
     # First, so a reader that finds this store by name finds its path too.
-    :persistent_term.put(path_key(self()), path)
+    HalC2.PersistentTerm.put(path_key(self()), path)
     File.mkdir_p!(Path.dirname(path))
     {:ok, db} = Sqlite3.open(path)
 
@@ -1005,7 +1005,7 @@ defmodule HalC2.Store do
     {:ok, stmt} = Sqlite3.prepare(db, "SELECT value FROM meta WHERE key = 'store_id'")
     {:row, [id]} = Sqlite3.step(db, stmt)
     :ok = Sqlite3.release(db, stmt)
-    :persistent_term.put({:id, path_key(self())}, id)
+    HalC2.PersistentTerm.put({:id, path_key(self())}, id)
     id
   end
 

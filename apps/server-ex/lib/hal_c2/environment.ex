@@ -493,7 +493,7 @@ defmodule HalC2.Environment do
               id
           end
 
-        :persistent_term.put({__MODULE__, :id}, id)
+        HalC2.PersistentTerm.put({__MODULE__, :id}, id)
         id
 
       id ->

@@ -369,6 +369,14 @@ MenuBar {
             text: qsTr("Stop")
             command: "thread.stop"
         }
+        CommandItem {
+            text: qsTr("Force Stop")
+            command: "thread.forceStop"
+        }
+        CommandItem {
+            text: qsTr("Resume")
+            command: "thread.resume"
+        }
         Repeater {
             model: bar.scripts
 

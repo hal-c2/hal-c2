@@ -463,8 +463,9 @@ defmodule HalC2.PullRequests.Discovery do
 
   defp kept_candidate(_row, _found), do: nil
 
+  # A legacy link no reader can read (`Links.legacy_link/1`) is kept, not replaced.
   defp replaced_candidate(row, %{"state" => "open"} = found) do
-    if (row["pullRequests"] || []) == [] and row["linkedPullRequest"] != nil and
+    if (row["pullRequests"] || []) == [] and Links.legacy_link(row["linkedPullRequest"]) != nil and
          not same?(row["linkedPullRequest"], reference(found)),
        do: row["linkedPullRequest"]
   end
@@ -600,8 +601,12 @@ defmodule HalC2.PullRequests.Discovery do
   defp same?(left, right),
     do:
       left["projectId"] == right["projectId"] and
-        String.downcase(left["repository"]) == String.downcase(right["repository"]) and
+        downcase(left["repository"]) == downcase(right["repository"]) and
         left["number"] == right["number"] and left["url"] == right["url"]
+
+  # A legacy link's repository can be missing: such a link is no other.
+  defp downcase(repository) when is_binary(repository), do: String.downcase(repository)
+  defp downcase(repository), do: repository
 
   # The rows still undecided are kept in the store: a settled one is otherwise not looked
   # at again after a restart until it changes.

@@ -133,7 +133,7 @@ defmodule HalC2.ModelManifest do
   end
 
   defp put(manifest) do
-    :persistent_term.put(@key, manifest)
+    HalC2.PersistentTerm.put(@key, manifest)
     manifest
   end
 

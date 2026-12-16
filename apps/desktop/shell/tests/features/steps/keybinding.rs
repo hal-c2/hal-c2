@@ -878,6 +878,10 @@ pub fn register(steps: &mut Steps) {
 
     // Pressing keys.
     steps.step("the user presses ([^ ]+)(?: again)?", |world, c, _| {
+        // Stop of a turn the run steps started (run_stop.rs).
+        if &c[0] == "Stop" && super::run_stop::run_stop_chooses(world, "Stop")? {
+            return Ok(());
+        }
         // A feature may quote the chord.
         press(world, &c[0].replace('"', ""))
     });

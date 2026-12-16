@@ -15,6 +15,8 @@ import { KEYMAP_LAYERS } from "../../../src/keymap.ts";
 import { step } from "../../steps.ts";
 import { shell } from "../fakeClient.ts";
 import { rebindingByName, unbindingByName } from "../keyNames.ts";
+import { hasMcPlugins, openPluginPage } from "../mcPluginWorld.ts";
+import { chooseRow } from "../settingsWorld.ts";
 import {
   configDir,
   expectProblem,
@@ -436,9 +438,15 @@ step("a new thread is started", (ctx: KeymapWorld) => {
   expect(actions(ctx)).toContain("thread.new");
 });
 
-// A plugin keymap by its name; otherwise a plugin, turned off on the plugins page
-// (plugins/ui-plugins.feature).
+// A plugin keymap by its name; an MC's plugin, turned off on its page
+// (plugins/plugin-contributions.feature); otherwise the client's own plugin, turned off on
+// the plugins page (plugins/ui-plugins.feature).
 step("the user disables {string}", async (ctx: KeymapWorld, name: string) => {
+  if (hasMcPlugins(ctx)) {
+    await openPluginPage(ctx, name);
+    await chooseRow(ctx, "Turn off");
+    return;
+  }
   if (!ctx.keymaps?.[name] && !ctx.rawPlugins?.has(`${name}.qml`)) {
     await togglePlugin(ctx, name, "enabled");
     return;

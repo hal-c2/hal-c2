@@ -36,7 +36,7 @@ defmodule HalC2.HomeLock do
       {:ok, db} ->
         # Held for the life of the node: the term keeps the connection from being
         # collected, and with it the lock.
-        :persistent_term.put({__MODULE__, path}, db)
+        HalC2.PersistentTerm.put({__MODULE__, path}, db)
         :ok
 
       :held when wait ->
@@ -96,7 +96,7 @@ defmodule HalC2.HomeLock do
 
     case try_lock(path) do
       {:ok, db} ->
-        :persistent_term.put({__MODULE__, path}, db)
+        HalC2.PersistentTerm.put({__MODULE__, path}, db)
         :ok
 
       :held ->

@@ -195,6 +195,10 @@ export interface InterruptThreadTurnInput extends ThreadCommandInput {
   readonly turnId?: string;
 }
 
+export interface ForceStopThreadRunInput extends ThreadCommandInput {
+  readonly runId: RunId;
+}
+
 export interface RespondToThreadApprovalInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly decision: ProviderApprovalDecision;
@@ -829,6 +833,21 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
   });
 });
 
+/**
+ * Force stop a run whose agent did not answer the user's Stop (`run.force-stop`): the MC
+ * kills the thread's own agent and ends the run. A user action only.
+ */
+export const forceStopThreadRun = Effect.fn("EnvironmentCommands.forceStopThreadRun")(function* (
+  input: ForceStopThreadRunInput,
+) {
+  return yield* dispatch({
+    type: "run.force-stop",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    runId: input.runId,
+  });
+});
+
 export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToThreadApproval")(
   function* (input: RespondToThreadApprovalInput) {
     return yield* dispatch({
@@ -959,6 +978,33 @@ export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(
     sourceThreadId: input.sourceThreadId,
     targetThreadId: input.targetThreadId,
     sourcePoint: { type: "run", runId: input.runId },
+  });
+});
+
+export interface ResumeThreadRunInput extends ThreadCommandInput {
+  /** The stopped run to continue. */
+  readonly runId: RunId;
+  readonly messageId: MessageId;
+}
+
+/**
+ * Resume a stopped run (`message.dispatch` with `manualContinuationOfRunId`): the MC
+ * sends the run's unsent request again, or refuses with why it cannot.
+ */
+export const resumeThreadRun = Effect.fn("EnvironmentCommands.resumeThreadRun")(function* (
+  input: ResumeThreadRunInput,
+) {
+  return yield* dispatch({
+    type: "message.dispatch",
+    commandId: yield* allocateCommandId(input),
+    createdBy: "user",
+    creationSource: input.creationSource ?? "web",
+    threadId: input.threadId,
+    messageId: input.messageId,
+    text: "",
+    attachments: [],
+    manualContinuationOfRunId: input.runId,
+    dispatchMode: { type: "start_immediately" },
   });
 });
 

@@ -90,6 +90,7 @@ import {
   type PreviewAutomationHost,
   type McSettingsDocument,
   type OrchestrationV2ShellStreamItem,
+  type PluginEntry,
   type StoreSpaceStatus,
 } from "@hal-c2/contracts";
 import {
@@ -592,6 +593,16 @@ export function makeV3Session(input: {
     const subscribeStoreSpace = () =>
       shapeStream(socket, { type: "storeSpace", mc }, (frame) =>
         frame.t === "storeSpace" ? [(frame.status ?? null) as StoreSpaceStatus | null] : [],
+      );
+
+    // The MC's plugins, and what one publishes on a topic (a plugin's UI parts).
+    const subscribePlugins = () =>
+      shapeStream(socket, { type: "plugins", mc }, (frame) =>
+        frame.t === "plugins" ? [(frame.plugins ?? []) as ReadonlyArray<PluginEntry>] : [],
+      );
+    const subscribePluginTopic = (id: string, topic: string) =>
+      shapeStream(socket, { type: "plugin", mc, id, topic }, (frame) =>
+        frame.t === "plugin" ? [frame.value ?? null] : [],
       );
 
     // Asks the MC for the turns before the open thread's window. They arrive as
@@ -1720,6 +1731,8 @@ export function makeV3Session(input: {
       mcMembers,
       subscribeStream,
       subscribeStoreSpace,
+      subscribePlugins,
+      subscribePluginTopic,
     } satisfies RpcSession;
   });
 }

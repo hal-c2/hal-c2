@@ -687,6 +687,14 @@ defmodule HalC2.Attachments do
   defp bounded?(node),
     do: is_map_key(node, "bounds") or Enum.any?(node["children"] || [], &bounded?/1)
 
+  @doc "Whether an image among a turn's `attachments` has no file this MC can read."
+  def unreadable?(attachments) do
+    Enum.any?(attachments || [], fn
+      %{type: "image", path: path} -> not (is_binary(path) and File.regular?(path))
+      _ -> false
+    end)
+  end
+
   @doc "The images a model takes inline: `{mime_type, base64}` for each."
   def native_images(attachments) do
     for %{type: "image", mime_type: mime, path: path} <- attachments,
@@ -703,7 +711,7 @@ defmodule HalC2.Attachments do
     now = System.os_time(:second)
 
     if now - :persistent_term.get({__MODULE__, :swept}, 0) > 900 do
-      :persistent_term.put({__MODULE__, :swept}, now)
+      HalC2.PersistentTerm.put({__MODULE__, :swept}, now)
 
       for file <- Path.wildcard(Path.join(dir(), "pending-*")),
           {:ok, %File.Stat{mtime: mtime}} <- [File.stat(file, time: :posix)],
@@ -1387,7 +1395,7 @@ defmodule HalC2.Attachments do
         path = Path.join([HalC2.Paths.data_dir(), "secrets", "asset-signing-key"])
 
         with {:ok, key} <- read_or_create_key(path) do
-          :persistent_term.put({__MODULE__, :secret}, key)
+          HalC2.PersistentTerm.put({__MODULE__, :secret}, key)
           {:ok, key}
         end
 

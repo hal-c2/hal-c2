@@ -45,7 +45,7 @@ defmodule HalC2.Environment.Machine do
     case :persistent_term.get(__MODULE__, :unknown) do
       :unknown ->
         kind = detect()
-        :persistent_term.put(__MODULE__, kind)
+        HalC2.PersistentTerm.put(__MODULE__, kind)
         kind
 
       kind ->
@@ -62,7 +62,7 @@ defmodule HalC2.Environment.Machine do
     case :persistent_term.get({__MODULE__, :id}, :unknown) do
       :unknown ->
         id = hash(raw_id())
-        :persistent_term.put({__MODULE__, :id}, id)
+        HalC2.PersistentTerm.put({__MODULE__, :id}, id)
         id
 
       id ->

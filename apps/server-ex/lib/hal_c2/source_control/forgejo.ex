@@ -760,7 +760,7 @@ defmodule HalC2.SourceControl.Forgejo do
                  {:error,
                   {:unauthenticated,
                    "fj has no credentials for this server. Authenticate again with fj."}} do
-          :persistent_term.put(@authenticated, Map.put(held, login["url"], {token, now}))
+          HalC2.PersistentTerm.put(@authenticated, Map.put(held, login["url"], {token, now}))
           {:ok, token}
         end
     end

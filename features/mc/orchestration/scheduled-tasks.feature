@@ -4,6 +4,7 @@
 #   https://github.com/pingdotgg/t3code/pull/36821
 #   https://github.com/pingdotgg/t3code/pull/28831
 #   https://github.com/pingdotgg/t3code/pull/23609
+#   https://github.com/hal-c2/hal-c2/issues/2722
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
 #   https://github.com/pingdotgg/t3code/pull/17458
@@ -429,7 +430,9 @@ Feature: Scheduled tasks
     When an agent updates task "a" and says it is not bound to its thread
     Then task "a" still uses the project checkout
   # Upstream #23609: a recurring task bound to a slow or busy thread piled up multiple queued copies in the thread queue.
-  @backlog @mc
+  # HAL-C2 #2722: the same pile-up in a held queue. A copy the user edited still waits;
+  # one they cancelled or sent as a steer no longer does.
+  @mc
   Scenario: A recurring task bound to a busy thread keeps at most one queued occurrence
     Given a recurring scheduled task is bound to an existing thread whose active run stays busy across three due intervals
     When those due intervals elapse

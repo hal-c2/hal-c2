@@ -652,7 +652,7 @@ defmodule HalC2.Acp.Antigravity do
   defp restore_account(instance, {:ok, body}) do
     File.write(account_path(instance), body)
     HalC2.Acp.forget(instance)
-    :persistent_term.put({HalC2.Acp, instance, :models}, [])
+    HalC2.PersistentTerm.put({HalC2.Acp, instance, :models}, [])
   end
 
   defp restore_account(_instance, _saved), do: :ok
@@ -779,7 +779,7 @@ defmodule HalC2.Acp.Antigravity do
         }
 
         workspaces = :persistent_term.get({HalC2.Acp, id, :workspaces}, %{})
-        :persistent_term.put({HalC2.Acp, id, :workspaces}, Map.put(workspaces, cwd, snapshot))
+        HalC2.PersistentTerm.put({HalC2.Acp, id, :workspaces}, Map.put(workspaces, cwd, snapshot))
         HalC2.Settings.notify_providers()
         :ok
 

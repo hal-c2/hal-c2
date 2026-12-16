@@ -324,7 +324,7 @@ defmodule HalC2.Acp.Catalog do
         write_cache(text)
         :persistent_term.erase({__MODULE__, :fetch_failed_at})
 
-        :persistent_term.put(
+        HalC2.PersistentTerm.put(
           {__MODULE__, :index},
           {System.system_time(:millisecond), agents, true}
         )
@@ -334,8 +334,12 @@ defmodule HalC2.Acp.Catalog do
       {:error, _} = error ->
         case cached do
           {at, agents, _} ->
-            :persistent_term.put({__MODULE__, :fetch_failed_at}, System.system_time(:millisecond))
-            :persistent_term.put({__MODULE__, :index}, {at, agents, false})
+            HalC2.PersistentTerm.put(
+              {__MODULE__, :fetch_failed_at},
+              System.system_time(:millisecond)
+            )
+
+            HalC2.PersistentTerm.put({__MODULE__, :index}, {at, agents, false})
             {:ok, agents}
 
           nil ->
@@ -394,7 +398,7 @@ defmodule HalC2.Acp.Catalog do
          {:ok, text} <- File.read(cache_path()),
          {:ok, %{"agents" => agents}} when is_list(agents) <- JSON.decode(text) do
       cached = {mtime * 1000, registry(agents), true}
-      :persistent_term.put({__MODULE__, :index}, cached)
+      HalC2.PersistentTerm.put({__MODULE__, :index}, cached)
       cached
     else
       _ -> nil

@@ -2517,6 +2517,7 @@ fn every_toolbar_command_is_in_the_menu_bar() {
         "navigation.back",
         "navigation.forward",
         "thread.stop",
+        "thread.resume",
         "thread.pin",
         "thread.settle",
         "thread.copyReference",

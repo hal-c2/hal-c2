@@ -965,11 +965,22 @@ defmodule HalC2.TurnLifecycleTest do
 
   def answer_wake(test, _command) do
     send(test, {:wake_try, self()})
+    await_test(test, :answer)
+  end
+
+  # Waits for the test's `{tag, result}`, or for the test to end. Not for a time: a try
+  # that gave up on a slow test would be tried again, and the test take that try for
+  # the next wake's (#1745).
+  defp await_test(test, tag) do
+    ref = Process.monitor(test)
 
     receive do
-      {:answer, result} -> result
-    after
-      5_000 -> {:error, "no answer"}
+      {^tag, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, _, _, _} ->
+        {:error, "no answer"}
     end
   end
 
@@ -1022,13 +1033,7 @@ defmodule HalC2.TurnLifecycleTest do
     if Process.put(:wake_tried, true) == nil do
       send(test, {:wake_held, self()})
 
-      if hold do
-        receive do
-          :go -> :ok
-        after
-          5_000 -> :ok
-        end
-      end
+      if hold, do: await_test(test, :go)
     end
 
     {:error, "refused"}
@@ -1039,7 +1044,7 @@ defmodule HalC2.TurnLifecycleTest do
   # Every try refused, the runtime has heard (`on_dropped`) by the time the task ends.
   defp await_refused(task) do
     ref = Process.monitor(task)
-    send(task, :go)
+    send(task, {:go, :ok})
     assert_receive {:DOWN, ^ref, _, _, _}, 5_000
   end
 

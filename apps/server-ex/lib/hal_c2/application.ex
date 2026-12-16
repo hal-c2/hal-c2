@@ -100,6 +100,8 @@ defmodule HalC2.Application do
       # Again here, so a release upgrade that brings them installs them too (`observe/0`).
       Supervisor.child_spec({Task, &__MODULE__.observe/0}, id: :observe),
       {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
+      # The programs started for each thread (`HalC2.Subprocess.kill_thread/1`).
+      {Registry, keys: :duplicate, name: HalC2.Subprocess.Threads},
       {Registry, keys: :unique, name: HalC2.Codex.Registry},
       {Registry, keys: :unique, name: HalC2.Claude.Registry},
       # Owns the table of Claude's sign-in reads.

@@ -112,4 +112,31 @@ describe("splitUnifiedDiff", () => {
       "src/😀.ts",
     ]);
   });
+
+  it("gives a blank context line written empty its space back, and keeps the diff's own end", () => {
+    const diff = [
+      "diff --git a/a.ts b/a.ts",
+      "--- a/a.ts",
+      "+++ b/a.ts",
+      "@@ -1,4 +1,4 @@",
+      " one",
+      "",
+      "-two",
+      "+2",
+      " three",
+      "",
+    ].join("\n");
+    expect(splitUnifiedDiff(diff)[0]?.body.split("\n")).toEqual([
+      "diff --git a/a.ts b/a.ts",
+      "--- a/a.ts",
+      "+++ b/a.ts",
+      "@@ -1,4 +1,4 @@",
+      " one",
+      " ",
+      "-two",
+      "+2",
+      " three",
+      "",
+    ]);
+  });
 });

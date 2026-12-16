@@ -631,6 +631,22 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     context
   end
 
+  # Every try of the next turn's start raises, as a locked store fails its read of the
+  # thread; the queued run fails before Codex has it.
+  step "the running turn of {string} completes and the next turn cannot read the thread's state",
+       %{args: [thread]} = context do
+    World.put_app_env(:effects_hook, {__MODULE__, :unreadable_start, []})
+    World.complete_codex_turn(context, thread)
+    World.await_runs(context, thread, ["completed", "failed"])
+    World.put_app_env(:effects_hook, nil)
+    context
+  end
+
+  def unreadable_start(:execute, %{"type" => "provider-turn.start"}),
+    do: raise("database is locked")
+
+  def unreadable_start(_stage, _record), do: :ok
+
   step "the user cancels the queued message", context do
     context =
       World.command(context, %{

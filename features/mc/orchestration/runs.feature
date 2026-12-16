@@ -256,7 +256,7 @@ Feature: Runs and turns
     Then the run is failed, and its error ends with "It said:\nConfig files in mise.toml are not trusted."
 
   # Upstream #16303: known reasons a provider refused a turn were hidden behind a generic failure.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A turn the provider refuses to start says why
     Given the provider refuses to start the turn of "t1" because <cause>
     Then the run is failed with "<message>"
@@ -489,21 +489,21 @@ Feature: Runs and turns
     Then the plugin opens the session again
     And the run fails only once the plugin gives up
 
-  @mc @shared @backlog-mobile @priority-high
+  @mc @shared @priority-high
   Scenario: A failed turn keeps the output it had already produced
     Given the provider streamed part of its answer to "t1" and then failed
     When the failure is recorded
     Then the partial answer stays in the failed run
     And the run is marked failed
 
-  @backlog @mc
+  @mc
   Scenario: Late updates from an attempt that was replaced are ignored
     Given a turn of "t1" was restarted as a new attempt
     When the first attempt reports a late change to the run or to its provider conversation
     Then the run keeps following the new attempt
     And the provider conversation the new attempt claimed is not changed
 
-  @mc @shared @backlog-mobile
+  @mc @shared
   Scenario: A provider retry is recorded as a retry
     Given the provider retries a failed request during a turn of "t1"
     When the retry is recorded
@@ -525,7 +525,7 @@ Feature: Runs and turns
       | the user stops the turn while it is retrying | Provider retry stopped |
 
   # Upstream #26782: a database that could not be written during a turn read as "Provider turn failed."
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A failed turn says what the user can do about it
     When a turn of "t1" fails because <cause>
     Then the run fails with "<message>"
@@ -536,9 +536,15 @@ Feature: Runs and turns
       | the provider's conversation could not be resumed        | The provider conversation could not be resumed. Retry the turn; if it keeps failing, check the provider and server logs. |
       | the provider could not start the turn                   | The provider could not start this turn. Retry the turn; if it keeps failing, check the provider setup and server logs.   |
       | the provider's event stream closed mid-turn             | The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.  |
-      | the MC cannot tell whether handed-over history arrived  | HAL-C2 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.       |
       | the MC cannot write its database while recording it     | The MC could not write its database. Check free disk space and that its data folder is writable, then retry the turn.    |
       | of an internal error the provider did not explain       | Provider turn failed.                                                                                                    |
+
+    # The MC resends or replaces a handoff it cannot confirm (`HalC2.Orchestration.Handoff`)
+    # rather than fail the run, so no run fails this way yet.
+    @backlog
+    Examples:
+      | cause                                                   | message                                                                                                                  |
+      | the MC cannot tell whether handed-over history arrived  | HAL-C2 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.       |
 
   @mc @priority-high
   Scenario Outline: A failure message never shows credentials
@@ -571,39 +577,39 @@ Feature: Runs and turns
     When the provider fails a turn of "t1" with a message longer than 4,096 characters
     Then the failure the thread records is at most 4,096 characters and ends with "…"
 
-  @backlog @mc
+  @mc
   Scenario: A turn cannot start while its provider's sign-in is changing
     Given the user is signing in to or out of the provider of "t1"
     When the user sends "Hi" to "t1"
     Then the run fails with "This provider's sign-in is changing. Try again after it finishes."
 
-  @backlog @mc
+  @mc
   Scenario: A sign-in change holds back every instance that shares the login
     Given two instances of a provider share one saved login
     When the user signs out of the first while a turn is starting on the second
     Then the second's turn fails with "This provider's sign-in is changing. Try again after it finishes."
 
-  @backlog @mc
+  @mc
   Scenario: Signing out of a provider stops the sessions of that instance
     Given "t1" is idle with a provider session
     When the user signs out of the provider instance of "t1"
     Then the provider process for "t1" stops
     And sessions on other instances keep running
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message is handled by the MC, not the agent
     Given the provider of "t1" has a sign-out command
     When the user sends that command by itself to "t1"
     Then the provider instance is signed out and the run completes with "Provider signed out"
     And the command is not sent to the agent
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message signs out the provider the thread last ran on
     Given "t1" last ran on one provider instance and the user has since picked another
     When the user sends the sign-out command by itself to "t1"
     Then the instance "t1" last ran on is signed out
 
-  @backlog @mc
+  @mc
   Scenario: A sign-out sent as a message that fails says why
     Given the provider of "t1" cannot be signed out
     When the user sends the sign-out command by itself to "t1"
@@ -617,7 +623,7 @@ Feature: Runs and turns
     And no provider process is started for it
 
   # Upstream #24172: a fork's first /compact was refused as an empty thread.
-  @backlog @mc
+  @mc
   Scenario Outline: A fork's first compact compacts the history it inherited
     Given "t2" is a <kind> fork of "t1" with no turns of its own
     When the user sends "/compact" to "t2"
@@ -629,7 +635,7 @@ Feature: Runs and turns
       | portable |
 
   # Upstream #24172: a fork's first /compact is refused only when its handoff carries no messages.
-  @backlog @mc
+  @mc
   Scenario: A portable fork whose handoff carries no messages cannot compact
     Given "t2" is a portable fork of "t1" whose handoff carries no messages
     When the user sends "/compact" to "t2"
@@ -740,7 +746,7 @@ Feature: Runs and turns
     When the user interrupts the run without a reason
     Then the run records an item titled "Interrupt requested" saying "Interrupt requested"
 
-  @backlog @mc
+  @mc
   Scenario: Interrupting a run that has no provider conversation is refused
     Given "t1" has a run that never reached a provider conversation
     When the user interrupts that run
@@ -775,8 +781,9 @@ Feature: Runs and turns
     When the turn completes while the MC cannot record it, until storage recovers
     Then the run is failed while the subagent, its item on the turn and the work in its own thread run on
 
-  @backlog @mc
+  @mc
   Scenario Outline: Only a bare compact command compacts the conversation
+    Given "t1" has completed one run
     When the user sends <message> to "t1"
     Then <outcome>
 
@@ -786,14 +793,14 @@ Feature: Runs and turns
       | " /COMPACT "                          | the provider is asked to compact, not to answer |
       | "/compact" with "shot.png" attached   | the provider receives it as an ordinary message |
 
-  @backlog @mc
+  @mc
   Scenario: Compacting on a provider that cannot compact fails the run
     Given "t1" runs on a provider that offers no context compaction
     When the user sends "/compact" to "t1"
     Then the run fails with "This provider does not support context compaction."
     And "t1" can take its next message
 
-  @backlog @mc
+  @mc
   Scenario: A run the MC cannot prepare fails with a short message
     Given the MC hits an internal error while getting the run of "t1" ready
     When the user sends "Hi" to "t1"
@@ -818,7 +825,7 @@ Feature: Runs and turns
 
   # Upstream #28520: a run whose provider turn had already completed stayed running through Stop and
   # Force stop, and every later message stayed queued until the server restarted.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @priority-high
   Scenario Outline: Stopping a run whose provider turn already finished ends it
     Given "t1" has a run still running whose provider turn already completed
     When the user chooses "<stop>"
@@ -829,15 +836,13 @@ Feature: Runs and turns
       | stop       |
       | Stop       |
 
-    # The MC has no Force stop yet ("Force stop ends the turn and kills the thread's own agent").
-    @backlog
     Examples:
       | stop       |
       | Force stop |
 
   # Upstream #27252: under kernel memory throttling every provider froze for hours; Stop waited on
   # the provider with no time limit and queued every later action of the thread behind it.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A Stop the agent does not answer within 15 seconds says so and offers Force stop
     Given "t1" has a running turn whose provider does not answer
     When the user presses Stop
@@ -847,13 +852,22 @@ Feature: Runs and turns
     And later actions on "t1" are not held behind the Stop
 
   # Upstream #27252
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Force stop ends the turn and kills the thread's own agent
     Given the user was offered "Force stop" for "t1"
     When the user chooses "Force stop"
     Then the agent of "t1" and its processes are killed, even while the kernel throttles them
     And the turn ends saying "Force stopped by user"
     And the next message to "t1" starts a fresh provider session
+
+  # Upstream #27252: a provider plugin's own runtime is the thread's agent too, and the
+  # programs it started go with it, whether or not they name the thread.
+  @mc @priority-high
+  Scenario: Force stop kills a provider plugin's own runtime and the programs it started
+    Given a provider plugin runs the turn of "t1" in a runtime of its own that ignores Stop
+    When the user force stops "t1"
+    Then the plugin's runtime for "t1" and every program it started are killed, even while the kernel throttles them
+    And the turn ends saying "Force stopped by user"
 
   # Upstream #27252: Codex and OpenCode serve every thread of an instance from one process.
   @backlog @mc @shared
@@ -885,7 +899,7 @@ Feature: Runs and turns
 
   # Upstream #33152: a provider that announced a retry and then went silent left the turn, its
   # run and any delegated task running for good.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A turn stuck retrying fails once the provider has been silent too long
     Given the provider announced a retry in 30 seconds for the running turn of "t1"
     When the provider sends nothing more for 15 minutes and 30 seconds
@@ -894,7 +908,7 @@ Feature: Runs and turns
 
   # Upstream #33152: Claude and Pi stream long replies without other events, so a retry counts as
   # recovered as soon as the reply starts.
-  @backlog @mc @plugin-claude @plugin-pi
+  @mc @plugin-claude @plugin-pi
   Scenario: A retry counts as recovered once the reply starts
     Given Claude announced a retry for the running turn
     When Claude starts streaming its reply
@@ -903,7 +917,7 @@ Feature: Runs and turns
 
   # Upstream #33269: /compact on a provider that cannot compact failed with the generic "could not
   # start this turn", so the user retried in vain.
-  @backlog @mc
+  @mc
   Scenario: Compacting on a provider that cannot compact says why
     Given a thread on a provider with no compaction of its own
     When the user sends "/compact"
@@ -911,7 +925,7 @@ Feature: Runs and turns
     And it does not suggest retrying
   # Upstream #34912: a Stop that arrived while a turn was starting could finish before the
   # provider opened its turn, leaving the newly started turn running orphaned on the provider.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Stopping a thread interrupts a provider turn that opens while the stop is in flight
     Given a thread's run is starting and the user triggers Stop before the provider confirms the turn
     When the provider opens the turn right as or after the stop is recorded
@@ -919,7 +933,7 @@ Feature: Runs and turns
 
   # Upstream #35013: if reading recovery state threw a transient storage error while resuming a run,
   # the recovery fiber died and left the thread stuck in "starting" forever.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A run whose recovery state cannot be read retries and then settles as failed
     Given a thread has a run left in "starting" state when recovery runs
     When reading its recovery state fails transiently
@@ -927,52 +941,52 @@ Feature: Runs and turns
     And if retries are exhausted, the run settles as failed with an error item instead of staying "starting"
 
   # Upstream #31038: Force stop no longer tears down a queued follow-up that started during cleanup.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Force stop spares a follow-up that has already started
     Given the user chooses Force stop on a turn with another message queued
     When the follow-up starts on the same session before cleanup finishes
     Then the follow-up keeps running on that session
 
   # Upstream #36526: resume stopped provider threads natively.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Resume explains when the provider cannot continue natively
     Given a stopped thread has no unsent request and its provider lacks native resume
     When the user chooses Resume
     Then the user sees why resume is unavailable and no message is added
 
   # Upstream #36526: resume stopped provider threads natively.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Resume uses the original unsent request
     Given a provider never accepted the request before the user stopped the turn
     When the user chooses Resume
     Then the composer retains the original request and the provider receives it
 
   # Upstream #36635: a locked database no longer leaves a thread stuck in "starting".
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A temporary database lock cannot strand a turn in startup
     Given a database lock prevented recording the outcome of a failed turn start
     When the lock clears
     Then the MC can retry or report failure and the thread leaves "starting"
 
   # Upstream #31640: preserve run start time when steering restarts a turn.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: A steer that restarts a turn keeps the run clock
     Given a run started five minutes ago
     When a steer starts a replacement attempt
     Then every client counts those five minutes in the run's elapsed time
 
   # Upstream #32349: the next turn no longer waits for the previous turn's git status refresh.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The next turn can start during the previous Git status refresh
     Given a turn has finished its checkpoint and the Git status refresh is still pending
     When a follow-up is ready to run
     Then the follow-up starts without waiting for the refresh
 
   # Upstream #34639: turn recovery covers interrupted and cancelled runs' abandoned turns.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A follow-up recovers abandoned turns on superseded attempts
     Given a run that was <state> left a provider turn running on an earlier attempt
-    When the user sends a follow-up
+    When the user sends a follow-up on that thread
     Then the MC stops the abandoned turn before starting the follow-up
 
     Examples:
@@ -982,7 +996,7 @@ Feature: Runs and turns
       | rolled back |
 
   # Upstream #14424: a failed turn start no longer leaves the thread stuck starting.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Scenario: Exhausting turn start retries releases the thread once storage recovers
     Given the MC exhausted its attempts to start a turn while storage was unavailable
     When storage recovers
@@ -991,7 +1005,7 @@ Feature: Runs and turns
 
   # Upstream #35948: stopping a turn polled until the provider went idle and could finish before
   # the attempt settled, letting an abort overwrite a concurrent failure such as a usage limit.
-  @backlog @mc
+  @mc
   Scenario: Stopping a turn waits for the attempt to settle without overwriting a concurrent failure
     Given a thread has a running turn that hits a usage-limit failure as the user clicks Stop
     When the stop request finishes
@@ -1000,7 +1014,7 @@ Feature: Runs and turns
 
   # Upstream #23650: when an invalid provider event failed schema decoding, logging the error
   # triggered a second schema validation failure that obscured the original cause.
-  @backlog @mc
+  @mc
   Scenario: An invalid provider event reports its event type and original validation cause cleanly
     Given a provider emits an event that fails schema validation
     When the MC handles that invalid provider event
@@ -1008,7 +1022,7 @@ Feature: Runs and turns
 
   # Upstream #29208: turns stuck retrying a failing provider could stay running forever, blocking
   # unattended threads, scheduled tasks and delegated children.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A turn stuck in provider retries for 10 minutes fails instead of running forever
     Given a running turn enters a provider retry loop that never recovers
     When the turn stays stuck in provider retries for 10 minutes

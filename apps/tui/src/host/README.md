@@ -72,7 +72,7 @@ Actions, by area (payloads use `key` / `projectKey` from `sidebarState.ts`):
 | Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                |
 | New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                   |
 | Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                         |
-| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`                                                                                                                                                                                                                                                                |
+| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                     |
 
 The palette (`paletteState.ts`) lists the composer's commands (new thread,
 plan mode, workspace, model, effort, access, editor, "Implement plan"), then
@@ -323,6 +323,14 @@ a higher `priority` wins a chord the shell binds.
   new version before the running one is unregistered: a version that does not
   parse leaves the old one running. Only dev mode (`HAL_C2_TUI_DEV=1`) watches
   plugin files.
+- `pluginTabs` (`{tabs: [{key, title, environments, error}], selected}`) are
+  the pages the MCs' plugins add, a tab each beside the threads
+  (`pluginParts.ts`). The QML file is fetched with `plugins.file` and built by
+  the shell's own engine through the port's `mount`, so only parts written
+  with what opentui-qml has (QtQuick types) draw; one that needs Ljós or
+  HalC2.Bricks fails to build and its tab shows why. A page is built the first
+  time its tab is shown and only hidden after, so it keeps its state; while
+  one is shown the key mode is `pluginPage` (Esc returns to the threads).
 - `problems` holds what the runtime reported through `onError`/`onWarning`
   (plugin load, setup and render failures, bad keymap entries, missing plugin
   directories), capped at 50. The runtime never throws for a plugin, so this is
