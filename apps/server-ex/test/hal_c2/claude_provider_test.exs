@@ -283,14 +283,18 @@ defmodule HalC2.ClaudeProviderTest do
     assert Provider.entrypoint() == "hal-c2"
   end
 
-  test "a missing Claude stays unwrapped, so the spawn reports it missing", %{tmp_dir: dir} do
+  # A missing one too: the start check looks past `env` (hal-c2/hal-c2#2887).
+  test "Claude runs through env -u when the MC was started inside a Claude Code session", %{
+    tmp_dir: dir
+  } do
     with_env("CLAUDECODE", "1")
     with_env("CLAUDE_CODE_SESSION_ID", nil)
     with_env("CLAUDE_CODE_TOOL_USE_ID", nil)
     with_env("CLAUDE_CODE_CHILD_SESSION", nil)
     missing = Path.join(dir, "no-such-claude")
 
-    assert Provider.scrubbed_command([missing, "--version"]) == [missing, "--version"]
+    assert Provider.scrubbed_command([missing, "--version"]) ==
+             ["env", "-u", "CLAUDECODE", missing, "--version"]
 
     assert Provider.scrubbed_command(["python3", "-u", "x"]) == [
              "env",

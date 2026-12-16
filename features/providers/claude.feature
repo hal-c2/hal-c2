@@ -1401,7 +1401,8 @@ Feature: Claude
 
   # A claude script whose `#!` interpreter is not installed cannot be started any more
   # than a missing claude, also when the MC runs claude through `env` to leave the
-  # Claude Code session it was itself started from (hal-c2/hal-c2#2794).
+  # Claude Code session it was itself started from (hal-c2/hal-c2#2794), or in the agent
+  # sandbox (hal-c2/hal-c2#2887).
   @mc
   Scenario Outline: A Claude binary whose interpreter is missing says where its path is set
     Given the claude command is a script whose interpreter is not installed
@@ -1413,6 +1414,7 @@ Feature: Claude
       | how                               |
       | on its own                        |
       | from inside a Claude Code session |
+      | on its own, with the project's agents in a sandbox |
 
   @mc
   Scenario: A failed Claude turn does not show Claude's internal diagnostics
