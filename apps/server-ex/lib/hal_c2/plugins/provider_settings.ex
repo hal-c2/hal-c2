@@ -65,7 +65,7 @@ defmodule HalC2.Plugins.ProviderSettings do
         "key" => field.key,
         "label" => field.label || field.key,
         "type" => field.type,
-        "secret" => field.type == "secret" or field.secret == true,
+        "secret" => secret?(field),
         "description" => field.description,
         "default" => field.default,
         "options" => field.options && Enum.map(field.options, &option/1),
@@ -88,7 +88,8 @@ defmodule HalC2.Plugins.ProviderSettings do
   that are present are checked; a field no client may edit is checked all the
   same, and a value of the wrong kind, a choice that is not offered, or text
   outside the field's pattern (other than the `""` an emptied `persist`
-  field saves) is refused.
+  field saves) is refused. A secret field also takes a secret reference
+  (`HalC2.SecretProviders`).
   """
   def validate(fields, config) when is_list(fields) and is_map(config) do
     Enum.find_value(fields, :ok, fn raw ->
@@ -100,6 +101,10 @@ defmodule HalC2.Plugins.ProviderSettings do
 
         {:ok, value} ->
           cond do
+            # A secret field may name where a secret provider holds its value.
+            secret?(field) and HalC2.SecretProviders.reference?(value) ->
+              nil
+
             not typed?(field, value) ->
               {:error, field.key,
                "the setting #{inspect(field.label || field.key)} cannot take #{inspect(value)}"}
@@ -132,6 +137,8 @@ defmodule HalC2.Plugins.ProviderSettings do
   end
 
   defp check_pattern(_field, _value), do: nil
+
+  defp secret?(field), do: field.type == "secret" or field.secret == true
 
   # `Package.typed?/2` reads string-keyed fields; a `secret: true` flag makes
   # any field's value a string to check, as the secret type does.

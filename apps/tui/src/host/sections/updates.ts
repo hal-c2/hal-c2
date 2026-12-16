@@ -4,7 +4,7 @@ import type { TuiClient } from "../../connection.ts";
 import type { MutedThreadsStore } from "../mutedThreads.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { environmentOf, errorText, type Machine, readMachines } from "./shared.ts";
+import { environmentOf, errorText, type Machine } from "./shared.ts";
 
 // Updating servers and their providers. The app and a server can be on
 // different versions: a server behind this app is offered its update where the
@@ -270,7 +270,7 @@ export function updatesSection(
     loading = true;
     const readScopes = () => client.getSessionScopes?.().catch(() => null) ?? Promise.resolve(null);
     void host.track(
-      Promise.all([readMachines(client), readScopes()]).then(async ([next, scopes]) => {
+      Promise.all([host.machines(), readScopes()]).then(async ([next, scopes]) => {
         if (asked !== generation) return;
         machines = next;
         sessionScopes = scopes;
@@ -315,7 +315,7 @@ export function updatesSection(
       .then(
         async (result) => {
           // The version it answers with now is the one it came back on.
-          const now = (await readMachines(client).catch(() => machines)).find(
+          const now = (await host.machines().catch(() => machines)).find(
             (candidate) => candidate.id === machine.id,
           );
           const version = now?.version ?? result.targetVersion ?? appVersion;
@@ -471,6 +471,7 @@ export function updatesSection(
 
   return {
     id: "updates",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.updates",

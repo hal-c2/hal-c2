@@ -123,9 +123,10 @@ project asks for trust first; otherwise it types an action's command into the
 open thread's terminal (`terminal.runAction`: the active terminal, or a new one while that
 runs something), with `HAL_C2_PROJECT_ROOT` / `HAL_C2_WORKTREE_PATH` set.
 
-Settings reach machines other than the one the terminal is connected to
-(linked environments and cluster members, `sections/shared.ts` `readMachines`),
-so their calls go through `client.mcCall(method, payload, environmentId?)` by
+Settings and plugin tabs reach machines other than the one the terminal is connected to
+(the members of its cluster). The host keeps one list of them (`sections/shared.ts`
+`createMachineList`), read again whenever the MC says the cluster changed and when a
+connection comes up; plugin tabs and the open settings page follow it. Their calls go through `client.mcCall(method, payload, environmentId?)` by
 the MC's wire method names and read its JSON undecoded (`src/settingsClient.ts`).
 Projects and threads of other machines are not known here: the shell snapshot
 holds this machine's only.

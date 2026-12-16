@@ -2,14 +2,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import type { SectionHost, SectionItem } from "../settingsSections.ts";
-import {
-  canChange,
-  environmentOf,
-  errorText,
-  type Machine,
-  plural,
-  readMachines,
-} from "./shared.ts";
+import { canChange, environmentOf, errorText, type Machine, plural } from "./shared.ts";
 
 // The plugins the MCs run (`plugins.list`), as the plugins page's second half: each
 // machine's plugins with what they are and why one did not load, and a page per plugin
@@ -127,7 +120,8 @@ export function mcPlugins(host: SectionHost) {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      readMachines(host.client)
+      host
+        .machines()
         .then((machines) =>
           Promise.all(
             machines
@@ -375,6 +369,8 @@ export function mcPlugins(host: SectionHost) {
       opened = null;
       draft = {};
     },
+    /** A machine came, went or changed: list each one's plugins again. */
+    machinesChanged: load,
     /** The plugins page's own Esc: from a plugin's page back to the list. */
     back: (): boolean => {
       if (opened === null) return false;

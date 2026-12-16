@@ -117,6 +117,23 @@ Feature: What plugins add to the clients
       When the second environment goes offline and comes back with the page
       Then the "Reviews" tab of the second environment shows its page
 
+    # #2803: the shell read its machines once, so a machine that joined later never added its tab.
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
+    Scenario: A machine that joins the cluster after the shell is shown adds its page as a tab
+      Given no running plugin adds a page
+      And the shell is shown
+      When a machine whose "code-review" adds the page "Reviews" joins the cluster
+      Then the shell has the tabs "Threads" and "Reviews"
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
+    Scenario: A machine that leaves the cluster takes its page's tab with it
+      Given no running plugin adds a page
+      And a machine whose "code-review" adds the page "Reviews" joins the cluster
+      And the user is on the "Reviews" tab of that machine
+      When that machine leaves the cluster
+      Then the "Reviews" tab is gone
+      And the threads are shown
+
   Rule: A plugin's threads look like what they are
 
     @desktop @mobile @tui @backlog-mobile @backlog-tui

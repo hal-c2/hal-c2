@@ -1,5 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { changeSettings, errorText, type Machine, readMachines, readSettings } from "./shared.ts";
+import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
 type Subagents = "provider" | "hal-c2";
 
@@ -33,7 +33,8 @@ export function subagentsSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      readMachines(client)
+      host
+        .machines()
         .then((next) => {
           if (asked !== generation) return null;
           machines = next;
@@ -74,6 +75,7 @@ export function subagentsSection(host: SectionHost): SettingsSection {
 
   return {
     id: "subagents",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.subagents",

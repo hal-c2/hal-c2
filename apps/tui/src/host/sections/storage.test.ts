@@ -69,6 +69,54 @@ describe("storage settings", () => {
   });
 });
 
+describe("storage settings across a cluster", () => {
+  it("falls back to this machine when the picked one leaves, and shows one that joins", async () => {
+    const { fake, host, document, page } = boot();
+    document.settings.storageCleanup = { worktreeOnMerge: true };
+    fake.connect();
+    host.dispatch("section.open", { id: "storage" });
+    await host.settled();
+    expect(page().lines.join("\n")).not.toMatch(/Applies to/);
+
+    // A machine joins while the page is open: the scope row appears.
+    fake.cluster.members = [
+      { id: "env-studio", label: "Studio", addresses: ["studio:47730"], connected: true },
+    ];
+    fake.emitCluster();
+    await host.settled();
+    expect(page().lines.join("\n")).toMatch(/Applies to\s+Here/);
+
+    // The user picks Studio, which then leaves: back to this machine's settings.
+    host.dispatch("section.activate", { id: "scope" });
+    await host.settled();
+    expect(page().lines.join("\n")).toMatch(/Applies to\s+Studio/);
+    fake.cluster.members = [];
+    fake.emitCluster();
+    await host.settled();
+    const lines = page().lines.join("\n");
+    expect(lines).not.toMatch(/Applies to/);
+    expect(lines).toMatch(/Delete merged worktrees\s+on/);
+    host.destroy();
+  });
+});
+
+describe("settings pages follow the cluster", () => {
+  it("the open subagents page shows a machine that joins", async () => {
+    const { fake, host, page } = boot();
+    fake.connect();
+    host.dispatch("section.open", { id: "subagents" });
+    await host.settled();
+    expect(page().lines.join("\n")).not.toMatch(/Machine/);
+    fake.cluster.members = [
+      { id: "env-studio", label: "Studio", addresses: ["studio:47730"], connected: true },
+    ];
+    fake.emitCluster();
+    await host.settled();
+    expect(page().lines.join("\n")).toMatch(/Machine\s+Here/);
+    host.destroy();
+  });
+});
+
 describe("reclaimRows", () => {
   const GIB = 1024 ** 3;
   const machine = (id: string) => ({

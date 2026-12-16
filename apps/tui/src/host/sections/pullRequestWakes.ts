@@ -1,5 +1,5 @@
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { changeSettings, errorText, type Machine, readMachines, readSettings } from "./shared.ts";
+import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
 /** `settings.pullRequestWakesEnabled` as stored: anything but false leaves the wakes on. */
 export const readPullRequestWakes = (settings: Readonly<Record<string, unknown>>): boolean =>
@@ -29,7 +29,8 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
   const load = () => {
     const asked = ++generation;
     void host.track(
-      readMachines(client)
+      host
+        .machines()
         .then((next) => {
           if (asked !== generation) return null;
           machines = next;
@@ -97,6 +98,7 @@ export function pullRequestWakesSection(host: SectionHost): SettingsSection {
 
   return {
     id: "pullRequestWakes",
+    machinesChanged: () => load(),
     commands: () => [
       {
         id: "section.pullRequestWakes",
