@@ -81,4 +81,62 @@ defmodule HalC2.FakeAcpPromptMatchingTest do
              %{"messageId" => "msg-4", "content" => %{"text" => "BACKGROUND SCRIPT"}}
            ] = chunks
   end
+
+  # The configurable fake (`fake_acme_agent.py`, behind the registry providers) picks its
+  # turn from the prompt's text the same way.
+  test "the Acme fake plays the user request, not the injected instructions", %{tmp_dir: dir} do
+    agent = Path.expand("../support/fake_acme_agent.py", __DIR__)
+
+    wrap = fn text ->
+      "<hal_c2_orchestration_instructions>open url boom</hal_c2_orchestration_instructions>\n\n<user_request>\n#{text}\n</user_request>"
+    end
+
+    input =
+      Enum.map_join(
+        [
+          %{"id" => 1, "method" => "initialize", "params" => %{}},
+          %{
+            "id" => 2,
+            "method" => "session/new",
+            "params" => %{"cwd" => dir, "mcpServers" => []}
+          },
+          %{
+            "id" => 3,
+            "method" => "session/prompt",
+            "params" => %{
+              "sessionId" => "s",
+              "prompt" => [%{"type" => "text", "text" => wrap.("Next")}]
+            }
+          },
+          %{
+            "id" => 4,
+            "method" => "session/prompt",
+            "params" => %{
+              "sessionId" => "s",
+              "prompt" => [%{"type" => "text", "text" => wrap.("open url real")}]
+            }
+          }
+        ],
+        "\n",
+        &JSON.encode!/1
+      )
+
+    feed = Path.join(dir, "feed.jsonl")
+    File.write!(feed, input <> "\n")
+
+    {out, 0} =
+      System.cmd(
+        "sh",
+        ["-c", "python3 -u \"$0\" --control \"$1\" --name acme < \"$2\"", agent, dir, feed]
+      )
+
+    urls =
+      for line <- String.split(out, "\n", trim: true),
+          %{"method" => "elicitation/create", "params" => %{"url" => url}} <-
+            [JSON.decode!(line)],
+          do: url
+
+    # Only the user's own "open url real" asked for a sign-in, not the instructions' "open url boom".
+    assert urls == ["https://acme.test/real"]
+  end
 end
