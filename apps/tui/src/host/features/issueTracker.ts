@@ -25,6 +25,7 @@ interface Run {
   readonly number?: number;
   readonly title?: string | null;
   readonly summary?: string | null;
+  readonly error?: string | null;
   readonly report?: { readonly summary?: string; readonly items?: ReadonlyArray<Item> } | null;
 }
 
@@ -39,6 +40,31 @@ const runTitle = (run: Run) =>
   (run.action === "prioritise"
     ? `Prioritise ${run.repository}`
     : `${run.action === "followUp" ? "Follow up on" : "Summarise"} ${run.repository}#${run.number}`);
+
+/** A run's status in the words of the plugin's Issues page. */
+export function runStatus(status: string): string {
+  switch (status) {
+    case "running":
+      return "Running";
+    case "proposed":
+      return "Waiting for you";
+    case "applying":
+      return "Applying…";
+    case "applied":
+      return "Applied";
+    case "done":
+      return "Nothing to apply";
+    case "discarded":
+      return "Dismissed";
+    case "failed":
+      return "Failed";
+    default:
+      return status;
+  }
+}
+
+const isRun = (value: unknown): value is Run =>
+  typeof value === "object" && value !== null && typeof (value as Run).status === "string";
 
 /**
  * A proposal as the user reads it before Apply, in lines of at most `width` cells: the whole
@@ -70,40 +96,99 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
   const call = <T>(method: string, input: unknown = {}) =>
     kit.client.mcCall<T>("plugins.call", { id: "issue-tracker", method, input });
 
-  // The proposal's text rows come first, so the cursor walks past everything Apply sends
-  // before it reaches Apply; Enter on a text row keeps the proposal open where it was.
-  const proposal = (run: Run, index?: number) => {
-    const lines = proposalLines(run, kit.textWidth());
+  // Runs whose Apply is still settling, each with its `tracker` watch.
+  const following = new Map<string, () => void>();
+
+  // What an Apply came to, from the run as the plugin publishes it: a successful call is not
+  // enough, since a caller whose stale claim another took over still gets the run back while
+  // that successor applies it, and the successor can fail. False while it is still applying.
+  const settled = (run: Run): boolean => {
+    if (run.status === "applying") return false;
+    if (run.status === "applied") kit.status(`Applied: ${runTitle(run)}.`, "success");
+    else if (run.status === "proposed")
+      kit.status(`Could not apply: ${run.error || "the proposal is back in the queue."}`, "error");
+    else kit.status(`${runStatus(run.status)}: ${runTitle(run)}.`, "info");
+    return true;
+  };
+
+  const follow = (run: Run) => {
+    if (following.has(run.id)) return;
+    kit.status(`Applying: ${runTitle(run)}…`, "info");
+    let done = false;
+    let stop: (() => void) | null = null;
+    const finish = () => {
+      done = true;
+      following.delete(run.id);
+      stop?.();
+    };
+    // The topic answers with its last value at once, so this can finish before it returns.
+    stop = kit.client.subscribePluginTopic("issue-tracker", "tracker", (value) => {
+      const now = (value as Snapshot | null)?.runs?.find((each) => each.id === run.id);
+      if (now && settled(now)) finish();
+    });
+    if (done) stop();
+    else following.set(run.id, stop);
+  };
+
+  const apply = (run: Run) =>
+    kit.track(
+      call("apply", { runId: run.id }).then(
+        (result) => {
+          if (!isRun(result) || !settled(result)) follow(run);
+        },
+        (error: unknown) => kit.status(`Could not apply: ${errorText(error)}`, "error"),
+      ),
+    );
+
+  // A run as the user reads it: why it failed, then its proposal, then what it still takes.
+  // Its text rows come first, so the cursor walks past everything Apply sends before it
+  // reaches Apply; Enter on a text row keeps the run open where it was.
+  const runView = (run: Run, index?: number) => {
+    const width = kit.textWidth();
+    const lines = [...(run.error ? wrapWords(run.error, width) : []), ...proposalLines(run, width)];
+    const actions = [
+      ...(run.status === "proposed"
+        ? [
+            {
+              label: "Apply",
+              description: "Sets the labels and posts the comments above on GitHub.",
+              value: "apply",
+            },
+          ]
+        : []),
+      // Like the Issues page: a run with nothing to apply can be dismissed too.
+      ...(run.status === "proposed" || run.status === "done"
+        ? [
+            {
+              label: "Dismiss",
+              description: "Drops the proposal without changing GitHub.",
+              value: "discard",
+            },
+          ]
+        : []),
+    ];
+    if (lines.length + actions.length === 0) {
+      kit.status(`${runStatus(run.status)}: ${runTitle(run)}.`, "info");
+      return;
+    }
     kit.menu({
-      title: runTitle(run),
+      title: `${runTitle(run)} · ${runStatus(run.status)}`,
       ...(index === undefined ? {} : { index }),
-      options: [
-        ...lines.map((line, at) => ({ label: line, value: `read:${at}` })),
-        {
-          label: "Apply",
-          description: "Sets the labels and posts the comments above on GitHub.",
-          value: "apply",
-        },
-        {
-          label: "Dismiss",
-          description: "Drops the proposal without changing GitHub.",
-          value: "discard",
-        },
-      ],
+      options: [...lines.map((line, at) => ({ label: line, value: `read:${at}` })), ...actions],
       returnMode: "compose",
       onChoose: (method) => {
         if (method.startsWith("read:")) {
-          proposal(run, Number(method.slice("read:".length)));
+          runView(run, Number(method.slice("read:".length)));
+          return;
+        }
+        if (method === "apply") {
+          void apply(run);
           return;
         }
         void kit.track(
-          call(method, { runId: run.id }).then(
-            () =>
-              kit.status(
-                method === "apply" ? `Applied: ${runTitle(run)}.` : "Proposal dismissed.",
-                "success",
-              ),
-            (error: unknown) => kit.status(`Could not ${method}: ${errorText(error)}`, "error"),
+          call("discard", { runId: run.id }).then(
+            () => kit.status("Proposal dismissed.", "success"),
+            (error: unknown) => kit.status(`Could not discard: ${errorText(error)}`, "error"),
           ),
         );
       },
@@ -122,7 +207,7 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
           call(method, { repository: entry.repository, number: entry.number }).then(
             () =>
               kit.status(
-                `Asked for a ${method === "followUp" ? "follow-up" : "summary"} on ${entry.repository}#${entry.number}; its proposal appears in the queue.`,
+                `Asked for a ${method === "followUp" ? "follow-up" : "summary"} on ${entry.repository}#${entry.number}; the queue shows how it goes.`,
                 "info",
               ),
             (error: unknown) => kit.status(`Could not ask: ${errorText(error)}`, "error"),
@@ -135,11 +220,13 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
     void kit.track(
       call<Snapshot>("tracker").then(
         (snapshot) => {
-          const waiting = (snapshot.runs ?? []).filter((run) => run.status === "proposed");
+          // Every run, newest first as the plugin keeps them, each saying how it stands, so
+          // one still running, failed, or with nothing to apply is not mistaken for none.
+          const runs = snapshot.runs ?? [];
           const issues = snapshot.issues ?? [];
           // A repository that could not be read says so, even beside the ones that could.
           if (snapshot.problem) kit.status(snapshot.problem, "error");
-          if (waiting.length + issues.length === 0) {
+          if (runs.length + issues.length === 0) {
             if (!snapshot.problem) kit.status("The issue queue is empty.", "info");
             return;
           }
@@ -147,11 +234,14 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
             title: "issue queue",
             searchable: true,
             options: [
-              ...waiting.map((run) => ({
-                label: `Proposal: ${runTitle(run)}`,
-                description: run.summary ?? "Waiting for you",
-                value: `run:${run.id}`,
-              })),
+              ...runs.map((run) => {
+                const note = run.error || run.summary;
+                return {
+                  label: `${runStatus(run.status)}: ${runTitle(run)}`,
+                  ...(note ? { description: note } : {}),
+                  value: `run:${run.id}`,
+                };
+              }),
               ...issues.map((entry) => ({
                 label: `${entry.repository}#${entry.number} ${entry.title}`,
                 description: (entry.labels ?? []).join(", "),
@@ -160,8 +250,8 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
             ],
             onChoose: (value) => {
               if (value.startsWith("run:")) {
-                const run = waiting.find((each) => `run:${each.id}` === value);
-                if (run) proposal(run);
+                const run = runs.find((each) => `run:${each.id}` === value);
+                if (run) runView(run);
                 return;
               }
               const entry = issues.find(
@@ -190,7 +280,11 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
   });
 
   return {
-    dispose: stop,
+    dispose: () => {
+      stop();
+      for (const unwatch of following.values()) unwatch();
+      following.clear();
+    },
     commands: () =>
       !running
         ? []

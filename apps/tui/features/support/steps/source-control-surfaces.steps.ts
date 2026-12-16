@@ -357,6 +357,7 @@ step("the changes in that worktree are shown", async (ctx: World) => {
 interface TrackerRun {
   id: string;
   status: string;
+  error?: string;
   action: string;
   repository: string;
   number: number;
@@ -369,33 +370,38 @@ interface TrackerRun {
 }
 
 type TrackerWorld = World & {
-  tracker?: { runs: TrackerRun[]; comments: string[] };
+  /** `takenOver`: the next Apply's claim goes to another caller, which then holds it. */
+  tracker?: { runs: TrackerRun[]; comments: string[]; takenOver: boolean };
 };
+
+const ISSUES = [
+  { repository: "acme/api", number: 7, title: "Crash on an empty cart", labels: ["bug"] },
+];
 
 // The plugin's own proofs are the MC's; this plays its `tracker`, `apply` and `discard` calls
 // for the terminal's queue.
 step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: TrackerWorld) => {
   scm(ctx);
-  const state = { runs: [] as TrackerRun[], comments: [] as string[] };
+  const state = { runs: [] as TrackerRun[], comments: [] as string[], takenOver: false };
   ctx.tracker = state;
   // The terminal offers the queue only on an MC that runs the plugin.
   mc(ctx).pluginsOf = () => [{ id: "issue-tracker", enabled: true, status: "running" }];
   mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
     expect(payload.id).toBe("issue-tracker");
     if (payload.method === "tracker") {
-      return {
-        repositories: ["acme/api"],
-        issues: [
-          { repository: "acme/api", number: 7, title: "Crash on an empty cart", labels: ["bug"] },
-        ],
-        runs: state.runs,
-      };
+      return { repositories: ["acme/api"], issues: ISSUES, runs: state.runs };
     }
     const run = state.runs.find((each) => each.id === payload.input.runId);
+    // Like the plugin, Apply answers with the run as it stands once the caller is done.
     if (payload.method === "apply" && run?.status === "proposed") {
+      if (state.takenOver) {
+        run.status = "applying";
+        return structuredClone(run);
+      }
       run.status = "applied";
       for (const item of run.report.items)
         state.comments.push(`${item.repository}#${item.number}: ${item.comment}`);
+      return structuredClone(run);
     }
     if (payload.method === "discard" && run) run.status = "discarded";
     return {};
@@ -439,10 +445,10 @@ step(
     await command(ctx, "Issue queue…");
     // The proposal waiting for the user comes first, then the open issues.
     expect(select(ctx).options.map((option) => option.label)).toEqual([
-      "Proposal: Follow up on acme/api#7",
+      "Waiting for you: Follow up on acme/api#7",
       "acme/api#7 Crash on an empty cart",
     ]);
-    await pick(ctx, "Proposal: Follow up on acme/api#7");
+    await pick(ctx, "Waiting for you: Follow up on acme/api#7");
     // The proposal shows the comment and labels Apply sends before it is applied.
     expect(select(ctx).options.map((option) => option.label)).toEqual([
       "Ask for the cart that crashes",
@@ -458,3 +464,100 @@ step(
     expect(statusText(ctx)).toBe("Applied: Follow up on acme/api#7.");
   },
 );
+
+const triageRun = (id: string, status: string, action: string, extra: Partial<TrackerRun>) => ({
+  id,
+  status,
+  action,
+  repository: "acme/api",
+  number: 7,
+  title: `${action === "followUp" ? "Follow up on" : "Summarise"} acme/api#7`,
+  summary: "",
+  report: { summary: "", items: [] },
+  ...extra,
+});
+
+step(
+  "triage runs on #7 that are running, failed, and done with nothing to apply",
+  (ctx: TrackerWorld) => {
+    ctx.tracker!.runs.push(
+      triageRun("run-running", "running", "summarise", {}),
+      triageRun("run-failed", "failed", "followUp", {
+        error: "The agent finished without reporting.",
+      }),
+      triageRun("run-done", "done", "followUp", {
+        summary: "Ready to work on.",
+        report: { summary: "Ready to work on.", items: [] },
+      }),
+    );
+  },
+);
+
+step("the queue lists each run with how it stands", async (ctx: TrackerWorld) => {
+  await command(ctx, "Issue queue…");
+  // In the Issues page's words, and with what went wrong where something did.
+  expect(select(ctx).options.map((option) => [option.label, option.description || null])).toEqual([
+    ["Running: Summarise acme/api#7", null],
+    ["Failed: Follow up on acme/api#7", "The agent finished without reporting."],
+    ["Nothing to apply: Follow up on acme/api#7", "Ready to work on."],
+    ["acme/api#7 Crash on an empty cart", "bug"],
+  ]);
+});
+
+step(
+  "of those only the run with nothing to apply offers anything, to dismiss it",
+  async (ctx: TrackerWorld) => {
+    const open = async (label: string) => {
+      // Back out of the run read before, as a user would, then open the queue again.
+      if (select(ctx).open) await pressKey(ctx, "Esc");
+      await command(ctx, "Issue queue…");
+      await pick(ctx, label);
+    };
+    await open("Running: Summarise acme/api#7");
+    expect(statusText(ctx)).toBe("Running: Summarise acme/api#7.");
+    await open("Failed: Follow up on acme/api#7");
+    expect(select(ctx).options.map((option) => option.label)).toEqual([
+      "The agent finished without reporting.",
+    ]);
+    await open("Nothing to apply: Follow up on acme/api#7");
+    expect(select(ctx).options.map((option) => option.label)).toEqual([
+      "Ready to work on.",
+      "Dismiss",
+    ]);
+  },
+);
+
+step("another caller takes over applying it as the user applies it", (ctx: TrackerWorld) => {
+  ctx.tracker!.takenOver = true;
+});
+
+step("the user applies the proposal in the queue", async (ctx: TrackerWorld) => {
+  await command(ctx, "Issue queue…");
+  await pick(ctx, "Waiting for you: Follow up on acme/api#7");
+  await pick(ctx, "Apply");
+});
+
+step("the user is told it is still being applied", (ctx: TrackerWorld) => {
+  // The call came back, but the run is still another caller's to settle.
+  expect(statusText(ctx)).toBe("Applying: Follow up on acme/api#7…");
+});
+
+step("the other caller's apply fails with {string}", async (ctx: TrackerWorld, why: string) => {
+  const run = ctx.tracker!.runs[0]!;
+  run.status = "proposed";
+  run.error = `Part of the proposal did not reach GitHub: ${why}`;
+  // The plugin publishes its runs on the `tracker` topic of the MC the terminal is on.
+  mc(ctx).emitPluginTopic("", "issue-tracker", "tracker", {
+    repositories: ["acme/api"],
+    issues: ISSUES,
+    runs: structuredClone(ctx.tracker!.runs),
+  });
+  await settled(ctx);
+});
+
+step("the user is told applying failed with {string}", (ctx: TrackerWorld, why: string) => {
+  expect(statusText(ctx)).toBe(
+    `Could not apply: Part of the proposal did not reach GitHub: ${why}`,
+  );
+  expect(ctx.tracker!.comments).toEqual([]);
+});

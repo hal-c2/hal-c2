@@ -10,13 +10,18 @@ type Menu = {
   onChoose: (value: string) => void;
 };
 
-/** A kit whose MC answers `plugins.call`, and whose plugins list the test publishes. */
-function setup(tracker: unknown = {}) {
+/**
+ * A kit whose MC answers `plugins.call` (`tracker` with the snapshot, the rest from
+ * `answers`), and whose plugins list and `tracker` topic the test publishes.
+ */
+function setup(tracker: unknown = {}, answers: Record<string, unknown> = {}) {
   const calls: Array<{ method: string; input: unknown }> = [];
   const menus: Menu[] = [];
   const statuses: Array<{ text: string; kind: string | undefined }> = [];
   const pending: Array<Promise<unknown>> = [];
   let publish: (plugins: unknown[]) => void = () => {};
+  const topic = new Set<(value: unknown) => void>();
+  let topicValue: unknown = null;
   let changed = 0;
   let failWith: Error | null = null;
   const kit = {
@@ -24,11 +29,18 @@ function setup(tracker: unknown = {}) {
       mcCall: async (_rpc: string, payload: { method: string; input: unknown }) => {
         calls.push({ method: payload.method, input: payload.input });
         if (failWith) throw failWith;
-        return payload.method === "tracker" ? tracker : {};
+        return payload.method === "tracker" ? tracker : (answers[payload.method] ?? {});
       },
       subscribePlugins: (onPlugins: (plugins: unknown[]) => void) => {
         publish = onPlugins;
         return () => {};
+      },
+      // Like the MC: the topic's last value at once, then each new one.
+      subscribePluginTopic: (id: string, name: string, onValue: (value: unknown) => void) => {
+        expect([id, name]).toEqual(["issue-tracker", "tracker"]);
+        topic.add(onValue);
+        onValue(topicValue);
+        return () => topic.delete(onValue);
       },
     },
     menu: (spec: Menu) => menus.push(spec),
@@ -47,6 +59,11 @@ function setup(tracker: unknown = {}) {
     publish: (plugins: unknown[]) => publish(plugins),
     changed: () => changed,
     fail: (error: Error) => (failWith = error),
+    publishTracker: (value: unknown) => {
+      topicValue = value;
+      for (const watcher of topic) watcher(value);
+    },
+    watching: () => topic.size,
   };
 }
 
@@ -97,8 +114,8 @@ describe("what the queue's menus send", () => {
   };
 
   it.each([
-    ["followUp", "Asked for a follow-up on acme/api#7; its proposal appears in the queue."],
-    ["summarise", "Asked for a summary on acme/api#7; its proposal appears in the queue."],
+    ["followUp", "Asked for a follow-up on acme/api#7; the queue shows how it goes."],
+    ["summarise", "Asked for a summary on acme/api#7; the queue shows how it goes."],
   ])("%s asks the plugin about the issue by repository and number", async (method, text) => {
     const world = setup(snapshot);
     const issue = await open(world, "acme/api#7 Crash");
@@ -126,8 +143,62 @@ describe("what the queue's menus send", () => {
     await world.settled();
     expect(world.statuses).toEqual([{ text: "acme/web could not be read: no gh", kind: "error" }]);
     expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
-      "Proposal: Follow up on acme/api#7",
+      "Waiting for you: Follow up on acme/api#7",
       "acme/api#7 Crash on an empty cart",
+    ]);
+  });
+
+  it("lists every run with how it stands, and offers on each only what it still takes", async () => {
+    const world = setup({
+      runs: [
+        { id: "r-run", status: "running", action: "summarise", repository: "acme/api", number: 7 },
+        {
+          id: "r-fail",
+          status: "failed",
+          action: "followUp",
+          repository: "acme/api",
+          number: 7,
+          error: "The agent finished without reporting.",
+        },
+        {
+          id: "r-done",
+          status: "done",
+          action: "followUp",
+          repository: "acme/api",
+          number: 8,
+          summary: "Ready to work on.",
+        },
+        { id: "r-ok", status: "applied", action: "prioritise", repository: "acme/api" },
+      ],
+    });
+    world.feature.dispatch("issues.queue", undefined);
+    await world.settled();
+    const queue = world.menus.at(-1)!;
+    expect(
+      queue.options.map((option) => [
+        option.label,
+        (option as { description?: string }).description,
+      ]),
+    ).toEqual([
+      ["Running: Summarise acme/api#7", undefined],
+      ["Failed: Follow up on acme/api#7", "The agent finished without reporting."],
+      ["Nothing to apply: Follow up on acme/api#8", "Ready to work on."],
+      ["Applied: Prioritise acme/api", undefined],
+    ]);
+    const choose = (label: string) =>
+      queue.onChoose(queue.options.find((option) => option.label === label)!.value);
+    // A run with nothing to read and nothing to do says how it stands.
+    choose("Running: Summarise acme/api#7");
+    expect(world.statuses.at(-1)).toEqual({ text: "Running: Summarise acme/api#7.", kind: "info" });
+    choose("Failed: Follow up on acme/api#7");
+    expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
+      "The agent finished without reporting.",
+    ]);
+    // As on the Issues page, a run with nothing to apply can still be dismissed.
+    choose("Nothing to apply: Follow up on acme/api#8");
+    expect(world.menus.at(-1)!.options.map((option) => option.label)).toEqual([
+      "Ready to work on.",
+      "Dismiss",
     ]);
   });
 
@@ -164,7 +235,7 @@ describe("what the queue's menus send", () => {
         },
       ],
     });
-    const proposal = await open(world, "Proposal");
+    const proposal = await open(world, "Waiting for you");
     expect(proposal.options.map((option) => option.label)).toEqual([
       "The reporter did not say which cart",
       "crashes.",
@@ -184,8 +255,8 @@ describe("what the queue's menus send", () => {
   });
 
   it("Dismiss discards the run by id and Apply applies it", async () => {
-    const world = setup(snapshot);
-    const proposal = await open(world, "Proposal");
+    const world = setup(snapshot, { apply: { ...snapshot.runs[0], status: "applied" } });
+    const proposal = await open(world, "Waiting for you");
     proposal.onChoose("discard");
     await world.settled();
     expect(world.calls.at(-1)).toEqual({ method: "discard", input: { runId: "run-1" } });
@@ -194,6 +265,62 @@ describe("what the queue's menus send", () => {
     await world.settled();
     expect(world.calls.at(-1)).toEqual({ method: "apply", input: { runId: "run-1" } });
     expect(world.statuses.at(-1)?.text).toBe("Applied: Follow up on acme/api#7.");
+    expect(world.watching()).toBe(0);
+  });
+
+  // A caller whose stale claim another took over still gets the run back, mid-apply.
+  const takenOver = { ...snapshot.runs[0], status: "applying" };
+
+  it.each([
+    [{ status: "applied" }, { text: "Applied: Follow up on acme/api#7.", kind: "success" }],
+    [
+      { status: "proposed", error: "Part of the proposal did not reach GitHub: #7: gone" },
+      {
+        text: "Could not apply: Part of the proposal did not reach GitHub: #7: gone",
+        kind: "error",
+      },
+    ],
+  ])(
+    "an Apply another caller took over says how it ends once the run is published %#",
+    async (ended, told) => {
+      const world = setup(snapshot, { apply: takenOver });
+      world.publishTracker({ runs: [takenOver] });
+      const proposal = await open(world, "Waiting for you");
+      proposal.onChoose("apply");
+      await world.settled();
+      expect(world.statuses.at(-1)).toEqual({
+        text: "Applying: Follow up on acme/api#7…",
+        kind: "info",
+      });
+      expect(world.watching()).toBe(1);
+      world.publishTracker({ runs: [{ ...takenOver, ...ended }] });
+      expect(world.statuses.at(-1)).toEqual(told);
+      expect(world.watching()).toBe(0);
+    },
+  );
+
+  it("an Apply whose successor already failed says so at once", async () => {
+    const world = setup(snapshot, {
+      apply: { ...takenOver, status: "proposed", error: "GitHub said no" },
+    });
+    const proposal = await open(world, "Waiting for you");
+    proposal.onChoose("apply");
+    await world.settled();
+    expect(world.statuses.at(-1)).toEqual({
+      text: "Could not apply: GitHub said no",
+      kind: "error",
+    });
+    expect(world.watching()).toBe(0);
+  });
+
+  it("stops following an Apply when the feature goes", async () => {
+    const world = setup(snapshot, { apply: takenOver });
+    const proposal = await open(world, "Waiting for you");
+    proposal.onChoose("apply");
+    await world.settled();
+    expect(world.watching()).toBe(1);
+    world.feature.dispose?.();
+    expect(world.watching()).toBe(0);
   });
 });
 
@@ -211,5 +338,32 @@ describe("proposalLines", () => {
         40,
       ),
     ).toEqual(["Ranked", "acme/api#9"]);
+  });
+
+  it("wraps wide characters by the cells they take, not by how many there are", () => {
+    // Forty CJK characters with no space between them are eighty cells.
+    const summary =
+      "这个问题的报告者没有说明是哪一个购物车崩溃了请补充购物车里的商品清单以及复现步骤";
+    const lines = proposalLines(
+      {
+        id: "r",
+        status: "proposed",
+        action: "followUp",
+        report: {
+          summary,
+          items: [{ repository: "acme/api", number: 7, comment: "購物車里有和商品👩‍👩‍👧‍👦購物" }],
+        },
+      },
+      20,
+    );
+    for (const line of lines) expect(Bun.stringWidth(line)).toBeLessThanOrEqual(20);
+    expect(lines.slice(0, 4)).toEqual([
+      "这个问题的报告者没有",
+      "说明是哪一个购物车崩",
+      "溃了请补充购物车里的",
+      "商品清单以及复现步骤",
+    ]);
+    // An emoji of several code points at the cut stays whole.
+    expect(lines.slice(4)).toEqual(["acme/api#7", "  Comment:", "  購物車里有和商品👩‍👩‍👧‍👦", "  購物"]);
   });
 });

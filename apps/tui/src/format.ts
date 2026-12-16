@@ -1,22 +1,30 @@
 // Small text-formatting helpers shared across the TUI: pure, render-agnostic
 // string utilities.
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /**
- * Truncate to `width` display columns (not code units — CJK and emoji occupy
- * two columns) with a trailing ellipsis, never splitting a surrogate pair.
+ * The longest start of `text` that fits in `width` display columns (not code
+ * units — CJK and emoji occupy two columns), never splitting a character.
  */
+export function clipCells(text: string, width: number): string {
+  if (Bun.stringWidth(text) <= width) return text;
+  let fitted = "";
+  let used = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    const segmentWidth = Bun.stringWidth(segment);
+    if (used + segmentWidth > width) break;
+    fitted += segment;
+    used += segmentWidth;
+  }
+  return fitted;
+}
+
+/** Truncate to `width` display columns with a trailing ellipsis. */
 export function clip(text: string, width: number): string {
   if (width <= 0) return "";
   if (Bun.stringWidth(text) <= width) return text;
-  let clipped = "";
-  let used = 0;
-  for (const character of text) {
-    const characterWidth = Bun.stringWidth(character);
-    if (used + characterWidth > width - 1) break;
-    clipped += character;
-    used += characterWidth;
-  }
-  return `${clipped}…`;
+  return `${clipCells(text, width - 1)}…`;
 }
 
 /** Truncate then right-pad so a fixed trailing segment sits at the right edge. */

@@ -230,6 +230,21 @@ Feature: Issue tracker
       And the comment was posted exactly once
       And the triage run is applied
 
+    @desktop @backlog-desktop @tui
+    Scenario: The queue shows every triage run and how it stands
+      Given triage runs on #7 that are running, failed, and done with nothing to apply
+      Then the queue lists each run with how it stands
+      And of those only the run with nothing to apply offers anything, to dismiss it
+
+    @desktop @backlog-desktop @tui
+    Scenario: An Apply another caller took over is applied only once the run says so
+      Given #7 is listed with a proposed follow-up
+      And another caller takes over applying it as the user applies it
+      When the user applies the proposal in the queue
+      Then the user is told it is still being applied
+      When the other caller's apply fails with "#7: gone"
+      Then the user is told applying failed with "#7: gone"
+
   Rule: Implementing an issue is work in a thread of its own
 
     @mc @desktop @backlog-desktop
