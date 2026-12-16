@@ -2735,6 +2735,7 @@ settings/updates.feature: A requested update is acknowledged before any step fin
 settings/updates.feature: A requested update looks again before saying the app is current
 settings/updates.feature: A requested update that cannot start says why [automatic updates are disabled on this machine, Automatic updates are disabled on this machine.]
 settings/updates.feature: A requested update that cannot start says why [the check never reports a result, The desktop app did not report an update result.]
+settings/updates.feature: A requested update that cannot start says why [the download stops making progress, The desktop app's update download stalled: no progress for 2 minutes.]
 settings/updates.feature: A requested update that cannot start says why [the downloaded update is gone before it is ready, The desktop app lost the downloaded update.]
 settings/updates.feature: A server behind the app offers an update in the conversation
 settings/updates.feature: A server reached over a link missing <scope> says why it cannot update [access:write]
