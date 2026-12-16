@@ -30,6 +30,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use ljos::prelude::{Engine, Platform as Host};
 use serde_json::json;
 
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport,
+};
+
 use crate::bridge::Bridge;
 use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
@@ -1458,6 +1463,102 @@ impl DesktopUpdate {
 
 const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a download may go without a byte arriving. It is an idle
+/// limit, not a total one: an update over a slow link keeps going as
+/// long as it makes progress.
+const DOWNLOAD_IDLE: Duration = Duration::from_secs(120);
+
+/// Caps every wait for bytes on a connection at `idle`. ureq 3's
+/// timeouts each bound a whole phase (`timeout_recv_body` is the body's
+/// total), so a limit that restarts with each read has to sit at the
+/// transport, after TLS, where the waits happen.
+#[derive(Debug)]
+struct IdleConnector(Duration);
+
+#[derive(Debug)]
+struct IdleTransport {
+    inner: Box<dyn Transport>,
+    idle: Duration,
+}
+
+impl Connector<Box<dyn Transport>> for IdleConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails,
+        chained: Option<Box<dyn Transport>>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(chained.map(|inner| {
+            Box::new(IdleTransport {
+                inner,
+                idle: self.0,
+            }) as Box<dyn Transport>
+        }))
+    }
+}
+
+impl Transport for IdleTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.inner.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        self.inner.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        // Whatever the config left (nothing, here) still applies if it is
+        // sooner than the idle limit.
+        let idle = ureq::unversioned::transport::time::Duration::from(self.idle);
+        let timeout = if timeout.after < idle {
+            timeout
+        } else {
+            NextTimeout {
+                after: idle,
+                reason: ureq::Timeout::RecvBody,
+            }
+        };
+        self.inner.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.inner.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.inner.is_tls()
+    }
+}
+
+/// An agent for the update's files: no limit on a whole download, a
+/// limit of `idle` on connecting and on each wait for bytes.
+fn download_agent(idle: Duration, https_only: bool) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(idle))
+        .https_only(https_only)
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        DefaultConnector::new().chain(IdleConnector(idle)),
+        DefaultResolver::default(),
+    )
+}
+
+/// The body of `url` and the length it announced.
+fn get_body(
+    agent: &ureq::Agent,
+    url: &str,
+) -> Result<(Box<dyn std::io::Read + Send>, Option<u64>), String> {
+    let response = agent.get(url).call().map_err(|error| error.to_string())?;
+    let length = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    Ok((Box::new(response.into_body().into_reader()), length))
+}
+
 // Waits for this process to end, then puts the new app in place and
 // starts it. The swap waits because the running app is the file being
 // replaced (macOS) and SingleInstance would hand a second copy's launch
@@ -1557,20 +1658,8 @@ impl Backend for SystemBackend {
         let release = release.clone();
         self.spawn(move |send| {
             // The app runs what it downloads: a redirect off https fails.
-            let agent = ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(60)))
-                .https_only(true)
-                .build()
-                .new_agent();
-            let get = |url: &str| -> Result<(Box<dyn std::io::Read + Send>, Option<u64>), String> {
-                let response = agent.get(url).call().map_err(|error| error.to_string())?;
-                let length = response
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok());
-                Ok((Box::new(response.into_body().into_reader()), length))
-            };
+            let agent = download_agent(DOWNLOAD_IDLE, true);
+            let get = |url: &str| get_body(&agent, url);
             let key = logic::trusted_key(logic::RELEASE_KEY);
             let result = (|| {
                 let signature = get(&release.signature)?;
@@ -1873,4 +1962,68 @@ fn check_app(app: &std::path::Path) -> Result<(), String> {
         .map(|output| String::from_utf8_lossy(&output.stderr).into_owned())
         .unwrap_or_default();
     logic::check_team(&shown, logic::APPLE_TEAM_ID)
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    /// A server that answers one request with `chunks` pieces of 4
+    /// bytes, `gap` apart; it then holds the connection for `hold`. A
+    /// nonzero `hold` also promises one piece more than it sends.
+    fn serve(chunks: usize, gap: Duration, hold: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/asset", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                (chunks + usize::from(!hold.is_zero())) * 4
+            );
+            let _ = stream.write_all(head.as_bytes());
+            for _ in 0..chunks {
+                std::thread::sleep(gap);
+                if stream.write_all(b"data").is_err() {
+                    return;
+                }
+                let _ = stream.flush();
+            }
+            std::thread::sleep(hold);
+        });
+        url
+    }
+
+    #[test]
+    fn a_slow_download_that_keeps_arriving_outlasts_the_idle_limit() {
+        // 8 pieces 50 ms apart take 400 ms, longer than the 200 ms idle
+        // limit, but no single wait is.
+        let url = serve(8, Duration::from_millis(50), Duration::ZERO);
+        let agent = download_agent(Duration::from_millis(200), false);
+        let (mut body, length) = get_body(&agent, &url).unwrap();
+        let mut bytes = Vec::new();
+        body.read_to_end(&mut bytes).unwrap();
+        assert_eq!(length, Some(32));
+        assert_eq!(bytes.len(), 32);
+    }
+
+    #[test]
+    fn a_download_that_stops_arriving_fails_at_the_idle_limit() {
+        let url = serve(1, Duration::from_millis(10), Duration::from_secs(5));
+        let agent = download_agent(Duration::from_millis(200), false);
+        let (mut body, _) = get_body(&agent, &url).unwrap();
+        let started = std::time::Instant::now();
+        let mut bytes = Vec::new();
+        let error = body.read_to_end(&mut bytes).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "gave up after {:?}: {error}",
+            started.elapsed()
+        );
+    }
 }
