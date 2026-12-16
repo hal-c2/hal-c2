@@ -102,6 +102,8 @@ Rectangle {
                 MouseArea {
                     id: rowArea
 
+                    Accessible.role: Accessible.Button
+                    Accessible.name: qsTr("Read this version")
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor

@@ -906,6 +906,8 @@ Rectangle {
 
         Rectangle {
             id: stackedRow
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Diff line, touch to comment")
             readonly property var row: parent
             readonly property string linePath: root.model !== null ? root.model.path(row.file) : ""
             readonly property string lineSide: row.sign === "-" ? "old" : "new"

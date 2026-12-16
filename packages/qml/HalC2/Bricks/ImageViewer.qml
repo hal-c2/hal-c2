@@ -192,6 +192,8 @@ Popup {
             }
 
             objectName: "imageViewerPointer"
+            // Pointer shortcut: the keys and the Close, Previous and Next buttons do the same.
+            Accessible.ignored: true
             anchors.fill: parent
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: viewer.zoom > 1 ? (pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor) : Qt.ArrowCursor

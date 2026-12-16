@@ -65,6 +65,8 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.video
+            // The play button below does the same; this is the pointer shortcut.
+            Accessible.ignored: true
 
             TapHandler {
                 onTapped: {
@@ -93,6 +95,8 @@ FocusScope {
             Rectangle {
                 id: track
 
+                // Pointer-only seek bar; the keyboard seeks through the focused player's keys.
+                Accessible.ignored: true
                 Layout.fillWidth: true
                 implicitHeight: 4
                 radius: Theme.radiusPill

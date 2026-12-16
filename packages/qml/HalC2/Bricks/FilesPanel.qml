@@ -729,6 +729,7 @@ Rectangle {
                     // being written. Lies over the window only while there is a selection, and
                     // passes every press on.
                     MouseArea {
+                        Accessible.ignored: true
                         parent: root.Window.contentItem
                         anchors.fill: parent
                         z: 1000
@@ -789,6 +790,8 @@ Rectangle {
                             color: Qt.alpha(Theme.palette.color("accent", "#3b82f6"), 0.15)
                         }
                         MouseArea {
+                            Accessible.role: Accessible.Button
+                            Accessible.name: qsTr("Select line %1").arg(line.number)
                             objectName: "fileLineGutter-" + line.number
                             width: lines.gutter
                             height: line.height

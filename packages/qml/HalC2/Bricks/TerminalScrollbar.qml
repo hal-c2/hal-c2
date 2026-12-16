@@ -37,6 +37,9 @@ Item {
         }
     }
 
+    Accessible.role: Accessible.ScrollBar
+    Accessible.name: qsTr("Terminal scrollback")
+
     MouseArea {
         id: pointer
 
