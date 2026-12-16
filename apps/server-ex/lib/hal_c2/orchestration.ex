@@ -742,16 +742,20 @@ defmodule HalC2.Orchestration do
   end
 
   # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`. A merged
-  # pull request stays merged: a read that answers otherwise started before the merge.
+  # pull request stays merged, and keeps its merge time once it has one: a read that
+  # answers otherwise started before the merge, or before the host timed it.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
       key = PullRequests.key(command)
       existing = Enum.find(links, &(PullRequests.key(&1) == key))
 
+      was = existing["snapshot"] || %{}
+      now = command["snapshot"] || %{}
+
       unmerges? =
-        (existing["snapshot"] || %{})["state"] == "merged" and
-          (command["snapshot"] || %{})["state"] != "merged"
+        was["state"] == "merged" and
+          (now["state"] != "merged" or (was["mergedAt"] != nil and now["mergedAt"] == nil))
 
       if existing != nil and not unmerges? do
         links

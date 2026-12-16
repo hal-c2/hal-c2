@@ -9,10 +9,11 @@ defmodule HalC2.PullRequests.Bitbucket do
   Each pull request is one read of Bitbucket's REST API (`HalC2.SourceControl.bitbucket_get/1`,
   signed in through the server's environment).
 
-  Bitbucket stamps no merge time of its own: a merged or declined pull request was last
-  updated when it closed, so `updated_on` is its time. A merge is timed only once its
-  `merge_commit` exists. Until then it is reported `open`, so the link is read again on the
-  next sweep (a merged link is never re-read) and the thread stays active.
+  A merge or decline is timed by `closed_on`, which Bitbucket leaves out unless asked for
+  (`fields=+closed_on`, upstream #19937). `updated_on` is never a terminal time: a comment
+  after the merge would move it, and with it the time a resumed thread is judged by. A
+  merge Bitbucket has not timed yet is `merged` with no `mergedAt`; it holds the thread,
+  and `HalC2.PullRequests.Sync` reads it again until the time arrives.
   """
 
   alias HalC2.SourceControl
@@ -32,7 +33,8 @@ defmodule HalC2.PullRequests.Bitbucket do
     with [workspace, slug] <- String.split(repository, "/", parts: 2),
          %{"id" => ^number, "title" => title} = raw <-
            SourceControl.bitbucket_get(
-             "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests/#{number}"
+             "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests/#{number}" <>
+               "?fields=%2Bclosed_on"
            ) do
       {state, at} = state(raw)
 
@@ -57,13 +59,11 @@ defmodule HalC2.PullRequests.Bitbucket do
   end
 
   defp state(raw) do
-    at = utc(raw["updated_on"])
-
-    timed? = at != nil and is_map(raw["merge_commit"])
+    at = utc(raw["closed_on"])
 
     case raw["state"] |> to_string() |> String.upcase() do
-      "MERGED" when timed? -> {"merged", at}
-      s when s in ["DECLINED", "SUPERSEDED"] and at != nil -> {"closed", at}
+      "MERGED" -> {"merged", at}
+      s when s in ["DECLINED", "SUPERSEDED"] -> {"closed", at}
       _ -> {"open", nil}
     end
   end

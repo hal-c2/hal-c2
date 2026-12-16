@@ -1,7 +1,7 @@
 defmodule HalC2.PullRequests.BitbucketSummariesTest do
   @moduledoc """
-  What a Bitbucket link's snapshot is made of: the time a merge or decline is recorded,
-  and a merge Bitbucket has not timed yet reading as still open.
+  What a Bitbucket link's snapshot is made of: the time Bitbucket recorded a merge or
+  decline (`closed_on`, never `updated_on`), and a merge it has not timed yet.
   """
 
   use ExUnit.Case, async: false
@@ -12,7 +12,7 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
   @path "/2.0/repositories/Acme/Demo/pullrequests/5"
 
   defp serve(pull) do
-    {base, _log} = FakeHttp.start(%{@path => {200, pull}})
+    {base, log} = FakeHttp.start(%{@path => {200, pull}})
 
     saved =
       for name <- ~w(HAL_C2_BITBUCKET_API_BASE_URL HAL_C2_BITBUCKET_ACCESS_TOKEN),
@@ -25,6 +25,8 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
       for {name, value} <- saved,
           do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
     end)
+
+    log
   end
 
   defp raw(state, extra \\ %{}) do
@@ -33,7 +35,7 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
         "id" => 5,
         "title" => "Fix",
         "state" => state,
-        "updated_on" => "2030-01-01T10:00:00.123456+02:00",
+        "updated_on" => "2030-01-02T10:00:00+00:00",
         "links" => %{"html" => %{"href" => "https://bitbucket.org/acme/demo/pull-requests/5"}},
         "source" => %{"branch" => %{"name" => "fix"}},
         "destination" => %{"branch" => %{"name" => "main"}}
@@ -47,20 +49,33 @@ defmodule HalC2.PullRequests.BitbucketSummariesTest do
     Bitbucket.summaries([{"Acme/Demo", 5}])[{"acme/demo", 5}]
   end
 
-  test "a merge is timed by updated_on once it has a merge commit" do
-    assert %{"state" => "merged", "mergedAt" => "2030-01-01T08:00:00.123456Z", "closedAt" => nil} =
-             read(raw("MERGED", %{"merge_commit" => %{"hash" => "abc"}}))
+  @closed_on "2030-01-01T10:00:00.123456+02:00"
+  @recorded "2030-01-01T08:00:00.123456Z"
+
+  test "Bitbucket is asked for closed_on, which it leaves out unless asked" do
+    log = serve(raw("OPEN"))
+    Bitbucket.summaries([{"Acme/Demo", 5}])
+    assert [%{"query" => "fields=%2Bclosed_on"}] = FakeHttp.requests(log)
   end
 
-  test "a merge with no merge commit yet is still open, so it is read again" do
-    assert %{"state" => "open", "mergedAt" => nil} = read(raw("MERGED"))
+  test "a merge is timed by closed_on, not by a later update" do
+    assert %{"state" => "merged", "mergedAt" => @recorded, "closedAt" => nil} =
+             read(raw("MERGED", %{"closed_on" => @closed_on}))
   end
 
-  test "a declined or superseded pull request is closed at updated_on" do
+  test "a merge Bitbucket has not timed yet is merged with no merge time" do
+    assert %{"state" => "merged", "mergedAt" => nil} = read(raw("MERGED"))
+  end
+
+  test "a declined or superseded pull request is closed at closed_on" do
     for state <- ~w(DECLINED SUPERSEDED) do
-      assert %{"state" => "closed", "closedAt" => "2030-01-01T08:00:00.123456Z"} =
-               read(raw(state))
+      assert %{"state" => "closed", "closedAt" => @recorded, "mergedAt" => nil} =
+               read(raw(state, %{"closed_on" => @closed_on}))
     end
+  end
+
+  test "an open pull request has no terminal time" do
+    assert %{"state" => "open", "mergedAt" => nil, "closedAt" => nil} = read(raw("OPEN"))
   end
 
   test "a pull request Bitbucket does not answer is an error, not a state" do
