@@ -369,10 +369,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       options,
       onChoose: (value) => {
         const action = value as PullRequestAction;
+        // A host that names no method for an action it offers uses its own default.
         if (action === "merge" || action === "enable-auto-merge") {
           const methods = (["merge", "squash", "rebase"] as const).filter(
             (method) => detail.mergeCapabilities[method],
           );
+          if (methods.length === 0) return runPullRequestAction(entry, action);
           kit.menu({
             title: action === "merge" ? "merge method" : "auto-merge method",
             options: methods.map((method) => ({ label: method, description: "", value: method })),
@@ -383,6 +385,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
           });
         } else if (action === "update-branch") {
           const methods = detail.viewerPermissions.updateMethods ?? [];
+          if (methods.length === 0) return runPullRequestAction(entry, action);
           kit.menu({
             title: "update method",
             options: methods.map((method) => ({ label: method, description: "", value: method })),
