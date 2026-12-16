@@ -69,17 +69,15 @@ step("the user resumes a stopped Codex turn whose input was accepted", (ctx: Com
 );
 step("Codex continues its saved session with an empty prompt", resumed);
 
-step(
-  "the user resumes an interrupted Claude turn whose input was accepted",
-  (ctx: ComposerWorld) => resumeStopped(ctx, "claude"),
+step("the user resumes an interrupted Claude turn whose input was accepted", (ctx: ComposerWorld) =>
+  resumeStopped(ctx, "claude"),
 );
 step(
   "Claude continues from the last valid history entry without interruption markers or another user message",
   resumed,
 );
 
-step(
-  "the user resumes a stopped OpenCode turn whose input was accepted",
-  (ctx: ComposerWorld) => resumeStopped(ctx, "opencode"),
+step("the user resumes a stopped OpenCode turn whose input was accepted", (ctx: ComposerWorld) =>
+  resumeStopped(ctx, "opencode"),
 );
 step("OpenCode continues its saved session with an empty prompt", resumed);
