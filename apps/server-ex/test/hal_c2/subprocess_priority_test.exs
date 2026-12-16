@@ -168,6 +168,19 @@ defmodule HalC2.Subprocess.PriorityTest do
     assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
   end
 
+  # `env PATH=…` finds its program on that PATH, not the one the check sees.
+  @tag :tmp_dir
+  test "a program env finds on a PATH it sets still starts", %{tmp_dir: dir} do
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    program = Path.join(bin, "hal-c2-only-here")
+    File.write!(program, "#!/bin/sh\necho started\n")
+    File.chmod!(program, 0o755)
+
+    [cmd | args] = Priority.wrap(["env", "PATH=#{bin}:/usr/bin:/bin", "hal-c2-only-here"])
+    assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+  end
+
   # No `exec` runs a builtin: like the spawner, the prelude reports one no PATH
   # entry carries as a program that could not be started.
   test "a shell builtin fails as one that could not be started" do
