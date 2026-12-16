@@ -23,9 +23,16 @@ defmodule HalC2.SourceControl.ToolOutputTest do
     assert detail =~ "bad"
   end
 
+  # Puts back what was there, or nothing: a key left set to nil hides a caller's default.
   defp put_app_env(key, value) do
-    previous = Application.get_env(:hal_c2, key)
+    previous = Application.fetch_env(:hal_c2, key)
     Application.put_env(:hal_c2, key, value)
-    on_exit(fn -> Application.put_env(:hal_c2, key, previous) end)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
   end
 end
