@@ -641,6 +641,17 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert plan.changes == []
   end
 
+  # The run starts from either plan, and reads every field of it (`hold` once went missing).
+  test "a fresh session plans every field a run's plan has" do
+    state = state(turn(1, "first", "answer") ++ [{"thread", %{"id" => "t"}}, native_thread()])
+    fresh = fresh_session(state)
+
+    assert Enum.sort(Map.keys(fresh)) ==
+             Enum.sort(Map.keys(plan(state, "message:user-2")))
+
+    refute fresh.hold
+  end
+
   # A fresh session would otherwise leave them pending, and its task's later runs are
   # all fresh sessions too.
   test "a fresh session after a restart or a move takes its note as any run does" do

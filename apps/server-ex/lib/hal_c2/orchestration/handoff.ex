@@ -64,7 +64,7 @@ defmodule HalC2.Orchestration.Handoff do
   turn's):
   `%{fork: %{thread: native_id, turn: native_turn_id} | nil, context: text | nil,
   changes: [...], fallback: text | nil, new_conversation: boolean, refusal: failure | nil,
-  sent_tokens: integer, unconfirmed_since: run_ordinal}`, where `changes` settle the
+  hold: boolean, sent_tokens: integer, unconfirmed_since: run_ordinal}`, where `changes` settle the
   transfers the run consumes and `unconfirmed_since` is the run through which the
   conversation holds the thread should the handoff not reach it. A Pi or OpenCode
   fork also names the entry to cut the copy `before` (nil keeps all of it), and a native
@@ -277,6 +277,8 @@ defmodule HalC2.Orchestration.Handoff do
         new_conversation: native? or began_in?(state, provider_thread, ids.run),
         unconfirmed_since: 0,
         refusal: if(room.reported and room.text + room.reserve > room.window, do: too_big(room)),
+        # A message too big to send fails the run: no work it waits behind holds a queue.
+        hold: false,
         sent_tokens: room.message,
         changes: []
       }

@@ -44,6 +44,9 @@ defmodule HalC2.RestartNotePropTest do
   @provider_thread "provider-thread:claudeAgent:t1"
   @session "provider-session:claudeAgent:t1"
   @kinds [:command, :subagent, :monitor, :persistent, :delegated]
+  @plan_fields Enum.sort(
+                 ~w(changes context fallback fork hold new_conversation refusal sent_tokens unconfirmed_since)a
+               )
 
   property "a restart's note about ended background work reaches the next turn once",
     numtests: HalC2.Prop.numtests(100),
@@ -225,6 +228,10 @@ defmodule HalC2.RestartNotePropTest do
 
         handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
         plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+
+        # The run reads every field of either plan (`hold` once went missing from one).
+        unless Enum.sort(Map.keys(plan)) == @plan_fields,
+          do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
 
         {plan.changes, plan.context}
       end)
