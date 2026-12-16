@@ -92,7 +92,7 @@ defmodule HalC2.ShellProjectionPropTest do
 
       unfinished =
         all
-        |> Enum.filter(&is_map/1)
+        |> Enum.filter(&HalC2.Projection.PullRequests.link?/1)
         |> Enum.reject(&(&1["snapshot"]["state"] in ~w(merged closed)))
 
       length(finished) <= 20 and not Enum.any?(finished, &(&1["source"] == "stack-dismissed")) and
@@ -215,6 +215,7 @@ defmodule HalC2.ShellProjectionPropTest do
          [],
          [%{"url" => "https://example.com/a/b/pull/1"}],
          list(link()),
+         list(oneof([link(), broken_link()])),
          let(n <- integer(20, 60), do: vector(n, link())),
          oneof(["unreadable", 7, %{"number" => 1}, ["unreadable"], [%{}, 7]])
        ])},
@@ -248,6 +249,15 @@ defmodule HalC2.ShellProjectionPropTest do
             },
         "stack" => nil
       }
+    end
+  end
+
+  # A link missing a field readers need, or holding it as the wrong type.
+  defp broken_link do
+    let {field, how} <-
+          {oneof(~w(host repository number)), oneof([:missing, nil, 7, "x"])} do
+      base = %{"host" => "github.com", "repository" => "a/b", "number" => 1, "source" => "manual"}
+      if how == :missing, do: Map.delete(base, field), else: Map.put(base, field, how)
     end
   end
 

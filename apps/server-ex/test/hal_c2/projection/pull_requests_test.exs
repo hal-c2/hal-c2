@@ -5,6 +5,8 @@ defmodule HalC2.Projection.PullRequestsTest do
 
   alias HalC2.Projection.PullRequests
 
+  @link %{"host" => "github.com", "repository" => "a/b", "number" => 1}
+
   describe "of/1 on a malformed record" do
     test "reads a value that is not a list as no links, and warns once per thread" do
       thread = %{"id" => "malformed-#{System.unique_integer([:positive])}", "pullRequests" => "x"}
@@ -18,10 +20,32 @@ defmodule HalC2.Projection.PullRequestsTest do
     test "leaves out a link that is not an object" do
       thread = %{
         "id" => "malformed-#{System.unique_integer([:positive])}",
-        "pullRequests" => [%{"url" => "u"}, "x", nil]
+        "pullRequests" => [@link, "x", nil]
       }
 
-      capture_log(fn -> assert PullRequests.of(thread) == [%{"url" => "u"}] end)
+      capture_log(fn -> assert PullRequests.of(thread) == [@link] end)
+    end
+
+    for field <- ~w(host repository number) do
+      test "leaves out a link without a #{field}, and does not crash its readers" do
+        broken = Map.delete(@link, unquote(field))
+        wrong_type = Map.put(@link, unquote(field), %{})
+
+        thread = %{
+          "id" => "malformed-#{System.unique_integer([:positive])}",
+          "pullRequests" => [broken, wrong_type, @link]
+        }
+
+        capture_log(fn -> assert PullRequests.of(thread) == [@link] end)
+        refute PullRequests.readable?(PullRequests.stored(thread))
+        assert {[@link], 2} = PullRequests.for_row(PullRequests.stored(thread))
+        assert %{"repository" => "a/b"} = PullRequests.normalize(hd(PullRequests.of(thread)))
+      end
+    end
+
+    test "a legacy linkedPullRequest without a repository is unreadable, not a crash" do
+      links = PullRequests.stored(%{"linkedPullRequest" => %{"url" => "u", "number" => 3}})
+      refute PullRequests.readable?(links)
     end
 
     test "stored/1 keeps the malformed value for readers that need every link" do
