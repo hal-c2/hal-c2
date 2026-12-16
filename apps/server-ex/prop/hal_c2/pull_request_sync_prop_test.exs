@@ -2,22 +2,25 @@ defmodule HalC2.PullRequestSyncPropTest do
   @moduledoc """
   A state machine over two threads and the two pull requests they may link, against
   `HalC2.PullRequests.Sync` reading a fake `gh`: links, the host's answer changing
-  (open, merged, closed a moment ago, closed days ago), threads settled and unsettled,
+  (open, merged, merged with no merge time yet, closed a moment ago, closed days ago),
+  threads settled and unsettled,
   `request/1`, the 15 minutes between reads passing, and the Sync process restarting.
   The model keeps what each thread's link to a pull request last showed and when the
   pull request was last read, and checks what the sweep promises:
 
   - a sweep asks the host for exactly the due pull requests, once each however many
     threads link them: open on a thread that is not settled, or closed within a day
-    on one that is not settled and not read for 15 minutes (never, after a restart);
-  - merged pull requests, a settled thread's, and ones closed over a day ago are
-    left alone, and a pull request nobody links is never asked about;
+    or merged with no merge time yet (Bitbucket, upstream #19937), on one that is not
+    settled and not read for 15 minutes (never, after a restart);
+  - merged pull requests with a merge time, a settled thread's, and ones closed over a
+    day ago are left alone, and a pull request nobody links is never asked about;
   - a newly linked pull request and `request/1` read at once, whatever the thread or
     the pull request shows, and a read starts the 15 minutes over;
   - settling a thread and unsettling it brings its links back to the sweep;
   - a read elsewhere that saw a linked pull request in another state than its link
     shows (`seen/1`) reads it at once, and one that saw what the link shows does not;
-  - a link showing a merged pull request stays merged, whatever a later read answers;
+  - a link showing a merged pull request stays merged, whatever a later read answers,
+    and keeps its merge time once it has one;
     a link made later shows what the host answers then;
   - a thread whose stored links gain one that is not an object (hal-c2#2581) keeps
     its other links in the sweep, and no sweep fails over it.
@@ -74,8 +77,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   # --- model ----------------------------------------------------------------------
 
   # linked: %{number => threads linking it}; shown: %{{thread, number} => what that
-  # thread's link showed when last read} (:open, :merged, :closed or :old_closed), a
-  # link keeping merged once it shows it; read: %{number => :fresh |
+  # thread's link showed when last read} (:open, :merged, :merged_untimed, :closed or
+  # :old_closed), a link keeping merged once it shows it, and timed once it is; read: %{number => :fresh |
   # :stale} for those read since the Sync process started, :stale once 15 minutes passed;
   # host: what the host answers now; settled: the threads settled.
   def initial_state,
@@ -93,7 +96,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       {6, {:call, __MODULE__, :sweep, []}},
       {4,
        {:call, __MODULE__, :host_says,
-        [oneof(@numbers), oneof([:open, :open, :merged, :closed, :old_closed])]}},
+        [oneof(@numbers), oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed])]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
@@ -162,6 +165,7 @@ defmodule HalC2.PullRequestSyncPropTest do
       shown =
         case state.shown[{thread, n}] do
           :old_closed -> "closed"
+          :merged_untimed -> "merged"
           nil -> nil
           shown -> Atom.to_string(shown)
         end
@@ -170,26 +174,29 @@ defmodule HalC2.PullRequestSyncPropTest do
     end)
   end
 
-  # A read writes the host's answer to every link of `n`, except one that shows merged.
+  # A read writes the host's answer to every link of `n`, except one that shows merged,
+  # which only gains its merge time.
   defp read(state, n),
     do: %{
       state
       | shown:
           Enum.reduce(state.linked[n], state.shown, fn thread, shown ->
-            if shown[{thread, n}] == :merged,
-              do: shown,
-              else: Map.put(shown, {thread, n}, state.host[n])
+            case {shown[{thread, n}], state.host[n]} do
+              {:merged_untimed, :merged} -> Map.put(shown, {thread, n}, :merged)
+              {merged, _} when merged in [:merged, :merged_untimed] -> shown
+              {_, answer} -> Map.put(shown, {thread, n}, answer)
+            end
           end),
         read: Map.put(state.read, n, :fresh)
     }
 
   # The pull requests a sweep must ask the host about: one an unsettled thread's link
-  # shows open, or closed lately and not read for 15 minutes.
+  # shows open, or closed lately or merged with no merge time, and not read for 15 minutes.
   defp due(state) do
     for {n, threads} <- Enum.sort(state.linked),
         live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
         :open in live or
-          (:closed in live and state.read[n] in [nil, :stale]),
+          ((:closed in live or :merged_untimed in live) and state.read[n] in [nil, :stale]),
         do: n
   end
 
@@ -461,7 +468,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   defp state(:open), do: "OPEN"
-  defp state(:merged), do: "MERGED"
+  defp state(merged) when merged in [:merged, :merged_untimed], do: "MERGED"
   defp state(_closed), do: "CLOSED"
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
