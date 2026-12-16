@@ -107,7 +107,7 @@ export interface FakeSettingsMc {
 }
 
 export function fakeSettingsMc(): FakeSettingsMc {
-  const handlers = new Map<string, FakeMcHandler>([["hal-c2.environmentLinks", () => []]]);
+  const handlers = new Map<string, FakeMcHandler>();
   const calls: FakeMcCall[] = [];
   const taskWatchers = new Set<(tasks: ReadonlyArray<ScheduledTask>) => void>();
   const telemetryWatchers = new Set<(snapshot: ResourceTelemetrySnapshot) => void>();

@@ -330,17 +330,10 @@ step(
 
 step(
   /^another machine "workstation" is behind the app and its link's session is missing (access:write|terminal:operate)$/,
-  (ctx: SettingsWorld, missing: string) => {
-    const base = [
-      "orchestration:read",
-      "orchestration:operate",
-      "access:write",
-      "terminal:operate",
-    ];
+  (ctx: SettingsWorld) => {
     const other = linkMachine(ctx, "workstation");
     other.serverVersion = OLD_VERSION;
     other.capabilities = { serverSelfUpdate: "boot-service" };
-    other.scopes = base.filter((scope) => scope !== missing);
     serversUpdate(ctx);
   },
 );

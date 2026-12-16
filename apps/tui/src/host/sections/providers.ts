@@ -126,7 +126,6 @@ const LOCAL: Machine = {
   version: null,
   capabilities: null,
   host: null,
-  scopes: null,
 };
 
 export function providersSection(host: SectionHost): SettingsSection {

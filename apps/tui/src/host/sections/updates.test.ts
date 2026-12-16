@@ -32,13 +32,6 @@ describe("serverUpdateScopeReason", () => {
 function bootUpdates(options: {
   sessionScopes: ReadonlyArray<string> | null;
   localCapabilities?: Record<string, unknown>;
-  links?: ReadonlyArray<{
-    id: string;
-    label: string;
-    serverVersion: string;
-    capabilities: Record<string, unknown>;
-    scopes: ReadonlyArray<string>;
-  }>;
 }) {
   const providers = [
     {
@@ -67,19 +60,6 @@ function bootUpdates(options: {
       }) as never,
   });
   fake.settings.sessionScopes = options.sessionScopes;
-  fake.settings.on("hal-c2.environmentLinks", () =>
-    (options.links ?? []).map((link) => ({
-      environment: {
-        environmentId: link.id,
-        label: link.label,
-        serverVersion: link.serverVersion,
-        capabilities: link.capabilities,
-      },
-      origin: `http://${link.id}.example:3773`,
-      online: true,
-      scopes: [...link.scopes],
-    })),
-  );
   fake.settings.on("server.refreshProviders", () => ({ providers }));
   fake.settings.on("server.updateProvider", () => ({
     providers: [
@@ -119,20 +99,6 @@ describe("TUI server update scope gating", () => {
   it("disables server updates, hides Update all, and keeps provider updates working when missing access:write", async () => {
     const { fake, host } = bootUpdates({
       sessionScopes: ["orchestration:read", "orchestration:operate", "terminal:operate"],
-      links: [
-        {
-          id: "env-workstation",
-          label: "workstation",
-          serverVersion: "1.3.0",
-          capabilities: { serverSelfUpdate: "boot-service" },
-          scopes: [
-            "orchestration:read",
-            "orchestration:operate",
-            "access:write",
-            "terminal:operate",
-          ],
-        },
-      ],
     });
     await host.settled();
 
@@ -148,13 +114,11 @@ describe("TUI server update scope gating", () => {
     const page = await openUpdates(host);
     const words = pageWords(page);
     expect(words).toContain("server 1.3.0 → 1.4.0 · Update unavailable");
-    expect(words).toContain("workstation 1.3.0 → 1.4.0 · Update unavailable");
     expect(words).toContain("(access:write)");
     expect(words).not.toContain("Update all machines");
 
     // Activating the blocked server rows is a no-op (never calls server.updateServer).
     host.dispatch("section.activate", { id: "server-local" });
-    host.dispatch("section.activate", { id: "server-env-workstation" });
     await host.settled();
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
 
@@ -162,36 +126,6 @@ describe("TUI server update scope gating", () => {
     host.dispatch("section.activate", { id: "provider-local\u0000codex" });
     await host.settled();
     expect(fake.settings.callsTo("server.updateProvider").length).toBe(1);
-    expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
-  });
-
-  it("gates a linked machine when its link lacks terminal:operate while leaving the local server updatable", async () => {
-    const { fake, host } = bootUpdates({
-      sessionScopes: [
-        "orchestration:read",
-        "orchestration:operate",
-        "access:write",
-        "terminal:operate",
-      ],
-      links: [
-        {
-          id: "env-workstation",
-          label: "workstation",
-          serverVersion: "1.3.0",
-          capabilities: { serverSelfUpdate: "boot-service" },
-          scopes: ["orchestration:read", "orchestration:operate", "access:write"],
-        },
-      ],
-    });
-    const page = await openUpdates(host);
-    const words = pageWords(page);
-    expect(words).toContain("server 1.3.0 → 1.4.0 · Update server");
-    expect(words).toContain("workstation 1.3.0 → 1.4.0 · Update unavailable");
-    expect(words).toContain("(terminal:operate)");
-    expect(words).not.toContain("Update all machines");
-
-    host.dispatch("section.activate", { id: "server-env-workstation" });
-    await host.settled();
     expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
   });
 

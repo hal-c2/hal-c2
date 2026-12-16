@@ -13,6 +13,7 @@ import {
   fillField,
   fixture,
   linkMachine,
+  syncMembers,
   mc,
   openSection,
   pageText,
@@ -305,7 +306,7 @@ step(
 );
 
 step("the user saves a task on an environment that is disconnected", async (ctx: TasksWorld) => {
-  // The task's editor is open on another machine when its link drops.
+  // The task's editor is open on another machine when it leaves the cluster.
   const laptop = linkMachine(ctx, "Laptop");
   seed(ctx, task("task-sentry", "Check Sentry", "api"), laptop.id);
   await openTasks(ctx);
@@ -314,6 +315,7 @@ step("the user saves a task on an environment that is disconnected", async (ctx:
   await chooseRow(ctx, "Check Sentry");
   expect(sectionState(ctx).title).toBe("scheduled tasks · Check Sentry");
   laptop.online = false;
+  syncMembers(ctx);
   await save(ctx);
   expect(mc(ctx).callsTo("scheduledTasks.upsert")).toEqual([]);
   expect(await paneWords(ctx)).toContain(

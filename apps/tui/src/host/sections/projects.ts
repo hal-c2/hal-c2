@@ -52,7 +52,6 @@ const HERE: Machine = {
   version: null,
   capabilities: null,
   host: null,
-  scopes: null,
 };
 
 type Settings = Readonly<Record<string, unknown>>;
@@ -153,7 +152,6 @@ export function projectsSection(
       version: null,
       capabilities: null,
       host: null,
-      scopes: null,
     };
   };
 

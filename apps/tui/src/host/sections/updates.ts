@@ -250,10 +250,7 @@ export function updatesSection(
   const serverUpdateBlocked = (machine: Machine): string | null => {
     const path = updatePath(machine);
     if (path !== "update" && path !== "desktop") return null;
-    const sessionReason = serverUpdateScopeReason(sessionScopes);
-    if (sessionReason !== null) return sessionReason;
-    if (!machine.local) return serverUpdateScopeReason(machine.scopes);
-    return null;
+    return serverUpdateScopeReason(sessionScopes);
   };
 
   const readProviders = (machine: Machine): Promise<ReadonlyArray<WireProvider>> =>
