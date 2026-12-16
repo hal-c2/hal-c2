@@ -601,6 +601,54 @@ defmodule HalC2.WorktreeSetupTest do
     assert %{"worktreePath" => nil} = StreamState.get(state, "thread")[thread_id]
   end
 
+  # hal-c2/hal-c2#2796: the folder was free when the setup claimed it, and another process
+  # registered a worktree there before the setup's own add.
+  test "a cancel leaves a worktree another process registered in the claimed folder", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "worktrees/claimed")
+    lock = HalC2.Vcs.worktree_lock()
+
+    setup = %{snapshot: %{}, claimed: nil, new_branch: nil, renaming: nil, root: repo, lock: nil}
+    setup = HalC2.WorktreeSetup.claimed(setup, path, "setup-branch", lock)
+
+    {_, 0} = System.cmd("git", ["worktree", "add", "-b", "theirs", path, "main"], cd: repo)
+    File.write!(Path.join(path, "theirs.txt"), "kept")
+    assert {:error, _} = HalC2.Vcs.create_worktree(add_input(repo, path), lock: lock)
+
+    assert HalC2.WorktreeSetup.discard(setup) == []
+    assert File.read!(Path.join(path, "theirs.txt")) == "kept"
+    assert HalC2.Vcs.branch?(repo, "theirs")
+    refute HalC2.Vcs.branch?(repo, "setup-branch")
+  end
+
+  test "a cancel takes away the worktree and new branch the setup's add made", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    path = Path.join(dir, "worktrees/claimed")
+    lock = HalC2.Vcs.worktree_lock()
+
+    setup = %{snapshot: %{}, claimed: nil, new_branch: nil, renaming: nil, root: repo, lock: nil}
+    setup = HalC2.WorktreeSetup.claimed(setup, path, "setup-branch", lock)
+    assert {:ok, _} = HalC2.Vcs.create_worktree(add_input(repo, path), lock: lock)
+
+    assert HalC2.WorktreeSetup.discard(setup) == [path]
+    refute File.exists?(path)
+    refute HalC2.Vcs.branch?(repo, "setup-branch")
+  end
+
+  defp add_input(repo, path) do
+    %{
+      "cwd" => repo,
+      "refName" => "main",
+      "newRefName" => "setup-branch",
+      "path" => path,
+      "submodules" => false
+    }
+  end
+
   test "the server answers others while a cancel removes the worktree", %{
     repo: repo,
     tmp_dir: dir
