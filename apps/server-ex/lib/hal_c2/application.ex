@@ -16,6 +16,8 @@ defmodule HalC2.Application do
         :ok = HalC2.LoginShell.install()
         :ok = lock_home()
         :ok = prepare_files()
+        # A failure to open the file leaves the console log as it was.
+        _ = HalC2.LogFile.install()
         children()
       else
         []
