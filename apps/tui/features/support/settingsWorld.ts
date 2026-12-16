@@ -144,7 +144,8 @@ const fixtureProject = (title: string) => ({
 export async function connected(ctx: SettingsWorld): Promise<void> {
   if (ctx.app) return;
   const fake = ctx.fake ?? useClient(ctx);
-  if (ctx.settingsFixture) syncMembers(ctx);
+  // Only a scenario that added machines owns the member list; others (cluster.feature) set it directly.
+  if (ctx.settingsFixture?.links.length) syncMembers(ctx);
   const projects = ctx.settingsFixture?.projects ?? [];
   const local = ctx.settingsFixture?.local;
   if (local) {
