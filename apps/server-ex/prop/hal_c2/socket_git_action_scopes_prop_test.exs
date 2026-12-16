@@ -86,56 +86,65 @@ defmodule HalC2.SocketGitActionScopesPropTest do
              oneof([nil, "th-1"])
            } do
       trap_exit do
-        # The action commits and pushes: it runs in a repository of the case's own, with
-        # a bare origin beside it, and its text comes from a fake agent, never a real one.
-        {_home, home} = HalC2.Prop.scratch_repo("socket-git-scopes")
-        File.write!(Path.join(home, "change.txt"), "change\n")
+        HalC2.Prop.explain(
+          fn ->
+            # The action commits and pushes: it runs in a repository of the case's own, with
+            # a bare origin beside it, and its text comes from a fake agent, never a real one.
+            {_home, home} = HalC2.Prop.scratch_repo("socket-git-scopes")
+            File.write!(Path.join(home, "change.txt"), "change\n")
 
-        {:push, _hello, state} = Socket.init([])
-        state = %{state | scopes: granted}
-        id = 7
-        action_id = "act-1"
+            {:push, _hello, state} = Socket.init([])
+            state = %{state | scopes: granted}
+            id = 7
+            action_id = "act-1"
 
-        input =
-          %{"actionId" => action_id, "cwd" => home, "action" => action}
-          |> then(&if(thread, do: Map.put(&1, "threadId", thread), else: &1))
+            input =
+              %{"actionId" => action_id, "cwd" => home, "action" => action}
+              |> then(&if(thread, do: Map.put(&1, "threadId", thread), else: &1))
 
-        frame =
-          JSON.encode!(%{
-            "t" => "sub",
-            "id" => id,
-            "shape" => %{"type" => "gitAction", "mc" => Atom.to_string(node()), "input" => input}
-          })
+            frame =
+              JSON.encode!(%{
+                "t" => "sub",
+                "id" => id,
+                "shape" => %{
+                  "type" => "gitAction",
+                  "mc" => Atom.to_string(node()),
+                  "input" => input
+                }
+              })
 
-        missing = Enum.find(required(action, thread), &(&1 not in granted))
-        result = Socket.handle_in({frame, [opcode: :text]}, state)
+            missing = Enum.find(required(action, thread), &(&1 not in granted))
+            result = Socket.handle_in({frame, [opcode: :text]}, state)
 
-        ok? =
-          case {missing, result} do
-            {nil, {:ok, next}} ->
-              # Started: the action answers with its events, and the socket follows it.
-              started? = await_git_action(action_id)
+            ok? =
+              case {missing, result} do
+                {nil, {:ok, next}} ->
+                  # Started: the action answers with its events, and the socket follows it.
+                  started? = await_git_action(action_id)
 
-              started? and next.by_terminal[{:git_action, action_id}] == id and
-                Map.has_key?(next.subs, id)
+                  started? and next.by_terminal[{:git_action, action_id}] == id and
+                    Map.has_key?(next.subs, id)
 
-            {scope, {:push, {:text, reply}, next}} when is_binary(scope) ->
-              %{"t" => "error", "id" => ^id, "reason" => reason} =
-                reply |> IO.iodata_to_binary() |> JSON.decode!()
+                {scope, {:push, {:text, reply}, next}} when is_binary(scope) ->
+                  %{"t" => "error", "id" => ^id, "reason" => reason} =
+                    reply |> IO.iodata_to_binary() |> JSON.decode!()
 
-              next == state and reason =~ scope
+                  next == state and reason =~ scope
 
-            _ ->
-              false
-          end
+                _ ->
+                  false
+              end
 
-        ok?
-        |> when_fail(
-          IO.puts(
-            "granted #{inspect(granted)} action #{action} thread #{inspect(thread)}: #{inspect(result)}"
-          )
+            ok?
+            |> when_fail(
+              IO.puts(
+                "granted #{inspect(granted)} action #{action} thread #{inspect(thread)}: #{inspect(result)}"
+              )
+            )
+            |> aggregate([{action, thread != nil, missing == nil}])
+          end,
+          fn -> %{thread: thread, action: action, granted: granted} end
         )
-        |> aggregate([{action, thread != nil, missing == nil}])
       end
     end
   end

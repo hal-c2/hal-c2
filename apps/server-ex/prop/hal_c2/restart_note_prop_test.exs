@@ -53,23 +53,28 @@ defmodule HalC2.RestartNotePropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("restart-note")
-        Application.put_env(:hal_c2, :auto_actions, false)
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("restart-note")
+            Application.put_env(:hal_c2, :auto_actions, false)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell
+            ])
 
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :auto_actions)
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :auto_actions)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

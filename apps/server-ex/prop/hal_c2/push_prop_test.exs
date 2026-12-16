@@ -54,26 +54,31 @@ defmodule HalC2.PushPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = scratch_home()
-        setup_case(home)
+        HalC2.Prop.explain(
+          fn ->
+            home = scratch_home()
+            setup_case(home)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
-          {HalC2Plugins.WebPush, %{}}
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
+              {HalC2Plugins.WebPush, %{}}
+            ])
 
-        create_threads()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :web_push)
-        File.rm_rf!(home)
+            create_threads()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :web_push)
+            File.rm_rf!(home)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -87,47 +92,52 @@ defmodule HalC2.PushPropTest do
     numtests: HalC2.Prop.numtests(25) do
     forall n <- oneof([choose(1, 5), choose(250, 280)]) do
       trap_exit do
-        home = scratch_home()
-        setup_case(home)
+        HalC2.Prop.explain(
+          fn ->
+            home = scratch_home()
+            setup_case(home)
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams,
-          HalC2.Shell,
-          {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
-          {HalC2Plugins.WebPush, %{}}
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              HalC2.Shell,
+              {Push, clock: &clock/0, emit: &HalC2Plugins.WebPush.deliver_event/1},
+              {HalC2Plugins.WebPush, %{}}
+            ])
 
-        _ = register("s1", [], false, 1)
+            _ = register("s1", [], false, 1)
 
-        due =
-          for i <- 1..n do
-            %{
-              "id" => "b#{i}",
-              "kind" => "completed",
-              "title" => "B#{i}",
-              "environmentId" => "env",
-              "threadId" => "bt#{i}"
-            }
-          end
+            due =
+              for i <- 1..n do
+                %{
+                  "id" => "b#{i}",
+                  "kind" => "completed",
+                  "title" => "B#{i}",
+                  "environmentId" => "env",
+                  "threadId" => "bt#{i}"
+                }
+              end
 
-        event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => @start}
-        HalC2Plugins.WebPush.deliver_event(event)
-        :ok = HalC2Plugins.WebPush.drain()
-        {:ok, %{}} = HalC2Plugins.WebPush.NotifyNode.run(%{"event" => event}, %{}, %{})
+            event = %{"type" => "alert", "due" => due, "activity" => nil, "sentAt" => @start}
+            HalC2Plugins.WebPush.deliver_event(event)
+            :ok = HalC2Plugins.WebPush.drain()
+            {:ok, %{}} = HalC2Plugins.WebPush.NotifyNode.run(%{"event" => event}, %{}, %{})
 
-        got =
-          case :ets.lookup(__MODULE__, {:alert, "s1"}) do
-            [{{:alert, "s1"}, titles}] -> titles
-            [] -> []
-          end
+            got =
+              case :ets.lookup(__MODULE__, {:alert, "s1"}) do
+                [{{:alert, "s1"}, titles}] -> titles
+                [] -> []
+              end
 
-        HalC2.Prop.stop_services()
-        Application.delete_env(:hal_c2, :web_push)
-        File.rm_rf!(home)
+            HalC2.Prop.stop_services()
+            Application.delete_env(:hal_c2, :web_push)
+            File.rm_rf!(home)
 
-        (got == Enum.map(1..n, &"b#{&1}"))
-        |> when_fail(IO.puts("batch of #{n}: got #{inspect(got)}"))
+            (got == Enum.map(1..n, &"b#{&1}"))
+            |> when_fail(IO.puts("batch of #{n}: got #{inspect(got)}"))
+          end,
+          fn -> %{n: n} end
+        )
       end
     end
   end

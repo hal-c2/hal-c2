@@ -37,20 +37,28 @@ defmodule HalC2.StorageCleanupLivePropTest do
     numtests: HalC2.Prop.numtests(40) do
     forall s <- scenario() do
       trap_exit do
-        result =
-          try do
-            run(s)
-          rescue
-            error -> {:crashed, Exception.format(:error, error, __STACKTRACE__)}
-          catch
-            kind, reason -> {:crashed, Exception.format(kind, reason, __STACKTRACE__)}
-          after
-            end_case()
-          end
+        HalC2.Prop.explain(
+          fn ->
+            result =
+              try do
+                run(s)
+              rescue
+                error -> {:crashed, Exception.format(:error, error, __STACKTRACE__)}
+              catch
+                kind, reason -> {:crashed, Exception.format(kind, reason, __STACKTRACE__)}
+              after
+                end_case()
+              end
 
-        (is_map(result) and agrees?(s, result))
-        |> when_fail(
-          IO.puts(:stderr, "scenario: #{inspect(s, pretty: true)}\nresult: #{inspect(result)}")
+            (is_map(result) and agrees?(s, result))
+            |> when_fail(
+              IO.puts(
+                :stderr,
+                "scenario: #{inspect(s, pretty: true)}\nresult: #{inspect(result)}"
+              )
+            )
+          end,
+          fn -> %{s: s} end
         )
       end
     end
