@@ -194,6 +194,28 @@ defmodule HalC2.VcsTest do
     refute_received {:hal_c2_vcs, ^repo, _}
   end
 
+  # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
+  # branch's pull request; a refresh on the same branch keeps it.
+  test "a newest refresh on a new branch keeps the pull request it read there",
+       %{repo: repo} do
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    git!(repo, ~w(switch -q -c feature/tax))
+
+    read_at = HalC2.Vcs.Watch.stamp()
+    {:ok, %{"refName" => "feature/tax"} = local} = Vcs.read_status(repo)
+    remote = Map.put(Vcs.remote_status(repo), "pr", %{"number" => 7})
+    HalC2.Vcs.Watch.publish(repo, local, remote, read_at)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => %{"number" => 7}}} =
+             :sys.get_state(pid)
+
+    :ok = HalC2.Vcs.Watch.refresh(repo)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => %{"number" => 7}}} =
+             :sys.get_state(pid)
+  end
+
   test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
        %{repo: repo} do
     HalC2.Vcs.Watch.subscribe(repo, self())
