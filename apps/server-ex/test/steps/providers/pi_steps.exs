@@ -2545,7 +2545,7 @@ defmodule HalC2.Steps.Providers.Pi do
 
   # --- retries, compactions, failures ---
 
-  defp event_thread(context, steps, prompt \\ "do the thing", await) do
+  defp event_thread(context, steps, prompt, await \\ "completed") do
     turns = [%{"match" => prompt, "steps" => steps}]
     context = context |> with_turns(turns) |> FakeAcp.thread()
 
