@@ -52,6 +52,11 @@ pub const PREPARED_TTL_MS: i64 = 5 * 60_000;
 /// How long a server's request waits for the check under way to report:
 /// well inside the MC's own 20-minute deadline, so the MC hears why.
 pub const CHECK_RESULT_WAIT_MS: i64 = 2 * 60_000;
+/// How long a server's request waits on a download under way that makes
+/// no progress, counted from its last progress event (or the request,
+/// when that came later): a slow download that moves is never cut off.
+/// [`logic::DOWNLOAD_STALLED`] names it.
+pub const DOWNLOAD_STALL_MS: i64 = 2 * 60_000;
 
 /// What a backend call or arrival changed.
 #[derive(Debug)]
@@ -174,11 +179,17 @@ enum Ask {
 }
 
 struct Run {
+    /// Tells this run's timers from an earlier run's.
+    serial: u64,
     request_id: String,
+    /// When it came: its download wait starts no earlier.
+    started_at: i64,
     checks: i32,
     downloads: i32,
     /// The check (`check_run`) this run's wait limit is set for; 0: none.
     limited_check: i32,
+    /// A download stall timer is pending for this run.
+    download_limited: bool,
 }
 
 struct Prepared {
@@ -240,6 +251,9 @@ pub struct DesktopUpdate {
     after_check: Option<AfterCheck>,
     // What a server asked for.
     run: Option<Run>,
+    runs: u64,
+    /// When the download under way started or last made progress.
+    download_progress_at: i64,
     step_queued: bool,
     cancelled_before_start: HashSet<String>,
     /// A commit that joined an install the user started: told if that
@@ -272,6 +286,8 @@ impl Controller for DesktopUpdate {
             install_ask: None,
             after_check: None,
             run: None,
+            runs: 0,
+            download_progress_at: 0,
             step_queued: false,
             cancelled_before_start: HashSet::new(),
             joined: false,
@@ -411,6 +427,10 @@ impl DesktopUpdate {
             return chosen.to_owned();
         }
         logic::channel_of(&version).to_owned()
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.clock.as_ref().map_or(0, |c| c.now_ms())
     }
 
     fn now(&self) -> String {
@@ -643,6 +663,7 @@ impl DesktopUpdate {
                     if self.active_action != "download" {
                         continue;
                     }
+                    self.download_progress_at = self.now_ms();
                     if logic::shows_progress(&self.state, percent) {
                         let state = logic::on_download_progress(self.state.clone(), percent);
                         self.apply(engine, state);
@@ -740,6 +761,7 @@ impl DesktopUpdate {
         }
         self.active_action = "download".into();
         self.download_ask = Some(ask);
+        self.download_progress_at = self.now_ms();
         let state = logic::on_download_start(self.state.clone());
         self.apply(engine, state);
         let release = self.offer.clone().unwrap_or_default();
@@ -1139,11 +1161,15 @@ impl DesktopUpdate {
             return;
         }
         self.prepared = None;
+        self.runs += 1;
         self.run = Some(Run {
+            serial: self.runs,
             request_id: request_id.to_owned(),
+            started_at: self.now_ms(),
             checks: 0,
             downloads: 0,
             limited_check: 0,
+            download_limited: false,
         });
         // The acknowledgement the MC waits for (30 seconds) before it gives up on
         // the request: where the update stands, before any step changes it.
@@ -1214,7 +1240,7 @@ impl DesktopUpdate {
                     );
                     return;
                 }
-                let now = self.clock.as_ref().map_or(0, |c| c.now_ms());
+                let now = self.now_ms();
                 self.prepared = Some(Prepared {
                     request_id: self
                         .run
@@ -1235,6 +1261,7 @@ impl DesktopUpdate {
             }
         }
         self.limit_check(engine);
+        self.limit_download(engine);
     }
 
     /// A run waits at most [`CHECK_RESULT_WAIT_MS`] for the check under
@@ -1267,6 +1294,56 @@ impl DesktopUpdate {
                 });
             }),
         );
+    }
+
+    /// A run waits on a download under way, its own or the user's, until
+    /// it goes [`DOWNLOAD_STALL_MS`] without progress; then it fails. The
+    /// download itself goes on, and what it reports later is no longer
+    /// this run's.
+    fn limit_download(&mut self, engine: &Engine) {
+        if self.active_action != "download" {
+            return;
+        }
+        let Some(run) = &mut self.run else { return };
+        if run.download_limited {
+            return;
+        }
+        run.download_limited = true;
+        let (serial, quiet_since) = (run.serial, run.started_at.max(self.download_progress_at));
+        let left = quiet_since + DOWNLOAD_STALL_MS - self.now_ms();
+        self.wait_download(engine, serial, left);
+    }
+
+    fn wait_download(&self, engine: &Engine, serial: u64, ms: i64) {
+        let me = self.me.clone();
+        self.after(
+            engine,
+            ms,
+            Rc::new(move |engine| {
+                me.run(engine, move |c, engine| c.download_waited(engine, serial))
+            }),
+        );
+    }
+
+    /// A stall timer is due: the run fails if the download has been quiet
+    /// for the whole bound, or waits out what is left of it.
+    fn download_waited(&mut self, engine: &Engine, serial: u64) {
+        let now = self.now_ms();
+        let Some(run) = &mut self.run else { return };
+        if run.serial != serial {
+            return;
+        }
+        run.download_limited = false;
+        if self.active_action != "download" {
+            return;
+        }
+        let left = run.started_at.max(self.download_progress_at) + DOWNLOAD_STALL_MS - now;
+        if left > 0 {
+            run.download_limited = true;
+            self.wait_download(engine, serial, left);
+        } else {
+            self.finish(engine, "failed", logic::DOWNLOAD_STALLED);
+        }
     }
 
     fn finish(&mut self, engine: &Engine, outcome: &str, reason: &str) {
@@ -1319,7 +1396,7 @@ impl DesktopUpdate {
     }
 
     fn commit(&mut self, engine: &Engine, request_id: &str) {
-        let now = self.clock.as_ref().map_or(0, |c| c.now_ms());
+        let now = self.now_ms();
         let expired = self
             .prepared
             .as_ref()

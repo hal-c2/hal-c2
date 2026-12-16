@@ -29,9 +29,8 @@ defmodule HalC2.OfficePropTest do
     office keeps no talk older, text and all;
   - a hand-off is a talk only while its worker, where the office has its row, was made
     under thirty seconds before;
-  - a call too long to hear whole is a talk all the same: a hand-off says the title
-    its result names, and a talk whose text was not heard keeps what it said before,
-    or shows as `…`, never as nothing.
+  - a call too long to hear whole is a talk all the same, read from its input: a
+    hand-off says its title or its task's first line, a message its first line.
 
   A second property holds the deadline `next_change/2` names to `view/2`: an idle thread
   is in the office the millisecond before it and gone at it, whatever its idle hours.
@@ -230,18 +229,18 @@ defmodule HalC2.OfficePropTest do
     })
   end
 
-  # A message plugins hear only the end of, so not who it is to.
+  # A message too long for plugins to hear whole, whose result does not say who it is to.
   def send_long(from, to, k) do
     input = %{"threadId" => to, "message" => long("m#{k}")}
-    event(heard(from, "i#{k}", "hal_c2_thread_send", input, %{"threadId" => to}))
+    event(heard(from, "i#{k}", "hal_c2_thread_send", input, %{"status" => "sent"}))
   end
 
-  # Work handed off: heard whole, too long to, or too long to with no title anywhere.
+  # Work handed off: heard whole, too long to, or too long to with no title.
   def hand_off(from, child, size) do
-    title = if size != :untitled, do: "Task #{child}"
-    task = if size == :whole, do: "Do it", else: long("Do it")
-    result = JSON.encode!(%{"childThreadId" => child, "title" => title})
-    event(heard(from, "d", "delegate_task", %{"title" => title, "task" => task}, result))
+    input = %{"task" => if(size == :whole, do: "Do it", else: long("Do it"))}
+    input = if size != :untitled, do: Map.put(input, "title", "Task #{child}"), else: input
+    result = JSON.encode!(%{"childThreadId" => child})
+    event(heard(from, "d", "delegate_task", input, result))
   end
 
   defp long(first), do: first <> "\n" <> String.duplicate("more ", 1_000)
@@ -446,11 +445,11 @@ defmodule HalC2.OfficePropTest do
 
   def next_state(s, _result, {:call, _, :send_long, [from, to, k]}) do
     %{s | activity: Map.put(s.activity, from, "delegating")}
-    |> add_talk("message:#{from}:i#{k}", {from, to, "message"}, nil)
+    |> add_talk("message:#{from}:i#{k}", {from, to, "message"}, "m#{k}")
   end
 
   def next_state(s, _result, {:call, _, :hand_off, [from, child, size]}) do
-    text = if size != :untitled, do: "Task #{child}"
+    text = if size != :untitled, do: "Task #{child}", else: "Do it"
 
     s = %{s | activity: Map.put(s.activity, from, "delegating")}
 

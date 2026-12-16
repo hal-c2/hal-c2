@@ -52,6 +52,8 @@ defmodule HalC2.ScheduledTasks do
   (`HalC2.Secrets`), never in its flow. Its timer record keeps the delivery log
   (`webhookDeliveries`, the last 50 that passed its checks, and `webhookIgnored`,
   the last 20 it turned away) and the duplicate keys it saw in the last seven days.
+  A timed run that skips because its last prompt still waits in the thread's queue
+  (`waiting?/3`) is logged in `webhookIgnored` too, as `busy`.
   """
 
   use GenServer
@@ -67,6 +69,7 @@ defmodule HalC2.ScheduledTasks do
   @min_interval 60_000
   @past_run "The run time has passed. Pick a time in the future."
   @flows_down "Flows had not started yet on this MC."
+  @still_queued "Skipped: its last prompt is still waiting in the thread's queue."
   @missed_grace 10 * 60_000
   @max_sleep 60_000
   @run_timeout_ms 60 * 60_000
@@ -1570,7 +1573,12 @@ defmodule HalC2.ScheduledTasks do
     {pid, ref} =
       :erlang.spawn_opt(
         fn ->
-          send(parent, {:run_done, self(), fire_run(running, extras, fire_key, thread_id)})
+          result =
+            if waiting?(trigger, running, thread_id),
+              do: :waiting,
+              else: fire_run(running, extras, fire_key, thread_id)
+
+          send(parent, {:run_done, self(), result})
         end,
         [:link, :monitor]
       )
@@ -1608,6 +1616,31 @@ defmodule HalC2.ScheduledTasks do
   end
 
   defp fire_run(task, _extras, fire_key, thread_id), do: fire(task, fire_key, thread_id)
+
+  # Whether a scheduled run's thread still holds, queued, the prompt the task sent
+  # it last (held or not, edited or not): the run then sends nothing, rather than
+  # pile copies up behind a busy turn or a held queue (#2722). A copy the user
+  # cancelled or steered with is no longer queued, so the next run sends again.
+  # Only the timer's own runs wait: "Run now" and a webhook ask for this run.
+  # A task that starts a thread each run names none here. Read in the run, never
+  # the scheduler, so a slow thread stream holds up only this run; a read that
+  # fails sends as before.
+  defp waiting?("scheduled", task, thread_id) when is_binary(thread_id) do
+    task_id = get_in(task, ["flow", "flowId"]) || task["id"]
+    state = HalC2.Streams.state(thread_id)
+    messages = HalC2.StreamState.get(state, "message")
+
+    state
+    |> HalC2.StreamState.list("run")
+    |> Enum.any?(
+      &(&1["status"] == "queued" and
+          get_in(messages, [&1["userMessageId"], "scheduledTaskId"]) == task_id)
+    )
+  catch
+    _kind, _reason -> false
+  end
+
+  defp waiting?(_trigger, _task, _thread_id), do: false
 
   defp arm_timeout(pid, delay \\ nil),
     do: Process.send_after(self(), {:run_timeout, pid}, delay || run_timeout_ms())
@@ -1928,6 +1961,19 @@ defmodule HalC2.ScheduledTasks do
       task when held? ->
         task = Map.merge(task, run.before)
         {put(state, task), task}
+
+      # Its last prompt still waits in the thread (`waiting?/3`): no run, so the
+      # record is as it was, aimed at its next time, and the skip is logged.
+      task when result == :waiting ->
+        at = now()
+
+        task =
+          task
+          |> Map.merge(run.before)
+          |> Map.put("nextRunAt", if(task["enabled"], do: next_run(task["schedule"], at)))
+
+        state = ignored(put(state, task), task, "busy", @still_queued, at)
+        {state, state.tasks[id]}
 
       task ->
         task = if result == :held, do: release_key(task, run[:key]), else: task

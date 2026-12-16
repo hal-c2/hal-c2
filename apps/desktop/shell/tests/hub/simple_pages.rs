@@ -107,7 +107,7 @@ fn storage_rules_show_by_capability_and_save_into_the_document() {
     };
     assert_eq!(artifact("logsAfterDays")["value"], 7);
     assert_eq!(artifact("browserArtifactsAfterDays")["value"], json!(null));
-    assert_eq!(state["worktrees"].as_array().unwrap().len(), 4);
+    assert_eq!(state["worktrees"].as_array().unwrap().len(), 5);
 
     // Days are rounded and kept within a range; a switch is a flag.
     hub.dispatch(

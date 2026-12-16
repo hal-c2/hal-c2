@@ -55,6 +55,8 @@ defmodule HalC2.DurableScopesProofTest do
            rejectFailsUnmarked),
       "HalC2.Subprocess.Durable.retry_unstopped/0" => ~w(retryStop retryOpen),
       "HalC2.Subprocess.Durable.stop/2" => ~w(stopSession),
+      # The user's Force stop: the thread's durable sessions stop, killed.
+      "HalC2.Subprocess.Durable.kill_thread/1" => ~w(stopSession),
       "HalC2.Subprocess.Durable.stop_scope/2" => ~w(stopSession)
     },
     abstracts: %{
@@ -74,6 +76,8 @@ defmodule HalC2.DurableScopesProofTest do
       # Orphans fallback & helper functions
       "HalC2.Subprocess.Orphans.dir/0" => @fallback,
       "HalC2.Subprocess.Orphans.gone?/1" => @fallback,
+      "HalC2.Subprocess.Orphans.kill_program/1" =>
+        "the user's Force stop of a program this MC runs now; no boot reap or survivor",
       "HalC2.Subprocess.Orphans.kill_args/2" => @fallback,
       "HalC2.Subprocess.Orphans.member/3" => @fallback,
       "HalC2.Subprocess.Orphans.new_mark/0" => @fallback,

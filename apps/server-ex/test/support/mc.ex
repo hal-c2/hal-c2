@@ -991,6 +991,9 @@ defmodule HalC2.Test.Mc.World do
         trusted: Map.get(fields, "trusted", true)
       )
 
+    # A project created again over one of the same id only changes its row after the
+    # stream's debounce; flushing the row is the receipt that the sidebar has it.
+    :ok = HalC2.Streams.flush_shell(id)
     await_row(id, & &1)
     put_in(context, [:projects, title], %{id: id, root: root})
   end
@@ -1028,6 +1031,9 @@ defmodule HalC2.Test.Mc.World do
         )
       )
 
+    # Flushing the stream's debounced row is the receipt that the sidebar has it; a
+    # scenario creating hundreds of threads would otherwise wait out each debounce.
+    :ok = HalC2.Streams.flush_shell(id)
     await_row(id, & &1)
     put_in(context, [:threads, title], id)
   end
@@ -2892,6 +2898,10 @@ defmodule HalC2.Test.Mc.World do
           registry(HalC2.Codex.Registry),
           registry(HalC2.Claude.Registry),
           registry(HalC2.Acp.Registry),
+          # Each thread's programs, which a Force stop kills (`HalC2.Subprocess.kill_thread/2`).
+          Supervisor.child_spec({Registry, keys: :duplicate, name: HalC2.Subprocess.Threads},
+            id: HalC2.Subprocess.Threads
+          ),
           Supervisor.child_spec(
             {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
             id: HalC2.Codex.Supervisor
@@ -3208,6 +3218,8 @@ defmodule HalC2.Test.Mc.World do
           {HalC2.Codex.Registry, {Registry, keys: :unique, name: HalC2.Codex.Registry}},
           {HalC2.Claude.Registry, {Registry, keys: :unique, name: HalC2.Claude.Registry}},
           {HalC2.Acp.Registry, {Registry, keys: :unique, name: HalC2.Acp.Registry}},
+          {HalC2.Subprocess.Threads,
+           {Registry, keys: :duplicate, name: HalC2.Subprocess.Threads}},
           {HalC2.Codex.Supervisor,
            {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one}},
           {HalC2.Terminal.Registry, {Registry, keys: :unique, name: HalC2.Terminal.Registry}},

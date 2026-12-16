@@ -42,8 +42,7 @@ defmodule HalC2.ProjectFavicon do
   end
 
   defp icon_path(root) do
-    with {:ok, text} <- HalC2.ProjectFile.read(root),
-         {:ok, %{"iconPath" => path}} when is_binary(path) <- JSON.decode(text),
+    with {:ok, %{"iconPath" => path}} when is_binary(path) <- HalC2.ProjectFile.load(root),
          do: path,
          else: (_ -> nil)
   end

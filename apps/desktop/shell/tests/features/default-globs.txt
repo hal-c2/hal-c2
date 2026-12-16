@@ -354,6 +354,14 @@ mc/platform/storage-layout.feature:The desktop app a developer builds uses*
 mc/platform/storage-layout.feature:Each of the desktop app's files lives*
 mc/orchestration/runs.feature:A failed turn keeps the output*
 mc/orchestration/runs.feature:A provider retry is recorded*
+mc/orchestration/runs.feature:Stopping a run whose provider turn already finished ends it*
+mc/orchestration/runs.feature:A Stop the agent does not answer within 15 seconds*
+mc/orchestration/runs.feature:Force stop ends the turn and kills the thread*
+mc/orchestration/runs.feature:Resume explains when the provider*
+mc/orchestration/runs.feature:Resume uses the original unsent*
+mc/orchestration/runs.feature:A temporary database lock*
+mc/orchestration/runs.feature:A steer that restarts a turn keeps*
+mc/orchestration/runs.feature:Exhausting turn start retries*
 mc/orchestration/queue-and-steering.feature:A usage limit keeps the queue*
 providers/codex.feature:A plan Codex marked finished*
 connections/environments.feature:The icon cannot be changed*
@@ -793,6 +801,11 @@ navigation/layout.feature:The header opens the thread's workspace in the preferr
 navigation/layout.feature:The header prefers the host's default editor until the user picks another
 navigation/layout.feature:The header offers no editor when the environment has none
 navigation/layout.feature:The thread's git actions are in the header
+navigation/layout.feature:A header too narrow for its toggles folds*
+navigation/layout.feature:Opening the thread details puts the right panel*
+navigation/layout.feature:Opening the right panel puts the thread details*
+navigation/layout.feature:The thread details header sits below*
+navigation/layout.feature:Shrinking the window under 1400*
 navigation/appearance.feature:Panels open and close immediately by default
 navigation/header.feature
 navigation/landing.feature

@@ -9,14 +9,27 @@
 //!   "Stopping..." until the tasks it stopped end (work started since does
 //!   not count), for up to [`STOP_WAIT_MS`], then Stop is offered again;
 //!   one it refuses is told to the user.
+//! - A Stop of the thread's turn the agent has not finished reads
+//!   "Stopping" until the run really ends; once the MC gave up waiting for
+//!   the agent it reads "Agent not responding to Stop" and offers Force
+//!   stop, which ends the run and kills the thread's own agent
+//!   (features/mc/orchestration/runs.feature, upstream's runStopNowItem).
+//!   It comes first: the turn's background work stops with it.
 //! - A settled thread says so, and can be un-settled from there, as the
 //!   web's parked-thread banner did (features/threads/settle.feature).
 //!   Sending a message un-settles it too; the MC does that.
 //!
-//! Publishes `threadNotice`: null, or {threadKey, kind ("background" or
-//! "settled"), title, description, actionLabel, busy}.
+//! Publishes `threadNotice`: null, or {threadKey, kind ("stop",
+//! "background" or "settled"), title, description, actionLabel (empty:
+//! no action), busy}.
 //!
-//! Actions: `threadNotice.stop` stops the open thread's background work,
+//! Registers `thread.forceStop`, the keybinding command, the Thread menu's
+//! Force Stop and the palette's: it runs `threadNotice.forceStop`, and is
+//! enabled and listed only while the open thread offers Force stop.
+//!
+//! Actions: `threadNotice.forceStop` force stops the run the open
+//! thread's unanswered Stop went to (`run.force-stop`); a refusal is the
+//! thread's error. `threadNotice.stop` stops the open thread's background work,
 //! reading "Stopping..." until that work ends or the wait is over.
 //! `threadNotice.unsettle` un-settles the open thread; while the MC
 //! answers, the notice reads "Un-settling..." for that thread only; a
@@ -26,22 +39,31 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ljos::prelude::Engine;
+use ljos::prelude::{Engine, ObjectId};
 use serde_json::json;
 
 use crate::bridge::Bridge;
+use crate::commands::Commands;
 use crate::controller::{self, Controller, Init, Me};
 use crate::controllers::navigation::{self, Route};
 use crate::controllers::sidebar;
 use crate::controllers::thread_error;
+use crate::controllers::threads;
 use crate::controllers::toasts::Toasts;
 use crate::json::Json;
+use crate::keybindings::command_label;
 use crate::mc::Mc;
 use crate::store;
+use crate::thread_view::run_stop::{self, RunStop};
+use crate::thread_view::timeline::Out;
+use crate::thread_view::timeline_model::TimelineModel;
 
 /// How long an accepted stop waits for the work it stopped to end before
 /// Stop is offered again.
 pub const STOP_WAIT_MS: i64 = 10_000;
+
+/// The keybinding command that force stops the open thread's run.
+pub const FORCE_STOP: &str = "thread.forceStop";
 
 /// A stop of a thread's background work: the tasks it stopped, and once
 /// the MC accepted it, until when it waits for them to end.
@@ -61,6 +83,10 @@ pub struct ThreadNotice {
     pending: HashSet<String>,
     /// Threads whose background work is being stopped, by thread key.
     stopping: HashMap<String, Stopping>,
+    /// Threads whose Force stop the MC has not answered yet.
+    force_stopping: HashSet<String>,
+    /// The timelines whose turn changes republish.
+    observed: HashSet<ObjectId>,
 }
 
 fn later(
@@ -144,12 +170,82 @@ fn pending_task_ids(engine: &Engine, key: &str) -> HashSet<String> {
     })
 }
 
+/// Whether the open thread `key` offers Force stop: the agent did not
+/// answer its Stop.
+pub fn force_stoppable(engine: &Engine, key: &str) -> bool {
+    run_stop(engine, key).is_some_and(|stop| stop.unresponsive)
+}
+
+/// The open thread's Stop in progress: none for a Stop of background work
+/// that has ended, which the background notice tells.
+fn run_stop(engine: &Engine, key: &str) -> Option<RunStop> {
+    if key.is_empty() || threads::active(engine) != key {
+        return None;
+    }
+    let timeline = threads::timeline(engine)?;
+    TimelineModel::read(engine, timeline, |t| {
+        run_stop::present(t.entities("run"), t.entities("turn-item"))
+    })
+    .flatten()
+    .filter(|stop| !stop.background || !pending_task_ids(engine, key).is_empty())
+}
+
 impl ThreadNotice {
+    /// Follows the shown thread's turn, then publishes.
+    fn refresh(&mut self, engine: &Engine) {
+        if let Some(timeline) = threads::timeline(engine)
+            && self.observed.insert(timeline)
+        {
+            let me = self.me.clone();
+            TimelineModel::observe(engine, timeline, move |engine, out| {
+                if matches!(out, Out::TurnChanged) {
+                    later(engine, &me, |c, e| c.publish(e));
+                }
+            });
+        }
+        self.publish(engine);
+    }
+
     fn publish(&self, engine: &Engine) {
         if !self.active {
             return;
         }
         let key = open_key(engine);
+        let stop = run_stop(engine, &key);
+        let forceable = stop.as_ref().is_some_and(|stop| stop.unresponsive)
+            && !self.force_stopping.contains(&key);
+        let commands = Commands::of(engine);
+        commands.set_enabled(engine, FORCE_STOP, forceable);
+        commands.set_listed(engine, FORCE_STOP, forceable);
+        if let Some(stop) = stop {
+            let busy = self.force_stopping.contains(&key);
+            let (title, description, action) = if !stop.unresponsive {
+                ("Stopping", "", "")
+            } else {
+                (
+                    "Agent not responding to Stop",
+                    "It may be short on memory. Force stop kills its processes.",
+                    if busy {
+                        "Force stopping..."
+                    } else {
+                        "Force stop"
+                    },
+                )
+            };
+            self.bridge.publish(
+                engine,
+                "threadNotice",
+                json!({
+                    "threadKey": key,
+                    "kind": "stop",
+                    "title": title,
+                    "description": description,
+                    "actionLabel": action,
+                    "busy": busy,
+                }),
+            );
+            return;
+        }
         let tasks = background_tasks(engine, &key);
         if !tasks.is_empty() {
             let busy = self.stopping.contains_key(&key);
@@ -237,6 +333,42 @@ impl ThreadNotice {
         self.publish(engine);
     }
 
+    /// Force stops the run the open thread's unanswered Stop went to, so a
+    /// Force stop cannot reach a newer run.
+    fn force_stop(&mut self, engine: &Engine, key: &str) {
+        let Some(stop) = run_stop(engine, key) else {
+            return;
+        };
+        if !stop.unresponsive || self.force_stopping.contains(key) {
+            return;
+        }
+        let Some(thread) = store::with(engine, |s| s.thread(key)) else {
+            return;
+        };
+        self.force_stopping.insert(key.to_owned());
+        self.publish(engine);
+        let me = self.me.clone();
+        let key_owned = key.to_owned();
+        self.mc.dispatch_command(
+            &thread.environment_id,
+            json!({"type": "run.force-stop", "threadId": thread.id, "runId": stop.run_id}),
+            Box::new(move |engine, result| {
+                me.run(engine, |c, e| {
+                    c.force_stopping.remove(&key_owned);
+                    if let Err(error) = result {
+                        let message = if error.message.is_empty() {
+                            "Could not force stop the agent.".to_owned()
+                        } else {
+                            error.message.clone()
+                        };
+                        thread_error::report(e, &key_owned, &message);
+                    }
+                    c.publish(e);
+                });
+            }),
+        );
+    }
+
     /// Interrupts the thread, as the web did: with no run named, the MC
     /// stops what its provider session still has running.
     fn stop(&mut self, engine: &Engine, key: &str) {
@@ -295,6 +427,8 @@ impl Controller for ThreadNotice {
             timer: None,
             pending: HashSet::new(),
             stopping: HashMap::new(),
+            force_stopping: HashSet::new(),
+            observed: HashSet::new(),
         }
     }
 
@@ -303,23 +437,33 @@ impl Controller for ThreadNotice {
             return;
         }
         self.active = true;
+        let commands = Commands::of(engine);
+        commands.add(engine, FORCE_STOP, &command_label(FORCE_STOP), |engine| {
+            Bridge::of(engine).dispatch(engine, "threadNotice.forceStop", Json::Null);
+        });
+        commands.set_terms(FORCE_STOP, &["kill", "agent", "not responding"]);
         let me = self.me.clone();
         self.bridge.watch(engine, "route", move |e, _| {
-            later(e, &me, |c, e| c.publish(e));
+            later(e, &me, |c, e| c.refresh(e));
         });
         let me = self.me.clone();
         store::on_changed(engine, move |e| {
             later(e, &me, |c, e| {
                 c.settle_stops(e);
-                c.publish(e);
+                c.refresh(e);
             });
         });
-        self.publish(engine);
+        self.refresh(engine);
     }
 
     fn handle(&mut self, engine: &Engine, action: &str, _payload: &Json) -> bool {
         if !self.active {
             return false;
+        }
+        if action == "threadNotice.forceStop" {
+            let key = open_key(engine);
+            self.force_stop(engine, &key);
+            return true;
         }
         if action == "threadNotice.stop" {
             let key = open_key(engine);

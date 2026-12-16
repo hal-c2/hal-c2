@@ -99,9 +99,9 @@ Rectangle {
         Repeater {
             model: panel.git.log
             delegate: Text {
-                height: 1
+                // A failure's reason is the part to read: it wraps, the rest stays one row.
                 flexShrink: 0
-                wrapMode: "none"
+                wrapMode: modelData.kind === "error" ? "word" : "none"
                 text: modelData.text
                 color: modelData.kind === "error"
                     ? Theme.colors.error

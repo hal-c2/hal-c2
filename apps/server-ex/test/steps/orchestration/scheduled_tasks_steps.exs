@@ -465,6 +465,86 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     end
   end
 
+  # --- a busy thread ------------------------------------------------------------------------
+
+  # The thread's turn keeps running, so every prompt sent into it queues behind it.
+  step "a recurring scheduled task is bound to an existing thread whose active run stays busy across three due intervals",
+       context do
+    context = World.running_turn(context, "busy")
+    task(context, "recurring", %{"threadId" => World.thread_id(context, "busy")})
+  end
+
+  # Each interval moves the clock past the task's next run and wakes the scheduler;
+  # the run over, its next run aimed on, is the receipt.
+  step "those due intervals elapse", context do
+    {:ok, _} = ScheduledTasks.subscribe(self())
+
+    Enum.reduce(1..3, Map.put(context, :next_runs, []), fn _, context ->
+      due = current(context, "recurring")["nextRunAt"]
+      {:ok, at, _} = DateTime.from_iso8601(due)
+      context = pin(context, DateTime.add(at, 1_000, :millisecond))
+      tick()
+
+      task =
+        await_task(
+          context,
+          "recurring",
+          &(&1["nextRunAt"] != due and &1["lastRunStatus"] != "running")
+        )
+
+      Map.update!(context, :next_runs, &(&1 ++ [task["nextRunAt"]]))
+    end)
+  end
+
+  step "at most one occurrence of that task sits queued in the thread while its next scheduled run time keeps advancing",
+       context do
+    assert [_] = queued_copies(context, "busy", "recurring")
+    task = current(context, "recurring")
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded", "enabled" => true} = task
+    assert context.next_runs == Enum.sort(context.next_runs)
+    assert context.next_runs == Enum.uniq(context.next_runs)
+    assert DateTime.compare(at!(task["nextRunAt"]), context.now) == :gt
+
+    # The two runs that sent nothing are logged as skipped.
+    {:ok, %{"deliveries" => skipped}} =
+      ScheduledTasks.webhook_deliveries(%{"id" => task_id(context, "recurring")})
+
+    assert [%{"outcome" => "busy"}, %{"outcome" => "busy"}] = skipped
+    context
+  end
+
+  step ~r/^manual "Run now" triggers, webhooks and fresh-thread scheduled tasks are unaffected$/,
+       context do
+    # Run now asks for this run: a second copy queues.
+    context = run_now(context, "recurring")
+    assert {:ok, _} = context.reply
+    assert [_, _] = queued_copies(context, "busy", "recurring")
+
+    # A request to a webhook task's URL asks for its run too, each time.
+    context =
+      task(context, "hook", %{
+        "schedule" => %{"type" => "webhook"},
+        "threadId" => World.thread_id(context, "busy")
+      })
+
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => task_id(context, "hook")})
+
+    for count <- 1..2 do
+      assert {202, _, %{"outcome" => "accepted"}} =
+               Mc.request(context.mc, :post, path, json: %{"n" => count})
+
+      await_task(context, "hook", &(&1["runCount"] == count and &1["lastRunStatus"] != "running"))
+    end
+
+    assert [_, _] = queued_copies(context, "busy", "hook")
+
+    # A task that starts a thread each run has no queue to wait on.
+    context = task(context, "fresh", %{"threadId" => nil})
+    context = context |> run_due("fresh") |> run_due("fresh")
+    assert %{"runCount" => 2, "lastRunStatus" => "succeeded"} = current(context, "fresh")
+    context
+  end
+
   # --- the scheduler ---------------------------------------------------------------------------
 
   step "task {string} was due at {word} and the MC was asleep until {word}",
@@ -1051,6 +1131,22 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     tick()
     await_task(context, name, &(&1["lastRunStatus"] == "running"))
     Map.put(context, :suspended, stream)
+  end
+
+  # The queued runs in `thread` whose prompt task `name` sent.
+  defp queued_copies(context, thread, name) do
+    id = task_id(context, name)
+    messages = Map.new(World.entities(context, thread, "message"), &{&1["id"], &1})
+
+    for run <- World.entities(context, thread, "run"),
+        run["status"] == "queued",
+        messages[run["userMessageId"]]["scheduledTaskId"] == id,
+        do: run
+  end
+
+  defp at!(iso) do
+    {:ok, at, _} = DateTime.from_iso8601(iso)
+    at
   end
 
   # The thread a run of `task` launched, with its entity.

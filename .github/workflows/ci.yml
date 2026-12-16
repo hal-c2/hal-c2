@@ -204,6 +204,11 @@ jobs:
       - name: No step line matches two step definitions
         run: mix features.ambiguous
 
+      # The step files are scripts `mix compile` never sees: a call to a removed function
+      # in one fails only when a scenario runs it. Against its warnings baseline.
+      - name: Step files compile without new warnings
+        run: mix features.compile
+
       # Waits in code a hot update changes, against credo/waits_baseline.exs.
       - name: Credo
         run: mix credo

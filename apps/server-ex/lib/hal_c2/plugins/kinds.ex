@@ -61,7 +61,7 @@ defmodule HalC2.Plugins.Kind do
 end
 
 defmodule HalC2.Plugins.ProviderAdapter do
-  @capabilities ~w(interrupt active_steering interrupt_restart_steering queued_messages fork fork_from_turn rollback rollback_snapshot context_handoff strong_terminal_status approvals plan_updates model_switching interaction_mode text_generation native_sessions usage_limits sign_in)a
+  @capabilities ~w(interrupt active_steering interrupt_restart_steering queued_messages fork fork_from_turn rollback rollback_snapshot context_handoff strong_terminal_status approvals plan_updates model_switching interaction_mode text_generation native_sessions usage_limits sign_in compact)a
   @moduledoc """
   An agent provider. The orchestration runs every turn through the adapter behind
   the thread's provider instance (`HalC2.Plugins.provider/1`); Codex, Claude and the
@@ -74,6 +74,10 @@ defmodule HalC2.Plugins.ProviderAdapter do
   `HalC2.Plugins.sessions(driver)`, the plugin's own sessions supervisor. The process
   that calls `started/1` drives the turn: if it crashes before `finish/3`, the MC
   ends the turn as failed.
+  The user's Force stop kills the process under the sessions supervisor that it runs
+  in and, with SIGKILL, every program that process and those it started run through
+  `HalC2.Subprocess`, unless it also drives another thread's turn: a process threads
+  share stays.
 
   A turn names its provider instance (`turn.ids.instance`) and that instance's own
   provider thread: another instance of one driver runs with its own settings, home and
@@ -481,7 +485,9 @@ defmodule HalC2.Plugins.Extension do
       `"itemId", "itemType", "tool"`, the provider's own name for the tool where it has
       one, `"title", "status"` (`"completed"`, `"failed"`, `"interrupted"` or
       `"cancelled"`), `"input", "output"` and an assistant message's `"text"`, each cut
-      to its last 4,000 characters, `"exitCode"`, `"ordinal"`, its place in the thread,
+      to its last 4,000 characters but a structured input, which stays JSON with its
+      long strings cut to their start (`"inputCut"` says whether the input was cut;
+      `HalC2.Orchestration.TurnWriter.observed_item/1`), `"exitCode"`, `"ordinal"`, its place in the thread,
       given as it started, and, for a file change, the file's `"path"`; a call a
       subagent of the turn's made has `"subagent" => true`, and a use of a provider's
       own tool that no thread shows as a call, such as Codex viewing an image or

@@ -26,6 +26,8 @@ import {
   togglePlugin,
   type PluginWorld,
 } from "../pluginWorld.ts";
+import { hasMcPlugins, openPluginPage } from "../mcPluginWorld.ts";
+import { chooseRow } from "../settingsWorld.ts";
 import { findObject, pasteText, pressKey, settle, snapshot, typeText } from "../world.ts";
 
 interface CatalogWorld extends PluginWorld {
@@ -143,6 +145,12 @@ step("the plugin {string} is disabled", async (ctx: PluginWorld, id: string) => 
 });
 
 step("the user enables {string}", async (ctx: PluginWorld, id: string) => {
+  if (hasMcPlugins(ctx)) {
+    // A plugin of the MC: its permissions are asked before it runs.
+    await openPluginPage(ctx, id);
+    await chooseRow(ctx, "Turn on");
+    return;
+  }
   await togglePlugin(ctx, id, "disabled");
   expect(status(ctx)).toEqual({ kind: "success", text: `Plugin "${id}" enabled.` });
 });

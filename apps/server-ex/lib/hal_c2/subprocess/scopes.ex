@@ -38,7 +38,7 @@ defmodule HalC2.Subprocess.Scopes do
   def probe! do
     home = home()
     result = probe(home)
-    :persistent_term.put(@status_key, {home, result})
+    HalC2.PersistentTerm.put(@status_key, {home, result})
     result
   end
 
@@ -254,7 +254,7 @@ defmodule HalC2.Subprocess.Scopes do
             _ -> true
           end
 
-        :persistent_term.put(@expand_key, {systemd_run, flag?})
+        HalC2.PersistentTerm.put(@expand_key, {systemd_run, flag?})
         flag?
     end
   end

@@ -135,6 +135,7 @@ Feature: Launching a thread with its first message
     When the hook finishes
     Then the worktree is ready and the run starts
     And cancelling the setup before then still stops git and its hook
+    And that cancel leaves neither its worktree nor its new branch behind
 
   @mc
   Scenario: Cancelling worktree preparation cancels the waiting run

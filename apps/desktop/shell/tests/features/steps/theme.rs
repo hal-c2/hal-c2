@@ -772,6 +772,10 @@ pub fn register(steps: &mut Steps) {
         if super::device::device_chooses(world, &c[0])? {
             return Ok(());
         }
+        // Stop and Force stop of the open thread's turn.
+        if super::run_stop::run_stop_chooses(world, &c[0])? {
+            return Ok(());
+        }
         // The open thread's notice (Un-settle).
         if super::thread_settle::thread_notice_chooses(world, &c[0])? {
             return Ok(());

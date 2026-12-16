@@ -1,5 +1,6 @@
 import {
   type ServerConfig,
+  type PluginEntry,
   type ServerConfigStreamEvent,
   type StoreSpaceStatus,
   WsSubscribeServerConfigRpc,
@@ -106,6 +107,16 @@ export interface RpcSession {
    * changes. Only protocol-3 sessions have it.
    */
   readonly subscribeStoreSpace?: () => Stream.Stream<StoreSpaceStatus | null>;
+  /**
+   * The MC's plugins, whole at once and again on every change (a plugin enabled,
+   * updated, stopped). Only protocol-3 sessions have it.
+   */
+  readonly subscribePlugins?: () => Stream.Stream<ReadonlyArray<PluginEntry>>;
+  /**
+   * What plugin `id` last published on `topic` (null before it has), then each new
+   * value. Only protocol-3 sessions have it.
+   */
+  readonly subscribePluginTopic?: (id: string, topic: string) => Stream.Stream<unknown>;
   /**
    * A session for another environment of the MC's cluster, over this session's
    * socket; it closes with this one. Only protocol-3 sessions have it.
