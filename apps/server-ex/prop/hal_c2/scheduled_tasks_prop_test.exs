@@ -82,6 +82,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   @day 86_400_000
   @grace 600_000
   @min_interval 60_000
+  # What a task's run log keeps (`HalC2.ScheduledTasks`): its last 50 runs, and its
+  # last 20 turned away.
+  @logged_runs 50
+  @logged_skips 20
   @start ~U[2026-06-01 00:00:00.000Z]
   @clock {__MODULE__, :clock}
   @gate {__MODULE__, :gate}
@@ -246,7 +250,9 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # tasks: id => %{schedule, enabled, next (ms or nil), prompt, status, count}.
+  # tasks: id => %{schedule, enabled, next (ms or nil), prompt, status, count, runs, skips}.
+  # runs: {trigger, status} for each run the task's log keeps, newest first; skips: how
+  # many timed runs its log shows skipped as busy.
   # offset: the machine's wall clock minus UTC, which does not change in June.
   # auto: whether the MC takes automatic actions.
   # held: the threads whose queue is held. waiting: {thread, task id} for each task
@@ -464,7 +470,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         # A run by hand leaves the pending run where it was; a paused task has none.
         # It sends whatever already waits.
         state = sent(state, id, task)
-        task = ran(task)
+        task = ran(task, "manual")
         put_in(state.tasks[id], %{task | next: if(task.enabled, do: task.next)})
     end
   end
@@ -513,11 +519,17 @@ defmodule HalC2.ScheduledTasksPropTest do
 
         # Its last prompt still waits in its thread: skipped, uncounted.
         MapSet.member?(state.waiting, {task.thread, id}) ->
-          {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
+          task = %{
+            task
+            | next: next_run(state, task.schedule, state.now),
+              skips: min(task.skips + 1, @logged_skips)
+          }
+
+          {put_in(state.tasks[id], task), fired}
 
         true ->
           state = sent(state, id, task)
-          task = ran(task)
+          task = ran(task, "scheduled")
           task = %{task | next: next_run(state, task.schedule, state.now)}
           {put_in(state.tasks[id], task), [id | fired]}
       end
@@ -536,9 +548,10 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp gone(state, thread),
     do: %{state | waiting: MapSet.reject(state.waiting, &match?({^thread, _}, &1))}
 
-  defp ran(task) do
+  defp ran(task, trigger) do
     status = if task.prompt == "ok", do: "succeeded", else: "failed"
-    %{task | status: status, count: task.count + 1}
+    runs = Enum.take([{trigger, status} | task.runs], @logged_runs)
+    %{task | status: status, count: task.count + 1, runs: runs}
   end
 
   defp upsert_model(state, [id, schedule, enabled, prompt, require_existing]) do
@@ -568,6 +581,8 @@ defmodule HalC2.ScheduledTasksPropTest do
           prompt: prompt,
           status: if(existing, do: existing.status, else: "never"),
           count: if(existing, do: existing.count, else: 0),
+          runs: if(existing, do: existing.runs, else: []),
+          skips: if(existing, do: existing.skips, else: 0),
           thread: nil,
           mode: "new_thread"
         }
@@ -658,7 +673,8 @@ defmodule HalC2.ScheduledTasksPropTest do
     for {id, task} <- Enum.sort(state.tasks),
         do:
           {id, task.enabled, task.next && iso(task.next), task.status, task.count, task.prompt,
-           task.prompt, task.enabled, task.thread, task.mode}
+           task.prompt, task.enabled, task.thread, task.mode,
+           task.runs |> Enum.frequencies() |> Map.put(:busy, task.skips)}
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
@@ -805,8 +821,23 @@ defmodule HalC2.ScheduledTasksPropTest do
       {prompt, enabled} = flow_behind(task["id"])
 
       {task["id"], task["enabled"], task["nextRunAt"], task["lastRunStatus"], task["runCount"],
-       task["prompt"], prompt, enabled, task["threadId"], task["threadMode"]}
+       task["prompt"], prompt, enabled, task["threadId"], task["threadMode"], logged(task["id"])}
     end
+  end
+
+  # What a listed task's run log holds: how many runs of each trigger and outcome,
+  # and how many timed runs it skipped as busy. Nothing it logged is still running.
+  defp logged(id) do
+    {:ok, %{"deliveries" => entries}} = ScheduledTasks.webhook_deliveries(%{"id" => id})
+
+    entries
+    |> Enum.map(fn
+      %{"outcome" => "busy"} -> :busy
+      %{"outcome" => "accepted", "trigger" => trigger, "status" => status} -> {trigger, status}
+      other -> other
+    end)
+    |> Enum.frequencies()
+    |> Map.put_new(:busy, 0)
   end
 
   # The prompt and on/off state of the flow behind a listed task.

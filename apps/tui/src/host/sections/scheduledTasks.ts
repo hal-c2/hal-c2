@@ -4,6 +4,7 @@ import {
   type ProviderInteractionMode,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskWebhookDelivery,
 } from "@hal-c2/contracts";
 
 import { RUNTIME_MODE_META } from "../../controls.ts";
@@ -322,6 +323,43 @@ export function whenLabel(task: ScheduledTask, nowMs: number): string {
   return next <= nowMs ? "Next run now" : `Next run in ${relative(next - nowMs)}`;
 }
 
+const SKIP_LABEL: Record<string, string> = {
+  busy: "Busy",
+  filtered: "Filtered",
+  duplicate: "Duplicate",
+  paused: "Paused",
+  rejected: "Rejected",
+  rateLimited: "Rate limited",
+};
+
+/**
+ * One entry of a task's run log (`scheduledTasks.listWebhookDeliveries`) as the editor lists it:
+ * what started it or that it was skipped, how it went or why not, when, and the error or reason.
+ */
+export function runEntry(entry: ScheduledTaskWebhookDelivery): {
+  readonly title: string;
+  readonly status: string;
+  readonly failed: boolean;
+  readonly detail: string;
+  readonly when: string;
+} {
+  const when = localDateTime(new Date(entry.receivedAt));
+  if (entry.outcome !== "accepted") {
+    const status = SKIP_LABEL[entry.outcome] ?? "Turned away";
+    return { title: "Skipped", status, failed: false, detail: entry.detail ?? "", when };
+  }
+  // An older MC logged only a webhook's runs, without a trigger.
+  const title =
+    entry.trigger === "scheduled"
+      ? "On schedule"
+      : entry.trigger === "manual"
+        ? "Run now"
+        : "Webhook";
+  const status =
+    entry.status === "succeeded" ? "Succeeded" : entry.status === "failed" ? "Failed" : "Running";
+  return { title, status, failed: entry.status === "failed", detail: entry.error ?? "", when };
+}
+
 /** How the last run went, as the list badges it. */
 export function lastRunLabel(task: ScheduledTask): string {
   switch (task.lastRunStatus) {
@@ -353,6 +391,9 @@ interface Editor {
   missing: boolean;
   /** The task ran more often than a minute; saving raises it. */
   readonly legacyInterval: boolean;
+  /** The saved task's run log, newest first, once read; why it could not be read. */
+  history: ReadonlyArray<ScheduledTaskWebhookDelivery> | null;
+  historyError: string;
 }
 
 interface Picker {
@@ -415,7 +456,36 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       editor.missing = !tasks.some((task) => task.id === editor!.draft.editingId);
     }
     openLinked();
+    // A change to the tasks may be a run of the one edited: its log moved on.
+    if (editor && editor.machineId === id) readHistory(editor);
     host.refresh();
+  };
+
+  /** Reads the open editor's run log; a new task has none. */
+  const readHistory = (open: Editor) => {
+    const id = open.draft.editingId;
+    if (id === null) return;
+    void host.track(
+      client
+        .mcCall<{ readonly deliveries: ReadonlyArray<ScheduledTaskWebhookDelivery> }>(
+          "scheduledTasks.listWebhookDeliveries",
+          { id },
+          target(open.machineId),
+        )
+        .then(
+          (result) => {
+            if (editor !== open) return;
+            open.history = result.deliveries ?? [];
+            open.historyError = "";
+            host.refresh();
+          },
+          (cause: unknown) => {
+            if (editor !== open) return;
+            open.historyError = errorText(cause);
+            host.refresh();
+          },
+        ),
+    );
   };
 
   const readTasks = (machine: Machine) => {
@@ -489,9 +559,12 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       problem: null,
       missing: false,
       legacyInterval,
+      history: null,
+      historyError: "",
     };
     picker = null;
     linkMissing = false;
+    readHistory(editor);
     host.refresh();
     host.select("field-title");
   };
@@ -945,6 +1018,30 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
             remove(id, open.machineId),
           ),
       });
+      items.push({ kind: "blank" });
+      items.push(...historyItems(open));
+    }
+    return items;
+  };
+
+  /** What the saved task ran lately and the runs it skipped, newest first. */
+  const historyItems = (open: Editor): SectionItem[] => {
+    const items: SectionItem[] = [{ kind: "heading", text: "Recent runs" }];
+    if (open.history === null) {
+      const note = open.historyError
+        ? `Could not load recent runs: ${open.historyError}`
+        : "Loading…";
+      return [...items, { kind: "note", text: note, tone: open.historyError ? "error" : "dim" }];
+    }
+    if (open.history.length === 0)
+      return [...items, { kind: "note", text: "No runs yet.", tone: "dim" }];
+    for (const entry of open.history.map(runEntry)) {
+      items.push({
+        kind: "note",
+        text: `${entry.title} · ${entry.status} · ${entry.when}`,
+        tone: entry.failed ? "error" : "text",
+      });
+      if (entry.detail) items.push({ kind: "note", text: entry.detail, tone: "dim", indent: 2 });
     }
     return items;
   };

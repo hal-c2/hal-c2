@@ -348,6 +348,16 @@ Feature: Scheduled tasks
       And the failed task is badged "Failed"
       And each task shows its prompt
 
+    # HAL-C2 #2790: the MC logged a timed run it skipped because its last prompt still waited
+    # in the thread's queue (#2722), but no client showed the log.
+    @shared
+    Scenario: The task editor lists the task's recent runs and the runs it skipped
+      Given the task "Check Sentry" ran on its schedule, failed when run by hand with "The agent is not signed in", and then skipped a run because its last prompt was still queued
+      When the user edits the task "Check Sentry"
+      Then its recent runs list, newest first, the skipped run, the failed run by hand and the run on its schedule, each with its time
+      And the skipped run says "Skipped: its last prompt is still waiting in the thread's queue."
+      And the failed run says "The agent is not signed in"
+
     # #2142: a task whose flow cannot start stays on and its task view carries
     # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
     # name in apps/server-ex/test/hal_c2/scheduled_tasks_flows_test.exs.

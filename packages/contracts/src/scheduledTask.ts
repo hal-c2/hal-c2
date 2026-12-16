@@ -344,8 +344,9 @@ export const ScheduledTaskWebhookUrlResult = Schema.Struct({
 export type ScheduledTaskWebhookUrlResult = typeof ScheduledTaskWebhookUrlResult.Type;
 
 /**
- * One request to a webhook task's URL. `accepted` started a run, whose `status` follows it;
- * the rest were turned away, `detail` saying why.
+ * One entry of a task's run log (`scheduledTasks.listWebhookDeliveries`). `accepted` started a
+ * run, whose `status` follows it and whose `trigger` says what started it (an older MC logged only
+ * webhook requests, without one); the rest were skipped or turned away, `detail` saying why.
  */
 export const ScheduledTaskWebhookDelivery = Schema.Struct({
   id: Schema.String,
@@ -359,6 +360,7 @@ export const ScheduledTaskWebhookDelivery = Schema.Struct({
     "rateLimited",
     "busy",
   ]),
+  trigger: Schema.optional(Schema.Literals(["scheduled", "manual", "webhook"])),
   detail: Schema.NullOr(Schema.String),
   status: Schema.NullOr(Schema.Literals(["running", "succeeded", "failed"])),
   error: Schema.NullOr(Schema.String),

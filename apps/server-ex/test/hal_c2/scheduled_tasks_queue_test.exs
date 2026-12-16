@@ -14,7 +14,7 @@ defmodule HalC2.ScheduledTasksQueueTest do
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
     File.write!(Path.join(dir, "config.json"), "{}")
-    :persistent_term.put(@clock, ~U[2026-06-01 08:00:00.000Z])
+    HalC2.PersistentTerm.put(@clock, ~U[2026-06-01 08:00:00.000Z])
     Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> :persistent_term.get(@clock) end)
 
     on_exit(fn ->
@@ -93,7 +93,11 @@ defmodule HalC2.ScheduledTasksQueueTest do
   # The clock moves a minute, the scheduler ticks, and whatever run that started
   # has been recorded when this returns.
   defp next_minute do
-    :persistent_term.put(@clock, DateTime.add(:persistent_term.get(@clock), 60_000, :millisecond))
+    HalC2.PersistentTerm.put(
+      @clock,
+      DateTime.add(:persistent_term.get(@clock), 60_000, :millisecond)
+    )
+
     send(ScheduledTasks, :tick)
     :sys.get_state(ScheduledTasks)
     await_idle()
@@ -137,10 +141,39 @@ defmodule HalC2.ScheduledTasksQueueTest do
     assert %{"runCount" => 1, "lastRunStatus" => "succeeded", "nextRunAt" => next} = task()
     assert next == "2026-06-01T08:03:00.000Z"
 
-    assert {:ok, %{"deliveries" => [%{"outcome" => "busy", "detail" => detail}]}} =
-             ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
+    # Its log shows both, newest first: the skip and the run that queued the prompt.
+    assert {:ok,
+            %{
+              "deliveries" => [
+                %{"outcome" => "busy", "detail" => detail, "receivedAt" => skipped},
+                %{
+                  "outcome" => "accepted",
+                  "trigger" => "scheduled",
+                  "status" => "succeeded",
+                  "receivedAt" => ran
+                }
+              ]
+            }} = ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
 
     assert detail =~ "still waiting"
+    assert {skipped, ran} == {"2026-06-01T08:02:00.000Z", "2026-06-01T08:01:00.000Z"}
+  end
+
+  test "a run by hand is logged with what started it, and is not held back by the queue" do
+    hold_queue("busy")
+    continue_task("busy")
+
+    next_minute()
+    {:ok, _} = ScheduledTasks.run_now(%{"id" => "t1"})
+    await_idle()
+
+    assert {:ok, %{"deliveries" => deliveries}} =
+             ScheduledTasks.webhook_deliveries(%{"id" => "t1"})
+
+    assert Enum.map(deliveries, &{&1["outcome"], &1["trigger"], &1["status"]}) == [
+             {"accepted", "manual", "succeeded"},
+             {"accepted", "scheduled", "succeeded"}
+           ]
   end
 
   test "a prompt the user cancelled from the queue no longer holds the next one back" do
