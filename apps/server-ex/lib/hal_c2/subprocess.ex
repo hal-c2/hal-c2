@@ -527,9 +527,12 @@ defmodule HalC2.Subprocess do
   # A sandboxed program's process is the sandbox's, not this machine's.
   def os_pid(%__MODULE__{proc: %Sandboxed{}}), do: nil
 
+  # A program that has already exited has no pid left to give.
   def os_pid(%__MODULE__{proc: proc}) do
-    {:ok, pid} = Proc.os_pid(proc)
-    pid
+    case Proc.os_pid(proc) do
+      {:ok, pid} -> pid
+      :undefined -> nil
+    end
   end
 
   @doc "The systemd scope `sub` runs in, or `nil`."
@@ -617,12 +620,18 @@ defmodule HalC2.Subprocess do
     Proc.await_exit(proc, timeout)
   catch
     # With no pipe left open, Exile's process ends as soon as the program does, so it
-    # may be gone before it is asked. It mailed the program's exit status first.
+    # may be gone before it is asked. It mailed the program's exit status first, which
+    # an owner that takes every message may already have (`exit_status/2`): the program
+    # has ended all the same.
     :exit, reason ->
       receive do
         {ref, status} when ref == proc.exit_ref -> status
       after
-        0 -> exit(reason)
+        0 ->
+          case reason do
+            {gone, _call} when gone in [:normal, :noproc] -> :exited
+            _ -> exit(reason)
+          end
       end
   end
 

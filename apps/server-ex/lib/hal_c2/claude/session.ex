@@ -36,7 +36,8 @@ defmodule HalC2.Claude.Session do
   @mcp_deadline_ms 90_000
   # The spawner's reports on stderr start with this (`HalC2.Subprocess.Priority`).
   @spawner_prefix "[spawner]"
-  # How long a session that ended unheard waits for the spawner's own line.
+  # How long a session whose program ended unheard waits for the spawner's line or the
+  # program's exit status.
   @spawner_wait_ms 200
   # Controls that ask about the session rather than act on its conversation: never held.
   @questions ["mcp_status", "get_usage"]
@@ -103,7 +104,12 @@ defmodule HalC2.Claude.Session do
          # Waiting on Claude's answer to `mcp_set_servers`, with the user messages held
          # until then, oldest first.
          mcp_wait: mcp_wait,
-         held: Map.get(channel, :held, [])
+         held: Map.get(channel, :held, []),
+         # Whether the program has written anything, the spawner has said it could not
+         # exec it, and its exit status (`ended/2`).
+         heard: false,
+         spawner: false,
+         exit: nil
        }}
     else
       {:error, reason} -> {:stop, reason}
@@ -151,11 +157,11 @@ defmodule HalC2.Claude.Session do
             :ok ->
               {:ok, sub, servers != []}
 
-            {:error, reason} = error ->
+            {:error, reason} ->
               # A program the spawner could not exec is gone before it is written to.
-              result = if spawner_line(nil, reason), do: {:error, :cannot_start}, else: error
+              stop = ended(%{sub: sub, heard: false, spawner: false, exit: nil}, reason)
               Subprocess.stop(sub)
-              result
+              {:error, stop}
           end
         end
     end
@@ -171,7 +177,7 @@ defmodule HalC2.Claude.Session do
 
   def handle_call({:control, subtype, params}, from, state) do
     id = "hal-c2-#{state.next_id}"
-    :ok = Subprocess.write_line(state.sub, Protocol.control_request(id, subtype, params))
+    write!(state, Protocol.control_request(id, subtype, params))
 
     {:noreply,
      checkpoint(%{state | next_id: state.next_id + 1, pending: Map.put(state.pending, id, from)})}
@@ -188,7 +194,7 @@ defmodule HalC2.Claude.Session do
        checkpoint(%{state | held: state.held ++ [Protocol.user_message(content, opts)]})}
 
   def handle_cast({:user_message, content, opts}, state) do
-    :ok = Subprocess.write_line(state.sub, Protocol.user_message(content, opts))
+    write!(state, Protocol.user_message(content, opts))
     {:noreply, checkpoint(state)}
   end
 
@@ -198,18 +204,18 @@ defmodule HalC2.Claude.Session do
         {:noreply, state}
 
       {input, permissions} ->
-        :ok = Subprocess.write_line(state.sub, Protocol.permission_reply(id, decision, input))
+        write!(state, Protocol.permission_reply(id, decision, input))
         {:noreply, checkpoint(%{state | permissions: permissions})}
     end
   end
 
   def handle_cast({:answer_elicitation, id, answer}, state) do
-    :ok = Subprocess.write_line(state.sub, Protocol.elicitation_reply(id, answer))
+    write!(state, Protocol.elicitation_reply(id, answer))
     {:noreply, checkpoint(state)}
   end
 
   def handle_cast({:answer_dialog, id, result}, state) do
-    :ok = Subprocess.write_line(state.sub, Protocol.dialog_reply(id, result))
+    write!(state, Protocol.dialog_reply(id, result))
     {:noreply, checkpoint(state)}
   end
 
@@ -217,14 +223,13 @@ defmodule HalC2.Claude.Session do
   def handle_info({:subprocess_lines, _reader, lines}, state) do
     state = Enum.reduce(lines, state, &handle_line/2)
     Subprocess.ack(state.sub)
-    {:noreply, Map.put(state, :heard, true)}
+    {:noreply, %{state | heard: true}}
   end
 
   # The spawner's own report that the program could not be exec'd, the only stderr
   # this session keeps (`:stderr_prefix`).
-  def handle_info({:subprocess_stderr, _reader, lines}, state) do
-    {:noreply, Map.put(state, :spawner, Enum.find(lines, &(&1 =~ "execvp(): failed")))}
-  end
+  def handle_info({:subprocess_stderr, _reader, lines}, state),
+    do: {:noreply, %{state | spawner: state.spawner or spawner?(lines)}}
 
   def handle_info({:subprocess_offset, _reader, offset}, state),
     do: {:noreply, checkpoint(%{state | offset: offset}, false)}
@@ -232,41 +237,61 @@ defmodule HalC2.Claude.Session do
   def handle_info(:mcp_deadline, %{mcp_wait: true} = state),
     do: {:stop, :mcp_servers_unanswered, state}
 
-  # A program that ended before it said anything and whose spawner said it could not
-  # exec it never ran: the session stops saying so, for the turn to name the binary
-  # path. The spawner's line comes from its own reader, so it may follow the eof.
-  def handle_info({:subprocess_eof, _reader}, state) do
-    if Map.get(state, :heard, false) do
-      {:stop, :normal, state}
-    else
-      line = spawner_line(Map.get(state, :spawner), :eof)
-
-      if line,
-        do: {:stop, {:shutdown, {:cannot_start, line}}, state},
-        else: {:stop, :normal, state}
-    end
-  end
+  def handle_info({:subprocess_eof, _reader}, state), do: {:stop, ended(state, :normal), state}
 
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
 
   # The program's own exit, which ends what it left in its scope; the end of its output
   # still ends the session.
   def handle_info(other, state) do
-    _ = Subprocess.exit_status(state.sub, other)
-    {:noreply, state}
+    case Subprocess.exit_status(state.sub, other) do
+      {:ok, status} -> {:noreply, %{state | exit: status}}
+      :error -> {:noreply, state}
+    end
   end
 
-  # The spawner's report that the program could not be exec'd: the one already read,
-  # or the next to arrive from its reader, for a program that ended or could not be
-  # written to (`:epipe`, `:closed`) before it said anything.
-  defp spawner_line(line, _ended) when is_binary(line), do: line
-  defp spawner_line(nil, reason) when reason not in [:eof, :epipe, :closed], do: nil
+  # How a session whose program is gone (its output ended, or it could not be written
+  # to) stops: `{:shutdown, :cannot_start}` for a program that said nothing and that the
+  # spawner could not exec (its line on stderr, exit 125), for the turn to name where
+  # the binary path is set; `otherwise` for any other. The spawner's line and the exit
+  # status come from other processes than the output, so either may still be on its
+  # way: the exit status always comes, for a program this MC started.
+  defp ended(%{heard: true}, otherwise), do: otherwise
 
-  defp spawner_line(nil, _ended) do
+  defp ended(state, otherwise) do
+    deadline = System.monotonic_time(:millisecond) + @spawner_wait_ms
+    if never_ran?(state, deadline), do: {:shutdown, :cannot_start}, else: otherwise
+  end
+
+  defp never_ran?(%{spawner: true}, _deadline), do: true
+  defp never_ran?(%{exit: status}, _deadline) when is_integer(status), do: status == 125
+
+  defp never_ran?(state, deadline) do
+    ref = exit_ref(state.sub)
+
     receive do
-      {:subprocess_stderr, _reader, lines} -> Enum.find(lines, &(&1 =~ "execvp(): failed"))
+      {:subprocess_stderr, _reader, lines} ->
+        never_ran?(%{state | spawner: spawner?(lines)}, deadline)
+
+      {^ref, {:ok, status}} = exited ->
+        _ = Subprocess.exit_status(state.sub, exited)
+        status == 125
     after
-      @spawner_wait_ms -> nil
+      max(deadline - System.monotonic_time(:millisecond), 0) -> false
+    end
+  end
+
+  defp spawner?(lines), do: Enum.any?(lines, &(&1 =~ "execvp(): failed"))
+
+  defp exit_ref(%{durable: nil, proc: %{exit_ref: ref}}), do: ref
+  defp exit_ref(_sub), do: make_ref()
+
+  # A write to a program that is gone ends the session as the end of its output does
+  # (`ended/2`), from wherever in a callback it was made.
+  defp write!(state, line) do
+    case Subprocess.write_line(state.sub, line) do
+      :ok -> :ok
+      {:error, reason} -> throw({:stop, ended(state, {:shutdown, {:write, reason}}), state})
     end
   end
 
@@ -296,6 +321,9 @@ defmodule HalC2.Claude.Session do
        |> Map.put_new(:offset, 0)
        |> Map.put_new(:mcp_wait, false)
        |> Map.put_new(:held, [])
+       |> Map.put_new(:heard, false)
+       |> Map.put_new(:spawner, false)
+       |> Map.put_new(:exit, nil)
        |> Map.put(:v, @state_version)}
 
   # After what the CLI wrote and after what it was sent.
@@ -395,7 +423,7 @@ defmodule HalC2.Claude.Session do
       do:
         Logger.warning("Claude runs without MCP servers it refused: #{Enum.join(refused, ", ")}")
 
-    for line <- state.held, do: :ok = Subprocess.write_line(state.sub, line)
+    for line <- state.held, do: write!(state, line)
     checkpoint(%{state | mcp_wait: false, held: []})
   end
 
