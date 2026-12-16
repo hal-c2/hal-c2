@@ -27,6 +27,12 @@ Feature: Issues, milestones and boards for MC plugins
     Then it gets #7 with its title, body, state, labels, assignees and parent
 
   @mc
+  Scenario: A plugin reads an issue's latest comments
+    Given #7 of "acme/api" has the comments "Which limits?" and "Per token."
+    When a plugin granted "issues:read" reads the latest comments on #7 of "acme/api"
+    Then it gets "Which limits?" and "Per token.", oldest first
+
+  @mc
   Scenario: A plugin lists and changes milestones
     Given a plugin granted "issues:read" and "issues:write"
     When it sets the due date of the milestone "Beta" of "acme/api" to "2026-11-30"

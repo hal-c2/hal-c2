@@ -4,8 +4,9 @@ for file <- ~w(triage issue_tracker),
 defmodule HalC2.IssueTrackerClaimsTest do
   @moduledoc """
   The apply claim's lifecycle in the issue tracker's server: a claimed run is
-  released when the caller holding the claim dies, and a claim gone stale can
-  be taken over — so no apply can strand a run in `applying`. The raise path
+  released when the caller holding the claim dies, a claim gone stale can be
+  taken over — so no apply can strand a run in `applying` — and what an apply
+  recorded outlives the server. The raise path
   is covered end to end by `features/source-control/issue-tracker.feature`
   ("An apply that raises leaves the run proposed, not applying").
   """
@@ -150,6 +151,38 @@ defmodule HalC2.IssueTrackerClaimsTest do
     assert status() == "proposed"
 
     Process.exit(caller, :kill)
+  end
+
+  # #2859: an operation that reached GitHub is written out before the apply goes
+  # on, so the tracker dying before the apply settles cannot make a retry repeat it.
+  test "an operation recorded mid-apply survives the tracker restarting, and the retry knows it is one" do
+    test = self()
+
+    caller =
+      spawn(fn ->
+        assert {:ok, %{"attempts" => 1}} = GenServer.call(IssueTracker, {:claim_apply, "run-1"})
+        send(test, :claimed)
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive :claimed
+    assert :ok = GenServer.call(IssueTracker, {:op_done, "run-1", "comment:acme/api#7"})
+
+    stop_supervised!(IssueTracker)
+    Process.exit(caller, :kill)
+    start_supervised!(%{id: IssueTracker, start: {IssueTracker, :start_link, [@settings]}})
+
+    assert %{"status" => "proposed", "done" => ["comment:acme/api#7"]} = run()
+
+    assert {:ok, %{"status" => "applying", "attempts" => 2}} =
+             GenServer.call(IssueTracker, {:claim_apply, "run-1"})
+  end
+
+  defp run do
+    IssueTracker
+    |> GenServer.call(:snapshot)
+    |> Map.fetch!("runs")
+    |> Enum.find(&(&1["id"] == "run-1"))
   end
 
   defp status do

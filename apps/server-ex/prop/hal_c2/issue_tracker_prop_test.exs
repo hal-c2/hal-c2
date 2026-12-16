@@ -7,7 +7,8 @@ defmodule HalC2.IssueTrackerPropTest do
   (`HalC2Plugins.IssueTracker.Triage`): a report in the shape an agent is told
   to give is accepted in the agent's order, applying it leaves each issue with
   exactly the priority it was given and the labels that were not the old
-  priority, and a per-issue action accepts a report on its own issue only. The
+  priority, a per-issue action accepts a report on its own issue only, and a
+  comment's hidden marker names its run and operation and nothing else. The
   module holds no state, so these are plain `forall`s; the plugin process and
   GitHub are covered by `features/source-control/issue-tracker.feature`.
   """
@@ -117,6 +118,24 @@ defmodule HalC2.IssueTrackerPropTest do
 
       String.starts_with?(branch, "issue-#{number}") and
         branch =~ ~r/^issue-\d+(-[a-z0-9]+(-[a-z0-9]+)*)?$/
+    end
+  end
+
+  property "a posted comment is found by its own run and operation only",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 20 do
+    run_id = elements(["run-1", "run-2", "run-10"])
+    tag = let(number <- issue_number(), do: "comment:" <> Triage.key(@repository, number))
+
+    forall {text, {run, other_run}, {tag, other_tag}, others} <-
+             {utf8(), {run_id, run_id}, {tag, tag}, list(utf8())} do
+      comments = Enum.map(others, &%{"body" => &1})
+      posted = [%{"body" => Triage.marked(text, run, tag)} | comments]
+
+      Triage.posted?(Enum.shuffle(posted), run, tag) and
+        not Triage.posted?(comments, run, tag) and
+        Triage.posted?(posted, other_run, other_tag) ==
+          ({other_run, other_tag} == {run, tag})
     end
   end
 

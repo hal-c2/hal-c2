@@ -16,6 +16,7 @@ defmodule HalC2.Steps.SourceControl.IssueTracker do
 
   alias HalC2.Steps.Plugins.Fixtures
   alias HalC2.Steps.Support.GitHubIssues
+  alias HalC2Plugins.IssueTracker.Triage
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -461,6 +462,45 @@ defmodule HalC2.Steps.SourceControl.IssueTracker do
         "stdout" => %{"number" => number}
       }
     ])
+  end
+
+  # An apply cut short: a caller claims the run, as an apply does, and the
+  # plugin's process is restarted under it, losing whatever the apply had not
+  # recorded. "after" has GitHub hold the comment that apply posted, marked with
+  # its run, as if it landed just before the restart.
+  step "the MC stopped while applying it, {word} the comment reached GitHub",
+       %{args: [whether]} = context do
+    test = self()
+
+    holder =
+      spawn(fn ->
+        send(
+          test,
+          {:claimed, GenServer.call(HalC2Plugins.IssueTracker, {:claim_apply, context.run["id"]})}
+        )
+
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:claimed, {:ok, %{"status" => "applying"}}}, 5_000
+    [item] = run!(context)["report"]["items"]
+    tag = "comment:" <> Triage.key(item["repository"], item["number"])
+
+    bodies =
+      if whether == "after",
+        do: ["Earlier.", Triage.marked(item["comment"], context.run["id"], tag)],
+        else: ["Earlier."]
+
+    context = GitHubIssues.comments(context, item["repository"], item["number"], bodies)
+    {_, context} = World.call!(context, "plugins.restart", %{"id" => @id})
+    Process.exit(holder, :kill)
+    assert run!(context)["status"] == "proposed"
+    context
+  end
+
+  step "GitHub is not asked to comment on \#{int} again", %{args: [number]} = context do
+    assert GitHubIssues.rest_calls(context, "POST", "/issues/#{number}/comments") == []
+    context
   end
 
   step "the comment was posted exactly once", context do
