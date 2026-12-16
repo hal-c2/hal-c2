@@ -24,24 +24,29 @@ defmodule HalC2.VcsFetchesPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        home = HalC2.Prop.scratch_home("vcs-fetches")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("vcs-fetches")
 
-        for name <- @repositories do
-          dir = Path.join(home, name)
-          File.mkdir_p!(dir)
-          Process.put({:dir, name}, dir)
-          Process.put({:key, name}, Fetches.key(dir, "origin"))
-          Process.delete({:fetching, name})
-          Process.delete({:pull, name})
-        end
+            for name <- @repositories do
+              dir = Path.join(home, name)
+              File.mkdir_p!(dir)
+              Process.put({:dir, name}, dir)
+              Process.put({:key, name}, Fetches.key(dir, "origin"))
+              Process.delete({:fetching, name})
+              Process.delete({:pull, name})
+            end
 
-        HalC2.Prop.start_services([{Fetches, slots: @slots, run: run(self())}])
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+            HalC2.Prop.start_services([{Fetches, slots: @slots, run: run(self())}])
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

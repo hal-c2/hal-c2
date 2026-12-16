@@ -88,13 +88,18 @@ defmodule HalC2.ThreadMovePropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        Process.put(:case, "p#{System.unique_integer([:positive])}")
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        cleanup(state)
+        HalC2.Prop.explain(
+          fn ->
+            Process.put(:case, "p#{System.unique_integer([:positive])}")
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            cleanup(state)
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end

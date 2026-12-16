@@ -60,20 +60,25 @@ defmodule HalC2.SubprocessOrphansPropTest do
     max_size: 20 do
     forall {cmds, helper?, own_session?} <- {commands(__MODULE__), boolean(), boolean()} do
       trap_exit do
-        HalC2.Prop.scratch_home("orphans")
-        Application.put_env(:hal_c2, :pid_kill_helper, helper? && nil)
-        # macOS has no `/proc` to read the mark from, so there it stays in the group.
-        :persistent_term.put(
-          {__MODULE__, :own_session},
-          own_session? and match?({:unix, :linux}, :os.type())
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.scratch_home("orphans")
+            Application.put_env(:hal_c2, :pid_kill_helper, helper? && nil)
+            # macOS has no `/proc` to read the mark from, so there it stays in the group.
+            :persistent_term.put(
+              {__MODULE__, :own_session},
+              own_session? and match?({:unix, :linux}, :os.type())
+            )
+
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            cleanup()
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{own_session: own_session?, helper: helper?, cmds: cmds} end
         )
-
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        cleanup()
-
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
       end
     end
   end

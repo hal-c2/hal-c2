@@ -188,67 +188,73 @@ defmodule HalC2.UsagePropTest do
              {resize(8, non_empty(list({oneof([:week, :day]), oneof([1, 2]), boolean()}))),
               boolean()} do
       trap_exit do
-        home = HalC2.Prop.scratch_home("usage-scan")
-        codex = Path.join(home, "codex")
-        write_history(codex, broken?)
-        rates = Path.join(home, "rates.json")
-        File.write!(rates, JSON.encode!(%{"openai/gpt-prop" => price(1)}))
-        HalC2.Prop.put_env(:usage_rates_url, rates)
-        test = self()
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("usage-scan")
+            codex = Path.join(home, "codex")
+            write_history(codex, broken?)
+            rates = Path.join(home, "rates.json")
+            File.write!(rates, JSON.encode!(%{"openai/gpt-prop" => price(1)}))
+            HalC2.Prop.put_env(:usage_rates_url, rates)
+            test = self()
 
-        HalC2.Prop.put_env(:usage_scan_gate, fn ->
-          send(test, {:scan, self()})
-          receive do: (:go -> :ok)
-        end)
+            HalC2.Prop.put_env(:usage_scan_gate, fn ->
+              send(test, {:scan, self()})
+              receive do: (:go -> :ok)
+            end)
 
-        HalC2.Prop.start_services([HalC2.Usage])
-        usage = Process.whereis(HalC2.Usage)
-        :erlang.trace(usage, true, [:receive, {:tracer, self()}])
+            HalC2.Prop.start_services([HalC2.Usage])
+            usage = Process.whereis(HalC2.Usage)
+            :erlang.trace(usage, true, [:receive, {:tracer, self()}])
 
-        # Each caller asks in turn, once the one before it is waiting.
-        callers =
-          for {request, i} <- Enum.with_index(requests) do
-            {window, price, _leaves?} = request
-            caller = spawn(fn -> send(test, {:reply, i, ask(codex, window, price)}) end)
+            # Each caller asks in turn, once the one before it is waiting.
+            callers =
+              for {request, i} <- Enum.with_index(requests) do
+                {window, price, _leaves?} = request
+                caller = spawn(fn -> send(test, {:reply, i, ask(codex, window, price)}) end)
 
-            receive do
-              {:trace, ^usage, :receive, {:"$gen_call", {^caller, _}, _}} -> :ok
-            end
+                receive do
+                  {:trace, ^usage, :receive, {:"$gen_call", {^caller, _}, _}} -> :ok
+                end
 
-            if i == 0, do: receive(do: ({:scan, ^usage} -> :ok))
-            caller
-          end
+                if i == 0, do: receive(do: ({:scan, ^usage} -> :ok))
+                caller
+              end
 
-        :erlang.trace(usage, false, [:receive])
+            :erlang.trace(usage, false, [:receive])
 
-        for {{_, _, true}, caller} <- Enum.zip(requests, callers), do: Process.exit(caller, :kill)
+            for {{_, _, true}, caller} <- Enum.zip(requests, callers),
+                do: Process.exit(caller, :kill)
 
-        scans = release(usage, test)
+            scans = release(usage, test)
 
-        replies =
-          for i <- Enum.to_list(0..(length(requests) - 1)), into: %{}, do: gather(i, requests)
+            replies =
+              for i <- Enum.to_list(0..(length(requests) - 1)), into: %{}, do: gather(i, requests)
 
-        HalC2.Prop.stop_services()
-        HalC2.Prop.restore_env()
+            HalC2.Prop.stop_services()
+            HalC2.Prop.restore_env()
 
-        distinct = requests |> Enum.map(&Tuple.delete_at(&1, 2)) |> Enum.uniq() |> length()
+            distinct = requests |> Enum.map(&Tuple.delete_at(&1, 2)) |> Enum.uniq() |> length()
 
-        answered? =
-          Enum.all?(Enum.with_index(requests), fn {{window, price, leaves?}, i} ->
-            case replies[i] do
-              :left -> leaves?
-              {:ok, summary} -> answers?(summary, window, price, broken?)
-              _ -> false
-            end
-          end)
+            answered? =
+              Enum.all?(Enum.with_index(requests), fn {{window, price, leaves?}, i} ->
+                case replies[i] do
+                  :left -> leaves?
+                  {:ok, summary} -> answers?(summary, window, price, broken?)
+                  _ -> false
+                end
+              end)
 
-        (scans == distinct and answered?)
-        |> when_fail(
-          IO.puts("""
-          Requests: #{inspect(requests)} (broken: #{broken?})
-          Scans: #{scans}
-          Replies: #{inspect(replies)}
-          """)
+            (scans == distinct and answered?)
+            |> when_fail(
+              IO.puts("""
+              Requests: #{inspect(requests)} (broken: #{broken?})
+              Scans: #{scans}
+              Replies: #{inspect(replies)}
+              """)
+            )
+          end,
+          fn -> %{broken: broken?, requests: requests} end
         )
       end
     end
