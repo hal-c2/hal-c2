@@ -24,6 +24,9 @@ config :hal_c2,
 # `~/.claude.json`); tests that need one set `:claude_command` to a fake.
 config :hal_c2, claude_default_command: ["hal-c2-test-no-claude"]
 
+# No test runs this machine's `codex`; tests that need one set `:codex_command` to a fake.
+config :hal_c2, codex_default_command: ["hal-c2-test-no-codex", "app-server"]
+
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
 

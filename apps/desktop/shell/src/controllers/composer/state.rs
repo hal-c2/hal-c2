@@ -82,6 +82,9 @@ impl Composer {
             // A queue action waits for the MC's answer before another can
             // be taken.
             "queueBusy": self.queue_busy.contains(&self.thread),
+            // The stopped run Resume continues, else "".
+            "resumable": self.resumable_run(engine).unwrap_or_default(),
+            "resuming": self.resuming.contains(&self.thread),
             "queueEditBlocked": "",
         });
         let (Some(_), Some(obj)) = (&thread, self.timeline) else {

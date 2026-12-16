@@ -231,7 +231,7 @@ defmodule HalC2.CodexGoalRuntimeTest do
     assert %{turn: nil, goal_hold: nil} = :sys.get_state(pid)
     HalC2.Test.Machines.refuse_changes(nil)
 
-    assert %{"status" => "failed", "failure" => "The turn could not be saved" <> _} =
+    assert %{"status" => "failed", "failure" => "The MC could not write its database." <> _} =
              await_run(thread_id)
 
     assert ["completed"] = provider_turns(thread_id)

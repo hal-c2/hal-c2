@@ -310,6 +310,12 @@ defmodule HalC2.Codex.ChatGpt do
   # --- signing out -------------------------------------------------------------------
 
   @doc """
+  The saved login an instance signs in with (`HalC2.ProviderAuth.login_key/1`): its
+  own, in its own home.
+  """
+  def login_key(instance), do: {"hal-c2", "codex:" <> instance}
+
+  @doc """
   Disconnects the account: the instance's idle sessions stop, Codex signs out
   of it (and the login file goes), and the account stays remembered as signed
   out. `:ok`.

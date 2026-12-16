@@ -687,6 +687,14 @@ defmodule HalC2.Attachments do
   defp bounded?(node),
     do: is_map_key(node, "bounds") or Enum.any?(node["children"] || [], &bounded?/1)
 
+  @doc "Whether an image among a turn's `attachments` has no file this MC can read."
+  def unreadable?(attachments) do
+    Enum.any?(attachments || [], fn
+      %{type: "image", path: path} -> not (is_binary(path) and File.regular?(path))
+      _ -> false
+    end)
+  end
+
   @doc "The images a model takes inline: `{mime_type, base64}` for each."
   def native_images(attachments) do
     for %{type: "image", mime_type: mime, path: path} <- attachments,

@@ -86,6 +86,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "the provider turn a run starts; resume and restart write it with the run",
       "HalC2.Orchestration.TurnWriter.stop_requested?/1" =>
         "whether a stop was recorded for a starting run; such a run ends before its prompt goes out, as a run that ended unstarted does (never-start)",
+      "HalC2.Orchestration.TurnWriter.run_clock/3" =>
+        "the startedAt a run is marked running with; a timestamp, not a state",
       "HalC2.Orchestration.TurnWriter.commit/2" => @items,
       "HalC2.Orchestration.TurnWriter.commit_active/3" => @items,
       "HalC2.Orchestration.TurnWriter.buffer/4" => @items,
@@ -105,6 +107,11 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
       "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
+      "HalC2.Orchestration.TurnWriter.retrying/2" =>
+        "arms a retry's budget; its expiry stops the turn through the runtime's interrupt",
+      "HalC2.Orchestration.TurnWriter.retry_deadline/2" =>
+        "a provider retry out of budget: the runtime's interrupt, whose end finish/3 fails",
+      "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.provider_turn_ended/3" =>
