@@ -756,7 +756,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
-  # Another launch, whose hook says who it and its git are and then waits for good.
+  # Another launch, whose hook says who it and its git are, and where, then waits for good.
   step "cancelling the setup before then still stops git and its hook", context do
     %{root: root} = World.project(context, nil)
     dir = Mc.tmp_dir(context.mc, "slow-hook")
@@ -765,10 +765,12 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
     File.write!(Path.join([root, ".git", "hooks", "post-checkout"]), """
     #!/bin/sh
-    echo "$$ $PPID" > '#{fifo}'
+    printf '%s\\t%s\\t%s\\t%s\\n' "$$" "$PPID" "$(pwd)" "$(git symbolic-ref --short HEAD)" > '#{fifo}'
     i=0
     while [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
     """)
+
+    worktrees = worktree_paths(root)
 
     reader =
       Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, args: [fifo]])
@@ -782,18 +784,34 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     {reply, context} = World.call(context, "orchestration.launchThread", input)
     assert {:ok, %{"threadId" => thread_id}} = reply
 
-    pids =
+    [hook, git, path, branch] =
       receive do
-        {^reader, {:data, data}} -> data |> String.split() |> Enum.map(&String.to_integer/1)
+        {^reader, {:data, data}} -> data |> String.trim_trailing("\n") |> String.split("\t")
       after
         10_000 -> flunk("the hook never started")
       end
 
+    assert branch =~ "hal-c2/"
+    pids = Enum.map([hook, git], &String.to_integer/1)
     assert Enum.all?(pids, &alive?/1)
     {reply, context} = World.call(context, "worktreeSetup.cancel", %{"threadId" => thread_id})
     assert {:ok, %{"cancelled" => true}} = reply
     assert Enum.filter(pids, &alive?/1) == []
+    checkout = %{root: root, path: path, branch: branch, worktrees: worktrees}
+    Map.put(context, :cancelled_checkout, checkout)
+  end
+
+  step "that cancel leaves neither its worktree nor its new branch behind", context do
+    %{root: root, path: path, branch: branch, worktrees: worktrees} = context.cancelled_checkout
+    refute File.exists?(path)
+    assert worktree_paths(root) == worktrees
+    assert World.git!(root, ["branch", "--list", branch]) == ""
     context
+  end
+
+  defp worktree_paths(root) do
+    for "worktree " <> path <- String.split(World.git!(root, ~w(worktree list --porcelain)), "\n"),
+        do: path
   end
 
   # --- after a restart ---------------------------------------------------------------
