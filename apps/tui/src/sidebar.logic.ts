@@ -128,7 +128,8 @@ function keepSelectedVisible(
  *
  * Settled threads a plugin started (code reviews) are left out of the shelf
  * and its count unless `showSettledPluginThreads`; the filter and the
- * selection still reach them.
+ * selection still reach them. `isListed` keeps out the threads a running plugin
+ * keeps out of the list.
  */
 export function buildRows(
   shell: OrchestrationShellSnapshot | null,
@@ -139,6 +140,7 @@ export function buildRows(
   projectScopeId: string | null = null,
   now = new Date().toISOString(),
   showSettledPluginThreads = false,
+  isListed: (thread: OrchestrationThreadShell) => boolean = () => true,
 ): Row[] {
   if (!shell) return [];
 
@@ -148,6 +150,7 @@ export function buildRows(
   const needle = filter.trim().toLowerCase();
   const visibleThreads = shell.threads.filter((thread) => {
     if (thread.archivedAt != null) return false;
+    if (!isListed(thread)) return false;
     if (projectScopeId !== null && thread.projectId !== projectScopeId) return false;
     if (needle.length === 0) return true;
     const projectTitle = projectTitleById.get(thread.projectId as string) ?? thread.projectId;

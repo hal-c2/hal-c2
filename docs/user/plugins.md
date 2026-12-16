@@ -156,7 +156,7 @@ What a running plugin adds reaches every app connected to that machine:
   machines. The terminal client draws a page written with plain QtQuick types; a
   page that needs the desktop's own components says so in its tab.
 - **Threads it starts** carry its mark in the thread list and its header above
-  the conversation. A plugin can keep its threads out of the list and show them
+  the conversation (the terminal client shows the mark as the kind's label in brackets). A plugin can keep its threads out of the list and show them
   on its page instead. They stay on their machine while the plugin runs there.
   Turn the plugin off and they are ordinary threads again, free to move, unless
   the plugin keeps its threads on their machine for good, as Code Review does.

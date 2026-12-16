@@ -123,7 +123,8 @@ Rectangle {
         objectName: "sidebarList"
         visible: bar.sidebar.rows.length > 0
         height: bar.sidebar.listRows
-        flexShrink: 0
+        // Shrinks (clipped) when a plugin's section needs room below it.
+        flexShrink: 1
         flexDirection: "column"
         overflow: "hidden"
         onMouseScroll: (mouse) => {
@@ -137,12 +138,46 @@ Rectangle {
         }
     }
 
+    // What plugins add below the threads ("sidebar.sections"), built by the host, and why one
+    // did not build.
+    Item {
+        id: sectionsBox
+        flexShrink: 0
+        flexDirection: "column"
+        Item {
+            objectName: "sidebarSections"
+            flexShrink: 0
+            flexDirection: "column"
+        }
+        Repeater {
+            model: Shell.state.pluginExtras.sections
+            Text {
+                required property var modelData
+                objectName: "sidebarSectionProblem"
+                flexShrink: 0
+                text: modelData
+                color: Theme.colors.error
+                wrapMode: "word"
+            }
+        }
+    }
+
     Item { flexGrow: 1 }
 
-    Slot {
-        id: footerSlot
-        objectName: "sidebarFooterSlot"
-        name: "sidebar.footer"
+    // The rows the sections, their problems and the footer take; the host leaves them out of
+    // the list's window, so the selected thread is never in clipped rows.
+    readonly property int reservedRows: sectionsBox.layoutHeight + footerBox.layoutHeight
+    onReservedRowsChanged: Shell.dispatch("sidebar.reserve", { rows: reservedRows })
+
+    Item {
+        id: footerBox
+        flexShrink: 0
         flexDirection: "column"
+        Slot {
+            id: footerSlot
+            objectName: "sidebarFooterSlot"
+            name: "sidebar.footer"
+            flexDirection: "column"
+        }
     }
 }

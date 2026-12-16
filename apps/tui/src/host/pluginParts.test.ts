@@ -61,6 +61,7 @@ function world() {
     state: { set: () => {}, get: () => undefined } as never,
     openThread: () => {},
     selected: () => {},
+    marksChanged: () => {},
   });
   const show = async () => {
     parts.attach(port);
