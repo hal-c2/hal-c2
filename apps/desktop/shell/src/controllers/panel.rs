@@ -3,6 +3,13 @@
 //! requests, Previews, a pull request under review, a device), which one
 //! shows, whether it is open, and the thread details column.
 //!
+//! In a window under [`layout::ONE_SIDE_COLUMN_BELOW`] (the layout's
+//! `oneSideColumn`) the panel and the thread details are not both open:
+//! opening the panel puts the details away, and anything else that leaves
+//! both open (opening the details, the window narrowing, arriving at a
+//! thread that had both) keeps the details and closes the panel. Every
+//! shell gets the rule from here; the bricks only draw what it publishes.
+//!
 //! Each thread keeps its panel: going to another thread shows that one's,
 //! and the last [`STORED_THREADS`] shown are kept in its window's
 //! `shell-panel.json` ([`controller::state_file`]) with the panel's width,
@@ -410,6 +417,9 @@ pub struct RightPanel {
     saved: Vec<u8>,
     published_thread: String,
     published_open: bool,
+    published_details: bool,
+    /// The window is under [`layout::ONE_SIDE_COLUMN_BELOW`].
+    one_side_column: bool,
     diff: Option<ObjectId>,
     previews: Option<ObjectId>,
     agents: Option<ObjectId>,
@@ -680,6 +690,8 @@ impl Controller for RightPanel {
             saved: Vec::new(),
             published_thread: String::new(),
             published_open: false,
+            published_details: false,
+            one_side_column: false,
             diff,
             previews,
             agents,
@@ -710,6 +722,22 @@ impl Controller for RightPanel {
             .watch(engine, "route", move |e, _| later(e, &me, Self::retarget));
         let me = self.me.clone();
         threads::on_active_changed(engine, move |e| later(e, &me, Self::retarget));
+        // The window crossing the one-side-column width.
+        let one_side = |layout: &Json| layout.get("oneSideColumn") == Some(&json!(true));
+        self.one_side_column = self
+            .bridge
+            .published(engine, "layout")
+            .is_some_and(|l| one_side(&l));
+        let me = self.me.clone();
+        self.bridge.watch(engine, "layout", move |e, layout| {
+            let narrow = one_side(layout);
+            later(e, &me, move |p, e| {
+                if p.one_side_column != narrow {
+                    p.one_side_column = narrow;
+                    p.update(e);
+                }
+            });
+        });
         // Diffs wrap long lines as Settings → Appearance says, until the
         // user says otherwise in the panel.
         self.follow_settings(engine);
@@ -2150,6 +2178,7 @@ impl RightPanel {
             if panel_tabs(state).is_empty() {
                 state.open = false;
             }
+            self.keep_one_side_column();
         }
         // Each body works while a tab of its kind shows; a body of one kind
         // shows the first of its tabs.
@@ -2262,6 +2291,25 @@ impl RightPanel {
         self.save();
     }
 
+    /// Below [`layout::ONE_SIDE_COLUMN_BELOW`], one of the panel and the
+    /// thread details: the panel when it is what just opened beside the
+    /// details shown, else the details.
+    fn keep_one_side_column(&mut self) {
+        if !self.one_side_column {
+            return;
+        }
+        let panel_opened =
+            self.thread == self.published_thread && !self.published_open && self.published_details;
+        let state = self.panel();
+        if state.open && state.details {
+            if panel_opened {
+                state.details = false;
+            } else {
+                state.open = false;
+            }
+        }
+    }
+
     fn publish(&mut self, engine: &Engine) {
         if !self.on_thread {
             self.published_thread.clear();
@@ -2279,6 +2327,7 @@ impl RightPanel {
             };
         self.published_thread = self.thread.clone();
         self.published_open = state.open;
+        self.published_details = state.details;
         let tab_of = |id: &str| {
             let title = state
                 .titles
