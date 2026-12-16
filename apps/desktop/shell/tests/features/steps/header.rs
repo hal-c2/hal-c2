@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::stream::THREAD;
-use crate::brick::Brick;
+use crate::brick::{Brick, Shown};
 use crate::expect;
 use crate::harness::{Outcome, Q, Steps, at, show};
 use crate::world::World;
@@ -16,6 +16,10 @@ const LONG_TITLE: &str = "Move the checkout of every thread onto the MC that own
 /// The width the header is laid out at, set by the "When" steps.
 #[derive(Default)]
 struct HeaderWidth(f64);
+
+/// How much of the thread details' top right the window buttons cover.
+#[derive(Default)]
+struct DetailsInset(f64);
 
 /// The header's thread title laid out at the header's width.
 struct Title {
@@ -376,6 +380,51 @@ pub fn register(steps: &mut Steps) {
                  DefaultLayout {{ anchors.fill: parent; window: root }} }}\n"
             );
             Brick::show(world, &qml, width, 800.0)?;
+            world.sync()
+        },
+    );
+    // The thread details column, whose header drops under the window buttons
+    // when they cover the column's top right corner.
+    steps.step(
+        "the window buttons cover the top right corner of the thread details panel",
+        |world, _, _| {
+            world.part::<DetailsInset>().0 = 108.0;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the thread details header and its close button are below the window buttons",
+        |world, _, _| {
+            let inset = world.part::<DetailsInset>().0;
+            let panel = Brick::new(
+                world,
+                &format!(
+                    "import QtQuick\nimport HalC2.Bricks\n\
+                     ThreadDetailsPanel {{ trailingInset: {inset} }}\n"
+                ),
+                280.0,
+                600.0,
+            )?;
+            world.pump()?;
+            let close = panel.item(world, "threadDetailsClose")?;
+            let (_, top) = panel.at(world, close, 0.0, 0.0)?;
+            // The window buttons are 28 high at 8.
+            expect!(
+                top >= 36.0,
+                "the close button's top is {top} px, under the window buttons (8 to 36)"
+            );
+            Ok(())
+        },
+    );
+    // The window shrinks or grows under the shell the "built-in layout" step showed.
+    steps.step(
+        "the window is resized to (\\d+) pixels",
+        |world, c, _| {
+            let width: f64 = c[0].parse().unwrap_or(1280.0);
+            let shown = crate::brick::shown(world)?;
+            let root = shown.root(world).expect("the shell loaded");
+            shown.write(world, root, "width", ljos::prelude::Value::from(width))?;
+            world.resize(width, 800.0)?;
             world.sync()
         },
     );

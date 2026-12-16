@@ -304,7 +304,14 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then nothing in the header runs under the window buttons
       And the header's "More actions" menu offers the thread details
 
-    # Proved by tst_Workspace.qml (test_tightHeaderNeverOverlaps), not yet by a step (hal-c2/hal-c2#213).
+    # Sources: hal-c2/hal-c2#1015.
+    @desktop
+    Scenario: The thread details header sits below the window buttons that cover its corner
+      Given the window buttons cover the top right corner of the thread details panel
+      Then the thread details header and its close button are below the window buttons
+
+    # Not yet proved by a step (hal-c2/hal-c2#213, #2783); the scenario above
+    # proves the strip's end stays clear of the window buttons.
     @desktop @backlog-desktop
     Scenario: A tight header never overlaps
       Given the thread's project has an action and an editor to open it in
@@ -598,6 +605,16 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user toggles the right panel
       Then the right panel is open
       And the thread details panel is hidden
+
+    # Sources: hal-c2/hal-c2#1015.
+    @desktop
+    Scenario: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
+      Given the user's shell is the built-in layout in a 1500 pixel window
+      And the right panel is open
+      And the thread details panel is shown
+      When the window is resized to 1280 pixels
+      Then the thread details panel is shown
+      And the right panel is closed
 
     @desktop
     Scenario: Toggling the thread details panel

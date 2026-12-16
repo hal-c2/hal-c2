@@ -1429,6 +1429,7 @@ navigation/layout.feature: Right panel contents survive closing the panel
 navigation/layout.feature: Settings replace the thread list with the settings sections
 navigation/layout.feature: Showing the sidebar again from the header
 navigation/layout.feature: Showing the terminal from the header
+navigation/layout.feature: Shrinking the window under 1400 pixels with both side columns open keeps the thread details
 navigation/layout.feature: Switching between right panel tabs
 navigation/layout.feature: The header gives up its project, labels, then pills, only when they do not fit
 navigation/layout.feature: The header names the project and thread
@@ -1449,6 +1450,7 @@ navigation/layout.feature: The sidebar's rows follow the window's width [1100, t
 navigation/layout.feature: The sidebar's rows follow the window's width [1280, two-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [800, a rail of icons]
 navigation/layout.feature: The sidebar's rows follow the window's width [860, one-line rows]
+navigation/layout.feature: The thread details header sits below the window buttons that cover its corner
 navigation/layout.feature: The thread details panel leads to the thread it was forked from
 navigation/layout.feature: The thread title uses the room it has
 navigation/layout.feature: The thread's git actions are in the header

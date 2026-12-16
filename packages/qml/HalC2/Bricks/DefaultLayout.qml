@@ -95,9 +95,16 @@ Item {
 
     // Below this width the thread details and a right-panel tab are not both
     // open: the thread would be left under its minimum, with the composer
-    // under a sheet. Opening one puts the other away.
+    // under a sheet. Opening one puts the other away, and a window that
+    // shrinks under the width with both open keeps the thread details and
+    // puts the right panel away.
     readonly property int oneSideColumnBelow: 1400
     readonly property bool oneSideColumn: width < oneSideColumnBelow
+
+    onOneSideColumnChanged: {
+        if (oneSideColumn && detailsView.visible && panelView.open)
+            Shell.dispatch("rightPanel.toggle");
+    }
 
     Connections {
         target: detailsView

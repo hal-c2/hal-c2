@@ -86,7 +86,7 @@ Rectangle {
     // controls. With less than the chip's least the header shows none, and
     // the window's connection goes to its next place, so the chip never
     // pushes the toggles or the window buttons out of the strip.
-    readonly property real chipRoom: room - titleMinimum - (offlineLabel.visible ? offlineLabel.implicitWidth + crumb.spacing : 0) - (narrow ? keptNeed : controlsNeed) - rowSpacing - (hasScripts || hasEditors || hasSshNote || narrow ? overflowButton.implicitWidth + rowSpacing : 0) - (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
+    readonly property real chipRoom: room - titleMinimum - (offlineLabel.visible ? offlineLabel.implicitWidth + crumb.spacing : 0) - (narrow ? keptNeed : controlsNeed) - rowSpacing - (overflowShown ? overflowButton.implicitWidth + rowSpacing : 0) - (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0)
     readonly property real fixedNeed: controlsNeed + (connectionChip.visible ? connectionChip.implicitWidth + rowSpacing : 0)
     readonly property real rowSpacing: Theme.space.md
     readonly property real labelledPills: (hasScripts ? scriptsPill.fullWidth + rowSpacing : 0) + (hasSshNote ? sshNote.implicitWidth + rowSpacing : 0) + (hasEditors ? editorPill.fullWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.fullWidth + rowSpacing : 0)
@@ -104,6 +104,9 @@ Rectangle {
     // window buttons.
     readonly property real tightNeed: crumb.Layout.minimumWidth + (hasScripts || hasEditors || hasSshNote ? overflowButton.implicitWidth + rowSpacing : 0) + (gitPill.visible ? gitPill.compactWidth + rowSpacing : 0) + controlsNeed
     readonly property bool narrow: tightNeed > room
+    // The overflow button shows only with something in its menu: the folded
+    // pills, or the toggles `narrow` folds in.
+    readonly property bool overflowShown: hasScripts || hasEditors || hasSshNote || (narrow && (wantsTerminal || wantsDetails))
 
     function beginRename() {
         if (strip.ready && !strip.model.isDraft) {
@@ -525,7 +528,7 @@ Rectangle {
         ShellButton {
             id: overflowButton
             objectName: "headerOverflow"
-            visible: strip.narrow || (strip.tight && (strip.hasScripts || strip.hasEditors || strip.hasSshNote))
+            visible: strip.narrow ? strip.overflowShown : (strip.tight && (strip.hasScripts || strip.hasEditors || strip.hasSshNote))
             subtle: true
             // The pills' height, in their place.
             implicitHeight: Theme.control.sm

@@ -804,6 +804,8 @@ navigation/layout.feature:The thread's git actions are in the header
 navigation/layout.feature:A header too narrow for its toggles folds*
 navigation/layout.feature:Opening the thread details puts the right panel*
 navigation/layout.feature:Opening the right panel puts the thread details*
+navigation/layout.feature:The thread details header sits below*
+navigation/layout.feature:Shrinking the window under 1400*
 navigation/appearance.feature:Panels open and close immediately by default
 navigation/header.feature
 navigation/landing.feature
