@@ -1395,8 +1395,8 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     [other | _] = context.others
     id = session_id(other)
 
-    assert [<<^id::binary-size(byte_size(id)), ": the session was revoked">>] =
-             mix_output(Mix.Tasks.HalC2.Auth, ["session", "revoke", id])
+    assert [line] = mix_output(Mix.Tasks.HalC2.Auth, ["session", "revoke", id])
+    assert line == id <> ": the session was revoked"
 
     assert {401, _, _} =
              Mc.request(context.mc, :post, "/api/auth/websocket-ticket", bearer: other)

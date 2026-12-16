@@ -2,7 +2,7 @@
 // page and its editor, against a fake MC that keeps each machine's tasks as
 // HalC2.ScheduledTasks does and answers `scheduledTasks.*`.
 import { expect } from "bun:test";
-import type { ScheduledTask } from "@hal-c2/contracts";
+import type { ScheduledTask, ScheduledTaskWebhookDelivery } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import { localDateTime, toggleDay } from "../../../src/host/sections/scheduledTasks.ts";
@@ -13,6 +13,7 @@ import {
   fillField,
   fixture,
   linkMachine,
+  syncMembers,
   mc,
   openSection,
   pageText,
@@ -31,6 +32,8 @@ interface FakeTasks {
   held: Array<() => void> | null;
   /** Why a task's flow cannot start, by task id: its `triggerError` while it is on. */
   readonly cannotStart: Map<string, string>;
+  /** Each task's run log, newest first, by task id (`scheduledTasks.listWebhookDeliveries`). */
+  readonly logs: Map<string, ScheduledTaskWebhookDelivery[]>;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -41,7 +44,13 @@ const words = (text: string) => text.replace(/\s+/g, " ");
 
 function fakeTasks(ctx: TasksWorld): FakeTasks {
   if (ctx.fakeTasks) return ctx.fakeTasks;
-  const fake: FakeTasks = { byMachine: new Map(), next: 0, held: null, cannotStart: new Map() };
+  const fake: FakeTasks = {
+    byMachine: new Map(),
+    next: 0,
+    held: null,
+    cannotStart: new Map(),
+    logs: new Map(),
+  };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
   const tasksOf = (environmentId: string | undefined) => {
@@ -84,6 +93,13 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
         }
       });
     });
+  });
+  // A read: the MC tells its watchers nothing.
+  server.on("scheduledTasks.listWebhookDeliveries", (payload, environmentId) => {
+    if (!tasksOf(environmentId).some((task) => task.id === payload.id)) {
+      throw new Error("Schedule task not found.");
+    }
+    return { deliveries: fake.logs.get(String(payload.id)) ?? [] };
   });
   server.on("scheduledTasks.delete", (payload, environmentId) => {
     const tasks = tasksOf(environmentId);
@@ -290,7 +306,7 @@ step(
 );
 
 step("the user saves a task on an environment that is disconnected", async (ctx: TasksWorld) => {
-  // The task's editor is open on another machine when its link drops.
+  // The task's editor is open on another machine when it leaves the cluster.
   const laptop = linkMachine(ctx, "Laptop");
   seed(ctx, task("task-sentry", "Check Sentry", "api"), laptop.id);
   await openTasks(ctx);
@@ -299,6 +315,7 @@ step("the user saves a task on an environment that is disconnected", async (ctx:
   await chooseRow(ctx, "Check Sentry");
   expect(sectionState(ctx).title).toBe("scheduled tasks · Check Sentry");
   laptop.online = false;
+  syncMembers(ctx);
   await save(ctx);
   expect(mc(ctx).callsTo("scheduledTasks.upsert")).toEqual([]);
   expect(await paneWords(ctx)).toContain(
@@ -648,6 +665,92 @@ step("saving it runs every minute", async (ctx: TasksWorld) => {
   expect(savedTask(ctx).schedule).toEqual({ type: "interval", everyMs: 60_000 });
   expect(words(pageText(ctx))).toContain("Every 1 min");
 });
+
+// HAL-C2 #2790: the task editor lists the task's run log.
+const QUEUED = "Skipped: its last prompt is still waiting in the thread's queue.";
+const RUNS = [
+  { id: "skip", title: "Skipped", status: "Busy", at: "2026-06-01T09:00:00.000Z" },
+  { id: "manual", title: "Run now", status: "Failed", at: "2026-05-31T14:30:00.000Z" },
+  { id: "scheduled", title: "On schedule", status: "Succeeded", at: "2026-05-31T09:00:00.000Z" },
+];
+
+step(
+  "the task {string} ran on its schedule, failed when run by hand with {string}, and then skipped a run because its last prompt was still queued",
+  (ctx: TasksWorld, title: string, error: string) => {
+    seed(ctx, task("task-sentry", title, "api", { lastRunStatus: "failed", lastRunError: error }));
+    const [skip, manual, scheduled] = RUNS;
+    fakeTasks(ctx).logs.set("task-sentry", [
+      {
+        id: skip!.id,
+        receivedAt: skip!.at,
+        outcome: "busy",
+        detail: QUEUED,
+        status: null,
+        error: null,
+      },
+      {
+        id: manual!.id,
+        receivedAt: manual!.at,
+        outcome: "accepted",
+        trigger: "manual",
+        detail: null,
+        status: "failed",
+        error,
+      },
+      {
+        id: scheduled!.id,
+        receivedAt: scheduled!.at,
+        outcome: "accepted",
+        trigger: "scheduled",
+        detail: null,
+        status: "succeeded",
+        error: null,
+      },
+    ] as ScheduledTaskWebhookDelivery[]);
+  },
+);
+
+step("the user edits the task {string}", async (ctx: TasksWorld, title: string) => {
+  await openTasks(ctx);
+  await chooseRow(ctx, title);
+  expect(sectionState(ctx).title).toBe(`scheduled tasks · ${title}`);
+});
+
+/** The page from its "Recent runs" heading on, once the log has loaded. */
+async function recentRuns(ctx: TasksWorld): Promise<string> {
+  await settle(ctx);
+  const page = words(pageText(ctx));
+  const at = page.indexOf("Recent runs");
+  expect(at).toBeGreaterThanOrEqual(0);
+  return page.slice(at);
+}
+
+step(
+  "its recent runs list, newest first, the skipped run, the failed run by hand and the run on its schedule, each with its time",
+  async (ctx: TasksWorld) => {
+    const runs = await recentRuns(ctx);
+    const where = RUNS.map((run) => {
+      const line = `${run.title} · ${run.status} · ${localDateTime(new Date(run.at))}`;
+      expect(runs).toContain(line);
+      return runs.indexOf(line);
+    });
+    expect(where).toEqual([...where].sort((a, b) => a - b));
+    // On screen too, once the user moves down to it.
+    await selectRow(ctx, "Delete task");
+    expect(await paneWords(ctx)).toContain("Recent runs");
+  },
+);
+
+step(
+  /^the (skipped|failed) run says "([^"]*)"$/,
+  async (ctx: TasksWorld, which: string, why: string) => {
+    const run = RUNS[which === "skipped" ? 0 : 1]!;
+    const runs = await recentRuns(ctx);
+    const line = `${run.title} · ${run.status} · ${localDateTime(new Date(run.at))}`;
+    // The reason sits under its own run.
+    expect(runs).toContain(`${line} ${why}`);
+  },
+);
 
 // HAL-C2 #2637: the editor has no webhook form; it carries the trigger through.
 const WEBHOOK = {

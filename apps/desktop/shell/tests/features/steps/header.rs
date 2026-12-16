@@ -65,6 +65,9 @@ enum Fit {
     /// A phone's header, with the thread details and panel toggles on and the
     /// window buttons at the window's corner.
     Phone,
+    /// Just too little for its toggles beside the folded strip, so they go
+    /// into the overflow menu; for a thread with no actions or editors.
+    NoToggles,
 }
 
 #[derive(Default)]
@@ -79,6 +82,8 @@ struct Actions {
     /// How far the strip's last item runs past the room the layout keeps
     /// clear of the window buttons (0 or less: not at all).
     overrun: f64,
+    /// The overflow button shows.
+    button: bool,
     overflow: Vec<String>,
 }
 
@@ -93,8 +98,15 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
     let Some(strip) = strip else {
         crate::fail!("the header did not load");
     };
+    let fit = world.part::<HeaderFit>().0;
+    // A thread with actions and editors, but for the menu that may be empty.
+    let wanted = fit != Fit::NoToggles;
     world.wait_for_with(
-        |w| header.flag(w, strip, "hasScripts") && header.flag(w, strip, "hasEditors"),
+        |w| {
+            header.flag(w, strip, "ready")
+                && header.flag(w, strip, "hasScripts") == wanted
+                && header.flag(w, strip, "hasEditors") == wanted
+        },
         |w| {
             format!(
                 "the header to have actions and editors: {}",
@@ -109,7 +121,6 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
         .as_number()
         .unwrap_or(0.0)
         - header.read(world, strip, "room").as_number().unwrap_or(0.0);
-    let fit = world.part::<HeaderFit>().0;
     let width = world.part::<HeaderWidth>().0;
     let set_width = match fit {
         Fit::Width => Some(width),
@@ -154,11 +165,36 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
             )?;
             Some(412.0 - 48.0)
         }
+        Fit::NoToggles => Some(
+            (header
+                .read(world, strip, "tightNeed")
+                .as_number()
+                .unwrap_or(0.0)
+                + margins)
+                .ceil()
+                - 1.0,
+        ),
     };
     if let Some(w) = set_width {
         header.write(world, strip, "width", ljos::prelude::Value::from(w))?;
     }
     world.pump()?;
+    // The folded strip needs less once the project's name is out of the
+    // breadcrumb: narrow it again until the toggles are a pixel short.
+    if fit == Fit::NoToggles {
+        for _ in 0..3 {
+            if header.flag(world, strip, "narrow") {
+                break;
+            }
+            let need = header
+                .read(world, strip, "tightNeed")
+                .as_number()
+                .unwrap_or(0.0);
+            let w = (need + margins).ceil() - 1.0;
+            header.write(world, strip, "width", ljos::prelude::Value::from(w))?;
+            world.pump()?;
+        }
+    }
     let run = header.item(world, "runActionButton")?;
     let open = header.item(world, "openEditorButton")?;
     let pills = header.flag(world, run, "visible") && header.flag(world, open, "visible");
@@ -186,9 +222,8 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
         .find_under(world, open, "splitAction")?
         .map_or(String::new(), |item| header.text_of(world, item, "text"));
     let mut overflow = Vec::new();
-    if header.flag(world, header.item(world, "headerOverflow")?, "visible")
-        && let Some(menu) = header.find_under(world, strip, "headerOverflowMenu")?
-    {
+    let button = header.flag(world, header.item(world, "headerOverflow")?, "visible");
+    if button && let Some(menu) = header.find_under(world, strip, "headerOverflowMenu")? {
         // A closed menu's entries are not visible: open it, as a click on
         // the button does.
         world
@@ -220,17 +255,19 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
         pills,
         project,
         overrun,
+        button,
         overflow,
     })
 }
 
 fn describe(actions: &Actions) -> String {
     format!(
-        "the header shows run \"{}\" and open \"{}\" (pills shown: {}, project shown: {}), its overflow menu [{}]",
+        "the header shows run \"{}\" and open \"{}\" (pills shown: {}, project shown: {}), its overflow button {} with [{}]",
         actions.run,
         actions.open,
         actions.pills,
         actions.project,
+        if actions.button { "shown" } else { "hidden" },
         actions.overflow.join(", ")
     )
 }
@@ -361,6 +398,31 @@ pub fn register(steps: &mut Steps) {
             let actions = lay_out_actions(world)?;
             expect!(
                 actions.overflow.iter().any(|e| e == "Show thread details"),
+                "{}",
+                describe(&actions)
+            );
+            Ok(())
+        },
+    );
+    steps.step("the header has no room for its toggles", |world, _, _| {
+        world.part::<HeaderFit>().0 = Fit::NoToggles;
+        Ok(())
+    });
+    steps.step(&format!("the header has no {Q} button"), |world, _, _| {
+        let actions = lay_out_actions(world)?;
+        expect!(
+            !actions.button,
+            "the header shows an empty overflow button; {}",
+            describe(&actions)
+        );
+        Ok(())
+    });
+    steps.step(
+        &format!("the header's {Q} menu offers the terminal"),
+        |world, _, _| {
+            let actions = lay_out_actions(world)?;
+            expect!(
+                actions.button && actions.overflow.iter().any(|e| e == "Show terminal"),
                 "{}",
                 describe(&actions)
             );

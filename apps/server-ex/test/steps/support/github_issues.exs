@@ -131,7 +131,7 @@ defmodule HalC2.Steps.Support.GitHubIssues do
   GitHub listing `issues` (see `answers/4`) from now on, leaving how it answers changes
   as it was.
   """
-  def lists(context, repository, issues) do
+  def lists(context, _repository, issues) do
     World.cli_rules(context, [
       graphql(["issues(first: $first"], %{
         "repository" => %{

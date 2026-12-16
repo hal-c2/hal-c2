@@ -65,6 +65,15 @@ impl Reveal {
         self.block_id.clear();
     }
 
+    /// End the reveal of a hit on the page already open that has no block to
+    /// show (its title, or a block since deleted): drops any mark and bumps
+    /// `seq()` with an empty `block_id()`, so the views go to the page top
+    /// even when no mark was showing.
+    pub fn end(&mut self) {
+        self.clear();
+        self.seq = self.seq.saturating_add(1);
+    }
+
     /// Settle against the page currently shown and its loaded blocks.
     ///
     /// Returns `true` when a pending reveal just resolved to a block.
@@ -136,6 +145,13 @@ mod tests {
         assert!(r.settle("p2", false, true, |id| id == "b9"));
         assert_eq!(r.block_id(), "b9");
         assert_eq!(r.seq(), 1);
+    }
+
+    #[test]
+    fn ending_a_reveal_bumps_seq_with_no_block() {
+        let mut r = Reveal::new();
+        r.end();
+        assert_eq!((r.block_id(), r.seq(), r.pending()), ("", 1, false));
     }
 
     #[test]

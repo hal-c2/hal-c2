@@ -138,6 +138,28 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     );
   };
 
+  /** The uncommitted changes (untracked files too), whitespace counted or not, in the viewer. */
+  const reviewWorkingTree = () => {
+    const where = cwd();
+    if (!where) return;
+    kit.menu({
+      title: "uncommitted changes",
+      options: [
+        { label: "Every change", description: "Whitespace included.", value: "all" },
+        {
+          label: "Ignore whitespace",
+          description: "Leave out lines that differ only in spacing.",
+          value: "ignore",
+        },
+      ],
+      onChoose: (mode) =>
+        kit.showDiff({
+          label: `uncommitted${mode === "ignore" ? " · no whitespace" : ""}`,
+          load: () => client.reviewDiff(where, null, mode === "ignore"),
+        }),
+    });
+  };
+
   // --- worktrees -------------------------------------------------------------
 
   const worktrees = () => {
@@ -617,6 +639,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                 keywords: "diff compare branch whitespace",
                 action: "repo.review",
               },
+              {
+                id: "repo.reviewWorkingTree",
+                title: "Review uncommitted changes…",
+                keywords: "diff working tree dirty untracked whitespace",
+                action: "repo.reviewWorkingTree",
+              },
             ]
           : [
               {
@@ -648,6 +676,9 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       switch (action) {
         case "repo.review":
           review();
+          return true;
+        case "repo.reviewWorkingTree":
+          reviewWorkingTree();
           return true;
         case "repo.switch":
           switchRef();

@@ -506,10 +506,26 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     assert DateTime.compare(at!(task["nextRunAt"]), context.now) == :gt
 
     # The two runs that sent nothing are logged as skipped.
-    {:ok, %{"deliveries" => skipped}} =
-      ScheduledTasks.webhook_deliveries(%{"id" => task_id(context, "recurring")})
+    assert [busy, busy, {"accepted", "scheduled", "succeeded"}] = log(context, "recurring")
+    assert busy == {"busy", nil, nil}
+    context
+  end
 
-    assert [%{"outcome" => "busy"}, %{"outcome" => "busy"}] = skipped
+  step "the task is run by hand", context do
+    context = run_now(context, "recurring")
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the task's log lists, newest first, the run by hand, the two skipped runs as busy and the run on its schedule",
+       context do
+    assert log(context, "recurring") == [
+             {"accepted", "manual", "succeeded"},
+             {"busy", nil, nil},
+             {"busy", nil, nil},
+             {"accepted", "scheduled", "succeeded"}
+           ]
+
     context
   end
 
@@ -1131,6 +1147,14 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     tick()
     await_task(context, name, &(&1["lastRunStatus"] == "running"))
     Map.put(context, :suspended, stream)
+  end
+
+  # Task `name`'s log, newest first: each entry's outcome, what started it and how it went.
+  defp log(context, name) do
+    {:ok, %{"deliveries" => entries}} =
+      ScheduledTasks.webhook_deliveries(%{"id" => task_id(context, name)})
+
+    Enum.map(entries, &{&1["outcome"], &1["trigger"], &1["status"]})
   end
 
   # The queued runs in `thread` whose prompt task `name` sent.

@@ -2767,12 +2767,11 @@ defmodule HalC2.Steps.Orchestration.Runs do
       Map.delete(Application.get_env(:hal_c2, :acp_commands), "grok")
     )
 
-    context =
-      context
-      |> HalC2.Test.FakeAcp.install("grok", %{"configOptions" => [], "turns" => turns},
-        enabled: true
-      )
-      |> HalC2.Test.FakeAcp.thread("Grok")
+    context
+    |> HalC2.Test.FakeAcp.install("grok", %{"configOptions" => [], "turns" => turns},
+      enabled: true
+    )
+    |> HalC2.Test.FakeAcp.thread("Grok")
   end
 
   defp long_grok_turn(context) do

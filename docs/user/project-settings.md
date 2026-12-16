@@ -53,6 +53,10 @@ Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the
 same task.
 
+Editing a saved task lists its recent runs, newest first, and the runs it
+skipped. A task bound to a thread skips a run while its last prompt is still
+waiting in that thread's queue, so a busy thread never piles up prompts.
+
 ## Defaults and inheritance
 
 General contains the model and workspace for new threads. Integrations controls agent browser

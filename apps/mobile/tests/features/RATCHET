@@ -591,6 +591,7 @@ settings/scheduled-tasks.feature: Scheduled tasks on a disconnected environment 
 settings/scheduled-tasks.feature: The base branch is picked from the project's branches
 settings/scheduled-tasks.feature: The last weekday of a task cannot be turned off
 settings/scheduled-tasks.feature: The list follows the settings scope
+settings/scheduled-tasks.feature: The task editor lists the task's recent runs and the runs it skipped
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
 settings/storage.feature: A machine too old for storage cleanup asks to be updated
@@ -861,6 +862,7 @@ space/prompt.feature: The page's prompt edits as the thread's prompt does [vim k
 space/prompt.feature: The page's prompt stops its agent as a thread's prompt stops a turn
 space/prompt.feature: The prompt says where an ask would run before it is sent
 space/prompt.feature: Words to @agent on a page's prompt ask an agent
+space/search-and-links.feature: A hit with no block on a page the user has scrolled by hand goes to the top
 space/search-and-links.feature: A hit with no block on the page already open takes the mark off and goes to the top
 space/search-and-links.feature: A link to a page under a trashed parent does not open as live
 space/search-and-links.feature: A wikilink inside code is not drawn as a link

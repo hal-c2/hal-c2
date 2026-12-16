@@ -52,8 +52,10 @@ defmodule HalC2.ScheduledTasks do
   (`HalC2.Secrets`), never in its flow. Its timer record keeps the delivery log
   (`webhookDeliveries`, the last 50 that passed its checks, and `webhookIgnored`,
   the last 20 it turned away) and the duplicate keys it saw in the last seven days.
-  A timed run that skips because its last prompt still waits in the thread's queue
-  (`waiting?/3`) is logged in `webhookIgnored` too, as `busy`.
+  Every task keeps that log, which is its run history (`webhook_deliveries/1`): a
+  timed or "Run now" run is logged in `webhookDeliveries` too, with its `trigger`,
+  and a timed run that skips because its last prompt still waits in the thread's
+  queue (`waiting?/3`) is logged in `webhookIgnored`, as `busy`.
   """
 
   use GenServer
@@ -533,7 +535,7 @@ defmodule HalC2.ScheduledTasks do
       else: GenServer.call(__MODULE__, {:deliver, ensure_timer(parts), info})
   end
 
-  @doc "A webhook task's delivery log, newest first."
+  @doc "A task's run log, newest first: the runs it started and those it skipped or turned away."
   def webhook_deliveries(%{"id" => id}) do
     case task_parts(id) do
       nil ->
@@ -1379,24 +1381,12 @@ defmodule HalC2.ScheduledTasks do
       true ->
         delivery = HalC2.Environment.uuid4()
 
-        entry = %{
-          "id" => delivery,
-          "receivedAt" => iso(at),
-          "outcome" => "accepted",
-          "detail" => nil,
-          "status" => "running",
-          "error" => nil
-        }
-
         keys = if info.key, do: Map.put(keys, info.key, ms), else: keys
 
         task =
           task
           |> Map.put("webhookKeys", keys)
-          |> Map.put(
-            "webhookDeliveries",
-            Enum.take([entry | task["webhookDeliveries"] || []], @webhook_deliveries)
-          )
+          |> logged(delivery, "webhook", at)
 
         state =
           %{state | webhook_hits: Map.put(state.webhook_hits, id, [ms | hits])}
@@ -1547,9 +1537,12 @@ defmodule HalC2.ScheduledTasks do
 
   # `extras` are a webhook run's: the prompt its request filled in, which goes to
   # the run and not the record, and the delivery and duplicate key it ran for.
+  # A timed or manual run logs itself here (a webhook's delivery already did).
   defp start_run(state, task, trigger, from, extras \\ %{}) do
     at = now()
     delivery = extras[:delivery]
+    log = if delivery, do: delivery, else: HalC2.Environment.uuid4()
+    task = if delivery, do: task, else: logged(task, log, trigger, at)
 
     fire_key =
       "#{task["id"]}:#{DateTime.to_unix(at, :millisecond)}:#{trigger}" <>
@@ -1594,6 +1587,7 @@ defmodule HalC2.ScheduledTasks do
       flow: task["flow"],
       fire_key: fire_key,
       delivery: delivery,
+      log: log,
       key: extras[:key],
       # What the record showed before the run, for a run flows were down for.
       before: %{"lastRunStatus" => task["lastRunStatus"], "updatedAt" => task["updatedAt"]},
@@ -1959,7 +1953,7 @@ defmodule HalC2.ScheduledTasks do
       # record is as it was and still due. Flows arm the timer again as they start
       # (`{:refresh_view, _, _}`), and it fires then.
       task when held? ->
-        task = Map.merge(task, run.before)
+        task = task |> Map.merge(run.before) |> unlogged(run[:log])
         {put(state, task), task}
 
       # Its last prompt still waits in the thread (`waiting?/3`): no run, so the
@@ -1971,6 +1965,7 @@ defmodule HalC2.ScheduledTasks do
           task
           |> Map.merge(run.before)
           |> Map.put("nextRunAt", if(task["enabled"], do: next_run(task["schedule"], at)))
+          |> unlogged(run[:log])
 
         state = ignored(put(state, task), task, "busy", @still_queued, at)
         {state, state.tasks[id]}
@@ -1980,7 +1975,9 @@ defmodule HalC2.ScheduledTasks do
         result = if result == :held, do: {:error, @flows_down}, else: result
 
         task =
-          task |> finished(result, started, run[:trigger]) |> delivered(run[:delivery], result)
+          task
+          |> finished(result, started, run[:trigger])
+          |> delivered(run[:log] || run[:delivery], result)
 
         if from, do: GenServer.reply(from, {:ok, %{"task" => task}})
         {put(state, task), task}
@@ -2002,6 +1999,11 @@ defmodule HalC2.ScheduledTasks do
   defp webhook_keys,
     do: Application.get_env(:hal_c2, :scheduled_tasks_webhook_keys, @webhook_keys)
 
+  # How many runs a task's log keeps; `:scheduled_tasks_logged_runs` lowers it for
+  # the property test, so a few commands fill it.
+  defp logged_runs,
+    do: Application.get_env(:hal_c2, :scheduled_tasks_logged_runs, @webhook_deliveries)
+
   defp release_key(task, nil), do: task
   defp release_key(task, key), do: Map.update(task, "webhookKeys", %{}, &Map.delete(&1, key))
 
@@ -2019,16 +2021,41 @@ defmodule HalC2.ScheduledTasks do
           entry
       end)
 
-    %{task | "webhookDeliveries" => deliveries}
+    %{task | "webhookDeliveries" => Enum.take(deliveries, logged_runs())}
   end
 
   defp stopped_deliveries(task), do: task
+
+  # A run that started, logged as running until it ends (`delivered/3`). The log is
+  # cut to its cap only once the run is kept, so a run that never began
+  # (`unlogged/2`) cannot push out the oldest one that did.
+  defp logged(task, id, trigger, at) do
+    entry = %{
+      "id" => id,
+      "receivedAt" => iso(at),
+      "outcome" => "accepted",
+      "trigger" => trigger,
+      "detail" => nil,
+      "status" => "running",
+      "error" => nil
+    }
+
+    Map.put(task, "webhookDeliveries", [entry | task["webhookDeliveries"] || []])
+  end
+
+  # A run that never began (flows down, or its last prompt still queued) leaves no entry.
+  defp unlogged(task, nil), do: task
+
+  defp unlogged(task, id),
+    do: Map.update(task, "webhookDeliveries", [], &Enum.reject(&1, fn e -> e["id"] == id end))
 
   defp delivered(task, nil, _result), do: task
 
   defp delivered(task, delivery, result) do
     Map.update(task, "webhookDeliveries", [], fn entries ->
-      Enum.map(entries, fn
+      entries
+      |> Enum.take(logged_runs())
+      |> Enum.map(fn
         %{"id" => ^delivery} = entry ->
           case result do
             :ok -> %{entry | "status" => "succeeded"}

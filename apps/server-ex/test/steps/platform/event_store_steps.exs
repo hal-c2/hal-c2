@@ -1041,19 +1041,11 @@ defmodule HalC2.Steps.Platform.EventStore do
     Map.put(context, :problems, Check.run(context.mc.store))
   end
 
-  for report <- [
-        "the missing thread",
-        "the unexpected thread",
-        "the unreadable thread",
-        "the source and the fork as unreadable",
-        "the sequence they are at and the log's",
-        "the format version it found"
-      ] do
-    step "the check fails and names #{report}", context do
-      assert context.problems == Enum.sort(context.faults)
-      for problem <- context.problems, do: assert(Check.describe(problem) =~ elem(problem, 1))
-      context
-    end
+  step ~r/^the check fails and names (the missing thread|the unexpected thread|the unreadable thread|the source and the fork as unreadable|the sequence they are at and the log's|the format version it found)$/,
+       context do
+    assert context.problems == Enum.sort(context.faults)
+    for problem <- context.problems, do: assert(Check.describe(problem) =~ elem(problem, 1))
+    context
   end
 
   # --- rebuilding projections -----------------------------------------------------------

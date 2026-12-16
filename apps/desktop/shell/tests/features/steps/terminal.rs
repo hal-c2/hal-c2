@@ -911,6 +911,19 @@ pub fn register(steps: &mut Steps) {
         session.write(&world.engine().clone(), &unescaped(&c[0]));
         world.pump()
     });
+    // Whether the window's layout has anywhere to show a terminal
+    // (terminals::set_drawn): without, the thread has no terminal.
+    steps.step(
+        "the window has nowhere to show a terminal",
+        |world, _, _| {
+            hal_c2_shell::controllers::terminals::set_drawn(world.engine(), false);
+            world.wait_for("the terminal to be unavailable", |w| !drawer_available(w))
+        },
+    );
+    steps.step("the window can show a terminal again", |world, _, _| {
+        hal_c2_shell::controllers::terminals::set_drawn(world.engine(), true);
+        world.wait_for("the terminal to be available", drawer_available)
+    });
     steps.step("the terminal drawer is unavailable", |world, _, _| {
         world.sync()?;
         expect!(!drawer_available(world), "the terminal drawer is available");

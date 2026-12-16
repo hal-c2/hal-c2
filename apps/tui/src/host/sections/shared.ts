@@ -28,7 +28,7 @@ export const formatPercent = (value: number): string => `${value.toFixed(1)}%`;
 export const plural = (count: number, one: string, many = `${one}s`): string =>
   `${count} ${count === 1 ? one : many}`;
 
-/** A machine settings can reach through this MC: itself, a cluster member or a linked environment. */
+/** A machine settings can reach through this MC: itself or another member of its cluster. */
 export interface Machine {
   readonly id: string;
   readonly label: string;
@@ -40,13 +40,7 @@ export interface Machine {
   readonly capabilities: Readonly<Record<string, unknown>> | null;
   /** How the desktop app or a service hosts it, when the MC says. */
   readonly host: string | null;
-  /** What this MC's link to it may do there; null when nothing narrows it (this machine). */
-  readonly scopes: ReadonlyArray<string> | null;
 }
-
-/** False when the link to a machine was paired for reading only. */
-export const canChange = (machine: Machine): boolean =>
-  machine.scopes === null || machine.scopes.includes("orchestration:operate");
 
 interface WireDescriptor {
   readonly environmentId?: string;
@@ -61,7 +55,6 @@ const machineOf = (
   fallback: { readonly id: string; readonly label: string },
   local: boolean,
   online: boolean,
-  scopes: ReadonlyArray<string> | null = null,
 ): Machine => ({
   id: descriptor.environmentId ?? fallback.id,
   label: descriptor.label ?? fallback.label,
@@ -70,12 +63,11 @@ const machineOf = (
   version: descriptor.serverVersion ?? null,
   capabilities: descriptor.capabilities ?? null,
   host: descriptor.host ?? null,
-  scopes,
 });
 
 /**
- * This machine first, then the environments its MC is linked to and the other
- * members of its cluster. A server that knows neither (an older one) has just itself.
+ * This machine first, then the other members of its cluster. A server that is not
+ * clustered has just itself.
  */
 export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const config = await client.getServerConfig().catch(() => null);
@@ -89,31 +81,17 @@ export async function readMachines(client: TuiClient): Promise<Machine[]> {
   const add = (machine: Machine) => {
     if (!machines.some((known) => known.id === machine.id)) machines.push(machine);
   };
-  type WireLink = {
-    readonly environment?: WireDescriptor;
-    readonly online?: boolean;
-    readonly scopes?: ReadonlyArray<string>;
-  };
-  const links = await client
-    .mcCall<ReadonlyArray<WireLink>>("hal-c2.environmentLinks", {})
-    .catch((): ReadonlyArray<WireLink> => []);
-  for (const link of Array.isArray(links) ? links : []) {
-    const descriptor = link.environment ?? {};
-    if (!descriptor.environmentId) continue;
-    add(
-      machineOf(
-        descriptor,
-        { id: descriptor.environmentId, label: descriptor.environmentId },
-        false,
-        link.online === true,
-        Array.isArray(link.scopes) ? link.scopes : null,
-      ),
-    );
-  }
   const cluster = await client.clusterStatus().catch(() => null);
   if (cluster?.clustered) {
     for (const member of cluster.members) {
-      add(machineOf({}, { id: member.id, label: member.label }, false, member.connected));
+      add(
+        machineOf(
+          member.version ? { serverVersion: member.version } : {},
+          { id: member.id, label: member.label },
+          false,
+          member.connected,
+        ),
+      );
     }
   }
   return machines;

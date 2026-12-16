@@ -1,6 +1,7 @@
 import type { MermaidRenderResult } from "@hal-c2/contracts";
 import { TextAttributes, type RGBA, type TextChunk } from "@opentui/core";
 
+import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import type { Palette } from "../theme.ts";
 
@@ -403,16 +404,6 @@ function wrapCell(text: string, width: number): string[] {
   }
   if (current !== "" || lines.length === 0) lines.push(current);
   return lines;
-}
-
-function clipCells(text: string, width: number): string {
-  if (Bun.stringWidth(text) <= width) return text;
-  let out = "";
-  for (const char of text) {
-    if (Bun.stringWidth(out + char) > width) break;
-    out += char;
-  }
-  return out;
 }
 
 /**

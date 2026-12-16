@@ -1,5 +1,5 @@
 import type { TuiClient } from "../connection.ts";
-import { clip } from "../format.ts";
+import { clip, clipCells } from "../format.ts";
 import type { StatusKind, Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import type { TuiMode } from "./layoutState.ts";
@@ -161,8 +161,10 @@ export function wrapWords(text: string, width: number): string[] {
       while (Bun.stringWidth(rest) > size) {
         if (line !== "") lines.push(line);
         line = "";
-        lines.push(rest.slice(0, size));
-        rest = rest.slice(size);
+        // Cut by display columns, not characters: a CJK character takes two.
+        const head = clipCells(rest, size);
+        lines.push(head);
+        rest = rest.slice(head.length);
       }
       if (line === "") line = rest;
       else if (Bun.stringWidth(line) + 1 + Bun.stringWidth(rest) <= size) line += ` ${rest}`;

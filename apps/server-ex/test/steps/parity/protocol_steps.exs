@@ -760,7 +760,7 @@ defmodule HalC2.Steps.Parity.Shapes do
     {map |> Map.delete("mc") |> Map.put("environment", context.mc.environment), context}
   end
 
-  defp prepare(context, type, form) do
+  defp prepare(context, type, _form) do
     f = context.fixtures
     mc = %{"mc" => Atom.to_string(node())}
 
