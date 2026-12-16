@@ -63,6 +63,15 @@ export type ProjectClonesShape = { readonly type: "projectClones"; readonly mc: 
 export type OpenShellShape = { readonly type: "openShell"; readonly mc: string };
 /** An MC's store size and the space it could reclaim, again whenever it changes. */
 export type StoreSpaceShape = { readonly type: "storeSpace"; readonly mc: string };
+/** An MC's plugins (`PluginEntry[]`), whole at once and on every change. */
+export type PluginsShape = { readonly type: "plugins"; readonly mc: string };
+/** What a plugin last published on a topic (null before it has), then each new value. */
+export type PluginTopicShape = {
+  readonly type: "plugin";
+  readonly mc: string;
+  readonly id: string;
+  readonly topic: string;
+};
 export type PreviewShape = { readonly type: "preview"; readonly mc: string };
 export type ResourceTelemetryShape = { readonly type: "resourceTelemetry"; readonly mc: string };
 export type LocalServersShape = { readonly type: "localServers"; readonly mc: string };
@@ -112,6 +121,8 @@ export type Shape =
   | ProjectClonesShape
   | OpenShellShape
   | StoreSpaceShape
+  | PluginsShape
+  | PluginTopicShape
   | PreviewShape
   | ResourceTelemetryShape
   | LocalServersShape

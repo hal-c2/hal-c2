@@ -53,6 +53,23 @@ defmodule HalC2.PullRequests.WakesGateTest do
     :ok
   end
 
+  # hal-c2#2768: marking news heard stored the readable links alone, deleting the
+  # records it could not read.
+  test "marking news heard keeps the stored links it cannot read" do
+    sync("failing")
+    unreadable = %{"host" => "github.com", "repository" => "acme/app", "number" => nil}
+    thread = StreamState.get(current("t1"), "thread")["t1"]
+
+    {:ok, _} =
+      HalC2.Streams.commit("t1", :thread, [
+        {"thread", "t1", %{"s" => %{"pullRequests" => thread["pullRequests"] ++ [unreadable]}}}
+      ])
+
+    assert Wakes.check("t1") == :woken
+    assert [%{"heard" => %{"checksState" => "failing"}}] = pull_requests()
+    assert unreadable in StreamState.get(current("t1"), "thread")["t1"]["pullRequests"]
+  end
+
   test "an MC without automatic actions wakes nothing and hears nothing" do
     sync("failing")
     Application.put_env(:hal_c2, :auto_actions, false)

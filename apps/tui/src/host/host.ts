@@ -59,6 +59,7 @@ import {
 import { createPalette, type PaletteCommand } from "./paletteState.ts";
 import { createPluginCatalog, type PluginCatalogOptions } from "./pluginCatalog.ts";
 import type { PluginPort, PluginStore, TuiPluginsState } from "./plugins.ts";
+import { createPluginParts, NO_PLUGIN_TABS } from "./pluginParts.ts";
 import { registerSettingsSections } from "./sections/index.ts";
 import { createUpdateNotice } from "./sections/updates.ts";
 import {
@@ -302,6 +303,18 @@ const payloadField = (payload: unknown, field: string): unknown =>
  * collapse) and republishes both as `Shell.state` keys. Bricks never own
  * state: they read keys and call `dispatch`.
  */
+/** Actions that show something in the threads' place, which a plugin page hides. */
+const SHOWN_WITH_THE_THREADS = new Set([
+  "thread.open",
+  "thread.new",
+  "section.open",
+  "settings.open",
+  "files.open",
+  "space.open",
+  "flows.open",
+  "rightPanel.open",
+]);
+
 export function createHost(options: HostOptions): Host {
   const { client, log } = options;
   const now = options.now ?? (() => new Date().toISOString());
@@ -345,6 +358,7 @@ export function createHost(options: HostOptions): Host {
     projectActionKeys: {},
     paneScroll,
     plugins: { items: [], disabled: [], sources: {} } satisfies TuiPluginsState,
+    pluginTabs: NO_PLUGIN_TABS,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -383,6 +397,17 @@ export function createHost(options: HostOptions): Host {
     pluginDir: options.pluginDir,
     download: options.downloadPlugin,
     watch: options.watchPlugins,
+  });
+  // The pages, marks and places the MCs' plugins add (`pluginTabs`); built once the shell is up.
+  const pluginParts = createPluginParts({
+    client,
+    state,
+    openThread: (threadId) => dispatch("thread.open", { key: threadKey(threadId) }),
+    selected: () => {
+      if (pluginParts.selected() !== "") setMode("pluginPage");
+      else if (mode === "pluginPage") setMode(restingMode());
+      publishLayout();
+    },
   });
   const refreshPlugins = () => {
     if (plugins.port()) plugins.publish();
@@ -660,9 +685,11 @@ export function createHost(options: HostOptions): Host {
             ? files.mode()
             : spaceOpen
               ? space.mode()
-              : composer?.draft()
-                ? "newThread"
-                : threadView.composeMode()))
+              : pluginParts.selected() !== ""
+                ? "pluginPage"
+                : composer?.draft()
+                  ? "newThread"
+                  : threadView.composeMode()))
         : requested;
     if (next === mode) return;
     mode = next;
@@ -1160,6 +1187,7 @@ export function createHost(options: HostOptions): Host {
       ...cluster.commands(),
       ...features.commands(),
       ...sections!.commands(),
+      ...pluginParts.commands(),
       ...updateNotice.commands(),
       ...loadBalancing.commands(),
       ...statusLog.commands(),
@@ -1300,6 +1328,8 @@ export function createHost(options: HostOptions): Host {
     }
   };
   const handle = (action: string, payload?: unknown): boolean => {
+    // What draws in the threads' place brings the threads tab back from a plugin page.
+    if (SHOWN_WITH_THE_THREADS.has(action) && pluginParts.selected() !== "") pluginParts.select("");
     if (action === "palette.open") {
       threadActions.closeMenu();
       // Its remove entries follow the members, its load-balancing entries the MC's settings.
@@ -1327,6 +1357,7 @@ export function createHost(options: HostOptions): Host {
     if (alias !== null) return alias;
     switch (action) {
       case "composer.focus":
+        if (pluginParts.selected() !== "") pluginParts.select("");
         palette.dispatch("palette.close");
         composer!.dispatch("select.close");
         // A focused panel gives the keys up with it, so ^X a focuses it again.
@@ -1558,6 +1589,19 @@ export function createHost(options: HostOptions): Host {
       case "sidebar.list.blur":
         if (mode === "list") setMode(restingMode());
         return true;
+      case "pluginTabs.select": {
+        const key = payloadField(payload, "key");
+        pluginParts.select(typeof key === "string" ? key : "");
+        return true;
+      }
+      // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
+      case "pluginTabs.leave":
+        pluginParts.select("");
+        return true;
+      case "tabs.next":
+        return pluginParts.cycle(1);
+      case "tabs.previous":
+        return pluginParts.cycle(-1);
       case "plugins.refresh":
         refreshPlugins();
         return true;
@@ -1880,11 +1924,15 @@ export function createHost(options: HostOptions): Host {
       await features.settled();
       await sections!.settled();
       await plugins.settled();
+      await pluginParts.settled();
       await updateNotice.settled();
       await loadBalancing.settled();
       await move.settled();
     },
-    attachPlugins: (port) => plugins.attach(port),
+    attachPlugins: (port) => {
+      plugins.attach(port);
+      if (port.mount) pluginParts.attach({ mount: port.mount });
+    },
     reportError: (error, where) =>
       addProblem({
         level: "error",
@@ -1894,6 +1942,7 @@ export function createHost(options: HostOptions): Host {
     reportWarning: (message) => addProblem({ level: "warning", message, where: null }),
     destroy: () => {
       plugins.dispose();
+      pluginParts.dispose();
       disposeStatusRow();
       clientActivity.dispose();
       unsubscribeConnection();

@@ -1735,19 +1735,25 @@ defmodule HalC2.PullRequests do
   def all_links(row) do
     case fetch_all_links(row) do
       {:ok, links} -> links
-      :error -> raise ArgumentError, "thread #{row["id"]} has malformed pull request links"
+      {:error, _} -> raise ArgumentError, "thread #{row["id"]} has malformed pull request links"
     end
   end
 
-  @doc "`all_links/1`, or `:error` when the thread's stored links are malformed."
+  @doc """
+  `{:ok, all_links}`, or `{:error, readable}` when the thread's stored links are
+  malformed: `readable` are the ones it can read (`HalC2.Projection.PullRequests.of/1`),
+  for a reader that can do with those.
+  """
   def fetch_all_links(%{"pullRequestsOmitted" => omitted} = row) when omitted > 0 do
+    alias HalC2.Projection.PullRequests, as: Links
+
     case HalC2.StreamState.get(HalC2.Streams.state(row["id"]), "thread")[row["id"]] do
       nil ->
         {:ok, row["pullRequests"] || []}
 
       thread ->
-        links = HalC2.Projection.PullRequests.stored(thread)
-        if HalC2.Projection.PullRequests.readable?(links), do: {:ok, links}, else: :error
+        links = Links.stored(thread)
+        if Links.readable?(links), do: {:ok, links}, else: {:error, Links.of(thread)}
     end
   end
 

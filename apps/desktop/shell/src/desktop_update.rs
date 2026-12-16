@@ -15,6 +15,10 @@ pub const NIGHTLY: &str = "nightly";
 pub const RELEASE_HISTORY_URL: &str = "https://github.com/hal-c2/hal-c2/releases";
 /// Why a server-asked update failed when its check did not report in time.
 pub const NO_CHECK_RESULT: &str = "The desktop app did not report an update result.";
+/// Why a server-asked update failed when its download stopped making
+/// progress (the controller's `DOWNLOAD_STALL_MS`).
+pub const DOWNLOAD_STALLED: &str =
+    "The desktop app's update download stalled: no progress for 2 minutes.";
 pub const CONFIRMATION_DETAIL: &str =
     "Any running tasks will be interrupted. Make sure you're ready before continuing.";
 
@@ -1056,8 +1060,8 @@ pub struct RemoteStep {
     pub reason: String,
 }
 
-/// A check under way is waited for (`Wait`); the controller bounds that
-/// wait ([`NO_CHECK_RESULT`]).
+/// A check or download under way is waited for (`Wait`); the controller
+/// bounds that wait ([`NO_CHECK_RESULT`], [`DOWNLOAD_STALLED`]).
 pub fn next_remote_step(
     state: &State,
     checks: i32,

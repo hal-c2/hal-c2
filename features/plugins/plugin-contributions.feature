@@ -20,44 +20,44 @@ Feature: What plugins add to the clients
 
   Rule: Pages are tabs
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin page is a tab beside the threads
       Given "code-review" adds the page "Reviews"
       When the shell is shown
       Then the shell has the tabs "Threads" and "Reviews"
       And "Threads" is selected
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: There are no tabs while no plugin adds a page
       Given no running plugin adds a page
       When the shell is shown
       Then the shell shows the threads with no tabs
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Switching to a plugin tab shows its page and switching back keeps the thread
       Given the user is reading the thread "Refactor auth"
       When the user switches to the "Reviews" tab
       And then switches back to the "Threads" tab
       Then the thread "Refactor auth" is shown where the user left it
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin page keeps its state while another tab is shown
       Given the user filtered the "Reviews" page to failed reviews
       When the user switches to "Threads" and back to "Reviews"
       Then the "Reviews" page still shows only failed reviews
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Opening a thread from a plugin page switches to the threads
       Given the user is on the "Reviews" page
       When the user opens the thread of a review
       Then the "Threads" tab is selected with that thread open
 
-    @desktop @backlog-mobile @backlog-tui @mobile @tui
+    @desktop @backlog-mobile @mobile @tui
     Scenario: A plugin page can be reached from the command palette
       When the user searches the command palette for "Reviews"
       Then opening the result switches to the "Reviews" tab
 
-    @desktop @backlog-mobile @backlog-tui @mobile @tui
+    @desktop @backlog-mobile @mobile @tui
     Scenario Outline: The keyboard moves between the tabs
       Given the "<from>" tab is selected
       When the user presses the keybinding for <command>
@@ -69,49 +69,49 @@ Feature: What plugins add to the clients
         | Reviews | the next tab     | Threads |
         | Reviews | the previous tab | Threads |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Disabling the plugin removes its tab and returns to the threads
       Given the user is on the "Reviews" tab
       When the user disables "code-review"
       Then the "Reviews" tab is gone
       And the threads are shown
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The same plugin on two environments is one tab
       Given a second environment also runs "code-review"
       When the shell is shown
       Then there is one "Reviews" tab
       And the page can tell each environment's data apart
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The same plugin in two versions is a tab for each version
       Given a second environment runs another version of "code-review"
       When the shell is shown
       Then there is a "Reviews" tab for each environment, named after it
       And each tab's page runs on its own environment only
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A version's tab stays put when the other version goes away
       Given a second environment runs another version of "code-review"
       And the user is on the "Reviews" tab of the second environment
       When "code-review" stops on the first environment
       Then the user is still on the same page
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A version's tab follows its environment to the version it updates to
       Given a second environment runs another version of "code-review"
       And the user is on the "Reviews" tab of the second environment
       When the second environment updates "code-review"
       Then the user is on the "Reviews" tab of the version the second environment runs
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A page whose UI part fails to load shows the error in its tab
       Given the "Reviews" page of "code-review" fails to load
       When the user switches to the "Reviews" tab
       Then the tab shows that "code-review" failed with its message
       And the other tabs keep working
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A page that could not be fetched is asked for again once its environment is back
       Given a second environment runs a version of "code-review" whose "Reviews" page could not be fetched
       When the second environment goes offline and comes back with the page

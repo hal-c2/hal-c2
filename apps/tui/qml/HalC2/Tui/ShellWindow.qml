@@ -11,6 +11,10 @@ import OpenTUI
 // place of the main column. A detail panel too wide to share (`asMain`) takes
 // the conversation pane's place above the prompt.
 //
+// The pages the MCs' plugins add are tabs above the main column
+// (`Shell.state.pluginTabs`): the host builds a page under `pluginPages` the first
+// time its tab is shown and keeps it while another tab is.
+//
 // Extension points (the host opens and sizes them, a shell fills them):
 //   rightPanelComponent: Component { … }   // `layout.rightPanel` (kind, width, asMain)
 //   drawerComponent: Component { … }       // `layout.drawer` (open, rows)
@@ -25,6 +29,8 @@ Window {
     property alias drawerComponent: drawerLoader.sourceComponent
 
     readonly property var layout: Shell.state.layout
+    readonly property var pluginTabs: Shell.state.pluginTabs
+    readonly property bool pluginPageShown: win.pluginTabs.selected !== ""
 
     color: Theme.colors.bg
     flexDirection: "row"
@@ -45,9 +51,56 @@ Window {
         flexShrink: 1
         flexDirection: "column"
 
+        // Threads, then a tab per plugin page; only once a plugin adds one.
+        Item {
+            objectName: "pluginTabBar"
+            visible: win.pluginTabs.tabs.length > 0
+            height: 1
+            flexShrink: 0
+            flexDirection: "row"
+            overflow: "hidden"
+            paddingX: 1
+
+            Text {
+                objectName: "pluginTabThreads"
+                text: " Threads "
+                color: win.pluginPageShown ? Theme.colors.dim : Theme.colors.text
+                backgroundColor: win.pluginPageShown ? Theme.colors.bg : Theme.colors.selectedBg
+                onMouseDown: Shell.dispatch("pluginTabs.select", { key: "" })
+            }
+            Repeater {
+                model: win.pluginTabs.tabs
+                Text {
+                    required property var modelData
+                    objectName: "pluginTab"
+                    text: " " + modelData.title + " "
+                    color: win.pluginTabs.selected === modelData.key ? Theme.colors.text : Theme.colors.dim
+                    backgroundColor: win.pluginTabs.selected === modelData.key ? Theme.colors.selectedBg : Theme.colors.bg
+                    onMouseDown: Shell.dispatch("pluginTabs.select", { key: modelData.key })
+                }
+            }
+        }
+        // The selected plugin page, in the threads' place.
+        Item {
+            objectName: "pluginPages"
+            visible: win.pluginPageShown
+            flexGrow: 1
+            flexShrink: 1
+            flexDirection: "column"
+
+            Text {
+                objectName: "pluginPageProblem"
+                readonly property var tab: win.pluginTabs.tabs.find(t => t.key === win.pluginTabs.selected)
+                visible: !!tab && !!tab.error
+                text: tab && tab.error ? tab.error : ""
+                color: Theme.colors.error
+                wrapMode: "word"
+            }
+        }
         Item {
             id: bodyRow
             objectName: "body"
+            visible: !win.pluginPageShown
             flexDirection: "row"
             flexGrow: 1
             flexShrink: 1

@@ -56,6 +56,7 @@
 #   https://github.com/pingdotgg/t3code/pull/33687
 #   https://github.com/pingdotgg/t3code/pull/29461
 #   https://github.com/pingdotgg/t3code/pull/24604
+#   https://github.com/pingdotgg/t3code/pull/23802
 
 Feature: Worktrees and setup scripts
   A thread can start in its own worktree. The MC creates it from a base ref, runs the

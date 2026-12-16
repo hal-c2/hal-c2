@@ -86,6 +86,7 @@ describe("connectionChoices", () => {
       nodes: [node("first", 0), node("second", 100), node("join", 200)],
       edges: [edge("first", "join")],
       runs: [],
+      grants: [],
     };
     expect(
       connectionChoices(graph, types, "join")

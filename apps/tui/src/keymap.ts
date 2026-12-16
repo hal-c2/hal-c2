@@ -27,6 +27,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "^L", description: "Toggle source-control panel", chords: ["ctrl+l"] },
       { keys: "F1", description: "Keys for what has focus", chords: ["f1"] },
       {
+        keys: "^PgDn/^PgUp",
+        description: "Next / previous tab (threads and plugin pages)",
+        chords: ["ctrl+pagedown", "ctrl+pageup"],
+      },
+      {
         keys: "^X …",
         description:
           "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue",
@@ -353,6 +358,10 @@ export const KEYMAP_LAYERS = {
     "ctrl+p": "composer.focus",
     f1: "help.open",
     "ctrl+x": "leader.open",
+    // Plugin pages are tabs beside the threads (the web's mod+alt+[ and ], which
+    // a terminal reads as escape sequences).
+    "ctrl+pagedown": "tabs.next",
+    "ctrl+pageup": "tabs.previous",
   },
   compose: COMPOSE,
   newThread: COMPOSE,
@@ -449,6 +458,8 @@ export const KEYMAP_LAYERS = {
     "ctrl+k": "palette.open",
   },
   /** Spaces and their pages (`spaceState.ts`). */
+  // A plugin page is shown: Esc goes back to the threads, ^K is the palette.
+  pluginPage: { escape: "pluginTabs.leave", "ctrl+k": "palette.open" },
   space: {
     "up, k": "space.previous",
     "down, j": "space.next",
