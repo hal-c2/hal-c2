@@ -19,7 +19,10 @@ defmodule HalC2.VcsWatchPropTest do
     watcher's own included, so a slow read landing late never puts back a branch switched
     away from (hal-c2#2854); the pull request held is always that of the latest read of it
     begun, so a slow read never hides a newer one's answer, and an answer for a branch
-    left is never held.
+    left is never held;
+  - after every command the pull request held was read on the branch the watcher holds it
+    for, so a refresh on that branch keeps it: the newest read showing a new branch moves
+    the watcher to it, with its pull request (hal-c2#2861).
   """
 
   use ExUnit.Case, async: false
@@ -66,7 +69,8 @@ defmodule HalC2.VcsWatchPropTest do
   # 2 * next): read_rank, the read whose local status and counts are held (read i's counts
   # are 1000 + i, the watcher's own below 1000); rank, the read whose pull request is
   # held; pr, that read (nil for none: the checkout has no host to find one); pr_branch,
-  # the branch the watcher last read.
+  # the branch the watcher holds its pull request for: the one it last read itself, or
+  # the newest published read's.
   def initial_state,
     do: %{
       branch: "main",
@@ -124,18 +128,24 @@ defmodule HalC2.VcsWatchPropTest do
   def next_state(s, _res, {:call, _, :begin_read, [i]}),
     do: %{s | next: i + 1, reads: Map.put(s.reads, i, {s.pr_branch, s.branch})}
 
-  # A published read newer than the status held replaces it, and its pull request lands
-  # when newer than the one held. An older one's pull request lands only when newer than
-  # the one held and read on the branch it is held for; a lookup's, only for the branch it
-  # was begun for.
+  # A published read newer than the status held replaces it and moves the watcher to its
+  # branch, and its pull request lands when newer than the one held; one held from a newer
+  # read stays only on the branch it is held for. An older one's pull request lands only
+  # when newer than the one held and read on the branch it is held for; a lookup's, only
+  # for the branch it was begun for.
   def next_state(s, _res, {:call, _, :answer, [i, kind]}) do
     {pr_branch, branch} = s.reads[i]
     at = 2 * i + 1
 
     cond do
       kind == :publish and at > s.read_rank ->
-        s = %{s | shown: branch, read_rank: at}
-        if at > s.rank, do: %{s | rank: at, pr: i}, else: s
+        s = %{s | shown: branch, read_rank: at, pr_branch: branch}
+
+        cond do
+          at > s.rank -> %{s | rank: at, pr: i}
+          branch == pr_branch -> s
+          true -> %{s | pr: nil}
+        end
 
       at > s.rank and
           ((kind == :publish and branch == s.pr_branch) or
@@ -162,21 +172,31 @@ defmodule HalC2.VcsWatchPropTest do
     if read == :turn_ended, do: %{s | rank: 2 * s.next, pr: nil}, else: s
   end
 
-  def postcondition(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts})
+  def postcondition(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
       when read in [:refresh, :turn_ended, :open_branch_list, :fetch_tick] do
     shown == if(s.locked, do: s.shown, else: s.branch) and pr_branch == s.branch and
-      pr == next_state(s, nil, call).pr and counts?(next_state(s, nil, call), counts)
+      number(pr) == next_state(s, nil, call).pr and counts?(next_state(s, nil, call), counts) and
+      pr_belongs?(result)
   end
 
-  def postcondition(s, {:call, _, :search_branch_list, _}, {shown, _pr_branch, pr, counts}),
-    do: shown == s.shown and pr == s.pr and counts?(s, counts)
+  def postcondition(s, {:call, _, :search_branch_list, _}, {shown, _, pr, counts} = result),
+    do: shown == s.shown and number(pr) == s.pr and counts?(s, counts) and pr_belongs?(result)
 
-  def postcondition(s, {:call, _, :answer, _} = call, {shown, _pr_branch, pr, counts}) do
+  def postcondition(s, {:call, _, :answer, _} = call, {shown, pr_branch, pr, counts} = result) do
     s = next_state(s, nil, call)
-    shown == s.shown and pr == s.pr and counts?(s, counts)
+
+    shown == s.shown and pr_branch == s.pr_branch and number(pr) == s.pr and counts?(s, counts) and
+      pr_belongs?(result)
   end
 
   def postcondition(_s, _call, _result), do: true
+
+  # The pull request held was read on the branch the watcher holds it for.
+  defp pr_belongs?({_shown, pr_branch, pr, _counts}),
+    do: pr == nil or match?({_number, ^pr_branch}, pr)
+
+  defp number({number, _branch}), do: number
+  defp number(nil), do: nil
 
   # The counts held are the read's whose local status is held.
   defp counts?(s, counts) when rem(s.read_rank, 2) == 1, do: counts == 1000 + div(s.read_rank, 2)
@@ -205,21 +225,23 @@ defmodule HalC2.VcsWatchPropTest do
     Process.put({:read, i}, {read_at, pr_branch, HalC2.Vcs.local_status(Process.get(:cwd))})
   end
 
-  # Read `i` answers with counts 1000 + i and pull request `i`: as `vcs.refreshStatus`
-  # publishes what it read, or as a turn's lookup finds (its counts, 2000 + i, are never
-  # held); what the watcher shows after.
+  # Read `i` answers with counts 1000 + i and pull request `i`, headed by the branch it
+  # was read on: as `vcs.refreshStatus` publishes what it read on the checkout's branch,
+  # or as a turn's lookup finds for the branch it was begun for (its counts, 2000 + i, are
+  # never held); what the watcher shows after.
   def answer(i, kind) do
     {read_at, pr_branch, local} = Process.get({:read, i})
     pid = watcher()
-    remote = %{"hasUpstream" => false, "behindCount" => 0, "pr" => %{"number" => i}}
+    remote = %{"hasUpstream" => false, "behindCount" => 0}
+    pr = &%{"number" => i, "headBranch" => &1}
 
     case kind do
       :publish ->
-        remote = Map.put(remote, "aheadCount", 1000 + i)
+        remote = Map.merge(remote, %{"aheadCount" => 1000 + i, "pr" => pr.(local["refName"])})
         HalC2.Vcs.Watch.publish(Process.get(:cwd), local, remote, read_at)
 
       :found ->
-        remote = Map.put(remote, "aheadCount", 2000 + i)
+        remote = Map.merge(remote, %{"aheadCount" => 2000 + i, "pr" => pr.(pr_branch)})
         GenServer.cast(pid, {:pr_found, pr_branch, remote, read_at})
     end
 
@@ -253,7 +275,12 @@ defmodule HalC2.VcsWatchPropTest do
     do:
       {state.local["refName"], state.pr_branch, pr(state), get_in(state, [:remote, "aheadCount"])}
 
-  defp pr(state), do: get_in(state, [:remote, "pr", "number"])
+  defp pr(state) do
+    case get_in(state, [:remote, "pr"]) do
+      %{"number" => number, "headBranch" => branch} -> {number, branch}
+      nil -> nil
+    end
+  end
 
   defp watcher do
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, Process.get(:cwd))

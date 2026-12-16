@@ -181,14 +181,29 @@ defmodule HalC2.Vcs.Watch do
   # A read that began before the status held was read keeps that local status and those
   # counts, and one that began before the pull request held was read keeps that pull
   # request. An older read's pull request is taken only for the branch it is held for.
+  # The newest read's pull request is its branch's, so a refresh there keeps it; a pull
+  # request held from a newer read stays only while the branch does.
   def handle_cast({:publish, local, remote, read_at}, state) do
     newer_pr? = read_at > state.pr_read
 
     cond do
       read_at > state.read ->
-        held = state.remote && state.remote["pr"]
-        pr = if newer_pr?, do: remote && remote["pr"], else: held
-        state = %{state | read: read_at, pr_read: max(read_at, state.pr_read)}
+        branch = local["refName"]
+
+        pr =
+          cond do
+            newer_pr? -> remote && remote["pr"]
+            branch == state.pr_branch -> state.remote && state.remote["pr"]
+            true -> nil
+          end
+
+        state = %{
+          state
+          | pr_branch: branch,
+            read: read_at,
+            pr_read: max(read_at, state.pr_read)
+        }
+
         {:noreply, update(state, local, remote && Map.put(remote, "pr", pr))}
 
       newer_pr? and state.remote != nil and local["refName"] == state.pr_branch ->
