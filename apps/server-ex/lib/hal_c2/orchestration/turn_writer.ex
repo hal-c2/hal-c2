@@ -963,6 +963,14 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   @doc """
+  Whether `state`'s run is no longer active: its thread was deleted, say, while the
+  runtime opened its session (#612). A runtime that sends its prompt before it marks
+  the turn started (`started/1`) checks it there, and sends nothing for an ended run.
+  """
+  def run_ended?(%{thread_id: thread_id, turn: %{ids: %{run: run}}}),
+    do: not active?(HalC2.Streams.state(thread_id), run)
+
+  @doc """
   The `startedAt` of run `run_id` starting `at`: a steer that restarted the turn goes on
   with the clock of the run it cut off, so the turn's elapsed time counts from when it
   first started (Upstream #31640). The runtimes that mark their own runs started use it.

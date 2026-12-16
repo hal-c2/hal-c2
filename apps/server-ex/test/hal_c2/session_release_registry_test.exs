@@ -15,7 +15,13 @@ defmodule HalC2.SessionReleaseRegistryTest do
     {HalC2.Muse.ThreadRuntime, HalC2.Muse.Registry}
   ]
 
-  setup do
+  # A runtime starts only for a thread not deleted, which it reads from the thread's
+  # stream (#612).
+  @moduletag :tmp_dir
+  setup %{tmp_dir: dir} do
+    start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+    start_supervised!(HalC2.Streams)
+
     for {_runtime, registry} <- @runtimes do
       start_supervised!(
         Supervisor.child_spec({Registry, keys: :unique, name: registry}, id: registry)
