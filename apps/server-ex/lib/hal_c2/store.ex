@@ -333,7 +333,26 @@ defmodule HalC2.Store do
   def busy_ms(name \\ __MODULE__) do
     case :persistent_term.get({__MODULE__, :busy, name}, nil) do
       nil -> 0
-      busy -> busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0)
+      busy -> busy |> high_water(busy_reading(fn -> :atomics.get(busy, 1) end, &clock/0))
+    end
+  end
+
+  # The highest reading yet, kept beside the clock: the store takes a call's end from
+  # the clock and only then adds it, so a reading in between counts the call to its
+  # own time, a few ms past the end added next, and the reading after would count
+  # less. Readings stay monotonic, a few ms ahead of the store's true total at most
+  # (as long as the store paused between the two), which only extends a stop's wait
+  # on the store by that much (`HalC2.RuntimeStop`), within its try's limit.
+  defp high_water(busy, reading) do
+    case :atomics.get(busy, 2) do
+      high when high >= reading ->
+        high
+
+      high ->
+        case :atomics.compare_exchange(busy, 2, high, reading) do
+          :ok -> reading
+          _ -> high_water(busy, reading)
+        end
     end
   end
 
@@ -367,7 +386,8 @@ defmodule HalC2.Store do
 
         busy =
           with nil <- :persistent_term.get(key, nil) do
-            busy = :atomics.new(1, signed: true)
+            # The clock, and the highest reading of it (`high_water/2`).
+            busy = :atomics.new(2, signed: true)
             HalC2.PersistentTerm.put(key, busy)
             busy
           end
