@@ -48,6 +48,10 @@ environment's time zone, which may differ from your phone's. An agent can also
 schedule a task to run once at a date and time; it shows in the same list and
 has no next run once it has run.
 
+A task that runs on a webhook shows its URL in its editor, ready to copy. The URL
+is the task's credential: **Rotate URL** gives the task a new one, and the old
+one stops working at once, so give every sender the new URL.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the

@@ -34,10 +34,14 @@ interface FakeTasks {
   readonly cannotStart: Map<string, string>;
   /** Each task's run log, newest first, by task id (`scheduledTasks.listWebhookDeliveries`). */
   readonly logs: Map<string, ScheduledTaskWebhookDelivery[]>;
+  /** Each webhook task's URL token, by task id; a rotation makes a new one. */
+  readonly tokens: Map<string, string>;
 }
 
 interface TasksWorld extends SettingsWorld {
   fakeTasks?: FakeTasks;
+  /** A webhook task's URL before the user rotated it. */
+  oldHookUrl?: string;
 }
 
 const words = (text: string) => text.replace(/\s+/g, " ");
@@ -50,6 +54,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     held: null,
     cannotStart: new Map(),
     logs: new Map(),
+    tokens: new Map(),
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -100,6 +105,20 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
       throw new Error("Schedule task not found.");
     }
     return { deliveries: fake.logs.get(String(payload.id)) ?? [] };
+  });
+  // The URL is read on its own (the list never carries it); a new one tells the watchers.
+  const hookPath = (payload: Record<string, unknown>, environmentId: string | undefined) => {
+    const id = String(payload.id);
+    const hooked = tasksOf(environmentId).find((task) => task.id === id);
+    if (hooked?.schedule.type !== "webhook") throw new Error("Schedule task not found.");
+    if (!fake.tokens.has(id)) fake.tokens.set(id, `token-${++fake.next}`);
+    return { path: `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}` };
+  };
+  server.on("scheduledTasks.webhookUrl", hookPath);
+  server.on("scheduledTasks.rotateWebhookToken", (payload, environmentId) => {
+    fake.tokens.set(String(payload.id), `token-${++fake.next}`);
+    if (environmentId === undefined) broadcast();
+    return hookPath(payload, environmentId);
   });
   server.on("scheduledTasks.delete", (payload, environmentId) => {
     const tasks = tasksOf(environmentId);
@@ -759,7 +778,11 @@ const WEBHOOK = {
   filters: [{ path: "body.action", op: "equals", value: "opened" }],
 };
 
+// The address the terminal reached its MC at; a webhook's URL is made on it.
+const ORIGIN = "http://mc.example:3780";
+
 step("a scheduled task that runs on a webhook", (ctx: TasksWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
   seed(ctx, task("task-hook", "Triage", "api", { schedule: WEBHOOK, nextRunAt: null }));
 });
 
@@ -841,4 +864,54 @@ step("the editor says the task no longer exists", async (ctx: TasksWorld) => {
   await settle(ctx);
   expect(words(pageText(ctx))).toContain("Schedule task not found.");
   expect(stored(ctx)).toEqual([]);
+});
+
+// HAL-C2 #2850: the editor reads the URL itself; rotating it asks first.
+const hookUrl = (ctx: TasksWorld) =>
+  `${ORIGIN}/hooks/scheduled-tasks/task-hook/${fakeTasks(ctx).tokens.get("task-hook")}`;
+
+/** The page without its spaces and line breaks: a long URL wraps where the pane ends. */
+const unwrapped = (ctx: TasksWorld) => pageText(ctx).replace(/\s+/g, "");
+
+const statusLine = (ctx: TasksWorld) =>
+  ctx.host!.state.get("status") as { readonly kind: string; readonly text: string };
+
+step("the editor shows the task's webhook URL", async (ctx: TasksWorld) => {
+  await settle(ctx);
+  const url = hookUrl(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${url}`);
+  // The task list never carried it.
+  expect(JSON.stringify(stored(ctx))).not.toContain(fakeTasks(ctx).tokens.get("task-hook")!);
+  expect(await paneWords(ctx)).toContain("Copy URL");
+});
+
+step("the user can copy the URL", async (ctx: TasksWorld) => {
+  await chooseRow(ctx, "Copy URL");
+  expect(ctx.clipboard?.at(-1)).toBe(hookUrl(ctx));
+  expect(statusLine(ctx)).toEqual({ kind: "success", text: "Webhook URL copied." });
+});
+
+step("the user rotates the task's URL and confirms", async (ctx: TasksWorld) => {
+  await settle(ctx);
+  const old = hookUrl(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${old}`);
+  ctx.oldHookUrl = old;
+  await chooseRow(ctx, "Rotate URL");
+  // Rotating asks first: every sender using the URL stops working.
+  expect(sectionState(ctx).confirm?.lines.join(" ")).toContain(
+    "Every sender using the current one stops working.",
+  );
+  expect(mc(ctx).callsTo("scheduledTasks.rotateWebhookToken")).toHaveLength(0);
+  await pressKey(ctx, "y");
+  await settle(ctx);
+});
+
+step("the editor shows the task's new webhook URL", async (ctx: TasksWorld) => {
+  expect(mc(ctx).callsTo("scheduledTasks.rotateWebhookToken")).toHaveLength(1);
+  const url = hookUrl(ctx);
+  expect(url).not.toBe(ctx.oldHookUrl);
+  expect(unwrapped(ctx)).toContain(`URL${url}`);
+  expect(unwrapped(ctx)).not.toContain(ctx.oldHookUrl!);
+  expect(statusLine(ctx).kind).toBe("success");
+  expect(statusLine(ctx).text).toContain("Webhook URL rotated.");
 });

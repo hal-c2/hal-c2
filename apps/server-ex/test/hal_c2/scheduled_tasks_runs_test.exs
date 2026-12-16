@@ -584,6 +584,20 @@ defmodule HalC2.ScheduledTasksRunsTest do
     assert task("hook")["runCount"] in [nil, 0]
   end
 
+  # A client showing the URL re-reads it when told; the view it is told never carries it.
+  test "a new URL tells watchers, with nothing of the URL" do
+    token = webhook_task()
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => "hook"})
+
+    # Told before the rotation answers.
+    assert_received {:hal_c2_scheduled_tasks, _, tasks}
+    new_token = path |> String.split("/") |> List.last()
+    told = inspect(tasks)
+    refute told =~ token
+    refute told =~ new_token
+  end
+
   test "a new URL keeps the task's signing secret" do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
 

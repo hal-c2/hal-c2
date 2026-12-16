@@ -172,6 +172,46 @@ Dialog {
                 text: qsTr("%1. This app cannot change this trigger yet; saving keeps it.").arg(dialog.editor?.scheduleLabel ?? "")
                 wrapMode: Text.Wrap
             }
+            // A saved webhook task's URL, read by this editor alone.
+            ColumnLayout {
+                objectName: "webhook"
+                Layout.fillWidth: true
+                visible: dialog.editor?.webhook != null
+                spacing: Theme.space.xs
+
+                Label {
+                    objectName: "webhookUrl"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: dialog.editor?.webhook?.url ?? ""
+                    wrapMode: Text.WrapAnywhere
+                    color: dialog.foreground
+                    font.family: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+                    font.pixelSize: Theme.type.meta.size
+                }
+                Caption {
+                    objectName: "webhookNote"
+                    Layout.fillWidth: true
+                    visible: text.length > 0
+                    text: dialog.editor?.webhook?.note ?? ""
+                    wrapMode: Text.Wrap
+                }
+                RowLayout {
+                    visible: (dialog.editor?.webhook?.url ?? "").length > 0
+                    spacing: Theme.space.sm
+
+                    ShellButton {
+                        objectName: "copyWebhookUrl"
+                        text: qsTr("Copy URL")
+                        onClicked: Shell.dispatch("scheduledTasks.copyWebhookUrl", {})
+                    }
+                    ShellButton {
+                        objectName: "rotateWebhookUrl"
+                        text: qsTr("Rotate URL")
+                        onClicked: Shell.dispatch("scheduledTasks.rotateWebhookUrl", {})
+                    }
+                }
+            }
             RowLayout {
                 visible: dialog.draft.scheduleMode !== "kept"
                 spacing: 8

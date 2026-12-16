@@ -957,6 +957,57 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
+  # A rotation tells the task's watchers; nothing else changes the list between the
+  # watcher's first frame and the rotation, so the next frame is its.
+  step "a client is watching the scheduled tasks", context do
+    id = context.task["id"]
+    shape = %{"type" => "scheduledTasks", "mc" => Atom.to_string(node())}
+    client = context |> World.client("watcher") |> Mc.sub(7, shape)
+
+    {_frame, client} =
+      Mc.await(
+        client,
+        &(&1["t"] == "scheduledTasks" and Enum.any?(&1["tasks"], fn task -> task["id"] == id end))
+      )
+
+    World.put_client(context, "watcher", client)
+  end
+
+  step "the task's URL is rotated", context do
+    {reply, context} =
+      World.call(context, "scheduledTasks.rotateWebhookToken", %{"id" => context.task["id"]})
+
+    assert {:ok, %{"path" => "/hooks/scheduled-tasks/" <> _ = path}} = reply
+    refute path == context.hook
+    Map.merge(context, %{hook: path, old_hook: context.hook})
+  end
+
+  step "a request to the old URL is answered 404 and does not run the task", context do
+    response = Mc.request(context.mc, :post, context.old_hook, body: ~s({"text":"old"}))
+    settle()
+    assert {404, _, "Not found."} = response
+    assert %{"runCount" => 0} = task(context)
+    context
+  end
+
+  step "a request to the new URL runs the task", context do
+    context = deliver(context, %{"text" => "new"})
+    assert {202, _, %{"outcome" => "accepted"}} = context.response
+    assert %{"runCount" => 1, "lastRunStatus" => "succeeded"} = task(context)
+    context
+  end
+
+  step "the watching client is told, without the URL", context do
+    {frame, client} = Mc.await(World.client(context, "watcher"), &(&1["t"] == "scheduledTasks"))
+    told = JSON.encode!(frame)
+
+    for path <- [context.old_hook, context.hook] do
+      refute told =~ path |> String.split("/") |> List.last()
+    end
+
+    World.put_client(context, "watcher", client)
+  end
+
   step "the task says it has a secret", context do
     assert task(context)["webhook"] == %{"hasSecret" => true}
     context

@@ -20,7 +20,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   accepted and the last 20 ignored, at most 10 ignored written a minute. A restart
   forgets the minute's counts and keeps the log and the keys; a delivery whose run was
   in flight shows as failed after it, its key still held. A new token turns the
-  old one away at once, for a request already past the URL check too. A client's edit that sends the schedule as read, or none, keeps
+  old one away at once, for a request already past the URL check too, and no request on
+  any URL the task had before is ever let in again; the new token tells the task's
+  watchers, with nothing of the URL. A client's edit that sends the schedule as read, or none, keeps
   the trigger, its signature, filter, duplicate key and URL; one that sends a timed
   schedule without saying it replaces the webhook is refused and changes nothing; one
   that says so takes the URL and the secret away. A task that becomes a webhook again
@@ -228,11 +230,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :delete, []}),
     do: %{initial_state() | now: state.now, auto: state.auto}
 
-  def postcondition(state, {:call, _, :deliver, [kind, key]}, {outcome, fired, log}) do
+  def postcondition(state, {:call, _, :deliver, [kind, key]}, {outcome, fired, log, old}) do
     {next, expected} = delivered(state, kind, key)
 
     outcome == expected and fired == if(expected == :accepted, do: 1, else: 0) and
-      log == log_of(next)
+      log == log_of(next) and Enum.all?(old, &(&1 == :not_found))
   end
 
   def postcondition(state, {:call, _, :burst, []}, {outcomes, fired, log}) do
@@ -250,9 +252,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   end
 
   # The old token is turned away, a request that passed the URL check with it before
-  # the rotation too, and the new one is not.
-  def postcondition(_state, {:call, _, :rotate, []}, {old, stale, new}),
-    do: old == :not_found and stale == :not_found and new == :ok
+  # the rotation too, and the new one is not. Watchers were told, and what they were
+  # told carries no token the task ever had.
+  def postcondition(_state, {:call, _, :rotate, []}, {old, stale, new, told}),
+    do: old == :not_found and stale == :not_found and new == :ok and told == :clean
 
   # The deleted task's URL is gone. One made again under its id starts empty: the model
   # forgets everything, so anything the service kept shows in the next request's answer.
@@ -450,10 +453,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     {saved, match?({:ok, _}, ScheduledTasks.webhook(@id, Process.get(@token)))}
   end
 
+  # The request, then one on each URL the task had before, none of which may get in.
   def deliver(kind, key) do
     flush()
     outcome = request(kind, key)
-    {outcome, fired(), log()}
+    {outcome, fired(), log(), old_requests()}
   end
 
   def burst do
@@ -498,14 +502,38 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   end
 
   def rotate do
+    flush()
     old = Process.get(@token)
     {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => @id})
     new = path |> String.split("/") |> List.last()
     Process.put(@token, new)
     Process.put(@tokens, [new | Process.get(@tokens)])
+    # Watchers are told before the rotation answers.
+    told = told(Process.get(@tokens))
 
     {ScheduledTasks.webhook(@id, old), ScheduledTasks.deliver(@id, old, signed_request()),
-     if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error)}
+     if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told}
+  end
+
+  # `:clean` when a notification is waiting and none carries a token; `:untold` when
+  # none came, `:leaked` when one carries a token.
+  defp told(tokens, seen \\ false) do
+    receive do
+      {:hal_c2_scheduled_tasks, _, tasks} ->
+        text = inspect(tasks)
+        if Enum.any?(tokens, &String.contains?(text, &1)), do: :leaked, else: told(tokens, true)
+    after
+      0 -> if seen, do: :clean, else: :untold
+    end
+  end
+
+  # A matching, signed request on each token the task's URL had before the current one.
+  defp old_requests do
+    current = Process.get(@token)
+
+    for token <- Process.get(@tokens), token != current do
+      ScheduledTasks.deliver(@id, token, signed_request())
+    end
   end
 
   def delete do

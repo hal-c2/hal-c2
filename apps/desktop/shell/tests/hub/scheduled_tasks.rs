@@ -523,3 +523,176 @@ proptest! {
         }
     }
 }
+
+fn hook_task() -> serde_json::Value {
+    let mut hook = task("hook", true);
+    hook["schedule"] = json!({"type": "webhook"});
+    hook
+}
+
+const WEBHOOK_URL: &str = "scheduledTasks.webhookUrl";
+const ROTATE: &str = "scheduledTasks.rotateWebhookToken";
+
+#[test]
+fn a_webhook_tasks_editor_shows_its_url_and_rotates_it_once_confirmed() {
+    let (hub, _dir) = ready(&[hook_task(), task("a", true)]);
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "a"}),
+    );
+    assert_eq!(count(&hub, WEBHOOK_URL), 0, "a timed task has no URL");
+    assert_eq!(state(&hub)["editor"]["webhook"], serde_json::Value::Null);
+
+    hub.dispatch(
+        "scheduledTasks.edit",
+        json!({"environmentId": "env-1", "id": "hook"}),
+    );
+    assert_eq!(
+        state(&hub)["editor"]["webhook"]["note"],
+        "Loading the webhook URL…"
+    );
+    answer(
+        &hub,
+        "env-1",
+        WEBHOOK_URL,
+        Ok(json!({"path": "/hooks/scheduled-tasks/hook/t1"})),
+    );
+    // Not the connection's environment's origin: the path, and where to send it.
+    let shown = state(&hub)["editor"]["webhook"].clone();
+    assert_eq!(shown["url"], "/hooks/scheduled-tasks/hook/t1");
+    assert_eq!(
+        shown["note"],
+        "Send requests to this path at Laptop's address."
+    );
+
+    hub.dispatch("scheduledTasks.rotateWebhookUrl", json!({}));
+    assert_eq!(count(&hub, ROTATE), 0, "asked first");
+    let question = hub.published("confirmation");
+    assert_eq!(question["confirmLabel"], "Rotate URL");
+    hub.dispatch(
+        "confirmation.answer",
+        json!({"requestId": question["requestId"], "accepted": true}),
+    );
+    // A failed rotation keeps the URL shown.
+    answer(&hub, "env-1", ROTATE, Err(failure("no")));
+    assert_eq!(
+        state(&hub)["editor"]["webhook"]["url"],
+        "/hooks/scheduled-tasks/hook/t1"
+    );
+    assert!(
+        toasts(&hub)
+            .iter()
+            .any(|(t, d)| t == "Could not rotate the webhook URL" && d == "no")
+    );
+
+    hub.dispatch("scheduledTasks.rotateWebhookUrl", json!({}));
+    let question = hub.published("confirmation");
+    hub.dispatch(
+        "confirmation.answer",
+        json!({"requestId": question["requestId"], "accepted": true}),
+    );
+    answer(
+        &hub,
+        "env-1",
+        ROTATE,
+        Ok(json!({"path": "/hooks/scheduled-tasks/hook/t2"})),
+    );
+    assert_eq!(
+        state(&hub)["editor"]["webhook"]["url"],
+        "/hooks/scheduled-tasks/hook/t2"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum HookStep {
+    Edit(bool),
+    Rotate(bool),
+    Listed,
+    Close,
+    Answer(usize, bool),
+}
+
+fn hook_step() -> impl Strategy<Value = HookStep> {
+    prop_oneof![
+        any::<bool>().prop_map(HookStep::Edit),
+        any::<bool>().prop_map(HookStep::Rotate),
+        Just(HookStep::Listed),
+        Just(HookStep::Close),
+        (0usize..40, any::<bool>()).prop_map(|(i, ok)| HookStep::Answer(i, ok)),
+    ]
+}
+
+proptest! {
+    /// Whatever the order of opens, rotations, list frames and replies, the
+    /// editor shows only a URL answered for itself, and the one its latest
+    /// read or rotation got once that is answered.
+    #[test]
+    fn the_editor_shows_its_latest_webhook_url(steps in proptest::collection::vec(hook_step(), 1..30)) {
+        let (hub, _dir) = ready(&[hook_task(), task("a", true)]);
+        // Each webhook call: the editor it was asked for, and the path it got.
+        let mut asked: Vec<(usize, serde_json::Value, Option<String>)> = Vec::new();
+        for step in steps {
+            let seq = state(&hub)["editor"]["seq"].clone();
+            match step {
+                HookStep::Edit(hook) => hub.dispatch(
+                    "scheduledTasks.edit",
+                    json!({"environmentId": "env-1", "id": if hook { "hook" } else { "a" }}),
+                ),
+                HookStep::Rotate(yes) => {
+                    hub.dispatch("scheduledTasks.rotateWebhookUrl", json!({}));
+                    let question = hub.published("confirmation");
+                    if question.is_object() {
+                        hub.dispatch(
+                            "confirmation.answer",
+                            json!({"requestId": question["requestId"], "accepted": yes}),
+                        );
+                    }
+                }
+                HookStep::Listed => listed(&hub, &[hook_task(), task("a", true)]),
+                HookStep::Close => hub.dispatch("scheduledTasks.close", json!({})),
+                HookStep::Answer(i, ok) => {
+                    let calls = hub.mc.calls.borrow().len();
+                    let i = i % calls.max(1);
+                    if calls > 0 && hub.mc.is_pending(i) {
+                        let method = hub.mc.calls.borrow()[i].1.clone();
+                        let path = format!("/hooks/scheduled-tasks/hook/t{i}");
+                        let result = match (ok, method == WEBHOOK_URL || method == ROTATE) {
+                            (false, _) => Err(failure("no")),
+                            (true, true) => Ok(json!({"path": path})),
+                            (true, false) => Ok(json!({})),
+                        };
+                        if let Some(entry) = asked.iter_mut().find(|(at, _, _)| *at == i) {
+                            entry.2 = ok.then_some(path);
+                        }
+                        hub.mc.reply(&hub.engine, i, result);
+                    }
+                }
+            }
+            // A call goes out within the step that asked for it, for the
+            // editor that step left open.
+            let editor = state(&hub)["editor"].clone();
+            let known: Vec<usize> = asked.iter().map(|(at, _, _)| *at).collect();
+            for (at, (_, method, _)) in hub.mc.calls.borrow().iter().enumerate() {
+                if (method == WEBHOOK_URL || method == ROTATE) && !known.contains(&at) {
+                    let owner = if editor.is_null() { seq.clone() } else { editor["seq"].clone() };
+                    asked.push((at, owner, None));
+                }
+            }
+            let url = editor["webhook"]["url"].as_str().unwrap_or_default().to_owned();
+            if editor.is_null() || url.is_empty() {
+                continue;
+            }
+            let mine: Vec<&(usize, serde_json::Value, Option<String>)> =
+                asked.iter().filter(|(_, owner, _)| *owner == editor["seq"]).collect();
+            prop_assert!(
+                mine.iter().any(|(_, _, path)| path.as_deref() == Some(url.as_str())),
+                "{url} was not answered for this editor"
+            );
+            if let Some((at, _, Some(path))) = mine.last() {
+                if !hub.mc.is_pending(*at) {
+                    prop_assert_eq!(&url, path);
+                }
+            }
+        }
+    }
+}

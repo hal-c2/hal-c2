@@ -36,13 +36,14 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (scheduledTasks subscription)
 #   apps/server-ex/test/mc_parity_test.exs (scheduledTasks.* aligned)
 #   packages/contracts/src/scheduledTask.ts (interval and fixed_time schedules, workspace strategies)
-#   packages/contracts/src/rpc.ts (scheduledTasks.list, scheduledTasks.upsert, scheduledTasks.delete, scheduledTasks.setEnabled, scheduledTasks.runNow, scheduledTasks.subscribe)
+#   packages/contracts/src/rpc.ts (scheduledTasks.list, scheduledTasks.upsert, scheduledTasks.delete, scheduledTasks.setEnabled, scheduledTasks.runNow, scheduledTasks.subscribe, scheduledTasks.webhookUrl, scheduledTasks.rotateWebhookToken)
 #   apps/web/src/components/settings/ScheduledTasksSettings.tsx
 #   apps/web/src/components/settings/scheduledTasksSettings.logic.ts
 #   apps/web/src/components/settings/scheduledTasksSettings.logic.test.ts
 #   apps/web/src/components/chat/ThreadAutomationsPanel.tsx (the tasks bound to a thread, in its details)
 #   apps/web/src/components/WorktreeBaseBranchPicker.tsx
 #   apps/desktop-qt/src/native/ScheduledTasksController.cpp
+#   apps/desktop/shell/src/controllers/scheduled_tasks.rs (the Ljós desktop's and phone's list and editor)
 #   packages/qml/HalC2/Bricks/ScheduledTaskEditor.qml
 #   packages/qml/HalC2/Bricks/js/scheduledTasks.js
 #   apps/tui/src/host/sections/scheduledTasks.ts (the terminal client's list and editor)
@@ -1151,8 +1152,33 @@ Feature: Scheduled tasks
 
     # Upstream #15087: mobile creates and copies webhook automations
     # Upstream #15088: web creates webhook automations and inspects their deliveries
-    @backlog @shared
-    Scenario: A webhook task shows its URL and deliveries
-      Given a saved webhook task
-      When the user opens it
-      Then they can copy the URL, rotate it after a confirmation, and see its last 50 deliveries with outcome
+    # HAL-C2 #2850: the URL is read by the editor alone, never sent with the task list.
+    # Its deliveries are the editor's recent runs (The task editor lists the task's recent
+    # runs and the runs it skipped).
+    @shared
+    Scenario: A webhook task's editor shows its URL to copy
+      Given a scheduled task that runs on a webhook
+      When the user opens the task for editing
+      Then the editor shows the task's webhook URL
+      And the user can copy the URL
+
+    # Upstream #15087, #15088: the URL is rotated after a confirmation, since every sender
+    # using the old one stops working.
+    @shared
+    Scenario: The user rotates a webhook task's URL after a confirmation
+      Given a scheduled task that runs on a webhook
+      And the user opens the task for editing
+      When the user rotates the task's URL and confirms
+      Then the editor shows the task's new webhook URL
+
+    # HAL-C2 #2850: the URL's token is its credential; a new one turns the old one away at
+    # once and tells clients watching the tasks, so an editor showing the old URL reads the
+    # new one.
+    @mc
+    Scenario: A webhook task's rotated URL stops working at once
+      Given a task whose trigger is a webhook
+      And a client is watching the scheduled tasks
+      When the task's URL is rotated
+      Then the watching client is told, without the URL
+      And a request to the old URL is answered 404 and does not run the task
+      And a request to the new URL runs the task

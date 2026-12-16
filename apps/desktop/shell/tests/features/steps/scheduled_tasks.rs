@@ -33,6 +33,12 @@ struct FakeTasks {
     /// Each task's run log, newest first, by task id
     /// (`scheduledTasks.listWebhookDeliveries`).
     logs: HashMap<String, Vec<Value>>,
+    /// Each webhook task's URL token, by task id, made on its first read.
+    tokens: HashMap<String, String>,
+    /// How many times a webhook task's URL was rotated.
+    rotations: usize,
+    /// The URL the editor showed before a rotation.
+    shown_url: String,
 }
 
 fn environment_of(mc: &FakeMc, rpc: &Rpc) -> String {
@@ -90,6 +96,28 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
     if rpc.method == "scheduledTasks.listWebhookDeliveries" && at.is_some() {
         let deliveries = fake.logs.get(&id).cloned().unwrap_or_default();
         return mc.reply(rpc, json!({"deliveries": deliveries}));
+    }
+    // The URL is read on its own, never with the list; a new one is told to
+    // the task's watchers, as HalC2.ScheduledTasks does.
+    let rotate = rpc.method == "scheduledTasks.rotateWebhookToken";
+    if rotate || rpc.method == "scheduledTasks.webhookUrl" {
+        let hook =
+            at.is_some_and(|at| fake.tasks[&environment][at]["schedule"]["type"] == "webhook");
+        if !hook {
+            return mc.refuse(rpc, "Schedule task not found.");
+        }
+        if rotate || !fake.tokens.contains_key(&id) {
+            fake.next += 1;
+            let token = format!("token-{}", fake.next);
+            fake.tokens.insert(id.clone(), token);
+        }
+        fake.rotations += usize::from(rotate);
+        let path = format!("/hooks/scheduled-tasks/{id}/{}", fake.tokens[&id]);
+        mc.reply(rpc, json!({"path": path}));
+        if rotate {
+            broadcast(mc, &environment);
+        }
+        return;
     }
     if rpc.method == "scheduledTasks.upsert" {
         let mut task = rpc.payload.clone();
@@ -309,6 +337,29 @@ fn row(world: &mut World, title: &str) -> Outcome<Value> {
         .find(|task| text(&task["title"]) == title)
         .cloned()
         .unwrap_or(Value::Null))
+}
+
+/// The webhook task's URL the MC gives now, once the editor shows it: this
+/// connection's origin before the path.
+fn shows_hook_url(world: &mut World) -> Outcome<String> {
+    let origin = world.mc.origin();
+    let expected = |w: &World| {
+        let token = w.mc.peek::<FakeTasks>()?.tokens.get("task-hook")?;
+        Some(format!("{origin}/hooks/scheduled-tasks/task-hook/{token}"))
+    };
+    world.wait_for_with(
+        |w| {
+            let shown = text(&editor(w)["webhook"]["url"]);
+            !shown.is_empty() && expected(w).is_some_and(|url| url == shown)
+        },
+        |w| {
+            format!(
+                "the webhook URL to show; the editor is {}",
+                show(&editor(w))
+            )
+        },
+    )?;
+    Ok(expected(world).unwrap_or_default())
 }
 
 fn choose(world: &mut World, list: &str, label: &str) -> Outcome<String> {
@@ -1409,6 +1460,59 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // HAL-C2 #2850: the editor reads the webhook task's URL, copies it, and
+    // rotates it after a confirmation.
+    steps.step("the editor shows the task's webhook URL", |world, _, _| {
+        shows_hook_url(world)?;
+        Ok(())
+    });
+    steps.step("the user can copy the URL", |world, _, _| {
+        let url = shows_hook_url(world)?;
+        world.set_clipboard("");
+        world.dispatch("scheduledTasks.copyWebhookUrl", json!({}))?;
+        world.wait_for_with(
+            |w| w.clipboard() == url,
+            |w| format!("{url} to be copied; the clipboard holds {}", w.clipboard()),
+        )
+    });
+    steps.step(
+        "the user rotates the task's URL and confirms",
+        |world, _, _| {
+            let shown = shows_hook_url(world)?;
+            world.mc.part::<FakeTasks>().shown_url = shown;
+            world.dispatch("scheduledTasks.rotateWebhookUrl", json!({}))?;
+            world.sync()?;
+            let question = world.state("confirmation");
+            let rotations = world.mc.part::<FakeTasks>().rotations;
+            expect!(
+                question["confirmLabel"] == "Rotate URL" && rotations == 0,
+                "the confirmation is {} after {rotations} rotations",
+                show(&question)
+            );
+            world.dispatch(
+                "confirmation.answer",
+                json!({"requestId": question["requestId"], "accepted": true}),
+            )
+        },
+    );
+    steps.step(
+        "the editor shows the task's new webhook URL",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| w.mc.peek::<FakeTasks>().is_some_and(|f| f.rotations > 0),
+                |w| format!("the URL to be rotated; the editor is {}", show(&editor(w))),
+            )?;
+            let url = shows_hook_url(world)?;
+            let fake = world.mc.part::<FakeTasks>();
+            expect!(
+                fake.rotations == 1 && url != fake.shown_url,
+                "the editor shows {url} after {} rotations; it showed {}",
+                fake.rotations,
+                fake.shown_url
+            );
+            Ok(())
+        },
+    );
     // HAL-C2 #2790: the task editor lists the task's run log.
     steps.step(
         &format!(

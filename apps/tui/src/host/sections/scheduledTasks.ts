@@ -394,6 +394,11 @@ interface Editor {
   /** The saved task's run log, newest first, once read; why it could not be read. */
   history: ReadonlyArray<ScheduledTaskWebhookDelivery> | null;
   historyError: string;
+  /** A webhook task's URL path, once read; why it could not be read. */
+  webhookPath: string | null;
+  webhookError: string;
+  /** The last URL read or rotation sent: an earlier one answered late is dropped. */
+  webhookSeq: number;
 }
 
 interface Picker {
@@ -456,8 +461,12 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       editor.missing = !tasks.some((task) => task.id === editor!.draft.editingId);
     }
     openLinked();
-    // A change to the tasks may be a run of the one edited: its log moved on.
-    if (editor && editor.machineId === id) readHistory(editor);
+    // A change to the tasks may be a run of the one edited (its log moved on), or a new
+    // URL for it (the list never carries the URL).
+    if (editor && editor.machineId === id) {
+      readHistory(editor);
+      readWebhook(editor);
+    }
     host.refresh();
   };
 
@@ -487,6 +496,59 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         ),
     );
   };
+
+  const isWebhook = (open: Editor) =>
+    open.draft.editingId !== null && open.draft.keptSchedule?.type === "webhook";
+
+  /**
+   * Asks for the open webhook task's URL path, or for a new one (`rotate`). The URL is read
+   * by the editor alone: the task list never carries it.
+   */
+  const callWebhook = (open: Editor, rotate: boolean) => {
+    const id = open.draft.editingId;
+    if (id === null) return Promise.resolve();
+    const seq = ++open.webhookSeq;
+    const current = () => editor === open && open.webhookSeq === seq;
+    return host.track(
+      client
+        .mcCall<{ readonly path: string }>(
+          rotate ? "scheduledTasks.rotateWebhookToken" : "scheduledTasks.webhookUrl",
+          { id },
+          target(open.machineId),
+        )
+        .then(
+          (result) => {
+            if (rotate) {
+              host.status(
+                "Webhook URL rotated. Give every sender the new URL; the old one no longer works.",
+                "success",
+              );
+            }
+            if (!current()) return;
+            open.webhookPath = result.path;
+            open.webhookError = "";
+            host.refresh();
+          },
+          (cause: unknown) => {
+            if (rotate)
+              host.status(`Could not rotate the webhook URL: ${errorText(cause)}`, "error");
+            if (!current() || rotate) return;
+            open.webhookError = errorText(cause);
+            host.refresh();
+          },
+        ),
+    );
+  };
+
+  const readWebhook = (open: Editor) => {
+    if (isWebhook(open)) void callWebhook(open, false);
+  };
+
+  /** The URL to give a sender: the path on the MC this terminal reached, when it is its task. */
+  const webhookUrl = (open: Editor, path: string) =>
+    host.origin && target(open.machineId) === undefined
+      ? `${host.origin.replace(/\/+$/, "")}${path}`
+      : path;
 
   const readTasks = (machine: Machine) => {
     if (!machine.online) {
@@ -561,10 +623,14 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       legacyInterval,
       history: null,
       historyError: "",
+      webhookPath: null,
+      webhookError: "",
+      webhookSeq: 0,
     };
     picker = null;
     linkMissing = false;
     readHistory(editor);
+    readWebhook(editor);
     host.refresh();
     host.select("field-title");
   };
@@ -903,6 +969,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         text: "This app cannot change this trigger yet; saving keeps it.",
         tone: "dim",
       });
+      if (isWebhook(open) && !open.missing) items.push(...webhookItems(open));
     } else {
       items.push({
         kind: "row",
@@ -1021,6 +1088,49 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push({ kind: "blank" });
       items.push(...historyItems(open));
     }
+    return items;
+  };
+
+  /** A webhook task's URL, to copy, and the way to give it a new one. */
+  const webhookItems = (open: Editor): SectionItem[] => {
+    const path = open.webhookPath;
+    if (path === null) {
+      const note = open.webhookError
+        ? `Could not load the webhook URL: ${open.webhookError}`
+        : "Loading the webhook URL…";
+      return [{ kind: "note", text: note, tone: open.webhookError ? "error" : "dim" }];
+    }
+    const url = webhookUrl(open, path);
+    const items: SectionItem[] = [{ kind: "note", text: `URL ${url}` }];
+    // This terminal knows only the address of the MC it reached, not another machine's.
+    if (target(open.machineId) !== undefined) {
+      const machine = machines.find((candidate) => candidate.id === open.machineId);
+      items.push({
+        kind: "note",
+        text: `Send requests to this path at ${machine?.label ?? "the task's machine"}'s address.`,
+        tone: "dim",
+      });
+    }
+    items.push({
+      kind: "row",
+      id: "webhook-copy",
+      label: "Copy URL",
+      run: () =>
+        host.copyToClipboard(url)
+          ? host.status("Webhook URL copied.", "success")
+          : host.status("This terminal cannot copy; the URL is on the page.", "warning"),
+    });
+    items.push({
+      kind: "row",
+      id: "webhook-rotate",
+      label: "Rotate URL",
+      tone: "error",
+      run: () =>
+        host.confirm(
+          "Give this task a new webhook URL? Every sender using the current one stops working.",
+          () => void callWebhook(open, true),
+        ),
+    });
     return items;
   };
 
