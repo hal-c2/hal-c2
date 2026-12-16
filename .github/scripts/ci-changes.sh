@@ -35,7 +35,8 @@ scenarios_test=apps/server-ex/test/hal_c2/scenarios_test.exs
 
 # Directories under features/ in the same group run in one job, sized to stay under a
 # quarter of an hour. `rest` runs every directory no other group names, new ones included.
-scenario_groups=("mc/orchestration" "providers" "threads source-control" "mc/platform parity connections" "settings terminal files" "rest")
+# threads and source-control together, about 1,360 scenarios, took 31 to over 37 minutes.
+scenario_groups=("mc/orchestration" "providers" "threads" "source-control" "mc/platform parity connections" "settings terminal files" "rest")
 named=$(printf '%s\n' "${scenario_groups[@]}" | grep -vx rest | tr ' ' '\n' | paste -sd'|')
 
 # A model check depends on the model and how it is checked, never on the MC's code:
