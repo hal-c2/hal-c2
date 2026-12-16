@@ -688,10 +688,10 @@ proptest! {
                 mine.iter().any(|(_, _, path)| path.as_deref() == Some(url.as_str())),
                 "{url} was not answered for this editor"
             );
-            if let Some((at, _, Some(path))) = mine.last() {
-                if !hub.mc.is_pending(*at) {
-                    prop_assert_eq!(&url, path);
-                }
+            if let Some((at, _, Some(path))) = mine.last()
+                && !hub.mc.is_pending(*at)
+            {
+                prop_assert_eq!(&url, path);
             }
         }
     }
