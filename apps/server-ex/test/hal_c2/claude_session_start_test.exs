@@ -14,6 +14,8 @@ defmodule HalC2.Claude.SessionStartTest do
 
   @spawner_line "[spawner] execvp(): failed: cannot start '/opt/claude'"
   @other_stderr "[spawner] note"
+  # A line Claude writes on stdout (`HalC2.Claude.Protocol`).
+  @output ~s({"type":"system","subtype":"status"})
 
   # Stands in for the Exile process of a program that is gone: every write fails with
   # `:epipe`. Like Exile, once it has mailed the program's
@@ -58,14 +60,14 @@ defmodule HalC2.Claude.SessionStartTest do
 
   test "a spawner's line that comes after the end of output names a program that never started" do
     %{session: session, exile: exile} = start_session()
-    CallTrace.calls({Session, :never_ran?, 2}, [[:_, :_]], session, :local)
+    CallTrace.calls({Session, :await_end, 2}, [[:_, :_]], session, :local)
     send(session, {:subprocess_eof, exile})
     send(session, :go)
 
     # The spawner's line goes out only once the session is deciding how its program
     # ended.
     receive do
-      {:trace, ^session, :call, {Session, :never_ran?, _args}} -> :ok
+      {:trace, ^session, :call, {Session, :await_end, _args}} -> :ok
       {:DOWN, _, :process, ^session, reason} -> flunk("ended #{inspect(reason)} before it")
     after
       5_000 -> flunk("never decided how its program ended")
@@ -83,6 +85,36 @@ defmodule HalC2.Claude.SessionStartTest do
     send(session, :go)
 
     assert ended(session) == {:shutdown, :cannot_start}
+  end
+
+  # How a program that ran ended is the turn's to say (Upstream #33008, #26086).
+  test "a program that exits before it says anything ends with its exit status" do
+    %{session: session, exile: exile, exit_ref: exit_ref} = start_session()
+    send(session, {:subprocess_eof, exile})
+    send(session, {exit_ref, {:ok, 1}})
+    send(session, :go)
+
+    assert ended(session) == {:shutdown, {:exited, 1, ""}}
+  end
+
+  test "a program that talked and was killed ends with the status its signal gave" do
+    %{session: session, exile: exile, exit_ref: exit_ref} = start_session()
+    send(session, {:subprocess_lines, exile, [@output]})
+    send(session, {:subprocess_eof, exile})
+    send(session, {exit_ref, {:ok, 134}})
+    send(session, :go)
+
+    assert ended(session) == {:shutdown, {:exited, 134, ""}}
+  end
+
+  test "a program that talked and exited 0 ends as its output did" do
+    %{session: session, exile: exile, exit_ref: exit_ref} = start_session()
+    send(session, {:subprocess_lines, exile, [@output]})
+    send(session, {:subprocess_eof, exile})
+    send(session, {exit_ref, {:ok, 0}})
+    send(session, :go)
+
+    assert ended(session) == :normal
   end
 
   defp ended(session) do

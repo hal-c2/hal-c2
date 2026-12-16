@@ -554,8 +554,15 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         Logger.warning("claude turn failed to start: #{inspect(reason)}")
         unsent(state, turn)
-        reason = if reason == {:shutdown, :cannot_start}, do: binary_hint(), else: reason
-        finish(state, "failed", start_failure("Claude", reason))
+
+        failure =
+          case reason do
+            {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
+            {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
+            reason -> start_failure("Claude", reason)
+          end
+
+        finish(state, "failed", failure)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
   end
@@ -858,7 +865,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = message |> result_meta() |> arrived()
+    message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
     {:noreply, receive_message(message, budget(state, message))}
   end
 
@@ -1082,7 +1089,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
+          end_turn(state, "failed", exit_failure(reason))
 
         true ->
           end_work(state, "failed")
@@ -4244,11 +4251,23 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Claude marks a tool call it did not run, one an explicit steer cut short say, in the
   # message's `tool_result_meta`; each result carries its mark, and a call Claude did not
-  # run ends cancelled, not failed as a denied one does (Upstream #15892).
+  # run ends cancelled, not failed as a denied one does (Upstream #15892). One a steer
+  # cut short while it ran is marked interrupted (Upstream #34183), and one the user's
+  # Stop cut short reads "user-rejected", which only a stopped turn reads as interrupted:
+  # it also marks a call the user turned down (Upstream #29801). An unmarked error after
+  # a Stop is still the tool's own failure.
   defp result_meta(
-         %{"tool_result_meta" => [_ | _] = meta, "message" => %{"content" => [_ | _]}} = message
+         %{"tool_result_meta" => [_ | _] = meta, "message" => %{"content" => [_ | _]}} = message,
+         stopped
        ) do
-    kinds = Map.new(meta, &{&1["id"], &1["non_execution_kind"]})
+    kinds =
+      Map.new(meta, fn
+        %{"non_execution_kind" => "user-rejected"} = mark when stopped ->
+          {mark["id"], "interrupted"}
+
+        mark ->
+          {mark["id"], mark["non_execution_kind"]}
+      end)
 
     update_in(message, ["message", "content"], fn content ->
       Enum.map(content, fn
@@ -4261,9 +4280,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
   end
 
-  defp result_meta(message), do: message
+  defp result_meta(message, _stopped), do: message
 
-  defp result_status(%{"non_execution_kind" => "cancelled"}), do: "cancelled"
+  defp result_status(%{"non_execution_kind" => kind}) when kind in ["cancelled", "interrupted"],
+    do: kind
+
   defp result_status(%{"is_error" => true}), do: "failed"
   defp result_status(_result), do: "completed"
 
@@ -4455,7 +4476,36 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
   defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
 
+  # A CLI that ended on its own: how it ended, and what it said on stderr when it said
+  # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.
+  defp exit_failure({:shutdown, {:exited, status, ""}}),
+    do:
+      "Claude #{exit_text(status)}. Retry the turn; if it keeps failing, check the provider and server logs."
+
+  defp exit_failure({:shutdown, {:exited, status, stderr}}),
+    do: "Claude #{exit_text(status)}: #{stderr}"
+
   defp exit_failure(_reason), do: UserFacingErrors.turn_failure(:event_stream)
+
+  # A program a signal ended exits with 128 plus the signal's number, as shells report it.
+  @signals %{
+    1 => "SIGHUP",
+    2 => "SIGINT",
+    3 => "SIGQUIT",
+    4 => "SIGILL",
+    6 => "SIGABRT",
+    8 => "SIGFPE",
+    9 => "SIGKILL",
+    11 => "SIGSEGV",
+    13 => "SIGPIPE",
+    14 => "SIGALRM",
+    15 => "SIGTERM"
+  }
+
+  defp exit_text(status) when status > 128 and status < 160,
+    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
+
+  defp exit_text(status), do: "exited with code #{status}"
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")

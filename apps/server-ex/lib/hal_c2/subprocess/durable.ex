@@ -1081,6 +1081,10 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  @doc "The exit status the program of `dir` reported, or nil while it runs or when it reported none."
+  @spec status(String.t()) :: non_neg_integer | nil
+  def status(dir), do: read_status(dir)
+
   defp read_status(dir) do
     with {:ok, text} <- File.read(Path.join(dir, "status")),
          {status, ""} <- Integer.parse(String.trim(text)) do

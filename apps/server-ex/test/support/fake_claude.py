@@ -109,6 +109,7 @@ session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
 pending_tool = None  # the Bash call a "leave a tool pending" turn has not answered yet
+pending_kind = "cancelled"  # how Claude marks that call when a steer cuts it off
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
@@ -191,6 +192,19 @@ if sys.argv[1:] == ["auth", "status"]:
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
 trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+# FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
+# anything, as one that cannot load its config does (Upstream #33008).
+if os.environ.get("FAKE_CLAUDE_EXIT_AT_START"):
+    sys.stderr.write(os.environ["FAKE_CLAUDE_EXIT_AT_START"] + "\n")
+    sys.exit(1)
+# SIGUSR1 makes the CLI exit at once with the code written to "<trace>.exit", as one that
+# dies mid-turn does (Upstream #26086).
+if TRACE:
+    import resource
+    import signal
+    # No core dump on SIGABRT: writing one holds the exit status for seconds.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    signal.signal(signal.SIGUSR1, lambda *_: os._exit(int(open(TRACE + ".exit").read())))
 # Claude's safety check asks to run a command and forbids an always-allow rule
 # (`suppress_always_allow_rule`), though its suggestions would allow every Bash command.
 def ask_once():
@@ -356,7 +370,7 @@ for line in sys.stdin:
             send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": pending_tool, "is_error": True,
                  "content": "The user doesn't want to proceed with this tool use."}]},
-                  "tool_result_meta": [{"id": pending_tool, "non_execution_kind": "cancelled"}]})
+                  "tool_result_meta": [{"id": pending_tool, "non_execution_kind": pending_kind}]})
             pending_tool = None
         if "fold" not in steer_text:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
@@ -542,8 +556,11 @@ for line in sys.stdin:
         continue
     # "leave a tool pending": Claude calls Bash (tool-pending-N) and the call runs on, so
     # the turn stays open with a tool call pending.
-    if "leave a tool pending" in text:
+    # "wait in a long tool call" is one Claude had started, which a steer interrupts
+    # (Upstream #34183).
+    if "leave a tool pending" in text or "wait in a long tool call" in text:
         pending_tool = f"tool-pending-{turn}"
+        pending_kind = "interrupted" if "wait in a long tool call" in text else "cancelled"
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}p", "role": "assistant", "content": [
             {"type": "tool_use", "id": pending_tool, "name": "Bash", "input": {"command": "npm test"}}]}})
         continue

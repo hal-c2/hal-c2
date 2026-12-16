@@ -16,8 +16,12 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   The promise: the session ends at the first end of output or failed write. It ends
   with `{:shutdown, :cannot_start}`, for the turn to say where the binary path is set,
   exactly when the program said nothing before that point and the spawner's line or
-  exit 125 reached it, whenever they came; otherwise as the end of output (`:normal`)
-  or the failed write did. With neither, it keeps running.
+  exit 125 reached it, whenever they came. Otherwise a program that said nothing and
+  exited ends it with that status and its stderr, `{:shutdown, {:exited, status,
+  stderr}}`, and one that talked and exited with a failing status ends it with that
+  status, for the turn to say how it ended (Upstream #33008, #26086); with no such exit
+  it ends as the end of output (`:normal`) or the failed write did. With no end of
+  output or failed write, it keeps running.
 
   The session runs on its real callbacks (`:gen_server.enter_loop/3`) over a stand-in
   for the Exile process, so the order of its mailbox is the case's own. Once a case
@@ -173,17 +177,32 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   def postcondition(_state, _call, _result), do: true
 
   # The first end of output or failed write ends the session: as a program that never
-  # ran when it said nothing before then and the spawner's line or exit 125 came at all.
+  # ran when it said nothing before then and the spawner's line or exit 125 came at all,
+  # else with the exit status that came, of a program that said nothing or failed.
   defp expected(%{events: events}) do
+    status = Enum.find_value(events, fn {name, status} -> name == :exited && status end)
+
     case Enum.split_while(events, &(&1 not in [{:eof, nil}, {:write, :epipe}])) do
       {_before, []} ->
         :running
 
       {before, [point | _]} ->
         cond do
-          {:stdout, nil} in before -> otherwise(point)
-          {:spawner_line, nil} in events or {:exited, 125} in events -> {:shutdown, :cannot_start}
-          true -> otherwise(point)
+          {:stdout, nil} in before and status not in [nil, 0] ->
+            {:shutdown, {:exited, status, ""}}
+
+          {:stdout, nil} in before ->
+            otherwise(point)
+
+          {:spawner_line, nil} in events or status == 125 ->
+            {:shutdown, :cannot_start}
+
+          # The stand-in keeps no stderr.
+          is_integer(status) ->
+            {:shutdown, {:exited, status, ""}}
+
+          true ->
+            otherwise(point)
         end
     end
   end
@@ -219,7 +238,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
 
   # Lets the session work through what reached it so far, and returns once it is idle
   # (it answers a system message sent after all of it), gone, or deciding how its
-  # program ended (its call of `never_ran?/2`, traced), so that what the case sends next
+  # program ended (its call of `await_end/2`, traced), so that what the case sends next
   # reaches it while it decides.
   def release do
     session = Process.get(:session)
@@ -232,7 +251,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
       {^ref, _state} ->
         :idle
 
-      {:trace, ^session, :call, {Session, :never_ran?, _args}} ->
+      {:trace, ^session, :call, {Session, :await_end, _args}} ->
         :deciding
 
       {:DOWN, _, :process, ^session, reason} ->
@@ -304,7 +323,7 @@ defmodule HalC2.ClaudeSessionStartPropTest do
     # The receipt `release/0` waits on: the session starting to decide how its program
     # ended.
     Code.ensure_loaded!(Session)
-    1 = :erlang.trace_pattern({Session, :never_ran?, 2}, true, [:local])
+    1 = :erlang.trace_pattern({Session, :await_end, 2}, true, [:local])
     :erlang.trace(session, true, [:call])
     Process.delete(:released)
     Process.delete(:ended)
