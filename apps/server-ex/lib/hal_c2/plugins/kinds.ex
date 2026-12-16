@@ -164,7 +164,7 @@ defmodule HalC2.Plugins.ProviderAdapter do
 
   @callback start_turn(thread_id :: String.t(), turn :: map) :: :ok
   @callback interrupt(thread_id :: String.t(), run_id :: String.t() | nil) ::
-              :ok | {:error, String.t()}
+              :ok | :held | {:error, String.t()}
   @callback steer(
               thread_id :: String.t(),
               run_id :: String.t(),

@@ -19,6 +19,8 @@
 #     calls that wait for the store however long it takes)
 #   apps/server-ex/lib/hal_c2/orchestration/turn_watch.ex (a run whose runtime exits is abandoned)
 #   hal-c2/hal-c2#644 (a slow disk abandoned running turns)
+#   apps/server-ex/lib/hal_c2/runtime_stop.ex, hal-c2/hal-c2#648 (a stop's time limit leaves out
+#     the store's writes)
 #   apps/server-ex/lib/hal_c2/shell.ex (cluster-wide sidebar rows)
 #   apps/server-ex/lib/hal_c2/search.ex (message index backfill)
 #   apps/server-ex/lib/hal_c2/projection.ex
@@ -118,6 +120,22 @@ Feature: The MC's event store and projections
     When the user asks to stop the turn
     Then the MC logs that the store is slow
     And the turn is interrupted once the store catches up
+
+  # hal-c2#648: a provider that took a stop only after a slow write of the MC's had the
+  # stop answered "no running turn" (Codex: failed as undelivered) while its turn ran on.
+  # The time the MC spends writing is not the provider's to answer in.
+  @mc
+  Scenario Outline: A stop while the store is busy writing answers that the turn is stopping
+    Given the thread's turn runs on "<provider>", which takes a stop only after its next write
+    And the store holds that write past the stop's time limit
+    When the user asks to stop the turn
+    Then the stop waits for the store to finish the write
+    And the stop is accepted and the turn shows as stopping
+
+    Examples:
+      | provider    |
+      | codex       |
+      | claudeAgent |
 
   @mc
   Scenario: The MC snapshots a stream every 500 events

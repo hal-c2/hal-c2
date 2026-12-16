@@ -3735,6 +3735,16 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # A try of a stop follows one cut off on its way (given up by Effects, or crashed)
+  # after it may have reached the runtime, so a runtime with no turn left now may be
+  # that try's work: the stop is done, not refused as "no running turn" (#2822). A stop
+  # refused outright is never tried again, so only a cut off one is.
+  defp retried_stop({:error, _} = refusal, %{"attempts" => attempts})
+       when is_integer(attempts) and attempts > 1,
+       do: if(no_turn?(refusal), do: :ok, else: refusal)
+
+  defp retried_stop(result, _effect), do: result
+
   defp no_turn?({:error, message}),
     do: String.starts_with?(message, "no active") or String.starts_with?(message, "no running")
 
@@ -3743,6 +3753,9 @@ defmodule HalC2.Orchestration do
   defp interrupt_result(runtime, thread_id, run_id) do
     case runtime.interrupt(thread_id, run_id) do
       :ok -> :ok
+      # The runtime has the stop and takes it in turn (`HalC2.RuntimeStop`): the run is
+      # stopping, not gone, so the answer is not "no running turn" (#648).
+      :held -> :ok
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> :gone
     end
@@ -3945,7 +3958,7 @@ defmodule HalC2.Orchestration do
 
       "provider-turn.interrupt" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
-        interrupt_provider(thread_id, run_id)
+        thread_id |> interrupt_provider(run_id) |> retried_stop(effect)
 
       "provider-turn.restart" ->
         {^thread_id, run_id} = payload || {thread_id, args["runId"]}
