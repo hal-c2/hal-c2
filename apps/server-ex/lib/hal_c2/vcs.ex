@@ -253,8 +253,10 @@ defmodule HalC2.Vcs do
   git could not give (it would not start, ran too long, printed too much) is an error.
   """
   def refresh_status(%{"cwd" => cwd}) do
+    # Stamped before the local read: a watcher's read that begins after it is newer.
+    read_at = HalC2.Vcs.Watch.stamp()
+
     with {:ok, local} <- read_local_status(cwd, true) do
-      read_at = HalC2.Vcs.Watch.stamp()
       remote = remote_status(cwd, fetch: true, pr: :fresh)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}

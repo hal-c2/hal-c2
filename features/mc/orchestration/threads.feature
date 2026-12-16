@@ -20,6 +20,7 @@
 #   https://github.com/pingdotgg/t3code/pull/14104
 #   https://github.com/pingdotgg/t3code/pull/27990
 #   https://github.com/pingdotgg/t3code/pull/29853
+#   https://github.com/hal-c2/hal-c2/issues/612 (a turn still starting when its thread is deleted)
 Feature: Thread lifecycle in the orchestration engine
   A thread is the durable conversation for a project. The engine creates it,
   records its metadata, and moves it between active, archived and deleted, with
@@ -259,6 +260,13 @@ Feature: Thread lifecycle in the orchestration engine
     When a client deletes "t1"
     Then the running turn and the run for "Next" are cancelled
     And nothing of "t1" starts afterwards
+
+  @mc
+  Scenario: Deleting a thread whose turn is still starting sends that turn nowhere
+    Given thread "t1" has a turn whose provider session has not started yet
+    When a client deletes "t1"
+    Then the starting turn is cancelled and never reaches the provider
+    And stopping that turn answers "no running turn"
 
   @mc
   Scenario: Deleting a thread closes the approvals and questions it was waiting on

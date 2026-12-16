@@ -137,6 +137,23 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  step "it keeps its log in {string}", %{args: [file]} = context do
+    expected = Storage.path(context, file)
+    assert HalC2.LogFile.path() == expected
+    :ok = HalC2.LogFile.install()
+    ExUnit.Callbacks.on_exit(&HalC2.LogFile.uninstall/0)
+    context
+  end
+
+  step "a line the MC logs is in that file", context do
+    require Logger
+    Logger.warning("mc-log-file-scenario-line")
+    Logger.flush()
+    :logger_std_h.filesync(:hal_c2_log_file)
+    assert File.read!(HalC2.LogFile.path()) =~ "mc-log-file-scenario-line"
+    context
+  end
+
   step "its downloaded tools are in {string}", %{args: [dir]} = context do
     expected = Storage.path(context, dir)
     assert String.starts_with?(HalC2.Acp.Antigravity.managed_dir(), expected <> "/")

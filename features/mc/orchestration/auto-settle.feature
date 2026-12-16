@@ -83,6 +83,21 @@ Feature: Threads settle on their own
     Then the thread stays active
     And it settles once Bitbucket gives the merge time
 
+  # Upstream #19937: until Bitbucket times the merge, nothing else settles the thread,
+  # since a settled thread's links are no longer read.
+  @mc
+  Scenario: A Bitbucket merge without a merge time yet keeps a quiet thread active
+    Given a thread linked to a Bitbucket pull request, quiet for 4 days
+    When Bitbucket reports the pull request merged but gives no merge time yet
+    Then the thread stays active
+
+  @mc
+  Scenario: Another pull request does not settle a thread whose Bitbucket merge has no time yet
+    Given a thread linked to a Bitbucket pull request
+    And Bitbucket reports the pull request merged but gives no merge time yet
+    When another pull request of the thread closes after the user last worked in it
+    Then the thread stays active
+
   @mc
   Scenario: A merged pull request does not settle the thread when settle-on-merge is off
     Given auto-settle on merge is off

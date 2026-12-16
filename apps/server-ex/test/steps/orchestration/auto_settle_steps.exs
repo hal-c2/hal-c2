@@ -642,11 +642,14 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
 
   # --- Bitbucket -----------------------------------------------------------------------
 
-  # Linked as the thread's own work, before Bitbucket has been read: that holds the thread.
   step "a thread linked to a Bitbucket pull request", context do
-    HalC2.Steps.SourceControl.Shared.fake_bitbucket(context)
-    context = context |> worked("t1", -@hour) |> link_bitbucket("t1")
-    Map.put(context, :thread, "t1")
+    bitbucket_thread(context, -@hour)
+  end
+
+  # Quiet past the inactivity rule's days, so only the link can hold it back.
+  step "a thread linked to a Bitbucket pull request, quiet for {int} days",
+       %{args: [days]} = context do
+    bitbucket_thread(context, -World.days(days) - 60_000)
   end
 
   step "Bitbucket reports the pull request {word}", %{args: [outcome]} = context do
@@ -673,8 +676,17 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
     context
   end
 
+  # A GitHub link, as the thread's own work, that closed after the Bitbucket merge.
+  step "another pull request of the thread closes after the user last worked in it",
+       context do
+    context = context |> link("t1", 6) |> sync("t1", "closed", 0, 6)
+    :ok = Settlement.sweep()
+    context
+  end
+
   step "the thread stays active", context do
-    [%{"snapshot" => snapshot}] = World.row(context, "t1")["pullRequests"]
+    links = World.row(context, "t1")["pullRequests"]
+    %{"snapshot" => snapshot} = Enum.find(links, &(&1["host"] == "bitbucket.org"))
     assert %{"state" => "merged", "mergedAt" => nil} = snapshot
     assert World.thread(context, "t1")["settledOverride"] != "settled"
     assert World.row(context, "t1")["settledOverride"] != "settled"
@@ -703,6 +715,13 @@ defmodule HalC2.Steps.Orchestration.AutoSettle do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  # Linked as the thread's own work, before Bitbucket has been read: that holds the thread.
+  defp bitbucket_thread(context, worked_ms) do
+    HalC2.Steps.SourceControl.Shared.fake_bitbucket(context)
+    context = context |> worked("t1", worked_ms) |> link_bitbucket("t1")
+    Map.put(context, :thread, "t1")
+  end
 
   # Bitbucket's own shape: a merge or decline is timed by `closed_on` (nil: not yet), and
   # `updated_on` is later, as a comment after the merge leaves it.

@@ -2144,6 +2144,20 @@ fn register_rest(steps: &mut Steps) {
             )
         },
     );
+    steps.step("the user scrolls the page by hand", |world, _, _| {
+        let brick = active_space_page(world)?;
+        let list = brick
+            .find(world, "spaceBlocks")?
+            .ok_or_else(|| Failure("the page shows no block list".into()))?;
+        let (x, y) = brick.at(world, list, 0.5, 0.5)?;
+        world.hover_at(x, y)?;
+        world.wheel(x, y, 1.0)?;
+        expect_shown(world, "the mark to come off the scrolled page", move |w| {
+            brick
+                .root(w)
+                .is_some_and(|root| brick.text_of(w, root, "highlightedBlockId").is_empty())
+        })
+    });
     steps.step(
         &format!("the page {Q} is open at the top without a marked block"),
         |world, c, _| {

@@ -2323,7 +2323,7 @@ defmodule HalC2.Orchestration do
   # provider's session refused, or crashed opening) is `{:open_session, error}`. One that
   # stopped on the way exits, as before.
   defp open_and_start(thread_id, turn) do
-    case start_turn(thread_id, turn) do
+    case start_turn_unless_deleted(thread_id, turn) do
       :ok -> :ok
       other -> {:error, {:open_session, other}}
     end
@@ -2429,6 +2429,24 @@ defmodule HalC2.Orchestration do
   defp session_registry(HalC2.Pi.ThreadRuntime), do: HalC2.Pi.Registry
   defp session_registry(HalC2.Muse.ThreadRuntime), do: HalC2.Muse.Registry
   defp session_registry(_plugin), do: nil
+
+  # A thread deleted while its turn started ended the run, and stopped the runtimes it
+  # had then (`stop_runtimes/1`); none starts for it since (`thread_deleted?/1`). One
+  # still opening its session stops once it is done, having found the run ended and
+  # sent the provider nothing (#612).
+  defp start_turn_unless_deleted(thread_id, turn) do
+    result = if thread_deleted?(thread_id), do: :ok, else: start_turn(thread_id, turn)
+
+    if thread_deleted?(thread_id) do
+      stop_runtimes(thread_id)
+    else
+      result
+    end
+  catch
+    # Its runtime was refused, the thread being deleted by then (`thread_deleted?/1`).
+    :exit, {:noproc, _} = reason ->
+      if thread_deleted?(thread_id), do: :ok, else: :erlang.raise(:exit, reason, __STACKTRACE__)
+  end
 
   # A runtime that released itself as idle just before this run began stops with the
   # call unanswered (or is gone by the call); a new one takes the turn. Each release
@@ -3653,14 +3671,18 @@ defmodule HalC2.Orchestration do
   # provider that cannot be interrupted, in its name, before anything is recorded or
   # any runtime is asked (#461). Between turns there is no provider to ask, and
   # `interrupt_undriven/2` decides.
+  # A deleted thread ended its runs as it went (`archived_queue/3`): nothing of it
+  # runs, so there is nothing to stop (#612).
   defp interrupt_policy(thread_id, run_id) do
-    run = stop_target(HalC2.Streams.state(thread_id), run_id)
+    state = HalC2.Streams.state(thread_id)
+    run = stop_target(state, run_id)
 
     instance =
       run && run["status"] in @active_statuses &&
         (run["providerInstanceId"] || get_in(run, ["modelSelection", "instanceId"]))
 
     cond do
+      deleted?(state, thread_id) -> {:error, "no running turn"}
       run_id != nil and run == nil -> {:error, "no running turn"}
       instance -> HalC2.Orchestration.CommandPolicy.ensure(instance, :interrupt)
       true -> :ok
@@ -3672,6 +3694,15 @@ defmodule HalC2.Orchestration do
     do: Enum.find(StreamState.list(state, "run"), &(&1["status"] in @active_statuses))
 
   defp stop_target(state, run_id), do: StreamState.get(state, "run")[run_id]
+
+  @doc """
+  Whether `thread_id` was deleted. A deleted thread ended its runs as it went, and no
+  provider runtime starts for it afterwards (#612).
+  """
+  def thread_deleted?(thread_id), do: deleted?(HalC2.Streams.state(thread_id), thread_id)
+
+  defp deleted?(state, thread_id),
+    do: (StreamState.get(state, "thread")[thread_id] || %{})["deletedAt"] != nil
 
   # Asking a provider to stop is its own recorded effect. Work for the run
   # that has not reached the provider yet is cancelled with it.

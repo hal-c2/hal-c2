@@ -236,14 +236,24 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       tower = sandbox and tower
 
       forall cmds <- commands(__MODULE__, initial_state(met, sandbox, auto, tower)) do
+        # A process linked to the case that exits is a problem of the step it exited in
+        # (`take_messages/0`); one outside the steps, or anything the case raises, fails
+        # it naming what (hal-c2/hal-c2#2719).
         trap_exit do
-          begin_case(met, sandbox, auto, machine, tower)
-          {history, state, result} = run_commands(__MODULE__, cmds)
-          end_case()
+          HalC2.Prop.explain(
+            fn ->
+              begin_case(met, sandbox, auto, machine, tower)
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              left = end_case()
 
-          (result == :ok)
-          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-          |> aggregate(command_names(cmds))
+              (result == :ok and left == [])
+              |> when_fail(
+                IO.puts(HalC2.Prop.report(cmds, history, state, result) <> after_case(left))
+              )
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{commands: cmds, problems: Enum.reverse(Process.get(:cr_problems, []))} end
+          )
         end
       end
     end
@@ -440,6 +450,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # `auto: true`: the repository posts its reviews on its own. `machine`: the name the
   # laptop goes by. `tower: true`: the tower is connected (with `sandbox`).
   defp replay(steps, opts \\ []) do
+    {cmds, history, state, result, left} = run_replay(steps, opts)
+
+    assert result == :ok and left == [],
+           HalC2.Prop.report(cmds, history, state, result) <> after_case(left)
+  end
+
+  # `before`: run once the case has begun, before the first step.
+  defp run_replay(steps, opts) do
     sandbox = Keyword.get(opts, :sandbox, false)
     auto = Keyword.get(opts, :auto, false)
     machine = Keyword.get(opts, :machine, "laptop")
@@ -453,11 +471,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
 
     begin_case(true, sandbox, auto, machine, tower)
+    Keyword.get(opts, :before, fn -> :ok end).()
     {history, state, result} = run_commands(__MODULE__, cmds)
-    end_case()
-
-    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+    {cmds, history, state, result, end_case()}
   end
+
+  defp after_case([]), do: ""
+  defp after_case(left), do: "\nAfter the last step:\n" <> Enum.join(left, "\n") <> "\n"
 
   # #2584, #2661: this machine's plugin crashes while the laptop holds the take of #1.
   # Its run had not claimed the commit, so the review is queued again and handed to
@@ -500,10 +520,48 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}], sandbox: true)
   end
 
+  # hal-c2/hal-c2#2719: a process linked to the case that crashes fails the step it
+  # crashed in, and the step's check names the process and its reason. The exit is
+  # taken first and put back, so it is waiting when the first step looks.
+  test "a process linked to the case that crashes fails the step, naming why" do
+    crash = fn ->
+      pid = spawn_link(fn -> exit(:claims_prop_crash) end)
+      receive do: ({:EXIT, ^pid, _} = exit -> send(self(), exit))
+    end
+
+    {_cmds, history, _state, result, _left} =
+      run_replay([{:peer_set, ["acme/api#2", {2, {"running", true}, nil}]}],
+        sandbox: true,
+        before: crash
+      )
+
+    refute result == :ok
+    assert inspect(history, limit: :infinity) =~ "linked to the case, exited: :claims_prop_crash"
+  end
+
   # #2754: the laptop is cut off holding the take of #1, so its answer is lost, and the
-  # take lands there with no one asking. #1 runs here instead; the laptop back drops
-  # the row the take left. (#2, which the laptop gone leaves here, is discarded first:
-  # back, the laptop would take it while its stale row of #1 still shows.)
+  # take lands there with no one asking. #1 fails here for want of a sandbox, and the
+  # laptop back is offered it again (`reoffer`), so it has #1 queued as the lost take
+  # left it, withdrawn or not: `withdraw/3` is the next replay's. (#2, which the laptop
+  # gone leaves here, is discarded first: back, the laptop would take it while its
+  # stale row of #1 still shows.)
+  test "a take whose answer was lost is offered to the laptop again once it is back" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:lose_take, []},
+        {:discard, ["acme/api#2"]},
+        {:reconnect, []}
+      ],
+      sandbox: true
+    )
+  end
+
+  # #2754, #2773: as above, but the user discards #1 too before the laptop is back, so
+  # nothing hands it there again. Only the withdrawal the run left when the take went
+  # unanswered (`withdraw/3`), which the discard keeps, drops the row the take left.
   test "a take whose answer was lost is withdrawn from the laptop once it is back" do
     replay(
       [
@@ -512,6 +570,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {:refresh, []},
         {:lose_take, []},
         {:discard, ["acme/api#2"]},
+        {:discard, ["acme/api#1"]},
         {:reconnect, []}
       ],
       sandbox: true
@@ -557,6 +616,57 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       sandbox: true,
       tower: true
     )
+  end
+
+  # #2773: as below, but the laptop is cut off before it answers, so the run withdraws
+  # a take whose review is gone (`{:withdrawn, ...}` with no review). The laptop, told
+  # of the Stop while in reach, refuses the take, and has no row of #1 once back. (The
+  # withdrawal kept there repeats the one the Stop kept, which the laptop answered.)
+  test "a review discarded while the laptop holds a take it then loses is withdrawn there" do
+    replay(
+      [
+        {:hold_take, [true]},
+        {:push, ["acme/api#1"]},
+        {:refresh, []},
+        {:stop, ["acme/api#1"]},
+        {:discard, ["acme/api#1"]},
+        {:lose_take, []},
+        {:reconnect, []}
+      ],
+      sandbox: true
+    )
+  end
+
+  # #2773: the laptop's answer to the take of #1 is lost, and with the start it shared
+  # and #2's here, this machine's half of the limit holds #1 back: it is ready, and
+  # keeps the withdrawal the run left (`withdraw/3`). Then #1 closes, and the look
+  # drops it, the withdrawal kept (`forget/2`): the laptop back drops the row the take
+  # left.
+  test "a review closed while the laptop lost its take is still withdrawn there" do
+    replay(lost_take_held_back() ++ [{:close, ["acme/api#1"]}, {:reconnect, []}],
+      sandbox: true
+    )
+  end
+
+  # #2773: as above, but the user switches the host and back, which drops #1 (not
+  # started) as a close does, the withdrawal kept.
+  test "a review a host switch drops while the laptop lost its take is still withdrawn there" do
+    replay(lost_take_held_back() ++ [{:host_change, []}, {:reconnect, []}], sandbox: true)
+  end
+
+  defp lost_take_held_back do
+    [
+      {:peer_started, [true]},
+      {:takes, [false]},
+      {:push, ["acme/api#2"]},
+      {:refresh, []},
+      {:takes, [true]},
+      {:hold_take, [true]},
+      {:push, ["acme/api#1"]},
+      {:refresh, []},
+      {:lose_take, []},
+      {:discard, ["acme/api#2"]}
+    ]
   end
 
   # #2757: the user stops #1 while the laptop holds its take, and discards it before
@@ -644,6 +754,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       handing: nil,
       tower: tower,
       stale: [],
+      closed: [],
       failures: 0,
       paused_by: nil,
       auto: auto,
@@ -681,7 +792,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   def command(m) do
-    key = oneof(@keys)
+    key = oneof(if @keys -- m.closed == [], do: @keys, else: @keys -- m.closed)
     row = {oneof([1, 2]), elements(@rows), oneof([nil, nil, "published", "failed"])}
 
     launched = for {key, runs} <- m.runs, {true, k} <- Enum.with_index(runs, 1), do: {key, k}
@@ -780,6 +891,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {if(m.hiccup != nil or retrying != [], do: 4, else: 1),
          {:call, __MODULE__, :hiccup, [if(m.hiccup, do: nil, else: oneof([:lost, :landed]))]}},
         {1, {:call, __MODULE__, :discard, [key]}},
+        {1, {:call, __MODULE__, :host_change, []}},
         if(m.laptop,
           do: {if(left?, do: 6, else: 1), {:call, __MODULE__, :disconnect, []}},
           else: {if(m.stale == [], do: 4, else: 8), {:call, __MODULE__, :reconnect, []}}
@@ -788,6 +900,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         peer ++
         landed ++
         if(launched != [], do: [{6, {:call, __MODULE__, :report, [run]}}], else: []) ++
+        if(closable(m) != [],
+          do: [{1, {:call, __MODULE__, :close, [elements(closable(m))]}}],
+          else: []
+        ) ++
         if(running != [],
           do: [{2, {:call, __MODULE__, :limited, [elements(running)]}}],
           else: []
@@ -812,9 +928,23 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end
   end
 
+  # A pull request once closed stays closed: no command names it again.
+  def precondition(m, {:call, _, _, args} = call),
+    do: not Enum.any?(m.closed, &names?(args, &1)) and allowed?(m, call)
+
+  defp names?(term, key) when is_binary(term), do: term == key
+  defp names?(term, key) when is_tuple(term), do: term |> Tuple.to_list() |> names?(key)
+  defp names?(term, key) when is_list(term), do: Enum.any?(term, &names?(&1, key))
+  defp names?(_term, _key), do: false
+
+  # A pull request closes with no review of it started: none, or one that shows
+  # elsewhere or that a limit holds back.
+  defp closable(m),
+    do: for(key <- @keys -- m.closed, m.reviews[key][:status] in [nil, :ready], do: key)
+
   # A take held, only its stop (with nothing queued to start in its place), its
   # discard once stopped or of one queued, or its end.
-  def precondition(%{handing: {key, stopped, who}} = m, {:call, _, cmd, args}) do
+  defp allowed?(%{handing: {key, stopped, who}} = m, {:call, _, cmd, args}) do
     case {cmd, args} do
       {:discard, [other]} when other != key ->
         m.reviews[other][:status] == :queued
@@ -842,17 +972,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end
   end
 
-  def precondition(_m, {:call, _, cmd, _}) when cmd in [:lose_take, :release_tower], do: false
+  defp allowed?(_m, {:call, _, cmd, _}) when cmd in [:lose_take, :release_tower], do: false
 
-  def precondition(_m, {:call, _, :stop, _}), do: false
+  defp allowed?(_m, {:call, _, :stop, _}), do: false
 
-  def precondition(m, {:call, _, cmd, [{key, k}]}) when cmd in [:report, :limited],
+  defp allowed?(m, {:call, _, cmd, [{key, k}]}) when cmd in [:report, :limited],
     do: Enum.at(m.runs[key] || [], k - 1) == true
 
-  def precondition(m, {:call, _, :disconnect, []}), do: m.laptop
-  def precondition(m, {:call, _, :reconnect, []}), do: not m.laptop and not reads_stale?(m)
-  def precondition(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
-  def precondition(_m, _call), do: true
+  defp allowed?(m, {:call, _, :close, [key]}), do: key in closable(m)
+  defp allowed?(m, {:call, _, :disconnect, []}), do: m.laptop
+  defp allowed?(m, {:call, _, :reconnect, []}), do: not m.laptop and not reads_stale?(m)
+  defp allowed?(m, {:call, _, :crash, []}), do: not m.hold and m.crashes < 2
+  defp allowed?(_m, _call), do: true
 
   # A crash while the laptop holds a take, of a review the user stopped or not. The
   # take of a stopped review outlives the run that asked for it, with nothing asking
@@ -907,6 +1038,17 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # `{model after call, the reply it expects}`; nil is a step with no reply to check.
   # "Look now" is the user's ask too: it ends a pause before the look.
   defp step(m, {:call, _, :refresh, []}), do: {look(%{m | paused: false}), :ok}
+
+  # The pull request closes, and the user's look finds it gone: a review of it not
+  # started is dropped, as a discard drops it.
+  defp step(m, {:call, _, :close, [key]}),
+    do: step(%{m | closed: [key | m.closed]}, {:call, __MODULE__, :refresh, []})
+
+  # The host switched to Forgejo and back: a switch drops the reviews not started, as
+  # a discard does, and the look after it finds their pull requests again.
+  defp step(m, {:call, _, :host_change, []}) do
+    {look(%{m | reviews: Map.reject(m.reviews, fn {_, r} -> r.status == :ready end)}), :ok}
+  end
 
   # The user's ask ends a pause and runs whatever a look left to the laptop: only a
   # claim of the laptop's on the commit checked out keeps it from running.
@@ -1387,8 +1529,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp look(m) do
     # A look that read the pull requests ends a rate limit's wait and backoff.
     m = %{m | backoff: 1, until: nil, problem: nil, rate: false}
+    # A closed pull request is listed no longer: a review of it not started goes.
+    gone = fn {key, r} -> key in m.closed and r.status == :ready end
+    m = %{m | reviews: Map.reject(m.reviews, gone)}
 
-    Enum.reduce(@keys, m, fn key, m ->
+    Enum.reduce(@keys -- m.closed, m, fn key, m ->
       head = m.prs[key]
       known = m.reviews[key]
       reviewed = known && known.reviewed
@@ -1869,6 +2014,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     %{observed | reply: peer_rows(tower().pid)}
   end
 
+  # The pull request `key` closes on GitHub, and the user asks for a look.
+  def close(key) do
+    Process.put(:cr_closed, [key | Process.get(:cr_closed)])
+    put_world(Process.get(:cr_world))
+    refresh()
+  end
+
+  # The user switches the host to Forgejo and back, each switch's look over before
+  # the next.
+  def host_change do
+    for host <- ["forgejo", "github"] do
+      {:ok, _} =
+        HalC2.Plugins.handle("saveSettings", %{
+          "id" => @id,
+          "settings" => Map.put(Process.get(:cr_settings), "host", host)
+        })
+
+      drain()
+    end
+
+    observe(:ok)
+  end
+
   # The user's discard of the review of `key`.
   def discard(key), do: observe(reply(call("discard", %{"key" => key})))
 
@@ -2076,7 +2244,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # whether the step replaces the plugin process (`:restarted`) or keeps it (`:same`).
   defp observe(reply, restarts \\ :same) do
     drain()
-    :sys.get_state(HalC2.Plugins)
+    # The plugin host is done with what it had in hand, however loaded the machine.
+    :sys.get_state(HalC2.Plugins, :infinity)
     take_messages()
     pid = Process.whereis(@server)
     before = Process.get(:cr_pid)
@@ -2257,6 +2426,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     receive do
       {:hal_c2_plugin_topic, _, @id, "reviews", value} ->
         topic(value)
+        take_messages()
+
+      # A process linked to the case (a task a call made here, say) that crashed.
+      {:EXIT, pid, reason} when reason != :normal ->
+        problem(
+          "#{inspect(pid)}, linked to the case, exited: #{inspect(reason, limit: :infinity)}"
+        )
+
         take_messages()
 
       _ ->
@@ -2781,6 +2958,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     Process.put(:cr_hiccup, nil)
     Process.put(:cr_lost, MapSet.new())
     Process.put(:cr_lines, 0)
+    Process.put(:cr_closed, [])
     put_world(Map.new(@keys, &{&1, 1}))
 
     HalC2.Prop.start_services([
@@ -2809,7 +2987,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       HalC2.Plugins
     ])
 
-    :sys.get_state(HalC2.Plugins)
+    # Its start compiles the plugin, which a loaded machine takes its time over.
+    :sys.get_state(HalC2.Plugins, :infinity)
 
     {:ok, _} =
       HalC2.Projects.mutate(%{
@@ -2830,34 +3009,34 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     {:ok, _} =
       HalC2.Plugins.handle("enable", %{"id" => @id, "acceptPermissions" => permissions()})
 
-    {:ok, _} =
-      HalC2.Plugins.handle("saveSettings", %{
-        "id" => @id,
-        "settings" => %{
-          "provider" => "codex",
-          "model" => "fake/one",
-          "prompt" => @prompt,
-          "pollMinutes" => 60,
-          "command" => "",
-          "repositories" => ["acme/api"],
-          "activation" => "automatic",
-          "publishing" => if(auto, do: "automatic", else: "draft"),
-          "concurrency" => 1,
-          "reviewNewPushes" => true,
-          "readReviewMd" => false,
-          "reviewsPerAuthorPerDay" => 0,
-          "reviewsPerRepositoryPerDay" => @per_repository,
-          # The fake agents run here, unless every review needs a sandbox.
-          "reviewTrustedOnThisMachine" => not sandbox
-        }
-      })
+    settings = %{
+      "provider" => "codex",
+      "model" => "fake/one",
+      "prompt" => @prompt,
+      "pollMinutes" => 60,
+      "command" => "",
+      "repositories" => ["acme/api"],
+      "activation" => "automatic",
+      "publishing" => if(auto, do: "automatic", else: "draft"),
+      "concurrency" => 1,
+      "reviewNewPushes" => true,
+      "readReviewMd" => false,
+      "reviewsPerAuthorPerDay" => 0,
+      "reviewsPerRepositoryPerDay" => @per_repository,
+      # The fake agents run here, unless every review needs a sandbox.
+      "reviewTrustedOnThisMachine" => not sandbox
+    }
+
+    Process.put(:cr_settings, settings)
+    {:ok, _} = HalC2.Plugins.handle("saveSettings", %{"id" => @id, "settings" => settings})
 
     HalC2.PullRequests.invalidate(%{})
     # The look the plugin started with is over, and one sees the repository saved.
     drain()
     {:ok, _} = HalC2.Plugins.handle("call", %{"id" => @id, "method" => "refresh", "input" => %{}})
     drain()
-    :sys.get_state(HalC2.Plugins)
+    # The plugin host is done with what it had in hand, however loaded the machine.
+    :sys.get_state(HalC2.Plugins, :infinity)
     take_messages()
     Process.put(:cr_pid, Process.whereis(@server))
   end
@@ -2870,6 +3049,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     # The fake Codex turns still open end, and their processes with them.
     File.write(Path.join(System.get_env("FAKE_CODEX_GATE"), "answer"), "")
     take_messages()
+    # What went wrong after the last step's check.
+    Process.put(:cr_problems, []) |> Enum.reverse()
   end
 
   defp permissions do
@@ -2962,7 +3143,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         %{
           "args" => ["api graphql"],
           "repository" => "acme/api",
-          "pulls" => Enum.map(@keys, &pr_entry(world, &1))
+          "pulls" => Enum.map(@keys -- Process.get(:cr_closed), &pr_entry(world, &1))
         }
       ] ++
         details ++
@@ -3062,7 +3243,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       "author" => %{"login" => "octocat"},
       "headRefName" => "feature/#{number}",
       "baseRefName" => "main",
-      "state" => "OPEN",
+      "state" => if(key in Process.get(:cr_closed), do: "CLOSED", else: "OPEN"),
       "isDraft" => false,
       "createdAt" => "2026-09-01T00:00:00Z",
       "updatedAt" => @updated[key],

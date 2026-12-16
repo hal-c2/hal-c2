@@ -161,6 +161,10 @@ defmodule HalC2.TurnsProofTest do
         "reads whether a run's status is one the model's runs are under way in; it changes no run",
       "HalC2.Orchestration.TurnWriter.stop_requested?/1" =>
         "reads whether a stop was recorded for a starting run; such a run ends interrupted before its prompt goes out, as one stopped before `started` does; it changes no run",
+      "HalC2.Orchestration.thread_deleted?/1" =>
+        "reads whether a thread was deleted, which ended its runs; no runtime starts for one (#612); it changes no run",
+      "HalC2.Orchestration.TurnWriter.run_ended?/1" =>
+        "reads whether a starting run already ended (its thread was deleted, #612); such a run sends no prompt, as `started` refuses an ended run; it changes no run",
       "HalC2.Orchestration.session_call/2" =>
         "answers a call into a session that stopped mid-call as a lookup that found none would; it changes no run",
       "HalC2.Orchestration.TurnWriter.run_clock/3" =>

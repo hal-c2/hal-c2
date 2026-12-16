@@ -56,6 +56,20 @@ Rectangle {
                 text: conversation.header ? conversation.header.right.text : ""
             }
         }
+        // The header of a plugin's thread, built by the host (`Shell.state.pluginExtras`).
+        Item {
+            objectName: "pluginHeader"
+            flexDirection: "column"
+            flexShrink: 0
+        }
+        Text {
+            objectName: "pluginHeaderProblem"
+            visible: Shell.state.pluginExtras.header !== null
+            flexShrink: 0
+            text: Shell.state.pluginExtras.header ?? ""
+            color: Theme.colors.error
+            wrapMode: "word"
+        }
         Text {
             objectName: "contextWindow"
             visible: conversation.timeline.context !== null && !conversation.draft

@@ -180,6 +180,8 @@ export interface TuiSidebarStateInput {
   /** The sidebar's width in cells (the list pane's by default). */
   readonly width?: number;
   readonly palette?: Palette;
+  /** The mark a running plugin gives a thread it started, shown before its title. */
+  readonly markOf?: (thread: TuiThreadShell) => string | null;
 }
 
 function sidebarStatus(thread: TuiThreadShell): ShellSidebarThreadStatus {
@@ -246,6 +248,7 @@ function rowLines(
   innerWidth: number,
   nowMs: number,
   palette: Palette,
+  markOf: (thread: TuiThreadShell) => string | null,
 ): StyledText[] {
   if (row.kind === "section") {
     const fg = row.section === "snoozed" || selected ? palette.accent : palette.dim;
@@ -272,13 +275,16 @@ function rowLines(
   const time = relativeTime(row.timestamp, nowMs);
   const marker = chunk(selected ? "▌ " : "  ", { fg: palette.accent });
   const dot = chunk(status.glyph, { fg: ansi(status.color) });
+  const mark = markOf(row.thread);
+  const markText = mark === null ? "" : `[${mark}] `;
   if (row.section !== "active") {
-    const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1);
+    const titleBudget = Math.max(1, innerWidth - 4 - time.length - 1 - markText.length);
     return [
       styled(
         marker,
         dot,
-        chunk(` ${padClip(row.thread.title, titleBudget)}`, { fg: palette.text }),
+        chunk(` ${markText}`, { fg: palette.dim }),
+        chunk(padClip(row.thread.title, titleBudget), { fg: palette.text }),
         chunk(` ${time}`, { fg: palette.dim }),
       ),
     ];
@@ -288,7 +294,7 @@ function rowLines(
   const topTrailing = idle ? time : status.label;
   const projectBudget = Math.max(1, contentWidth - 5 - Bun.stringWidth(topTrailing));
   // Title and branch sit under the project name, two cells past the dot.
-  const textBudget = Math.max(1, contentWidth - 4);
+  const textBudget = Math.max(1, contentWidth - 4 - markText.length);
   return [
     styled(
       marker,
@@ -298,6 +304,7 @@ function rowLines(
     ),
     styled(
       chunk("    ", { fg: palette.text }),
+      chunk(markText, { fg: palette.dim }),
       chunk(padClip(row.thread.title, textBudget), { fg: palette.text, bold: true }),
     ),
     styled(
@@ -330,7 +337,7 @@ export function buildTuiSidebarState(input: TuiSidebarStateInput): TuiSidebarSta
       : selectionEquals(selection, row);
   const listed = input.rows.map((row): UnplacedRow => {
     const selected = isSelected(row);
-    const lines = rowLines(row, selected, innerWidth, nowMs, palette);
+    const lines = rowLines(row, selected, innerWidth, nowMs, palette, input.markOf ?? (() => null));
     switch (row.kind) {
       case "thread": {
         const thread = toSidebarThread(row, now, input.settlementSupported ?? true);

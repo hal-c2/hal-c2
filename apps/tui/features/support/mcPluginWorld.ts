@@ -281,3 +281,10 @@ export const question = (ctx: PluginWorld): string =>
 export function turnedOff(ctx: PluginWorld, id: string): void {
   Object.assign(plugin(ctx, id), { status: "disabled", permissions: [{ ...REQUEST_PERMISSION }] });
 }
+
+/** A shell that is up hears what the MC runs now, as the MC publishes it. */
+export async function republish(ctx: PluginWorld): Promise<void> {
+  if (!ctx.app) return;
+  mc(ctx).emitPlugins("");
+  await settle(ctx);
+}

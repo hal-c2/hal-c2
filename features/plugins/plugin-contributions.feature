@@ -136,32 +136,32 @@ Feature: What plugins add to the clients
 
   Rule: A plugin's threads look like what they are
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin thread shows the plugin's mark in the thread list
       Given "code-review" started a listed "review" thread
       When the thread list is shown
       Then the thread's row shows the mark "code-review" gives "review" threads
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin thread shows the plugin's header above the conversation
       Given "code-review" started a "review" thread
       When the user opens that thread
       Then the plugin's header for "review" threads is shown above the conversation
       And the header is given the thread it is shown for
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A thread the plugin keeps out of the list is not in the thread list
       Given "code-review" started a "review" thread that is not listed
       When the thread list is shown
       Then the thread is not in it
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A thread the plugin kept out of the list is listed once the plugin is not running
       Given "code-review" started a "review" thread that is not listed
       When "code-review" is disabled
       Then the thread is listed and opens as an ordinary thread
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin thread looks like any other thread when the plugin is not running
       Given "code-review" started a listed "review" thread
       When "code-review" is disabled
@@ -309,7 +309,7 @@ Feature: What plugins add to the clients
 
   Rule: A plugin fills the shell's named places
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A plugin adds a section to the sidebar
       Given "code-review" contributes to "sidebar.sections"
       When the thread list is shown

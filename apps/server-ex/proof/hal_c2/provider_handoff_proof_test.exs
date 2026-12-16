@@ -86,6 +86,8 @@ defmodule HalC2.ProviderHandoffProofTest do
         "the provider turn a run starts; resume and restart write it with the run",
       "HalC2.Orchestration.TurnWriter.stop_requested?/1" =>
         "whether a stop was recorded for a starting run; such a run ends before its prompt goes out, as a run that ended unstarted does (never-start)",
+      "HalC2.Orchestration.TurnWriter.run_ended?/1" =>
+        "whether a starting run already ended (its thread was deleted, #612); it sends no prompt, as a run that ended unstarted does (never-start)",
       "HalC2.Orchestration.TurnWriter.run_clock/3" =>
         "the startedAt a run is marked running with; a timestamp, not a state",
       "HalC2.Orchestration.TurnWriter.commit/2" => @items,

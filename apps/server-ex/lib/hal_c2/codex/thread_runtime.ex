@@ -214,7 +214,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, _ -> nil
   end
 
-  def start_link(thread_id),
+  # A deleted thread gets no runtime, not even one asked for just before the delete
+  # (#612): whatever asked for it gets `:noproc` (`ensure/1`).
+  def start_link(thread_id) do
+    if Orchestration.thread_deleted?(thread_id), do: :ignore, else: start_runtime(thread_id)
+  end
+
+  defp start_runtime(thread_id),
     do:
       GenServer.start_link(__MODULE__, thread_id,
         name: {:via, Registry, {HalC2.Codex.Registry, thread_id}}
@@ -225,6 +231,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     case DynamicSupervisor.start_child(HalC2.Plugins.sessions("codex"), {__MODULE__, thread_id}) do
       {:ok, pid} -> pid
       {:error, {:already_started, pid}} -> pid
+      :ignore -> exit({:noproc, {__MODULE__, :start_link, [thread_id]}})
     end
   end
 
@@ -1124,6 +1131,10 @@ defmodule HalC2.Codex.ThreadRuntime do
         finish(state, "interrupted", nil)
         %{state | turn: nil}
 
+      # The run ended while the thread opened: whatever ended it wrote its end.
+      {:error, :ended, state} ->
+        %{state | turn: nil}
+
       {:error, %{"message" => "Codex App Server process exited" <> _} = exit, state} ->
         Logger.warning("codex turn failed to start: the app-server exited\n#{exit["stderr"]}")
         finish(state, "failed", stopped_while_starting(exit))
@@ -1199,9 +1210,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
-  # A stop that came while the thread opened keeps the prompt from Codex (#1737).
+  # A stop that came while the thread opened keeps the prompt from Codex (#1737), and
+  # so does a run that ended meanwhile, as its thread's delete ends it (#612).
   defp unstopped(state, turn) do
-    if stop_requested?(%{state | turn: turn}), do: {:error, :stopped, state}, else: :ok
+    cond do
+      stop_requested?(%{state | turn: turn}) -> {:error, :stopped, state}
+      run_ended?(%{state | turn: turn}) -> {:error, :ended, state}
+      true -> :ok
+    end
   end
 
   # The run is Codex's turn `native_turn` from here.

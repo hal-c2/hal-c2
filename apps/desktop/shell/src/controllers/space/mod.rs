@@ -1139,10 +1139,9 @@ impl Space {
         };
         if same_page {
             if block_id.is_empty() {
-                if !self.reveal.block_id().is_empty() || self.reveal.pending() {
-                    self.reveal.clear();
-                    self.sync_singleton(engine);
-                }
+                // Every hit with no block ends the reveal, marked or not, so the page goes to its top.
+                self.reveal.end();
+                self.sync_singleton(engine);
                 return;
             }
             self.reveal.request(id, block_id);
@@ -1152,6 +1151,10 @@ impl Space {
                 .settle(&self.page_id, false, shown_has_copy, |b| {
                     blocks.index_of(b) >= 0
                 });
+            if !self.reveal.pending() && self.reveal.block_id().is_empty() {
+                // The block is gone: the same ending as a hit with no block.
+                self.reveal.end();
+            }
             self.sync_singleton(engine);
             return;
         }
