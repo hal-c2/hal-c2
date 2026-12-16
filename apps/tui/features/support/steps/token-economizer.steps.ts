@@ -195,6 +195,10 @@ step("the person forgets what the project learned there", async (ctx: PluginWorl
     ctx,
     "Import from earlier threads: running, read 2 of 5 thread(s); left out too old: 3",
   );
+  expect(plugin(ctx).calls).toContainEqual({
+    method: "microSkills.forget",
+    input: { projectId: "p1" },
+  });
 });
 
 step(
@@ -287,6 +291,10 @@ step("the page offers no way to drop or forget there", (ctx: PluginWorld) => {
 
 step("the person repairs the file and reads it again from the page", async (ctx: PluginWorld) => {
   await pick(ctx, "Read again");
+  expect(plugin(ctx).calls).toContainEqual({
+    method: "microSkills",
+    input: { projectId: "p1" },
+  });
 });
 
 // --- Tool pruning ---------------------------------------------------------------------------------

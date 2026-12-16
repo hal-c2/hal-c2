@@ -380,7 +380,10 @@ export function createTokenEconomizerFeature(kit: FeatureKit): Feature {
         }, refused)
         .finally(() => {
           busy--;
-          render(true);
+          // Choosing closed the picker so the result shows; but a person who has since
+          // opened something else is not given the page back over it.
+          const select = kit.state.get("select") as { open?: boolean; title?: string };
+          render(!(select?.open === true && !select.title?.startsWith(TITLE)));
         }),
     );
   };

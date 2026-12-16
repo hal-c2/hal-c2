@@ -3,7 +3,12 @@ import { describe, expect, it } from "bun:test";
 import type { FeatureKit } from "./kit.ts";
 import { createTokenEconomizerFeature, factEvidence, importLine } from "./tokenEconomizer.ts";
 
-type Menu = { title: string; index?: number; options: Array<{ label: string; value: string }> };
+type Menu = {
+  title: string;
+  index?: number;
+  options: Array<{ label: string; value: string }>;
+  onChoose?: (value: string) => void;
+};
 
 /** A kit whose plugin list and topics the test publishes, and whose picker it can read. */
 function setup() {
@@ -11,10 +16,19 @@ function setup() {
   let plugins: (list: unknown[]) => void = () => {};
   const topics = new Map<string, (value: unknown) => void>();
   let changed = 0;
+  const calls: Array<{ method: string; input: unknown }> = [];
+  // What the picker shows when something other than the page has been opened over it.
+  let elsewhere: string | null = null;
+  // Held calls: a write action stays in flight until the test lets it settle.
+  let hold: Promise<void> | null = null;
+  const projects: unknown[] = [];
   const kit = {
     client: {
-      mcCall: async (_rpc: string, payload: { method: string }) =>
-        payload.method === "microSkills" ? { mode: "envfacts", projects: [] } : {},
+      mcCall: async (_rpc: string, payload: { method: string; input: unknown }) => {
+        calls.push({ method: payload.method, input: payload.input });
+        if (hold && /^(toolPrune(Apply|Restore)|microSkills\.)/.test(payload.method)) await hold;
+        return payload.method === "microSkills" ? { mode: "envfacts", projects } : {};
+      },
       subscribePlugins: (onPlugins: (list: unknown[]) => void) => ((plugins = onPlugins), () => {}),
       subscribePluginTopic: (_id: string, name: string, onValue: (value: unknown) => void) => {
         topics.set(name, onValue);
@@ -25,6 +39,7 @@ function setup() {
     store: { getState: () => ({ shell: { projects: [{ id: "p1", title: "Shop" }] } }) },
     state: {
       get: () => {
+        if (elsewhere !== null) return { open: true, title: elsewhere };
         const last = menus.at(-1);
         return last ? { open: true, title: last.title, index: 2 } : { open: false };
       },
@@ -41,6 +56,14 @@ function setup() {
     topics,
     plugins: (list: unknown[]) => plugins(list),
     changed: () => changed,
+    calls,
+    projects,
+    open: (title: string) => (elsewhere = title),
+    hold: () => {
+      let release: () => void = () => {};
+      hold = new Promise<void>((resolve) => (release = resolve));
+      return release;
+    },
   };
 }
 
@@ -103,5 +126,101 @@ describe("the page's words", () => {
     ).toBe(
       "Import from earlier threads: done, read 3 of 4 thread(s), 9 turns learned from; left out old: 1",
     );
+  });
+});
+
+const PRUNE = {
+  projectId: "p1",
+  provider: "claudeAgent",
+  off: ["CronCreate"],
+  proposed: ["WebFetch"],
+  tools: {
+    CronCreate: { state: "off" },
+    WebFetch: { state: "proposed" },
+    Grep: { state: "kept" },
+  },
+};
+const target = { projectId: "p1", provider: "claudeAgent" };
+
+/** Open the page on one project's tool pruning, as the person does, and return the picker. */
+async function onPrune() {
+  const world = setup();
+  world.feature.dispatch("tokenEconomizer.open", undefined);
+  await settle();
+  world.topics.get("toolPrune")!({ mode: "auto", projects: [PRUNE] });
+  world.menus.at(-1)!.onChoose!("prune:p1:claudeAgent");
+  await settle();
+  world.calls.length = 0;
+  return world;
+}
+const choose = (world: Awaited<ReturnType<typeof onPrune>>, value: string) =>
+  world.menus.at(-1)!.onChoose!(value);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe("the page's write actions reach the plugin", () => {
+  it("applies the proposal", async () => {
+    const world = await onPrune();
+    choose(world, "applyAll");
+    await settle();
+    expect(world.calls).toEqual([{ method: "toolPruneApply", input: target }]);
+  });
+
+  it("gives all tools back", async () => {
+    const world = await onPrune();
+    choose(world, "restoreAll");
+    await settle();
+    expect(world.calls).toEqual([{ method: "toolPruneRestore", input: target }]);
+  });
+
+  it("turns one tool off, or gives one back, by its state", async () => {
+    const world = await onPrune();
+    choose(world, "tool:WebFetch");
+    choose(world, "tool:CronCreate");
+    choose(world, "tool:Grep");
+    await settle();
+    expect(world.calls).toEqual([
+      { method: "toolPruneApply", input: { ...target, tools: ["WebFetch"] } },
+      { method: "toolPruneRestore", input: { ...target, tools: ["CronCreate"] } },
+      { method: "toolPruneApply", input: { ...target, tools: ["Grep"] } },
+    ]);
+  });
+
+  it("restores a dropped micro-skill", async () => {
+    const world = setup();
+    world.projects.push({ projectId: "p1", skills: [], dropped: ["f1"] });
+    world.feature.dispatch("tokenEconomizer.open", undefined);
+    await settle();
+    world.menus.at(-1)!.onChoose!("skills:p1");
+    await settle();
+    world.calls.length = 0;
+    world.menus.at(-1)!.onChoose!("dropped:f1");
+    await settle();
+    expect(world.calls).toEqual([
+      { method: "microSkills.restore", input: { projectId: "p1", id: "f1" } },
+    ]);
+  });
+});
+
+describe("an action settling after the person moved on", () => {
+  it("does not pop the page back over what they opened", async () => {
+    const world = await onPrune();
+    const release = world.hold();
+    choose(world, "applyAll");
+    world.open("Switch model");
+    const drawn = world.menus.length;
+    release();
+    await settle();
+    expect(world.menus.length).toBe(drawn);
+  });
+
+  it("shows the page again when nothing else was opened", async () => {
+    const world = await onPrune();
+    const release = world.hold();
+    choose(world, "applyAll");
+    const drawn = world.menus.length;
+    release();
+    await settle();
+    expect(world.menus.length).toBe(drawn + 1);
+    expect(world.menus.at(-1)!.title).toContain("TokenEconomizer");
   });
 });
