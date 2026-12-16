@@ -1054,7 +1054,7 @@ defmodule HalC2.PullRequests.GitHub do
               "reading without the merge-queue fields from now on"
           )
 
-          :persistent_term.put({__MODULE__, :merge_queue, ctx.host}, false)
+          HalC2.PersistentTerm.put({__MODULE__, :merge_queue, ctx.host}, false)
           summaries_chunk(ctx, chunk, false)
         else
           error

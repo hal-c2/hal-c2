@@ -703,7 +703,7 @@ defmodule HalC2.Attachments do
     now = System.os_time(:second)
 
     if now - :persistent_term.get({__MODULE__, :swept}, 0) > 900 do
-      :persistent_term.put({__MODULE__, :swept}, now)
+      HalC2.PersistentTerm.put({__MODULE__, :swept}, now)
 
       for file <- Path.wildcard(Path.join(dir(), "pending-*")),
           {:ok, %File.Stat{mtime: mtime}} <- [File.stat(file, time: :posix)],
@@ -1387,7 +1387,7 @@ defmodule HalC2.Attachments do
         path = Path.join([HalC2.Paths.data_dir(), "secrets", "asset-signing-key"])
 
         with {:ok, key} <- read_or_create_key(path) do
-          :persistent_term.put({__MODULE__, :secret}, key)
+          HalC2.PersistentTerm.put({__MODULE__, :secret}, key)
           {:ok, key}
         end
 

@@ -172,7 +172,7 @@ defmodule HalC2.Space.PageAgent do
   """
   def boot do
     token = HalC2.Environment.uuid4()
-    :persistent_term.put({__MODULE__, :boot}, token)
+    HalC2.PersistentTerm.put({__MODULE__, :boot}, token)
     token
   end
 

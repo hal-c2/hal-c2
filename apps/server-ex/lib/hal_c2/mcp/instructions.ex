@@ -61,7 +61,7 @@ defmodule HalC2.Mcp.Instructions do
     case :persistent_term.get({__MODULE__, :orchestration}, nil) do
       nil ->
         text = File.read!(Application.app_dir(:hal_c2, "priv/mcp_instructions.md"))
-        :persistent_term.put({__MODULE__, :orchestration}, text)
+        HalC2.PersistentTerm.put({__MODULE__, :orchestration}, text)
         text
 
       text ->
