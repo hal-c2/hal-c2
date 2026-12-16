@@ -16,7 +16,7 @@ export const mc = (ctx: World): FakeSettingsMc => (ctx.fake ?? useClient(ctx)).s
 export const sectionState = (ctx: World) =>
   ctx.host!.state.get("settingsSection") as TuiSettingsSectionState;
 
-/** Another machine this MC is linked to, as `hal-c2.environmentLinks` lists it. */
+/** Another machine in this MC's cluster; `syncMembers` lists it as a member. */
 export interface FakeLink {
   readonly id: string;
   label: string;
@@ -24,11 +24,9 @@ export interface FakeLink {
   serverVersion: string;
   capabilities: Record<string, unknown>;
   host?: string;
-  /** What the link's pairing grants on that machine (everything unless narrowed). */
-  scopes?: string[];
 }
 
-/** What the scenario's MC holds besides its settings calls: its projects and its links. */
+/** What the scenario's MC holds besides its settings calls: its projects and the other machines of its cluster. */
 export interface SettingsFixture {
   /** Project ids are their titles ("api"); empty leaves the fake client's default shell. */
   readonly projects: string[];
@@ -71,7 +69,7 @@ export interface SettingsWorld extends World {
   settingsFixture?: SettingsFixture;
 }
 
-/** The scenario's projects and links; the links answer `hal-c2.environmentLinks`. */
+/** The scenario's projects and other machines (`links`, listed as cluster members). */
 export function fixture(ctx: SettingsWorld): SettingsFixture {
   if (ctx.settingsFixture) return ctx.settingsFixture;
   const created: SettingsFixture = {
@@ -94,30 +92,21 @@ export function fixture(ctx: SettingsWorld): SettingsFixture {
     document.writes.push(payload.settings);
     return { version: document.version };
   });
-  mc(ctx).on("hal-c2.environmentLinks", () =>
-    created.links.map((link) => ({
-      environment: {
-        environmentId: link.id,
-        label: link.label,
-        serverVersion: link.serverVersion,
-        capabilities: link.capabilities,
-        ...(link.host ? { host: link.host } : {}),
-      },
-      origin: `http://${link.id}.example:3773`,
-      online: link.online,
-      scopes: link.scopes ?? [
-        "orchestration:read",
-        "orchestration:operate",
-        "access:write",
-        "terminal:operate",
-      ],
-      ...(link.online ? {} : { problem: "unreachable" }),
-    })),
-  );
   return created;
 }
 
-/** Link another machine to the MC (connected unless said otherwise). */
+/** Show the fixture's other machines as the MC's cluster members. */
+export function syncMembers(ctx: SettingsWorld): void {
+  (ctx.fake ?? useClient(ctx)).cluster.members = fixture(ctx).links.map((link) => ({
+    id: link.id,
+    label: link.label,
+    addresses: [`${link.id}.example:47730`],
+    version: link.serverVersion,
+    connected: link.online,
+  }));
+}
+
+/** Add another machine to the MC's cluster (connected unless said otherwise). */
 export function linkMachine(ctx: SettingsWorld, label: string, online = true): FakeLink {
   const links = fixture(ctx).links;
   let link = links.find((known) => known.label === label);
@@ -132,6 +121,7 @@ export function linkMachine(ctx: SettingsWorld, label: string, online = true): F
     links.push(link);
   }
   link.online = online;
+  syncMembers(ctx);
   return link;
 }
 
@@ -154,6 +144,7 @@ const fixtureProject = (title: string) => ({
 export async function connected(ctx: SettingsWorld): Promise<void> {
   if (ctx.app) return;
   const fake = ctx.fake ?? useClient(ctx);
+  if (ctx.settingsFixture) syncMembers(ctx);
   const projects = ctx.settingsFixture?.projects ?? [];
   const local = ctx.settingsFixture?.local;
   if (local) {

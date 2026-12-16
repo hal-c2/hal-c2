@@ -17,7 +17,7 @@ import {
   type McPluginWorld,
 } from "../mcPluginWorld.ts";
 import { mc } from "../settingsWorld.ts";
-import { boot, findObject, pressKey, settle, snapshot } from "../world.ts";
+import { boot, findObject, pressKey, settle, snapshot, useClient } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 
 const PLUGIN = "code-review";
@@ -69,7 +69,7 @@ async function withReviewsPage(ctx: PartsWorld): Promise<void> {
   }
 }
 
-/** Link a second environment; it runs `code-review` at `version`. */
+/** A second machine joins the cluster; it runs `code-review` at `version`. */
 function linkSecond(ctx: PartsWorld, version: string): FakePlugin {
   const current = state(ctx);
   // The plugin is the same one: it adds its page on both.
@@ -77,12 +77,11 @@ function linkSecond(ctx: PartsWorld, version: string): FakePlugin {
   const second = fakePlugin(PLUGIN, { version, revision: `r-${version}` });
   addPage(second, "Reviews");
   current.environments.push({ ...SECOND, online: true, list: [second] });
-  mc(ctx).on("hal-c2.environmentLinks", () =>
-    current.environments.map((environment) => ({
-      environment: { environmentId: environment.id, label: environment.label },
-      online: environment.online,
-    })),
-  );
+  (ctx.fake ?? useClient(ctx)).cluster.members.push({
+    ...SECOND,
+    addresses: ["work:47730"],
+    connected: true,
+  });
   return second;
 }
 
