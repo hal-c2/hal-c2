@@ -93,6 +93,30 @@ Item {
             event.accepted = false;
     }
 
+    // Below this width the thread details and a right-panel tab are not both
+    // open: the thread would be left under its minimum, with the composer
+    // under a sheet. Opening one puts the other away.
+    readonly property int oneSideColumnBelow: 1400
+    readonly property bool oneSideColumn: width < oneSideColumnBelow
+
+    Connections {
+        target: detailsView
+
+        function onVisibleChanged() {
+            if (detailsView.visible && layout.oneSideColumn && panelView.open)
+                Shell.dispatch("rightPanel.toggle");
+        }
+    }
+
+    Connections {
+        target: panelView
+
+        function onOpenChanged() {
+            if (panelView.open && layout.oneSideColumn && detailsView.visible)
+                Shell.dispatch("threadPanel.toggle");
+        }
+    }
+
     // Local QML extensions can customize one brick without copying the layout.
     property alias sidebar: sidebarView
     property alias composer: threadArea.composer

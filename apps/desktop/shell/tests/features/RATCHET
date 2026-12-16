@@ -1385,6 +1385,7 @@ navigation/landing.feature: Opening the app lands on a new thread in the most re
 navigation/landing.feature: The first project added lands on its draft
 navigation/landing.feature: The open thread going away lands on a new thread
 navigation/landing.feature: With no projects the window stays home
+navigation/layout.feature: A header too narrow for its toggles folds the thread details into its menu
 navigation/layout.feature: A hidden right panel does no work
 navigation/layout.feature: A hidden sidebar stays hidden after a restart
 navigation/layout.feature: A hidden sidebar stays hidden in a narrow window
@@ -1404,7 +1405,9 @@ navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
 navigation/layout.feature: Off macOS the sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: Opening and closing the right panel
+navigation/layout.feature: Opening the right panel puts the thread details away in a window under 1400 pixels
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
+navigation/layout.feature: Opening the thread details puts the right panel's tab away in a window under 1400 pixels
 navigation/layout.feature: Resetting the sidebar width
 navigation/layout.feature: Resizing the right panel
 navigation/layout.feature: Resizing the sidebar is remembered

@@ -793,6 +793,9 @@ navigation/layout.feature:The header opens the thread's workspace in the preferr
 navigation/layout.feature:The header prefers the host's default editor until the user picks another
 navigation/layout.feature:The header offers no editor when the environment has none
 navigation/layout.feature:The thread's git actions are in the header
+navigation/layout.feature:A header too narrow for its toggles folds*
+navigation/layout.feature:Opening the thread details puts the right panel*
+navigation/layout.feature:Opening the right panel puts the thread details*
 navigation/appearance.feature:Panels open and close immediately by default
 navigation/header.feature
 navigation/landing.feature

@@ -58,6 +58,9 @@ enum Fit {
     Width,
     NoLabels,
     NoIcons,
+    /// A phone's header, with the thread details and panel toggles on and the
+    /// window buttons at the window's corner.
+    Phone,
 }
 
 #[derive(Default)]
@@ -69,6 +72,9 @@ struct Actions {
     open: String,
     pills: bool,
     project: bool,
+    /// How far the strip's last item runs past the room the layout keeps
+    /// clear of the window buttons (0 or less: not at all).
+    overrun: f64,
     overflow: Vec<String>,
 }
 
@@ -121,6 +127,29 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
                 .ceil()
                 - 1.0,
         ),
+        Fit::Phone => {
+            // 412 pixels less the sidebar's rail; the buttons cover 108 of
+            // its right end.
+            header.write(
+                world,
+                strip,
+                "trailingInset",
+                ljos::prelude::Value::from(108.0),
+            )?;
+            header.write(
+                world,
+                strip,
+                "panelToggle",
+                ljos::prelude::Value::from(false),
+            )?;
+            header.write(
+                world,
+                strip,
+                "detailsToggle",
+                ljos::prelude::Value::from(false),
+            )?;
+            Some(412.0 - 48.0)
+        }
     };
     if let Some(w) = set_width {
         header.write(world, strip, "width", ljos::prelude::Value::from(w))?;
@@ -130,6 +159,22 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
     let open = header.item(world, "openEditorButton")?;
     let pills = header.flag(world, run, "visible") && header.flag(world, open, "visible");
     let project = header.flag(world, header.item(world, "projectLabel")?, "visible");
+    // The last item the strip shows, against the room it keeps for itself.
+    let mut overrun = f64::MIN;
+    let room_end = header.read(world, strip, "room").as_number().unwrap_or(0.0);
+    for name in [
+        "panelToggle",
+        "threadDetailsToggle",
+        "terminalToggle",
+        "gitActions",
+    ] {
+        let item = header.item(world, name)?;
+        if header.flag(world, item, "visible") {
+            let end = header.read(world, item, "x").as_number().unwrap_or(0.0)
+                + header.read(world, item, "width").as_number().unwrap_or(0.0);
+            overrun = overrun.max(end - room_end);
+        }
+    }
     let run_text = header
         .find_under(world, run, "splitAction")?
         .map_or(String::new(), |item| header.text_of(world, item, "text"));
@@ -170,6 +215,7 @@ fn lay_out_actions(world: &mut World) -> Outcome<Actions> {
         open: open_text,
         pills,
         project,
+        overrun,
         overflow,
     })
 }
@@ -283,6 +329,54 @@ pub fn register(steps: &mut Steps) {
                 describe(&actions)
             );
             Ok(())
+        },
+    );
+    steps.step(
+        "the header is as wide as a 412 pixel window leaves it",
+        |world, _, _| {
+            world.part::<HeaderFit>().0 = Fit::Phone;
+            Ok(())
+        },
+    );
+    steps.step(
+        "nothing in the header runs under the window buttons",
+        |world, _, _| {
+            let actions = lay_out_actions(world)?;
+            expect!(
+                actions.overrun <= 0.5,
+                "the header's last item runs {} px past its room; {}",
+                actions.overrun,
+                describe(&actions)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the header's {Q} menu offers the thread details"),
+        |world, _, _| {
+            let actions = lay_out_actions(world)?;
+            expect!(
+                actions.overflow.iter().any(|e| e == "Show thread details"),
+                "{}",
+                describe(&actions)
+            );
+            Ok(())
+        },
+    );
+    // The built-in layout, which keeps the thread details and a right-panel
+    // tab from both being open below 1400 pixels.
+    steps.step(
+        "the user's shell is the built-in layout in a (\\d+) pixel window",
+        |world, c, _| {
+            let width: f64 = c[0].parse().unwrap_or(1280.0);
+            super::terminal::ensure_project(world)?;
+            let qml = format!(
+                "import QtQuick\nimport HalC2.Bricks\n\
+                 ShellWindow {{ id: root; width: {width}; height: 800; \
+                 DefaultLayout {{ anchors.fill: parent; window: root }} }}\n"
+            );
+            Brick::show(world, &qml, width, 800.0)?;
+            world.sync()
         },
     );
     steps.step("the header is narrow", |world, _, _| {
