@@ -234,11 +234,15 @@ defmodule HalC2.Steps.Settings.ResourceTelemetry do
     trace = Enum.find(entries, &(&1["component"] == "server-trace"))
     provider = Enum.find(entries, &(&1["component"] == "provider-event-log"))
 
-    assert %{"operation" => "append", "count" => 2, "logicalReadBytes" => 0} = trace
+    # Every record appended to the trace file: the two spans written above, and whatever
+    # else the MC traced meanwhile (the monitor's own socket upgrade is an HTTP request).
+    records = HalC2.Traces.path() |> File.read!() |> String.split("\n", trim: true)
+    assert Enum.count(records, &(JSON.decode!(&1)["name"] == "monitor.test")) == 2
+    count = length(records)
+    assert %{"operation" => "append", "count" => ^count, "logicalReadBytes" => 0} = trace
     assert %{"operation" => "native.append", "count" => 1} = provider
 
-    trace_file = File.stat!(HalC2.Traces.path()).size
-    assert trace["logicalWriteBytes"] == trace_file
+    assert trace["logicalWriteBytes"] == File.stat!(HalC2.Traces.path()).size
     assert provider["logicalWriteBytes"] == File.stat!(HalC2.ProviderLog.path("thread-1")).size
 
     # The most written first.
