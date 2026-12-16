@@ -36,16 +36,6 @@ interface Snapshot {
   readonly problem?: string | null;
 }
 
-const LOCAL: Machine = {
-  id: "local",
-  label: "This machine",
-  local: true,
-  online: true,
-  version: null,
-  capabilities: null,
-  host: null,
-};
-
 const runTitle = (run: Run) =>
   run.title ||
   (run.action === "prioritise"
@@ -330,9 +320,16 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
   const open = () => {
     void kit.track(
       kit.machines.read().then(
-        (machines) => {
-          if (machines.length <= 1) {
-            openQueue(machines[0] ?? LOCAL, false);
+        (all) => {
+          // Only machines that run the plugin; an offline one cannot say, so it stays and
+          // says it is offline when picked.
+          const machines = all.filter((machine) => !machine.online || runsOn.has(machine.id));
+          if (!machines.some((machine) => runsOn.has(machine.id))) {
+            kit.status("No machine runs the issue tracker plugin.", "error");
+            return;
+          }
+          if (all.length <= 1) {
+            openQueue(machines[0]!, false);
             return;
           }
           kit.menu({
@@ -359,26 +356,56 @@ export function createIssueTrackerFeature(kit: FeatureKit): Feature {
     );
   };
 
-  // The plugin is optional: its command exists while this MC runs it, and goes when it
-  // stops or is removed (`plugins` follows the MC's own list).
-  let running = false;
-  const stop = kit.client.subscribePlugins((plugins) => {
-    const now = plugins.some(
-      (plugin) => plugin.id === "issue-tracker" && plugin.enabled && plugin.status === "running",
-    );
-    if (now === running) return;
-    running = now;
+  // The plugin is optional, and each machine of the cluster runs its own plugins: the command
+  // exists while any reachable machine runs it, and goes when none does. Machines are followed
+  // as the plugin tabs follow them (`machines.follow`), each with its own plugins list.
+  const runsOn = new Set<string>();
+  const watching = new Map<string, () => void>();
+  let anyRuns = false;
+  const refresh = () => {
+    const now = runsOn.size > 0;
+    if (now === anyRuns) return;
+    anyRuns = now;
     kit.commandsChanged();
-  });
+  };
+  const followMachines = (machines: ReadonlyArray<Machine>) => {
+    for (const [id, unwatch] of watching) {
+      if (machines.some((machine) => machine.id === id)) continue;
+      unwatch();
+      watching.delete(id);
+      runsOn.delete(id);
+    }
+    for (const machine of machines) {
+      if (watching.has(machine.id)) continue;
+      watching.set(
+        machine.id,
+        kit.client.subscribePlugins((plugins) => {
+          const runs = plugins.some(
+            (plugin) =>
+              plugin.id === "issue-tracker" && plugin.enabled && plugin.status === "running",
+          );
+          if (runs) runsOn.add(machine.id);
+          else runsOn.delete(machine.id);
+          refresh();
+        }, environmentOf(machine)),
+      );
+    }
+    refresh();
+  };
+  const stop = kit.machines.follow(followMachines);
+  // Following delivers the list already known; this read delivers it if it is new.
+  void kit.track(kit.machines.read().catch(() => undefined));
 
   return {
     dispose: () => {
       stop();
+      for (const unwatch of watching.values()) unwatch();
+      watching.clear();
       for (const unwatch of following.values()) unwatch();
       following.clear();
     },
     commands: () =>
-      !running
+      !anyRuns
         ? []
         : [
             {
