@@ -20,13 +20,22 @@ defmodule HalC2.PullRequests do
   require Logger
 
   alias HalC2.GitHub.Limits
-  alias HalC2.PullRequests.{Branches, Forgejo, GitHub, Held, Hosts, Refreshes, ViewedMarks}
+
+  alias HalC2.PullRequests.{
+    Branches,
+    Forgejo,
+    GitHub,
+    Held,
+    Hosts,
+    Identities,
+    Refreshes,
+    ViewedMarks
+  }
+
   alias HalC2.SourceControl.ChangeRequests
   alias HalC2.SourceControl.Cli
 
   @default_limit 99
-  @viewer_ttl 600_000
-  @viewers {__MODULE__, :viewers}
   @ssh_hosts {__MODULE__, :ssh_hosts}
   @github_hosts {__MODULE__, :github_hosts}
 
@@ -504,6 +513,8 @@ defmodule HalC2.PullRequests do
 
     case Hosts.list(project, %{state: state, query: input["query"], before: before}) do
       {:ok, %{items: items, more: more}} ->
+        if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, items)
+
         kept =
           for item <- items,
               state == "all" or item["state"] == state,
@@ -1062,6 +1073,7 @@ defmodule HalC2.PullRequests do
               {:ok, preview} ->
                 preview = preview_fields(preview, project)
                 Held.put_preview(key, preview, read_at, token)
+                if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
                 {:ok, preview}
 
               error ->
@@ -1557,7 +1569,7 @@ defmodule HalC2.PullRequests do
   """
   def invalidate(input) do
     if input["filesViewedOnly"] != true do
-      if input["reference"] == nil, do: :persistent_term.erase(@viewers)
+      if input["reference"] == nil, do: Identities.forget()
       if input["reference"] == nil, do: :persistent_term.erase(@ssh_hosts)
       if input["reference"] == nil, do: :persistent_term.erase(@github_hosts)
       forget(input["reference"])
@@ -2199,23 +2211,11 @@ defmodule HalC2.PullRequests do
   defp ctx(project, number),
     do: %{cwd: project.root, host: project.host, repository: project.repository, number: number}
 
-  # Who is signed in to the project's host, believed for ten minutes per credential:
-  # signing in as someone else is noticed at once.
+  # Who is signed in to the project's GitHub host (`HalC2.PullRequests.Identities`).
   defp identity(%{host: host, root: root}) do
-    now = System.monotonic_time(:millisecond)
-    held = :persistent_term.get(@viewers, %{})
-    key = {host, GitHub.credential_fingerprint(root, host)}
-
-    case held[key] do
-      {at, identity} when now - at < @viewer_ttl ->
-        {:ok, identity}
-
-      _ ->
-        with {:ok, identity} <- GitHub.viewer(root, host) do
-          HalC2.PersistentTerm.put(@viewers, Map.put(held, key, {now, identity}))
-          {:ok, identity}
-        end
-    end
+    Identities.believed("github", host, GitHub.credential_fingerprint(root, host), fn ->
+      GitHub.viewer(root, host)
+    end)
   end
 
   # --- plumbing -----------------------------------------------------------------------

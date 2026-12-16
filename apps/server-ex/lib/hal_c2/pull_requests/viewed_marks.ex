@@ -13,9 +13,11 @@ defmodule HalC2.PullRequests.ViewedMarks do
   `dismissed` (changed since it was viewed) once it has another. A mark with no version,
   or a file the host gives no version for now, reads as viewed: a host that cannot answer
   costs the marks their staleness, not the marks. Unmarking deletes the row, and a batch
-  of marks is written in one transaction, so all of it lands or none does.
+  of marks is written in one transaction, so all of it lands or none does. A merge
+  request's marks go once a listing or a preview shows it closed or merged.
   """
 
+  alias HalC2.PullRequests.Identities
   alias HalC2.SourceControl.Cli
   alias HalC2.Store
   require Logger
@@ -89,12 +91,50 @@ defmodule HalC2.PullRequests.ViewedMarks do
     end
   end
 
+  @doc """
+  Forgets every reader's marks in those of `items` (change requests of `project`, as a
+  listing or a preview gives them) that closed or merged: nobody reviews them again.
+  A record that cannot be reached keeps them for the next read that sees them.
+  """
+  def forget_finished(project, items) do
+    finished =
+      for %{"state" => state, "number" => n} <- items,
+          state in ~w(closed merged),
+          into: MapSet.new(),
+          do: n
+
+    if MapSet.size(finished) > 0 do
+      # Every key in the project's repository starts so, its number next.
+      repository = repository_prefix(project)
+      skip = byte_size(repository)
+
+      store(fn ->
+        forgotten =
+          for {key, _} <- Store.metas(Store.path(), repository),
+              {n, "," <> _} <- [Integer.parse(binary_part(key, skip, byte_size(key) - skip))],
+              n in finished,
+              do: {key, nil}
+
+        if forgotten == [], do: :ok, else: Store.change_metas(forgotten)
+      end)
+    end
+
+    :ok
+  end
+
   # The key prefix of one reader's marks in one change request. JSON closes its own
   # array, so no other scope's prefix starts another's key.
   defp prefix(project, number, viewer),
     do:
       "pullRequests.viewed " <>
         JSON.encode!([project.kind, project.host, project.repository, number, viewer])
+
+  # The key prefix of every mark in the project's repository: the scope's array up to its
+  # change request number.
+  defp repository_prefix(project) do
+    scope = JSON.encode!([project.kind, project.host, project.repository])
+    "pullRequests.viewed " <> binary_part(scope, 0, byte_size(scope) - 1) <> ","
+  end
 
   defp marks(prefix) do
     store(fn ->
@@ -122,12 +162,32 @@ defmodule HalC2.PullRequests.ViewedMarks do
     {:error, {:failed, @unreachable}}
   end
 
-  # The signed-in GitLab account, or `""` when the host does not name one.
+  # The signed-in GitLab account, or `""` when the host does not name one, believed for
+  # as long as `HalC2.PullRequests.Identities` holds it.
   defp viewer(project) do
-    case glab(project, ["api", "user"]) do
-      {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
-      {:ok, _} -> {:ok, ""}
-      error -> error
+    Identities.believed("gitlab", project.host, credential(project), fn ->
+      case glab(project, ["api", "user"]) do
+        {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
+        {:ok, _} -> {:ok, ""}
+        error -> error
+      end
+    end)
+  end
+
+  # A fingerprint of the token `glab` holds for the project's host, nil when it holds none.
+  defp credential(project) do
+    case Cli.run("glab", ["config", "get", "token", "--host", project.host],
+           cd: project.root,
+           timeout: @timeout
+         ) do
+      {:ok, out, _} ->
+        case String.trim(out) do
+          "" -> nil
+          token -> :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
+        end
+
+      _ ->
+        nil
     end
   end
 

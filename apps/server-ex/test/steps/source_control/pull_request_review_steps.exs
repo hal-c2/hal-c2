@@ -665,6 +665,73 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "GitLab was asked who is signed in once", context do
+    assert [_] = World.cli_calls(context, "api user")
+    context
+  end
+
+  step "a listing of the project's merge requests shows it {word}", %{args: [state]} = context do
+    gl = context.gitlab
+
+    row = %{
+      "iid" => gl.number,
+      "title" => "Cart totals",
+      "web_url" => "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+      "source_branch" => "feature/cart",
+      "target_branch" => "main",
+      "state" => %{"open" => "opened", "closed" => "closed", "merged" => "merged"}[state],
+      "author" => %{"username" => "tanuki"},
+      "created_at" => "2026-12-01T00:00:00Z",
+      "updated_at" => "2026-12-02T00:00:00Z"
+    }
+
+    context =
+      World.cli_rules(context, [
+        %{"cmd" => "glab", "args" => ["api projects/", "/merge_requests?"], "stdout" => [row]}
+      ])
+
+    {reply, context} =
+      World.call(context, "pullRequests.list", %{
+        "projectId" => gl.ref["projectId"],
+        "state" => "all"
+      })
+
+    assert {:ok, %{"entries" => [%{"number" => number, "state" => ^state}]}} = reply
+    assert number == gl.number
+    context
+  end
+
+  step "the merge request's preview shows it merged", context do
+    gl = context.gitlab
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "cmd" => "glab",
+          "args" => ["mr view #{gl.number}"],
+          "stdout" => %{
+            "iid" => gl.number,
+            "title" => "Cart totals",
+            "web_url" =>
+              "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+            "state" => "merged",
+            "author" => %{"username" => "tanuki"},
+            "created_at" => "2026-12-01T00:00:00Z"
+          }
+        }
+      ])
+
+    {reply, context} = World.call(context, "pullRequests.preview", gl.ref)
+    assert {:ok, %{"state" => "merged"}} = reply
+    context
+  end
+
+  step "the environment keeps no viewed marks for the merge request", context do
+    assert kept_marks() == %{}
+    assert gl_state(context, context.viewed_path) == nil
+    context
+  end
+
   # A record that refuses every change, which is what the user sees of one they cannot reach.
   step "the environment cannot reach its record of viewed files", context do
     World.put_app_env(:store_hook, {__MODULE__, :refuse_mark, [""]})
@@ -717,6 +784,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       head: 1,
       blobs: %{"src/cart.ts" => "blob-cart-1"},
       answered: true,
+      # Each scenario's tokens are its own: who is signed in is believed per credential
+      # across scenarios of one run.
+      salt: System.unique_integer([:positive]),
       ref: %{
         "projectId" => World.project(context, repository).id,
         "repository" => repository,
@@ -742,6 +812,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
     World.cli_rules(context, [
       %{"cmd" => "glab", "args" => ["api user"], "stdout" => user},
+      %{
+        "cmd" => "glab",
+        "args" => ["config get token"],
+        "stdout" => "glpat-#{gl.user || "nobody"}-#{gl.salt}\n"
+      },
       %{
         "cmd" => "glab",
         "args" => ["api projects/", "/merge_requests/#{gl.number}"],

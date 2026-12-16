@@ -392,6 +392,14 @@ Feature: Reviewing a pull request
     When the user opens merge request 5 again
     Then "src/cart.ts" reads as viewed
 
+  # Who is signed in is believed for ten minutes per credential, as on GitHub.
+  @mc
+  Scenario: GitLab is asked who the reader is once for a run of reads
+    Given the user marked "src/cart.ts" viewed in a GitLab merge request
+    When the user opens merge request 5 again
+    Then "src/cart.ts" reads as viewed
+    And GitLab was asked who is signed in once
+
   @mc
   Scenario: Unmarking a file kept in the environment forgets it
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
@@ -425,6 +433,31 @@ Feature: Reviewing a pull request
     Given the user marks "a.ts", "b.ts" and "c.ts" viewed together in a GitLab merge request
     When the environment fails to store the mark for "c.ts"
     Then none of the three files read as viewed
+
+  # GitLab keeps none of the marks, so the environment forgets a merge request's marks once
+  # nobody reviews it again, or its record would only grow.
+  @mc
+  Scenario Outline: Viewed marks kept in the environment go when the merge request is <state>
+    Given the user marked "src/cart.ts" viewed in a GitLab merge request
+    When a listing of the project's merge requests shows it <state>
+    Then the environment keeps no viewed marks for the merge request
+
+    Examples:
+      | state  |
+      | merged |
+      | closed |
+
+  @mc
+  Scenario: Viewed marks kept in the environment go when a preview shows the merge request merged
+    Given the user marked "src/cart.ts" viewed in a GitLab merge request
+    When the merge request's preview shows it merged
+    Then the environment keeps no viewed marks for the merge request
+
+  @mc
+  Scenario: Viewed marks of an open merge request stay when it is listed
+    Given the user marked "src/cart.ts" viewed in a GitLab merge request
+    When a listing of the project's merge requests shows it open
+    Then "src/cart.ts" reads as viewed
 
   # Upstream #14954: GitHub can store the first marks of a batch that fails, and the clients kept
   # showing those files unviewed; the marks are read again after the failure.
