@@ -237,5 +237,28 @@ ScrollView {
                 onMouseDown: Shell.dispatch("composer.queue.resume")
             }
         }
+
+        // A stopped turn offers its way back in (^X r, the palette).
+        Item {
+            id: stopped
+            objectName: "stopped"
+            readonly property var card: scroller.timeline.stopped
+            visible: card !== null
+            flexDirection: "row"
+            flexShrink: 0
+            height: 1
+            marginBottom: 1
+            overflow: "hidden"
+
+            Text { flexShrink: 1; text: stopped.card ? stopped.card.text : "" }
+            Text { flexShrink: 0; text: "  " }
+            Text {
+                objectName: "runResume"
+                flexShrink: 0
+                text: stopped.card ? stopped.card.hint : ""
+                color: Theme.colors.dim
+                onMouseDown: Shell.dispatch("composer.run.resume")
+            }
+        }
     }
 }

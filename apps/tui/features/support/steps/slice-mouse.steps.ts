@@ -82,6 +82,8 @@ const KEY: Record<string, string> = {
   "space.select": "space.next",
   "terminal.scroll": "terminal.scroll.lineUp",
   "composer.queue.resume": "leader.run.q",
+  "composer.forceStop": "leader.run.x",
+  "composer.run.resume": "leader.run.r",
   "agents.parent": "agents.parent",
 };
 /** A palette entry: a command that dispatches this action is defined. */

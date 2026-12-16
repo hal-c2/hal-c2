@@ -27,7 +27,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   alias HalC2.Codex.{GeneratedImages, Goals}
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded}
+  alias HalC2.Orchestration.{AppliedModel, Entities, TurnWatch, Unrecorded, UserFacingErrors}
   alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess.Durable
 
@@ -55,7 +55,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
-  @leftover_running "The previous turn is still running. Wait for it to finish."
+  @leftover_running UserFacingErrors.turn_failure(:previous_turn_active)
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -371,6 +371,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         _ -> nil
       end
 
+    state = abandoned_leftover(state)
+
     state = %{
       state
       | turn: turn,
@@ -474,24 +476,28 @@ defmodule HalC2.Codex.ThreadRuntime do
     # Stopping a goal's turn pauses the goal first: Codex would start the next one.
     state = pause_goal(state)
 
-    Connection.call(state.conn, "turn/interrupt", %{
-      "threadId" => state.native_thread_id,
-      "turnId" => turn_id
-    })
+    # Asked, not awaited: an app-server that does not answer (frozen, throttled by the
+    # kernel) must not hold this runtime or the thread's later actions behind the stop
+    # (upstream #27252). Its turn keeps running until Codex ends it; the MC says the
+    # stop went unanswered and offers Force stop (`HalC2.Orchestration.stop_unanswered/2`).
+    Connection.ask(
+      state.conn,
+      "turn/interrupt",
+      %{"threadId" => state.native_thread_id, "turnId" => turn_id},
+      {:interrupt_answered, turn_id}
+    )
 
     # The turn's subagents stop with it, each on its own native thread.
     for {thread, entry} <- Map.get(state, :subagents, %{}),
         not entry.done and entry[:turn_id] != nil do
-      Connection.call(state.conn, "turn/interrupt", %{
-        "threadId" => thread,
-        "turnId" => entry.turn_id
-      })
+      Connection.ask(
+        state.conn,
+        "turn/interrupt",
+        %{"threadId" => thread, "turnId" => entry.turn_id},
+        :subagent_interrupt_answered
+      )
     end
 
-    # A turn Codex does not end within the deadline is settled as interrupted
-    # here; what it sends for the turn afterwards is not the thread's.
-    deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
-    Process.send_after(self(), {:interrupt_deadline, turn_id}, deadline)
     {:reply, :ok, %{state | interrupting: turn_id, stopped: true}}
   end
 
@@ -644,11 +650,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_info({:json_rpc, conn, _message}, %{conn: current} = state) when conn != current,
     do: {:noreply, state}
 
-  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state) do
-    params = params || %{}
-    if method == "thread/tokenUsage/updated", do: spent(state, params)
-    {:noreply, notification(method, params, state)}
-  end
+  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state),
+    do: {:noreply, notified(method, params || %{}, state)}
 
   # A turn held for a left-over one (`stop_leftover/1`) has not started: what Codex asks
   # meanwhile is the left-over turn's, and is answered as between turns.
@@ -871,6 +874,19 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_info({:interrupt_deadline, _turn_id}, state), do: {:noreply, state}
 
+  # Codex answered the stop of `turn_id`: a turn it does not end within the deadline
+  # is settled as interrupted here; what it sends for the turn afterwards is not the
+  # thread's. Only an answered stop gets the deadline, so a turn the agent may still be
+  # running is not marked stopped.
+  def handle_info(
+        {:json_rpc, _conn, {:reply, {:interrupt_answered, turn_id}, _reply}},
+        %{interrupting: turn_id, turn: %{native_turn_id: turn_id}} = state
+      ) do
+    deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
+    Process.send_after(self(), {:interrupt_deadline, turn_id}, deadline)
+    {:noreply, state}
+  end
+
   # Codex did not end the left-over turn in time: the turn held for it fails, and the
   # left-over turn is stopped again before the next one.
   def handle_info({:leftover_deadline, hold}, %{leftover: %{hold: hold} = leftover} = state) do
@@ -911,6 +927,19 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: finish_subagents(state, "failed")
 
     {:noreply, state |> end_background("failed") |> GeneratedImages.forget()}
+  end
+
+  # A turn stuck in a provider retry past its window stops as the user's Stop does, and
+  # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
+  def handle_info({:retry_deadline, token}, state) do
+    case retry_deadline(state, token) do
+      {:stop, state} ->
+        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:noreply, state}
+
+      state ->
+        {:noreply, state}
+    end
   end
 
   def handle_info(:flush, state),
@@ -1126,9 +1155,11 @@ defmodule HalC2.Codex.ThreadRuntime do
     turn_begun(begin_turn(state, state.turn))
   rescue
     error in HalC2.Streams.Unrecorded ->
+      Logger.error("the store refused run #{state.turn.ids.run}'s start: #{error.message}")
+
       TurnWatch.unrecorded(state.thread_id, state.turn.ids.run, %{
         at: Entities.now(),
-        failure: "The turn could not be saved: #{error.message}",
+        failure: UserFacingErrors.turn_failure(:database),
         provider_turn: nil,
         leftover: leftover
       })
@@ -1197,7 +1228,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{
+            "status" => "running",
+            "startedAt" => run_clock(stream, ids.run, at)
+          })
         ),
         Orchestration.upsert(
           stream,
@@ -1816,9 +1850,18 @@ defmodule HalC2.Codex.ThreadRuntime do
         end
 
       true ->
-        {:error, reason, state}
+        {:error, step_failure(:resume_thread, reason), state}
     end
   end
+
+  # A step of starting a turn that Codex refused, for `TurnWriter.start_failure/2`; an
+  # exited app-server stays what it is.
+  defp step_failure(_step, :closed), do: :closed
+
+  defp step_failure(_step, %{"message" => "Codex App Server process exited" <> _} = exit),
+    do: exit
+
+  defp step_failure(step, reason), do: {step, reason}
 
   defp active_writer?(%{"code" => -32600, "message" => message}) when is_binary(message),
     do: String.contains?(message, "already has an active writer")
@@ -2031,7 +2074,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         end
 
       {:error, reason} ->
-        {:error, reason, state}
+        {:error, step_failure(:turn_start, reason), state}
     end
   end
 
@@ -2812,6 +2855,10 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: "interrupted",
         else: status
 
+    # A turn that failed as it was stopped (a usage limit Codex reported before it
+    # acknowledged the stop) failed: the stop does not overwrite the failure (upstream #35948).
+    status = if status == "interrupted" and state.failure, do: "failed", else: status
+
     {state, failure} =
       cond do
         state.failure ->
@@ -2831,6 +2878,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp notification(_method, _params, state), do: state
+
+  # A notification whose params are not the shape its method has is reported once, by
+  # its method and what was wrong with it, and skipped: the turn goes on, rather than
+  # the runtime crashing on it and the run failing for a reason that hides it
+  # (upstream #23650).
+  defp notified(method, params, state) do
+    if method == "thread/tokenUsage/updated", do: spent(state, params)
+    notification(method, params, state)
+  rescue
+    error in [ArgumentError, BadMapError, FunctionClauseError, KeyError, Protocol.UndefinedError] ->
+      Logger.error(
+        "codex sent an invalid #{inspect(method)} notification: #{Exception.format_banner(:error, error, __STACKTRACE__)}"
+      )
+
+      state
+  end
 
   # Whether a notification is of the turn under way, as the notification clauses that drop
   # the others have it: none is between turns or a goal's turns, nor another turn's item.
@@ -3011,7 +3074,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       ]
     end)
 
-    state
+    retrying(state, native)
   end
 
   # A turn an earlier stop left running (`state.leftover`) is stopped before the
@@ -3051,6 +3114,25 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp stop_leftover(state), do: %{state | leftover: nil}
+
+  # A turn still running here when the next starts lost its run without this runtime
+  # ending it (cancelled, rolled back): Codex may go on with it, so it is left over and
+  # stopped first, as a stop that missed its deadline leaves one (upstream #34639).
+  defp abandoned_leftover(%{turn: %{native_turn_id: native} = turn, leftover: nil} = state)
+       when is_binary(native) do
+    leftover = %{
+      turn: native,
+      thread: state.native_thread_id,
+      provider_turn: turn.ids[:provider_turn]
+    }
+
+    if is_binary(leftover.provider_turn),
+      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
+
+    %{state | leftover: leftover}
+  end
+
+  defp abandoned_leftover(state), do: state
 
   defp held?(state), do: match?(%{turn: %{}, leftover: %{hold: _}}, state)
 
@@ -3300,7 +3382,10 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "run",
           ids.run,
-          &Map.merge(&1, %{"status" => "running", "startedAt" => at})
+          &Map.merge(&1, %{
+            "status" => "running",
+            "startedAt" => run_clock(stream, ids.run, at)
+          })
         ),
         Orchestration.upsert(
           stream,

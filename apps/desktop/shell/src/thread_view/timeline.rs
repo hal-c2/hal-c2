@@ -69,7 +69,13 @@ pub const KINDS: [&str; 10] = [
 /// of the runs from its floor on. The rest are held whole.
 const WINDOWED: [&str; 2] = ["turn-item", "message"];
 /// Turn items the composer's turn state reads (requests).
-const TURN_ITEMS: [&str; 2] = ["approval_request", "user_input_request"];
+const TURN_ITEMS: [&str; 4] = [
+    "approval_request",
+    "user_input_request",
+    // A Stop in progress (thread_notice's run_stop::present).
+    "run_interrupt_request",
+    "run_interrupt_result",
+];
 /// Turn item fields that move, regroup or refold rows. Anything else
 /// (text, output, status) only redraws the row showing the item.
 const STRUCTURAL: [&str; 6] = [
@@ -287,7 +293,7 @@ pub enum Out {
     WorkingChanged,
     PhoneChanged,
     /// After a snapshot, or events that touched runs, requests, plans or
-    /// the request and user message items: what `entities()` gives the
+    /// the request, stop and user message items: what `entities()` gives the
     /// composer.
     TurnChanged,
     /// After a snapshot, or events that touched checkpoints.

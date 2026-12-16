@@ -33,7 +33,7 @@
 #   composer.increaseEffort, composer.decreaseEffort,
 #   composer.mode, composer.workspace, composer.previousWorktree, composer.branch, chat.new,
 #   chat.newLocal, editor.openFavorite, modelPicker.toggle, modelPicker.previousProvider,
-#   modelPicker.nextProvider, modelPicker.jump.1-9, thread.stop, thread.steerQueuedMessage,
+#   modelPicker.nextProvider, modelPicker.jump.1-9, thread.stop, thread.forceStop, thread.steerQueuedMessage,
 #   thread.editQueuedMessage, thread.previous, thread.next, thread.copyReference,
 #   thread.settle, thread.pin, thread.undo, thread.jump.1-9, script.<id>.run,
 #   stage.moveTab, stage.toggleFocus, stage.nextPane, stage.dismiss, stage.layout.* (desktop only)
@@ -761,3 +761,48 @@ Feature: Keybindings
       Given the window is narrow and the sidebar is closed
       When the user presses Mod+2 or Mod+Shift+]
       Then the app switches to the corresponding thread in the sidebar's order
+
+  # mc/orchestration/runs.feature offers Force stop once the agent leaves the user's Stop
+  # unanswered. Every way in to it acts only then, on the run that Stop went to. It kills the
+  # agent's processes, so the desktop gives it no default key; the terminal's is ^X x and its
+  # palette's "Force stop" (runs.feature's TUI steps).
+  Rule: Force stop is reached from the keys and the menus
+
+    Background:
+      Given an MC with a project "demo" rooted at a git repository
+      And thread "t1" exists in "demo" with provider "codex"
+
+    @desktop
+    Scenario: The Force stop command runs only while the agent leaves a Stop unanswered
+      Given "t1" has a running turn whose provider does not answer
+      And "thread.forceStop" has no shortcut
+      When the user binds "thread.forceStop" to mod+alt+.
+      And the user presses Stop
+      And the user presses mod+alt+.
+      Then "t1" is not force stopped
+      When the agent leaves the Stop of "t1" unanswered
+      And the user presses mod+alt+.
+      Then the run of "t1" its Stop went to is force stopped
+
+    @desktop
+    Scenario: The Thread menu and the command palette offer Force stop only while the agent leaves a Stop unanswered
+      Given "t1" has a running turn whose provider does not answer
+      When the user presses Stop
+      Then the menu bar's "thread.forceStop" cannot be chosen
+      And the command palette does not list "Thread: Force Stop"
+      When the agent leaves the Stop of "t1" unanswered
+      Then the menu bar's "thread.forceStop" can be chosen
+      When the user runs "Thread: Force Stop" from the palette
+      Then the run of "t1" its Stop went to is force stopped
+
+    @desktop @mobile
+    Scenario: The thread's own menu offers Force stop only while the agent leaves a Stop unanswered
+      Given "t1" has a running turn whose provider does not answer
+      When the user presses Stop
+      And the user opens the header's title menu at 40, 40
+      Then the menu does not offer "force-stop"
+      When the agent leaves the Stop of "t1" unanswered
+      And the user opens the header's title menu at 40, 40
+      Then the menu offers "force-stop"
+      When the user chooses "force-stop" from the menu
+      Then the run of "t1" its Stop went to is force stopped

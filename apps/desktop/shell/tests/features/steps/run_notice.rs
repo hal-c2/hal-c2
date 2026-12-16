@@ -33,7 +33,7 @@ struct ProviderShown {
     entry: Json,
 }
 
-fn thread_view(world: &mut World) -> Outcome<Brick> {
+pub(super) fn thread_view(world: &mut World) -> Outcome<Brick> {
     if world.part::<brick::Shown>().0.is_none() {
         Brick::show(
             world,
@@ -73,7 +73,7 @@ fn notice(world: &World) -> Json {
     world.state("threadNotice")
 }
 
-fn seen(world: &World) -> String {
+pub(super) fn seen(world: &World) -> String {
     format!(
         "threadNotice is {}; threadError is {}",
         show(&world.state("threadNotice")),
@@ -147,7 +147,7 @@ fn running_task(world: &World, description: &str) -> bool {
         })
 }
 
-fn notice_says(world: &mut World, title: &str) -> Outcome<ObjectId> {
+pub(super) fn notice_says(world: &mut World, title: &str) -> Outcome<ObjectId> {
     let view = thread_view(world)?;
     let wanted = title.to_owned();
     world.wait_for_with(

@@ -179,6 +179,7 @@ impl Composer {
             | "composer.stash"
             | "composer.stash.restore"
             | "composer.interrupt"
+            | "composer.resume"
             | "composer.attach"
             | "composer.plan.implement"
             | "composer.model.favorite.toggle" => Some(true),

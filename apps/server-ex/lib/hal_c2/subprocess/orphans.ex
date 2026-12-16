@@ -803,6 +803,46 @@ defmodule HalC2.Subprocess.Orphans do
       do: Logger.warning("killed #{length(killed)} programs an earlier MC left running")
   end
 
+  @doc """
+  Kills program `os_pid`, which this MC runs, as a boot kills one an earlier MC left
+  (`reap_record/2`): its process group with SIGKILL, then what carries its mark. For
+  the user's Force stop (`HalC2.Subprocess.kill_thread/2`). `:killed`, `:gone`, or
+  `:kept` for one that could not be proven gone.
+  """
+  # Reads only a record file `record/6` wrote under `dir/0`, named from an integer OS pid.
+  # sobelow_skip ["Traversal.FileModule"]
+  def kill_program(os_pid) when is_integer(os_pid) and os_pid > 1 do
+    record =
+      with [path | _] <- Path.wildcard(Path.join(dir(), "#{os_pid}-*.json")),
+           {:ok, text} <- File.read(path),
+           {:ok, %{"started" => started} = record} <- JSON.decode(text) do
+        {path, started, record["mark"]}
+      else
+        _ -> nil
+      end
+
+    case {process_result(os_pid), record} do
+      {{:ok, {_state, started, group}}, {path, started, mark}} ->
+        kill(path, os_pid, started, group == os_pid, mark)
+
+      # Not recorded (tracking off): the program and its group, nothing it marked.
+      {{:ok, {_state, started, group}}, _} ->
+        send_kill(os_pid, started, group == os_pid)
+        if await_left(os_pid, started), do: :killed, else: :kept
+
+      {:unknown, _} ->
+        :kept
+
+      {_gone, {path, started, mark}} ->
+        sweep(path, :any, mark, started)
+
+      {_gone, nil} ->
+        :gone
+    end
+  end
+
+  def kill_program(_os_pid), do: :gone
+
   @doc false
   # `-KILL`, not `-s KILL`: the one-dash form is the one both GNU and BSD `kill`
   # take as separate argv entries, with `--` before a negative (group) pid.
