@@ -775,9 +775,9 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
-  step "the setup fails when the limit stops git", context do
-    {snapshot, context} = World.await_setup(context, &(&1["phase"] != "running"))
-    assert snapshot["phase"] == "failed", inspect(snapshot)
+  step "it fails when the limit stops git", context do
+    assert {:error, _message, %{"detail" => detail}} = context.reply
+    assert detail =~ "timed out after 300 ms"
     context
   end
 
@@ -785,7 +785,10 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
        %{args: [title]} = context do
     root = World.project(context, title).root
     assert [_root_only] = String.split(World.git!(root, ~w(worktree list)), "\n")
-    refute World.git!(root, ~w(branch --list)) =~ "hal-c2"
+    branches = World.git!(root, ~w(branch --list))
+    # A launched thread's branch, or the one the user named by hand.
+    refute branches =~ "hal-c2"
+    refute branches =~ "feature/big"
     context
   end
 
