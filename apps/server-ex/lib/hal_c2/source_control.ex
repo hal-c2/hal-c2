@@ -672,8 +672,11 @@ defmodule HalC2.SourceControl do
     error -> {:error, Exception.message(error)}
   end
 
+  # A tool's output can be bytes that are not text (a binary for another processor that
+  # `/bin/sh` reads back), and what it said goes over the socket as a string.
   defp first_line(text) do
     text
+    |> String.replace_invalid()
     |> String.split(~r/\r?\n/)
     |> Enum.map(&String.trim/1)
     |> Enum.find(&(&1 != ""))
