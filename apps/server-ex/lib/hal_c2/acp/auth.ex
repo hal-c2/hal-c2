@@ -97,6 +97,20 @@ defmodule HalC2.Acp.Auth do
     end
   end
 
+  @doc """
+  The saved login an instance signs in with (`HalC2.ProviderAuth.login_key/1`): the
+  agent keeps its own, so every instance of one agent shares it.
+  """
+  def login_key(instance) do
+    case HalC2.Acp.driver(instance) do
+      "acpRegistry" ->
+        {"provider", "acp:" <> (HalC2.Settings.instance_setting(instance, "agentId") || instance)}
+
+      driver ->
+        {"provider", "acp:" <> driver}
+    end
+  end
+
   @doc "Signs the instance out through its agent, stopping its sessions (`HalC2.ProviderAuth`)."
   def logout(instance, _session) do
     case HalC2.Acp.Sessions.logout(%{"instanceId" => instance}) do

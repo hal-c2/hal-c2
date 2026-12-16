@@ -339,7 +339,8 @@ defmodule HalC2.Steps.Orchestration.ComposerContext do
     |> send_with(thread, "Look", [attachment])
   end
 
-  step ~r/^the provider receives it (?<as>.+)$/, %{args: [as]} = context do
+  step ~r/^the provider receives it (?<as>as an image and as a saved file path|only as a saved file path)$/,
+       %{args: [as]} = context do
     %{"type" => type, "name" => name} = context.attached
     assert context.received == "Look\n\n" <> saved_at(context, type, name)
 

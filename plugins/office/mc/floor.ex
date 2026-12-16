@@ -295,14 +295,11 @@ defmodule HalC2Plugins.Office.Floor do
   defp driver(floor, _id, _provider), do: floor
 
   # A talk an item is: a task delegated with `delegate_task`, a message sent with
-  # `hal_c2_thread_send`, once the call completed. Only the last 4,000 characters of an
-  # input and of a result are heard (`HalC2.Orchestration.TurnWriter.observed_item/1`),
-  # and a longer one is no JSON. Whom and what a long input was about are then read from
-  # the result, when that was short enough to be heard whole; a hand-off with both long
-  # relies on the talk of its worker's row.
+  # `hal_c2_thread_send`, once the call completed. A long input is heard with its long
+  # values cut to their start (`HalC2.Orchestration.TurnWriter.observed_item/1`), so whom
+  # and what it was about are still read from it.
   defp talk(%{"status" => "completed", "threadId" => from} = event, now) do
     input = decoded(event["input"])
-    result = decoded(event["output"])
 
     case tool(event["tool"]) do
       "delegate_task" ->
@@ -312,13 +309,13 @@ defmodule HalC2Plugins.Office.Floor do
             "from" => from,
             "to" => child,
             "kind" => "delegate",
-            "text" => line(input["title"]) || line(result["title"]) || line(input["task"]),
+            "text" => line(input["title"]) || line(input["task"]),
             "at" => iso(now)
           }
         end
 
       "hal_c2_thread_send" ->
-        with to when is_binary(to) and to != "" <- input["threadId"] || result["threadId"] do
+        with to when is_binary(to) and to != "" <- input["threadId"] do
           %{
             "id" => "message:#{from}:#{event["itemId"] || event["ordinal"]}",
             "from" => from,

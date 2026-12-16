@@ -216,13 +216,9 @@ defmodule HalC2.PullRequests.Sync do
         _ ->
           carried = MapSet.new(carried)
 
-          # A thread whose stored links are malformed syncs only the links its row
-          # carries: its row counts the unreadable ones as omitted.
-          all =
-            case HalC2.PullRequests.fetch_all_links(row) do
-              {:ok, all} -> all
-              :error -> []
-            end
+          # A thread whose stored links are malformed syncs the ones it can read: its
+          # row counts the unreadable ones as omitted.
+          {_, all} = HalC2.PullRequests.fetch_all_links(row)
 
           links =
             for link <- Links.visible(all),

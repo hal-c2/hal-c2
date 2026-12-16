@@ -186,7 +186,7 @@ defmodule HalC2.Web do
               token
           end
 
-        :persistent_term.put({__MODULE__, :token}, token)
+        HalC2.PersistentTerm.put({__MODULE__, :token}, token)
         token
 
       token ->

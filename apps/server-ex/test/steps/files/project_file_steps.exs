@@ -18,6 +18,22 @@ defmodule HalC2.Steps.Files.ProjectFile do
     context |> submodules() |> commit_hal_c2_json(JSON.encode!(%{"worktreeSubmodules" => mode}))
   end
 
+  step "the checkout's hal-c2.json has comments and asks for {string} submodules and names {string} as its icon",
+       %{args: [mode, icon]} = context do
+    text = """
+    // shared defaults /* not a block */
+    {
+      /* how deep submodules go, http://example.com/*/
+      "worktreeSubmodules": #{JSON.encode!(mode)},
+      "iconPath": #{JSON.encode!(icon)}, // the mark
+    }
+    """
+
+    context = context |> submodules() |> commit_hal_c2_json(text)
+    write(World.project(context).root, icon, ~s(<svg xmlns="http://www.w3.org/2000/svg"/>\n))
+    context
+  end
+
   step "the checkout's hal-c2.json is not valid JSON", context do
     context |> submodules() |> commit_hal_c2_json("{\"worktreeSubmodules\": ")
   end

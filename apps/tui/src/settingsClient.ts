@@ -10,6 +10,7 @@
 import {
   type AuthAccessStreamEvent,
   type OpenShellOperationState,
+  type PluginEntry,
   type ResourceTelemetrySnapshot,
   type ScheduledTask,
   type ServerProvider,
@@ -112,6 +113,21 @@ export interface TuiSettingsClient {
     environmentId?: string,
   ) => () => void;
   /**
+   * A machine's plugins (`environmentId` as for `subscribeStoreSpace`): the whole
+   * list now, then again on every change.
+   */
+  readonly subscribePlugins: (
+    onPlugins: (plugins: ReadonlyArray<PluginEntry>) => void,
+    environmentId?: string,
+  ) => () => void;
+  /** What plugin `id` on a machine last published on `topic` (null before it has), then each new value. */
+  readonly subscribePluginTopic: (
+    id: string,
+    topic: string,
+    onValue: (value: unknown) => void,
+    environmentId?: string,
+  ) => () => void;
+  /**
    * Puts this client on a page of a Space until the returned function is called, and
    * says who else is on it: at once, on every change, and anew after a reconnection.
    * An MC that cannot say makes that nobody, and is asked again each second.
@@ -133,6 +149,38 @@ export function makeTuiSettingsClient(
       runtime.runFork(Fiber.interrupt(fiber));
     };
   };
+  // What `follow` streams from a machine (this one when omitted, else a cluster member
+  // over this socket), anew from its first answer after each reconnection; a machine
+  // the cluster does not serve sends nothing.
+  const onMachine = <A>(
+    environmentId: string | undefined,
+    follow: (session: RpcSession) => Stream.Stream<A>,
+  ): Stream.Stream<A, never, EnvironmentSupervisor> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const supervisor = yield* EnvironmentSupervisor;
+        const here = supervisor.target.environmentId;
+        const target = environmentId ?? here;
+        return SubscriptionRef.changes(supervisor.session).pipe(
+          Stream.switchMap(
+            Option.match({
+              onNone: () => Stream.empty,
+              onSome: (session: RpcSession) =>
+                Stream.unwrap(
+                  (target === here
+                    ? Effect.succeed(session)
+                    : (session.forEnvironment?.(target) ??
+                      Effect.fail(new Error("Not in this cluster.")))
+                  ).pipe(
+                    Effect.map(follow),
+                    Effect.orElseSucceed(() => Stream.empty),
+                  ),
+                ),
+            }),
+          ),
+        );
+      }),
+    );
   return {
     mcCall: <T>(method: string, payload: unknown, environmentId?: string) =>
       runtime.runPromise(
@@ -268,43 +316,25 @@ export function makeTuiSettingsClient(
           Stream.tap((snapshot) => Effect.sync(() => onSnapshot(snapshot))),
         ),
       ),
-    subscribeStoreSpace: (onStatus, environmentId) => {
-      // The session of the machine asked about: this one, or a cluster member over its socket.
-      const sessionOf = (
-        session: RpcSession,
-        target: string,
-        here: string,
-      ): Effect.Effect<RpcSession, unknown> =>
-        target === here
-          ? Effect.succeed(session)
-          : (session.forEnvironment?.(target) ?? Effect.fail(new Error("Not in this cluster.")));
-      return drain(
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const supervisor = yield* EnvironmentSupervisor;
-            const here = supervisor.target.environmentId;
-            return SubscriptionRef.changes(supervisor.session).pipe(
-              // A new connection follows the store anew, from its first answer.
-              Stream.switchMap(
-                Option.match({
-                  onNone: () => Stream.empty,
-                  onSome: (session: RpcSession) =>
-                    Stream.unwrap(
-                      sessionOf(session, environmentId ?? here, here).pipe(
-                        Effect.map(
-                          (member): Stream.Stream<StoreSpaceStatus | null> =>
-                            member.subscribeStoreSpace?.() ?? Stream.empty,
-                        ),
-                        Effect.orElseSucceed(() => Stream.empty),
-                      ),
-                    ),
-                }),
-              ),
-            );
-          }),
-        ).pipe(Stream.tap((status) => Effect.sync(() => onStatus(status)))),
-      );
-    },
+    subscribeStoreSpace: (onStatus, environmentId) =>
+      drain(
+        onMachine(environmentId, (member) => member.subscribeStoreSpace?.() ?? Stream.empty).pipe(
+          Stream.tap((status) => Effect.sync(() => onStatus(status))),
+        ),
+      ),
+    subscribePlugins: (onPlugins, environmentId) =>
+      drain(
+        onMachine(environmentId, (member) => member.subscribePlugins?.() ?? Stream.empty).pipe(
+          Stream.tap((plugins) => Effect.sync(() => onPlugins(plugins))),
+        ),
+      ),
+    subscribePluginTopic: (id, topic, onValue, environmentId) =>
+      drain(
+        onMachine(
+          environmentId,
+          (member) => member.subscribePluginTopic?.(id, topic) ?? Stream.empty,
+        ).pipe(Stream.tap((value) => Effect.sync(() => onValue(value)))),
+      ),
     subscribeSpacePresence: (spaceId, pageId, onViewers) =>
       drain(
         subscribe(

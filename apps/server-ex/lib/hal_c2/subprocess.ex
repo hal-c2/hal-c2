@@ -43,6 +43,7 @@ defmodule HalC2.Subprocess do
 
   alias Exile.Process, as: Proc
   alias HalC2.Subprocess.Durable
+  alias HalC2.Subprocess.Orphans
   alias HalC2.Subprocess.Priority
   alias HalC2.Subprocess.Sandboxed
   alias HalC2.Subprocess.Scopes
@@ -60,6 +61,7 @@ defmodule HalC2.Subprocess do
           scope: String.t() | nil
         }
 
+  @threads HalC2.Subprocess.Threads
   @read_size 65_535
   # A stdout line longer than this is dropped, however it arrives: one
   # message Pi sends larger than 8 MiB never reaches its handler.
@@ -97,7 +99,71 @@ defmodule HalC2.Subprocess do
         start_durable(durable, cmd, with_scrubbed_env(opts))
 
       true ->
-        start_owned(cmd, opts)
+        with {:ok, sub} <- start_owned(cmd, opts) do
+          cond do
+            is_binary(durable) -> owned_by(durable, sub)
+            HalC2.Plugins.Run.session_root(self()) -> owned_by(:program, sub)
+            true -> :ok
+          end
+
+          {:ok, sub}
+        end
+    end
+  end
+
+  # The owner (this process) lists the program under its thread until it goes; a
+  # provider plugin's runtime (`programs_under/1`) lists one that names none as `:program`.
+  defp owned_by(thread_id, sub) do
+    Registry.register(@threads, thread_id, %{pid: os_pid(sub), scope: sub.scope})
+  rescue
+    # An MC upgraded in place, where the registry has not started yet.
+    ArgumentError -> :ok
+  end
+
+  @doc """
+  Kills every program started for `thread_id` (its `:durable` option) with SIGKILL, with
+  its process group, what carries its mark and its scope (`Orphans.kill_program/1`):
+  the user's Force stop. SIGKILL reaches a program the kernel stopped or throttles,
+  where a closed stdin or SIGTERM waits for it to run again. `programs` are the owned
+  ones `programs/1` listed before their owners were stopped.
+  """
+  def kill_thread(thread_id, programs \\ nil) do
+    for %{pid: pid, scope: scope} <- programs || programs(thread_id) do
+      if scope, do: Scopes.stop(scope, :kill)
+      if is_integer(pid), do: Orphans.kill_program(pid)
+    end
+
+    Durable.kill_thread(thread_id)
+  end
+
+  @doc "The programs this MC owns for `thread_id`, as `%{pid, scope}`."
+  def programs(thread_id) do
+    for {_owner, program} <- Registry.lookup(@threads, thread_id), do: program
+  rescue
+    ArgumentError -> []
+  end
+
+  @doc """
+  The programs this MC owns that `root` or a process it started runs (by their
+  `$ancestors` and `$callers`), as `%{pid, scope}`: a provider plugin's runtime, whose
+  programs need not name their thread, for Force stop (`kill_thread/2`).
+  """
+  def programs_under(root) when is_pid(root) do
+    for {owner, program} <-
+          Registry.select(@threads, [{{:_, :"$1", :"$2"}, [], [{{:"$1", :"$2"}}]}]),
+        owner == root or root in lineage(owner),
+        do: program
+  rescue
+    ArgumentError -> []
+  end
+
+  defp lineage(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dict} ->
+        List.wrap(dict[:"$ancestors"]) ++ List.wrap(dict[:"$callers"])
+
+      nil ->
+        []
     end
   end
 

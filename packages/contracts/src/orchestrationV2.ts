@@ -948,6 +948,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   streaming: Schema.Boolean,
   // In the running turn, and the provider can still refuse it.
   steer: Schema.optional(Schema.Literal("pending")),
+  // A Resume: the stopped run whose unsent request this message sends again.
+  resumedRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   delegatedCompletion: Schema.optional(
@@ -1299,6 +1301,10 @@ export const OrchestrationV2TurnItem = Schema.Union([
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     // Whether the stop holds the queue; absent on older items.
     holdQueue: Schema.optional(Schema.Boolean),
+    // When the MC gave up waiting for the agent to answer the stop (15 s): the run is
+    // still active, so clients say "Agent not responding to Stop" and offer Force stop
+    // (`run.force-stop`).
+    unresponsiveAt: Schema.optional(IsoDateTime),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2075,6 +2081,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     holdQueue: Schema.optional(Schema.Boolean),
+    unresponsiveAt: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2695,6 +2702,11 @@ export const OrchestrationV2Command = Schema.Union([
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
+    /**
+     * Resume a stopped run: the MC sends its request again when the provider never
+     * accepted it, and refuses with the reason otherwise. `text` is ignored.
+     */
+    manualContinuationOfRunId: Schema.optional(RunId),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
@@ -2757,6 +2769,17 @@ export const OrchestrationV2Command = Schema.Union([
     holdQueue: Schema.optional(Schema.Boolean),
     // The user's Stop: also stops the subagents still working on what the thread delegated.
     stopDelegated: Schema.optional(Schema.Boolean),
+  }),
+  /**
+   * The user's Force stop of a run the agent did not stop for: kills the thread's own
+   * agent and its processes and ends the run "Force stopped by user". A user command
+   * only; HAL-C2's agent tools never offer it.
+   */
+  Schema.Struct({
+    type: Schema.Literal("run.force-stop"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
   }),
   Schema.Struct({
     type: Schema.Literal("queued-message.promote-to-steer"),

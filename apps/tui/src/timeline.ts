@@ -205,7 +205,10 @@ function deriveTurnFolds(
   const folds = new Map<string, TurnFold>();
   for (const [turnId, group] of groups) {
     if (turnId === unsettled || group.hasStreaming) continue;
-    const hidden = group.items.filter((item) => item.message?.id !== group.terminalId);
+    // Why a turn failed stays in view after it settles; the rest of its work folds.
+    const hidden = group.items.filter(
+      (item) => item.message?.id !== group.terminalId && item.entry?.tone !== "error",
+    );
     if (hidden.length === 0) continue;
     const first = group.items[0];
     const last = group.items.at(-1);

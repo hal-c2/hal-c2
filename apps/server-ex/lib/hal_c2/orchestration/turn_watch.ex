@@ -66,6 +66,16 @@ defmodule HalC2.Orchestration.TurnWatch do
     :exit, _ -> :ok
   end
 
+  @doc """
+  The processes that drive running turns, as `{run_id, thread_id, pid}`: Force stop
+  finds the runtime of a provider plugin's turn here.
+  """
+  def drivers do
+    GenServer.call(__MODULE__, :drivers)
+  catch
+    :exit, _ -> []
+  end
+
   @doc "Run `run_id` ended; its process no longer drives it."
   def release(run_id), do: GenServer.cast(__MODULE__, {:release, run_id})
 
@@ -193,6 +203,11 @@ defmodule HalC2.Orchestration.TurnWatch do
     state = forget(state, run_id)
     {:reply, :ok, put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id})}
   end
+
+  def handle_call(:drivers, _from, state),
+    do:
+      {:reply, for({run_id, {_, pid, thread_id}} <- state.claims, do: {run_id, thread_id, pid}),
+       state}
 
   # A process that has exited no longer drives its run, though its `:DOWN` may still
   # be queued behind this call. A run whose end waits on the store is driven here.

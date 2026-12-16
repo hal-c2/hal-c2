@@ -3,6 +3,7 @@ defmodule HalC2.PullRequestSyncTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.{Entities, Settlement}
+  alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.PullRequests.{Discovery, Sync}
 
   @moduletag :tmp_dir
@@ -601,6 +602,95 @@ defmodule HalC2.PullRequestSyncTest do
     assert Process.alive?(pid)
   end
 
+  # hal-c2#2768: an unreadable record elsewhere left Sync an empty set of every link,
+  # so a left-out link was never synced again.
+  @tag :capture_log
+  test "a thread with an unreadable link still syncs the links its row leaves out", %{dir: dir} do
+    id = many_finished!("t-damaged-omitted")
+    unreadable = %{"host" => "github.com", "repository" => "acme/widgets", "number" => nil}
+    ExUnit.CaptureLog.capture_log(fn -> append_stored!(id, unreadable) end)
+
+    rules!(dir, [stack_rule(404), reopened_rule()])
+    pid = start_supervised!({Sync, interval: nil})
+    Sync.request(%{"repository" => "acme/widgets", "number" => 1})
+    _ = :sys.get_state(pid)
+    _ = :sys.get_state(pid)
+
+    assert %{"snapshot" => %{"state" => "open"}} =
+             Enum.find(pull_requests(id), &(&1["number"] == 1))
+
+    assert unreadable in thread(id)["pullRequests"]
+  end
+
+  # hal-c2#2768: a write through the readable links stored them alone, deleting the
+  # records it could not read.
+  @tag :capture_log
+  test "linking, syncing and unlinking keep the stored links they cannot read" do
+    id = thread!("t-keep")
+    {:ok, _} = link(id, 5, "manual")
+
+    unreadable = %{
+      "host" => "github.com",
+      "repository" => "acme/widgets",
+      "number" => nil,
+      "url" => "#{@url}8"
+    }
+
+    ExUnit.CaptureLog.capture_log(fn -> append_stored!(id, unreadable) end)
+
+    snapshot = %{"state" => "open", "title" => "PR 5", "syncedAt" => Entities.now()}
+    {:ok, _} = sync_link(id, 5, snapshot, nil)
+    assert [%{"snapshot" => ^snapshot}] = pull_requests(id)
+    assert unreadable in thread(id)["pullRequests"]
+
+    {:ok, _} = link(id, 6, "manual")
+    assert [5, 6] == Enum.map(pull_requests(id), & &1["number"])
+    assert unreadable in thread(id)["pullRequests"]
+
+    {:ok, _} = unlink(id, 6)
+    assert [5] == Enum.map(pull_requests(id), & &1["number"])
+    assert unreadable in thread(id)["pullRequests"]
+  end
+
+  # hal-c2#2768: a link stored with its number's digits was unreadable, and one such
+  # link on any thread made every linked-threads lookup fail.
+  @tag :capture_log
+  test "a link stored with its number as digits is found, and finds its thread" do
+    a = thread!("t-digits")
+    {:ok, _} = link(a, 5, "manual")
+    b = thread!("t-digits-other")
+    {:ok, _} = link(b, 7, "manual")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      append_stored!(b, digits_link("3", "manual"))
+      await_row(b, &(length(&1["pullRequests"]) + (&1["pullRequestsOmitted"] || 0) == 2))
+    end)
+
+    ref = &%{"host" => "github.com", "repository" => "acme/widgets", "number" => &1}
+    assert {:ok, %{"threads" => [%{"id" => ^a}]}} = HalC2.PullRequests.linked_threads(ref.(5))
+    assert {:ok, %{"threads" => [%{"id" => ^b}]}} = HalC2.PullRequests.linked_threads(ref.(3))
+  end
+
+  # hal-c2#2768: an unlinked stack layer stored with its number's digits lost the
+  # tombstone that keeps the MC from linking it back on its own.
+  @tag :capture_log
+  test "an unlinked stack layer stored with its number as digits stays unlinked" do
+    id = thread!("t-digits-dismissed")
+    {:ok, _} = link(id, 7, "manual")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      append_stored!(id, digits_link("12", "stack-dismissed"))
+    end)
+
+    {:ok, _} = link(id, 12, "stack")
+    assert [7, "12"] == Enum.map(pull_requests(id), & &1["number"])
+    assert [_] = Links.visible(pull_requests(id))
+
+    # A user still brings it back.
+    {:ok, _} = link(id, 12, "manual")
+    assert [_, _] = Links.visible(pull_requests(id))
+  end
+
   test "a left-out link whose stack the host could not read is read again by the next sweep",
        %{dir: dir} do
     id = many_finished!("t-retry")
@@ -872,9 +962,27 @@ defmodule HalC2.PullRequestSyncTest do
         "branchPullRequest" => found
       })
 
+  defp digits_link(digits, source),
+    do: %{
+      "host" => "github.com",
+      "repository" => "acme/widgets",
+      "number" => digits,
+      "url" => "#{@url}#{digits}",
+      "source" => source,
+      "linkedAt" => "2026-01-01T00:00:00.000Z"
+    }
+
+  # Appends `record` to the thread's stored links as is, as an older MC or import left it.
+  defp append_stored!(id, record) do
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, %{"s" => %{"pullRequests" => thread(id)["pullRequests"] ++ [record]}}}
+      ])
+  end
+
   defp current(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread(id), do: StreamState.get(current(id), "thread")[id]
-  defp pull_requests(id), do: HalC2.Projection.PullRequests.of(thread(id))
+  defp pull_requests(id), do: Links.of(thread(id))
 
   # Waits on the sidebar until the stream's row satisfies `fun`.
   defp await_row(id, fun) do

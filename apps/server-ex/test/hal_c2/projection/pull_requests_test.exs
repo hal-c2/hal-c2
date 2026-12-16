@@ -5,6 +5,8 @@ defmodule HalC2.Projection.PullRequestsTest do
 
   alias HalC2.Projection.PullRequests
 
+  @link %{"host" => "github.com", "repository" => "a/b", "number" => 1}
+
   describe "of/1 on a malformed record" do
     test "reads a value that is not a list as no links, and warns once per thread" do
       thread = %{"id" => "malformed-#{System.unique_integer([:positive])}", "pullRequests" => "x"}
@@ -18,16 +20,63 @@ defmodule HalC2.Projection.PullRequestsTest do
     test "leaves out a link that is not an object" do
       thread = %{
         "id" => "malformed-#{System.unique_integer([:positive])}",
-        "pullRequests" => [%{"url" => "u"}, "x", nil]
+        "pullRequests" => [@link, "x", nil]
       }
 
-      capture_log(fn -> assert PullRequests.of(thread) == [%{"url" => "u"}] end)
+      capture_log(fn -> assert PullRequests.of(thread) == [@link] end)
+    end
+
+    for field <- ~w(host repository number) do
+      test "leaves out a link without a #{field}, and does not crash its readers" do
+        broken = Map.delete(@link, unquote(field))
+        wrong_type = Map.put(@link, unquote(field), %{})
+
+        thread = %{
+          "id" => "malformed-#{System.unique_integer([:positive])}",
+          "pullRequests" => [broken, wrong_type, @link]
+        }
+
+        capture_log(fn -> assert PullRequests.of(thread) == [@link] end)
+        refute PullRequests.readable?(PullRequests.stored(thread))
+        assert {[@link], 2} = PullRequests.for_row(PullRequests.stored(thread))
+        assert %{"repository" => "a/b"} = PullRequests.normalize(hd(PullRequests.of(thread)))
+      end
+    end
+
+    test "a legacy linkedPullRequest without a repository is unreadable, not a crash" do
+      links = PullRequests.stored(%{"linkedPullRequest" => %{"url" => "u", "number" => 3}})
+      refute PullRequests.readable?(links)
     end
 
     test "stored/1 keeps the malformed value for readers that need every link" do
       refute PullRequests.readable?(PullRequests.stored(%{"pullRequests" => "x"}))
       assert PullRequests.readable?(PullRequests.stored(%{"pullRequests" => []}))
       assert PullRequests.readable?(PullRequests.stored(%{}))
+    end
+  end
+
+  describe "a link's number" do
+    test "reads as its decimal digits too, keyed as the integer" do
+      digits = %{@link | "number" => "1"}
+      assert PullRequests.link?(digits)
+      assert PullRequests.normalize(digits) == PullRequests.normalize(@link)
+      assert PullRequests.key(digits) == PullRequests.key(@link)
+
+      for number <- [nil, "x", "-1", "1.0", 1.5, %{}] do
+        refute PullRequests.link?(%{@link | "number" => number})
+      end
+    end
+  end
+
+  describe "store/2" do
+    test "keeps every stored object the writer could not read, after the writer's links" do
+      unreadable = %{@link | "number" => nil}
+      written = %{@link | "number" => 2}
+      thread = %{"pullRequests" => [unreadable, @link, "x"]}
+
+      assert PullRequests.store(thread, [written]) == [written, unreadable]
+      assert PullRequests.store(%{"pullRequests" => "x"}, [written]) == [written]
+      assert PullRequests.store(%{}, [written]) == [written]
     end
   end
 

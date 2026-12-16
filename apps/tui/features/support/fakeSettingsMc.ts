@@ -68,6 +68,24 @@ export interface FakeSettingsMc {
   readonly emitStoreSpace: (environmentId: string) => void;
   /** How many follow the stores right now, by machine ("" is this one). */
   readonly storeSpaceWatchers: () => ReadonlyArray<string>;
+  /**
+   * Each machine's plugins ("" is this machine's); null sends nothing (a machine that is
+   * offline). Change what it answers, then `emitPlugins`.
+   */
+  pluginsOf: (environmentId: string) => ReadonlyArray<unknown> | null;
+  /** Tell whoever follows a machine's plugins ("" is this one) what `pluginsOf` says now. */
+  readonly emitPlugins: (environmentId: string) => void;
+  /** What each machine's plugins last published, by `environment/id/topic`. */
+  readonly topics: Map<string, unknown>;
+  /** Publish `value` on a plugin's topic to whoever follows it. */
+  readonly emitPluginTopic: (
+    environmentId: string,
+    id: string,
+    topic: string,
+    value: unknown,
+  ) => void;
+  /** The topics followed right now, one `environment/id/topic` per follower. */
+  readonly topicWatchers: () => ReadonlyArray<string>;
   /** Serves `subscribeSpacePresence`: returns the leaving of the page. Unset, nobody else is on it. */
   presence:
     | ((
@@ -101,7 +119,29 @@ export function fakeSettingsMc(): FakeSettingsMc {
     readonly environmentId: string;
     readonly onStatus: (status: StoreSpaceStatus | null) => void;
   }>();
+  const pluginWatchers = new Set<{
+    readonly environmentId: string;
+    readonly onPlugins: (plugins: ReadonlyArray<any>) => void;
+  }>();
+  const topicWatchers = new Set<{
+    readonly key: string;
+    readonly onValue: (value: unknown) => void;
+  }>();
   const fake: FakeSettingsMc = {
+    pluginsOf: () => null,
+    emitPlugins: (environmentId) => {
+      const list = fake.pluginsOf(environmentId);
+      if (!list) return;
+      for (const watcher of pluginWatchers)
+        if (watcher.environmentId === environmentId) watcher.onPlugins(structuredClone(list));
+    },
+    topics: new Map(),
+    emitPluginTopic: (environmentId, id, topic, value) => {
+      const key = `${environmentId}/${id}/${topic}`;
+      fake.topics.set(key, value);
+      for (const watcher of topicWatchers) if (watcher.key === key) watcher.onValue(value);
+    },
+    topicWatchers: () => [...topicWatchers].map((watcher) => watcher.key),
     storeSpace: new Map(),
     emitStoreSpace: (environmentId) => {
       if (!fake.storeSpace.has(environmentId)) return;
@@ -221,6 +261,24 @@ export function fakeSettingsMc(): FakeSettingsMc {
           onStatus(fake.storeSpace.get(watcher.environmentId) ?? null);
         return () => {
           storeWatchers.delete(watcher);
+        };
+      },
+      subscribePlugins: (onPlugins, environmentId) => {
+        const watcher = { environmentId: environmentId ?? "", onPlugins };
+        pluginWatchers.add(watcher);
+        const list = fake.pluginsOf(watcher.environmentId);
+        if (list) onPlugins(structuredClone(list) as any);
+        return () => {
+          pluginWatchers.delete(watcher);
+        };
+      },
+      // Like the MC, the last value (null before one) at once.
+      subscribePluginTopic: (id, topic, onValue, environmentId) => {
+        const watcher = { key: `${environmentId ?? ""}/${id}/${topic}`, onValue };
+        topicWatchers.add(watcher);
+        onValue(fake.topics.get(watcher.key) ?? null);
+        return () => {
+          topicWatchers.delete(watcher);
         };
       },
       subscribeSpacePresence: (_spaceId, pageId, onViewers) =>

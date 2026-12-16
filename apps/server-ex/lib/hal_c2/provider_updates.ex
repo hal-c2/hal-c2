@@ -57,7 +57,7 @@ defmodule HalC2.ProviderUpdates do
     shown = update || manual_command(driver, path)
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
-      do: :persistent_term.put({__MODULE__, instance, :offered}, update)
+      do: HalC2.PersistentTerm.put({__MODULE__, instance, :offered}, update)
 
     %{
       "status" =>
@@ -165,13 +165,13 @@ defmodule HalC2.ProviderUpdates do
 
     if Application.get_env(:hal_c2, :provider_update_checks, true) &&
          :persistent_term.get(key, false) == false do
-      :persistent_term.put(key, true)
+      HalC2.PersistentTerm.put(key, true)
 
       Task.start(fn ->
         try do
           if read_channel(channel), do: HalC2.Settings.notify_providers()
         after
-          :persistent_term.put(key, false)
+          HalC2.PersistentTerm.put(key, false)
         end
       end)
     end
@@ -180,7 +180,7 @@ defmodule HalC2.ProviderUpdates do
   # Reads the channel now and keeps what it found; answers it, or nil.
   defp read_channel(channel) do
     if version = channel_version(channel) do
-      :persistent_term.put(
+      HalC2.PersistentTerm.put(
         {__MODULE__, :claude_channel, channel},
         {version, System.monotonic_time(:millisecond)}
       )
@@ -505,7 +505,7 @@ defmodule HalC2.ProviderUpdates do
     finished =
       if status in ["succeeded", "failed", "unchanged"], do: HalC2.Orchestration.Entities.now()
 
-    :persistent_term.put({__MODULE__, instance, :state}, %{
+    HalC2.PersistentTerm.put({__MODULE__, instance, :state}, %{
       "status" => status,
       "startedAt" => started,
       "finishedAt" => finished,
@@ -737,7 +737,7 @@ defmodule HalC2.ProviderUpdates do
 
     if module do
       versions = :persistent_term.get({module, :version}, %{})
-      :persistent_term.put({module, :version}, Map.delete(versions, path))
+      HalC2.PersistentTerm.put({module, :version}, Map.delete(versions, path))
     end
 
     :ok
@@ -787,13 +787,13 @@ defmodule HalC2.ProviderUpdates do
 
     if Application.get_env(:hal_c2, :provider_update_checks, true) &&
          :persistent_term.get(key, false) == false do
-      :persistent_term.put(key, true)
+      HalC2.PersistentTerm.put(key, true)
 
       Task.start(fn ->
         try do
           if read_cask(brew, name), do: HalC2.Settings.notify_providers()
         after
-          :persistent_term.put(key, false)
+          HalC2.PersistentTerm.put(key, false)
         end
       end)
     end
@@ -805,7 +805,7 @@ defmodule HalC2.ProviderUpdates do
     with {out, 0} <-
            System.cmd(brew, ["info", "--cask", "--json=v2", name], stderr_to_stdout: true),
          {:ok, %{"casks" => [%{"version" => version} | _]}} <- JSON.decode(out) do
-      :persistent_term.put(
+      HalC2.PersistentTerm.put(
         {__MODULE__, {:cask, name}},
         {version, System.monotonic_time(:millisecond)}
       )
@@ -843,7 +843,7 @@ defmodule HalC2.ProviderUpdates do
     case package && lookup_latest(package, update) do
       failed when failed in [nil, :npm_failed] ->
         {last, _} = :persistent_term.get({__MODULE__, driver}, {nil, now})
-        :persistent_term.put({__MODULE__, driver}, {last, now})
+        HalC2.PersistentTerm.put({__MODULE__, driver}, {last, now})
 
         if failed == :npm_failed,
           do: Logger.warning("Configured npm version lookup failed for #{package}")
@@ -851,9 +851,9 @@ defmodule HalC2.ProviderUpdates do
         nil
 
       version ->
-        :persistent_term.put({__MODULE__, driver}, {version, now})
+        HalC2.PersistentTerm.put({__MODULE__, driver}, {version, now})
 
-        :persistent_term.put(
+        HalC2.PersistentTerm.put(
           {__MODULE__, driver, :checked_at},
           HalC2.Orchestration.Entities.now()
         )
@@ -868,13 +868,13 @@ defmodule HalC2.ProviderUpdates do
 
     if package && Application.get_env(:hal_c2, :provider_update_checks, true) &&
          :persistent_term.get(key, false) == false do
-      :persistent_term.put(key, true)
+      HalC2.PersistentTerm.put(key, true)
 
       Task.start(fn ->
         try do
           read_latest(driver, update)
         after
-          :persistent_term.put(key, false)
+          HalC2.PersistentTerm.put(key, false)
           # Found or not, the read ended, and open clients hear so.
           HalC2.Settings.notify_providers()
         end

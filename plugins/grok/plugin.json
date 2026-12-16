@@ -21,7 +21,8 @@
       "interaction_mode",
       "native_sessions",
       "sign_in",
-      "text_generation"
+      "text_generation",
+      "compact"
     ],
     "defaultEnabled": false,
     "instanceSettings": [

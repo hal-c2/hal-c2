@@ -39,6 +39,15 @@ Feature: The hal-c2.json project file
       | the checkout's hal-c2.json                | none      | not at all               |
       | the project's settings                | top-level | one level deep           |
 
+  # #649: every reader of the file takes comments and trailing commas, not only the scripts.
+  @mc
+  Scenario: A hal-c2.json with comments still sets the submodule depth and the icon
+    Given the checkout's hal-c2.json has comments and asks for "top-level" submodules and names "branding/mark.svg" as its icon
+    When a new worktree is created for "shop"
+    Then its submodules are filled one level deep
+    When a client asks for the icon of "shop"
+    Then "branding/mark.svg" is served
+
   # Upstream #28482: submodule checkouts inherited git's 30-second limit, so a slow clone was cut
   # off mid-checkout while the worktree still reported success.
   @backlog @mc

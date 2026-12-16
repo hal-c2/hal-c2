@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use hal_c2_shell::controller;
 use hal_c2_shell::controllers::desktop_update::{
-    Backend, CHECK_RESULT_WAIT_MS, Clock, Event, PREPARED_TTL_MS, Platform, set_platform, stage,
-    update_platform,
+    Backend, CHECK_RESULT_WAIT_MS, Clock, DOWNLOAD_STALL_MS, Event, PREPARED_TTL_MS, Platform,
+    set_platform, stage, update_platform,
 };
 use hal_c2_shell::controllers::settings::Settings;
 use hal_c2_shell::desktop_update::{self as logic, Environment, Release, State};
@@ -1822,7 +1822,33 @@ pub fn register(steps: &mut Steps) {
         backend(world).borrow_mut().hold_fetch = true;
         Ok(())
     });
+    steps.step("the download stops making progress", |world, _, _| {
+        offer_with(world, "1.4.0", "- A stable change")?;
+        backend(world).borrow_mut().hold_download = true;
+        Ok(())
+    });
     steps.step(&format!("the request fails with {Q}"), |world, c, _| {
+        // A download that goes quiet: the request waits a whole limit past
+        // its last progress, and not a moment less.
+        if backend(world).borrow().hold_download {
+            let backend_rc = backend(world);
+            world.wait_for("the request's download to start", move |_| {
+                backend_rc.borrow().downloading_held()
+            })?;
+            let clock = fake(world).borrow().clock.clone();
+            clock.advance(world.engine(), DOWNLOAD_STALL_MS - 1);
+            backend(world).borrow_mut().progress(40);
+            world.sync()?;
+            clock.advance(world.engine(), DOWNLOAD_STALL_MS - 1);
+            world.sync()?;
+            expect!(
+                outcome(world, "req-1").is_none(),
+                "the request gave up on a download that moved: {}",
+                show(&Value::Array(reports(world, "req-1")))
+            );
+            clock.advance(world.engine(), 1);
+            world.sync()?;
+        }
         // A check that never answers: the request waits out its limit, and
         // not a moment less.
         if backend(world).borrow().fetching() {

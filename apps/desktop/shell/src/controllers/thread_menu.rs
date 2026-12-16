@@ -1,7 +1,8 @@
 //! desktop-qt's ThreadMenuController: a thread's action menu, from its
 //! sidebar row (`thread.menu {key, x, y}`) and from the header's title
 //! (`workspace.titleMenu {x, y}`, the route's thread, or its draft's menu).
-//! Items are the thread's actions, plus Fork and Move to another machine;
+//! Items are the thread's actions, plus Fork and Move to another machine
+//! (and Force stop on the open thread while the agent ignores its Stop);
 //! the environment's capabilities leave items out and an offline
 //! environment turns the ones that need it off. Each action toasts its
 //! failure, and the ones that hide a thread (archive, unpin, settle, snooze)
@@ -43,6 +44,7 @@ use crate::controllers::menus::{Answer, Item, Menus};
 use crate::controllers::navigation::{self, Navigation, Route};
 use crate::controllers::settings::Settings;
 use crate::controllers::sidebar::{self, Leave, Sidebar, Then};
+use crate::controllers::thread_notice;
 use crate::controllers::toasts::{DEFAULT_TIMEOUT_MS, Toasts};
 use crate::controllers::workspace;
 use crate::json::Json;
@@ -764,6 +766,16 @@ pub fn open(engine: &Engine, key: &str, x: f64, y: f64, header: bool) -> bool {
             );
         }
     }
+    // The open thread's Stop the agent left unanswered (thread_notice).
+    if viewed && thread_notice::force_stoppable(engine, key) {
+        add(
+            keyed(
+                item("force-stop", "Force stop", "square"),
+                thread_notice::FORCE_STOP,
+            ),
+            true,
+        );
+    }
     let mut rename = item("rename", "Rename thread", "pencil");
     rename.separator_before = true;
     add(rename, true);
@@ -1092,6 +1104,9 @@ fn choose(engine: &Engine, key: &str, id: &str, x: f64, y: f64) {
         "pin" => pin(engine, key),
         "unpin" => unpin(engine, key),
         "settle" => dispatch(engine, "thread.settle", key),
+        "force-stop" if route_thread(engine) == key => {
+            Bridge::of(engine).dispatch(engine, "threadNotice.forceStop", Json::Null);
+        }
         "unsettle" => dispatch(engine, "thread.unsettle", key),
         "unsnooze" => dispatch(engine, "thread.unsnooze", key),
         "rename" => {

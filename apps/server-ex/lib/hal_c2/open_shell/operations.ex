@@ -175,7 +175,7 @@ defmodule HalC2.OpenShell.Operations do
   defp note_running(%{name: nil}, _job), do: :ok
 
   defp note_running(%{name: name}, job),
-    do: :persistent_term.put({__MODULE__, :running, name}, job)
+    do: HalC2.PersistentTerm.put({__MODULE__, :running, name}, job)
 
   # The job's answer, noted before it tells the server: a server that is not there
   # yet, or that hears the job go before the answer, finds it here. Only while the
@@ -185,7 +185,7 @@ defmodule HalC2.OpenShell.Operations do
   defp note_answer(name, token, result) do
     case running(name) do
       %{token: ^token} = job ->
-        :persistent_term.put({__MODULE__, :running, name}, Map.put(job, :answer, result))
+        HalC2.PersistentTerm.put({__MODULE__, :running, name}, Map.put(job, :answer, result))
 
       _ ->
         :ok
@@ -374,7 +374,7 @@ defmodule HalC2.OpenShell.Operations do
   # (SandboxSettingsController.cpp, apps/tui's sandboxes.ts).
   defp number(clock) do
     run = max(:persistent_term.get(@numbered, 0) + 1, now(clock))
-    :persistent_term.put(@numbered, run)
+    HalC2.PersistentTerm.put(@numbered, run)
     run
   end
 

@@ -54,7 +54,13 @@ defmodule HalC2.MixProject do
 
   def cli,
     do: [
-      preferred_envs: [features: :test, "features.ambiguous": :test, prop: :prop, proof: :proof]
+      preferred_envs: [
+        features: :test,
+        "features.ambiguous": :test,
+        "features.compile": :test,
+        prop: :prop,
+        proof: :proof
+      ]
     ]
 
   def application do

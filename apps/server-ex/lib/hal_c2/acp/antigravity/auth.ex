@@ -168,6 +168,12 @@ defmodule HalC2.Acp.Antigravity.Auth do
   defp fail(message), do: exit({:shutdown, {:failed, message}})
 
   @doc """
+  The saved login an instance signs in with (`HalC2.ProviderAuth.login_key/1`): its
+  own, in its own profile.
+  """
+  def login_key(instance), do: {"hal-c2", "antigravity:" <> instance}
+
+  @doc """
   Signs an instance out: its sessions stop (all but `except`, which its caller
   closes), the agent removes its saved Google login, and the account is forgotten.
   `:ok` or `{:error, detail}`.

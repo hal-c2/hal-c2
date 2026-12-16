@@ -1015,7 +1015,7 @@ defmodule HalC2.ThreadMove do
     unless :persistent_term.get({__MODULE__, :booted, incoming()}, false) do
       File.rm_rf(incoming())
       ThreadArchive.clear_scratch()
-      :persistent_term.put({__MODULE__, :booted, incoming()}, true)
+      HalC2.PersistentTerm.put({__MODULE__, :booted, incoming()}, true)
     end
 
     send(self(), {:settle, :all})

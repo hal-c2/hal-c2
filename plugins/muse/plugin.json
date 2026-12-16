@@ -23,7 +23,8 @@
       "model_switching",
       "interaction_mode",
       "native_sessions",
-      "sign_in"
+      "sign_in",
+      "compact"
     ],
     "defaultEnabled": false,
     "instanceSettings": [

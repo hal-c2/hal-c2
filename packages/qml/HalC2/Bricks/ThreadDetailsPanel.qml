@@ -15,7 +15,9 @@ Rectangle {
     id: root
 
     property var details: null
-    // How much of the header's right end the layout's window buttons cover.
+    // How much of the column's top right the layout's window buttons cover:
+    // above zero, the header has its own row under them, so its close button
+    // is never beside the window's.
     property real trailingInset: 0
     // The thread's project's actions (ProjectActionsController).
     readonly property var actions: details !== null ? Shell.state.projectActions ?? null : null
@@ -200,8 +202,9 @@ Rectangle {
         id: header
 
         x: 12
-        y: 8
-        width: parent.width - 20 - root.trailingInset
+        // The window buttons are 28 high at 8.
+        y: root.trailingInset > 0 ? 44 : 8
+        width: parent.width - 20
 
         Text {
             Layout.fillWidth: true

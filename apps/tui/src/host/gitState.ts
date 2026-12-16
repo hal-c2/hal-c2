@@ -147,13 +147,11 @@ export function buildTuiGitState(input: {
         : "working tree clean",
     commitPrompt: input.commitPrompt,
     // The newest lines that fit a short pane; an error is always the last and stays.
-    log: (input.log ?? []).slice(-8).map((line) => ({
-      kind: line.kind,
-      text: clip(
-        `${line.kind === "phase" ? "▸ " : line.kind === "error" ? "✗ " : line.kind === "hook" ? "⚙ " : "  "}${line.text}`,
-        room,
-      ),
-    })),
+    // An error's reason is the part to read, so it is not clipped: the panel wraps it.
+    log: (input.log ?? []).slice(-8).map((line) => {
+      const text = `${line.kind === "phase" ? "▸ " : line.kind === "error" ? "✗ " : line.kind === "hook" ? "⚙ " : "  "}${line.text}`;
+      return { kind: line.kind, text: line.kind === "error" ? text : clip(text, room) };
+    }),
     failed: (input.log ?? []).some((line) => line.kind === "error"),
     progress: input.progress
       ? { stage: input.progress.stage, elapsed: gitElapsed(input.progress.elapsedMs) }

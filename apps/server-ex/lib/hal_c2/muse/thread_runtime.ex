@@ -418,6 +418,19 @@ defmodule HalC2.Muse.ThreadRuntime do
       when state.interrupted,
       do: {:noreply, state |> end_turn("interrupted", nil) |> close_host()}
 
+  # A turn stuck in a provider retry past its window stops as the user's Stop does, and
+  # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
+  def handle_info({:retry_deadline, token}, state) do
+    case retry_deadline(state, token) do
+      {:stop, state} ->
+        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:noreply, state}
+
+      state ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
@@ -1564,7 +1577,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     }
 
     state = state |> flush() |> ensure_item(native, :error, fields)
-    update_item(state, native, Map.put(fields, "status", "running"))
+    state |> update_item(native, Map.put(fields, "status", "running")) |> retrying(native)
   end
 
   # --- approvals and questions -------------------------------------------------------

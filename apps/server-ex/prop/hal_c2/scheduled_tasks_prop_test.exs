@@ -59,6 +59,14 @@ defmodule HalC2.ScheduledTasksPropTest do
   flow `Live` can also stop alone (`:live`), with the run's call sent and not yet
   taken: that run is held too, and fires once, at once, into a new `Live`.
 
+  A thread's queue can be held (`hold/1`), as a Stop that holds it does: what the
+  task sends a bound thread then waits there. While the copy a task queued last
+  still waits, held or not, its due runs send nothing: each is skipped, uncounted and
+  aimed at its next time, and so no tick ever queues a second copy (#2722). "Run now"
+  still sends. Once the copy is gone, because the queue was let go (`release/1`) or
+  the user cancelled what waited in it (`cancel_queued/1`), the next due run sends
+  again.
+
   The clock stays inside June 2026 so the wall clock has no daylight-saving change, in
   whatever zone the machine is in.
   """
@@ -77,11 +85,30 @@ defmodule HalC2.ScheduledTasksPropTest do
   @start ~U[2026-06-01 00:00:00.000Z]
   @clock {__MODULE__, :clock}
   @gate {__MODULE__, :gate}
+  @held {__MODULE__, :held}
 
   property "tasks fire when due, once, and the schedule survives everything",
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
+      trap_exit do
+        setup()
+        {history, state, result} = run_commands(__MODULE__, cmds)
+        teardown()
+
+        (result == :ok)
+        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+        |> aggregate(command_names(cmds))
+      end
+    end
+  end
+
+  # The same model, its commands narrowed to tasks sending into threads whose
+  # queue is held, so the runs that must not queue a second copy come up often.
+  property "a due task never queues a second copy while its last one waits",
+    numtests: HalC2.Prop.numtests(50),
+    max_size: 30 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :queue, true)) do
       trap_exit do
         setup()
         {history, state, result} = run_commands(__MODULE__, cmds)
@@ -150,6 +177,7 @@ defmodule HalC2.ScheduledTasksPropTest do
 
       case task["prompt"] do
         "ok" ->
+          queue_copy(task, key)
           {:ok, %{}}
 
         "fail" ->
@@ -167,10 +195,47 @@ defmodule HalC2.ScheduledTasksPropTest do
     end
   end
 
+  # What a prompt sent into a thread whose queue is held leaves there: a queued
+  # run, held, whose message names the task that sent it, as
+  # `HalC2.Flows.Nodes.AgentSend` sends it. A thread whose queue is not held
+  # takes the prompt at once (the model's threads are idle).
+  defp queue_copy(%{"threadId" => thread} = task, key) when is_binary(thread) do
+    if MapSet.member?(:persistent_term.get(@held, MapSet.new()), thread) do
+      {:ok, _} =
+        HalC2.Streams.commit(thread, :thread, [
+          {"run", "run:#{key}",
+           %{
+             "s" => %{
+               "id" => "run:#{key}",
+               "threadId" => thread,
+               "status" => "queued",
+               "queueHeld" => true,
+               "userMessageId" => "message:#{key}"
+             }
+           }},
+          {"message", "message:#{key}",
+           %{
+             "s" => %{
+               "id" => "message:#{key}",
+               "threadId" => thread,
+               "role" => "user",
+               "text" => task["prompt"],
+               "scheduledTaskId" => task["id"]
+             }
+           }}
+        ])
+    end
+
+    :ok
+  end
+
+  defp queue_copy(_task, _key), do: :ok
+
   defp teardown do
     HalC2.Prop.stop_services()
     :persistent_term.erase(@clock)
     :persistent_term.erase(@gate)
+    :persistent_term.erase(@held)
     Application.delete_env(:hal_c2, :flow_live_before_take)
     Application.delete_env(:hal_c2, :scheduled_tasks_clock)
     Application.delete_env(:hal_c2, :scheduled_tasks_fire)
@@ -184,6 +249,8 @@ defmodule HalC2.ScheduledTasksPropTest do
   # tasks: id => %{schedule, enabled, next (ms or nil), prompt, status, count}.
   # offset: the machine's wall clock minus UTC, which does not change in June.
   # auto: whether the MC takes automatic actions.
+  # held: the threads whose queue is held. waiting: {thread, task id} for each task
+  # with a copy of its prompt still queued in that thread.
   def initial_state do
     start = DateTime.to_unix(@start, :millisecond)
 
@@ -192,7 +259,44 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     local = :calendar.datetime_to_gregorian_seconds({{y, mo, d}, {h, mi, s}})
     utc = :calendar.datetime_to_gregorian_seconds({{2026, 6, 1}, {0, 0, 0}})
-    %{now: start, offset: (local - utc) * 1000, tasks: %{}, auto: true}
+
+    %{
+      now: start,
+      offset: (local - utc) * 1000,
+      tasks: %{},
+      auto: true,
+      held: MapSet.new(),
+      waiting: MapSet.new()
+    }
+  end
+
+  def command(%{queue: true} = state) do
+    ids = oneof(["t1", "t2"])
+    threads = oneof(["th1", "th2"])
+    known = Map.keys(state.tasks)
+
+    schedule =
+      frequency([{4, {:interval, oneof([60_000, 90_000])}}, {1, schedule(state)}])
+
+    frequency(
+      [
+        {3,
+         {:call, __MODULE__, :upsert,
+          [ids, schedule, true, frequency([{6, "ok"}, {1, "fail"}]), false]}},
+        {8, {:call, __MODULE__, :advance, [delta(state)]}},
+        {3, {:call, __MODULE__, :hold, [threads]}},
+        {1, {:call, __MODULE__, :release, [threads]}},
+        {1, {:call, __MODULE__, :cancel_queued, [threads]}},
+        {1, {:call, __MODULE__, :restart_after, [oneof([0, 1_800_000])]}}
+      ] ++
+        if(known == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}},
+            {2, {:call, __MODULE__, :run_now, [oneof(known)]}}
+          ]
+        )
+    )
   end
 
   def command(state) do
@@ -215,7 +319,10 @@ defmodule HalC2.ScheduledTasksPropTest do
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
         {2, {:call, __MODULE__, :unchanged_refresh, []}},
-        {2, {:call, __MODULE__, :absent_removal, []}}
+        {2, {:call, __MODULE__, :absent_removal, []}},
+        {3, {:call, __MODULE__, :hold, [oneof(["th1", "th2"])]}},
+        {1, {:call, __MODULE__, :release, [oneof(["th1", "th2"])]}},
+        {1, {:call, __MODULE__, :cancel_queued, [oneof(["th1", "th2"])]}}
       ] ++
         if(known == [],
           do: [],
@@ -225,7 +332,7 @@ defmodule HalC2.ScheduledTasksPropTest do
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
             {2, {:call, __MODULE__, :interrupted_move_boot, [oneof(known)]}},
-            {3, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}}
+            {5, {:call, __MODULE__, :set_destination, [oneof(known), destination()]}}
           ]
         )
     )
@@ -233,11 +340,12 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   defp boolean_enabled, do: frequency([{4, true}, {1, false}])
 
+  # Mostly a thread picked, so runs often land in one whose queue may be held.
   defp destination do
-    oneof([
-      {:pick, oneof(["th1", "th2"])},
-      {:mode, oneof(["new_thread", "continue", "fresh_session"])},
-      :unbind
+    frequency([
+      {3, {:pick, oneof(["th1", "th2"])}},
+      {1, {:mode, oneof(["new_thread", "continue", "fresh_session"])}},
+      {1, :unbind}
     ])
   end
 
@@ -354,6 +462,8 @@ defmodule HalC2.ScheduledTasksPropTest do
 
       task ->
         # A run by hand leaves the pending run where it was; a paused task has none.
+        # It sends whatever already waits.
+        state = sent(state, id, task)
         task = ran(task)
         put_in(state.tasks[id], %{task | next: if(task.enabled, do: task.next)})
     end
@@ -377,6 +487,15 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   def next_state(state, _result, {:call, _, :set_auto, [auto]}), do: %{state | auto: auto}
 
+  def next_state(state, _result, {:call, _, :hold, [thread]}),
+    do: %{state | held: MapSet.put(state.held, thread)}
+
+  # The held queue goes on, and the copies in it run.
+  def next_state(state, _result, {:call, _, :release, [thread]}),
+    do: %{gone(state, thread) | held: MapSet.delete(state.held, thread)}
+
+  def next_state(state, _result, {:call, _, :cancel_queued, [thread]}), do: gone(state, thread)
+
   def next_state(state, _result, _call), do: state
 
   # Every enabled task that is due at `now` runs once, and is aimed afresh, however
@@ -392,13 +511,30 @@ defmodule HalC2.ScheduledTasksPropTest do
             (match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace) ->
           {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
 
+        # Its last prompt still waits in its thread: skipped, uncounted.
+        MapSet.member?(state.waiting, {task.thread, id}) ->
+          {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
+
         true ->
+          state = sent(state, id, task)
           task = ran(task)
           task = %{task | next: next_run(state, task.schedule, state.now)}
           {put_in(state.tasks[id], task), [id | fired]}
       end
     end)
   end
+
+  # A prompt that is sent into a bound thread whose queue is held waits there.
+  defp sent(state, id, %{prompt: "ok", thread: thread}) when is_binary(thread) do
+    if MapSet.member?(state.held, thread),
+      do: %{state | waiting: MapSet.put(state.waiting, {thread, id})},
+      else: state
+  end
+
+  defp sent(state, _id, _task), do: state
+
+  defp gone(state, thread),
+    do: %{state | waiting: MapSet.reject(state.waiting, &match?({^thread, _}, &1))}
 
   defp ran(task) do
     status = if task.prompt == "ok", do: "succeeded", else: "failed"
@@ -1002,6 +1138,36 @@ defmodule HalC2.ScheduledTasksPropTest do
     end
   end
 
+  # A Stop that holds the thread's queue.
+  def hold(thread) do
+    flush()
+    :persistent_term.put(@held, MapSet.put(:persistent_term.get(@held, MapSet.new()), thread))
+    :ok |> wrap() |> finish()
+  end
+
+  # The held queue goes on: what waited in it runs, and is no longer queued.
+  def release(thread) do
+    flush()
+    :persistent_term.put(@held, MapSet.delete(:persistent_term.get(@held, MapSet.new()), thread))
+    thread |> settle_queued("completed") |> wrap() |> finish()
+  end
+
+  # The user cancels what waits in the thread's queue, which stays held.
+  def cancel_queued(thread) do
+    flush()
+    thread |> settle_queued("cancelled") |> wrap() |> finish()
+  end
+
+  defp settle_queued(thread, status) do
+    changes =
+      for %{"status" => "queued"} = run <-
+            HalC2.StreamState.list(HalC2.Streams.state(thread), "run"),
+          do: {"run", run["id"], %{"s" => %{run | "status" => status}}}
+
+    if changes != [], do: {:ok, _} = HalC2.Streams.commit(thread, :thread, changes)
+    :ok
+  end
+
   # What HAL_C2_MC_NO_AUTO_ACTIONS sets when the MC starts.
   def set_auto(auto) do
     flush()
@@ -1038,8 +1204,14 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
     send(ScheduledTasks, :tick)
-    gated = map_size(:sys.get_state(ScheduledTasks).runs)
-    takers = for _ <- 1..gated//1, do: at_take(gated)
+
+    # A run whose last prompt still waits ends without reaching its Live.
+    takers =
+      for run <- Map.keys(:sys.get_state(ScheduledTasks).runs),
+          taker = at_take(run),
+          taker != :done,
+          do: taker
+
     :persistent_term.erase(@gate)
     Application.delete_env(:hal_c2, :flow_live_before_take)
 
@@ -1089,9 +1261,13 @@ defmodule HalC2.ScheduledTasksPropTest do
 
       :during ->
         send(ScheduledTasks, :tick)
-        # The tick has started every due run once the service answers.
-        gated = map_size(:sys.get_state(ScheduledTasks).runs)
-        pids = for _ <- 1..gated//1, do: at_gate(gated)
+        # The tick has started every due run once the service answers. One whose
+        # last prompt still waits ends without reaching the gate.
+        pids =
+          for run <- Map.keys(:sys.get_state(ScheduledTasks).runs),
+              at_gate(run) == :gate,
+              do: run
+
         :persistent_term.erase(@gate)
         :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
         for pid <- pids, do: send(pid, :go)
@@ -1112,11 +1288,18 @@ defmodule HalC2.ScheduledTasksPropTest do
     {{:flows_bounce, held, fired_down}, tasks, fired}
   end
 
-  defp at_take(gated) do
+  defp at_take(run) do
+    ref = Process.monitor(run)
+
     receive do
-      {:taking, live, run} -> {live, run}
+      {:taking, live, ^run} ->
+        Process.demonitor(ref, [:flush])
+        {live, run}
+
+      {:DOWN, ^ref, :process, ^run, _} ->
+        :done
     after
-      30_000 -> raise "#{gated} runs were started but not all of them reached their Live"
+      30_000 -> raise "a run neither reached its Live nor ended"
     end
   end
 
@@ -1128,11 +1311,18 @@ defmodule HalC2.ScheduledTasksPropTest do
     end
   end
 
-  defp at_gate(gated) do
+  defp at_gate(run) do
+    ref = Process.monitor(run)
+
     receive do
-      {:at_gate, pid} -> pid
+      {:at_gate, ^run} ->
+        Process.demonitor(ref, [:flush])
+        :gate
+
+      {:DOWN, ^ref, :process, ^run, _} ->
+        :done
     after
-      30_000 -> raise "#{gated} runs were started but not all of them reached the gate"
+      30_000 -> raise "a run neither reached the gate nor ended"
     end
   end
 

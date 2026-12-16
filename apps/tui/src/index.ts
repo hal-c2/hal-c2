@@ -286,7 +286,7 @@ async function main(): Promise<void> {
     renderer.keyInput.off("keypress", quitWhileShellLoads);
     if (app) {
       shellRoot = app.root;
-      host.attachPlugins(enginePluginPort(app.engine));
+      host.attachPlugins(enginePluginPort(app.engine, () => app.root));
     }
 
     await done;

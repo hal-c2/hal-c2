@@ -112,7 +112,7 @@ defmodule HalC2.Mcp.Tools do
               |> JSON.decode!())
           )
 
-        :persistent_term.put({__MODULE__, :definitions}, tools)
+        HalC2.PersistentTerm.put({__MODULE__, :definitions}, tools)
         tools
 
       tools ->

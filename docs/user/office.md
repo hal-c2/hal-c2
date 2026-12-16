@@ -29,9 +29,9 @@ the machine at the top. **+** and **−** zoom, and **Fit** shows the whole offi
   while you watch may set its desk on fire first, and its person runs for the
   extinguisher. A fire is only for show; nothing else about the thread changes.
 - When one agent hands work to another or sends it a message, the two walk up
-  to each other and the message shows in a speech bubble. A very long message
-  shows as "…". The office shows talks as they happen: what was said before you
-  opened it, or more than thirty seconds ago, is not played.
+  to each other and the message's first line shows in a speech bubble. The
+  office shows talks as they happen: what was said before you opened it, or more
+  than thirty seconds ago, is not played.
 - New threads walk in through the door, and movers carry their desks in. Desks
   nobody uses are carried back out. The office starts with 48 desks, 8 of them
   in the review corner, and grows by groups of desks when more threads come, so

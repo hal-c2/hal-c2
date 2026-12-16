@@ -34,6 +34,9 @@ export interface QmlObject {
   /** Read without tracking (outside bindings). */
   peek(name: string): unknown;
   set(name: string, value: unknown): void;
+  hasProperty(name: string): boolean;
+  /** Run one of its functions (`function ask(environment) { … }`). */
+  call(name: string, ...args: unknown[]): unknown;
   emit(signal: string, ...args: unknown[]): void;
   destroy(): void;
 }
@@ -45,12 +48,33 @@ export interface QmlEngine {
   invalidate(path?: string): unknown[];
   /** Read and parse a `.qml` file (cached); throws on a syntax error. */
   loadFile(path: string): Promise<QmlComponent>;
+  /** Parse a document from text (not cached); throws on a syntax error. */
+  loadSource(source: string, filename?: string): QmlComponent;
+  /**
+   * Build a document's root under `parent`; `initialProperties` are set before its
+   * bindings run. Throws what failed, leaving nothing half built.
+   */
+  instantiate(
+    def: QmlObjectDefinition,
+    options: {
+      component: QmlComponent;
+      parent?: QmlObject | null;
+      initialProperties?: Record<string, unknown> | null;
+    },
+  ): QmlObject;
   reportError(error: unknown, context?: string): void;
 }
 
 /** A parsed QML document. */
 export interface QmlComponent {
   readonly filename?: string;
+  readonly document: { readonly root: QmlObjectDefinition };
+}
+
+/** An object as parsed: its type and members (`property var plugin`, bindings, children). */
+export interface QmlObjectDefinition {
+  readonly name: string;
+  readonly members: ReadonlyArray<{ readonly type: string; readonly name?: string }>;
 }
 
 /** Whether a document's root is a `Plugin`. */
