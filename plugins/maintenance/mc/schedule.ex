@@ -16,6 +16,8 @@ defmodule HalC2Plugins.Maintenance.Schedule do
   @weekdays ~w(monday tuesday wednesday thursday friday saturday sunday)
   @schedules ~w(manual daily weekly)
   @local_slot_regex ~r/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\z/
+  @min_interval_ms 60_000
+  @default_interval_ms 60 * 60_000
 
   @weekday_to_number %{
     "sunday" => 0,
@@ -104,9 +106,9 @@ defmodule HalC2Plugins.Maintenance.Schedule do
   (multiple weekdays, an interval, or a one-off `runAt`).
   """
   def from_node_config(%{} = config) do
-    run_at = config["runAt"]
+    run_at = blank_to_nil(config["runAt"])
 
-    if is_binary(run_at) and String.trim(run_at) != "" do
+    if webhook?(config) or run_at != nil do
       :custom
     else
       with {:ok, hhmm} <- normalize_time(config["timeOfDay"]),
@@ -128,6 +130,39 @@ defmodule HalC2Plugins.Maintenance.Schedule do
   end
 
   def from_node_config(_config), do: :custom
+
+  @doc """
+  Computes the next run instant for a `trigger.schedule` node config, matching
+  `HalC2.Flows.Nodes.Schedule`: returns `{:local, %NaiveDateTime{}}` for
+  fixed-time schedules, `{:utc, %DateTime{}}` for intervals and future one-shot
+  `runAt` times, or `nil` when no future run exists (webhooks, past/invalid
+  `runAt`, or invalid fixed time).
+  """
+  def next_node_run(%{} = config, %NaiveDateTime{} = now_local, %DateTime{} = now_utc) do
+    run_at = blank_to_nil(config["runAt"])
+    time_of_day = blank_to_nil(config["timeOfDay"])
+
+    cond do
+      webhook?(config) ->
+        nil
+
+      is_binary(run_at) ->
+        with %DateTime{} = at <- parse_run_at(run_at),
+             :gt <- DateTime.compare(at, now_utc) do
+          {:utc, at}
+        else
+          _ -> nil
+        end
+
+      is_binary(time_of_day) ->
+        next_fixed_time(time_of_day, config["weekdays"], now_local)
+
+      true ->
+        {:utc, DateTime.add(now_utc, interval_ms(config), :millisecond)}
+    end
+  end
+
+  def next_node_run(_config, _now_local, _now_utc), do: nil
 
   @doc """
   The latest slot at or before `now`, or nil when runs start only when asked for (or
@@ -281,4 +316,57 @@ defmodule HalC2Plugins.Maintenance.Schedule do
   end
 
   defp parse_time(_text), do: :error
+
+  defp next_fixed_time(time_of_day, weekdays, now_local) do
+    with {:ok, time} <- parse_time(time_of_day),
+         {:ok, days} <- normalize_weekdays(weekdays) do
+      today = NaiveDateTime.to_date(now_local)
+
+      Enum.find_value(0..7, fn offset ->
+        date = Date.add(today, offset)
+        weekday = rem(Date.day_of_week(date), 7)
+        candidate = NaiveDateTime.new!(date, time)
+
+        if (days == [] or weekday in days) and NaiveDateTime.compare(candidate, now_local) == :gt do
+          {:local, candidate}
+        end
+      end)
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_run_at(value) when is_binary(value) do
+    normalized =
+      Regex.replace(~r/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(Z|[+-])/, String.trim(value), "\\1:00\\2")
+
+    with {:ok, at, _offset} <- DateTime.from_iso8601(normalized),
+         true <- at.year in 0..9999 do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  defp interval_ms(config) do
+    case config["everyMs"] do
+      ms when is_integer(ms) and ms > 0 ->
+        max(ms, @min_interval_ms)
+
+      _ ->
+        case config["everyMinutes"] do
+          m when is_number(m) and m >= 1 -> round(m * 60_000)
+          _ -> @default_interval_ms
+        end
+    end
+  end
+
+  defp webhook?(%{"webhook" => hook}), do: is_map(hook) or hook == true
+  defp webhook?(_config), do: false
+
+  defp blank_to_nil(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp blank_to_nil(value), do: value
 end

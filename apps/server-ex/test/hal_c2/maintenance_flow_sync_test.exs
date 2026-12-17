@@ -1,12 +1,13 @@
 defmodule HalC2.MaintenanceFlowSyncTest do
   @moduledoc """
-  Covers the startup race between `HalC2.Plugins.reconcile/1` (which starts plugin
-  processes before `sync/1` publishes their shipped flows into `HalC2.Plugins.Flows`)
-  and `HalC2Plugins.Maintenance` syncing its schedule onto `plugin:maintenance:maintenance`.
+  Covers flow-bridge synchronization, concurrency slot draining, deferred
+  canvas-override slot restoration, caller failure cleanup, pending settings
+  push retries, and custom schedule `nextRunAt` calculation for
+  `HalC2Plugins.Maintenance`.
   """
   use ExUnit.Case, async: false
 
-  alias HalC2.{Flows, Plugins, ScheduledTasks, Settings, Store, Streams, StreamState}
+  alias HalC2.{Flows, Patch, Plugins, ScheduledTasks, Settings, Store, Streams, StreamState}
 
   @package Path.expand("../../../../plugins/maintenance", __DIR__)
   @flow_id "plugin:maintenance:maintenance"
@@ -131,6 +132,460 @@ defmodule HalC2.MaintenanceFlowSyncTest do
     assert schedule_node()["config"]["timeOfDay"] == "06:00"
   end
 
+  test "drains waiting due repositories when a scheduled start fails before thread launch or is refused" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{
+                 "repositories" => ["acme/first", "acme/second"],
+                 "concurrency" => 1
+               }
+             })
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "", "weekdays" => [], "everyMinutes" => 60}
+             })
+
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+      if s.schedule_override == :custom, do: s
+    end)
+
+    # Trigger run_due directly: acme/first fails before thread launch (no project on MC),
+    # which pops pending via :scheduled_failed and must immediately trigger :plan for acme/second.
+    assert {:ok, []} =
+             apply(HalC2Plugins.Maintenance, :run_due, [%{"firedAt" => "2026-04-20T06:00:00Z"}])
+
+    runs =
+      await_until!(fn ->
+        runs = GenServer.call(HalC2Plugins.Maintenance, :snapshot)["runs"]
+
+        repos =
+          runs
+          |> Enum.filter(&(&1["trigger"] == "scheduled" and &1["status"] == "failed"))
+          |> Enum.map(& &1["repository"])
+          |> MapSet.new()
+
+        if MapSet.equal?(repos, MapSet.new(["acme/first", "acme/second"])), do: runs
+      end)
+
+    assert Enum.count(runs, &(&1["repository"] == "acme/first" and &1["status"] == "failed")) == 1
+
+    assert Enum.count(runs, &(&1["repository"] == "acme/second" and &1["status"] == "failed")) ==
+             1
+
+    # Also verify non-:busy refusal in {:started, run, limit} drains the next waiting due repo.
+    stamp = "2026-04-20T07:00:00Z"
+
+    {:ok, ["acme/first"], _settings} =
+      GenServer.call(HalC2Plugins.Maintenance, {:plan_due, %{"firedAt" => stamp}})
+
+    :sys.replace_state(HalC2Plugins.Maintenance, fn s ->
+      holding = %{
+        "id" => "hold-first",
+        "repository" => "acme/first",
+        "trigger" => "manual",
+        "status" => "waiting",
+        "createdAt" => System.system_time(:millisecond)
+      }
+
+      %{s | runs: [holding | s.runs]}
+    end)
+
+    scheduled_run = %{
+      "id" => "sched-first",
+      "repository" => "acme/first",
+      "trigger" => "scheduled",
+      "status" => "running",
+      "createdAt" => System.system_time(:millisecond)
+    }
+
+    assert {:error, msg} = GenServer.call(HalC2Plugins.Maintenance, {:started, scheduled_run, 1})
+    assert msg =~ "waiting"
+
+    await_until!(fn ->
+      runs = GenServer.call(HalC2Plugins.Maintenance, :snapshot)["runs"]
+
+      if Enum.count(runs, &(&1["repository"] == "acme/second" and &1["status"] == "failed")) == 2,
+        do: runs
+    end)
+  end
+
+  test "preserves deferred canvas-override slots across startup retries until flow sync finishes",
+       %{home: home} do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    # Apply a canvas override (Friday 09:15) onto the shipped flow, then stop the plugin.
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "09:15", "weekdays" => [5]}
+             })
+
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+
+      if s.schedule_override == %{
+           "schedule" => "weekly",
+           "weekday" => "friday",
+           "time" => "09:15"
+         },
+         do: s
+    end)
+
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "maintenance"})
+
+    # Temporarily remove the flow index entry so initial flow_schedule_node() returns :not_found.
+    flow_entry = hide_flow_entry!()
+
+    override_schedule = %{"schedule" => "weekly", "weekday" => "friday", "time" => "09:15"}
+
+    saved_slot =
+      HalC2Plugins.Maintenance.Schedule
+      |> apply(:last_slot, [override_schedule, NaiveDateTime.from_erl!(:calendar.local_time())])
+      |> NaiveDateTime.to_iso8601()
+
+    state_file = Path.join([home, "plugin-data", "maintenance", "state.json"])
+    File.mkdir_p!(Path.dirname(state_file))
+
+    File.write!(
+      state_file,
+      JSON.encode!(%{
+        "runs" => [],
+        "slots" => %{"acme/api" => saved_slot},
+        "schedule" => override_schedule,
+        "syncedNodeConfig" => nil
+      })
+    )
+
+    assert {:ok, pid} =
+             GenServer.start_link(HalC2Plugins.Maintenance, %{
+               "schedule" => "daily",
+               "time" => "06:00",
+               "repositories" => ["acme/api"]
+             })
+
+    on_exit(fn ->
+      if Process.alive?(pid), do: GenServer.stop(pid)
+    end)
+
+    # Initial :sync_flow and :plan have both run while the flow is not yet materialized;
+    # deferred canvas-override slots must stay intact and not be wiped from state.json.
+    deferred =
+      await_until!(fn ->
+        s = :sys.get_state(pid)
+        if s.flow_sync_attempts >= 1 and s.plan_deferred == true, do: s
+      end)
+
+    assert deferred.flow_synced == false
+    assert deferred.saved_schedule == override_schedule
+    assert deferred.saved_slots == %{"acme/api" => saved_slot}
+    assert JSON.decode!(File.read!(state_file))["slots"] == %{"acme/api" => saved_slot}
+
+    # Restore the flow index entry: the next :sync_flow retry adopts Friday 09:15 and
+    # restores saved_slot before running the deferred :plan.
+    restore_flow_entry!(flow_entry)
+
+    synced =
+      await_until!(fn ->
+        s = :sys.get_state(pid)
+        if s.flow_synced and s.repositories != [], do: s
+      end)
+
+    assert synced.schedule_override == override_schedule
+    assert synced.saved_schedule == nil
+    assert synced.saved_slots == nil
+    assert synced.plan_deferred == false
+    assert synced.slots == %{"acme/api" => saved_slot}
+  end
+
+  test "releases pending reservations and drains waiting repositories when a run_due caller dies" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{
+                 "repositories" => ["acme/first", "acme/second"],
+                 "concurrency" => 1
+               }
+             })
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "", "weekdays" => [], "everyMinutes" => 60}
+             })
+
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+      if s.schedule_override == :custom, do: s
+    end)
+
+    parent = self()
+
+    caller =
+      spawn(fn ->
+        reply =
+          GenServer.call(
+            HalC2Plugins.Maintenance,
+            {:plan_due, %{"firedAt" => "2026-04-20T08:00:00Z"}}
+          )
+
+        send(parent, {:planned, reply})
+        Process.sleep(:infinity)
+      end)
+
+    assert_receive {:planned, {:ok, ["acme/first"], _settings}}, 2_000
+
+    reserved = :sys.get_state(HalC2Plugins.Maintenance)
+    assert Map.has_key?(reserved.pending, "acme/first")
+    assert map_size(reserved.pending_monitors) == 1
+
+    # Kill the caller before it launches acme/first (simulating flow cancellation / exit).
+    Process.exit(caller, :kill)
+
+    # The monitor cleans up acme/first from pending and triggers :plan so acme/second runs.
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+
+      second_failed? =
+        Enum.any?(
+          s.runs,
+          &(&1["repository"] == "acme/second" and &1["trigger"] == "scheduled" and
+              &1["status"] == "failed")
+        )
+
+      if s.pending == %{} and s.pending_monitors == %{} and second_failed?, do: s
+    end)
+
+    # acme/first was not retried into a crash loop.
+    runs = GenServer.call(HalC2Plugins.Maintenance, :snapshot)["runs"]
+    refute Enum.any?(runs, &(&1["repository"] == "acme/first"))
+  end
+
+  test "retries pushing newly saved settings instead of re-adopting an old canvas override after transient failure" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "daily", "time" => "06:00"}
+             })
+
+    await_schedule_node!(
+      &(&1["config"]["timeOfDay"] == "06:00" and &1["config"]["weekdays"] == [])
+    )
+
+    # Override on the canvas to Friday 09:15 (clears synced_node_config).
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "09:15", "weekdays" => [5]}
+             })
+
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+
+      if s.schedule_override == %{
+           "schedule" => "weekly",
+           "weekday" => "friday",
+           "time" => "09:15"
+         } and
+           s.synced_node_config == nil,
+         do: s
+    end)
+
+    # Temporarily hide the flow index entry so Host.edit_flow/3 fails transiently on settings save.
+    flow_entry = hide_flow_entry!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "daily", "time" => "08:15"}
+             })
+
+    pending = :sys.get_state(HalC2Plugins.Maintenance)
+    assert pending.flow_synced == false
+    assert pending.pending_push == true
+
+    # Restore the flow index entry (still holding Friday 09:15 override): retry must push
+    # daily 08:15 rather than re-adopting Friday 09:15.
+    restore_flow_entry!(flow_entry)
+
+    node =
+      await_schedule_node!(
+        &(&1["config"]["timeOfDay"] == "08:15" and &1["config"]["weekdays"] == [])
+      )
+
+    assert node["config"]["timeOfDay"] == "08:15"
+    assert node["config"]["weekdays"] == []
+
+    synced =
+      await_until!(fn ->
+        s = :sys.get_state(HalC2Plugins.Maintenance)
+        if s.flow_synced and not s.pending_push, do: s
+      end)
+
+    assert synced.schedule_override == nil
+    assert synced.settings["time"] == "08:15"
+  end
+
+  test "computes nextRunAt for custom flow schedules and clears it for past runAt or webhook" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"repositories" => ["acme/api"]}
+             })
+
+    # Interval schedule -> future nextRunAt
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "", "weekdays" => [], "everyMinutes" => 60}
+             })
+
+    now_ms = System.system_time(:millisecond)
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+        repo = Enum.find(s["repositories"], &(&1["repository"] == "acme/api"))
+
+        if match?(%{"schedule" => "custom"}, s["schedule"]) and
+             is_integer(repo && repo["nextRunAt"]),
+           do: s
+      end)
+
+    interval_next = hd(snap["repositories"])["nextRunAt"]
+    assert interval_next > now_ms
+
+    # Multi-weekday schedule -> future nextRunAt
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "06:00", "weekdays" => [1, 3, 5]}
+             })
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+
+        if get_in(s, ["schedule", "node", "weekdays"]) == [1, 3, 5] and
+             is_integer(hd(s["repositories"])["nextRunAt"]),
+           do: s
+      end)
+
+    assert hd(snap["repositories"])["nextRunAt"] > now_ms
+
+    # Future runAt -> exact UTC ms
+    future_iso = "2099-05-01T06:00:00Z"
+    {:ok, future_dt, 0} = DateTime.from_iso8601(future_iso)
+    expected_ms = DateTime.to_unix(future_dt, :millisecond)
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "", "weekdays" => [], "runAt" => future_iso}
+             })
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+        if hd(s["repositories"])["nextRunAt"] == expected_ms, do: s
+      end)
+
+    assert hd(snap["repositories"])["nextRunAt"] == expected_ms
+
+    # Past runAt -> nil nextRunAt
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{
+                 "timeOfDay" => "",
+                 "weekdays" => [],
+                 "runAt" => "2020-01-01T00:00:00Z"
+               }
+             })
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+
+        if get_in(s, ["schedule", "node", "runAt"]) == "2020-01-01T00:00:00.000Z" and
+             is_nil(hd(s["repositories"])["nextRunAt"]),
+           do: s
+      end)
+
+    assert hd(snap["repositories"])["nextRunAt"] == nil
+
+    # Webhook trigger -> nil nextRunAt, fingerprint does not leak secret
+    assert {:ok, _} =
+             Flows.update_node(
+               %{
+                 "flowId" => @flow_id,
+                 "nodeId" => "schedule",
+                 "config" => %{
+                   "timeOfDay" => "",
+                   "weekdays" => [],
+                   "runAt" => nil,
+                   "webhook" => %{"filters" => [], "dedupe" => %{}}
+                 }
+               },
+               webhook: true
+             )
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+
+        if get_in(s, ["schedule", "node", "webhook"]) == true and
+             is_nil(hd(s["repositories"])["nextRunAt"]),
+           do: s
+      end)
+
+    assert hd(snap["repositories"])["nextRunAt"] == nil
+    assert get_in(snap, ["schedule", "node", "webhook"]) == true
+  end
+
+  defp hide_flow_entry! do
+    flow = StreamState.get(Streams.state(Flows.index()), "flow")[@flow_id]
+    assert flow != nil
+
+    :ok =
+      Streams.transact(Flows.index(), :flow, fn _ ->
+        {[{"flow", @flow_id, Patch.delete()}], :ok}
+      end)
+
+    flow
+  end
+
+  defp restore_flow_entry!(flow) do
+    :ok =
+      Streams.transact(Flows.index(), :flow, fn _ ->
+        {[{"flow", @flow_id, Patch.diff(nil, flow)}], :ok}
+      end)
+  end
+
   defp enable_maintenance! do
     {:ok, %{"plugins" => list}} = Plugins.handle("list", %{})
     entry = Enum.find(list, &(&1["id"] == "maintenance"))
@@ -171,14 +626,6 @@ defmodule HalC2.MaintenanceFlowSyncTest do
   defp poll(fun, deadline) do
     case fun.() do
       nil ->
-        if System.monotonic_time(:millisecond) >= deadline do
-          flunk("condition not met before timeout")
-        else
-          Process.sleep(20)
-          poll(fun, deadline)
-        end
-
-      false ->
         if System.monotonic_time(:millisecond) >= deadline do
           flunk("condition not met before timeout")
         else

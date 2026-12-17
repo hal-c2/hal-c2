@@ -289,6 +289,17 @@ Feature: Repository maintenance
       Then a scheduled maintenance run starts on "acme/web"
 
     @mc
+    Scenario: A skipped scheduled run frees its concurrency slot for the next due repository
+      Given the project "web" whose remote is "acme/web" on GitHub
+      And "acme/api" has an open pull request from "maintenance/2026-10-26"
+      And "maintenance" maintains "acme/api" and "acme/web" with concurrency 1
+      And the maintenance flow is loaded
+      And the user edits the maintenance flow's schedule node to run every 60 minutes
+      When the user runs the maintenance flow now
+      Then a scheduled maintenance run on "acme/api" is skipped, naming that pull request
+      And a scheduled maintenance run starts on "acme/web"
+
+    @mc
     Scenario: Switching back to manual stays manual across restarts
       Given the maintenance flow is loaded
       And "maintenance" runs every day at "07:30"
@@ -312,6 +323,7 @@ Feature: Repository maintenance
       And "maintenance" runs every day at "06:00"
       When the user edits the maintenance flow's schedule node to run every 60 minutes
       Then maintenance's schedule is custom
+      And "acme/api" shows when its next run is
       When "maintenance" runs every day at "07:00"
       And the MC last saved a UTC slot for "acme/api"
       And the plugin starts again

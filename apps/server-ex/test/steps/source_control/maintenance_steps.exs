@@ -251,6 +251,22 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "a scheduled maintenance run on {string} is skipped, naming that pull request",
+       %{args: [repository]} = context do
+    {run, context} =
+      await_topic(context, fn value ->
+        Enum.find(
+          value["runs"],
+          &(&1["repository"] == repository and &1["trigger"] == "scheduled" and
+              &1["status"] == "skipped")
+        )
+      end)
+
+    assert run["prUrl"] =~ "/pull/12"
+    assert run["error"] =~ "still open"
+    context
+  end
+
   step "no maintenance thread starts", context do
     runs = snapshot!(context)["runs"]
     refute Enum.any?(runs, &(&1["status"] == "running")), inspect(runs)

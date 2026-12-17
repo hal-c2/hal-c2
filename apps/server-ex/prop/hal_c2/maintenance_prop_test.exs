@@ -388,6 +388,54 @@ defmodule HalC2.MaintenancePropTest do
     end
   end
 
+  property "next_node_run computes future instants for custom flow schedules",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {now_local, minutes, weekdays, hours, mins, delta_secs} <-
+             {moment(), integer(1, 1_440), non_empty(list(integer(0, 6))), integer(0, 23),
+              integer(0, 59), integer(1, 86_400)} do
+      now_utc = DateTime.from_naive!(now_local, "Etc/UTC")
+
+      time =
+        String.pad_leading("#{hours}", 2, "0") <> ":" <> String.pad_leading("#{mins}", 2, "0")
+
+      {:ok, expected_time} = Time.from_iso8601(time <> ":00")
+      uniq_days = weekdays |> Enum.uniq() |> Enum.sort()
+
+      {:utc, interval_next} =
+        Schedule.next_node_run(%{"everyMinutes" => minutes}, now_local, now_utc)
+
+      {:local, fixed_next} =
+        Schedule.next_node_run(
+          %{"timeOfDay" => time, "weekdays" => uniq_days},
+          now_local,
+          now_utc
+        )
+
+      future_at = DateTime.add(now_utc, delta_secs, :second)
+      past_at = DateTime.add(now_utc, -delta_secs, :second)
+
+      DateTime.diff(interval_next, now_utc, :millisecond) == minutes * 60_000 and
+        NaiveDateTime.compare(fixed_next, now_local) == :gt and
+        NaiveDateTime.diff(fixed_next, now_local) <= 7 * 86_400 and
+        NaiveDateTime.to_time(fixed_next) == expected_time and
+        rem(Date.day_of_week(fixed_next), 7) in uniq_days and
+        Schedule.next_node_run(
+          %{"runAt" => DateTime.to_iso8601(future_at)},
+          now_local,
+          now_utc
+        ) == {:utc, future_at} and
+        Schedule.next_node_run(
+          %{"runAt" => DateTime.to_iso8601(past_at)},
+          now_local,
+          now_utc
+        ) == nil and
+        Schedule.next_node_run(%{"webhook" => %{"secret" => "x"}}, now_local, now_utc) == nil and
+        Schedule.next_node_run(%{"webhook" => true}, now_local, now_utc) == nil and
+        Schedule.from_node_config(%{"webhook" => %{"secret" => "x"}}) == :custom and
+        Schedule.from_node_config(%{"webhook" => true}) == :custom
+    end
+  end
+
   # --- redaction -------------------------------------------------------------------------
 
   defp token_char, do: elements(Enum.concat([?a..?z, ?A..?Z, ?0..?9]) |> Enum.map(&<<&1>>))

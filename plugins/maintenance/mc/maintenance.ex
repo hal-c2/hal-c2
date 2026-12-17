@@ -33,7 +33,7 @@ defmodule HalC2Plugins.Maintenance do
   @flow_id "maintenance"
   @flow_stream "flow:plugin:#{@id}:#{@flow_id}"
   @schedule_node "schedule"
-  @schedule_override_keys ~w(config.timeOfDay config.weekdays config.runAt config.everyMinutes config.everyMs)
+  @schedule_override_keys ~w(config.timeOfDay config.weekdays config.runAt config.everyMinutes config.everyMs config.webhook)
   @flow_sync_retry_ms 50
   @flow_sync_max_attempts 25
   @kind "maintenance"
@@ -373,6 +373,8 @@ defmodule HalC2Plugins.Maintenance do
           )
         rescue
           e -> {:error, Exception.message(e)}
+        catch
+          :exit, reason -> {:error, Exception.format_exit(reason)}
         end
 
       case launched do
@@ -684,8 +686,10 @@ defmodule HalC2Plugins.Maintenance do
   defp local_now, do: NaiveDateTime.from_erl!(:calendar.local_time())
   defp local_date, do: NaiveDateTime.to_date(local_now())
 
-  # When a local time is, in milliseconds since the epoch, for the page.
+  # When a local or UTC time is, in milliseconds since the epoch, for the page.
   defp epoch_ms(nil), do: nil
+  defp epoch_ms({:local, %NaiveDateTime{} = local}), do: epoch_ms(local)
+  defp epoch_ms({:utc, %DateTime{} = utc}), do: DateTime.to_unix(utc, :millisecond)
 
   defp epoch_ms(%NaiveDateTime{} = local) do
     case :calendar.local_time_to_universal_time_dst(NaiveDateTime.to_erl(local)) do
@@ -763,10 +767,10 @@ defmodule HalC2Plugins.Maintenance do
     # Slots handled under another schedule say nothing about this one. If initial
     # flow sync adopts a canvas override matching `saved_schedule`, `sync_flow/1`
     # restores `saved_slots` before the first `:plan` runs.
-    slots =
+    {slots, deferred_schedule, deferred_slots} =
       if saved_schedule in [nil, schedule_key(settings)],
-        do: saved_slots,
-        else: %{}
+        do: {saved_slots, nil, nil},
+        else: {%{}, saved_schedule, saved_slots}
 
     state =
       %{
@@ -774,17 +778,20 @@ defmodule HalC2Plugins.Maintenance do
         runs: runs,
         slots: slots,
         pending: %{},
+        pending_monitors: %{},
         repositories: [],
         flow_watch: nil,
         flow_synced: false,
         flow_sync_timer: nil,
         flow_sync_attempts: 0,
+        pending_push: false,
+        plan_deferred: false,
         schedule_override: nil,
         custom_stamp: nil,
         last_node_config: nil,
         synced_node_config: saved["syncedNodeConfig"],
-        saved_schedule: saved_schedule,
-        saved_slots: saved_slots
+        saved_schedule: deferred_schedule,
+        saved_slots: deferred_slots
       }
       |> watch_flow()
 
@@ -824,7 +831,9 @@ defmodule HalC2Plugins.Maintenance do
               schedule_override: nil,
               custom_stamp: nil,
               saved_schedule: nil,
-              saved_slots: nil
+              saved_slots: nil,
+              plan_deferred: false,
+              pending_push: true
           }
           |> push_settings_to_flow()
 
@@ -843,10 +852,10 @@ defmodule HalC2Plugins.Maintenance do
     {:reply, :ok, state}
   end
 
-  def handle_call({:plan_due, event}, _from, state) do
+  def handle_call({:plan_due, event}, {caller_pid, _tag}, state) do
     state = if state.flow_synced, do: state, else: sync_flow(state)
-    state = %{state | saved_schedule: nil, saved_slots: nil}
     {starting, state} = plan_state(state, event || %{})
+    state = monitor_pending(state, caller_pid, starting)
     {:reply, {:ok, starting, state.settings}, state}
   end
 
@@ -857,12 +866,7 @@ defmodule HalC2Plugins.Maintenance do
   # the runs at once gives its slot back, so the repository stays due rather than
   # failing, and starts when a run ends.
   def handle_call({:started, run, limit}, _from, state) do
-    {previous, pending} =
-      if run["trigger"] == "scheduled",
-        do: Map.pop(state.pending, run["repository"], :none),
-        else: {:none, state.pending}
-
-    state = %{state | pending: pending}
+    {previous, state} = pop_pending(state, run)
 
     case started(run, limit, state) do
       {:busy, _message} when previous != :none ->
@@ -881,13 +885,17 @@ defmodule HalC2Plugins.Maintenance do
         {:reply, {:ok, run}, state}
 
       error ->
+        if previous != :none, do: send(self(), :plan)
         {:reply, error, maybe_clear_custom_stamp(state)}
     end
   end
 
   def handle_call({:skipped, run}, _from, state) do
+    {previous, state} = pop_pending(state, run)
+    if previous != :none, do: send(self(), :plan)
+
     state =
-      %{state | pending: unpending(state.pending, run)}
+      state
       |> maybe_clear_custom_stamp()
       |> put_runs([run | state.runs])
 
@@ -1028,6 +1036,16 @@ defmodule HalC2Plugins.Maintenance do
   def handle_info(:sync_flow, state) do
     state = %{state | flow_sync_timer: nil}
     state = if state.flow_synced, do: state, else: sync_flow(state)
+
+    state =
+      if not state.flow_synced and state.flow_sync_timer == nil and
+           (state.saved_schedule != nil or state.plan_deferred) do
+        if state.plan_deferred, do: send(self(), :plan)
+        %{state | saved_schedule: nil, saved_slots: nil, plan_deferred: false}
+      else
+        state
+      end
+
     {:noreply, state}
   end
 
@@ -1035,14 +1053,19 @@ defmodule HalC2Plugins.Maintenance do
   # settings change, or when a finished run frees concurrency room.
   def handle_info(:plan, state) do
     state = if state.flow_synced, do: state, else: sync_flow(state)
-    state = %{state | saved_schedule: nil, saved_slots: nil}
-    {starting, state} = plan_state(state, nil)
 
-    for repository <- starting do
-      Process.spawn(fn -> scheduled(repository, state.settings) end, [])
+    if not state.flow_synced and state.saved_schedule != nil and
+         is_reference(state.flow_sync_timer) do
+      {:noreply, %{state | plan_deferred: true}}
+    else
+      state =
+        if state.flow_synced or state.flow_sync_timer == nil,
+          do: %{state | saved_schedule: nil, saved_slots: nil, plan_deferred: false},
+          else: %{state | plan_deferred: false}
+
+      {starting, state} = plan_state(state, nil)
+      {:noreply, spawn_scheduled(state, starting)}
     end
-
-    {:noreply, state}
   end
 
   def handle_info({:hal_c2_stream, @flow_stream, {:changed, _seq}}, state),
@@ -1051,9 +1074,15 @@ defmodule HalC2Plugins.Maintenance do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{flow_watch: ref} = state),
     do: {:noreply, state |> watch_flow() |> flow_changed()}
 
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state),
+    do: {:noreply, release_pending_monitor(state, ref)}
+
   def handle_info({:scheduled_failed, run}, state) do
+    {previous, state} = pop_pending(state, run)
+    if previous != :none, do: send(self(), :plan)
+
     state =
-      %{state | pending: unpending(state.pending, run)}
+      state
       |> maybe_clear_custom_stamp()
       |> put_runs([run | state.runs])
 
@@ -1083,13 +1112,15 @@ defmodule HalC2Plugins.Maintenance do
               true -> nil
             end
 
+          next_custom = Schedule.next_node_run(state.last_node_config, now, DateTime.utc_now())
+
           if stamp != nil do
             {starting, slots} =
               Schedule.plan_custom(repositories, state.slots, stamp, &held?(state.runs, &1), room)
 
-            {starting, slots, nil, stamp}
+            {starting, slots, next_custom, stamp}
           else
-            {[], Map.take(state.slots, repositories), nil, nil}
+            {[], Map.take(state.slots, repositories), next_custom, nil}
           end
 
         effective ->
@@ -1176,42 +1207,61 @@ defmodule HalC2Plugins.Maintenance do
   end
 
   defp sync_flow(state) do
-    next = init_flow_schedule(state)
+    next =
+      if state.pending_push,
+        do: push_settings_to_flow(state),
+        else: init_flow_schedule(state)
 
     if next.flow_synced do
-      next = next |> cancel_flow_sync_timer() |> Map.put(:flow_sync_attempts, 0)
-
-      if next.saved_schedule != nil and effective_schedule_key(next) == next.saved_schedule do
-        next = %{next | slots: next.saved_slots || %{}, saved_schedule: nil, saved_slots: nil}
-
-        cond do
-          effective_schedule_key(state) != effective_schedule_key(next) ->
-            write_state(next)
-            broadcast(next)
-            send(self(), :plan)
-
-          next.synced_node_config != state.synced_node_config ->
-            write_state(next)
-
-          true ->
-            :ok
-        end
-
-        next
-      else
-        next = %{next | saved_schedule: nil, saved_slots: nil}
-        next = maybe_reset_schedule(state, next)
-
-        if effective_schedule_key(state) == effective_schedule_key(next) and
-             next.synced_node_config != state.synced_node_config do
-          write_state(next)
-        end
-
-        next
-      end
+      finish_flow_sync(state, next)
     else
       schedule_flow_sync(next)
     end
+  end
+
+  defp finish_flow_sync(previous, next) do
+    plan_deferred? = next.plan_deferred
+
+    next =
+      next
+      |> cancel_flow_sync_timer()
+      |> Map.merge(%{flow_sync_attempts: 0, plan_deferred: false})
+
+    if next.saved_schedule != nil and effective_schedule_key(next) == next.saved_schedule do
+      next = %{next | slots: next.saved_slots || %{}, saved_schedule: nil, saved_slots: nil}
+      notify_restored_sync(previous, next, plan_deferred?)
+      next
+    else
+      next = %{next | saved_schedule: nil, saved_slots: nil}
+      changed? = effective_schedule_key(previous) != effective_schedule_key(next)
+      next = maybe_reset_schedule(previous, next)
+      if not changed?, do: notify_unchanged_sync(previous, next, plan_deferred?)
+      next
+    end
+  end
+
+  defp notify_restored_sync(previous, next, plan_deferred?) do
+    cond do
+      effective_schedule_key(previous) != effective_schedule_key(next) ->
+        write_state(next)
+        broadcast(next)
+        send(self(), :plan)
+
+      next.synced_node_config != previous.synced_node_config ->
+        write_state(next)
+        if plan_deferred?, do: send(self(), :plan)
+
+      plan_deferred? ->
+        send(self(), :plan)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp notify_unchanged_sync(previous, next, plan_deferred?) do
+    if next.synced_node_config != previous.synced_node_config, do: write_state(next)
+    if plan_deferred?, do: send(self(), :plan)
   end
 
   defp schedule_flow_sync(%{flow_sync_timer: ref} = state) when is_reference(ref), do: state
@@ -1243,6 +1293,7 @@ defmodule HalC2Plugins.Maintenance do
         %{
           state
           | flow_synced: true,
+            pending_push: false,
             schedule_override: nil,
             custom_stamp: nil,
             last_node_config: nil,
@@ -1270,6 +1321,7 @@ defmodule HalC2Plugins.Maintenance do
             %{
               state
               | flow_synced: true,
+                pending_push: false,
                 schedule_override: nil,
                 custom_stamp: nil,
                 last_node_config: fp,
@@ -1280,6 +1332,7 @@ defmodule HalC2Plugins.Maintenance do
             %{
               state
               | flow_synced: true,
+                pending_push: false,
                 schedule_override: nil,
                 custom_stamp: nil,
                 last_node_config: nil,
@@ -1302,6 +1355,7 @@ defmodule HalC2Plugins.Maintenance do
             %{
               state
               | flow_synced: true,
+                pending_push: false,
                 schedule_override: nil,
                 custom_stamp: nil,
                 last_node_config: fp,
@@ -1348,10 +1402,14 @@ defmodule HalC2Plugins.Maintenance do
         state
 
       :missing_node ->
+        plan_deferred? = state.plan_deferred
+
         next =
           %{
             state
             | flow_synced: true,
+              pending_push: false,
+              plan_deferred: false,
               schedule_override: nil,
               custom_stamp: nil,
               last_node_config: nil,
@@ -1362,13 +1420,9 @@ defmodule HalC2Plugins.Maintenance do
           |> cancel_flow_sync_timer()
           |> Map.put(:flow_sync_attempts, 0)
 
+        changed? = effective_schedule_key(state) != effective_schedule_key(next)
         next = maybe_reset_schedule(state, next)
-
-        if effective_schedule_key(state) == effective_schedule_key(next) and
-             next.synced_node_config != state.synced_node_config do
-          write_state(next)
-        end
-
+        if not changed?, do: notify_unchanged_sync(state, next, plan_deferred?)
         next
 
       {:ok, node} ->
@@ -1416,6 +1470,7 @@ defmodule HalC2Plugins.Maintenance do
     %{
       state
       | flow_synced: true,
+        pending_push: false,
         schedule_override: override,
         last_node_config: fp,
         synced_node_config: synced
@@ -1452,13 +1507,15 @@ defmodule HalC2Plugins.Maintenance do
         :error -> config["weekdays"]
       end
 
-    %{
+    fp = %{
       "timeOfDay" => time,
       "weekdays" => weekdays,
       "runAt" => blank_to_nil(config["runAt"]),
       "everyMinutes" => config["everyMinutes"],
       "everyMs" => config["everyMs"]
     }
+
+    if is_map(config["webhook"]), do: Map.put(fp, "webhook", true), else: fp
   end
 
   defp node_fingerprint(_), do: nil
@@ -1525,17 +1582,23 @@ defmodule HalC2Plugins.Maintenance do
         :later
 
       {:error, message} ->
-        send(__MODULE__, {:scheduled_failed, failed_start(repository, settings, message)})
+        notify_scheduled_failed(repository, settings, message)
         :failed
     end
   rescue
     e ->
-      send(
-        __MODULE__,
-        {:scheduled_failed, failed_start(repository, settings, Exception.message(e))}
-      )
-
+      notify_scheduled_failed(repository, settings, Exception.message(e))
       :failed
+  catch
+    :exit, reason ->
+      notify_scheduled_failed(repository, settings, Exception.format_exit(reason))
+      :failed
+  end
+
+  defp notify_scheduled_failed(repository, settings, message) do
+    if pid = Process.whereis(__MODULE__) do
+      send(pid, {:scheduled_failed, failed_start(repository, settings, message)})
+    end
   end
 
   defp failed_start(repository, settings, message) do
@@ -1557,10 +1620,71 @@ defmodule HalC2Plugins.Maintenance do
     }
   end
 
-  defp unpending(pending, %{"trigger" => "scheduled", "repository" => repository}),
-    do: Map.delete(pending, repository)
+  defp spawn_scheduled(state, starting) do
+    Enum.reduce(starting, state, fn repository, acc ->
+      {_pid, ref} = Process.spawn(fn -> scheduled(repository, acc.settings) end, [:monitor])
+      put_pending_monitor(acc, ref, [repository])
+    end)
+  end
 
-  defp unpending(pending, _run), do: pending
+  defp pop_pending(state, %{"trigger" => "scheduled", "repository" => repository}) do
+    case Map.pop(state.pending, repository, :none) do
+      {:none, _pending} ->
+        {:none, state}
+
+      {previous, pending} ->
+        monitors = drop_pending_monitor(state.pending_monitors, repository)
+        {previous, %{state | pending: pending, pending_monitors: monitors}}
+    end
+  end
+
+  defp pop_pending(state, _run), do: {:none, state}
+
+  defp monitor_pending(state, _pid, []), do: state
+
+  defp monitor_pending(state, pid, repositories) when is_pid(pid) do
+    ref = Process.monitor(pid)
+    put_pending_monitor(state, ref, repositories)
+  end
+
+  defp put_pending_monitor(state, ref, repositories) do
+    %{state | pending_monitors: Map.put(state.pending_monitors, ref, MapSet.new(repositories))}
+  end
+
+  defp drop_pending_monitor(monitors, repository) do
+    Enum.reduce(monitors, %{}, fn {ref, repos}, acc ->
+      remaining = MapSet.delete(repos, repository)
+
+      if MapSet.size(remaining) == 0 do
+        Process.demonitor(ref, [:flush])
+        acc
+      else
+        Map.put(acc, ref, remaining)
+      end
+    end)
+  end
+
+  defp release_pending_monitor(state, ref) do
+    case Map.pop(state.pending_monitors, ref) do
+      {nil, _monitors} ->
+        state
+
+      {repositories, pending_monitors} ->
+        {removed?, pending} =
+          Enum.reduce(repositories, {false, state.pending}, fn repository, {removed?, acc} ->
+            if Map.has_key?(acc, repository),
+              do: {true, Map.delete(acc, repository)},
+              else: {removed?, acc}
+          end)
+
+        state =
+          %{state | pending: pending, pending_monitors: pending_monitors}
+          |> maybe_clear_custom_stamp()
+
+        if removed?, do: send(self(), :plan)
+        state
+    end
+  end
 
   defp held?(runs, repository),
     do: Enum.any?(runs, &(&1["repository"] == repository and Runs.holding?(&1)))
