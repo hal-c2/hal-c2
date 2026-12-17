@@ -193,6 +193,22 @@ defmodule HalC2.Claude.SessionLaunchTest do
     GenServer.stop(adopted)
   end
 
+  # A durable program's stderr is a file its helper follows from when it attaches:
+  # the spawner's line, written before that, still reaches the session.
+  test "a durable Claude whose interpreter is missing ends as one that could not start", %{
+    home: home,
+    argv_log: log
+  } do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    claude = Path.join(home, "orphaned-claude")
+    File.write!(claude, "#!/nonexistent/interp\n")
+    File.chmod!(claude, 0o755)
+
+    session = start_session(home, log, command: [claude], durable: "thread-orphaned")
+    ref = Process.monitor(session)
+    assert_receive {:DOWN, ^ref, :process, ^session, {:shutdown, :cannot_start}}, 5_000
+  end
+
   test "a message held for Claude's servers survives the MC, and reaches Claude once they answer",
        %{home: home, argv_log: log} do
     Application.put_env(:hal_c2, :durable_programs, true)
