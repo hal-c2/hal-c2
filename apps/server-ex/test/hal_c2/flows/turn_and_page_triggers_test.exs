@@ -3742,6 +3742,410 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       wait_runs(watcher, 1)
       assert state_value(watcher, "last")["runId"] == run_id
     end
+
+    test "Claude normal wake turn completion preserves remaining queued wake_origins for subsequent wakes",
+         %{tmp_dir: dir} do
+      {:ok, %{"id" => flow_1}} = Flows.create("Claude Queued Wake Flow 1")
+      {:ok, %{"id" => flow_2}} = Flows.create("Claude Queued Wake Flow 2")
+      thread_id = "claude-queued-wakes-#{System.unique_integer([:positive])}"
+
+      seed_active_turn(thread_id, "run-flow-1",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_1}
+      )
+
+      seed_active_turn(thread_id, "run-flow-2",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        user_extra: %{"flowId" => flow_2}
+      )
+
+      seed_active_turn(thread_id, "run-user-3",
+        run_extra: %{"ordinal" => 3, "status" => "completed"},
+        thread_extra: %{
+          "activeRunId" => nil,
+          "modelSelection" => %{"provider" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+        }
+      )
+
+      ensure_registry(HalC2.Claude.Registry)
+      pid = start_supervised!({HalC2.Claude.ThreadRuntime, thread_id})
+
+      # Two background tasks from different flow runs are tracked while idle.
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | session: :fake_session,
+            turn: nil,
+            last_ids: %{thread: thread_id, run: "run-user-3", instance: "claudeAgent"},
+            last_run: "run-user-3",
+            tasks: %{"task-bg-1" => "tool-bg-1", "task-bg-2" => "tool-bg-2"},
+            work: %{
+              "tool-bg-1" => %{
+                sub: nil,
+                item: nil,
+                background: true,
+                origin_run_id: "run-flow-1"
+              },
+              "tool-bg-2" => %{
+                sub: nil,
+                item: nil,
+                background: true,
+                origin_run_id: "run-flow-2"
+              }
+            }
+        }
+      end)
+
+      # Both tasks finish before either follow-up wake runs, leaving state.work == %{} and
+      # two queued origins in wake_origins.
+      for {task_id, tool_id} <- [{"task-bg-1", "tool-bg-1"}, {"task-bg-2", "tool-bg-2"}] do
+        send(
+          pid,
+          {:claude, :fake_session,
+           {:message,
+            %{
+              "type" => "system",
+              "subtype" => "task_notification",
+              "task_id" => task_id,
+              "tool_use_id" => tool_id,
+              "status" => "completed",
+              "summary" => "Done"
+            }}}
+        )
+      end
+
+      wait_until(fn ->
+        st = :sys.get_state(pid)
+        st.work == %{} and st.wake_origins == ["run-flow-1", "run-flow-2"]
+      end)
+
+      # Wake 1 arrives and finishes between turns, popping run-flow-1 and leaving [run-flow-2].
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message,
+          %{
+            "type" => "assistant",
+            "message" => %{"content" => [%{"type" => "text", "text" => "Wake 1 done"}]}
+          }}}
+      )
+
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message, %{"type" => "result", "subtype" => "success", "is_error" => false}}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-1"))
+      end)
+
+      assert :sys.get_state(pid).wake_origins == ["run-flow-2"]
+
+      # Run wake 1 through start_turn -> replay_wake -> end_turn/4 -> end_work/3 ("completed")
+      # while state.work is empty: wake_origins must NOT be wiped.
+      seed_active_turn(thread_id, "run-wake-1",
+        run_extra: %{"ordinal" => 4, "status" => "starting"},
+        thread_extra: %{
+          "activeRunId" => "run-wake-1",
+          "modelSelection" => %{"provider" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+        }
+      )
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"run-attempt", "att-wake-1",
+           %{
+             "s" => %{
+               "id" => "att-wake-1",
+               "threadId" => thread_id,
+               "runId" => "run-wake-1",
+               "status" => "starting"
+             }
+           }},
+          {"node", "node-wake-1",
+           %{
+             "s" => %{
+               "id" => "node-wake-1",
+               "threadId" => thread_id,
+               "runId" => "run-wake-1",
+               "attemptId" => "att-wake-1",
+               "status" => "starting"
+             }
+           }},
+          {"provider-thread", "pt-claude-queued-wakes",
+           %{
+             "s" => %{
+               "id" => "pt-claude-queued-wakes",
+               "threadId" => thread_id,
+               "provider" => "claudeAgent",
+               "status" => "active"
+             }
+           }}
+        ])
+
+      :ok =
+        GenServer.call(
+          pid,
+          {:start_turn,
+           %{
+             wake: true,
+             run_ordinal: 4,
+             cwd: dir,
+             model: "claude-sonnet-4-6",
+             ids: %{
+               driver: HalC2.Claude,
+               instance: "claudeAgent",
+               thread: thread_id,
+               run: "run-wake-1",
+               attempt: "att-wake-1",
+               root_node: "node-wake-1",
+               message: "msg-wake-1",
+               provider_thread: "pt-claude-queued-wakes"
+             }
+           }}
+        )
+
+      after_wake_1 = :sys.get_state(pid)
+      assert after_wake_1.turn == nil
+      assert after_wake_1.work == %{}
+      assert after_wake_1.wake_origins == ["run-flow-2"]
+
+      # Wake 2 now arrives: it must pop run-flow-2 rather than falling back to run-wake-1.
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message,
+          %{
+            "type" => "assistant",
+            "message" => %{"content" => [%{"type" => "text", "text" => "Wake 2 done"}]}
+          }}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-2"))
+      end)
+
+      assert :sys.get_state(pid).wake_origins == []
+    end
+
+    test "Mcp.Tools.Pages resolves built-in and custom providerInstances via Settings without Environment.providers" do
+      start_supervised!(HalC2.Settings)
+
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{
+            "providerInstances" => %{
+              "claude-work" => %{"driver" => "claudeAgent"},
+              "codex-work" => %{"driver" => "codex"},
+              "pi-work" => %{"driver" => "pi"}
+            }
+          },
+          0
+        )
+
+      {:ok, space} = Space.create("Custom Provider Instance Space")
+      {:ok, page} = Space.create_page(space["id"], "Custom Provider Instance Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Instance Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {watcher, _tw, _ww} =
+        recording_flow("Instance Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {observer, _to, _wo} =
+        recording_flow("Instance Observer", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      ensure_registry(HalC2.Claude.Registry)
+      ensure_registry(HalC2.Codex.Registry)
+      thread_id = "custom-instance-pages-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-inst", "title" => "Instances"}}},
+          {"message", "msg-flow-inst",
+           %{
+             "s" => %{
+               "id" => "msg-flow-inst",
+               "role" => "user",
+               "text" => "flow",
+               "flowId" => flow_a
+             }
+           }},
+          {"run", "run-flow-inst",
+           %{
+             "s" => %{
+               "id" => "run-flow-inst",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-flow-inst",
+               "status" => "completed",
+               "ordinal" => 1
+             }
+           }},
+          {"message", "msg-user-inst",
+           %{"s" => %{"id" => "msg-user-inst", "role" => "user", "text" => "user"}}},
+          {"run", "run-user-inst",
+           %{
+             "s" => %{
+               "id" => "run-user-inst",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-user-inst",
+               "status" => "running",
+               "ordinal" => 2
+             }
+           }}
+        ])
+
+      {:ok, claude_pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
+      {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
+
+      on_exit(fn ->
+        if Process.alive?(claude_pid), do: GenServer.stop(claude_pid)
+        if Process.alive?(codex_pid), do: GenServer.stop(codex_pid)
+      end)
+
+      codex_sub_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Codex subagent flow write"
+      }
+
+      :sys.replace_state(claude_pid, fn st ->
+        %{
+          st
+          | turn: nil,
+            work: %{
+              "tool-claude-sub" => %{
+                sub: %{
+                  id: "node:subagent:claudeAgent:tool-claude-sub",
+                  run: "run-flow-inst",
+                  tools: %{"tu-claude-sub" => :tool}
+                },
+                item: nil,
+                background: true,
+                origin_run_id: "run-flow-inst"
+              }
+            }
+        }
+      end)
+
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: %{ids: %{run: "run-user-inst"}},
+          subagents: %{
+            "codex-sub-inst" => %{
+              sub: %{run: "run-flow-inst"},
+              done: false,
+              origin_run_id: "run-flow-inst",
+              mcp_calls: %{
+                "call-codex-sub" => %{
+                  tool: "hal_c2_page_block_insert",
+                  arguments: codex_sub_args
+                }
+              }
+            }
+          }
+        })
+      end)
+
+      # 1 & 2. Built-in "claudeAgent" and custom "claude-work" both resolve to Claude subagent.
+      for {instance, idx} <- [{"claudeAgent", 1}, {"claude-work", 2}] do
+        args = %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "kind" => "paragraph",
+          "text" => "Claude #{instance} write"
+        }
+
+        assert {:ok, _} =
+                 HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", args, %{
+                   thread_id: thread_id,
+                   instance: instance,
+                   row: %{"activeRunId" => "run-user-inst"},
+                   tool_use_id: "tu-claude-sub",
+                   tool_name: "hal_c2_page_block_insert",
+                   tool_arguments: args
+                 })
+
+        _ = wait_runs(observer, idx)
+        assert state_value(observer, "last")["originFlowId"] == flow_a
+        assert state_value(observer, "last")["fromFlow"] == true
+      end
+
+      # 3 & 4. Built-in "codex" and custom "codex-work" both resolve to Codex subagent.
+      for {instance, idx} <- [{"codex", 3}, {"codex-work", 4}] do
+        assert {:ok, _} =
+                 HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", codex_sub_args, %{
+                   thread_id: thread_id,
+                   instance: instance,
+                   row: %{"activeRunId" => "run-user-inst"},
+                   tool_use_id: nil,
+                   tool_name: "hal_c2_page_block_insert",
+                   tool_arguments: codex_sub_args
+                 })
+
+        _ = wait_runs(observer, idx)
+        assert state_value(observer, "last")["originFlowId"] == flow_a
+        assert state_value(observer, "last")["fromFlow"] == true
+      end
+
+      Process.sleep(80)
+      assert runs(watcher) == []
+
+      # 5. Custom "codex-work" user edit does NOT leak lingering idle Claude background work.
+      codex_user_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Codex custom instance user write"
+      }
+
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", codex_user_args, %{
+                 thread_id: thread_id,
+                 instance: "codex-work",
+                 row: %{"activeRunId" => "run-user-inst"},
+                 tool_use_id: nil,
+                 tool_name: "hal_c2_page_block_insert",
+                 tool_arguments: codex_user_args
+               })
+
+      _ = wait_runs(watcher, 1)
+      assert state_value(watcher, "last")["originFlowId"] == nil
+      refute state_value(watcher, "last")["fromFlow"]
+
+      # 6. Custom "pi-work" resolves to "pi" and queries neither Claude nor Codex subagents.
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", codex_sub_args, %{
+                 thread_id: thread_id,
+                 instance: "pi-work",
+                 row: %{"activeRunId" => "run-user-inst"},
+                 tool_use_id: "tu-claude-sub",
+                 tool_name: "hal_c2_page_block_insert",
+                 tool_arguments: codex_sub_args
+               })
+
+      _ = wait_runs(watcher, 2)
+      assert state_value(watcher, "last")["originFlowId"] == nil
+      refute state_value(watcher, "last")["fromFlow"]
+    end
   end
 
   defp ensure_registry(name) do

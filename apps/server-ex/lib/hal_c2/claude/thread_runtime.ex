@@ -4854,20 +4854,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
-  # Ends the work `which` picks (all of it by default) with `status`. Held notices go
-  # first, so a command Claude already reported ended keeps its own status and summary
-  # when a stop, a rewind or the CLI's exit ends the rest.
-  defp end_work(state, which \\ fn _ -> true end, status)
+  # Ends all work with `status` and clears queued wake origins on full teardown.
+  defp end_work(state, status) when is_binary(status) do
+    state
+    |> end_work(fn _ -> true end, status)
+    |> Map.put(:wake_origins, [])
+  end
 
+  # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
+  # already reported ended keeps its own status and summary when a stop, a rewind or the
+  # CLI's exit ends the rest.
   defp end_work(state, which, status) when is_function(which) do
     state = release_notices(state)
 
-    state =
-      Enum.reduce(state.work, state, fn {tool, work}, state ->
-        if which.(work), do: end_work(state, tool, status, nil), else: state
-      end)
-
-    if state.work == %{}, do: Map.put(state, :wake_origins, []), else: state
+    Enum.reduce(state.work, state, fn {tool, work}, state ->
+      if which.(work), do: end_work(state, tool, status, nil), else: state
+    end)
   end
 
   # Ends one piece of work: its subagent with the task's `result`, or its command item.

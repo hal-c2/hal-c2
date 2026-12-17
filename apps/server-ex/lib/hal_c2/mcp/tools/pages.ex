@@ -172,17 +172,17 @@ defmodule HalC2.Mcp.Tools.Pages do
     end
   end
 
+  defp caller_driver(%{instance: driver}) when driver in ~w(claudeAgent codex pi), do: driver
+
   defp caller_driver(%{instance: instance}) when is_binary(instance) and instance != "" do
-    Enum.find_value(
-      HalC2.Environment.providers(),
-      &(&1["instanceId"] == instance && &1["driver"])
-    ) ||
-      get_in(HalC2.Settings.settings(), ["providerInstances", instance, "driver"]) ||
-      instance
-  rescue
-    _ -> instance
-  catch
-    :exit, _ -> instance
+    case HalC2.Settings.settings() do
+      %{"providerInstances" => %{^instance => %{"driver" => driver}}}
+      when is_binary(driver) and driver != "" ->
+        driver
+
+      _ ->
+        instance
+    end
   end
 
   defp caller_driver(_caller), do: nil
