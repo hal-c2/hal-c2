@@ -9,6 +9,8 @@ defmodule HalC2.McpWaitingUpgradeTest do
 
   use ExUnit.Case, async: false
 
+  alias HalC2.Flows
+  alias HalC2.Flows.Run
   alias HalC2.Orchestration.Delegation
   alias HalC2.Streams
   alias HalC2.Test.PeerEnv
@@ -24,6 +26,15 @@ defmodule HalC2.McpWaitingUpgradeTest do
     HalC2.Mcp,
     HalC2.Mcp.Tools,
     HalC2.Orchestration.Delegation
+  ]
+  @flow_modules [
+    HalC2.Web.Entry,
+    HalC2.Web.Router,
+    HalC2.Mcp,
+    HalC2.Mcp.Tools,
+    HalC2.Flows,
+    HalC2.Flows.Live,
+    HalC2.Flows.Run
   ]
 
   # Stub effects runner so delegated turns stay running until the test commits their end.
@@ -363,6 +374,133 @@ defmodule HalC2.McpWaitingUpgradeTest do
     assert message =~ "unreachable"
   end
 
+  test "POST /mcp flow-offered tool parks in HalC2.Pump and survives two reloads and soft_purges all modules",
+       %{url: url, work: work} do
+    {flow_id, proposal} = start_proposal_tool_flow("approve_release")
+    caller = "thread-flow-caller-#{System.unique_integer([:positive])}"
+    seed_thread(caller, work, "running")
+    %{authorization: auth} = HalC2.Mcp.server(caller, "codex")
+
+    before_pump = pump_processes()
+
+    request =
+      Task.async(fn ->
+        post_mcp(url, auth, %{
+          "jsonrpc" => "2.0",
+          "id" => 10,
+          "method" => "tools/call",
+          "params" => %{
+            "name" => "approve_release",
+            "arguments" => %{"item" => "v1.2"}
+          }
+        })
+      end)
+
+    run_id = await_proposal_run(flow_id)
+    [{run_pid, _}] = Registry.lookup(Flows.Registry, {:run, flow_id, run_id})
+    hibernated(run_pid)
+
+    conn_pid =
+      await_until(
+        fn ->
+          pump_processes()
+          |> MapSet.difference(before_pump)
+          |> Enum.at(0)
+        end,
+        &is_pid/1
+      )
+
+    assert_in_pump(conn_pid)
+
+    {:current_stacktrace, frames} = Process.info(conn_pid, :current_stacktrace)
+    frame_modules = MapSet.new(frames, &elem(&1, 0))
+
+    for mod <- @flow_modules do
+      refute MapSet.member?(frame_modules, mod),
+             "Expected zero frames of #{inspect(mod)} on waiting connection, got: #{inspect(frames)}"
+    end
+
+    assert_two_reloads(@flow_modules, conn_pid, fn ->
+      # Unrelated flow call / monitor messages are ignored and re-arm in Pump.
+      send(conn_pid, {:hal_c2_flow_call, make_ref(), :ignored})
+      send(conn_pid, {:DOWN, make_ref(), :process, self(), :noproc})
+      assert_in_pump(conn_pid)
+    end)
+
+    assert {:ok, %{}} =
+             Flows.decide_run(%{
+               "flowId" => flow_id,
+               "runId" => run_id,
+               "nodeId" => proposal,
+               "decision" => "approved"
+             })
+
+    {200, headers, body} = Task.await(request, @wait)
+    assert header(headers, "cache-control") == "no-store"
+
+    decoded = JSON.decode!(body)
+    refute decoded["result"]["isError"]
+    assert decoded["result"]["structuredContent"] == %{"answer" => %{"item" => "v1.2"}}
+  end
+
+  test "POST /mcp flow-offered tool returns a clean error instead of hanging if Live dies",
+       %{url: url, work: work} do
+    {flow_id, _proposal} = start_proposal_tool_flow("crash_release")
+    caller = "thread-flow-crash-#{System.unique_integer([:positive])}"
+    seed_thread(caller, work, "running")
+    %{authorization: auth} = HalC2.Mcp.server(caller, "codex")
+
+    before_pump = pump_processes()
+
+    request =
+      Task.async(fn ->
+        post_mcp(url, auth, %{
+          "jsonrpc" => "2.0",
+          "id" => 11,
+          "method" => "tools/call",
+          "params" => %{
+            "name" => "crash_release",
+            "arguments" => %{"item" => "v1.3"}
+          }
+        })
+      end)
+
+    run_id = await_proposal_run(flow_id)
+    [{run_pid, _}] = Registry.lookup(Flows.Registry, {:run, flow_id, run_id})
+    hibernated(run_pid)
+
+    conn_pid =
+      await_until(
+        fn ->
+          pump_processes()
+          |> MapSet.difference(before_pump)
+          |> Enum.at(0)
+        end,
+        &is_pid/1
+      )
+
+    assert_in_pump(conn_pid)
+
+    [{live_pid, _}] = Registry.lookup(Flows.Registry, flow_id)
+    Process.exit(live_pid, :kill)
+
+    {200, headers, body} = Task.await(request, @wait)
+    assert header(headers, "cache-control") == "no-store"
+
+    decoded = JSON.decode!(body)
+    assert decoded["result"]["isError"] == true
+    failure = JSON.decode!(hd(decoded["result"]["content"])["text"])
+    assert failure["code"] == "flow_failed"
+    assert failure["message"] =~ "The flow stopped during this run"
+  end
+
+  test "Mcp.Tools.call delegate_task without a binary thread_id returns an error without recursing" do
+    assert {:error, "capability_denied", _} = HalC2.Mcp.Tools.call("delegate_task", %{}, %{})
+
+    assert {:error, "capability_denied", _} =
+             HalC2.Mcp.Tools.call("delegate_task", %{}, %{thread_id: 123})
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp put(kind, id, map), do: {kind, id, %{"s" => map}}
@@ -670,4 +808,79 @@ defmodule HalC2.McpWaitingUpgradeTest do
   end
 
   defp iso_now, do: DateTime.utc_now() |> DateTime.to_iso8601()
+
+  defp start_proposal_tool_flow(tool_name) do
+    start_supervised!(HalC2.ScheduledTasks)
+    start_supervised!(Flows.Supervisor)
+
+    {:ok, %{"id" => flow_id}} = Flows.create("MCP tool #{tool_name}")
+
+    {:ok, %{"id" => trigger}} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "trigger.mcpTool",
+        "position" => %{"x" => 0, "y" => 0}
+      })
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => trigger,
+        "config" => %{"name" => tool_name, "arguments" => ["item"]}
+      })
+
+    {:ok, %{"id" => proposal}} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "proposal",
+        "position" => %{"x" => 200, "y" => 0}
+      })
+
+    {:ok, %{"id" => answer}} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "tool.answer",
+        "position" => %{"x" => 400, "y" => 0}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger, "port" => "arguments"},
+        "to" => %{"nodeId" => proposal, "port" => "value"}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => proposal, "port" => "approved"},
+        "to" => %{"nodeId" => answer, "port" => "value"}
+      })
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {flow_id, proposal}
+  end
+
+  defp await_proposal_run(flow_id) do
+    stream = Flows.stream_id(flow_id)
+
+    await_until(
+      fn ->
+        stream
+        |> Streams.state()
+        |> HalC2.StreamState.list("flowRun")
+        |> Enum.find_value(fn run -> if Run.proposal_waits?(run), do: run["id"] end)
+      end,
+      &is_binary/1
+    )
+  end
+
+  defp hibernated(pid) do
+    await_until(
+      fn ->
+        Process.info(pid, :current_function) == {:current_function, {:erlang, :hibernate, 3}}
+      end,
+      & &1
+    )
+  end
 end

@@ -468,9 +468,10 @@ defmodule HalC2.Mcp do
 
   @doc """
   Serves `POST /mcp` on `HalC2.Pump`, so a waiting tool call (`delegate_task` with
-  `mode: "wait"`, `hal_c2_thread_wait`) waits in frozen pump code with no frames of
-  `HalC2.Web.Entry`, `HalC2.Web.Router`, `HalC2.Mcp`, `HalC2.Mcp.Tools` or
-  `HalC2.Orchestration.Delegation` on the connection process's stack.
+  `mode: "wait"`, `hal_c2_thread_wait`, or a flow-offered MCP tool) waits in frozen
+  pump code with no frames of `HalC2.Web.Entry`, `HalC2.Web.Router`, `HalC2.Mcp`,
+  `HalC2.Mcp.Tools`, `HalC2.Orchestration.Delegation`, `HalC2.Flows` or
+  `HalC2.Flows.Live` on the connection process's stack.
   """
   def serve(conn), do: HalC2.Pump.run(__MODULE__, {:http, conn})
 
@@ -710,6 +711,22 @@ defmodule HalC2.Mcp do
       {:done, failed_request(request, "tools/call", caller, kind, reason, __STACKTRACE__)}
   end
 
+  defp step_wait(
+         %{request: request, caller: caller, name: name, flow_state: flow_state} = wait,
+         event
+       ) do
+    case HalC2.Flows.step_call_tool(flow_state, event) do
+      {:done, answer} ->
+        {:done, {200, %{}, result(request["id"], content(answer, name))}}
+
+      {:receive, tags, timeout, next_flow_state} ->
+        {:receive, tags, timeout, %{wait | flow_state: next_flow_state}}
+    end
+  catch
+    kind, reason ->
+      {:done, failed_request(request, "tools/call", caller, kind, reason, __STACKTRACE__)}
+  end
+
   defp failed_request(request, method, caller, kind, reason, stacktrace) do
     request_id = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
     tool = if method == "tools/call", do: get_in(request, ["params", "name"])
@@ -850,11 +867,27 @@ defmodule HalC2.Mcp do
         end
 
       true ->
-        answer =
-          HalC2.Plugins.call_tool(name, arguments, caller.thread_id) ||
-            HalC2.Flows.call_tool(name, arguments) ||
-            HalC2.Mcp.Tools.call(name, arguments, caller)
+        begin_external_call(request, name, arguments, caller)
+    end
+  end
 
+  defp begin_external_call(request, name, arguments, caller) do
+    case HalC2.Plugins.call_tool(name, arguments, caller.thread_id) do
+      nil ->
+        case HalC2.Flows.begin_call_tool(name, arguments) do
+          nil ->
+            answer = HalC2.Mcp.Tools.call(name, arguments, caller)
+            {:done, {200, %{}, result(request["id"], content(answer, name))}}
+
+          {:done, answer} ->
+            {:done, {200, %{}, result(request["id"], content(answer, name))}}
+
+          {:receive, tags, timeout, flow_state} ->
+            {:receive, tags, timeout,
+             %{request: request, caller: caller, name: name, flow_state: flow_state}}
+        end
+
+      answer ->
         {:done, {200, %{}, result(request["id"], content(answer, name))}}
     end
   end

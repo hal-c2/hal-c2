@@ -235,7 +235,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   # Delegated tasks belong to their caller thread (`HalC2.Orchestration.Delegation`).
-  def call("delegate_task", args, caller),
+  def call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id),
     do: HalC2.Pump.run(__MODULE__, {:call, "delegate_task", args, caller})
 
   def call("task_status", %{"taskId" => id}, caller),
