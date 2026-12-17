@@ -1,13 +1,15 @@
 # Sources:
-#   plugins/maintenance/plugin.json (settings, permissions, page, thread kind)
+#   plugins/maintenance/plugin.json (settings, permissions, page, thread kind, shipped flow, node type)
+#   plugins/maintenance/flows/maintenance.json (shipped schedule -> maintenance.runDue flow)
 #   plugins/maintenance/mc/maintenance.ex (starting runs, the prompt's rules, publishing, scheduling)
+#   plugins/maintenance/mc/run_due_node.ex (the maintenance.runDue flow step)
 #   plugins/maintenance/mc/report.ex (report shape, redaction, the pull request body)
 #   plugins/maintenance/mc/runs.ex (how a run moves)
-#   plugins/maintenance/mc/schedule.ex (when a scheduled run is due)
+#   plugins/maintenance/mc/schedule.ex (when a scheduled run is due and trigger.schedule mapping)
 #   plugins/maintenance/skill/SKILL.md (the maintain skill its agents follow)
 #   plugins/maintenance/ui/MaintenancePage.qml, MaintenanceSettings.qml, MaintenanceHeader.ljos,
 #     MaintenanceRowMark.ljos
-#   apps/server-ex/lib/hal_c2/plugins/host.ex (projects, pull requests, threads for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (projects, pull requests, threads, shipped flows for plugins)
 #   docs/user/maintenance.md
 #
 # The MC scenarios run from apps/server-ex with
@@ -234,6 +236,35 @@ Feature: Repository maintenance
       Given "maintenance" runs every day at "06:00"
       When the plugin starts again
       Then no maintenance thread starts
+      And "acme/api" shows when its next run is
+
+    @mc
+    Scenario: The maintenance flow ships turned off and mirrors the schedule settings
+      When the maintenance flow is loaded
+      Then the maintenance flow is off with its schedule wired to run due maintenance
+      When "maintenance" runs every day at "07:30"
+      Then the maintenance flow's schedule node is set to every day at "07:30"
+      When "maintenance" runs every "friday" at "09:15"
+      Then the maintenance flow's schedule node is set to "friday" at "09:15"
+
+    @mc
+    Scenario: Turning on the maintenance flow runs due maintenance when the schedule fires
+      Given the maintenance flow is on
+      And "maintenance" runs every day at "06:00"
+      And "acme/api" is waiting for the next maintenance slot
+      When the maintenance flow's schedule comes due
+      Then the maintenance flow completes one scheduled run
+      And a scheduled maintenance run starts on "acme/api"
+      When the user runs the maintenance flow now
+      Then no second scheduled maintenance run starts on "acme/api"
+
+    @mc
+    Scenario: Editing the maintenance flow's schedule node updates the schedule without starting a run
+      Given the maintenance flow is loaded
+      And "maintenance" runs every day at "06:00"
+      When the user edits the maintenance flow's schedule node to "friday" at "09:15"
+      Then no maintenance thread starts
+      And maintenance's schedule reflects "friday" at "09:15"
       And "acme/api" shows when its next run is
 
   Rule: Repositories are picked from the MC's projects

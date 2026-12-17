@@ -14,9 +14,10 @@ defmodule HalC2.MaintenancePropTest do
     run is never published, and a run has finished exactly when its status says its
     turn is over;
   - the schedule's laws: a slot is at or before now and the next one after it, one
-    period apart, a run is due only for a slot later than the one handled, and a
-    plan starts no more due repositories than there is room for, keeping the rest
-    due for a later plan;
+    period apart, a run is due only for a slot later than the one handled, a plan
+    starts no more due repositories than there is room for, keeping the rest due for
+    a later plan, and settings round-trip with the shipped flow's `trigger.schedule`
+    node config;
   - redaction: a redacted text keeps no token it was given and redacting again
     changes nothing.
 
@@ -227,6 +228,25 @@ defmodule HalC2.MaintenancePropTest do
     end
   end
 
+  property "daily and weekly settings round-trip with trigger.schedule node config",
+    numtests: HalC2.Prop.numtests(200) do
+    forall settings <- schedule() do
+      {:ok, config} = Schedule.to_node_config(settings)
+      {:ok, back} = Schedule.from_node_config(config)
+
+      expected =
+        if settings["schedule"] == "daily",
+          do: Map.take(settings, ~w(schedule time)),
+          else: Map.take(settings, ~w(schedule weekday time))
+
+      back == expected and
+        Schedule.to_node_config(%{settings | "schedule" => "manual"}) == :manual and
+        Schedule.from_node_config(%{"everyMinutes" => 60}) == :custom and
+        Schedule.from_node_config(%{"timeOfDay" => "06:00", "weekdays" => [1, 3]}) == :custom and
+        Schedule.from_node_config(%{"runAt" => "2026-05-01T06:00:00Z"}) == :custom
+    end
+  end
+
   @repositories ~w(acme/a acme/b acme/c acme/d)
 
   # Repositories with the slot each last handled (or none yet), the ones held by a
@@ -270,6 +290,32 @@ defmodule HalC2.MaintenancePropTest do
         Enum.all?(starting, &(planned[&1] == stamp)) and
         Map.keys(planned) |> Enum.sort() == @repositories and
         later == waiting
+    end
+  end
+
+  property "a custom flow trigger starts each unhandled, unheld repository once per stamp",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {_settings, now, slots, held, room} <- plan_input() do
+      held? = &MapSet.member?(held, &1)
+      stamp = NaiveDateTime.to_iso8601(now)
+      {starting, planned} = Schedule.plan_custom(@repositories, slots, stamp, held?, room)
+
+      startable =
+        Enum.filter(@repositories, &(slots[&1] != stamp and not held?.(&1)))
+
+      waiting = startable -- starting
+
+      # Repeating the same stamp starts only what was kept waiting for room, never duplicates.
+      {later, after_later} =
+        Schedule.plan_custom(@repositories, planned, stamp, held?, length(waiting))
+
+      {again, _} =
+        Schedule.plan_custom(@repositories, after_later, stamp, held?, length(@repositories))
+
+      starting == Enum.take(startable, max(room, 0)) and
+        Enum.all?(starting, &(planned[&1] == stamp)) and
+        later == waiting and
+        again == []
     end
   end
 

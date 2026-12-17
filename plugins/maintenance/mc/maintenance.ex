@@ -14,26 +14,29 @@ defmodule HalC2Plugins.Maintenance do
   open the pull request, or open it at once. Only this plugin pushes and opens it,
   never the agent, and never from or to the default branch.
 
-  Runs and the last schedule slot handled per repository are kept in `state.json`
-  in the plugin's data directory (`HalC2Plugins.Maintenance.Schedule` says when a
-  slot is due, `HalC2Plugins.Maintenance.Runs` how a run moves). GitHub, git and
-  the host's threads are asked outside the server, in the caller of a call or tool
-  or a process of its own; the server only keeps the runs and when to look next.
+  The schedule runs through the shipped `maintenance` flow (`trigger.schedule` into
+  `maintenance.runDue`, `HalC2Plugins.Maintenance.RunDueNode`). Saving schedule
+  settings writes the flow's `schedule` node, and canvas edits to that node are
+  followed in turn. Runs and the last schedule slot handled per repository are kept
+  in `state.json` in the plugin's data directory (`HalC2Plugins.Maintenance.Schedule`
+  says when a slot is due, `HalC2Plugins.Maintenance.Runs` how a run moves). GitHub,
+  git and the host's threads are asked outside the server, in the caller of a call,
+  node or tool, or a process of its own; the server only keeps the runs and slots.
   """
   @behaviour HalC2.Plugins.Extension
   use GenServer
 
   alias HalC2.Plugins.Host
-  alias HalC2Plugins.Maintenance.{Report, Runs, Schedule}
+  alias HalC2Plugins.Maintenance.{Report, RunDueNode, Runs, Schedule}
 
   @id "maintenance"
+  @flow_id "maintenance"
+  @flow_stream "flow:plugin:#{@id}:#{@flow_id}"
+  @schedule_node "schedule"
   @kind "maintenance"
   @report_tool "maintenance_report"
   @repository ~r{^[\w.-]+/[\w.-]+$}
   @kept_finished 50
-  # How long the server sleeps at most between looking at the schedule: a clock
-  # change or a daylight saving shift costs at most this much delay.
-  @tick_ms 60 * 60_000
   @skill Path.expand("../skill/SKILL.md", __DIR__)
   # A repository's own copy of the skill, preferred over the one shipped here.
   @own_skills [".agents/skills/maintain/SKILL.md", ".claude/skills/maintain/SKILL.md"]
@@ -93,6 +96,33 @@ defmodule HalC2Plugins.Maintenance do
       true ->
         :ok
     end
+  end
+
+  # The `maintenance.runDue` node the `maintenance` flow runs on its schedule.
+  @impl HalC2.Plugins.Extension
+  def node_types, do: [RunDueNode]
+
+  @doc """
+  Plans and starts scheduled maintenance runs for repositories whose slot is due.
+  Called by `HalC2Plugins.Maintenance.RunDueNode` when the shipped `maintenance`
+  flow runs.
+  """
+  def run_due(event \\ %{}) do
+    case GenServer.call(__MODULE__, {:plan_due, event}, 30_000) do
+      {:ok, starting, settings} ->
+        started =
+          for repository <- starting,
+              scheduled(repository, settings) == :started,
+              do: repository
+
+        {:ok, started}
+
+      error ->
+        error
+    end
+  catch
+    :exit, {:noproc, _} -> {:error, "The maintenance plugin is not running."}
+    :exit, _ -> {:error, "The maintenance plugin is not responding."}
   end
 
   @impl HalC2.Plugins.Extension
@@ -724,14 +754,36 @@ defmodule HalC2Plugins.Maintenance do
   def init(settings) do
     saved = read_state()
     runs = Enum.map(saved["runs"] || [], &Runs.revive/1)
+
+    state =
+      %{
+        settings: settings,
+        runs: runs,
+        slots: %{},
+        pending: %{},
+        repositories: [],
+        flow_watch: nil,
+        flow_synced: false,
+        schedule_override: nil,
+        last_node_config: nil
+      }
+      |> watch_flow()
+      |> init_flow_schedule()
+
     # Slots handled under another schedule say nothing about this one.
     slots =
-      if saved["schedule"] in [nil, schedule_key(settings)], do: saved["slots"] || %{}, else: %{}
+      if saved["schedule"] in [nil, effective_schedule_key(state)],
+        do: saved["slots"] || %{},
+        else: %{}
 
-    send(self(), :tick)
+    # One plan on start: seeds slots for new repositories, refreshes `nextRunAt`
+    # for the page, and runs any slot missed while the MC was off once
+    # (`HalC2.ScheduledTasks` skips fixed-time runs missed by more than ten
+    # minutes). Ongoing ticks come from the shipped `maintenance` flow's
+    # `trigger.schedule` node, not a private timer here.
+    send(self(), :plan)
 
-    {:ok,
-     %{settings: settings, runs: runs, slots: slots, pending: %{}, timer: nil, repositories: []}}
+    {:ok, %{state | slots: slots}}
   end
 
   @impl GenServer
@@ -739,11 +791,25 @@ defmodule HalC2Plugins.Maintenance do
 
   def handle_call({:settings, settings}, _from, state) do
     same = schedule_key(settings) == schedule_key(state.settings)
-    slots = if same, do: state.slots, else: %{}
-    # A start still pending gives back no slot of another schedule.
-    pending = if same, do: state.pending, else: Map.new(state.pending, &{elem(&1, 0), nil})
-    send(self(), :tick)
-    {:reply, :ok, %{state | settings: settings, slots: slots, pending: pending}}
+
+    state =
+      if same do
+        %{state | settings: settings}
+      else
+        # A start still pending gives back no slot of another schedule.
+        pending = Map.new(state.pending, &{elem(&1, 0), nil})
+
+        %{state | settings: settings, slots: %{}, pending: pending, schedule_override: nil}
+        |> push_settings_to_flow()
+      end
+
+    send(self(), :plan)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:plan_due, event}, _from, state) do
+    {starting, state} = plan_state(state, event || %{})
+    {:reply, {:ok, starting, state.settings}, state}
   end
 
   def handle_call({:ours?, thread_id}, _from, state),
@@ -912,13 +978,32 @@ defmodule HalC2Plugins.Maintenance do
     end
   end
 
-  # Starts the runs whose slot came, and sleeps until the next slot (or at most
-  # `@tick_ms`). A repository seen for the first time takes the latest slot as
-  # handled, so adding one or changing the schedule does not start a run at once;
-  # a slot missed while the MC was down is a slot that came, and runs once.
+  # Plans due repositories on start (boot catch-up and initial slot seeding), after a
+  # settings change, or when a finished run frees concurrency room.
   @impl GenServer
-  def handle_info(:tick, state) do
-    if state.timer, do: Process.cancel_timer(state.timer)
+  def handle_info(:plan, state) do
+    {starting, state} = plan_state(state, nil)
+
+    for repository <- starting do
+      Process.spawn(fn -> scheduled(repository, state.settings) end, [])
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:hal_c2_stream, @flow_stream, {:changed, _seq}}, state),
+    do: {:noreply, flow_changed(state)}
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{flow_watch: ref} = state),
+    do: {:noreply, state |> watch_flow() |> flow_changed()}
+
+  def handle_info({:scheduled_failed, run}, state),
+    do:
+      {:noreply, put_runs(%{state | pending: unpending(state.pending, run)}, [run | state.runs])}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  defp plan_state(state, event) do
     settings = state.settings
     now = local_now()
     repositories = settings["repositories"] || []
@@ -929,24 +1014,27 @@ defmodule HalC2Plugins.Maintenance do
       (settings["concurrency"] || 1) - Enum.count(state.runs, &Runs.working?/1) -
         map_size(state.pending)
 
-    {starting, slots} =
-      Schedule.plan(settings, repositories, state.slots, now, &held?(state.runs, &1), room)
+    {starting, slots, next} =
+      case effective_settings(state) do
+        :custom when event != nil ->
+          stamp = trigger_stamp(event, now)
+
+          {starting, slots} =
+            Schedule.plan_custom(repositories, state.slots, stamp, &held?(state.runs, &1), room)
+
+          {starting, slots, nil}
+
+        :custom ->
+          {[], Map.take(state.slots, repositories), nil}
+
+        effective ->
+          {starting, slots} =
+            Schedule.plan(effective, repositories, state.slots, now, &held?(state.runs, &1), room)
+
+          {starting, slots, Schedule.next_slot(effective, now)}
+      end
 
     pending = Enum.reduce(starting, state.pending, &Map.put(&2, &1, state.slots[&1]))
-
-    for repository <- starting do
-      Process.spawn(fn -> scheduled(repository, settings) end, [])
-    end
-
-    next = Schedule.next_slot(settings, now)
-
-    wait =
-      if next,
-        do: min(max(NaiveDateTime.diff(next, now, :millisecond), 1_000), @tick_ms),
-        else: @tick_ms
-
-    timer = Process.send_after(self(), :tick, wait)
-
     projects = projects()
 
     listed =
@@ -965,30 +1053,245 @@ defmodule HalC2Plugins.Maintenance do
         }
       end
 
-    state = %{state | slots: slots, pending: pending, timer: timer, repositories: listed}
+    state = %{state | slots: slots, pending: pending, repositories: listed}
     write_state(state)
     broadcast(state)
-    {:noreply, state}
+    {starting, state}
   end
 
-  def handle_info({:scheduled_failed, run}, state),
-    do:
-      {:noreply, put_runs(%{state | pending: unpending(state.pending, run)}, [run | state.runs])}
+  defp trigger_stamp(%{"firedAt" => fired_at}, _now)
+       when is_binary(fired_at) and fired_at != "",
+       do: fired_at
 
-  def handle_info(_message, state), do: {:noreply, state}
+  defp trigger_stamp(_event, now),
+    do: NaiveDateTime.to_iso8601(%{now | second: 0, microsecond: {0, 0}})
+
+  # --- shipped flow schedule bridge -----------------------------------------------------
+
+  defp watch_flow(state) do
+    case Host.watch_flow(@id, @flow_id) do
+      {:ok, ref} -> %{state | flow_watch: ref}
+      _ -> %{state | flow_watch: nil}
+    end
+  catch
+    :exit, _ -> %{state | flow_watch: nil}
+  end
+
+  defp flow_schedule_node do
+    case Host.flow_nodes(@id, @flow_id) do
+      {:ok, %{@schedule_node => %{"type" => "trigger.schedule"} = node}} -> {:ok, node}
+      {:ok, _nodes} -> :missing_node
+      _ -> :not_found
+    end
+  catch
+    :exit, _ -> :not_found
+  end
+
+  defp init_flow_schedule(state) do
+    case flow_schedule_node() do
+      :not_found ->
+        state
+
+      :missing_node ->
+        %{state | flow_synced: true, last_node_config: nil}
+
+      {:ok, node} ->
+        if (node["overrides"] || []) == [] do
+          push_settings_to_flow(state)
+        else
+          adopt_node_schedule(state, node)
+        end
+    end
+  end
+
+  defp push_settings_to_flow(state) do
+    case Schedule.to_node_config(state.settings) do
+      :manual ->
+        case flow_schedule_node() do
+          {:ok, node} ->
+            %{
+              state
+              | flow_synced: true,
+                schedule_override: nil,
+                last_node_config: node_fingerprint(node["config"])
+            }
+
+          :missing_node ->
+            %{state | flow_synced: true, schedule_override: nil, last_node_config: nil}
+
+          :not_found ->
+            %{state | flow_synced: false, schedule_override: nil}
+        end
+
+      {:ok, %{"timeOfDay" => hhmm, "weekdays" => weekdays}} ->
+        case edit_schedule_node(hhmm, weekdays) do
+          {:ok, _} ->
+            fp =
+              case flow_schedule_node() do
+                {:ok, node} -> node_fingerprint(node["config"])
+                _ -> nil
+              end
+
+            %{state | flow_synced: true, schedule_override: nil, last_node_config: fp}
+
+          {:error, _} ->
+            %{state | flow_synced: false, schedule_override: nil}
+        end
+    end
+  end
+
+  defp edit_schedule_node(hhmm, weekdays) do
+    Host.edit_flow(@id, @flow_id, fn
+      %{@schedule_node => %{"type" => "trigger.schedule", "config" => current}} ->
+        same? =
+          Schedule.normalize_time(current["timeOfDay"]) == {:ok, hhmm} and
+            (current["weekdays"] || []) |> Enum.uniq() |> Enum.sort() == weekdays and
+            is_nil(blank_to_nil(current["runAt"]))
+
+        if same? do
+          []
+        else
+          config = %{"timeOfDay" => hhmm, "weekdays" => weekdays}
+
+          config =
+            if is_nil(blank_to_nil(current["runAt"])),
+              do: config,
+              else: Map.put(config, "runAt", nil)
+
+          [{:update, @schedule_node, %{"config" => config}}]
+        end
+
+      _nodes ->
+        []
+    end)
+  catch
+    :exit, _ -> {:error, :no_flows}
+  end
+
+  defp flow_changed(state) do
+    case flow_schedule_node() do
+      :not_found ->
+        state
+
+      :missing_node ->
+        %{state | flow_synced: true, last_node_config: nil}
+
+      {:ok, node} ->
+        if not state.flow_synced do
+          next = init_flow_schedule(state)
+          maybe_reset_schedule(state, next)
+        else
+          fp = node_fingerprint(node["config"])
+
+          if fp == state.last_node_config do
+            state
+          else
+            next = adopt_node_schedule(state, node)
+            maybe_reset_schedule(state, next)
+          end
+        end
+    end
+  end
+
+  defp adopt_node_schedule(state, node) do
+    fp = node_fingerprint(node["config"])
+    untouched? = (node["overrides"] || []) == []
+
+    override =
+      case Schedule.from_node_config(node["config"]) do
+        {:ok, parsed} ->
+          cond do
+            same_schedule?(parsed, state.settings) -> nil
+            untouched? and state.settings["schedule"] == "manual" -> nil
+            true -> parsed
+          end
+
+        :custom ->
+          :custom
+      end
+
+    %{state | flow_synced: true, schedule_override: override, last_node_config: fp}
+  end
+
+  defp maybe_reset_schedule(previous, next) do
+    if effective_settings(previous) != effective_settings(next) do
+      pending = Map.new(next.pending, &{elem(&1, 0), nil})
+      send(self(), :plan)
+      %{next | slots: %{}, pending: pending}
+    else
+      next
+    end
+  end
+
+  defp node_fingerprint(config) when is_map(config) do
+    time =
+      case Schedule.normalize_time(config["timeOfDay"]) do
+        {:ok, hhmm} -> hhmm
+        :error -> config["timeOfDay"]
+      end
+
+    weekdays =
+      case config["weekdays"] do
+        list when is_list(list) -> list |> Enum.uniq() |> Enum.sort()
+        other -> other
+      end
+
+    %{
+      "timeOfDay" => time,
+      "weekdays" => weekdays,
+      "runAt" => blank_to_nil(config["runAt"]),
+      "everyMinutes" => config["everyMinutes"],
+      "everyMs" => config["everyMs"]
+    }
+  end
+
+  defp node_fingerprint(_), do: nil
+
+  defp blank_to_nil(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp blank_to_nil(value), do: value
+
+  defp same_schedule?(%{"schedule" => "daily", "time" => time}, %{"schedule" => "daily"} = s),
+    do: Schedule.normalize_time(s["time"]) == {:ok, time}
+
+  defp same_schedule?(
+         %{"schedule" => "weekly", "weekday" => day, "time" => time},
+         %{"schedule" => "weekly", "weekday" => day} = s
+       ),
+       do: Schedule.normalize_time(s["time"]) == {:ok, time}
+
+  defp same_schedule?(_, _), do: false
+
+  defp effective_settings(%{schedule_override: :custom}), do: :custom
+
+  defp effective_settings(%{schedule_override: %{} = override, settings: settings}),
+    do: Map.merge(settings, override)
+
+  defp effective_settings(%{settings: settings}), do: settings
+
+  defp effective_schedule_key(%{schedule_override: %{} = override, settings: settings}),
+    do: schedule_key(Map.merge(settings, override))
+
+  defp effective_schedule_key(%{settings: settings}), do: schedule_key(settings)
 
   # A scheduled run that cannot start is kept as a failed run, so the page says why.
   defp scheduled(repository, settings) do
     case start(repository, "scheduled", settings) do
+      {:ok, %{"status" => "running"}} ->
+        :started
+
       {:ok, _run} ->
-        :ok
+        :skipped
 
       # Refused for the runs at once: its slot is due again.
       {:error, :later} ->
-        :ok
+        :later
 
       {:error, message} ->
         send(__MODULE__, {:scheduled_failed, failed_start(repository, settings, message)})
+        :failed
     end
   rescue
     e ->
@@ -996,6 +1299,8 @@ defmodule HalC2Plugins.Maintenance do
         __MODULE__,
         {:scheduled_failed, failed_start(repository, settings, Exception.message(e))}
       )
+
+      :failed
   end
 
   defp failed_start(repository, settings, message) do
@@ -1033,7 +1338,7 @@ defmodule HalC2Plugins.Maintenance do
   defp put_runs(state, runs) do
     # A run that stopped working makes room for a scheduled one kept waiting.
     if Enum.count(runs, &Runs.working?/1) < Enum.count(state.runs, &Runs.working?/1),
-      do: send(self(), :tick)
+      do: send(self(), :plan)
 
     {open, finished} =
       Enum.split_with(
@@ -1052,7 +1357,7 @@ defmodule HalC2Plugins.Maintenance do
       "repositories" => state.repositories,
       "runs" =>
         Enum.reject(state.runs, &(&1["dismissed"] == true)) |> Enum.map(&Map.delete(&1, "body")),
-      "schedule" => schedule_key(state.settings),
+      "schedule" => effective_schedule_key(state),
       "publishing" => state.settings["publishing"]
     }
   end
@@ -1088,7 +1393,7 @@ defmodule HalC2Plugins.Maintenance do
       JSON.encode!(%{
         "runs" => state.runs,
         "slots" => state.slots,
-        "schedule" => schedule_key(state.settings)
+        "schedule" => effective_schedule_key(state)
       })
     )
   end
