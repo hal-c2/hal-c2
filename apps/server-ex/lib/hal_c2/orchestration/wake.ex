@@ -37,6 +37,7 @@ defmodule HalC2.Orchestration.Wake do
       message_id: message_id,
       message: message,
       instance: opts[:instance],
+      origin_run_id: opts[:origin_run_id],
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
@@ -82,6 +83,8 @@ defmodule HalC2.Orchestration.Wake do
       latest =
         HalC2.Projection.Shell.latest_run(own) || HalC2.Projection.Shell.latest_run(runs) || %{}
 
+      origin_run_id = wake.origin_run_id || wake.message["originRunId"] || latest["id"]
+
       command =
         Map.merge(
           %{
@@ -97,6 +100,9 @@ defmodule HalC2.Orchestration.Wake do
           },
           wake.message
         )
+        |> then(fn cmd ->
+          if is_binary(origin_run_id), do: Map.put(cmd, "originRunId", origin_run_id), else: cmd
+        end)
 
       case dispatch(command) do
         {:ok, _} -> :ok

@@ -3258,9 +3258,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = close_open_items(state, status)
     finish(state, status, failure)
 
+    run_id = state.turn.ids.run
+
     state
     |> Map.merge(%{turn: nil, items: %{}, requests: %{}, interrupting: nil, goal_hold: nil})
     |> Map.put(:last_turn_status, status)
+    |> Map.put(:last_run, run_id)
   end
 
   # --- Codex goals ------------------------------------------------------------------
@@ -3900,7 +3903,8 @@ defmodule HalC2.Codex.ThreadRuntime do
           "detail" => item["command"] || ""
         }
       },
-      instance: state.conn_instance
+      instance: state.conn_instance,
+      origin_run_id: (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
     )
   end
 
@@ -4334,7 +4338,8 @@ defmodule HalC2.Codex.ThreadRuntime do
             else: "A subagent finished. Its result:\n\n#{result}"
 
         HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
-          instance: state.conn_instance
+          instance: state.conn_instance,
+          origin_run_id: Map.get(state, :last_run)
         )
       end
     end

@@ -1353,20 +1353,20 @@ defmodule HalC2.Steps.Flows.Flows do
        %{args: [name, project]} = context do
     context
     |> create(name)
-    |> add("trigger", "trigger.turn", %{"projectId" => context.projects[project]})
+    |> add("trigger", "trigger.turn", %{"projectId" => World.project(context, project).id})
     |> add("writer", "state.write", %{"key" => "last"})
     |> connect!({"trigger", "text"}, {"writer", "value"})
   end
 
   step "a turn in {string} ends completed with {string}",
        %{args: [project, answer]} = context do
-    finish_seeded_turn(context.projects[project], answer, %{})
+    finish_seeded_turn(World.project(context, project).id, answer, %{})
     context
   end
 
   step "a flow-started turn in {string} ends completed with {string}",
        %{args: [project, answer]} = context do
-    finish_seeded_turn(context.projects[project], answer, %{"flowId" => "other-flow"})
+    finish_seeded_turn(World.project(context, project).id, answer, %{"flowId" => "other-flow"})
     context
   end
 
@@ -1400,16 +1400,23 @@ defmodule HalC2.Steps.Flows.Flows do
     |> connect!({"trigger", "text"}, {"template", "variables"})
     |> connect!({"trigger", "page"}, {"page writer", "page"})
     |> connect!({"template", "text"}, {"page writer", "text"})
+    |> Map.put(:page_self_write_flow, name)
   end
 
   step "the user adds {string} to the page {string}", %{args: [text, page]} = context do
     space = context.space
+    pid = page_id(space, page)
+    {ref, context} = ensure_trigger_dispatch_watcher(context)
 
     {:ok, _} =
-      HalC2.Space.insert_block(space, page_id(space, page), %{
+      HalC2.Space.insert_block(space, pid, %{
         "kind" => "paragraph",
         "text" => text
       })
+
+    if HalC2.Flows.Live.armed(:page) != [] do
+      await_page_dispatch(ref, space, pid, text)
+    end
 
     context
   end
@@ -1422,13 +1429,59 @@ defmodule HalC2.Steps.Flows.Flows do
 
   step "the page {string} now says {string}", %{args: [page, text]} = context do
     space = context.space
+    pid = page_id(space, page)
     state = Streams.state(HalC2.Space.stream_id(space))
 
     texts =
-      for b <- HalC2.Space.Blocks.of_page(state, page_id(space, page)), do: b["text"]
+      for b <- HalC2.Space.Blocks.of_page(state, pid), do: b["text"]
 
     assert Enum.any?(texts, &(&1 =~ text)), inspect(texts)
+
+    if name = context[:page_self_write_flow] do
+      if ref = context[:trigger_dispatch_ref] do
+        await_page_dispatch(ref, space, pid, text)
+      end
+
+      assert [_] = StreamState.list(flow_state(flow_id(context, name)), "flowRun")
+    end
+
     context
+  end
+
+  defp ensure_trigger_dispatch_watcher(%{trigger_dispatch_ref: ref} = context), do: {ref, context}
+
+  defp ensure_trigger_dispatch_watcher(context) do
+    ref = make_ref()
+    parent = self()
+    handler = {:flows_steps_trigger_dispatched, ref}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :flows, :trigger_dispatched],
+        fn _event, _measurements, meta, _config ->
+          send(parent, {:flow_trigger_dispatched, ref, meta})
+        end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    {ref, Map.put(context, :trigger_dispatch_ref, ref)}
+  end
+
+  defp await_page_dispatch(ref, space_id, page_id, text) do
+    receive do
+      {:flow_trigger_dispatched, ^ref,
+       %{kind: :page, space_id: ^space_id, page_id: ^page_id, event: %{"text" => event_text}}} ->
+        if event_text =~ text do
+          :ok
+        else
+          await_page_dispatch(ref, space_id, page_id, text)
+        end
+    after
+      5_000 ->
+        flunk("page trigger dispatch for #{inspect(text)} on #{page_id} did not finish")
+    end
   end
 
   defp finish_seeded_turn(project_id, answer, user_extra) do
@@ -1486,7 +1539,35 @@ defmodule HalC2.Steps.Flows.Flows do
         {changes, :ok}
       end)
 
-    :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "completed", nil)
+    ref = make_ref()
+    parent = self()
+    handler = {:flows_steps_turn_dispatched, ref}
+    armed? = HalC2.Flows.Live.armed(:turn) != []
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :flows, :trigger_dispatched],
+        fn _event, _measurements, meta, _config ->
+          send(parent, {:flow_trigger_dispatched, ref, meta})
+        end,
+        nil
+      )
+
+    try do
+      :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "completed", nil)
+
+      if armed? do
+        receive do
+          {:flow_trigger_dispatched, ^ref, %{kind: :turn, run_id: ^run_id}} -> :ok
+        after
+          5_000 ->
+            flunk("turn trigger dispatch for run #{run_id} did not finish")
+        end
+      end
+    after
+      :telemetry.detach(handler)
+    end
   end
 
   # --- helpers -------------------------------------------------------------------------

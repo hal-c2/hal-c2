@@ -809,6 +809,382 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert runs(flow_a) == []
       assert runs(flow_b) == []
     end
+
+    test "preserves flow origin across more than 16 repeated manual resumes" do
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      thread_id = "manual-resume-chain"
+      first_run_id = "run-resume-0"
+
+      # Seed an initial stopped unsent flow run (no run-attempt accepted by a provider).
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{
+             "s" => %{
+               "id" => thread_id,
+               "projectId" => "proj-1",
+               "title" => "Retry chain",
+               "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+             }
+           }},
+          {"message", "user-resume-0",
+           %{
+             "s" => %{
+               "id" => "user-resume-0",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "Try again",
+               "flowId" => flow_a,
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"run", first_run_id,
+           %{
+             "s" => %{
+               "id" => first_run_id,
+               "threadId" => thread_id,
+               "ordinal" => 0,
+               "userMessageId" => "user-resume-0",
+               "status" => "failed",
+               "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"},
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }}
+        ])
+
+      # Repeat manualContinuationOfRunId 18 times (> @max_origin_depth = 16).
+      final_run_id =
+        Enum.reduce(1..18, first_run_id, fn step, prev_run_id ->
+          msg_id = "msg-resume-#{step}"
+
+          assert {:ok, _} =
+                   Orchestration.dispatch(%{
+                     "type" => "message.dispatch",
+                     "commandId" => "cmd-resume-#{step}",
+                     "threadId" => thread_id,
+                     "messageId" => msg_id,
+                     "manualContinuationOfRunId" => prev_run_id,
+                     "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+                   })
+
+          # Flow identity is copied onto every continuation message directly.
+          stream = Streams.state(thread_id)
+          assert StreamState.fetch(stream, "message", msg_id)["flowId"] == flow_a
+
+          next_run_id =
+            stream
+            |> StreamState.list("run")
+            |> Enum.find(&(&1["userMessageId"] == msg_id))
+            |> Map.fetch!("id")
+
+          # Wait for the unstarted turn's fail_prepared to settle before the next resume.
+          wait_for(fn ->
+            StreamState.get(Streams.state(thread_id), "run")[next_run_id]["status"] == "failed"
+          end)
+
+          next_run_id
+        end)
+
+      # Finish the 18th resumed run via TurnWriter: Flow A and Flow B must still suppress it.
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"run", final_run_id, %{"s" => %{"status" => "running"}}},
+          {"message", "asst-final-resume",
+           %{
+             "s" => %{
+               "id" => "asst-final-resume",
+               "threadId" => thread_id,
+               "runId" => final_run_id,
+               "role" => "assistant",
+               "text" => "Eventually succeeded",
+               "createdAt" => "2026-01-01T00:20:00Z"
+             }
+           }}
+        ])
+
+      :ok = TurnWriter.abandon(thread_id, final_run_id, "completed", nil)
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["runId"] == final_run_id
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+    end
+
+    test "preserves flow origin across provider background wakes without marking later ordinary user turns" do
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      thread_id = "provider-wake-thread"
+
+      seed_active_turn(thread_id, "run-flow-1",
+        assistant_text: "Started background work",
+        run_extra: %{
+          "ordinal" => 1,
+          "modelSelection" => %{"provider" => "claude", "model" => "claude-sonnet-4-5"}
+        },
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      :ok = TurnWriter.abandon(thread_id, "run-flow-1", "completed", nil)
+      wait_runs(flow_c, 1)
+
+      start_supervised!(HalC2.Orchestration.Wake)
+
+      # Deliver a provider background wake referencing run-flow-1.
+      {:ok, _} =
+        HalC2.Orchestration.Wake.deliver(
+          thread_id,
+          %{
+            "text" => "Background task completed.",
+            "providerWake" => true
+          },
+          origin_run_id: "run-flow-1",
+          message_id: "msg-provider-wake-1"
+        )
+
+      :ok = HalC2.Orchestration.Wake.drain()
+
+      stream = Streams.state(thread_id)
+      wake_msg = StreamState.fetch(stream, "message", "msg-provider-wake-1")
+      assert wake_msg["providerWake"] == true
+      assert wake_msg["originRunId"] == "run-flow-1"
+
+      wake_run =
+        stream
+        |> StreamState.list("run")
+        |> Enum.find(&(&1["userMessageId"] == "msg-provider-wake-1"))
+
+      assert is_map(wake_run)
+
+      # Wait for fail_prepared (no Claude runtime in unit test) before completing the wake run.
+      wait_for(fn ->
+        StreamState.get(Streams.state(thread_id), "run")[wake_run["id"]]["status"] == "failed"
+      end)
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"run", wake_run["id"], %{"s" => %{"status" => "running"}}},
+          {"message", "asst-provider-wake-1",
+           %{
+             "s" => %{
+               "id" => "asst-provider-wake-1",
+               "threadId" => thread_id,
+               "runId" => wake_run["id"],
+               "role" => "assistant",
+               "text" => "Background work done",
+               "createdAt" => "2026-01-01T00:05:00Z"
+             }
+           }}
+        ])
+
+      :ok = TurnWriter.abandon(thread_id, wake_run["id"], "completed", nil)
+
+      wait_runs(flow_c, 2)
+      assert state_value(flow_c, "last")["runId"] == wake_run["id"]
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # A subsequent ordinary user turn in the same thread MUST NOT inherit flow origin.
+      seed_active_turn(thread_id, "run-user-3",
+        assistant_text: "Manual follow-up",
+        run_extra: %{"ordinal" => 3}
+      )
+
+      :ok = TurnWriter.abandon(thread_id, "run-user-3", "completed", nil)
+
+      wait_runs(flow_b, 1)
+      assert state_value(flow_b, "last")["runId"] == "run-user-3"
+      assert state_value(flow_b, "last")["originFlowId"] == nil
+      refute state_value(flow_b, "last")["fromFlow"] == true
+    end
+
+    test "reads finished turn answer text even after the assistant message has been demoted to cold storage" do
+      previous = Application.get_env(:hal_c2, :stream_hot_items)
+      Application.put_env(:hal_c2, :stream_hot_items, 2)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+          else: Application.delete_env(:hal_c2, :stream_hot_items)
+      end)
+
+      {flow_id, _t, _w} = recording_flow("Cold answer", "trigger.turn", %{})
+      thread_id = "cold-answer-thread"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-1", "title" => "Cold answer"}}},
+          {"run", "run-target",
+           %{
+             "s" => %{
+               "id" => "run-target",
+               "threadId" => thread_id,
+               "ordinal" => 0,
+               "userMessageId" => "user-target",
+               "status" => "completed",
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"message", "user-target",
+           %{
+             "s" => %{
+               "id" => "user-target",
+               "threadId" => thread_id,
+               "runId" => "run-target",
+               "role" => "user",
+               "text" => "Summarize",
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"message", "asst-target",
+           %{
+             "s" => %{
+               "id" => "asst-target",
+               "threadId" => thread_id,
+               "runId" => "run-target",
+               "role" => "assistant",
+               "text" => "Demoted final answer",
+               "createdAt" => "2026-01-01T00:00:01Z"
+             }
+           }}
+        ])
+
+      # Push newer settled runs so run-target's assistant message is demoted below stream.floor.
+      for i <- 1..6 do
+        rid = "run-newer-#{i}"
+
+        {:ok, _} =
+          Streams.commit(thread_id, :thread, [
+            {"run", rid,
+             %{
+               "s" => %{
+                 "id" => rid,
+                 "threadId" => thread_id,
+                 "ordinal" => i,
+                 "userMessageId" => "user-newer-#{i}",
+                 "status" => "completed",
+                 "createdAt" => "2026-01-01T00:0#{i}:00Z"
+               }
+             }},
+            {"turn-item", "item-newer-#{i}-a",
+             %{"s" => %{"id" => "item-newer-#{i}-a", "runId" => rid, "text" => "A"}}},
+            {"turn-item", "item-newer-#{i}-b",
+             %{"s" => %{"id" => "item-newer-#{i}-b", "runId" => rid, "text" => "B"}}}
+          ])
+      end
+
+      stream = Streams.state(thread_id)
+      assert stream.floor != nil
+      assert StreamState.get(stream, "message")["asst-target"] == nil
+
+      :ok = Flows.turn_finished(thread_id, "run-target", "completed")
+
+      wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == "run-target"
+      assert state_value(flow_id, "last")["text"] == "Demoted final answer"
+    end
+
+    test "deleting a thread with a running turn emits cancelled once without duplicate from late abandon" do
+      {flow_id, _t, _w} =
+        recording_flow("Cancelled turns", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "delete-running-thread"
+      run_id = "run-delete-1"
+
+      seed_active_turn(thread_id, run_id,
+        project_id: "proj-cancel",
+        title: "Deleted mid-turn",
+        assistant_text: "Partial work"
+      )
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-1",
+                 "threadId" => thread_id
+               })
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+
+      # A late TurnWriter.abandon for the already-cancelled run must not emit a second event.
+      :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+      Process.sleep(80)
+      assert length(runs(flow_id)) == 1
+    end
+
+    test "failing a prepared run before provider start emits failed to trigger.turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Failed before start", "trigger.turn", %{"statuses" => ["failed"]})
+
+      thread_id = "fail-prepared-thread"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{
+             "s" => %{
+               "id" => thread_id,
+               "projectId" => "proj-fail-prepared",
+               "title" => "Never started",
+               "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+             }
+           }}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "message.dispatch",
+                 "commandId" => "cmd-fail-prepared-1",
+                 "threadId" => thread_id,
+                 "messageId" => "msg-fail-prepared-1",
+                 "text" => "Do work",
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["threadId"] == thread_id
+      assert state_value(flow_id, "last")["status"] == "failed"
+    end
+
+    test "editing an unrelated node keeps unchanged turn trigger registered during rearm" do
+      {flow_id, t, w} =
+        recording_flow("Stable registration", "trigger.turn", %{"projectId" => "proj-stable"})
+
+      # Add a schedule trigger alongside the turn trigger so rearm performs synchronous schedule work.
+      _sched = add_node(flow_id, "trigger.schedule", %{"cadence" => "hourly"}, 100)
+
+      # Updating the unrelated state.write node must leave the turn trigger armed without dropping it.
+      {:ok, _} =
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => w,
+          "config" => %{"key" => "updated_key"}
+        })
+
+      assert [{^flow_id, ^t, %{"projectId" => "proj-stable"}}] =
+               Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+    end
   end
 
   describe "trigger.page" do
@@ -1268,6 +1644,237 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert event["originFlowId"] == nil
       assert event["text"] =~ "User baseline"
       refute event["text"] =~ "Added by flow agent"
+    end
+
+    test "attributes agent page edit using the writing runId even if an ordinary user turn starts immediately after" do
+      {:ok, space} = Space.create("Race Space")
+      {:ok, page} = Space.create_page(space["id"], "Race Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {flow_b, _tb, _wb} =
+        recording_flow("Flow B", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      # Thread has completed flow run (run-flow-a) AND a newer active ordinary user run (run-user-b).
+      seed_active_turn("shared-agent-thread", "run-flow-a",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      seed_active_turn("shared-agent-thread", "run-user-b",
+        run_extra: %{"ordinal" => 2, "status" => "running"}
+      )
+
+      # An edit stamped with run-flow-a MUST still be attributed to Flow A even though run-user-b is now active.
+      {:ok, _} =
+        Space.insert_block(
+          space["id"],
+          page["id"],
+          %{"kind" => "paragraph", "text" => "Written by flow run"},
+          :last,
+          Space.agent("shared-agent-thread", "run-flow-a")
+        )
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # An edit stamped with the ordinary user run-user-b is NOT attributed to Flow A.
+      {:ok, _} =
+        Space.insert_block(
+          space["id"],
+          page["id"],
+          %{"kind" => "paragraph", "text" => "Written by user run"},
+          :last,
+          Space.agent("shared-agent-thread", "run-user-b")
+        )
+
+      wait_runs(flow_b, 1)
+      assert state_value(flow_b, "last")["originFlowId"] == nil
+      refute state_value(flow_b, "last")["fromFlow"] == true
+    end
+
+    test "selects latest run by ordinal rather than lexical id when no run is active" do
+      {:ok, space} = Space.create("Ordinal Space")
+      {:ok, page} = Space.create_page(space["id"], "Ordinal Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {flow_b, _tb, _wb} =
+        recording_flow("Flow B", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      thread_id = "ordinal-selection-thread"
+
+      # Older flow run has a lexically GREATER id ("run-zzz") and no createdAt (production shape),
+      # while newer ordinary user run has a lexically SMALLER id ("run-aaa") and higher ordinal.
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-1", "title" => "Ordinal"}}},
+          {"message", "msg-zzz",
+           %{
+             "s" => %{
+               "id" => "msg-zzz",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "Flow run",
+               "flowId" => flow_a
+             }
+           }},
+          {"run", "run-zzz",
+           %{
+             "s" => %{
+               "id" => "run-zzz",
+               "threadId" => thread_id,
+               "ordinal" => 1,
+               "userMessageId" => "msg-zzz",
+               "status" => "completed",
+               "requestedAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"message", "msg-aaa",
+           %{
+             "s" => %{
+               "id" => "msg-aaa",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "User run"
+             }
+           }},
+          {"run", "run-aaa",
+           %{
+             "s" => %{
+               "id" => "run-aaa",
+               "threadId" => thread_id,
+               "ordinal" => 2,
+               "userMessageId" => "msg-aaa",
+               "status" => "completed",
+               "requestedAt" => "2026-01-01T00:01:00Z"
+             }
+           }}
+        ])
+
+      # Legacy author without runId resolves latest run by ordinal -> run-aaa (user run, not flow_a).
+      {:ok, _} =
+        Space.insert_block(
+          space["id"],
+          page["id"],
+          %{"kind" => "paragraph", "text" => "Ordinal test"},
+          :last,
+          Space.agent(thread_id)
+        )
+
+      wait_runs(flow_b, 1)
+      assert state_value(flow_b, "last")["originFlowId"] == nil
+      refute state_value(flow_b, "last")["fromFlow"] == true
+    end
+
+    test "skips page event dispatch entirely for pages and spaces no armed trigger matches" do
+      {:ok, space_watched} = Space.create("Watched Space")
+      {:ok, space_other} = Space.create("Other Space")
+      {:ok, page_watched} = Space.create_page(space_watched["id"], "Watched")
+      {:ok, page_other} = Space.create_page(space_watched["id"], "Unwatched")
+
+      {_flow_id, _t, _w} =
+        recording_flow("Scoped watcher", "trigger.page", %{
+          "spaceId" => space_watched["id"],
+          "pageId" => page_watched["id"],
+          "events" => ["updated"]
+        })
+
+      parent = self()
+      ref = make_ref()
+      handler = {:test_page_scope_filter, ref}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:hal_c2, :flows, :trigger_dispatched],
+          fn _event, _measurements, meta, _config ->
+            send(parent, {:dispatched, ref, meta})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      # Edits to another space or another page in the same space should be filtered BEFORE dispatch.
+      {:ok, _} = Space.create_page(space_other["id"], "Ignored in other space")
+
+      {:ok, _} =
+        Space.insert_block(space_watched["id"], page_other["id"], %{
+          "kind" => "paragraph",
+          "text" => "Ignored page"
+        })
+
+      refute_receive {:dispatched, ^ref, %{kind: :page}}, 120
+
+      # An edit to the watched page dispatches and exports accurate Markdown.
+      {:ok, _} =
+        Space.insert_block(space_watched["id"], page_watched["id"], %{
+          "kind" => "paragraph",
+          "text" => "Matched edit"
+        })
+
+      assert_receive {:dispatched, ^ref,
+                      %{
+                        kind: :page,
+                        page_id: pid,
+                        event: %{"text" => text}
+                      }},
+                     2_000
+
+      assert pid == page_watched["id"]
+      assert text =~ "Matched edit"
+    end
+  end
+
+  describe "runtime state upgrades" do
+    test "Pi.ThreadRuntime.code_change/3 migrates v14 to v15 preserving active run id" do
+      assert {:ok, %{v: 15, last_run_id: nil}} =
+               HalC2.Pi.ThreadRuntime.code_change(nil, %{v: 14, turn: nil}, nil)
+
+      assert {:ok, %{v: 15, last_run_id: "run-in-flight"}} =
+               HalC2.Pi.ThreadRuntime.code_change(
+                 nil,
+                 %{v: 14, turn: %{ids: %{run: "run-in-flight"}}},
+                 nil
+               )
+    end
+
+    test "Codex.ThreadRuntime.code_change/3 preserves last_run for wake origin attribution" do
+      assert {:ok, %{last_run: "run-codex-1"}} =
+               HalC2.Codex.ThreadRuntime.code_change(
+                 nil,
+                 %{v: 3, turn: nil, last_run: "run-codex-1"},
+                 nil
+               )
     end
   end
 end

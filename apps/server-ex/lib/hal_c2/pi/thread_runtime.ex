@@ -60,7 +60,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities}
 
-  @state_version 14
+  @state_version 15
   # Extension failures queued between turns: only the newest are kept, so an
   # extension failing on a timer while idle cannot grow state without bound.
   @queued_extension_errors 20
@@ -288,7 +288,9 @@ defmodule HalC2.Pi.ThreadRuntime do
        # runs on (`steered/3`).
        refused: [],
        # Pi at work by itself between turns: `%{open, buffer, ids}` (see Wakes above).
-       wake: nil
+       wake: nil,
+       # The last run this runtime took on, so background wakes keep its origin.
+       last_run_id: nil
      }}
   end
 
@@ -899,6 +901,16 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
   # A Pi launched before workspace trust was launched trusted.
   defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
+
+  defp migrate(%{v: 14} = state) do
+    run_id =
+      case Map.get(state, :turn) do
+        %{ids: %{run: id}} -> id
+        _ -> nil
+      end
+
+    state |> Map.merge(%{v: 15, last_run_id: run_id}) |> migrate()
+  end
 
   # Steers out at the upgrade are labelled with no steer: one Pi rejects is not resent.
   defp migrate(%{v: 10} = state) do
@@ -1547,6 +1559,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     %{
       state
       | turn: %{turn | ids: ids},
+        last_run_id: ids.run,
         items: %{},
         interrupted: false,
         turn_active: false,
@@ -1586,6 +1599,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       },
       instance: state.instance,
       message_id: id,
+      origin_run_id: state.last_run_id,
       on_dropped: fn -> send(runtime, {:wake_refused, id}) end
     )
 

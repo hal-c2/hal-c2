@@ -429,6 +429,54 @@ defmodule HalC2.Flows.LiveTest do
     assert run(Enum.min(flows), run_id)
   end
 
+  # Regression: a Live upgraded from before diffed trigger registrations has no
+  # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`.
+  test "code_change/3 migrates missing :registrations from live registry entries without duplicating" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Upgrade registrations")
+    turn_node = node(flow_id, "trigger.turn", 0)
+    page_node = node(flow_id, "trigger.page", 0, 200)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    pid = live(flow_id)
+
+    assert [{^flow_id, ^turn_node, turn_config}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+    assert [{^flow_id, ^page_node, page_config}] =
+             Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+
+    # Simulate an older Live state that pre-dates `:registrations` and `:parked`.
+    :sys.replace_state(pid, fn state -> Map.drop(state, [:registrations, :parked]) end)
+
+    :ok = :sys.suspend(pid)
+
+    try do
+      assert :ok = :sys.change_code(pid, Live, :old, [], @wait)
+    after
+      :sys.resume(pid)
+    end
+
+    migrated = :sys.get_state(pid)
+    assert migrated.parked == %{}
+    assert MapSet.member?(migrated.registrations, {:turn, {flow_id, turn_node, turn_config}})
+    assert MapSet.member?(migrated.registrations, {:page, {flow_id, page_node, page_config}})
+
+    # Updating one trigger and removing the other must rearm cleanly with no stale or duplicate entries.
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => turn_node,
+        "config" => %{"projectId" => "proj-migrated"}
+      })
+
+    {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [page_node]})
+
+    assert [{^flow_id, ^turn_node, %{"projectId" => "proj-migrated"}}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+    assert [] == Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+  end
+
   defp trigger(node_id, key),
     do: %{node_id: node_id, payload: %{}, key: key, summary: "Test", coalesce: true}
 

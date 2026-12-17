@@ -766,12 +766,34 @@ defmodule HalC2.Flows.Nodes.Page do
 
     not same_flow? and
       not (ignore_flow? and from_flow?) and
-      space_match?(config, sid) and
-      page_match?(config, pid) and
-      kind in events(config)
+      matches_scope?(config, sid, pid, kind)
   end
 
   def hears?(_config, _event, _flow_id), do: false
+
+  @doc """
+  Whether `config` listens to `space_id`. Used to skip Space work when no armed page
+  trigger watches that Space.
+  """
+  def matches_space?(config, space_id)
+      when is_map(config) and is_binary(space_id) and space_id != "",
+      do: space_match?(config, space_id)
+
+  def matches_space?(_config, _space_id), do: false
+
+  @doc """
+  Whether `config` matches `{space_id, page_id, kind}` before flow-origin checks.
+  Used by `HalC2.Space` to filter changed pages before exporting Markdown.
+  """
+  def matches_scope?(config, space_id, page_id, kind)
+      when is_map(config) and is_binary(space_id) and space_id != "" and
+             is_binary(page_id) and page_id != "" and kind in @events do
+    space_match?(config, space_id) and
+      page_match?(config, page_id) and
+      kind in events(config)
+  end
+
+  def matches_scope?(_config, _space_id, _page_id, _kind), do: false
 
   defp space_match?(config, space_id) do
     case text(config, "spaceId") do

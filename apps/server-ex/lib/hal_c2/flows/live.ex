@@ -372,6 +372,7 @@ defmodule HalC2.Flows.Live do
       queue: Enum.map(waiting, &resumed/1),
       tasks: MapSet.new(),
       github: %{},
+      registrations: MapSet.new(),
       armed: Store.meta(Store.path(), armed_key(flow_id))
     }
 
@@ -576,9 +577,26 @@ defmodule HalC2.Flows.Live do
   defp ended(_flow_id, _run_id, {:shutdown, {:ran, {run, answer}}}), do: {run, answer}
   defp ended(flow_id, run_id, reason), do: {Run.crashed(flow_id, run_id, reason), nil}
 
-  # A Live from before runs waiting on a proposal gave up their turn has none parked.
+  # A Live from before runs waiting on a proposal gave up their turn has none parked,
+  # and one from before diffed trigger registrations reads its live ones from the registry.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.put_new(state, :parked, %{})}
+  def code_change(_old, state, _extra) do
+    {:ok,
+     state
+     |> Map.put_new(:parked, %{})
+     |> Map.put_new_lazy(:registrations, &current_registrations/0)}
+  end
+
+  defp current_registrations do
+    if Process.whereis(HalC2.Flows.Triggers) do
+      for kind <- Registry.keys(HalC2.Flows.Triggers, self()) |> Enum.uniq(),
+          entry <- Registry.values(HalC2.Flows.Triggers, kind, self()),
+          into: MapSet.new(),
+          do: {kind, entry}
+    else
+      MapSet.new()
+    end
+  end
 
   # A Live that crashes stops its run's task and ends its runs, rather than leave them to
   # look as if they were going, but for a run waiting on a proposal, which the flow's
@@ -888,12 +906,9 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- @trigger_kinds,
-        do: Registry.unregister(HalC2.Flows.Triggers, kind)
-
-    tasks =
-      for node <- Enum.sort_by(nodes, & &1["id"]), reduce: MapSet.new() do
-        tasks -> arm_node(state.flow_id, flow, node, tasks)
+    {tasks, desired} =
+      for node <- Enum.sort_by(nodes, & &1["id"]), reduce: {MapSet.new(), MapSet.new()} do
+        {tasks, regs} -> arm_node(state.flow_id, flow, node, tasks, regs)
       end
 
     for id <- MapSet.difference(state.tasks, tasks), do: ScheduledTasks.delete(%{"id" => id})
@@ -907,16 +922,33 @@ defmodule HalC2.Flows.Live do
     now = GitHubPoll.now()
     floor = if(state.armed != flow["enabledId"], do: flow["enabledAt"] || now, else: now)
 
-    github =
+    {github, desired} =
       for %{"type" => "trigger.github"} = node <- nodes,
           config <- [node["config"] || %{}],
           repo <- [Nodes.GitHub.repository(config)],
           repo != nil,
-          into: %{} do
-        arm = arm_of(state.flow_id, node, {repo["key"], flow["enabledId"]}, config, floor)
-        Registry.register(HalC2.Flows.Triggers, :github, {state.flow_id, node["id"], config, arm})
-        {node["id"], arm}
+          reduce: {%{}, desired} do
+        {github, regs} ->
+          arm = arm_of(state.flow_id, node, {repo["key"], flow["enabledId"]}, config, floor)
+          reg = {:github, {state.flow_id, node["id"], config, arm}}
+          {Map.put(github, node["id"], arm), MapSet.put(regs, reg)}
       end
+
+    # Register new/changed triggers before removing stale ones, leaving unchanged
+    # registrations untouched so synchronous setup above never opens a zero-trigger gap.
+    current = Map.get_lazy(state, :registrations, &current_registrations/0)
+
+    for {kind, entry} <- MapSet.difference(desired, current),
+        do: Registry.register(HalC2.Flows.Triggers, kind, entry)
+
+    # Match by exact equality (`=:=` with `{:const, entry}`): an ETS map pattern
+    # matches any superset map, so passing `entry` directly would also remove a
+    # newly-registered entry whose config gained keys.
+    for {kind, entry} <- MapSet.difference(current, desired),
+        do:
+          Registry.unregister_match(HalC2.Flows.Triggers, kind, :"$1", [
+            {:"=:=", :"$1", {:const, entry}}
+          ])
 
     # A node that watches nothing now, or is gone, keeps no arm.
     prefix = arm_prefix(state.flow_id)
@@ -929,7 +961,7 @@ defmodule HalC2.Flows.Live do
     on = flow["enabledId"]
     if on != nil and on != state.armed, do: Store.put_meta(armed_key(state.flow_id), on)
 
-    %{state | tasks: tasks, github: github, armed: on}
+    Map.merge(state, %{tasks: tasks, github: github, registrations: desired, armed: on})
   end
 
   # A GitHub node's arm, `{repositoryKey, since, id}`: its record's when the node still
@@ -975,7 +1007,7 @@ defmodule HalC2.Flows.Live do
     end
   end
 
-  defp arm_node(flow_id, flow, %{"type" => "trigger.schedule"} = node, tasks) do
+  defp arm_node(flow_id, flow, %{"type" => "trigger.schedule"} = node, tasks, regs) do
     id = task_id(flow_id, node["id"])
     config = node["config"] || %{}
 
@@ -986,40 +1018,37 @@ defmodule HalC2.Flows.Live do
       "schedule" => Nodes.Schedule.schedule(config)
     })
 
-    Registry.register(HalC2.Flows.Triggers, :schedule, {flow_id, node["id"], config})
-    MapSet.put(tasks, id)
+    {MapSet.put(tasks, id), MapSet.put(regs, {:schedule, {flow_id, node["id"], config}})}
   end
 
-  defp arm_node(flow_id, _flow, %{"type" => "trigger.slack"} = node, tasks) do
-    Registry.register(HalC2.Flows.Triggers, :slack, {flow_id, node["id"], node["config"] || %{}})
-    tasks
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.slack"} = node, tasks, regs) do
+    {tasks, MapSet.put(regs, {:slack, {flow_id, node["id"], node["config"] || %{}}})}
   end
 
-  defp arm_node(flow_id, _flow, %{"type" => "trigger.alert"} = node, tasks) do
-    Registry.register(HalC2.Flows.Triggers, :alert, {flow_id, node["id"], node["config"] || %{}})
-    tasks
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.alert"} = node, tasks, regs) do
+    {tasks, MapSet.put(regs, {:alert, {flow_id, node["id"], node["config"] || %{}}})}
   end
 
-  defp arm_node(flow_id, _flow, %{"type" => "trigger.turn"} = node, tasks) do
-    Registry.register(HalC2.Flows.Triggers, :turn, {flow_id, node["id"], node["config"] || %{}})
-    tasks
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.turn"} = node, tasks, regs) do
+    {tasks, MapSet.put(regs, {:turn, {flow_id, node["id"], node["config"] || %{}}})}
   end
 
-  defp arm_node(flow_id, _flow, %{"type" => "trigger.page"} = node, tasks) do
-    Registry.register(HalC2.Flows.Triggers, :page, {flow_id, node["id"], node["config"] || %{}})
-    tasks
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.page"} = node, tasks, regs) do
+    {tasks, MapSet.put(regs, {:page, {flow_id, node["id"], node["config"] || %{}}})}
   end
 
-  defp arm_node(flow_id, _flow, %{"type" => "trigger.mcpTool"} = node, tasks) do
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.mcpTool"} = node, tasks, regs) do
     config = node["config"] || %{}
 
-    if Nodes.McpTool.name(config),
-      do: Registry.register(HalC2.Flows.Triggers, :mcp, {flow_id, node["id"], config})
+    regs =
+      if Nodes.McpTool.name(config),
+        do: MapSet.put(regs, {:mcp, {flow_id, node["id"], config}}),
+        else: regs
 
-    tasks
+    {tasks, regs}
   end
 
-  defp arm_node(_flow_id, _flow, _node, tasks), do: tasks
+  defp arm_node(_flow_id, _flow, _node, tasks, regs), do: {tasks, regs}
 
   # This Live's arm records, each only while it still names this Live's arm.
   defp drop_arms(state) do
@@ -1035,7 +1064,7 @@ defmodule HalC2.Flows.Live do
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     disable_timers(state.flow_id)
-    %{state | tasks: MapSet.new(), github: %{}}
+    Map.merge(state, %{tasks: MapSet.new(), github: %{}, registrations: MapSet.new()})
   end
 
   # Every timer record of the flow goes off with it, one a Live before this one

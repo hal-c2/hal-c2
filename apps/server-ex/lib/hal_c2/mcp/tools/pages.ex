@@ -125,7 +125,34 @@ defmodule HalC2.Mcp.Tools.Pages do
     end
   end
 
-  defp author(caller), do: Space.agent(caller.thread_id)
+  defp author(caller), do: Space.agent(caller.thread_id, active_run_id(caller))
+
+  defp active_run_id(%{thread_id: thread_id} = caller) when is_binary(thread_id) do
+    stream_active_run_id(thread_id) || get_in(caller, [:row, "activeRunId"])
+  end
+
+  defp active_run_id(_caller), do: nil
+
+  defp stream_active_run_id(thread_id) do
+    thread_id
+    |> HalC2.Streams.state()
+    |> HalC2.StreamState.list("run")
+    |> Enum.filter(&(&1["status"] in ~w(preparing starting running waiting)))
+    |> case do
+      [] ->
+        nil
+
+      runs ->
+        runs
+        |> Enum.reverse()
+        |> Enum.max_by(
+          &{&1["ordinal"] || 0, &1["requestedAt"] || &1["createdAt"] || "", &1["id"] || ""}
+        )
+        |> Map.get("id")
+    end
+  catch
+    :exit, _ -> nil
+  end
 
   defp only(spaces, nil), do: {:ok, spaces}
 

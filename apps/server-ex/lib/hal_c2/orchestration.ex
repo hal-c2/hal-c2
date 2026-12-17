@@ -302,8 +302,25 @@ defmodule HalC2.Orchestration do
 
     case unsent_request(state, run_id, MapSet.new()) do
       %{} = message ->
+        run = StreamState.get(state, "run")[run_id]
+
+        inherited =
+          Map.take(message, ~w(text attachments context flowId scheduledTaskId fromFlow))
+
+        origin_fields =
+          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]) do
+            %{}
+          else
+            case HalC2.Flows.run_origin(state, run, command["threadId"]) do
+              {origin, true} when is_binary(origin) -> %{"flowId" => origin, "fromFlow" => true}
+              {nil, true} -> %{"fromFlow" => true}
+              _ -> %{}
+            end
+          end
+
         command
-        |> Map.merge(Map.take(message, ~w(text attachments context)))
+        |> Map.merge(origin_fields)
+        |> Map.merge(inherited)
         |> Map.put("notification", %{
           "source" => %{"kind" => "system"},
           "outcome" => "updated",
@@ -925,7 +942,7 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.transact(thread_id, :thread, &thread_update(&1, command, thread_id, at))
       end)
 
-    with {:ok, moved, extra} <- result do
+    with {:ok, moved, extra, cancelled_runs} <- result do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
@@ -944,6 +961,10 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+
+        for run_id <- cancelled_runs do
+          notify_turn_finished(thread_id, run_id, "cancelled")
+        end
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -3425,6 +3446,7 @@ defmodule HalC2.Orchestration do
       end)
 
       HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      notify_turn_finished(thread_id, run_id, status)
     end
 
     result
@@ -3581,7 +3603,16 @@ defmodule HalC2.Orchestration do
     end)
 
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    notify_turn_finished(thread_id, run_id, "interrupted")
     :ok
+  end
+
+  defp notify_turn_finished(thread_id, run_id, status) do
+    if HalC2.Flows.Live.armed(:turn) != [] do
+      HalC2.Streams.Tasks.start(fn ->
+        HalC2.Flows.turn_finished(thread_id, run_id, status)
+      end)
+    end
   end
 
   # Updates a prepared run's "Preparing workspace" item, when it has one.
@@ -4699,7 +4730,9 @@ defmodule HalC2.Orchestration do
         "notification",
         "resumedRunId",
         "usageLimitContinuationOfRunId",
-        "flowId"
+        "originRunId",
+        "flowId",
+        "fromFlow"
       ])
     )
   end
@@ -4709,7 +4742,9 @@ defmodule HalC2.Orchestration do
   # once a provider turn began for one, `:unknown` for no such run.
   defp unsent_request(state, run_id, seen) do
     run = StreamState.get(state, "run")[run_id]
-    message = run && StreamState.get(state, "message")[run["userMessageId"]]
+
+    message =
+      run && run["userMessageId"] && StreamState.fetch(state, "message", run["userMessageId"])
 
     cond do
       message == nil ->
@@ -5603,7 +5638,17 @@ defmodule HalC2.Orchestration do
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
-            {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
+
+            cancelled_runs =
+              if type == "thread.delete" do
+                for run <- StreamState.list(state, "run"),
+                    run["status"] in @active_statuses,
+                    do: run["id"]
+              else
+                []
+              end
+
+            {changes, {:ok, Selection.moved(state, thread_id, changes), extra, cancelled_runs}}
         end
     end
   end
@@ -5653,7 +5698,7 @@ defmodule HalC2.Orchestration do
         command = %{"type" => "thread.settle", "threadId" => thread_id}
 
         case thread_update(run_ended(state, run_id, at), command, thread_id, at) do
-          {changes, {:ok, _moved, _extra}} ->
+          {changes, {:ok, _moved, _extra, _cancelled}} ->
             changes
 
           {_, {:error, _}} ->

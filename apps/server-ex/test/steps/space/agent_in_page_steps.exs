@@ -527,9 +527,9 @@ defmodule HalC2.Steps.Space.AgentInPage do
 
   step "the block {string} was written by the agent of {string}",
        %{args: [text, title]} = context do
-    author = Space.agent(World.thread_id(context, thread(title)))
+    thread_id = World.thread_id(context, thread(title))
     block = Enum.find(StreamState.list(state(context), "block"), &(&1["text"] == text))
-    assert %{"createdBy" => ^author} = block
+    assert %{"createdBy" => %{"type" => "agent", "threadId" => ^thread_id}} = block
     context
   end
 

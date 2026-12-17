@@ -927,6 +927,13 @@ defmodule HalC2.Flows do
       })
     end
 
+    :telemetry.execute([:hal_c2, :flows, :trigger_dispatched], %{}, %{
+      kind: :turn,
+      thread_id: thread_id,
+      run_id: run_id,
+      event: event
+    })
+
     :ok
   end
 
@@ -958,6 +965,14 @@ defmodule HalC2.Flows do
       })
     end
 
+    :telemetry.execute([:hal_c2, :flows, :trigger_dispatched], %{}, %{
+      kind: :page,
+      space_id: event["spaceId"],
+      page_id: page_id,
+      event_kind: kind,
+      event: event
+    })
+
     :ok
   end
 
@@ -969,8 +984,11 @@ defmodule HalC2.Flows do
 
   defp turn_answer(stream, run_id) do
     stream
-    |> StreamState.list("message")
-    |> Enum.filter(&(&1["runId"] == run_id and &1["role"] == "assistant"))
+    |> StreamState.run_rows([run_id])
+    |> Enum.flat_map(fn
+      {"message", _id, %{"role" => "assistant"} = message} -> [message]
+      _ -> []
+    end)
     |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
     |> List.last()
     |> case do
@@ -980,6 +998,10 @@ defmodule HalC2.Flows do
   end
 
   @max_origin_depth 16
+  @active_run_statuses ~w(preparing starting running waiting)
+
+  @doc false
+  def run_origin(stream, run, thread_id \\ nil), do: run_flow_origin(stream, run, thread_id)
 
   defp run_flow_origin(stream, %{} = run, thread_id) do
     tid = thread_id || run["threadId"]
@@ -1051,6 +1073,7 @@ defmodule HalC2.Flows do
       run["usageLimitContinuationOfRunId"] ||
       message_map["usageLimitContinuationOfRunId"] ||
       message_map["resumedRunId"] ||
+      message_map["originRunId"] ||
       restart_continuation_run_id(run) ||
       delegated_notification_run_id(stream, message_map)
   end
@@ -1194,10 +1217,25 @@ defmodule HalC2.Flows do
   defp latest_run(stream) do
     runs = StreamState.list(stream, "run")
 
-    Enum.find(runs, &(&1["status"] in ["starting", "running", "waiting"])) ||
-      runs
-      |> Enum.sort_by(&{&1["createdAt"] || "", &1["id"] || ""})
-      |> List.last()
+    newest_run(Enum.filter(runs, &(&1["status"] in @active_run_statuses))) ||
+      newest_run(
+        Enum.reject(
+          runs,
+          &(&1["status"] == "queued" or HalC2.Projection.Shell.held_never_started?(&1))
+        )
+      ) ||
+      HalC2.Projection.Shell.latest_run(runs) ||
+      newest_run(runs)
+  end
+
+  defp newest_run([]), do: nil
+
+  defp newest_run(runs) do
+    runs
+    |> Enum.reverse()
+    |> Enum.max_by(
+      &{&1["ordinal"] || 0, &1["requestedAt"] || &1["createdAt"] || "", &1["id"] || ""}
+    )
   end
 
   defp safe_stream_state(thread_id) do
@@ -1208,13 +1246,21 @@ defmodule HalC2.Flows do
 
   defp message_flow_origin(%{} = message, id) do
     origin = message["flowId"] || message["scheduledTaskId"]
-    {origin, is_binary(origin) or flow_message_id?(id)}
+    {origin, is_binary(origin) or message["fromFlow"] == true or flow_message_id?(id)}
   end
 
   defp message_flow_origin(_message, id), do: {nil, flow_message_id?(id)}
 
   defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
   defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
+
+  defp with_page_flow_origin(
+         %{"author" => %{"type" => "agent", "threadId" => thread_id, "runId" => run_id}} = event
+       )
+       when is_binary(thread_id) and is_binary(run_id) do
+    {origin, from_flow?} = run_id_flow_origin(thread_id, run_id)
+    put_flow_origin(event, origin, from_flow?)
+  end
 
   defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
        when is_binary(thread_id) do
@@ -1223,6 +1269,15 @@ defmodule HalC2.Flows do
   end
 
   defp with_page_flow_origin(event), do: event
+
+  defp run_id_flow_origin(thread_id, run_id) do
+    stream = safe_stream_state(thread_id)
+
+    case StreamState.fetch(stream, "run", run_id) do
+      %{} = run -> run_flow_origin(stream, run, thread_id)
+      _ -> thread_flow_origin(thread_id)
+    end
+  end
 
   defp put_flow_origin(event, origin, true) do
     event = Map.put(event, "fromFlow", true)

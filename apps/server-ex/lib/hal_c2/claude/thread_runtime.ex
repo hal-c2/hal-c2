@@ -2392,6 +2392,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
       },
       instance: state.last_ids && Entities.instance(state.last_ids),
+      origin_run_id: state.last_run || (state.last_ids && state.last_ids[:run]),
       on_dropped: fn -> send(runtime, :wake_refused) end
     )
 
