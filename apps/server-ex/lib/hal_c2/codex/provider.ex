@@ -189,19 +189,35 @@ defmodule HalC2.Codex.Provider do
   own process. What it finds is what `entry/1` reports until the next check.
   """
   def load do
-    {_pid, ref} =
-      spawn_monitor(fn ->
-        for id <- ["codex" | HalC2.Settings.instances_of("codex")], do: probe(id)
-      end)
-
-    receive do
-      {:DOWN, ^ref, :process, _, _} -> :ok
-    end
+    load(["codex" | HalC2.Settings.instances_of("codex")])
 
     # No notify here: a refresh probes every agent and tells clients once they
     # are all read (`HalC2.Environment.probe/2`), and a list told mid-refresh
     # would show an agent being re-read with no models yet. The boot check
     # tells clients itself (`boot/0`).
+  end
+
+  @doc "Probes one Codex instance or a list of Codex instances (`model/list` + status)."
+  @spec load(String.t() | [String.t()]) :: :ok
+  def load(id) when is_binary(id), do: load([id])
+
+  def load(ids) when is_list(ids) do
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        for id <- ids, do: probe(id)
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    end
+  end
+
+  @doc false
+  def installed?(id \\ "codex") do
+    case command(id) do
+      [executable | _] -> System.find_executable(executable) != nil
+      _ -> false
+    end
   end
 
   @doc """
@@ -257,7 +273,7 @@ defmodule HalC2.Codex.Provider do
                     "isDefault" => m["isDefault"] == true,
                     # A model Codex offers an upgrade from is superseded.
                     "isLegacy" => m["upgrade"] not in [nil, ""],
-                    "capabilities" => m |> capabilities() |> with_configured_tier(tier)
+                    "capabilities" => m |> capabilities(id) |> with_configured_tier(tier)
                   }
                 )
               )
@@ -648,10 +664,22 @@ defmodule HalC2.Codex.Provider do
           HalC2.Settings.instance_setting(instance, "launchArgs") || ""
       end
 
-    {:ok, OptionParser.split(configured)}
+    {:ok, apply_route_args(instance, OptionParser.split(configured))}
   rescue
     RuntimeError -> {:error, "the launch arguments in settings have a quote that is never closed"}
   end
+
+  defp apply_route_args(instance, args) when is_binary(instance) do
+    case HalC2.Plugins.ProviderRoutes.get(instance) do
+      %{route: route} ->
+        (route["prependLaunchArgs"] || []) ++ args ++ (route["appendLaunchArgs"] || [])
+
+      nil ->
+        args
+    end
+  end
+
+  defp apply_route_args(_instance, args), do: args
 
   @doc """
   The launch arguments `codex exec` takes: config overrides and feature switches
@@ -814,10 +842,94 @@ defmodule HalC2.Codex.Provider do
   }
 
   # The reasoning levels and service tiers a model offers, as the composer's options.
-  defp capabilities(model) do
-    case Enum.reject([reasoning(model), service_tier(model)], &is_nil/1) do
+  # A proxied Codex instance whose `model/list` omits reasoning efforts or service tiers
+  # falls back to the local `"codex"` catalog's descriptors for the same model slug.
+  defp capabilities(model, id) do
+    r = reasoning(model)
+    t = service_tier(model)
+
+    {r, t} =
+      if (is_nil(r) or is_nil(t)) and proxied_codex?(id) do
+        fallback = fallback_descriptors(model["model"] || model["id"])
+        {r || fallback["reasoningEffort"], t || fallback["serviceTier"]}
+      else
+        {r, t}
+      end
+
+    case Enum.reject([r, t], &is_nil/1) do
       [] -> nil
       descriptors -> %{"optionDescriptors" => descriptors}
+    end
+  end
+
+  defp proxied_codex?(id) do
+    HalC2.Plugins.ProviderRoutes.get(id) != nil or
+      custom_openai_base_url?(id) or
+      custom_model_provider_arg?(id)
+  end
+
+  defp custom_openai_base_url?(id) do
+    case HalC2.Settings.instance_env(id)["OPENAI_BASE_URL"] do
+      url when is_binary(url) -> String.trim(url) != ""
+      _ -> false
+    end
+  end
+
+  defp custom_model_provider_arg?(id) do
+    case launch_args(id) do
+      {:ok, args} ->
+        Enum.any?(args, fn arg ->
+          trimmed =
+            arg
+            |> String.replace_prefix("-c=", "")
+            |> String.replace_prefix("--config=", "")
+
+          String.starts_with?(trimmed, "model_provider=") or
+            String.starts_with?(trimmed, "model_providers.")
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp fallback_descriptors(slug) when is_binary(slug) do
+    canonical = current_slug(slug)
+
+    case Enum.find(listed_models("codex") || [], &(current_slug(&1["slug"]) == canonical)) do
+      %{"capabilities" => %{"optionDescriptors" => descriptors}} when is_list(descriptors) ->
+        Map.new(descriptors, &{&1["id"], &1})
+
+      %{} ->
+        %{}
+
+      nil ->
+        static_fallback_descriptors(canonical)
+    end
+  end
+
+  defp fallback_descriptors(_slug), do: %{}
+
+  defp static_fallback_descriptors(slug) when is_binary(slug) do
+    down = String.downcase(String.trim(slug))
+
+    if String.starts_with?(down, ["gpt-5", "o1", "o3", "o4", "codex"]) do
+      baseline = %{
+        "supportedReasoningEfforts" => [
+          %{"reasoningEffort" => "low"},
+          %{"reasoningEffort" => "medium"},
+          %{"reasoningEffort" => "high"},
+          %{"reasoningEffort" => "xhigh"}
+        ],
+        "defaultReasoningEffort" => "medium",
+        "serviceTiers" => [%{"id" => "fast", "name" => "Fast"}]
+      }
+
+      [reasoning(baseline), service_tier(baseline)]
+      |> Enum.reject(&is_nil/1)
+      |> Map.new(&{&1["id"], &1})
+    else
+      %{}
     end
   end
 
