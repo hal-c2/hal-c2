@@ -1,4 +1,4 @@
-for file <- ~w(triage issue_tracker),
+for file <- ~w(triage issue_tracker flow_nodes),
     do: Code.require_file("../../../../plugins/issue-tracker/mc/#{file}.ex", __DIR__)
 
 defmodule HalC2.IssueTrackerTest do
@@ -11,13 +11,32 @@ defmodule HalC2.IssueTrackerTest do
   use ExUnit.Case, async: true
 
   alias HalC2Plugins.IssueTracker
-  alias HalC2Plugins.IssueTracker.Triage
+  alias HalC2Plugins.IssueTracker.{ApplyNode, Triage, TriageNode}
 
   test "the package reads, and its own defaults are settings it accepts" do
     dir = Path.expand("../../../../plugins/issue-tracker", __DIR__)
     assert {:ok, manifest, sources, _hash} = HalC2.Plugins.Package.read(dir)
     assert manifest.id == "issue-tracker"
-    assert Enum.map(sources, &Path.basename/1) == ["issue_tracker.ex", "triage.ex"]
+
+    assert Enum.map(sources, &Path.basename/1) == [
+             "flow_nodes.ex",
+             "issue_tracker.ex",
+             "triage.ex"
+           ]
+
+    assert [%{"id" => "triage", "path" => "flows/triage.json"}] =
+             manifest.package["contributes"]["flows"]
+
+    assert {:ok, %{nodes: nodes, edges: edges}} =
+             HalC2.Plugins.Package.read_flow(dir, "flows/triage.json")
+
+    assert map_size(nodes) == 6
+    assert map_size(edges) == 5
+
+    assert Enum.map(manifest.package["contributes"]["nodeTypes"], & &1["type"]) == [
+             "triage",
+             "apply"
+           ]
 
     defaults = Map.new(manifest.settings, &{&1.key, &1.default})
     assert :ok = IssueTracker.validate_settings(defaults)
@@ -178,6 +197,74 @@ defmodule HalC2.IssueTrackerTest do
         )
 
       assert Triage.operations(report, %{}) == [{:comment, "acme/api", 7, "Which limits?"}]
+    end
+
+    test "proposal_text renders the summary and each proposed change" do
+      {:ok, report} =
+        Triage.report(
+          %{
+            "summary" => "Missing stack trace.",
+            "items" => [
+              item(7, %{"priority" => "high", "comment" => "Which version did this happen on?"})
+            ]
+          },
+          "followUp",
+          %{"repository" => "acme/api", "number" => 7}
+        )
+
+      text = Triage.proposal_text(report)
+      assert text =~ "Missing stack trace."
+      assert text =~ "- Label acme/api#7: priority: high"
+      assert text =~ "- Comment on acme/api#7: Which version did this happen on?"
+
+      {:ok, empty} =
+        Triage.report(
+          %{"summary" => "Nothing missing.", "items" => [item(7)]},
+          "followUp",
+          %{"repository" => "acme/api", "number" => 7}
+        )
+
+      assert Triage.proposal_text(empty) == "Nothing missing."
+    end
+  end
+
+  describe "flow nodes" do
+    test "expose triage and apply specs matching the extension" do
+      assert IssueTracker.node_types() == [TriageNode, ApplyNode]
+
+      triage_spec = TriageNode.spec()
+      assert triage_spec["type"] == "triage"
+      assert Enum.map(triage_spec["inputs"], & &1["id"]) == ["issue"]
+
+      assert Enum.map(triage_spec["outputs"], & &1["id"]) == [
+               "proposal",
+               "report",
+               "summary",
+               "applicable"
+             ]
+
+      apply_spec = ApplyNode.spec()
+      assert apply_spec["type"] == "apply"
+      assert Enum.map(apply_spec["inputs"], & &1["id"]) == ["proposal"]
+
+      assert Enum.map(apply_spec["outputs"], & &1["id"]) == [
+               "applied",
+               "runId",
+               "operations",
+               "summary"
+             ]
+    end
+
+    test "fail cleanly when the issue-tracker plugin is not running" do
+      assert {:error, "The issue-tracker plugin is not running."} =
+               TriageNode.run(
+                 %{"issue" => %{"repository" => "acme/api", "number" => 7}},
+                 %{},
+                 %{}
+               )
+
+      assert {:error, "The issue-tracker plugin is not running."} =
+               ApplyNode.run(%{"proposal" => %{"runId" => "r1"}}, %{}, %{})
     end
   end
 

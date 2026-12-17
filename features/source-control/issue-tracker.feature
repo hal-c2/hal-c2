@@ -1,6 +1,8 @@
 # Sources:
-#   plugins/issue-tracker/plugin.json (settings, permissions, page)
+#   plugins/issue-tracker/plugin.json (settings, permissions, page, shipped flow, node types)
+#   plugins/issue-tracker/flows/triage.json (shipped opened-issue triage flow)
 #   plugins/issue-tracker/mc/issue_tracker.ex (looking, triage runs, proposals, implementing)
+#   plugins/issue-tracker/mc/flow_nodes.ex (issue-tracker.triage and issue-tracker.apply flow nodes)
 #   plugins/issue-tracker/mc/triage.ex (report shape, what applying a proposal asks GitHub for)
 #   plugins/issue-tracker/ui/IssuesPage.qml, IssueTrackerSettings.qml
 #   apps/server-ex/lib/hal_c2/issues.ex (issues through gh: list, detail, update, comment)
@@ -9,7 +11,8 @@
 #
 # The MC scenarios run from apps/server-ex with
 #   mise exec -- mix features source-control/issue-tracker.feature
-# (steps in test/steps/source_control/issue_tracker_steps.exs). The page is covered
+# (steps in test/steps/source_control/issue_tracker_steps.exs and
+# test/steps/source_control/issue_tracker_flow_steps.exs). The page is covered
 # by the QML tests in plugins/issue-tracker/test against a fake MC part; desktop
 # tst_Features steps are the follow-up that takes the @backlog-desktop tags off.
 
@@ -261,6 +264,51 @@ Feature: Issue tracker
       Then the user is told it is still being applied
       When the other caller's apply fails with "#7: gone"
       Then the user is told applying failed with "#7: gone"
+
+  Rule: The shipped triage flow runs opened issues through a proposal
+
+    @mc
+    Scenario: The triage flow ships turned off by default
+      Then the shipped triage flow is present and turned off
+
+    @mc
+    Scenario: Opening an issue runs the triage flow through a proposal to GitHub
+      Given the shipped triage flow is enabled for "acme/api"
+      When issue #12 "Crash on empty input" by "dana" saying "No stack trace." is opened on "acme/api"
+      Then the triage flow starts a triage agent on #12
+      When the flow's triage agent reports the follow-up comment "Can you share the stack trace?" on #12
+      Then the triage flow waits on a proposal naming #12 and "Can you share the stack trace?"
+      And GitHub is asked for nothing
+      When the user approves the triage flow's proposal
+      Then the triage flow finishes
+      And GitHub is asked to comment "Can you share the stack trace?" on #12
+
+    @mc
+    Scenario: Rejecting the triage flow's proposal leaves GitHub untouched
+      Given the shipped triage flow is enabled for "acme/api"
+      When issue #12 "Crash on empty input" by "dana" saying "No stack trace." is opened on "acme/api"
+      Then the triage flow starts a triage agent on #12
+      When the flow's triage agent reports the follow-up comment "Can you share the stack trace?" on #12
+      Then the triage flow waits on a proposal naming #12 and "Can you share the stack trace?"
+      When the user rejects the triage flow's proposal
+      Then the triage flow finishes
+      And GitHub is asked for nothing
+
+    @mc
+    Scenario: A triage report with nothing to change finishes without proposing
+      Given the shipped triage flow is enabled for "acme/api"
+      When issue #12 "Crash on empty input" by "dana" saying "Full repro attached." is opened on "acme/api"
+      Then the triage flow starts a triage agent on #12
+      When the flow's triage agent reports that #12 needs no follow-up
+      Then the triage flow finishes without proposing
+      And GitHub is asked for nothing
+
+    @mc
+    Scenario: Opening a pull request does not start triage
+      Given the shipped triage flow is enabled for "acme/api"
+      When pull request #15 "Fix crash" by "dana" is opened on "acme/api"
+      Then the triage flow finishes without starting a triage agent
+      And GitHub is asked for nothing
 
   Rule: Implementing an issue is work in a thread of its own
 

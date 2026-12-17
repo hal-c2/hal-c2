@@ -629,7 +629,7 @@ defmodule HalC2.Steps.SourceControl.IssueTracker do
   # "GitHub is asked to comment {string} on #{int}" is the host-issues steps' step.
 
   step "GitHub is asked for nothing", context do
-    for number <- [5, 7, 9, 11] do
+    for number <- [5, 7, 9, 11, 12, 15] do
       assert GitHubIssues.rest_calls(context, "PATCH", "/issues/#{number}") == []
       assert GitHubIssues.rest_calls(context, "POST", "/issues/#{number}/comments") == []
     end

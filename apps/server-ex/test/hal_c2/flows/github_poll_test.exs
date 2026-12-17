@@ -2292,6 +2292,54 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert heard(flow_id) == []
   end
 
+  # Regression: arm meta keys were split on `:` into three parts, which dropped
+  # shipped plugin flows whose ids contain colons (`plugin:<pluginId>:<flowId>`).
+  test "a shipped plugin flow whose id contains colons arms and hears events",
+       %{github: github} do
+    flow_id = HalC2.Flows.Shipped.id("issue-tracker", "triage")
+    at = HalC2.Orchestration.Entities.now()
+
+    flow = %{
+      "id" => flow_id,
+      "name" => "Triage opened issues",
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => nil,
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      Streams.transact(Flows.index(), :flow, fn _ ->
+        {[{"flow", flow_id, HalC2.Patch.diff(nil, flow)}], {:ok, flow}}
+      end)
+
+    trigger_id = trigger(flow_id, %{"events" => ["opened"]})
+
+    {:ok, writer} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "state.write",
+        "position" => %{"x" => 300, "y" => 0}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger_id, "port" => "text"},
+        "to" => %{"nodeId" => writer["id"], "port" => "value"}
+      })
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{issues: [item(12, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(12, "opened")]
+  end
+
   defp point(flow_id, node_id, repo) do
     {:ok, _} =
       Flows.update_node(%{
