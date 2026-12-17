@@ -135,7 +135,7 @@ Feature: Scheduled tasks
 
   # Upstream #18467: a bound task switched its thread back to the provider and model saved with
   # the task; bound runs now take the thread's current selection.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A task bound to a thread runs on the thread's current provider and model
     Given task "a" was created bound to thread "t1" while "t1" used "codex"
     And the user has since switched "t1" to "claudeAgent"
@@ -538,7 +538,7 @@ Feature: Scheduled tasks
 
   # Upstream #34149: a thread-bound scheduled run queued while the thread was busy ran with the
   # provider and model captured at trigger time instead of the thread's current model when dequeued.
-  @backlog @mc
+  @mc
   Scenario: A queued thread-bound scheduled run follows the thread's current model when it starts
     Given a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy
     When the user switches the thread's model before the queued delivery starts
