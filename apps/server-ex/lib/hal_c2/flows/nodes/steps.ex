@@ -341,23 +341,37 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # report retry: if a cancel stops the run's process mid-call, the write finishes and
   # this process stops the turn itself before dying with the cancel's signal (bypassing
   # `Run.safely/1`'s catch).
-  defp guard_cancel(thread_id, message_id, fun) do
+  @doc false
+  def guard_cancel(thread_id, message_id, fun) do
     was_trapping = Process.flag(:trap_exit, true)
 
     try do
       res = fun.()
+      abort_if_cancelled(thread_id, message_id, match?({:ok, _}, res))
+      res
+    catch
+      kind, reason ->
+        # A turn may have committed before `fun.()` raised or exited, so stop it too
+        # when a cancel arrived while exits were trapped.
+        abort_if_cancelled(thread_id, message_id, true)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    after
+      Process.flag(:trap_exit, was_trapping)
+    end
+  end
 
-      receive do
-        {:EXIT, _, reason} when reason != :normal ->
-          if match?({:ok, _}, res), do: stop_turn(thread_id, message_id)
+  defp abort_if_cancelled(thread_id, message_id, stop?) do
+    receive do
+      {:EXIT, _, reason} when reason != :normal ->
+        try do
+          if stop?, do: stop_turn(thread_id, message_id)
+        after
           # `:kill` cannot be caught by `Run.safely/1` or `ForEach.safely_agent/1`, so
           # a `:shutdown` cancel stops the run immediately instead of walking on.
           Process.exit(self(), :kill)
-      after
-        0 -> res
-      end
+        end
     after
-      Process.flag(:trap_exit, was_trapping)
+      0 -> :ok
     end
   end
 

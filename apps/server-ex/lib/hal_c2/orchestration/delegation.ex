@@ -93,19 +93,22 @@ defmodule HalC2.Orchestration.Delegation do
   defp begin_delegate_wait(thread, run, task_id, spec, timeout) do
     marked = mark_waiting(task_id)
 
-    try do
-      case start(thread, run, spec) do
-        {tag, id} when tag in [:ok, :existing] ->
-          enter_wait(thread["id"], id, timeout, marked)
-
-        {:error, message} ->
+    started =
+      try do
+        start(thread, run, spec)
+      catch
+        kind, reason ->
           unmark_waiting(thread["id"], task_id, marked)
-          {:done, {:error, "task_not_started", message}}
+          :erlang.raise(kind, reason, __STACKTRACE__)
       end
-    catch
-      kind, reason ->
+
+    case started do
+      {tag, id} when tag in [:ok, :existing] ->
+        enter_wait(thread["id"], id, timeout, marked)
+
+      {:error, message} ->
         unmark_waiting(thread["id"], task_id, marked)
-        :erlang.raise(kind, reason, __STACKTRACE__)
+        {:done, {:error, "task_not_started", message}}
     end
   end
 
@@ -2198,15 +2201,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc false
   def begin_wait(thread_id, task_id, timeout) do
-    marked = mark_waiting(task_id)
-
-    try do
-      enter_wait(thread_id, task_id, timeout, marked)
-    catch
-      kind, reason ->
-        unmark_waiting(thread_id, task_id, marked)
-        :erlang.raise(kind, reason, __STACKTRACE__)
-    end
+    enter_wait(thread_id, task_id, timeout, mark_waiting(task_id))
   end
 
   # While a caller waits on a task, the wait tells it of the child's requests and
@@ -2219,7 +2214,7 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp unmark_waiting(thread_id, task_id, marked) do
-    if marked, do: Registry.unregister(@waits, task_id)
+    if marked and Process.whereis(@waits) != nil, do: Registry.unregister(@waits, task_id)
     tell_unreturned(thread_id, task_id)
   end
 
@@ -2253,13 +2248,23 @@ defmodule HalC2.Orchestration.Delegation do
   defp waited?(task_id),
     do: Process.whereis(@waits) != nil and Registry.lookup(@waits, task_id) != []
 
+  # `HalC2.Pump` matches messages by tag, so a wait consumes `:hal_c2_stream` and `:DOWN`
+  # messages arriving in the waiting process's mailbox; callers (Bandit MCP connections and
+  # dedicated waiter tasks) do not multiplex unrelated stream watches or monitors on it.
   @wait_tags %{hal_c2_stream: true, DOWN: true}
 
   defp enter_wait(thread_id, task_id, timeout, marked) do
     # The child's stream too: a request it stops on ends the wait.
-    child = (subagent(thread_id, task_id) || %{})["childThreadId"] || thread_id
-    watched = Enum.uniq([thread_id, child])
-    followed = Map.new(watched, &follow/1)
+    {child, watched, followed} =
+      try do
+        child = (subagent(thread_id, task_id) || %{})["childThreadId"] || thread_id
+        watched = Enum.uniq([thread_id, child])
+        {child, watched, follow_all(watched)}
+      catch
+        kind, reason ->
+          unmark_waiting(thread_id, task_id, marked)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
 
     state = %{
       thread_id: thread_id,
@@ -2285,14 +2290,52 @@ defmodule HalC2.Orchestration.Delegation do
   # to follow its next one.
   defp follow(stream_id) do
     ref = stream_id |> HalC2.Streams.ensure() |> Process.monitor()
-    :ok = HalC2.Streams.watch(stream_id, self())
-    {ref, stream_id}
+
+    try do
+      :ok = HalC2.Streams.watch(stream_id, self())
+      {ref, stream_id}
+    catch
+      kind, reason ->
+        Process.demonitor(ref, [:flush])
+        safe_unsubscribe(stream_id)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp follow_all(stream_ids), do: follow_all(stream_ids, %{})
+
+  defp follow_all([], followed), do: followed
+
+  defp follow_all([stream_id | rest], followed) do
+    {ref, ^stream_id} =
+      try do
+        follow(stream_id)
+      catch
+        kind, reason ->
+          cleanup_followed(followed)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+
+    follow_all(rest, Map.put(followed, ref, stream_id))
+  end
+
+  defp cleanup_followed(followed) do
+    for {ref, stream_id} <- followed do
+      Process.demonitor(ref, [:flush])
+      safe_unsubscribe(stream_id)
+    end
+  end
+
+  defp safe_unsubscribe(stream_id) do
+    if Process.whereis(HalC2.Streams.Registry) != nil do
+      HalC2.Streams.Server.unsubscribe(stream_id, self())
+    end
   end
 
   @doc false
   def step_wait(state, event) do
-    try do
-      state =
+    next_state =
+      try do
         case event do
           {:message, {:DOWN, ref, :process, _, _}} when is_map_key(state.followed, ref) ->
             {stream_id, followed} = Map.pop(state.followed, ref)
@@ -2302,11 +2345,17 @@ defmodule HalC2.Orchestration.Delegation do
           _ ->
             state
         end
+      catch
+        kind, reason ->
+          cleanup_wait(state)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
 
-      advance_wait(state)
+    try do
+      advance_wait(next_state)
     catch
       kind, reason ->
-        cleanup_wait(state)
+        cleanup_wait(next_state)
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
@@ -2325,7 +2374,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp cleanup_wait(state) do
     for {ref, _} <- state.followed, do: Process.demonitor(ref, [:flush])
-    for id <- state.watched, do: HalC2.Streams.Server.unsubscribe(id, self())
+    for id <- state.watched, do: safe_unsubscribe(id)
     unmark_waiting(state.thread_id, state.task_id, state.marked)
   end
 

@@ -11,6 +11,7 @@ defmodule HalC2.McpWaitingUpgradeTest do
 
   alias HalC2.Orchestration.Delegation
   alias HalC2.Streams
+  alias HalC2.Test.PeerEnv
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -42,6 +43,16 @@ defmodule HalC2.McpWaitingUpgradeTest do
   end
 
   setup %{tmp_dir: dir} do
+    unless Node.alive?() do
+      {_, 0} = System.cmd("epmd", ["-daemon"])
+
+      {:ok, _} =
+        Node.start(
+          :"hal_c2_mcp_upgrade#{System.unique_integer([:positive])}@127.0.0.1",
+          :longnames
+        )
+    end
+
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
@@ -246,6 +257,112 @@ defmodule HalC2.McpWaitingUpgradeTest do
     refute MapSet.member?(stream_subscribers(target), waiter_pid)
   end
 
+  test "POST /mcp hal_c2_thread_wait for a moved thread parks in HalC2.Pump and survives two reloads",
+       %{url: url, work: work, tmp_dir: dir} do
+    peer_home = Path.join(dir, "peer-mc")
+    peer_work = Path.join(dir, "peer-work")
+    File.mkdir_p!(peer_work)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: peer_work)
+
+    {:ok, peer, b} =
+      :peer.start_link(%{
+        name: :"hal_c2_mcp_peer#{System.unique_integer([:positive])}",
+        host: ~c"127.0.0.1",
+        longnames: true,
+        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
+      })
+
+    on_exit(fn ->
+      try do
+        :peer.stop(peer)
+      catch
+        _, _ -> :ok
+      end
+    end)
+
+    PeerEnv.start_mc(&:erpc.call(b, &1, &2, &3), start_mc: true, home: peer_home, port: 0)
+
+    caller = "thread-remote-caller-#{System.unique_integer([:positive])}"
+    target = "thread-remote-target-#{System.unique_integer([:positive])}"
+    seed_thread(caller, work, "running")
+    run_id = seed_remote_thread(b, target, peer_work, "running")
+    seed_moved_thread(target, work, b)
+
+    %{authorization: auth} = HalC2.Mcp.server(caller, "codex")
+    before_pump = pump_processes()
+    before_remote_subs = remote_stream_subscribers(b, target)
+
+    http =
+      Task.async(fn ->
+        post_mcp(url, auth, %{
+          "jsonrpc" => "2.0",
+          "id" => 3,
+          "method" => "tools/call",
+          "params" => %{
+            "name" => "hal_c2_thread_wait",
+            "arguments" => %{"threadId" => target, "runId" => run_id, "timeoutMs" => 15_000}
+          }
+        })
+      end)
+
+    _remote_waiter =
+      await_until(
+        fn ->
+          remote_stream_subscribers(b, target)
+          |> MapSet.difference(before_remote_subs)
+          |> Enum.at(0)
+        end,
+        &is_pid/1
+      )
+
+    waiter_pid =
+      await_until(
+        fn ->
+          pump_processes()
+          |> MapSet.difference(before_pump)
+          |> Enum.at(0)
+        end,
+        &is_pid/1
+      )
+
+    assert_in_pump(waiter_pid)
+
+    assert_two_reloads(@modules, waiter_pid, fn ->
+      # Unrelated :DOWN messages are ignored by :erpc.check_response and return to Pump.
+      send(waiter_pid, {:DOWN, make_ref(), :process, self(), :noproc})
+      assert_in_pump(waiter_pid)
+    end)
+
+    finish_remote_run(b, target, run_id)
+
+    {200, _headers, body} = Task.await(http, @wait)
+    decoded = JSON.decode!(body)
+    refute decoded["result"]["isError"]
+
+    payload = JSON.decode!(hd(decoded["result"]["content"])["text"])
+    assert payload["threadId"] == target
+    assert payload["runId"] == run_id
+    assert payload["status"] == "completed"
+    assert payload["timedOut"] == false
+  end
+
+  test "cross-MC hal_c2_thread_wait returns thread_unreachable when the owning MC is down",
+       %{work: work} do
+    caller = "thread-down-caller-#{System.unique_integer([:positive])}"
+    target = "thread-down-target-#{System.unique_integer([:positive])}"
+    seed_thread(caller, work, "running")
+    seed_moved_thread(target, work, :"hal_c2_missing_mc@127.0.0.1")
+
+    assert {:error, "thread_unreachable", message} =
+             HalC2.Mcp.Tools.call(
+               "hal_c2_thread_wait",
+               %{"threadId" => target, "timeoutMs" => 5_000},
+               %{thread_id: caller, instance: "codex"}
+             )
+
+    assert message =~ "unreachable"
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp put(kind, id, map), do: {kind, id, %{"s" => map}}
@@ -407,6 +524,107 @@ defmodule HalC2.McpWaitingUpgradeTest do
       end,
       &(&1 != nil)
     )
+  end
+
+  defp pump_processes do
+    for p <- Process.list(),
+        match?({:current_function, {HalC2.Pump, _, _}}, Process.info(p, :current_function)),
+        into: MapSet.new(),
+        do: p
+  end
+
+  defp seed_moved_thread(id, work, peer_node) do
+    now = iso_now()
+
+    {:ok, _} =
+      Streams.commit(id, :thread, [
+        put("thread", id, %{
+          "id" => id,
+          "projectId" => @project,
+          "title" => "Moved #{id}",
+          "workspaceRoot" => work,
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "movedTo" => %{"mc" => Atom.to_string(peer_node), "projectId" => @project, "at" => now},
+          "createdAt" => now,
+          "updatedAt" => now
+        })
+      ])
+
+    await_row(id)
+  end
+
+  defp seed_remote_thread(peer_node, id, work, run_status) do
+    now = iso_now()
+    run_id = "run-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      :erpc.call(peer_node, Streams, :commit, [
+        "projects",
+        :projects,
+        [
+          put("project", @project, %{
+            "id" => @project,
+            "title" => "Remote Project",
+            "workspaceRoot" => work,
+            "createdAt" => now,
+            "updatedAt" => now
+          })
+        ]
+      ])
+
+    {:ok, _} =
+      :erpc.call(peer_node, Streams, :commit, [
+        id,
+        :thread,
+        [
+          put("thread", id, %{
+            "id" => id,
+            "projectId" => @project,
+            "title" => "Remote #{id}",
+            "workspaceRoot" => work,
+            "runtimeMode" => "full-access",
+            "interactionMode" => "default",
+            "createdAt" => now,
+            "updatedAt" => now
+          }),
+          put("run", run_id, %{
+            "id" => run_id,
+            "threadId" => id,
+            "ordinal" => 1,
+            "status" => run_status,
+            "providerInstanceId" => "codex",
+            "createdAt" => now,
+            "updatedAt" => now
+          })
+        ]
+      ])
+
+    await_until(
+      fn -> :erpc.call(peer_node, HalC2.Shell, :row, [peer_node, id]) end,
+      &(&1 != nil)
+    )
+
+    run_id
+  end
+
+  defp remote_stream_subscribers(peer_node, stream_id) do
+    pid = :erpc.call(peer_node, Streams, :ensure, [stream_id])
+    %{subscribers: subs} = :erpc.call(peer_node, :sys, :get_state, [pid])
+    Map.keys(subs) |> MapSet.new()
+  end
+
+  defp finish_remote_run(peer_node, thread_id, run_id) do
+    run = :erpc.call(peer_node, Streams, :get, [thread_id, "run", run_id])
+
+    {:ok, _} =
+      :erpc.call(peer_node, Streams, :commit, [
+        thread_id,
+        :thread,
+        [
+          put("run", run_id, Map.merge(run, %{"status" => "completed", "updatedAt" => iso_now()}))
+        ]
+      ])
   end
 
   defp stream_subscribers(stream_id) do

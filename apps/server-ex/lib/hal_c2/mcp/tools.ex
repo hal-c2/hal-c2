@@ -150,6 +150,13 @@ defmodule HalC2.Mcp.Tools do
 
   def begin_call(name, args, caller), do: {:done, call(name, args, caller)}
 
+  # `HalC2.Pump` matches messages by tag, so a local wait consumes `:hal_c2_stream`
+  # messages and a cross-MC wait consumes `:DOWN` and `:spawn_reply` messages arriving in
+  # the waiting process's mailbox; callers (Bandit MCP connections and dedicated waiter
+  # tasks) do not multiplex unrelated stream watches or monitors on it.
+  @thread_wait_tags %{hal_c2_stream: true}
+  @erpc_wait_tags %{DOWN: true, spawn_reply: true}
+
   @doc false
   def step({:call, name, args, caller}, :start), do: begin_call(name, args, caller)
   def step({:run_wait, args, caller}, :start), do: begin_thread_wait(args, caller, false)
@@ -169,6 +176,29 @@ defmodule HalC2.Mcp.Tools do
         HalC2.Streams.Server.unsubscribe(tw_state.thread_id, self())
         :erlang.raise(kind, reason, __STACKTRACE__)
     end
+  end
+
+  def step({:remote_thread_wait, rw}, {:message, msg}) do
+    case :erpc.check_response(msg, rw.req_id) do
+      {:response, answer} ->
+        finish_remote_thread_wait(answer, rw.outside)
+
+      :no_response ->
+        left = rw.deadline - System.monotonic_time(:millisecond)
+
+        if left <= 0 do
+          timeout_remote_thread_wait(rw)
+        else
+          {:receive, @erpc_wait_tags, left, {:remote_thread_wait, rw}}
+        end
+    end
+  catch
+    :error, {:erpc, reason} ->
+      {:done, owner_unreachable(reason)}
+  end
+
+  def step({:remote_thread_wait, rw}, :timeout) do
+    timeout_remote_thread_wait(rw)
   end
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
@@ -1616,12 +1646,17 @@ defmodule HalC2.Mcp.Tools do
   # runs on that MC, in the project it moved into. `:here` for a thread that did not move.
   defp on_owner(%{"movedTo" => %{"mc" => mc, "projectId" => project}}, name, args, caller)
        when is_binary(mc) and is_binary(project) do
-    caller = %{caller | row: %{caller.row | "projectId" => project}}
-    caller = Map.put(caller, :max_wait_ms, max_wait(caller))
+    caller = remote_caller(caller, project)
     on_mc(mc, __MODULE__, :run, [name, args, caller], owner_timeout(name, args, caller))
   end
 
   defp on_owner(_row, _name, _args, _caller), do: :here
+
+  defp remote_caller(caller, project) do
+    caller
+    |> Map.put(:row, Map.put(caller.row, "projectId", project))
+    |> Map.put(:max_wait_ms, max_wait(caller))
+  end
 
   # How long the other MC has to answer: a wait for as long as it may wait, and a
   # little more, so its own timeout answers first.
@@ -1633,9 +1668,12 @@ defmodule HalC2.Mcp.Tools do
   defp on_mc(mc, module, fun, args, timeout) do
     :erpc.call(String.to_atom(mc), module, fun, args, timeout)
   catch
-    :error, {:erpc, reason} ->
-      {:error, "thread_unreachable",
-       "The MC the thread moved to is unreachable (#{inspect(reason)})."}
+    :error, {:erpc, reason} -> owner_unreachable(reason)
+  end
+
+  defp owner_unreachable(reason) do
+    {:error, "thread_unreachable",
+     "The MC the thread moved to is unreachable (#{inspect(reason)})."}
   end
 
   @doc "The run a message of the thread belongs to, or nil."
@@ -1647,43 +1685,68 @@ defmodule HalC2.Mcp.Tools do
          else: (_ -> nil)
   end
 
-  @thread_wait_tags %{hal_c2_stream: true}
-
   defp begin_thread_wait(args, %{row: me} = caller, outside?) do
     case project_thread(me, args["threadId"]) do
+      {:ok, %{"movedTo" => %{"mc" => mc, "projectId" => project}}}
+      when is_binary(mc) and is_binary(project) ->
+        begin_remote_thread_wait(mc, project, args, caller, outside?)
+
       {:ok, row} ->
-        case on_owner(row, "hal_c2_thread_wait", args, caller) do
-          :here ->
-            timeout = wait_limit(args["timeoutMs"], caller)
-            deadline = System.monotonic_time(:millisecond) + timeout
-            :ok = HalC2.Streams.watch(row["id"], self())
+        timeout = wait_limit(args["timeoutMs"], caller)
+        deadline = System.monotonic_time(:millisecond) + timeout
+        :ok = HalC2.Streams.watch(row["id"], self())
 
-            tw_state = %{
-              thread_id: row["id"],
-              run_id: args["runId"],
-              deadline: deadline,
-              caller_id: me["id"],
-              outside: outside?
-            }
+        tw_state = %{
+          thread_id: row["id"],
+          run_id: args["runId"],
+          deadline: deadline,
+          caller_id: me["id"],
+          outside: outside?
+        }
 
-            try do
-              advance_thread_wait(tw_state)
-            catch
-              kind, reason ->
-                HalC2.Streams.Server.unsubscribe(row["id"], self())
-                :erlang.raise(kind, reason, __STACKTRACE__)
-            end
-
-          {:ok, result} ->
-            {:done, {:ok, if(outside?, do: with_urls(result), else: result)}}
-
-          error ->
-            {:done, error}
+        try do
+          advance_thread_wait(tw_state)
+        catch
+          kind, reason ->
+            HalC2.Streams.Server.unsubscribe(row["id"], self())
+            :erlang.raise(kind, reason, __STACKTRACE__)
         end
 
       error ->
         {:done, error}
     end
+  end
+
+  defp begin_remote_thread_wait(mc, project, args, caller, outside?) do
+    caller = remote_caller(caller, project)
+    timeout = owner_timeout("hal_c2_thread_wait", args, caller)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    req_id =
+      :erpc.send_request(String.to_atom(mc), __MODULE__, :run, [
+        "hal_c2_thread_wait",
+        args,
+        caller
+      ])
+
+    {:receive, @erpc_wait_tags, timeout,
+     {:remote_thread_wait, %{req_id: req_id, deadline: deadline, outside: outside?}}}
+  catch
+    :error, {:erpc, reason} ->
+      {:done, owner_unreachable(reason)}
+  end
+
+  defp finish_remote_thread_wait({:ok, result}, outside?),
+    do: {:done, {:ok, if(outside?, do: with_urls(result), else: result)}}
+
+  defp finish_remote_thread_wait(error, _outside?), do: {:done, error}
+
+  defp timeout_remote_thread_wait(%{req_id: req_id, outside: outside?}) do
+    answer = :erpc.receive_response(req_id, 0)
+    finish_remote_thread_wait(answer, outside?)
+  catch
+    :error, {:erpc, reason} ->
+      {:done, owner_unreachable(reason)}
   end
 
   # Ends when the run finishes, the deadline passes, or the run stops on a request only
