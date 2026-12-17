@@ -2678,6 +2678,412 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert runs(flow_a) == []
       assert runs(watcher) == []
     end
+
+    test "resumed Codex native subagent attributes MCP calls and completion wake to the resuming run" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Codex Resumed Subagent Flow")
+      thread_id = "codex-resumed-subagent-thread"
+
+      seed_active_turn(thread_id, "run-user-spawn",
+        run_extra: %{"ordinal" => 1, "status" => "completed"}
+      )
+
+      seed_active_turn(thread_id, "run-flow-resume",
+        run_extra: %{"ordinal" => 2, "status" => "running"},
+        user_extra: %{"flowId" => flow_id}
+      )
+
+      seed_active_turn(thread_id, "run-user-later",
+        run_extra: %{"ordinal" => 3, "status" => "completed"},
+        thread_extra: %{
+          "activeRunId" => "run-flow-resume",
+          "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+        }
+      )
+
+      ensure_registry(HalC2.Codex.Registry)
+      pid = start_supervised!({HalC2.Codex.ThreadRuntime, thread_id})
+
+      initial_sub =
+        HalC2.Orchestration.NativeSubagent.start(
+          %{
+            thread: thread_id,
+            run: "run-user-spawn",
+            attempt: "att-1",
+            root_node: "node-1",
+            provider_thread: "pt-codex-resume",
+            driver: HalC2.Codex
+          },
+          "sub-resume-1",
+          %{"prompt" => "Initial user subagent task"}
+        )
+
+      finished_sub =
+        HalC2.Orchestration.NativeSubagent.finish(initial_sub, "completed", "Initial result")
+
+      stale_args = %{"text" => "stale call from original run"}
+      resumed_args = %{"text" => "resumed call from flow run"}
+
+      :sys.replace_state(pid, fn st ->
+        Map.merge(st, %{
+          conn: :fake_conn,
+          turn: %{
+            ids: %{
+              thread: thread_id,
+              run: "run-flow-resume",
+              attempt: "att-2",
+              root_node: "node-2",
+              provider_thread: "pt-codex-resume",
+              driver: HalC2.Codex
+            }
+          },
+          last_run: "run-flow-resume",
+          last_turn_status: "completed",
+          stopped: false,
+          subagents: %{
+            "sub-thread-resume" => %{
+              sub: finished_sub,
+              done: true,
+              origin_run_id: "run-user-spawn",
+              mcp_calls: %{
+                "stale-call" => %{tool: "hal_c2_page_block_insert", arguments: stale_args}
+              }
+            }
+          }
+        })
+      end)
+
+      # Resume the completed subagent during run-flow-resume.
+      send(
+        pid,
+        {:json_rpc, :fake_conn,
+         {:notification, "item/completed",
+          %{
+            "threadId" => "sub-thread-resume",
+            "item" => %{
+              "type" => "userMessage",
+              "content" => [%{"type" => "text", "text" => "Continue for flow run"}]
+            }
+          }}}
+      )
+
+      resumed_entry = :sys.get_state(pid).subagents["sub-thread-resume"]
+      assert resumed_entry.done == false
+      assert resumed_entry.sub.run == "run-flow-resume"
+      assert resumed_entry.origin_run_id == "run-flow-resume"
+      assert resumed_entry.mcp_calls == %{}
+
+      # Stale MCP call from the original spawning run was cleared on resume.
+      assert HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               thread_id,
+               "hal_c2_page_block_insert",
+               stale_args
+             ) == :none
+
+      # A new MCP call on the resumed subagent attributes to run-flow-resume.
+      send(
+        pid,
+        {:json_rpc, :fake_conn,
+         {:notification, "item/started",
+          %{
+            "threadId" => "sub-thread-resume",
+            "item" => %{
+              "type" => "mcpToolCall",
+              "id" => "resumed-call-1",
+              "tool" => "hal_c2_page_block_insert",
+              "arguments" => resumed_args
+            }
+          }}}
+      )
+
+      _ = :sys.get_state(pid)
+
+      assert HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               thread_id,
+               "hal_c2_page_block_insert",
+               resumed_args
+             ) == {:ok, "run-flow-resume"}
+
+      # Even if entry.origin_run_id were stale, sub.run takes precedence.
+      :sys.replace_state(pid, fn st ->
+        put_in(st.subagents["sub-thread-resume"][:origin_run_id], "run-user-spawn")
+      end)
+
+      assert HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               thread_id,
+               "hal_c2_page_block_insert",
+               resumed_args
+             ) == {:ok, "run-flow-resume"}
+
+      # Parent turn ends and a later user turn updates last_run before the resumed subagent finishes.
+      :sys.replace_state(pid, fn st ->
+        Map.merge(st, %{
+          turn: nil,
+          last_run: "run-user-later",
+          last_turn_status: "completed",
+          stopped: false
+        })
+      end)
+
+      send(
+        pid,
+        {:json_rpc, :fake_conn,
+         {:notification, "item/completed",
+          %{
+            "item" => %{
+              "type" => "collabAgentToolCall",
+              "agentsStates" => %{
+                "sub-thread-resume" => %{
+                  "status" => "completed",
+                  "message" => "Resumed subagent finished"
+                }
+              }
+            }
+          }}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-resume"))
+      end)
+
+      wake_origins =
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.filter(&is_binary(&1["originRunId"]))
+        |> Enum.map(& &1["originRunId"])
+
+      assert wake_origins == ["run-flow-resume"]
+    end
+
+    test "active Codex parent user turn MCP page write is not hijacked by background flow subagent call with different args" do
+      {:ok, space} = Space.create("Parent Not Hijacked Space")
+      {:ok, page} = Space.create_page(space["id"], "Parent Not Hijacked Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Hijack Source Flow", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {watcher, _tw, _ww} =
+        recording_flow("Parent User Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {observer, _to, _wo} =
+        recording_flow("Parent User Observer", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      codex_thread = "codex-parent-not-hijacked-thread"
+
+      seed_active_turn(codex_thread, "run-codex-bg-flow",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      seed_active_turn(codex_thread, "run-codex-active-user",
+        run_extra: %{"ordinal" => 2, "status" => "running"}
+      )
+
+      ensure_registry(HalC2.Codex.Registry)
+      codex_pid = start_supervised!({HalC2.Codex.ThreadRuntime, codex_thread})
+
+      subagent_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Background flow subagent write"
+      }
+
+      parent_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Concurrent parent user write"
+      }
+
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: %{ids: %{run: "run-codex-active-user"}},
+          subagents: %{
+            "codex-bg-sub" => %{
+              sub: %{run: "run-codex-bg-flow"},
+              done: false,
+              origin_run_id: "run-codex-bg-flow",
+              mcp_calls: %{
+                "bg-call-1" => %{tool: "hal_c2_page_block_insert", arguments: subagent_args}
+              }
+            }
+          }
+        })
+      end)
+
+      # With an active parent turn, different args must NOT fall back to tool-name-only subagent matching.
+      assert HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               codex_thread,
+               "hal_c2_page_block_insert",
+               parent_args
+             ) == :none
+
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run(
+                 "hal_c2_page_block_insert",
+                 parent_args,
+                 %{
+                   thread_id: codex_thread,
+                   row: %{"activeRunId" => "run-codex-active-user"},
+                   tool_use_id: nil,
+                   tool_name: "hal_c2_page_block_insert",
+                   tool_arguments: parent_args
+                 }
+               )
+
+      [_] = wait_runs(watcher, 1)
+      [_] = wait_runs(observer, 1)
+      assert state_value(observer, "last")["originFlowId"] == nil
+      refute state_value(observer, "last")["fromFlow"] == true
+
+      # Once parent turn ends (turn == nil), tool-name-only fallback is allowed again.
+      :sys.replace_state(codex_pid, fn st -> %{st | turn: nil} end)
+
+      assert HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               codex_thread,
+               "hal_c2_page_block_insert",
+               parent_args
+             ) == {:ok, "run-codex-bg-flow"}
+    end
+
+    test "multiple matching Codex subagents from different runs return candidates and Pages picks flow run deterministically" do
+      {:ok, space} = Space.create("Multi Subagent Candidates Space")
+      {:ok, page} = Space.create_page(space["id"], "Multi Subagent Candidates Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Candidate Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {watcher, _tw, _ww} =
+        recording_flow("Candidate Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {observer, _to, _wo} =
+        recording_flow("Candidate Observer", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      codex_thread = "codex-multi-candidates-thread"
+
+      seed_active_turn(codex_thread, "run-sub-user",
+        run_extra: %{"ordinal" => 1, "status" => "completed"}
+      )
+
+      seed_active_turn(codex_thread, "run-sub-flow",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      seed_active_turn(codex_thread, "run-parent-user",
+        run_extra: %{"ordinal" => 3, "status" => "running"}
+      )
+
+      ensure_registry(HalC2.Codex.Registry)
+      codex_pid = start_supervised!({HalC2.Codex.ThreadRuntime, codex_thread})
+
+      shared_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Shared subagent write"
+      }
+
+      user_entry = %{
+        sub: %{run: "run-sub-user"},
+        done: false,
+        origin_run_id: "run-sub-user",
+        mcp_calls: %{"u-call" => %{tool: "hal_c2_page_block_insert", arguments: shared_args}}
+      }
+
+      flow_entry = %{
+        sub: %{run: "run-sub-flow"},
+        done: false,
+        origin_run_id: "run-sub-flow",
+        mcp_calls: %{"f-call" => %{tool: "hal_c2_page_block_insert", arguments: shared_args}}
+      }
+
+      # Test both map key orderings (user-first and flow-first).
+      orderings = [
+        {%{"aaa-user-sub" => user_entry, "zzz-flow-sub" => flow_entry},
+         ["run-sub-user", "run-sub-flow"], 1},
+        {%{"aaa-flow-sub" => flow_entry, "zzz-user-sub" => user_entry},
+         ["run-sub-flow", "run-sub-user"], 2}
+      ]
+
+      for {subagents_map, expected_order, expected_observer_runs} <- orderings do
+        :sys.replace_state(codex_pid, fn st ->
+          Map.merge(st, %{
+            turn: %{ids: %{run: "run-parent-user"}},
+            subagents: subagents_map
+          })
+        end)
+
+        assert {:candidates, origins} =
+                 HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+                   codex_thread,
+                   "hal_c2_page_block_insert",
+                   shared_args
+                 )
+
+        assert origins == expected_order
+
+        assert {:ok, _} =
+                 HalC2.Mcp.Tools.Pages.run(
+                   "hal_c2_page_block_insert",
+                   shared_args,
+                   %{
+                     thread_id: codex_thread,
+                     row: %{"activeRunId" => "run-parent-user"},
+                     tool_use_id: nil,
+                     tool_name: "hal_c2_page_block_insert",
+                     tool_arguments: shared_args
+                   }
+                 )
+
+        _ = wait_runs(observer, expected_observer_runs)
+        assert state_value(observer, "last")["originFlowId"] == flow_a
+        assert state_value(observer, "last")["fromFlow"] == true
+      end
+
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(watcher) == []
+
+      # Also verify tool-name-only fallback returns {:candidates, origins} when turn == nil.
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: nil,
+          subagents: %{"aaa-user-sub" => user_entry, "zzz-flow-sub" => flow_entry}
+        })
+      end)
+
+      assert {:candidates, ["run-sub-user", "run-sub-flow"]} =
+               HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+                 codex_thread,
+                 "hal_c2_page_block_insert",
+                 %{"different" => "args"}
+               )
+    end
   end
 
   defp ensure_registry(name) do

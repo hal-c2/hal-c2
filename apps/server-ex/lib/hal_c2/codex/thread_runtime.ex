@@ -598,23 +598,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Map.values()
       |> Enum.reject(& &1[:done])
 
-    reply =
-      find_subagent_mcp_origin(active_subagents, tool_name, arguments, true) ||
-        find_subagent_mcp_origin(active_subagents, tool_name, arguments, false) ||
-        case {state.turn, active_subagents} do
-          {nil, [_ | _]} ->
-            origins =
-              active_subagents
-              |> Enum.map(&subagent_origin_run_id/1)
-              |> Enum.filter(&is_binary/1)
-              |> Enum.uniq()
-
-            if origins == [], do: :none, else: {:candidates, origins}
-
-          _ ->
-            :none
-        end
-
+    reply = resolve_subagent_mcp_origin(active_subagents, state.turn, tool_name, arguments)
     {:reply, reply, state}
   end
 
@@ -2381,7 +2365,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     entry = subagents[thread]
 
     sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, "interrupted", entry[:final])
-    entry = %{entry | sub: sub, done: true}
+    entry = Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})
 
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
@@ -2421,7 +2405,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
           if text != "" and is_map(entity) and state.turn do
             sub = HalC2.Orchestration.NativeSubagent.resume(state.turn.ids, entity, text)
-            %{entry | sub: sub, done: false, final: nil}
+
+            Map.merge(entry, %{
+              sub: sub,
+              done: false,
+              final: nil,
+              origin_run_id: sub.run || state.turn.ids.run,
+              mcp_calls: %{}
+            })
           else
             entry
           end
@@ -3737,7 +3728,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           {thread, entry}
         else
           sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final])
-          {thread, %{entry | sub: sub, done: true}}
+          {thread, Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})}
         end
       end
 
@@ -4386,28 +4377,60 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp subagent_origin_run_id(entry) do
-    entry[:origin_run_id] || get_in(entry, [:sub, :run])
+    get_in(entry, [:sub, :run]) || entry[:origin_run_id]
+  end
+
+  defp resolve_subagent_mcp_origin(active_subagents, turn, tool_name, arguments) do
+    case find_subagent_mcp_origin(active_subagents, tool_name, arguments, true) do
+      :none when turn == nil ->
+        case find_subagent_mcp_origin(active_subagents, tool_name, arguments, false) do
+          :none -> active_subagent_candidates(active_subagents)
+          matched -> matched
+        end
+
+      :none ->
+        :none
+
+      matched ->
+        matched
+    end
+  end
+
+  defp active_subagent_candidates(active_subagents) do
+    origins =
+      active_subagents
+      |> Enum.map(&subagent_origin_run_id/1)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    if origins == [], do: :none, else: {:candidates, origins}
   end
 
   defp find_subagent_mcp_origin(_subagents, tool_name, _arguments, _match_args?)
        when not is_binary(tool_name),
-       do: nil
+       do: :none
 
   defp find_subagent_mcp_origin(subagents, tool_name, arguments, match_args?) do
-    Enum.find_value(subagents, fn entry ->
-      calls = Map.get(entry, :mcp_calls, %{})
+    origins =
+      subagents
+      |> Enum.filter(&subagent_has_mcp_call?(&1, tool_name, arguments, match_args?))
+      |> Enum.map(&subagent_origin_run_id/1)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
 
-      matched? =
-        Enum.any?(Map.values(calls), fn call ->
-          call[:tool] == tool_name and (not match_args? or call[:arguments] == arguments)
-        end)
+    case origins do
+      [] -> :none
+      [origin] -> {:ok, origin}
+      many -> {:candidates, many}
+    end
+  end
 
-      if matched? do
-        case subagent_origin_run_id(entry) do
-          origin when is_binary(origin) -> {:ok, origin}
-          _ -> nil
-        end
-      end
+  defp subagent_has_mcp_call?(entry, tool_name, arguments, match_args?) do
+    entry
+    |> Map.get(:mcp_calls, %{})
+    |> Map.values()
+    |> Enum.any?(fn call ->
+      call[:tool] == tool_name and (not match_args? or call[:arguments] == arguments)
     end)
   end
 
