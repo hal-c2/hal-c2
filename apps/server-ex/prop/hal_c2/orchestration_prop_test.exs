@@ -276,7 +276,7 @@ defmodule HalC2.OrchestrationPropTest do
         [
           tid,
           msg,
-          oneof([:queue, :queue, :auto, :restart, :notice, :limit, :limit]),
+          oneof([:queue, :queue, :auto, :restart, :notice, :scheduled, :limit, :limit]),
           oneof(@instances)
         ]}},
       {2,
@@ -1247,8 +1247,11 @@ defmodule HalC2.OrchestrationPropTest do
   # The MC's own delivery of a result is recorded whatever the switch says; its run
   # fails to start instead (`started/2`).
   defp send_refusal(state, tid, mode, instance) do
+    thread = state.threads[tid]
+    target = if mode == :scheduled and thread, do: thread.instance, else: instance
+
     refusal(state, tid, :send) ||
-      if mode != :notice, do: off_refusal(state.threads[tid], instance)
+      if mode != :notice, do: off_refusal(thread, target)
   end
 
   # A switch to the instance the thread is on changes nothing; a disabled instance is
@@ -1768,8 +1771,8 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
-  # Once the thread's newest run has completed, the MC's own messages held in the queue
-  # go on; the user's stay held (upstream #27221).
+  # Once the thread's newest run has completed, the MC's own messages and bound scheduled
+  # runs held in the queue go on; the user's stay held (upstream #27221).
   defp release_unattended(thread) do
     newest = thread.runs |> Enum.reverse() |> Enum.find(&(&1.status not in [:queued, :cancelled]))
 
@@ -1777,7 +1780,9 @@ defmodule HalC2.OrchestrationPropTest do
       do:
         set_runs(
           thread,
-          &if(&1.msg in thread.queue and thread.messages[&1.msg].notice,
+          &if(
+            &1.msg in thread.queue and
+              (thread.messages[&1.msg].notice or thread.messages[&1.msg].scheduled),
             do: %{&1 | held: false},
             else: &1
           )
@@ -1886,7 +1891,14 @@ defmodule HalC2.OrchestrationPropTest do
   defp continued(thread, msg) do
     resume = "resume:#{msg}"
     run = %{msg: resume, status: :completed, held: false, instance: thread.instance}
-    message = %{text: "Continue where you left off.", run: resume, shown: true, notice: false}
+
+    message = %{
+      text: "Continue where you left off.",
+      run: resume,
+      shown: true,
+      notice: false,
+      scheduled: false
+    }
 
     %{thread | runs: thread.runs ++ [run]}
     |> in_start_order(resume)
@@ -1896,10 +1908,28 @@ defmodule HalC2.OrchestrationPropTest do
   defp sent(thread, msg, mode, instance) do
     active = running(thread)
     text = if mode == :limit, do: "usage limit #{msg}", else: "wait #{msg}"
-    message = %{text: text, run: msg, shown: false, notice: mode == :notice}
-    # The MC's own message names no instance: it is on the thread's.
-    instance = if mode == :notice, do: thread.instance, else: instance
-    run = %{msg: msg, status: :queued, held: false, instance: instance}
+
+    message = %{
+      text: text,
+      run: msg,
+      shown: false,
+      notice: mode == :notice,
+      scheduled: mode == :scheduled
+    }
+
+    # The MC's own message and a bound scheduled run name no instance: each takes the
+    # thread's, and a queued scheduled run keeps following switches (`picked: false`,
+    # upstream #18467 / #34149).
+    instance = if mode in [:notice, :scheduled], do: thread.instance, else: instance
+
+    run = %{
+      msg: msg,
+      status: :queued,
+      held: false,
+      instance: instance,
+      picked: mode != :scheduled
+    }
+
     # A message the user sends resumes a held queue; a restart, or the agent's own
     # result (`:notice`), does not, nor does a steer queued behind a compaction
     # (`:steer_queued`). A steer into the running turn starts no run.
@@ -2321,6 +2351,14 @@ defmodule HalC2.OrchestrationPropTest do
             }
           }
 
+        # As `AgentSend.deliver/4` sends a bound scheduled task's prompt: no model override,
+        # queued behind any active turn (upstream #18467 / #34149).
+        :scheduled ->
+          %{
+            "dispatchMode" => %{"type" => "queue_after_active"},
+            "scheduledTaskId" => "task-#{msg}"
+          }
+
         :auto ->
           %{"dispatchMode" => %{"type" => "start_immediately"}, "deliveryIntent" => "auto"}
 
@@ -2336,8 +2374,8 @@ defmodule HalC2.OrchestrationPropTest do
       "attachments" => [],
       "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"}
     }
-    # `Delegation` names no model: the result goes to the thread's.
-    |> then(&if(mode == :notice, do: Map.delete(&1, "modelSelection"), else: &1))
+    # `Delegation` and bound scheduled tasks name no model: the message takes the thread's.
+    |> then(&if(mode in [:notice, :scheduled], do: Map.delete(&1, "modelSelection"), else: &1))
     |> Map.merge(extra)
   end
 
