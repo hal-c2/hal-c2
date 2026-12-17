@@ -152,17 +152,18 @@ defmodule HalC2.Acp do
         {:ok, command, instance_env(instance)}
 
       {@registry, entry} ->
-        with {:ok, command, env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
-             do: {:ok, command, env ++ instance_env(instance)}
+        with {:ok, [exe | rest], env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
+             do: {:ok, [exe | apply_route_args(instance, rest)], env ++ instance_env(instance)}
 
       {"cursor", _entry} ->
         migrate_cursor_credentials(instance)
         credentials = cursor_credentials(instance)
 
-        command = [node_command(), cursor_script(), "--mode", runtime_mode || "approval-required"]
+        cursor_args =
+          ["--mode", runtime_mode || "approval-required"] ++
+            if(opts[:trusted] == false, do: ["--workspace-untrusted"], else: [])
 
-        command =
-          if opts[:trusted] == false, do: command ++ ["--workspace-untrusted"], else: command
+        command = [node_command(), cursor_script() | apply_route_args(instance, cursor_args)]
 
         {:ok, command,
          [
@@ -171,17 +172,23 @@ defmodule HalC2.Acp do
          ]}
 
       {"pi", entry} ->
-        {:ok, [binary("pi", entry, "pi"), "--mode", "rpc"], instance_env(instance)}
+        {:ok, [binary("pi", entry, "pi") | apply_route_args(instance, ["--mode", "rpc"])],
+         instance_env(instance)}
 
       {"muse", _entry} ->
         HalC2.Muse.launch(instance, runtime_mode: runtime_mode, trusted: opts[:trusted])
 
       {"antigravity", _entry} ->
-        HalC2.Acp.Antigravity.command(instance)
+        with {:ok, command, env} <-
+               HalC2.Acp.Antigravity.command(instance, instance_env(instance)) do
+          {:ok, append_route_args(instance, command), env}
+        end
 
       {driver, entry} ->
         binary = binary(driver, entry, @agents[driver].binary)
-        {:ok, [binary | args(driver, runtime_mode)], spawn_env(driver, instance)}
+
+        {:ok, [binary | apply_route_args(instance, args(driver, runtime_mode))],
+         spawn_env(driver, instance)}
 
       nil ->
         {:error, "unknown ACP agent #{instance}"}
@@ -228,14 +235,76 @@ defmodule HalC2.Acp do
     end
   end
 
+  @doc false
+  def route_launch_args(id) when is_binary(id) do
+    case HalC2.Plugins.ProviderRoutes.get(id) do
+      %{route: route} ->
+        {route["prependLaunchArgs"] || [], route["appendLaunchArgs"] || []}
+
+      nil ->
+        {[], []}
+    end
+  end
+
+  defp apply_route_args(instance, args) when is_binary(instance) do
+    {prepend, append} = route_launch_args(instance)
+    prepend ++ args ++ append
+  end
+
+  defp append_route_args(instance, command) when is_binary(instance) do
+    {prepend, append} = route_launch_args(instance)
+    command ++ prepend ++ append
+  end
+
   @doc """
   The variables set on an instance in settings, such as an API key, as `{name, value}`
-  pairs; sensitive ones come from the secret store (`HalC2.ProviderSecrets`).
+  pairs; sensitive ones come from the secret store (`HalC2.ProviderSecrets`). Any
+  active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`) overlays its `env`
+  on top without modifying `settings.json`.
   """
   def instance_env(id) when is_binary(id) do
+    base =
+      case instance(id) do
+        {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
+        nil -> []
+      end
+
+    case HalC2.Plugins.ProviderRoutes.get(id) do
+      %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
+        base
+        |> Map.new()
+        |> Map.merge(env)
+        |> Enum.to_list()
+
+      _ ->
+        base
+    end
+  end
+
+  @doc false
+  # Pure availability check (no probe side effect) used when listing local route targets.
+  def installed?(id) when is_binary(id) do
     case instance(id) do
-      {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
-      nil -> []
+      {@registry, entry} ->
+        HalC2.Acp.Catalog.readiness(entry["config"] || %{}) == :ok
+
+      {"pi", entry} ->
+        System.find_executable(binary("pi", entry, "pi")) != nil
+
+      {"muse", entry} ->
+        System.find_executable(binary("muse", entry, "muse")) != nil
+
+      {"antigravity", _entry} ->
+        match?(
+          {:ok, _},
+          HalC2.Acp.Antigravity.resolve(HalC2.Acp.Antigravity.config(id)["binaryPath"])
+        )
+
+      {_driver, _entry} ->
+        found?(id)
+
+      nil ->
+        false
     end
   end
 
@@ -1063,7 +1132,7 @@ defmodule HalC2.Acp do
   # offers "Pi default"; refused launch arguments are the provider's error.
   defp read_agent(id, dir, "pi", entry) do
     with :ok <- check_version(id, "pi", entry),
-         {:ok, args} <- HalC2.Pi.resolve_launch_args(setting(id, "launchArgs")),
+         {:ok, args} <- HalC2.Pi.resolve_instance_launch_args(id),
          :ok <- read_stage(id, :session) do
       stage(id, :capabilities, %{})
 
