@@ -1168,48 +1168,72 @@ defmodule HalC2.Flows do
           _ -> nil
         end
 
-    canonical_slot(raw)
+    case parse_unix_ms(raw) do
+      nil -> nil
+      unix_ms -> format_schedule_slot(task["schedule"], unix_ms)
+    end
   end
 
-  defp canonical_slot(raw) when is_binary(raw) do
+  defp format_schedule_slot(schedule, unix_ms) do
+    case interval_schedule_ms(schedule) do
+      ms when is_integer(ms) and ms > 0 -> "interval:#{ms}:#{div(unix_ms, ms)}"
+      nil -> Integer.to_string(unix_ms)
+    end
+  end
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMs" => ms})
+       when is_integer(ms) and ms > 0,
+       do: ms
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMinutes" => mins})
+       when is_number(mins) and mins > 0 do
+    ms = round(mins * 60_000)
+    if ms > 0, do: ms
+  end
+
+  defp interval_schedule_ms(_), do: nil
+
+  defp parse_unix_ms(raw) when is_binary(raw) do
     case DateTime.from_iso8601(raw) do
-      {:ok, dt, _offset} -> Integer.to_string(DateTime.to_unix(dt, :millisecond))
+      {:ok, dt, _offset} -> DateTime.to_unix(dt, :millisecond)
       _ -> nil
     end
   end
 
-  defp canonical_slot(_), do: nil
+  defp parse_unix_ms(_), do: nil
 
-  defp take_claimed(nil, flow_id, _node_id, trigger), do: Live.take(flow_id, trigger)
+  @doc false
+  def take_claimed(nil, flow_id, _node_id, trigger), do: Live.take(flow_id, trigger)
 
-  defp take_claimed(claim_key, flow_id, node_id, trigger) do
+  def take_claimed(claim_key, flow_id, node_id, trigger) do
     case Coordinator.claim(claim_key, %{source: :schedule, flow_id: flow_id, node_id: node_id}) do
-      :ok ->
-        try do
-          case Live.take(flow_id, trigger) do
-            {:error, :not_started} = err ->
-              Coordinator.release(claim_key)
-              err
-
-            {:error, %{"message" => _}} = err ->
-              Coordinator.release(claim_key)
-              err
-
-            other ->
-              other
-          end
-        catch
-          :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} = reason ->
-            Coordinator.release(claim_key)
-            exit(reason)
-        end
-
-      {:error, {:already_claimed, _}} ->
-        :already_claimed
-
-      {:error, reason} ->
-        {:error, {:cluster_claim, reason}}
+      :ok -> take_with_claim(claim_key, flow_id, trigger)
+      {:error, {:already_claimed, _}} -> :already_claimed
+      {:error, reason} -> {:error, {:cluster_claim, reason}}
     end
+  end
+
+  defp take_with_claim(claim_key, flow_id, trigger) do
+    case Live.take(flow_id, trigger) do
+      {:error, :not_started} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      {:error, %{"message" => _}} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      other ->
+        other
+    end
+  catch
+    :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
+
+    :exit, {:not_started, _} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
   end
 
   # A run's failed node's own message, without the label the run's error

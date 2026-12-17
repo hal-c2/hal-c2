@@ -80,11 +80,13 @@ defmodule HalC2.Test.FlowClusterHelper do
   @doc "Installs a fake GitHub API and fixed clock on this node reporting asks to `notify`."
   def install_fake_github(notify, joined_unix, issues_by_repo, opts \\ []) do
     events_by_issue = Keyword.get(opts, :events_by_issue, %{})
+    issues_by_number = Keyword.get(opts, :issues_by_number, %{})
+    use_etag = Keyword.get(opts, :etag, false)
     error = Keyword.get(opts, :error)
 
     Application.put_env(:hal_c2, :flow_github_clock, fn -> DateTime.from_unix!(joined_unix) end)
 
-    Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint, _etag ->
+    Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint, etag ->
       send(notify, {:github_poll, node(), repo["key"], endpoint})
 
       cond do
@@ -95,24 +97,13 @@ defmodule HalC2.Test.FlowClusterHelper do
           {:ok, []}
 
         String.contains?(endpoint, "/events?") ->
-          case Regex.run(~r{/issues/(\d+)/events}, endpoint) do
-            [_, number_str] ->
-              number = String.to_integer(number_str)
-              {:ok, Map.get(events_by_issue, {repo["key"], number}, [])}
-
-            _ ->
-              {:ok, []}
-          end
+          fake_issue_events(events_by_issue, repo["key"], endpoint)
 
         String.contains?(endpoint, "/issues?") ->
-          issues =
-            if is_pid(issues_by_repo) do
-              Agent.get(issues_by_repo, &Map.get(&1, repo["key"], []))
-            else
-              Map.get(issues_by_repo, repo["key"], [])
-            end
+          fake_issues_list(issues_by_repo, repo["key"], etag, use_etag)
 
-          {:ok, issues}
+        Regex.match?(~r{/issues/\d+$}, endpoint) ->
+          fake_single_issue(issues_by_number, repo["key"], endpoint)
 
         true ->
           {:ok, []}
@@ -122,16 +113,70 @@ defmodule HalC2.Test.FlowClusterHelper do
     :ok
   end
 
+  defp fake_issue_events(events_by_issue, repo_key, endpoint) do
+    case Regex.run(~r{/issues/(\d+)/events}, endpoint) do
+      [_, number_str] ->
+        number = String.to_integer(number_str)
+
+        value =
+          if is_pid(events_by_issue) do
+            Agent.get(events_by_issue, &Map.get(&1, {repo_key, number}, []))
+          else
+            Map.get(events_by_issue, {repo_key, number}, [])
+          end
+
+        case value do
+          {:error, _} = err -> err
+          list -> {:ok, list}
+        end
+
+      _ ->
+        {:ok, []}
+    end
+  end
+
+  defp fake_issues_list(issues_by_repo, repo_key, etag, use_etag) do
+    issues =
+      if is_pid(issues_by_repo) do
+        Agent.get(issues_by_repo, &Map.get(&1, repo_key, []))
+      else
+        Map.get(issues_by_repo, repo_key, [])
+      end
+
+    if use_etag do
+      tag = "\"#{:erlang.phash2(issues)}\""
+      if etag == tag, do: :not_modified, else: {:ok, issues, tag}
+    else
+      {:ok, issues}
+    end
+  end
+
+  defp fake_single_issue(issues_by_number, repo_key, endpoint) do
+    [_, number_str] = Regex.run(~r{/issues/(\d+)$}, endpoint)
+    number = String.to_integer(number_str)
+
+    case Map.get(issues_by_number, {repo_key, number}) do
+      nil -> {:error, "404 Not Found"}
+      issue -> {:ok, issue}
+    end
+  end
+
   @doc "Creates and enables a flow with a GitHub trigger watching `repo` (e.g. `acme/widgets`)."
-  def arm_github_flow(name, repo, events \\ ["opened"]) do
+  def arm_github_flow(name, repo, events \\ ["opened"], opts \\ []) do
     {:ok, %{"id" => flow_id}} = Flows.create(name)
+
+    config =
+      case Keyword.get(opts, :every_minutes) do
+        nil -> %{"repository" => repo, "events" => events}
+        mins -> %{"repository" => repo, "events" => events, "everyMinutes" => mins}
+      end
 
     {:ok, trig} =
       Flows.add_node(%{
         "flowId" => flow_id,
         "type" => "trigger.github",
         "position" => %{"x" => 0, "y" => 0},
-        "config" => %{"repository" => repo, "events" => events}
+        "config" => config
       })
 
     {:ok, writer} =
@@ -322,4 +367,81 @@ defmodule HalC2.Test.FlowClusterHelper do
 
   @doc "Returns `Live.armed(:github)` on this node."
   def armed_github, do: Live.armed(:github)
+
+  @doc "Returns the first `trigger.github` node id for `flow_id`."
+  def github_trigger_node(flow_id) do
+    Flows.graph(Streams.state(Flows.stream_id(flow_id))).nodes
+    |> Map.values()
+    |> Enum.find(&(&1["type"] == "trigger.github"))
+    |> Map.fetch!("id")
+  end
+
+  @doc "Suspends `flow_id`'s Live, starts an async node edit waiting on `:rearm`, and holds until resumed."
+  def hold_rearm(flow_id, node_id, config, parent) do
+    spawn(fn ->
+      [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+      :ok = :sys.suspend(live)
+      :erlang.trace(live, true, [:receive])
+
+      edit =
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => node_id,
+            "config" => config
+          })
+        end)
+
+      receive do
+        {:trace, ^live, :receive, {:"$gen_call", _, :rearm}} -> :ok
+      after
+        5_000 -> exit(:rearm_timeout)
+      end
+
+      :erlang.trace(live, false, [:receive])
+      send(parent, {:rearm_held, self()})
+
+      receive do
+        {:resume, from} ->
+          :ok = :sys.resume(live)
+          {:ok, _} = Task.await(edit, 5_000)
+          send(from, :rearm_resumed)
+      after
+        10_000 ->
+          :sys.resume(live)
+      end
+    end)
+  end
+
+  @doc "Returns `GitHubPoll`'s in-memory watch cursor for `repo_key`."
+  def github_watch(repo_key) do
+    :sys.get_state(GitHubPoll).watches[repo_key]
+  end
+
+  @doc "Backdates `GitHubPoll`'s `polled[repo_key]` by `delta_ms` milliseconds."
+  def backdate_github_polled(repo_key, delta_ms) do
+    ts = System.monotonic_time(:millisecond) - delta_ms
+
+    :sys.replace_state(GitHubPoll, fn state ->
+      %{state | polled: Map.put(state.polled, repo_key, ts)}
+    end)
+
+    :ok
+  end
+
+  @doc "Sends `:tick` to `GitHubPoll` and waits until it has been processed."
+  def github_tick do
+    send(Process.whereis(GitHubPoll), :tick)
+    _ = :sys.get_state(GitHubPoll)
+    :ok
+  end
+
+  @doc "Disables `flow_id` on this node."
+  def disable_flow(flow_id) do
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    :ok
+  end
+
+  @doc "Reads `HalC2.Flows.State.read(flow_id)` on this node."
+  def flow_state(flow_id), do: HalC2.Flows.State.read(flow_id)
 end

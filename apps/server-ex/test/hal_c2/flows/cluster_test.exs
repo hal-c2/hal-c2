@@ -572,6 +572,242 @@ defmodule HalC2.Flows.ClusterTest do
 
       assert FlowClusterHelper.flow_trigger_error(local_flow) == nil
     end
+
+    # Regression (Finding 1): if peer fan-out fails (e.g. peer returns :rearmed because a
+    # peer flow's settings are being updated), leader must withhold cursor and ETag
+    # advancement so the next quiet poll retries delivery instead of dropping the event.
+    test "withholds cursor and ETag advancement on peer fan-out failure so the missed event is retried",
+         %{b: b} do
+      local_repo_name = find_repo_for_leader(node(), [node(), b])
+      local_repo = "acme/#{local_repo_name}"
+      local_key = "github.com/#{local_repo}"
+
+      issues_agent = start_supervised!({Agent, fn -> %{} end})
+      parent = self()
+
+      :ok =
+        FlowClusterHelper.install_fake_github(parent, @joined, issues_agent, etag: true)
+
+      :ok =
+        :erpc.call(b, FlowClusterHelper, :install_fake_github, [
+          parent,
+          @joined,
+          issues_agent,
+          [etag: true]
+        ])
+
+      local_flow = FlowClusterHelper.arm_github_flow("Leader opened", local_repo, ["opened"])
+
+      peer_flow =
+        :erpc.call(b, FlowClusterHelper, :arm_github_flow, [
+          "Peer rearming",
+          local_repo,
+          ["commented"]
+        ])
+
+      peer_node_id = :erpc.call(b, FlowClusterHelper, :github_trigger_node, [peer_flow])
+
+      # Initial quiet poll establishes baseline cursor and ETag.
+      :ok = GitHubPoll.poll_now()
+      baseline_watch = FlowClusterHelper.github_watch(local_key)
+      assert baseline_watch != nil
+
+      # Hold peer's Live mid-rearm while its committed config switches to ["opened"].
+      _holder =
+        :erpc.call(b, FlowClusterHelper, :hold_rearm, [
+          peer_flow,
+          peer_node_id,
+          %{"repository" => local_repo, "events" => ["opened"]},
+          parent
+        ])
+
+      assert_receive {:rearm_held, holder}, 5_000
+
+      opened_at = DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
+
+      issue = %{
+        "number" => 401,
+        "title" => "Retried across peer failure",
+        "body" => "",
+        "html_url" => "https://github.com/#{local_repo}/issues/401",
+        "state" => "open",
+        "labels" => [],
+        "user" => %{"login" => "octocat"},
+        "created_at" => opened_at,
+        "updated_at" => opened_at
+      }
+
+      Agent.update(issues_agent, &Map.put(&1, local_key, [issue]))
+
+      # Poll 1: leader delivers locally, peer returns :rearmed -> leader holds cursor & ETag.
+      :ok = GitHubPoll.poll_now()
+
+      wait_until(fn -> length(FlowClusterHelper.runs(local_flow)) == 1 end)
+      assert :erpc.call(b, FlowClusterHelper, :runs, [peer_flow]) == []
+      assert FlowClusterHelper.github_watch(local_key) == baseline_watch
+
+      # Resume peer's Live so the rearm completes, without adding any new GitHub issues.
+      send(holder, {:resume, parent})
+      assert_receive :rearm_resumed, 5_000
+
+      # Poll 2 (no new issues on GitHub): because cursor & ETag were held back, leader
+      # re-reads #401, local receipt prevents a duplicate local run, and peer receives #401.
+      :ok = GitHubPoll.poll_now()
+
+      wait_until(fn ->
+        length(:erpc.call(b, FlowClusterHelper, :runs, [peer_flow])) == 1
+      end)
+
+      assert length(FlowClusterHelper.runs(local_flow)) == 1
+      assert FlowClusterHelper.github_watch(local_key)["issues"]["at"] == @joined + 60
+
+      assert :erpc.call(b, FlowClusterHelper, :github_watch, [local_key])["issues"]["at"] ==
+               @joined + 60
+    end
+
+    # Regression (Finding 3): a follower-only "labelled" pending event (constructed with a
+    # bare item when its issue is outside the current issues window) must be enriched by
+    # the leader before fan-out.
+    test "enriches pending labelled events for follower-only labelled listeners before fan-out",
+         %{b: b} do
+      peer_repo_name = find_repo_for_leader(b, [node(), b])
+      peer_repo = "acme/#{peer_repo_name}"
+      peer_key = "github.com/#{peer_repo}"
+
+      created_at = DateTime.from_unix!(@joined - 3600) |> DateTime.to_iso8601()
+      labelled_at = DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
+
+      issue = %{
+        "number" => 302,
+        "title" => "Pending enriched issue",
+        "body" => "Needs full item details",
+        "html_url" => "https://github.com/#{peer_repo}/issues/302",
+        "state" => "open",
+        "labels" => [%{"name" => "bug"}],
+        "user" => %{"login" => "octocat"},
+        "created_at" => created_at,
+        "updated_at" => labelled_at
+      }
+
+      label_event = %{
+        "id" => 9002,
+        "event" => "labeled",
+        "label" => %{"name" => "bug"},
+        "created_at" => labelled_at
+      }
+
+      issues_agent = start_supervised!({Agent, fn -> %{peer_key => [issue]} end})
+
+      events_agent =
+        start_supervised!(
+          {Agent, fn -> %{{peer_key, 302} => {:error, "transient events error"}} end},
+          id: :pending_events_agent
+        )
+
+      parent = self()
+
+      api_opts = [
+        etag: true,
+        events_by_issue: events_agent,
+        issues_by_number: %{{peer_key, 302} => issue}
+      ]
+
+      :ok = FlowClusterHelper.install_fake_github(parent, @joined, issues_agent, api_opts)
+
+      :ok =
+        :erpc.call(b, FlowClusterHelper, :install_fake_github, [
+          parent,
+          @joined,
+          issues_agent,
+          api_opts
+        ])
+
+      _peer_opened =
+        :erpc.call(b, FlowClusterHelper, :arm_github_flow, [
+          "Leader opened",
+          peer_repo,
+          ["opened"]
+        ])
+
+      local_labelled =
+        FlowClusterHelper.arm_github_flow("Follower labelled", peer_repo, ["labelled"])
+
+      # Poll 1: leader sees #302 in /issues?, fails reading /issues/302/events, and keeps #302 pending.
+      :ok = :erpc.call(b, FlowClusterHelper, :github_poll_now, [])
+      assert FlowClusterHelper.runs(local_labelled) == []
+      _ = drain_polls([])
+
+      # Poll 2: #302 is no longer in the /issues? window (so labels/5 builds a bare item),
+      # while /issues/302/events now returns the label event. Leader must enrich #302 via
+      # /issues/302 before fanning out to the follower.
+      Agent.update(issues_agent, &Map.put(&1, peer_key, []))
+      Agent.update(events_agent, &Map.put(&1, {peer_key, 302}, [label_event]))
+      :ok = :erpc.call(b, FlowClusterHelper, :github_poll_now, [])
+
+      wait_until(fn ->
+        match?(
+          %{"last" => text} when is_binary(text),
+          FlowClusterHelper.flow_state(local_labelled)
+        )
+      end)
+
+      assert %{"last" => text} = FlowClusterHelper.flow_state(local_labelled)
+      assert text =~ "Issue #302"
+      assert text =~ "Pending enriched issue"
+
+      polls = drain_polls([])
+
+      assert Enum.any?(polls, fn {n, key, ep} ->
+               n == b and key == peer_key and String.ends_with?(ep, "/issues/302")
+             end)
+
+      refute Enum.any?(polls, fn {n, key, _} -> n == node() and key == peer_key end)
+    end
+
+    # Regression (Finding 4): leader must honor the shortest polling interval across
+    # itself and its followers so a follower with a shorter `everyMinutes` is not starved.
+    test "leader polls at the shortest everyMinutes cadence across itself and its followers",
+         %{b: b} do
+      local_repo_name = find_repo_for_leader(node(), [node(), b])
+      local_repo = "acme/#{local_repo_name}"
+      local_key = "github.com/#{local_repo}"
+
+      parent = self()
+      :ok = FlowClusterHelper.install_fake_github(parent, @joined, %{})
+      :ok = :erpc.call(b, FlowClusterHelper, :install_fake_github, [parent, @joined, %{}])
+
+      _local_slow =
+        FlowClusterHelper.arm_github_flow("Leader slow", local_repo, ["opened"],
+          every_minutes: 60
+        )
+
+      peer_fast =
+        :erpc.call(b, FlowClusterHelper, :arm_github_flow, [
+          "Follower fast",
+          local_repo,
+          ["opened"],
+          [every_minutes: 1]
+        ])
+
+      # First poll sets state.polled[local_key].
+      :ok = GitHubPoll.poll_now()
+      _ = drain_polls([])
+
+      # 90s elapsed: past follower's 1-minute cadence, well below leader's 60-minute cadence.
+      :ok = FlowClusterHelper.backdate_github_polled(local_key, 90_000)
+      :ok = FlowClusterHelper.github_tick()
+
+      polls = drain_polls([])
+      assert Enum.any?(polls, fn {n, key, _} -> n == node() and key == local_key end)
+
+      # Once the fast follower is disabled, 90s is no longer due under the leader's 60-minute cadence.
+      :ok = :erpc.call(b, FlowClusterHelper, :disable_flow, [peer_fast])
+      :ok = FlowClusterHelper.backdate_github_polled(local_key, 90_000)
+      :ok = FlowClusterHelper.github_tick()
+
+      polls_after = drain_polls([])
+      refute Enum.any?(polls_after, fn {n, key, _} -> n == node() and key == local_key end)
+    end
   end
 
   describe "cluster-wide HalC2.Flows.scheduled/2 deduplication" do
@@ -666,6 +902,48 @@ defmodule HalC2.Flows.ClusterTest do
 
       assert length(FlowClusterHelper.runs(flow_id)) +
                length(:erpc.call(b, FlowClusterHelper, :runs, [flow_id])) == 3
+    end
+
+    # Regression (Finding 2): interval tasks store `everyMs` and each MC computes its own
+    # millisecond `nextRunAt` from local `DateTime.utc_now/0`; both MCs must quantize into
+    # the same interval bucket so only one MC runs per interval.
+    test "deduplicates interval schedules across MCs with different millisecond nextRunAt values",
+         %{b: b} do
+      flow_id = "shared-interval-#{System.unique_integer([:positive])}"
+      node_id = "interval-node-1"
+
+      FlowClusterHelper.arm_schedule_flow(flow_id, node_id, "Shared interval")
+      :erpc.call(b, FlowClusterHelper, :arm_schedule_flow, [flow_id, node_id, "Shared interval"])
+
+      task_a = %{
+        "id" => "interval-1",
+        "flow" => %{"flowId" => flow_id, "nodeId" => node_id},
+        "schedule" => %{"type" => "interval", "everyMs" => 900_000},
+        "nextRunAt" => "2026-12-17T12:45:00.120Z"
+      }
+
+      task_b = Map.put(task_a, "nextRunAt", "2026-12-17T12:45:17.845Z")
+
+      local_task =
+        Task.async(fn ->
+          FlowClusterHelper.fire_scheduled(task_a, "interval-1:1797511500120:scheduled")
+        end)
+
+      remote_task =
+        Task.async(fn ->
+          :erpc.call(b, FlowClusterHelper, :fire_scheduled, [
+            task_b,
+            "interval-1:1797511517845:scheduled"
+          ])
+        end)
+
+      assert {:ok, ^flow_id} = Task.await(local_task, 15_000)
+      assert {:ok, ^flow_id} = Task.await(remote_task, 15_000)
+
+      local_runs = FlowClusterHelper.runs(flow_id)
+      peer_runs = :erpc.call(b, FlowClusterHelper, :runs, [flow_id])
+
+      assert length(local_runs) + length(peer_runs) == 1
     end
   end
 
