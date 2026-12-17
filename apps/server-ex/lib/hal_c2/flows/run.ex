@@ -37,7 +37,8 @@ defmodule HalC2.Flows.Run do
   is how the run goes on when it is decided without a restart: while it waits, its
   process parks with an empty stack (`parked/3`), so it holds nothing back of a
   release upgrade, and wakes to walk on from that checkpoint. A run waiting on
-  another's lock parks the same way.
+  another's lock, an agent's turn (`HalC2.Flows.Nodes.AgentRun`), or a for each's
+  agent items (`HalC2.Flows.Nodes.ForEach`) parks the same way.
   """
 
   alias HalC2.Flows
@@ -46,6 +47,7 @@ defmodule HalC2.Flows.Run do
   alias HalC2.{Patch, StreamState, Streams}
 
   @preview_bytes 2 * 1024
+  @recheck 5_000
   @restarted "The MC restarted during this run."
   @ended ~w(completed failed cancelled)
 
@@ -99,6 +101,7 @@ defmodule HalC2.Flows.Run do
     %{
       outputs: %{},
       status: %{},
+      pending: %{},
       answer: nil,
       failure: nil,
       # Completed before a restart, but below a lock the resumed run could not take
@@ -143,10 +146,14 @@ defmodule HalC2.Flows.Run do
     walk_again(flow_id, run_id)
   end
 
-  defp walk_again(flow_id, run_id) do
+  defp walk_again(flow_id, run_id, pending \\ %{}) do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
+      %{"status" => status} = run when status in @ended ->
+        {run, nil}
+
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id)
+        walk = %{walk | pending: pending}
         walked = hold_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
@@ -162,7 +169,14 @@ defmodule HalC2.Flows.Run do
     case State.checkpoint(flow_id, run_id) do
       %{"graph" => %{"nodes" => nodes, "edges" => edges}, "outputs" => outputs} = kept ->
         graph = Graph.new(nodes, edges)
-        {graph, %{walk(flow_id, Graph.order(graph)) | owner: kept["owner"]}, outputs}
+
+        walk = %{
+          walk(flow_id, Graph.order(graph))
+          | owner: kept["owner"],
+            answer: kept["answer"]
+        }
+
+        {graph, walk, outputs}
 
       _ ->
         graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
@@ -213,7 +227,7 @@ defmodule HalC2.Flows.Run do
   # The keys the run's locks took before it stopped, taken again, in the order the run
   # took them: a restart let them go. A lock that finds its key held meanwhile shows
   # waiting, as it did the first time, and completed again once it holds it; one whose
-  # wait would never end (`Nodes.Lock.hold/3`) fails. What it let through before then
+  # wait would never end (`Nodes.Lock.hold/4`) fails. What it let through before then
   # stands, but feeds nothing on (`cut_below/3`), so nothing below it runs without
   # the key: a lock below it is not taken again, and shows skipped. The cut is not
   # kept: a later resume makes it again from the locks it finds failed or skipped
@@ -237,7 +251,9 @@ defmodule HalC2.Flows.Run do
   end
 
   defp take_again(flow_id, run_id, graph, node, key, acc) do
-    case Nodes.Lock.hold(key, waiting(flow_id, run_id, node["id"])) do
+    park = fn wait -> park(flow_id, run_id, node["id"], wait, checkpoint(graph, acc)) end
+
+    case Nodes.Lock.hold(key, waiting(flow_id, run_id, node["id"]), nil, park) do
       :ok ->
         set_node(flow_id, run_id, node["id"], %{"status" => "completed"})
         acc
@@ -364,7 +380,8 @@ defmodule HalC2.Flows.Run do
 
   defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do
     id = node["id"]
-    start_node(flow_id, run_id, id)
+    pending = Map.get(acc.pending, id)
+    if pending == nil, do: start_node(flow_id, run_id, id)
 
     ctx = %{
       flow_id: flow_id,
@@ -373,7 +390,8 @@ defmodule HalC2.Flows.Run do
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: waiting(flow_id, run_id, id),
-      park: fn ref -> park(flow_id, run_id, {:lock, ref}, checkpoint(graph, acc)) end,
+      park: fn wait -> park(flow_id, run_id, id, wait, checkpoint(graph, acc)) end,
+      pending: pending,
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
@@ -383,6 +401,8 @@ defmodule HalC2.Flows.Run do
       counts: fn counts -> set_node(flow_id, run_id, id, %{"counts" => counts}) end,
       bill: biller(flow_id, run_id, id, spec["limits"])
     }
+
+    acc = %{acc | pending: Map.delete(acc.pending, id)}
 
     case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
       {:ok, outputs} when is_map(outputs) ->
@@ -474,14 +494,18 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # A run waits on a proposal for days, or on another run's lock, with nothing of this
-  # module's or its node's code on its stack: a release upgrade that changes either
-  # twice would otherwise refuse while it waits (`{:old_processes, M}`). The run's
-  # process stays, with its lock keys, its place among its flow's runs and its Live's
-  # watch on it, and hibernates, which empties its stack, into `parked/3`. That walks
-  # on, on the module's newest code, from the checkpoint (`checkpoint/2`), the way a
-  # restart's resume does, and ends the process with what the run came to.
-  defp park(flow_id, run_id, {:lock, _} = wait, checkpoint) do
+  # A run waits on a proposal for days, or on another run's lock, an agent's turn, or
+  # a for each's agent items, with nothing of this module's or its node's code on its
+  # stack: a release upgrade that changes either twice would otherwise refuse while it
+  # waits (`{:old_processes, M}`). The run's process stays, with its lock keys, its
+  # place among its flow's runs and its Live's watch on it, and hibernates, which
+  # empties its stack, into `parked/3`. That walks on, on the module's newest code,
+  # from the checkpoint (`checkpoint/2`), the way a restart's resume does, and ends
+  # the process with what the run came to.
+  defp park(flow_id, run_id, id, ref, checkpoint) when is_reference(ref),
+    do: park(flow_id, run_id, id, {:lock, ref}, checkpoint)
+
+  defp park(flow_id, run_id, _id, {:lock, _} = wait, checkpoint) do
     case State.put_checkpoint(flow_id, run_id, checkpoint) do
       :ok -> park(flow_id, run_id, wait)
       # With nothing to walk on from, it waits where it is.
@@ -489,15 +513,47 @@ defmodule HalC2.Flows.Run do
     end
   end
 
+  defp park(flow_id, run_id, id, {:agent, state}, checkpoint) do
+    case State.put_checkpoint(flow_id, run_id, checkpoint) do
+      :ok ->
+        timer = arm_wait(state.deadline)
+        park(flow_id, run_id, {:agent, id, state, timer})
+
+      {:error, _} ->
+        :wait_here
+    end
+  end
+
+  defp park(flow_id, run_id, id, {:for_each, state, deadline}, checkpoint) do
+    case State.put_checkpoint(flow_id, run_id, checkpoint) do
+      :ok ->
+        timer = arm_wait(deadline)
+        park(flow_id, run_id, {:for_each, id, state, deadline, timer})
+
+      {:error, _} ->
+        :wait_here
+    end
+  end
+
   defp park(flow_id, run_id, wait),
     do: :proc_lib.hibernate(__MODULE__, :parked, [flow_id, run_id, wait])
+
+  defp arm_wait(deadline) do
+    delay = min(max(deadline - System.monotonic_time(:millisecond), 0), @recheck)
+    tag = make_ref()
+    timer = Process.send_after(self(), {:flow_wait, tag}, delay)
+    {timer, tag}
+  end
+
+  defp cancel_wait({timer, _tag}), do: Process.cancel_timer(timer, async: true, info: false)
 
   @doc false
   # Where a parked run wakes, on any message. Whatever woke it is read and let go
   # before it looks, so word that comes as it looks wakes it again: a decision on its
-  # proposal (`nudge/2`), or the `:DOWN` of the lock's holder it waits for. It walks on
-  # once that came, ending its process with `{:shutdown, {:ran, {run, answer}}}` for
-  # its Live, and parks again otherwise. A run that ended meanwhile (cancelled) just ends.
+  # proposal (`nudge/2`), the `:DOWN` of the lock's holder it waits for, a thread
+  # stream commit, or its recheck/cap timer. It walks on once that came, ending its
+  # process with `{:shutdown, {:ran, {run, answer}}}` for its Live, and parks again
+  # otherwise. A run that ended meanwhile (cancelled) just ends.
   def parked(flow_id, run_id, wait) do
     woken = drain(wait, false)
 
@@ -514,6 +570,24 @@ defmodule HalC2.Flows.Run do
 
       {:lock, _} ->
         park(flow_id, run_id, wait)
+
+      {:agent, id, state, timer} ->
+        if Nodes.AgentRun.ready?(state) do
+          cancel_wait(timer)
+          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state})}})
+        else
+          timer = if woken, do: arm_wait(state.deadline), else: timer
+          park(flow_id, run_id, {:agent, id, state, timer})
+        end
+
+      {:for_each, id, state, deadline, timer} ->
+        if Nodes.ForEach.ready?(state) do
+          cancel_wait(timer)
+          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state})}})
+        else
+          timer = if woken, do: arm_wait(deadline), else: timer
+          park(flow_id, run_id, {:for_each, id, state, deadline, timer})
+        end
     end
   end
 
@@ -526,9 +600,23 @@ defmodule HalC2.Flows.Run do
     end
   end
 
+  defp drain({:agent, _, _, {_timer, tag}} = wait, woken), do: drain_wait(wait, tag, woken)
+
+  defp drain({:for_each, _, _, _, {_timer, tag}} = wait, woken),
+    do: drain_wait(wait, tag, woken)
+
   defp drain(wait, woken) do
     receive do
       _ -> drain(wait, woken)
+    after
+      0 -> woken
+    end
+  end
+
+  defp drain_wait(wait, tag, woken) do
+    receive do
+      {:flow_wait, ^tag} -> drain_wait(wait, tag, true)
+      _ -> drain_wait(wait, tag, woken)
     after
       0 -> woken
     end
@@ -550,11 +638,12 @@ defmodule HalC2.Flows.Run do
   end
 
   # What a resumed run walks on with (`restore/2`): the graph this run walks, whose
-  # owner it runs as, and every output so far, whole.
+  # owner it runs as, its tool answer if set, and every output so far, whole.
   defp checkpoint(graph, acc),
     do: %{
       "graph" => %{"nodes" => graph.nodes, "edges" => graph.edges},
       "owner" => acc.owner,
+      "answer" => acc.answer,
       "outputs" => acc.outputs
     }
 

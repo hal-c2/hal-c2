@@ -7,7 +7,10 @@ defmodule HalC2.Flows.Nodes.ForEach do
   in the list's order, that fails fails the node, naming the item; the items not
   started by then do not start.
 
-  Each item runs in a process of its own with the node's ctx, so what the run's ctx
+  For `agent.run` items under a run that can park (`ctx.park`), all active items are
+  driven directly in the run's own process so the run parks with an empty stack while
+  waiting on agent turns, holding nothing back of a release upgrade. Other node types
+  run each item in a process of its own with the node's ctx, so what the run's ctx
   records goes on this node; an item that raises fails as its item, as a node would.
   The thread each item's agent starts goes on the node until the item ends
   (`ctx.item_thread`), so cancelling the run stops every turn still going. Its type
@@ -21,8 +24,10 @@ defmodule HalC2.Flows.Nodes.ForEach do
   import HalC2.Flows.NodeType
 
   alias HalC2.Flows.NodeTypes
+  alias HalC2.Flows.Nodes.AgentRun
 
   @most 16
+  @recheck 5_000
 
   @impl true
   def spec do
@@ -65,18 +70,215 @@ defmodule HalC2.Flows.Nodes.ForEach do
 
   @impl true
   def run(inputs, config, ctx) do
-    with {:ok, spec} <- inner(config),
-         limit when is_integer(limit) <- limit(config),
-         {:ok, port} <- port(spec, "inputs", config["port"]),
-         {:ok, output} <- port(spec, "outputs", config["output"]) do
-      each(items(inputs["items"]), config["type"], inner_config(config), port, output, limit, ctx)
+    case ctx[:pending] do
+      %{} = state ->
+        drive_agents(state, ctx)
+
+      nil ->
+        with {:ok, spec} <- inner(config),
+             limit when is_integer(limit) <- limit(config),
+             {:ok, port} <- port(spec, "inputs", config["port"]),
+             {:ok, output} <- port(spec, "outputs", config["output"]) do
+          items = items(inputs["items"])
+          type = config["type"]
+          inner_cfg = inner_config(config)
+
+          if type == "agent.run" and is_function(ctx[:park], 1) do
+            start_agents(items, inner_cfg, port, output, limit, ctx)
+          else
+            each(items, type, inner_cfg, port, output, limit, ctx)
+          end
+        end
     end
   end
+
+  @doc false
+  # Whether any active agent item's turn ended or hit its cap, so `HalC2.Flows.Run.parked/3`
+  # wakes and advances the for each rather than hibernating again on streaming tokens.
+  def ready?(%{active: active}), do: Enum.any?(Map.values(active), &AgentRun.ready?/1)
 
   @doc "A value as the items it holds: a list as it is, nothing as none, anything else as one."
   def items(nil), do: []
   def items(list) when is_list(list), do: list
   def items(value), do: [value]
+
+  # --- parked agent.run driver ---------------------------------------------------------
+
+  defp start_agents([], _config, _port, _output, _limit, _ctx),
+    do: {:ok, %{"results" => []}}
+
+  defp start_agents(items, config, port, output, limit, ctx) do
+    state = %{
+      remaining: Enum.with_index(items, 1) |> Enum.map(fn {item, n} -> {n, item} end),
+      active: %{},
+      done: %{},
+      failed: nil,
+      total: length(items),
+      limit: limit,
+      port: port,
+      output: output,
+      config: config
+    }
+
+    drive_agents(state, ctx)
+  end
+
+  defp drive_agents(state, ctx) do
+    state =
+      state
+      |> advance_agents(ctx)
+      |> stop_after_failure(ctx)
+      |> launch_agents(ctx)
+      |> stop_after_failure(ctx)
+
+    cond do
+      state.active != %{} ->
+        deadline = state.active |> Map.values() |> Enum.map(& &1.deadline) |> Enum.min()
+
+        case ctx.park.({:for_each, state, deadline}) do
+          :wait_here ->
+            __MODULE__.wait_agents_here(state, deadline)
+            drive_agents(state, ctx)
+        end
+
+      state.failed != nil ->
+        {n, message} = state.failed
+        {:error, "Item #{n}: #{message}"}
+
+      true ->
+        {:ok, %{"results" => for(n <- 1..state.total, do: state.done[n])}}
+    end
+  end
+
+  defp advance_agents(state, ctx) do
+    state.active
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce(state, fn {n, agent_state}, acc ->
+      cond do
+        earlier_failure?(acc.failed, n) ->
+          acc
+
+        not AgentRun.ready?(agent_state) ->
+          acc
+
+        true ->
+          case safely_agent(fn -> AgentRun.advance(agent_state, item_ctx(ctx, n)) end) do
+            {:ok, outputs} when is_map(outputs) ->
+              clear_item_thread(ctx, n)
+
+              %{
+                acc
+                | active: Map.delete(acc.active, n),
+                  done: Map.put(acc.done, n, outputs[acc.output])
+              }
+
+            {:wait, next} ->
+              %{acc | active: Map.put(acc.active, n, next)}
+
+            {:error, message} when is_binary(message) ->
+              AgentRun.unwatch(agent_state.thread_id)
+              clear_item_thread(ctx, n)
+              record_failure(%{acc | active: Map.delete(acc.active, n)}, n, message)
+
+            other ->
+              AgentRun.unwatch(agent_state.thread_id)
+              clear_item_thread(ctx, n)
+
+              record_failure(
+                %{acc | active: Map.delete(acc.active, n)},
+                n,
+                "the node answered #{inspect(other, limit: 5)}."
+              )
+          end
+      end
+    end)
+  end
+
+  defp launch_agents(
+         %{failed: nil, active: active, limit: limit, remaining: [{n, item} | rest]} = state,
+         ctx
+       )
+       when map_size(active) < limit do
+    state = %{state | remaining: rest}
+
+    case safely_agent(fn ->
+           AgentRun.begin(%{state.port => item}, state.config, item_ctx(ctx, n))
+         end) do
+      {:ok, outputs} when is_map(outputs) ->
+        clear_item_thread(ctx, n)
+        launch_agents(%{state | done: Map.put(state.done, n, outputs[state.output])}, ctx)
+
+      {:wait, agent_state} ->
+        launch_agents(%{state | active: Map.put(state.active, n, agent_state)}, ctx)
+
+      {:error, message} when is_binary(message) ->
+        clear_item_thread(ctx, n)
+        record_failure(state, n, message)
+
+      other ->
+        clear_item_thread(ctx, n)
+        record_failure(state, n, "the node answered #{inspect(other, limit: 5)}.")
+    end
+  end
+
+  defp launch_agents(state, _ctx), do: state
+
+  # Once item `fail_n` failed, no later item (`n > fail_n`) can change the first failure
+  # in list order and no unstarted item starts. Active later items are stopped now; active
+  # earlier items (`n < fail_n`) still finish so an earlier failure takes precedence.
+  defp stop_after_failure(%{failed: nil} = state, _ctx), do: state
+
+  defp stop_after_failure(%{failed: {fail_n, _}} = state, ctx) do
+    {later, keep} =
+      Enum.split_with(state.active, fn {n, _} -> n > fail_n end)
+
+    Enum.each(later, fn {n, agent_state} ->
+      AgentRun.unwatch(agent_state.thread_id)
+      AgentRun.stop_turn(agent_state.thread_id, {ctx.run_id, "#{ctx.node_id}:#{n}"})
+      clear_item_thread(ctx, n)
+    end)
+
+    %{state | active: Map.new(keep), remaining: []}
+  end
+
+  defp earlier_failure?({fail_n, _}, n), do: fail_n < n
+  defp earlier_failure?(nil, _n), do: false
+
+  defp record_failure(%{failed: nil} = state, n, message),
+    do: %{state | failed: {n, message}}
+
+  defp record_failure(%{failed: {fail_n, _}} = state, n, message) when n < fail_n,
+    do: %{state | failed: {n, message}}
+
+  defp record_failure(state, _n, _message), do: state
+
+  defp clear_item_thread(ctx, n) do
+    if put = ctx[:item_thread], do: put.(n, nil)
+  end
+
+  defp safely_agent(fun) do
+    fun.()
+  rescue
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, reason -> {:error, "It stopped: #{inspect(reason, limit: 5)}"}
+    :throw, value -> {:error, "It threw #{inspect(value, limit: 5)}."}
+  end
+
+  @doc false
+  def wait_agents_here(state, deadline) do
+    unless ready?(state) do
+      delay = min(max(deadline - System.monotonic_time(:millisecond), 0), @recheck)
+
+      receive do
+        {:hal_c2_stream, _, _} -> __MODULE__.wait_agents_here(state, deadline)
+      after
+        delay -> __MODULE__.wait_agents_here(state, deadline)
+      end
+    end
+  end
+
+  # --- task stream for non-parked node types -------------------------------------------
 
   defp each(items, type, config, port, output, limit, ctx) do
     items
@@ -116,14 +318,14 @@ defmodule HalC2.Flows.Nodes.ForEach do
     :exit, reason -> {:error, "It stopped: #{inspect(reason, limit: 5)}"}
     :throw, value -> {:error, "It threw #{inspect(value, limit: 5)}."}
   after
-    if put = ctx[:item_thread], do: put.(n, nil)
+    clear_item_thread(ctx, n)
   end
 
   # An item's ctx names it under the node, so what keys on the node id (an agent's
   # thread command) is its own per item. The thread an item starts is kept by item
   # (`ctx.item_thread`), so one item's thread does not take the place of another's.
   defp item_ctx(ctx, n) do
-    # An item's process cannot park: its for each waits on it.
+    # An item's process cannot park on its own: for agent items the for each parks instead.
     item = Map.put(%{ctx | node_id: "#{ctx.node_id}:#{n}", trigger: nil}, :park, nil)
 
     case ctx[:item_thread] do
@@ -204,7 +406,7 @@ defmodule HalC2.Flows.Nodes.Lock do
   item's under a for each, which then holds the key for that item. Keys live in a
   registry (`HalC2.Flows.Locks`), so a holder that dies, killed or crashed, lets its
   keys go. A key outlives nothing: a run waiting on a proposal after a restart takes
-  its keys again as it goes on (`hold/2`).
+  its keys again as it goes on (`hold/4`).
 
   Runs that take keys in different orders can wait on each other: one holds `a` and
   wants `b` while the other holds `b` and wants `a`. A run about to wait records the
@@ -279,12 +481,15 @@ defmodule HalC2.Flows.Nodes.Lock do
   called once, as it starts to wait. A process holding it already holds it still.
   Answers `{:error, message}`, holding nothing more, when waiting would never end: the
   key's holder waits, through others perhaps, on a key the caller holds.
-  `wake` is how often, in ms, a wait moves to new code (see `await/3`). `park`, when
-  given, is called with the monitor on the key's holder instead of waiting here: the
-  run's own process parks with no stack (`HalC2.Flows.Run`), and walks on, taking the
-  key, once that holder goes. Should it answer, the wait goes on here.
+  `wake` is how often, in ms, a wait moves to new code (see `await/3`, defaults to
+  5s when omitted or nil). `park`, when given, is called with `{:lock, ref}` for the
+  monitor on the key's holder instead of waiting here: the run's own process parks
+  with no stack (`HalC2.Flows.Run`), and walks on, taking the key, once that holder
+  goes. Should it answer, the wait goes on here.
   """
   def hold(key, waiting \\ fn -> :ok end, wake \\ @wake, park \\ nil) do
+    wake = wake || @wake
+
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
         Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
@@ -298,7 +503,7 @@ defmodule HalC2.Flows.Nodes.Lock do
           nil ->
             ref = Process.monitor(holder)
             waiting.()
-            if park, do: park.(ref)
+            if park, do: park.({:lock, ref})
             __MODULE__.await(key, ref, wake)
 
           keys ->

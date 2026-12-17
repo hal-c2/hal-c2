@@ -56,6 +56,38 @@ defmodule HalC2.CredoWaitsTest do
              """)
   end
 
+  test "a receive whose non-zero after clause re-arms with a local call is flagged" do
+    assert [message] =
+             messages("""
+             defmodule Example do
+               defp wait_loop(deadline) do
+                 receive do
+                   :go -> :ok
+                 after
+                   1_000 -> wait_loop(deadline)
+                 end
+               end
+             end
+             """)
+
+    assert message =~ "re-arms with a local call to `wait_loop`"
+  end
+
+  test "a non-blocking after 0 drain is allowed to recurse locally" do
+    assert [] =
+             messages("""
+             defmodule Example do
+               defp drain do
+                 receive do
+                   :msg -> drain()
+                 after
+                   0 -> drain()
+                 end
+               end
+             end
+             """)
+  end
+
   test "the loop of a process spawned here is found through the functions it starts in" do
     assert [message] =
              messages("""

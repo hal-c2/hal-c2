@@ -29,7 +29,11 @@ defmodule HalC2.Orchestration.Delegation do
   }
 
   @doc "`delegate_task` for the caller thread `row` (a sidebar row) on provider `instance`."
-  def delegate(row, instance, input) do
+  def delegate(row, instance, input),
+    do: HalC2.Pump.run(__MODULE__, {:delegate, row, instance, input})
+
+  @doc false
+  def begin_delegate(row, instance, input) do
     parent = stream(row["id"])
     thread = StreamState.get(parent, "thread")[row["id"]]
 
@@ -66,25 +70,42 @@ defmodule HalC2.Orchestration.Delegation do
         "creationSource" => "mcp"
       }
 
-      launch = fn ->
-        case start(thread, run, spec) do
-          {tag, task_id} when tag in [:ok, :existing] ->
-            if input["mode"] == "wait",
-              do:
-                wait_on(
-                  thread["id"],
-                  task_id,
-                  min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))
-                ),
-              else: {:ok, status(thread["id"], task_id)}
-
-          {:error, message} ->
-            {:error, "task_not_started", message}
-        end
+      if input["mode"] == "wait" do
+        timeout = min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))
+        begin_delegate_wait(thread, run, task_id, spec, timeout)
+      else
+        {:done,
+         case start(thread, run, spec) do
+           {tag, id} when tag in [:ok, :existing] -> {:ok, status(thread["id"], id)}
+           {:error, message} -> {:error, "task_not_started", message}
+         end}
       end
+    else
+      {:wait, thread_id, task_id, timeout} ->
+        begin_wait(thread_id, task_id, timeout)
 
-      # Waiting from before the child starts, so no request it opens is told twice.
-      if input["mode"] == "wait", do: waiting(thread["id"], task_id, launch), else: launch.()
+      other ->
+        {:done, other}
+    end
+  end
+
+  # Waiting from before the child starts, so no request it opens is told twice.
+  defp begin_delegate_wait(thread, run, task_id, spec, timeout) do
+    marked = mark_waiting(task_id)
+
+    try do
+      case start(thread, run, spec) do
+        {tag, id} when tag in [:ok, :existing] ->
+          enter_wait(thread["id"], id, timeout, marked)
+
+        {:error, message} ->
+          unmark_waiting(thread["id"], task_id, marked)
+          {:done, {:error, "task_not_started", message}}
+      end
+    catch
+      kind, reason ->
+        unmark_waiting(thread["id"], task_id, marked)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
 
@@ -2164,23 +2185,42 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc "Waits for the task to end; a timeout leaves it running and returns its state."
   def wait(thread_id, task_id, timeout),
-    do: waiting(thread_id, task_id, fn -> wait_on(thread_id, task_id, timeout) end)
+    do: HalC2.Pump.run(__MODULE__, {:wait, thread_id, task_id, timeout})
+
+  @doc false
+  def step({:delegate, row, instance, input}, :start),
+    do: begin_delegate(row, instance, input)
+
+  def step({:wait, thread_id, task_id, timeout}, :start),
+    do: begin_wait(thread_id, task_id, timeout)
+
+  def step(state, event), do: step_wait(state, event)
+
+  @doc false
+  def begin_wait(thread_id, task_id, timeout) do
+    marked = mark_waiting(task_id)
+
+    try do
+      enter_wait(thread_id, task_id, timeout, marked)
+    catch
+      kind, reason ->
+        unmark_waiting(thread_id, task_id, marked)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
 
   # While a caller waits on a task, the wait tells it of the child's requests and
   # `request_opened/2` sends no message about them. The mark is the waiting process's
   # own, so it goes with a wait that ends or dies; a request still pending when it
   # goes, which the wait did not return, is told then. The mark, like `notify/1`'s
   # lock, is this node's: a child's turn writer runs on the MC that has its caller.
-  defp waiting(thread_id, task_id, fun) do
-    marked =
-      Process.whereis(@waits) != nil and match?({:ok, _}, Registry.register(@waits, task_id, nil))
+  defp mark_waiting(task_id) do
+    Process.whereis(@waits) != nil and match?({:ok, _}, Registry.register(@waits, task_id, nil))
+  end
 
-    try do
-      fun.()
-    after
-      if marked, do: Registry.unregister(@waits, task_id)
-      tell_unreturned(thread_id, task_id)
-    end
+  defp unmark_waiting(thread_id, task_id, marked) do
+    if marked, do: Registry.unregister(@waits, task_id)
+    tell_unreturned(thread_id, task_id)
   end
 
   # The requests a wait kept from its caller and did not return, told once it is over:
@@ -2213,19 +2253,30 @@ defmodule HalC2.Orchestration.Delegation do
   defp waited?(task_id),
     do: Process.whereis(@waits) != nil and Registry.lookup(@waits, task_id) != []
 
-  defp wait_on(thread_id, task_id, timeout) do
+  @wait_tags %{hal_c2_stream: true, DOWN: true}
+
+  defp enter_wait(thread_id, task_id, timeout, marked) do
     # The child's stream too: a request it stops on ends the wait.
     child = (subagent(thread_id, task_id) || %{})["childThreadId"] || thread_id
     watched = Enum.uniq([thread_id, child])
     followed = Map.new(watched, &follow/1)
-    deadline = System.monotonic_time(:millisecond) + timeout
+
+    state = %{
+      thread_id: thread_id,
+      task_id: task_id,
+      child: child,
+      watched: watched,
+      followed: followed,
+      deadline: System.monotonic_time(:millisecond) + timeout,
+      marked: marked
+    }
 
     try do
-      {result, followed} = wait_loop(thread_id, task_id, deadline, child, followed)
-      for {ref, _} <- followed, do: Process.demonitor(ref, [:flush])
-      result
-    after
-      for id <- watched, do: HalC2.Streams.Server.unsubscribe(id, self())
+      advance_wait(state)
+    catch
+      kind, reason ->
+        cleanup_wait(state)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
 
@@ -2238,29 +2289,44 @@ defmodule HalC2.Orchestration.Delegation do
     {ref, stream_id}
   end
 
-  defp wait_loop(thread_id, task_id, deadline, child, followed) do
-    case waited(thread_id, task_id, deadline) do
-      {:wait, left} ->
-        hook(:waiting, task_id)
+  @doc false
+  def step_wait(state, event) do
+    try do
+      state =
+        case event do
+          {:message, {:DOWN, ref, :process, _, _}} when is_map_key(state.followed, ref) ->
+            {stream_id, followed} = Map.pop(state.followed, ref)
+            {new_ref, ^stream_id} = follow(stream_id)
+            %{state | followed: Map.put(followed, new_ref, stream_id)}
 
-        receive do
-          {:hal_c2_stream, ^thread_id, _} ->
-            wait_loop(thread_id, task_id, deadline, child, followed)
-
-          {:hal_c2_stream, ^child, _} ->
-            wait_loop(thread_id, task_id, deadline, child, followed)
-
-          {:DOWN, ref, :process, _, _} when is_map_key(followed, ref) ->
-            {stream_id, followed} = Map.pop(followed, ref)
-            {ref, ^stream_id} = follow(stream_id)
-            wait_loop(thread_id, task_id, deadline, child, Map.put(followed, ref, stream_id))
-        after
-          left -> wait_loop(thread_id, task_id, deadline, child, followed)
+          _ ->
+            state
         end
 
-      result ->
-        {result, followed}
+      advance_wait(state)
+    catch
+      kind, reason ->
+        cleanup_wait(state)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
+  end
+
+  defp advance_wait(state) do
+    case waited(state.thread_id, state.task_id, state.deadline) do
+      {:wait, left} ->
+        hook(:waiting, state.task_id)
+        {:receive, @wait_tags, left, state}
+
+      result ->
+        cleanup_wait(state)
+        {:done, result}
+    end
+  end
+
+  defp cleanup_wait(state) do
+    for {ref, _} <- state.followed, do: Process.demonitor(ref, [:flush])
+    for id <- state.watched, do: HalC2.Streams.Server.unsubscribe(id, self())
+    unmark_waiting(state.thread_id, state.task_id, state.marked)
   end
 
   # What a wait returns now, or `{:wait, left}` while it waits on.
@@ -2468,11 +2534,8 @@ defmodule HalC2.Orchestration.Delegation do
         if StreamState.get(parent, "subagent")[task_id] do
           if input["mode"] == "wait",
             do:
-              wait(
-                thread["id"],
-                task_id,
-                min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))
-              ),
+              {:wait, thread["id"], task_id,
+               min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))},
             else: {:ok, status(thread["id"], task_id)}
         else
           :new
