@@ -128,10 +128,49 @@ defmodule HalC2.Mcp.Tools.Pages do
   defp author(caller), do: Space.agent(caller.thread_id, active_run_id(caller))
 
   defp active_run_id(%{thread_id: thread_id} = caller) when is_binary(thread_id) do
-    stream_active_run_id(thread_id) || get_in(caller, [:row, "activeRunId"])
+    subagent_origin_run_id(thread_id, caller) ||
+      stream_active_run_id(thread_id) ||
+      get_in(caller, [:row, "activeRunId"])
   end
 
   defp active_run_id(_caller), do: nil
+
+  defp subagent_origin_run_id(thread_id, caller) do
+    case HalC2.Claude.ThreadRuntime.mcp_origin_run_id(thread_id, caller[:tool_use_id]) do
+      {:ok, run_id} when is_binary(run_id) ->
+        run_id
+
+      {:candidates, run_ids} ->
+        pick_candidate_run_id(thread_id, run_ids)
+
+      :none ->
+        case HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+               thread_id,
+               caller[:tool_name],
+               caller[:tool_arguments]
+             ) do
+          {:ok, run_id} when is_binary(run_id) -> run_id
+          {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
+          :none -> nil
+        end
+    end
+  end
+
+  defp pick_candidate_run_id(_thread_id, []), do: nil
+  defp pick_candidate_run_id(_thread_id, [single]), do: single
+
+  defp pick_candidate_run_id(thread_id, run_ids) do
+    stream = HalC2.Streams.state(thread_id)
+
+    Enum.find(run_ids, List.first(run_ids), fn run_id ->
+      case StreamState.fetch(stream, "run", run_id) do
+        %{} = run -> match?({_, true}, HalC2.Flows.run_origin(stream, run, thread_id))
+        _ -> false
+      end
+    end)
+  catch
+    :exit, _ -> List.first(run_ids)
+  end
 
   defp stream_active_run_id(thread_id) do
     thread_id

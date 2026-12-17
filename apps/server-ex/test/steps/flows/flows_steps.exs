@@ -1407,6 +1407,7 @@ defmodule HalC2.Steps.Flows.Flows do
     space = context.space
     pid = page_id(space, page)
     {ref, context} = ensure_trigger_dispatch_watcher(context)
+    before_seq = Streams.state(HalC2.Space.stream_id(space)).seq
 
     {:ok, _} =
       HalC2.Space.insert_block(space, pid, %{
@@ -1415,10 +1416,11 @@ defmodule HalC2.Steps.Flows.Flows do
       })
 
     if HalC2.Flows.Live.armed(:page) != [] do
-      await_page_dispatch(ref, space, pid, text)
+      rev = await_page_dispatch(ref, space, pid, before_seq)
+      Map.put(context, :last_page_dispatch_revision, rev)
+    else
+      context
     end
-
-    context
   end
 
   step "{string} has run once with the text {string}", %{args: [name, text]} = context do
@@ -1438,14 +1440,19 @@ defmodule HalC2.Steps.Flows.Flows do
     assert Enum.any?(texts, &(&1 =~ text)), inspect(texts)
 
     if name = context[:page_self_write_flow] do
-      if ref = context[:trigger_dispatch_ref] do
-        await_page_dispatch(ref, space, pid, text)
-      end
+      context =
+        if ref = context[:trigger_dispatch_ref] do
+          rev = await_page_dispatch(ref, space, pid, context[:last_page_dispatch_revision] || 0)
+          Map.put(context, :last_page_dispatch_revision, rev)
+        else
+          context
+        end
 
       assert [_] = StreamState.list(flow_state(flow_id(context, name)), "flowRun")
+      context
+    else
+      context
     end
-
-    context
   end
 
   defp ensure_trigger_dispatch_watcher(%{trigger_dispatch_ref: ref} = context), do: {ref, context}
@@ -1469,18 +1476,27 @@ defmodule HalC2.Steps.Flows.Flows do
     {ref, Map.put(context, :trigger_dispatch_ref, ref)}
   end
 
-  defp await_page_dispatch(ref, space_id, page_id, text) do
+  defp await_page_dispatch(ref, space_id, page_id, after_revision) do
+    deadline = System.monotonic_time(:millisecond) + 5_000
+    do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline)
+  end
+
+  defp do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
     receive do
       {:flow_trigger_dispatched, ^ref,
-       %{kind: :page, space_id: ^space_id, page_id: ^page_id, event: %{"text" => event_text}}} ->
-        if event_text =~ text do
-          :ok
-        else
-          await_page_dispatch(ref, space_id, page_id, text)
-        end
+       %{kind: :page, space_id: ^space_id, page_id: ^page_id, event: %{"revision" => rev}}}
+      when is_integer(rev) and rev > after_revision ->
+        rev
+
+      {:flow_trigger_dispatched, ^ref, _other} ->
+        do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline)
     after
-      5_000 ->
-        flunk("page trigger dispatch for #{inspect(text)} on #{page_id} did not finish")
+      remaining ->
+        flunk(
+          "page trigger dispatch for revision > #{after_revision} on #{page_id} did not finish"
+        )
     end
   end
 

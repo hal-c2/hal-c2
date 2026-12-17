@@ -985,12 +985,10 @@ defmodule HalC2.Flows do
   defp turn_answer(stream, run_id) do
     stream
     |> StreamState.run_rows([run_id])
-    |> Enum.flat_map(fn
-      {"message", _id, %{"role" => "assistant"} = message} -> [message]
-      _ -> []
+    |> Enum.reduce(nil, fn
+      {"message", _id, %{"role" => "assistant"} = message}, _acc -> message
+      _, acc -> acc
     end)
-    |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
-    |> List.last()
     |> case do
       nil -> ""
       message -> message["text"] || ""

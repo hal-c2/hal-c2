@@ -322,6 +322,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # The run of a wake: nothing is sent to Pi. The part of the wake it takes (Wakes,
   # above) is replayed into it, and it follows Pi to its settle.
   def handle_call({:start_turn, %{wake: true} = turn}, _from, state) do
+    prev_last_run = state.last_run_id
     {part, left} = wake_part(state.wake, turn.ids.message)
     state = %{begin_turn(state, turn) | wake: nil, turn_active: true}
 
@@ -333,15 +334,23 @@ defmodule HalC2.Pi.ThreadRuntime do
       # if it is still at it.
       :ended when part != nil and part.open ->
         if state.conn, do: Connection.notify(state.conn, "abort", %{})
-        {:reply, :ok, %{state | turn: nil, wake: %{open: true, buffer: nil, ids: []}}}
+
+        {:reply, :ok,
+         %{
+           state
+           | turn: nil,
+             last_run_id: prev_last_run,
+             wake: %{open: true, buffer: nil, ids: []}
+         }}
 
       :ended ->
-        {:reply, :ok, left_wake(%{state | turn: nil}, left)}
+        {:reply, :ok, left_wake(%{state | turn: nil, last_run_id: prev_last_run}, left)}
     end
   end
 
   def handle_call({:start_turn, turn}, _from, state) do
     conn = state.conn
+    prev_last_run = state.last_run_id
     state = begin_turn(state, turn)
     turn = state.turn
 
@@ -364,7 +373,7 @@ defmodule HalC2.Pi.ThreadRuntime do
            state |> sync_session_name() |> send_prompt(turn) |> show_extension_errors()}
 
         :ended ->
-          {:reply, :ok, %{state | turn: nil}}
+          {:reply, :ok, %{state | turn: nil, last_run_id: prev_last_run}}
       end
     else
       {:error, reason, state} ->
@@ -377,7 +386,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
         finish(state, "failed", "Pi could not start: #{why}")
         # A Pi that could not finish setting up its session is not left running.
-        {:reply, :ok, stop_session(%{state | turn: nil})}
+        {:reply, :ok, stop_session(%{state | turn: nil, last_run_id: prev_last_run})}
     end
   end
 
@@ -1574,14 +1583,24 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Pi started work by itself: a wake of its own, whose run its delivery asks for.
   defp wake(state, type, event) do
-    {state, id} = deliver_wake(state)
-    %{state | wake: %{open: true, buffer: [{type, event}], ids: [id]}}
+    origin_run_id = state.last_run_id
+    {state, id} = deliver_wake(state, origin_run_id)
+
+    %{
+      state
+      | wake: %{
+          open: true,
+          buffer: [{type, event}],
+          ids: [id],
+          origin_run_id: origin_run_id
+        }
+    }
   end
 
   # Asks the thread for a run of the wake: a message from the agent, whose run
   # (`handle_call({:start_turn, %{wake: true}})`) queues behind any other and carries
   # the message's id. Off this process, since starting the run calls back into it.
-  defp deliver_wake(state) do
+  defp deliver_wake(state, origin_run_id) do
     runtime = self()
     id = HalC2.Orchestration.Entities.new_id("message")
 
@@ -1599,7 +1618,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       },
       instance: state.instance,
       message_id: id,
-      origin_run_id: state.last_run_id,
+      origin_run_id: origin_run_id || state.last_run_id,
       on_dropped: fn -> send(runtime, {:wake_refused, id}) end
     )
 
@@ -1610,11 +1629,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   # joins that wake, less its settle, with a delivery of its own.
   defp buffer_wake(%{wake: %{open: false} = earlier} = state, "agent_start", event) do
     kept = Enum.reject(earlier.buffer, &match?({"agent_settled", _}, &1))
-    {state, id} = deliver_wake(state)
+    origin_run_id = earlier[:origin_run_id] || state.last_run_id
+    {state, id} = deliver_wake(state, origin_run_id)
 
     %{
       state
-      | wake: %{open: true, buffer: [{"agent_start", event} | kept], ids: [id | earlier.ids]}
+      | wake: %{
+          open: true,
+          buffer: [{"agent_start", event} | kept],
+          ids: [id | earlier.ids],
+          origin_run_id: origin_run_id
+        }
     }
   end
 
@@ -1664,7 +1689,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Puts back the wake a run left: one with work but no delivery left asks for another.
   defp left_wake(state, %{ids: [], buffer: [_ | _]} = wake) do
-    {state, id} = deliver_wake(state)
+    {state, id} = deliver_wake(state, wake[:origin_run_id])
     %{state | wake: %{wake | ids: [id]}}
   end
 

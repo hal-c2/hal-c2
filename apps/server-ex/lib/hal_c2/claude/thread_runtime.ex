@@ -38,7 +38,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
   alias HalC2.StreamState
 
-  @state_version 14
+  @state_version 15
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -193,6 +193,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   catch
     # A runtime that stopped has no subagents running.
     :exit, _ -> false
+  end
+
+  @doc false
+  @spec mcp_origin_run_id(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:candidates, [String.t()]} | :none
+  def mcp_origin_run_id(thread_id, tool_use_id) do
+    if Process.whereis(HalC2.Claude.Registry) do
+      case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+        [{pid, _}] -> GenServer.call(pid, {:mcp_origin_run_id, tool_use_id}, 15_000)
+        [] -> :none
+      end
+    else
+      :none
+    end
+  catch
+    :exit, _ -> :none
   end
 
   @doc """
@@ -351,6 +367,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        # The notices of awaited commands that ended between turns, newest first, held
        # until Claude answers them (`hold_notice?/2`).
        notices: [],
+       # Originating run ids of background tasks that finished between turns, FIFO, so
+       # the follow-up wake inherits the task's origin even after an ordinary turn ran.
+       wake_origins: [],
        # The latest turn's ids, which work Claude starts between turns joins.
        last_ids: nil,
        # The run the latest turn ran as, also one that failed to start: the run a
@@ -543,6 +562,7 @@ defmodule HalC2.Claude.ThreadRuntime do
             uuid = HalC2.Environment.uuid4()
             state = announce_bypass(state, turn)
             state = put_in(state.turn[:prompt], %{uuid: uuid, started: false})
+            state = Map.put(state, :wake_origins, [])
             Session.send_message(state.session, claude_content(turn), [uuid: uuid] ++ opts)
             {:reply, :ok, state}
 
@@ -679,6 +699,27 @@ defmodule HalC2.Claude.ThreadRuntime do
         {_, %{sub: %{} = sub}} -> is_map_key(Map.get(sub, :tools, %{}), tool_use_id)
         _ -> false
       end) or buffered_subagent_tool?(state.wake, tool_use_id)
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mcp_origin_run_id, tool_use_id}, _from, state) do
+    reply =
+      subagent_tool_origin(state, tool_use_id) ||
+        case state.turn do
+          nil when state.work != %{} ->
+            origins =
+              state.work
+              |> Map.values()
+              |> Enum.map(&work_origin/1)
+              |> Enum.filter(&is_binary/1)
+              |> Enum.uniq()
+
+            if origins == [], do: :none, else: {:candidates, origins}
+
+          _ ->
+            :none
+        end
 
     {:reply, reply, state}
   end
@@ -1281,6 +1322,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:tasks, %{})
        |> Map.put_new(:finished_tasks, MapSet.new())
        |> Map.put_new(:notices, [])
+       |> Map.put_new(:wake_origins, [])
        |> Map.put_new(:last_ids, nil)
        |> Map.put_new_lazy(:last_run, fn -> state[:last_ids][:run] end)
        |> Map.put_new(:usage_instance, nil)
@@ -2258,7 +2300,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp receive_message(message, %{turn: nil, wake: %{buffer: buffer} = wake} = state)
        when is_list(buffer) do
     open = if result?(message), do: false, else: wake.open or wake?(message)
-    %{state | wake: %{open: open, buffer: [message | buffer]}}
+    %{state | wake: %{wake | open: open, buffer: [message | buffer]}}
   end
 
   defp receive_message(message, %{turn: nil, wake: %{buffer: nil}} = state) do
@@ -2376,6 +2418,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Off this process, since starting the run calls back into it.
   defp wake(state, message) do
     runtime = self()
+    {origin_run_id, state} = resolve_wake_origin(state)
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
@@ -2392,11 +2435,66 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
       },
       instance: state.last_ids && Entities.instance(state.last_ids),
-      origin_run_id: state.last_run || (state.last_ids && state.last_ids[:run]),
+      origin_run_id: origin_run_id,
       on_dropped: fn -> send(runtime, :wake_refused) end
     )
 
-    %{state | wake: %{open: not result?(message), buffer: [message]}}
+    %{
+      state
+      | wake: %{open: not result?(message), buffer: [message], origin_run_id: origin_run_id}
+    }
+  end
+
+  defp resolve_wake_origin(state) do
+    case notice_origin(state) do
+      origin when is_binary(origin) ->
+        {origin, state}
+
+      nil ->
+        case Map.get(state, :wake_origins, []) do
+          [origin | rest] when is_binary(origin) ->
+            {origin, Map.put(state, :wake_origins, rest)}
+
+          _ ->
+            {active_work_origin(state) || fallback_origin_run_id(state), state}
+        end
+    end
+  end
+
+  defp active_work_origin(state) do
+    origins =
+      state.work
+      |> Map.values()
+      |> Enum.filter(& &1[:background])
+      |> Enum.map(&work_origin/1)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    case origins do
+      [single] -> single
+      _ -> nil
+    end
+  end
+
+  defp notice_origin(state) do
+    state.notices
+    |> Enum.reverse()
+    |> Enum.find_value(fn notice ->
+      tool = state.tasks[notice["task_id"]] || notice["tool_use_id"]
+      work_origin(state.work[tool])
+    end)
+  end
+
+  defp work_origin(%{origin_run_id: run_id}) when is_binary(run_id), do: run_id
+  defp work_origin(%{sub: %{run: run_id}}) when is_binary(run_id), do: run_id
+  defp work_origin(_work), do: nil
+
+  defp work_origin_run_id(state) do
+    (state.turn && state.turn.ids.run) || fallback_origin_run_id(state)
+  end
+
+  defp fallback_origin_run_id(state) do
+    (state.last_ids && state.last_ids[:run]) || state.last_run
   end
 
   # A wake's run started: the messages Claude sent meanwhile are its turn's.
@@ -2847,9 +2945,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         %{state | tasks: Map.put(state.tasks, task_id, tool)}
 
       match?(%{kind: :command}, state.items[tool]) ->
+        work = %{sub: nil, item: nil, background: true, origin_run_id: work_origin_run_id(state)}
+
         %{
           state
-          | work: Map.put(state.work, tool, %{sub: nil, item: nil, background: true}),
+          | work: Map.put(state.work, tool, work),
             tasks: Map.put(state.tasks, task_id, tool)
         }
 
@@ -3844,7 +3944,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     put_in(state.work[tool_id], %{
       sub: sub,
       item: nil,
-      background: input["run_in_background"] == true
+      background: input["run_in_background"] == true,
+      origin_run_id: work_origin_run_id(state)
     })
   end
 
@@ -3871,7 +3972,13 @@ defmodule HalC2.Claude.ThreadRuntime do
       entity = resumable(state, input["to"]) ->
         state = flush(state)
         sub = NativeSubagent.resume(work_ids(state), entity, input["message"])
-        put_in(state.work[tool_id], %{sub: sub, item: nil, background: true})
+
+        put_in(state.work[tool_id], %{
+          sub: sub,
+          item: nil,
+          background: true,
+          origin_run_id: work_origin_run_id(state)
+        })
 
       # An agent this thread has no record of, as when the MC missed its launch: the
       # call waits for its task (`task_started/2`), which makes it a subagent, or for
@@ -4015,18 +4122,52 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A subagent's message waiting with a wake for its run (`receive_message/2`) has not
   # recorded its tool calls yet.
-  defp buffered_subagent_tool?(%{buffer: buffer}, tool_use_id) when is_list(buffer) do
-    Enum.any?(buffer, fn
+  defp buffered_subagent_tool?(wake, tool_use_id),
+    do: is_binary(buffered_subagent_parent(wake, tool_use_id))
+
+  defp buffered_subagent_parent(%{buffer: buffer}, tool_use_id)
+       when is_list(buffer) and is_binary(tool_use_id) do
+    Enum.find_value(buffer, fn
       %{"type" => "assistant", "parent_tool_use_id" => parent, "message" => %{"content" => c}}
       when is_binary(parent) and is_list(c) ->
-        Enum.any?(c, &match?(%{"type" => "tool_use", "id" => ^tool_use_id}, &1))
+        if Enum.any?(c, &match?(%{"type" => "tool_use", "id" => ^tool_use_id}, &1)), do: parent
 
       _ ->
-        false
+        nil
     end)
   end
 
-  defp buffered_subagent_tool?(_wake, _tool_use_id), do: false
+  defp buffered_subagent_parent(_wake, _tool_use_id), do: nil
+
+  defp subagent_tool_origin(_state, tool_use_id) when not is_binary(tool_use_id), do: nil
+
+  defp subagent_tool_origin(state, tool_use_id) do
+    Enum.find_value(state.work, fn
+      {_, %{sub: %{} = sub} = work} ->
+        if is_map_key(Map.get(sub, :tools, %{}), tool_use_id) do
+          case work_origin(work) do
+            origin when is_binary(origin) -> {:ok, origin}
+            _ -> nil
+          end
+        end
+
+      _ ->
+        nil
+    end) ||
+      case buffered_subagent_parent(state.wake, tool_use_id) do
+        parent when is_binary(parent) ->
+          origin =
+            case running_subagent(state, parent) do
+              {_tool, work} -> work_origin(work)
+              nil -> nil
+            end || get_in(state.wake, [:origin_run_id]) || fallback_origin_run_id(state)
+
+          if is_binary(origin), do: {:ok, origin}
+
+        nil ->
+          nil
+      end
+  end
 
   defp subagent_block(sub, %{"type" => "text", "text" => text}, key),
     do: NativeSubagent.item(sub, key, "assistant_message", "completed", %{"text" => text})
@@ -4079,7 +4220,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     # kind, never a command.
     state =
       if (name == "Bash" and input["run_in_background"] == true) or name == "Monitor",
-        do: put_in(state.work[tool_id], %{sub: nil, item: nil, background: true}),
+        do:
+          put_in(state.work[tool_id], %{
+            sub: nil,
+            item: nil,
+            background: true,
+            origin_run_id: work_origin_run_id(state)
+          }),
         else: state
 
     {kind, fields} = tool_kind(name, input, block["presentation"])
@@ -4533,11 +4680,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp task_notification(task, state) do
     tool = state.tasks[task["task_id"]] || task["tool_use_id"]
     status = Map.get(@task_status, task["status"], "failed")
+    work = state.work[tool]
 
     state =
-      if state.work[tool],
+      if work,
         do: end_work(state, tool, status, task["summary"], summary: true),
         else: state
+
+    state =
+      if state.turn == nil do
+        case work_origin(work) do
+          origin when is_binary(origin) ->
+            Map.update(state, :wake_origins, [origin], &(&1 ++ [origin]))
+
+          _ ->
+            state
+        end
+      else
+        state
+      end
 
     %{
       state
@@ -4582,7 +4743,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
 
       background? and match?(%{kind: :command}, state.items[tool]) ->
-        work = %{sub: nil, item: nil, background: true}
+        work = %{sub: nil, item: nil, background: true, origin_run_id: work_origin_run_id(state)}
 
         %{
           state
@@ -4631,7 +4792,13 @@ defmodule HalC2.Claude.ThreadRuntime do
       })
 
     name_subagent(state, sub, task_id)
-    work = %{sub: sub, item: nil, background: task["is_backgrounded"] != false}
+
+    work = %{
+      sub: sub,
+      item: nil,
+      background: task["is_backgrounded"] != false,
+      origin_run_id: work_origin_run_id(state)
+    }
 
     %{
       state

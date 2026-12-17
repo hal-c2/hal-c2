@@ -608,6 +608,9 @@ defmodule HalC2.Flows.Nodes.Turn do
   @impl true
   def validate(config) do
     cond do
+      config["projectId"] != nil and not is_binary(config["projectId"]) ->
+        {:error, "projectId must be text."}
+
       config["statuses"] != nil and
           not (is_list(config["statuses"]) and Enum.all?(config["statuses"], &(&1 in @statuses))) ->
         {:error, "The statuses are completed, failed, interrupted and cancelled."}
@@ -738,6 +741,12 @@ defmodule HalC2.Flows.Nodes.Page do
   @impl true
   def validate(config) do
     cond do
+      config["spaceId"] != nil and not is_binary(config["spaceId"]) ->
+        {:error, "spaceId must be text."}
+
+      config["pageId"] != nil and not is_binary(config["pageId"]) ->
+        {:error, "pageId must be text."}
+
       config["events"] != nil and
           not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
         {:error, "The events are created, updated and deleted."}

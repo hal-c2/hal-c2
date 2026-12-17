@@ -53,9 +53,14 @@ defmodule HalC2.Orchestration do
   @organizing ~w(thread.settle thread.unsettle thread.snooze thread.unsnooze thread.pin
                  thread.unpin thread.pin.reorder thread.active.reorder thread.auto-settle.set)
 
+  # Server-only provenance keys set by flows, schedules, and provider wakes; clients cannot forge them.
+  @internal_command_fields ~w(flowId fromFlow originRunId scheduledTaskId)
+
   @doc "Handles one client RPC by method name; see `packages/contracts/src/orchestrationV2.ts`."
   @spec handle(String.t(), map) :: {:ok, term} | {:error, String.t() | map}
   def handle("orchestration.dispatchCommand", command) do
+    command = strip_internal_command_fields(command)
+
     result =
       HalC2.Traces.span(
         "orchestration.dispatchCommand",
@@ -98,7 +103,9 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  def handle("orchestration.launchThread", input), do: launch_thread(input)
+  def handle("orchestration.launchThread", input),
+    do: launch_thread(strip_internal_command_fields(input))
+
   def handle("orchestration.searchThreads", input), do: HalC2.Search.threads(input)
   def handle("orchestration.getWorkflowScript", input), do: HalC2.WorkflowScripts.read(input)
 
@@ -192,6 +199,20 @@ defmodule HalC2.Orchestration do
   The one list of the statuses that count, which `HalC2.Plugins.Host.run_active?/3` reads.
   """
   def run_under_way?(run), do: match?(%{"status" => status} when status in @active_statuses, run)
+
+  defp strip_internal_command_fields(%{} = payload) do
+    payload = Map.drop(payload, @internal_command_fields)
+
+    case payload do
+      %{"initialMessage" => %{} = message} ->
+        Map.put(payload, "initialMessage", Map.drop(message, @internal_command_fields))
+
+      _ ->
+        payload
+    end
+  end
+
+  defp strip_internal_command_fields(payload), do: payload
 
   defp turn_diff(thread_id, from, to, input) do
     state = HalC2.Streams.state(thread_id)
@@ -5599,7 +5620,7 @@ defmodule HalC2.Orchestration do
 
       # A deleted thread is gone for good; deleting it again changes nothing.
       %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
-        {[], {:ok, nil, %{}}}
+        {[], {:ok, nil, %{}, []}}
 
       %{"deletedAt" => deleted} when deleted != nil ->
         {[], {:error, "Thread #{thread_id} is deleted."}}

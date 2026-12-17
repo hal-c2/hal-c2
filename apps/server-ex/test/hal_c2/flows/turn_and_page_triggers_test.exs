@@ -817,7 +817,10 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
 
       {flow_c, _tc, _wc} =
-        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+        recording_flow("Flow C", "trigger.turn", %{
+          "ignoreFlowThreads" => false,
+          "statuses" => ["completed"]
+        })
 
       thread_id = "manual-resume-chain"
       first_run_id = "run-resume-0"
@@ -913,6 +916,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       wait_runs(flow_c, 1)
       assert state_value(flow_c, "last")["runId"] == final_run_id
+      assert state_value(flow_c, "last")["status"] == "completed"
       assert state_value(flow_c, "last")["originFlowId"] == flow_a
       assert state_value(flow_c, "last")["fromFlow"] == true
       Process.sleep(80)
@@ -927,7 +931,10 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
 
       {flow_c, _tc, _wc} =
-        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+        recording_flow("Flow C", "trigger.turn", %{
+          "ignoreFlowThreads" => false,
+          "statuses" => ["completed"]
+        })
 
       thread_id = "provider-wake-thread"
 
@@ -942,6 +949,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       :ok = TurnWriter.abandon(thread_id, "run-flow-1", "completed", nil)
       wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["runId"] == "run-flow-1"
+      assert state_value(flow_c, "last")["status"] == "completed"
 
       start_supervised!(HalC2.Orchestration.Wake)
 
@@ -996,6 +1005,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       wait_runs(flow_c, 2)
       assert state_value(flow_c, "last")["runId"] == wake_run["id"]
+      assert state_value(flow_c, "last")["status"] == "completed"
       assert state_value(flow_c, "last")["originFlowId"] == flow_a
       assert state_value(flow_c, "last")["fromFlow"] == true
       Process.sleep(80)
@@ -1011,7 +1021,11 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       :ok = TurnWriter.abandon(thread_id, "run-user-3", "completed", nil)
 
       wait_runs(flow_b, 1)
+      wait_runs(flow_c, 3)
+      assert state_value(flow_c, "last")["runId"] == "run-user-3"
+      assert state_value(flow_c, "last")["status"] == "completed"
       assert state_value(flow_b, "last")["runId"] == "run-user-3"
+      assert state_value(flow_b, "last")["status"] == "completed"
       assert state_value(flow_b, "last")["originFlowId"] == nil
       refute state_value(flow_b, "last")["fromFlow"] == true
     end
@@ -1126,6 +1140,14 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
       assert state_value(flow_id, "last")["status"] == "cancelled"
+
+      # Deleting the already-deleted thread again succeeds and emits no duplicate cancel event.
+      assert {:ok, %{"sequence" => _}} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-2",
+                 "threadId" => thread_id
+               })
 
       # A late TurnWriter.abandon for the already-cancelled run must not emit a second event.
       :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
@@ -1875,6 +1897,810 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  %{v: 3, turn: nil, last_run: "run-codex-1"},
                  nil
                )
+    end
+
+    test "Claude.ThreadRuntime.code_change/3 migrates v14 to v15 with wake_origins" do
+      assert {:ok, %{v: 15, wake_origins: []}} =
+               HalC2.Claude.ThreadRuntime.code_change(
+                 nil,
+                 %{v: 14, turn: nil, last_ids: %{run: "run-claude-1"}, requests: %{}},
+                 nil
+               )
+    end
+  end
+
+  describe "review hardening regressions" do
+    test "trigger.turn and trigger.page validate string filter config types" do
+      assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => nil})
+      assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => "proj-1"})
+      assert {:error, _} = HalC2.Flows.Nodes.Turn.validate(%{"projectId" => 123})
+      assert {:error, _} = HalC2.Flows.Nodes.Turn.validate(%{"projectId" => ["proj-1"]})
+
+      assert :ok == HalC2.Flows.Nodes.Page.validate(%{"spaceId" => nil, "pageId" => nil})
+      assert :ok == HalC2.Flows.Nodes.Page.validate(%{"spaceId" => "sp-1", "pageId" => "pg-1"})
+      assert {:error, _} = HalC2.Flows.Nodes.Page.validate(%{"spaceId" => 42})
+      assert {:error, _} = HalC2.Flows.Nodes.Page.validate(%{"pageId" => %{"id" => "pg-1"}})
+    end
+
+    test "turn_answer picks the final assistant message by stream creation order on same-millisecond timestamps" do
+      {flow_id, _t, _w} = recording_flow("Answer order", "trigger.turn", %{}, "text")
+
+      thread_id = "same-ms-answer-thread"
+      run_id = "run-same-ms"
+      same_ts = "2026-01-01T00:00:00.000Z"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-1", "title" => "Same MS"}}},
+          {"message", "msg-user-1",
+           %{
+             "s" => %{
+               "id" => "msg-user-1",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "Prompt",
+               "createdAt" => same_ts
+             }
+           }},
+          {"run", run_id,
+           %{
+             "s" => %{
+               "id" => run_id,
+               "threadId" => thread_id,
+               "ordinal" => 1,
+               "userMessageId" => "msg-user-1",
+               "status" => "completed"
+             }
+           }},
+          # First assistant message has lexically GREATER id ("msg-zzz"), same createdAt.
+          {"message", "msg-zzz",
+           %{
+             "s" => %{
+               "id" => "msg-zzz",
+               "threadId" => thread_id,
+               "runId" => run_id,
+               "role" => "assistant",
+               "text" => "Earlier draft",
+               "createdAt" => same_ts
+             }
+           }},
+          # Final assistant message created second, with lexically SMALLER id ("msg-aaa").
+          {"message", "msg-aaa",
+           %{
+             "s" => %{
+               "id" => "msg-aaa",
+               "threadId" => thread_id,
+               "runId" => run_id,
+               "role" => "assistant",
+               "text" => "True final answer",
+               "createdAt" => same_ts
+             }
+           }}
+        ])
+
+      Flows.turn_finished(thread_id, run_id, "completed")
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last") == "True final answer"
+    end
+
+    test "external orchestration.dispatchCommand strips internal flow provenance fields while keeping manualContinuationOfRunId" do
+      thread_id = "spoof-rpc-thread"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{
+             "s" => %{
+               "id" => thread_id,
+               "projectId" => "proj-spoof",
+               "title" => "Spoof check",
+               "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+             }
+           }},
+          {"message", "msg-unsent-1",
+           %{
+             "s" => %{
+               "id" => "msg-unsent-1",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "Original unsent prompt"
+             }
+           }},
+          {"run", "legit-prev-run",
+           %{
+             "s" => %{
+               "id" => "legit-prev-run",
+               "threadId" => thread_id,
+               "ordinal" => 1,
+               "userMessageId" => "msg-unsent-1",
+               "status" => "interrupted"
+             }
+           }}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.handle("orchestration.dispatchCommand", %{
+                 "type" => "message.dispatch",
+                 "commandId" => "cmd-spoof-1",
+                 "threadId" => thread_id,
+                 "messageId" => "msg-spoof-1",
+                 "text" => "User message with spoofed provenance",
+                 "flowId" => "forged-flow-id",
+                 "fromFlow" => true,
+                 "originRunId" => "forged-run-id",
+                 "scheduledTaskId" => "forged-task-id",
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      stream = Streams.state(thread_id)
+      msg = StreamState.fetch(stream, "message", "msg-spoof-1")
+      assert msg["text"] == "User message with spoofed provenance"
+      refute Map.has_key?(msg, "flowId")
+      refute Map.has_key?(msg, "fromFlow")
+      refute Map.has_key?(msg, "originRunId")
+      refute Map.has_key?(msg, "scheduledTaskId")
+
+      # manualContinuationOfRunId is a public client field and must remain intact while spoofed provenance is stripped.
+      assert {:ok, _} =
+               Orchestration.handle("orchestration.dispatchCommand", %{
+                 "type" => "message.dispatch",
+                 "commandId" => "cmd-spoof-resume",
+                 "threadId" => thread_id,
+                 "messageId" => "msg-spoof-resume",
+                 "text" => "",
+                 "flowId" => "forged-flow-id",
+                 "fromFlow" => true,
+                 "originRunId" => "forged-run-id",
+                 "scheduledTaskId" => "forged-task-id",
+                 "manualContinuationOfRunId" => "legit-prev-run",
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      stream = Streams.state(thread_id)
+      resumed_msg = StreamState.fetch(stream, "message", "msg-spoof-resume")
+      assert resumed_msg["text"] == "Original unsent prompt"
+      refute Map.has_key?(resumed_msg, "flowId")
+      refute Map.has_key?(resumed_msg, "fromFlow")
+      refute Map.has_key?(resumed_msg, "originRunId")
+      refute Map.has_key?(resumed_msg, "scheduledTaskId")
+
+      assert resumed_msg["notification"]["summary"] == "Resumed thread"
+
+      # thread.create and launchThread with spoofed nested initialMessage provenance fields also strip them.
+      assert {:ok, _} =
+               Orchestration.handle("orchestration.dispatchCommand", %{
+                 "type" => "thread.create",
+                 "commandId" => "cmd-spoof-create",
+                 "threadId" => "spoof-create-thread",
+                 "projectId" => "proj-spoof",
+                 "title" => "Spoof create",
+                 "flowId" => "forged-flow-id",
+                 "fromFlow" => true,
+                 "scheduledTaskId" => "forged-task-id",
+                 "initialMessage" => %{
+                   "messageId" => "msg-spoof-create",
+                   "text" => "Created with spoofed initialMessage",
+                   "flowId" => "forged-flow-id",
+                   "fromFlow" => true,
+                   "originRunId" => "forged-run-id",
+                   "scheduledTaskId" => "forged-task-id"
+                 },
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      created_thread =
+        StreamState.fetch(Streams.state("spoof-create-thread"), "thread", "spoof-create-thread")
+
+      assert is_map(created_thread)
+      refute Map.has_key?(created_thread, "flowId")
+      refute Map.has_key?(created_thread, "fromFlow")
+      refute Map.has_key?(created_thread, "scheduledTaskId")
+
+      assert {:ok, _} =
+               Orchestration.handle("orchestration.launchThread", %{
+                 "commandId" => "cmd-spoof-launch",
+                 "threadId" => "spoof-launch-thread",
+                 "projectId" => "proj-spoof",
+                 "title" => "Spoof launch",
+                 "flowId" => "forged-flow-id",
+                 "fromFlow" => true,
+                 "scheduledTaskId" => "forged-task-id",
+                 "initialMessage" => %{
+                   "messageId" => "msg-spoof-launch",
+                   "text" => "Launched with spoofed initialMessage",
+                   "flowId" => "forged-flow-id",
+                   "fromFlow" => true,
+                   "originRunId" => "forged-run-id",
+                   "scheduledTaskId" => "forged-task-id"
+                 },
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      launched_msg =
+        StreamState.fetch(Streams.state("spoof-launch-thread"), "message", "msg-spoof-launch")
+
+      assert launched_msg["text"] == "Launched with spoofed initialMessage"
+      refute Map.has_key?(launched_msg, "flowId")
+      refute Map.has_key?(launched_msg, "fromFlow")
+      refute Map.has_key?(launched_msg, "originRunId")
+      refute Map.has_key?(launched_msg, "scheduledTaskId")
+    end
+
+    test "prepared-run.fail transitions a preparing run to failed and emits to trigger.turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Prepared run fail", "trigger.turn", %{"statuses" => ["failed"]})
+
+      thread_id = "real-prepared-fail-thread"
+      run_id = "run-prepared-1"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{
+             "s" => %{
+               "id" => thread_id,
+               "projectId" => "proj-prep",
+               "title" => "Prepared thread",
+               "activeRunId" => run_id,
+               "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+             }
+           }},
+          {"message", "msg-prep-1",
+           %{
+             "s" => %{
+               "id" => "msg-prep-1",
+               "threadId" => thread_id,
+               "role" => "user",
+               "text" => "Prepare workspace"
+             }
+           }},
+          {"run", run_id,
+           %{
+             "s" => %{
+               "id" => run_id,
+               "threadId" => thread_id,
+               "ordinal" => 1,
+               "userMessageId" => "msg-prep-1",
+               "status" => "preparing"
+             }
+           }},
+          {"run-attempt", "attempt-prep-1",
+           %{
+             "s" => %{
+               "id" => "attempt-prep-1",
+               "threadId" => thread_id,
+               "runId" => run_id,
+               "status" => "preparing"
+             }
+           }},
+          {"node", "node-prep-1",
+           %{
+             "s" => %{
+               "id" => "node-prep-1",
+               "threadId" => thread_id,
+               "runId" => run_id,
+               "attemptId" => "attempt-prep-1",
+               "status" => "preparing"
+             }
+           }}
+        ])
+
+      assert {:ok, _} =
+               Orchestration.dispatch(%{
+                 "type" => "prepared-run.fail",
+                 "threadId" => thread_id,
+                 "runId" => run_id,
+                 "failure" => %{"message" => "Worktree setup failed"}
+               })
+
+      [_] = wait_runs(flow_id, 1)
+      event = state_value(flow_id, "last")
+      assert event["threadId"] == thread_id
+      assert event["runId"] == run_id
+      assert event["status"] == "failed"
+    end
+
+    test "Codex background command and subagent wakes keep their spawning flow run origin after a newer user turn" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Codex BG Origin Flow")
+      thread_id = "codex-bg-origin-thread"
+
+      seed_active_turn(thread_id, "run-flow-1",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_id}
+      )
+
+      seed_active_turn(thread_id, "run-user-2",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        thread_extra: %{
+          "activeRunId" => nil,
+          "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+        }
+      )
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"item", "item-cmd-1",
+           %{"s" => %{"id" => "item-cmd-1", "threadId" => thread_id, "kind" => "command"}}},
+          {"node", "node-cmd-1",
+           %{"s" => %{"id" => "node-cmd-1", "threadId" => thread_id, "status" => "running"}}}
+        ])
+
+      ensure_registry(HalC2.Codex.Registry)
+      pid = start_supervised!({HalC2.Codex.ThreadRuntime, thread_id})
+
+      # 1. Background command spawned by run-flow-1 completes AFTER run-user-2 ran (last_run: run-user-2).
+      :sys.replace_state(pid, fn st ->
+        Map.merge(st, %{
+          conn: :fake_conn,
+          turn: nil,
+          last_run: "run-user-2",
+          last_turn_status: "completed",
+          stopped: false,
+          background: %{
+            "cmd-1" => %{
+              item: %{id: "item-cmd-1", node: "node-cmd-1"},
+              process: nil,
+              origin_run_id: "run-flow-1"
+            }
+          }
+        })
+      end)
+
+      send(
+        pid,
+        {:json_rpc, :fake_conn,
+         {:notification, "item/completed",
+          %{"item" => %{"type" => "commandExecution", "id" => "cmd-1", "exitCode" => 0}}}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-1"))
+      end)
+
+      # 2. Subagent spawned by run-flow-1 finishes AFTER run-user-2 ran (last_run: run-user-2).
+      sub_handle =
+        HalC2.Orchestration.NativeSubagent.start(
+          %{
+            thread: thread_id,
+            run: "run-flow-1",
+            attempt: "att-1",
+            root_node: "node-1",
+            provider_thread: "pt-codex-1",
+            driver: HalC2.Codex
+          },
+          "sub-native-1",
+          %{"prompt" => "Run subagent work"}
+        )
+
+      :sys.replace_state(pid, fn st ->
+        Map.merge(st, %{
+          conn: :fake_conn,
+          turn: nil,
+          last_run: "run-user-2",
+          last_turn_status: "completed",
+          stopped: false,
+          subagents: %{
+            "sub-thread-1" => %{
+              sub: sub_handle,
+              done: false,
+              origin_run_id: "run-flow-1",
+              mcp_calls: %{}
+            }
+          }
+        })
+      end)
+
+      send(
+        pid,
+        {:json_rpc, :fake_conn,
+         {:notification, "item/completed",
+          %{
+            "item" => %{
+              "type" => "collabAgentToolCall",
+              "agentsStates" => %{
+                "sub-thread-1" => %{"status" => "completed", "message" => "Subagent done"}
+              }
+            }
+          }}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.count(&(&1["originRunId"] == "run-flow-1")) >= 2
+      end)
+    end
+
+    test "Claude background task wake keeps spawning flow run origin across task_notification and refused turns" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Claude BG Origin Flow")
+      thread_id = "claude-bg-origin-thread"
+
+      seed_active_turn(thread_id, "run-flow-c1",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_id}
+      )
+
+      seed_active_turn(thread_id, "run-user-c2",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        thread_extra: %{
+          "activeRunId" => nil,
+          "modelSelection" => %{"provider" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+        }
+      )
+
+      ensure_registry(HalC2.Claude.Registry)
+      pid = start_supervised!({HalC2.Claude.ThreadRuntime, thread_id})
+
+      # Background task from run-flow-c1 finishes via task_notification AFTER run-user-c2 ran;
+      # task_notification pops state.work before the follow-up wake message arrives.
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | session: :fake_session,
+            turn: nil,
+            last_ids: %{thread: thread_id, run: "run-user-c2", instance: "claudeAgent"},
+            last_run: "run-user-c2",
+            tasks: %{"task-bg-1" => "tool-bg-1"},
+            work: %{
+              "tool-bg-1" => %{
+                sub: nil,
+                item: nil,
+                background: true,
+                origin_run_id: "run-flow-c1"
+              }
+            }
+        }
+      end)
+
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message,
+          %{
+            "type" => "system",
+            "subtype" => "task_notification",
+            "task_id" => "task-bg-1",
+            "tool_use_id" => "tool-bg-1",
+            "status" => "completed",
+            "summary" => "Done"
+          }}}
+      )
+
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message,
+          %{
+            "type" => "assistant",
+            "message" => %{"content" => [%{"type" => "text", "text" => "Task finished"}]}
+          }}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-c1"))
+      end)
+
+      # Refused turn leaves last_run on the refused run while last_ids stays on run-flow-c1:
+      # fallback wake origin must use last_ids.run (run-flow-c1), NOT the refused run.
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | session: :fake_session,
+            turn: nil,
+            wake: nil,
+            notices: [],
+            wake_origins: [],
+            work: %{},
+            last_ids: %{thread: thread_id, run: "run-flow-c1", instance: "claudeAgent"},
+            last_run: "run-refused-c3"
+        }
+      end)
+
+      send(
+        pid,
+        {:claude, :fake_session,
+         {:message,
+          %{
+            "type" => "assistant",
+            "message" => %{
+              "content" => [%{"type" => "text", "text" => "Follow-up after refused"}]
+            }
+          }}}
+      )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.count(&(&1["originRunId"] == "run-flow-c1")) >= 2
+      end)
+    end
+
+    test "Pi preserves last_run_id on unstarted/failed turns and keeps wake origin on split redelivery" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Pi Origin Flow")
+      thread_id = "pi-origin-thread"
+
+      seed_active_turn(thread_id, "run-flow-p1",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_id}
+      )
+
+      seed_active_turn(thread_id, "run-ended-p2",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        thread_extra: %{
+          "activeRunId" => nil,
+          "modelSelection" => %{"provider" => "pi", "model" => "pi-model"}
+        }
+      )
+
+      ensure_registry(HalC2.Pi.Registry)
+      pid = start_supervised!({HalC2.Pi.ThreadRuntime, thread_id})
+
+      # Seed last_run_id to flow run-flow-p1 and an already-buffered wake originated by run-flow-p1.
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | conn: :fake_pi_conn,
+            turn: nil,
+            last_run_id: "run-flow-p1",
+            wake: %{
+              open: false,
+              buffer: [{"agent_start", %{}}, {"agent_settled", %{}}],
+              ids: ["wake-msg-1"],
+              origin_run_id: "run-flow-p1"
+            }
+        }
+      end)
+
+      # Start an already-completed wake turn (started/1 returns :ended):
+      # last_run_id must NOT be clobbered to run-ended-p2.
+      :ok =
+        GenServer.call(
+          pid,
+          {:start_turn,
+           %{
+             wake: true,
+             model: "pi-model",
+             ids: %{
+               driver: HalC2.Pi,
+               thread: thread_id,
+               run: "run-ended-p2",
+               attempt: "att-p2",
+               root_node: "node-p2",
+               message: "other-msg-id",
+               provider_thread: "pt-p2"
+             }
+           }}
+        )
+
+      state = :sys.get_state(pid)
+      assert state.last_run_id == "run-flow-p1"
+
+      # Simulate split wake redelivery via left_wake after last_run_id moved to run-ended-p2:
+      # the second half still carries origin_run_id: "run-flow-p1", so redelivery stamps run-flow-p1.
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | conn: :fake_pi_conn,
+            turn: nil,
+            last_run_id: "run-ended-p2",
+            wake: %{
+              open: false,
+              buffer: [
+                {"agent_settled", %{}},
+                {"agent_start", %{}},
+                :exited,
+                {"agent_start", %{}}
+              ],
+              ids: ["wake-msg-old"],
+              origin_run_id: "run-flow-p1"
+            }
+        }
+      end)
+
+      :ok =
+        GenServer.call(
+          pid,
+          {:start_turn,
+           %{
+             wake: true,
+             model: "pi-model",
+             ids: %{
+               driver: HalC2.Pi,
+               thread: thread_id,
+               run: "run-ended-p2",
+               attempt: "att-p2",
+               root_node: "node-p2",
+               message: "wake-msg-old",
+               provider_thread: "pt-p2"
+             }
+           }}
+        )
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-p1"))
+      end)
+
+      # Also verify a fresh unsolicited wake while last_run_id is run-flow-p1 stamps run-flow-p1.
+      :sys.replace_state(pid, fn st ->
+        %{st | conn: :fake_pi_conn, turn: nil, wake: nil, last_run_id: "run-flow-p1"}
+      end)
+
+      send(pid, {:json_rpc, :fake_pi_conn, {:notification, "agent_start", %{}}})
+
+      wait_until(fn ->
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-p1"))
+      end)
+    end
+
+    test "native Claude and Codex subagent MCP page writes inherit spawning flow run origin while parent runs another turn" do
+      {:ok, space} = Space.create("Subagent MCP Space")
+      {:ok, page} = Space.create_page(space["id"], "Subagent MCP Doc")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {watcher, _tw, _ww} =
+        recording_flow("Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {observer, _to, _wo} =
+        recording_flow("Observer", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      # 1. Claude native subagent spawned by flow_a writes while parent is actively running ordinary user turn.
+      claude_thread = "claude-subagent-mcp-thread"
+
+      seed_active_turn(claude_thread, "run-claude-flow",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      seed_active_turn(claude_thread, "run-claude-user",
+        run_extra: %{"ordinal" => 2, "status" => "running"}
+      )
+
+      ensure_registry(HalC2.Claude.Registry)
+      claude_pid = start_supervised!({HalC2.Claude.ThreadRuntime, claude_thread})
+
+      :sys.replace_state(claude_pid, fn st ->
+        %{
+          st
+          | turn: %{ids: %{run: "run-claude-user"}},
+            work: %{
+              "tool-agent-1" => %{
+                sub: %{run: "run-claude-flow", tools: %{"mcp-tu-1" => :tool}},
+                item: nil,
+                background: true,
+                origin_run_id: "run-claude-flow"
+              }
+            }
+        }
+      end)
+
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run(
+                 "hal_c2_page_block_insert",
+                 %{
+                   "spaceId" => space["id"],
+                   "pageId" => page["id"],
+                   "kind" => "paragraph",
+                   "text" => "Claude subagent write"
+                 },
+                 %{
+                   thread_id: claude_thread,
+                   row: %{"activeRunId" => "run-claude-user"},
+                   tool_use_id: "mcp-tu-1",
+                   tool_name: "hal_c2_page_block_insert",
+                   tool_arguments: %{}
+                 }
+               )
+
+      [_] = wait_runs(observer, 1)
+      assert state_value(observer, "last")["originFlowId"] == flow_a
+      assert state_value(observer, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(watcher) == []
+
+      # 2. Codex native subagent spawned by flow_a writes while parent is actively running ordinary user turn.
+      codex_thread = "codex-subagent-mcp-thread"
+
+      seed_active_turn(codex_thread, "run-codex-flow",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      seed_active_turn(codex_thread, "run-codex-user",
+        run_extra: %{"ordinal" => 2, "status" => "running"}
+      )
+
+      ensure_registry(HalC2.Codex.Registry)
+      codex_pid = start_supervised!({HalC2.Codex.ThreadRuntime, codex_thread})
+
+      codex_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Codex subagent write"
+      }
+
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: %{ids: %{run: "run-codex-user"}},
+          subagents: %{
+            "codex-sub-1" => %{
+              sub: %{run: "run-codex-flow"},
+              done: false,
+              origin_run_id: "run-codex-flow",
+              mcp_calls: %{
+                "call-1" => %{tool: "hal_c2_page_block_insert", arguments: codex_args}
+              }
+            }
+          }
+        })
+      end)
+
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run(
+                 "hal_c2_page_block_insert",
+                 codex_args,
+                 %{
+                   thread_id: codex_thread,
+                   row: %{"activeRunId" => "run-codex-user"},
+                   tool_use_id: nil,
+                   tool_name: "hal_c2_page_block_insert",
+                   tool_arguments: codex_args
+                 }
+               )
+
+      [_, _] = wait_runs(observer, 2)
+      assert state_value(observer, "last")["originFlowId"] == flow_a
+      assert state_value(observer, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(watcher) == []
+    end
+  end
+
+  defp ensure_registry(name) do
+    if Process.whereis(name) == nil do
+      start_supervised!({Registry, keys: :unique, name: name})
+    end
+  end
+
+  defp wait_until(pred, timeout_ms \\ 2_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    do_wait_until(pred, deadline)
+  end
+
+  defp do_wait_until(pred, deadline) do
+    if pred.() do
+      :ok
+    else
+      if System.monotonic_time(:millisecond) >= deadline do
+        flunk("condition not met before timeout")
+      else
+        Process.sleep(15)
+        do_wait_until(pred, deadline)
+      end
     end
   end
 end

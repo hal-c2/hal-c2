@@ -177,6 +177,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   def rollback(thread_id, plan),
     do: thread_id |> ensure() |> GenServer.call({:rollback, plan}, 60_000)
 
+  @doc false
+  @spec mcp_origin_run_id(String.t(), String.t() | nil, map | nil) ::
+          {:ok, String.t()} | {:candidates, [String.t()]} | :none
+  def mcp_origin_run_id(thread_id, tool_name, arguments) do
+    if Process.whereis(HalC2.Codex.Registry) do
+      case Registry.lookup(HalC2.Codex.Registry, thread_id) do
+        [{pid, _}] -> GenServer.call(pid, {:mcp_origin_run_id, tool_name, arguments}, 15_000)
+        [] -> :none
+      end
+    else
+      :none
+    end
+  catch
+    :exit, _ -> :none
+  end
+
   @doc """
   `provider.uploadFeedback`: sends Codex a bug report with its logs for this
   thread's provider thread. Needs the thread's session to be running.
@@ -574,6 +590,33 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The live connection and native thread an MCP app's requests go through.
   def handle_call(:mcp_session, _from, state),
     do: {:reply, {state.conn, state.native_thread_id, state.conn_instance}, state}
+
+  def handle_call({:mcp_origin_run_id, tool_name, arguments}, _from, state) do
+    active_subagents =
+      state
+      |> Map.get(:subagents, %{})
+      |> Map.values()
+      |> Enum.reject(& &1[:done])
+
+    reply =
+      find_subagent_mcp_origin(active_subagents, tool_name, arguments, true) ||
+        find_subagent_mcp_origin(active_subagents, tool_name, arguments, false) ||
+        case {state.turn, active_subagents} do
+          {nil, [_ | _]} ->
+            origins =
+              active_subagents
+              |> Enum.map(&subagent_origin_run_id/1)
+              |> Enum.filter(&is_binary/1)
+              |> Enum.uniq()
+
+            if origins == [], do: :none, else: {:candidates, origins}
+
+          _ ->
+            :none
+        end
+
+    {:reply, reply, state}
+  end
 
   def handle_call({:upload_feedback, reason}, _from, state) do
     params =
@@ -2451,19 +2494,29 @@ defmodule HalC2.Codex.ThreadRuntime do
                 )
           }
 
+        {"item/started", %{"item" => %{"type" => type, "id" => native} = item}}
+        when type in ["mcpToolCall", "dynamicToolCall"] ->
+          mcp_calls =
+            entry
+            |> Map.get(:mcp_calls, %{})
+            |> Map.put(native, %{tool: item["tool"], arguments: item["arguments"]})
+
+          Map.put(entry, :mcp_calls, mcp_calls)
+
         {"item/completed", %{"item" => %{"type" => type, "id" => native} = item}}
         when type in ["mcpToolCall", "dynamicToolCall"] ->
-          %{
-            entry
-            | sub:
-                HalC2.Orchestration.NativeSubagent.item(
-                  entry.sub,
-                  native,
-                  "dynamic_tool",
-                  if(item["status"] == "failed", do: "failed", else: "completed"),
-                  tool_fields(item)
-                )
-          }
+          entry
+          |> Map.put(:mcp_calls, Map.delete(Map.get(entry, :mcp_calls, %{}), native))
+          |> Map.put(
+            :sub,
+            HalC2.Orchestration.NativeSubagent.item(
+              entry.sub,
+              native,
+              "dynamic_tool",
+              if(item["status"] == "failed", do: "failed", else: "completed"),
+              tool_fields(item)
+            )
+          )
 
         # Its use of tools its child thread does not show, heard as the turn's are.
         {"item/completed", %{"item" => %{"type" => type} = item}}
@@ -3856,11 +3909,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The completed turn's commands still running move out of its items, so the turn's
   # end does not close them.
   defp to_background(state) do
+    origin_run_id = (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
+
     background =
       for {native, process} <- state.running,
           item = state.items[native],
           into: state.background,
-          do: {native, %{item: item, process: process}}
+          do: {native, %{item: item, process: process, origin_run_id: origin_run_id}}
 
     %{
       state
@@ -3871,16 +3926,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp background_done(state, native, item) do
-    {%{item: %{id: item_id, node: node_id}}, background} = Map.pop(state.background, native)
+    {%{item: %{id: item_id, node: node_id}} = entry, background} =
+      Map.pop(state.background, native)
+
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
     # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    wake(state, item)
+    wake(state, item, entry[:origin_run_id])
     %{state | background: background}
   end
 
   # A turn telling Codex that a command it left in the background ended
   # (apps/server CodexAdapterV2.ts).
-  defp wake(state, item) do
+  defp wake(state, item, origin_run_id) do
     code = item["exitCode"]
 
     HalC2.Orchestration.Wake.deliver(
@@ -3904,7 +3961,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         }
       },
       instance: state.conn_instance,
-      origin_run_id: (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
+      origin_run_id:
+        origin_run_id || (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
     )
   end
 
@@ -4269,7 +4327,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               if(item["reasoningEffort"] in [nil, ""], do: nil, else: item["reasoningEffort"])
           })
 
-        {thread, %{sub: sub, done: false}}
+        {thread, %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}}
       end
 
     Map.put(state, :subagents, subagents)
@@ -4308,10 +4366,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
               finished =
                 if status == "completed",
-                  do: [agent["message"] || entry[:final] | finished],
+                  do: [
+                    {agent["message"] || entry[:final], subagent_origin_run_id(entry)} | finished
+                  ],
                   else: finished
 
-              {Map.put(subagents, thread, %{entry | sub: sub, done: true}), finished}
+              ended_entry =
+                entry
+                |> Map.merge(%{sub: sub, done: true, mcp_calls: %{}})
+
+              {Map.put(subagents, thread, ended_entry), finished}
             end
           else
             _ -> {subagents, finished}
@@ -4319,6 +4383,32 @@ defmodule HalC2.Codex.ThreadRuntime do
       end
 
     %{state | subagents: subagents} |> wake_finished_subagents(finished)
+  end
+
+  defp subagent_origin_run_id(entry) do
+    entry[:origin_run_id] || get_in(entry, [:sub, :run])
+  end
+
+  defp find_subagent_mcp_origin(_subagents, tool_name, _arguments, _match_args?)
+       when not is_binary(tool_name),
+       do: nil
+
+  defp find_subagent_mcp_origin(subagents, tool_name, arguments, match_args?) do
+    Enum.find_value(subagents, fn entry ->
+      calls = Map.get(entry, :mcp_calls, %{})
+
+      matched? =
+        Enum.any?(Map.values(calls), fn call ->
+          call[:tool] == tool_name and (not match_args? or call[:arguments] == arguments)
+        end)
+
+      if matched? do
+        case subagent_origin_run_id(entry) do
+          origin when is_binary(origin) -> {:ok, origin}
+          _ -> nil
+        end
+      end
+    end)
   end
 
   # A subagent finishing after its parent's turn completed wakes the parent
@@ -4331,7 +4421,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp wake_finished_subagents(state, finished) do
     if state.turn == nil and Map.get(state, :last_turn_status) == "completed" and
          not Map.get(state, :stopped) and not native_subagent_thread?(state) do
-      for result <- finished do
+      for {result, origin_run_id} <- finished do
         text =
           if result in [nil, ""],
             do: "A subagent finished.",
@@ -4339,7 +4429,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
         HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
           instance: state.conn_instance,
-          origin_run_id: Map.get(state, :last_run)
+          origin_run_id: origin_run_id || Map.get(state, :last_run)
         )
       end
     end
