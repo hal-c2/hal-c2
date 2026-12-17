@@ -431,9 +431,14 @@ step('an MC running the plugin "issue-tracker" over GitHub issues', (ctx: Tracke
   });
 });
 
-step('the project "api" whose remote is "acme/api" on GitHub', (ctx: TrackerWorld) => {
-  expect(ctx.tracker).toBeDefined();
-});
+// The issue tracker's and the planner's backgrounds both name the project; their plugin steps
+// already seed it.
+step(
+  'the project "api" whose remote is "acme/api" on GitHub',
+  (ctx: TrackerWorld & { planner?: unknown }) => {
+    expect(ctx.tracker ?? ctx.planner).toBeDefined();
+  },
+);
 
 step('"issue-tracker" follows "acme/api"', (ctx: TrackerWorld) => {
   expect(ctx.tracker).toBeDefined();
