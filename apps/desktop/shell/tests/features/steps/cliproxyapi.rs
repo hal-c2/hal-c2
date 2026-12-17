@@ -73,8 +73,8 @@ fn status(mc: &mut FakeMc) -> Json {
         codex["message"] = json!(fake.codex_taken);
     }
     json!({"mode": fake.mode, "state": fake.state, "message": fake.message,
-           "pid": 4242, "restarts": 0, "output": [], "version": "8.0.79",
-           "pinned": "8.0.79", "latest": null,
+           "pid": 4242, "restarts": 0, "output": [], "version": "8.1.29",
+           "pinned": "8.1.29", "latest": null,
            "binary": "/data/cliproxyapi/bin/cli-proxy-api", "source": "download",
            "address": fake.address, "error": null,
            "instances": [instance("claude", "Claude via CLIProxyAPI"), codex]})
@@ -352,12 +352,12 @@ pub fn register(steps: &mut Steps) {
     );
 
     steps.step(
-        "the page shows the proxy running CLIProxyAPI 8.0.79",
+        "the page shows the proxy running CLIProxyAPI 8.1.29",
         |world, _, _| {
             wait_says(
                 world,
                 "cliproxyapiState",
-                "Running CLIProxyAPI 8.0.79 at http://127.0.0.1:8317",
+                "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317",
             )
         },
     );
@@ -453,6 +453,6 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the page asked the MC to retry", |world, _, _| {
         wait_asked(world, "retry")?;
-        wait_says(world, "cliproxyapiState", "Running CLIProxyAPI 8.0.79")
+        wait_says(world, "cliproxyapiState", "Running CLIProxyAPI 8.1.29")
     });
 }

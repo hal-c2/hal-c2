@@ -3,7 +3,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
   CLIProxyAPI's management API (`/v8/management`) and its GitHub release downloads
   (`/releases/<file>`), on a loopback port, for the CLIProxyAPI plugin's scenarios.
   `test/support/fake_cli_proxy_api.sh` stands in for the binary; this answers what the
-  plugin asks the proxy, in the shapes v8.0.79 gives (`internal/api/server_management_v8.go`).
+  plugin asks the proxy, in the shapes v8.1.29 gives (`internal/api/server_management_v8.go`).
 
   `start/0` returns `%{base, port, agent}`; `start/1` takes what starts its server from
   a child spec, for a caller with no ExUnit supervisor (a property case). The scenario
@@ -37,7 +37,7 @@ defmodule HalC2.Test.FakeCliProxyApi do
           keys: %{},
           access: [],
           version: 1,
-          latest: "8.0.79",
+          latest: "8.1.29",
           release: %{},
           refuse_keys: nil,
           no_usage: nil,

@@ -51,7 +51,7 @@
       "label": "cli-proxy-api binary",
       "type": "text",
       "default": "",
-      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI 8.0.79 for this machine from its GitHub release, checked against the release's checksums."
+      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI 8.1.29 for this machine from its GitHub release, checked against the release's checksums."
     },
     {
       "key": "port",

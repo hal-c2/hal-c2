@@ -9,7 +9,7 @@
 #   plugins/cliproxyapi/mc/usage.ex (usage summed per day, account and model)
 #   plugins/cliproxyapi/mc/requests.ex (sanitized recent requests and KPI summaries)
 #   plugins/cliproxyapi/ui/CliProxyApiPage.ljos (the page)
-#   CLIProxyAPI v8.0.79, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml
+#   CLIProxyAPI v8.1.29, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml
 #   docs/user/plugins.md (CLIProxyAPI)
 #
 # The MC scenarios run from apps/server-ex with
@@ -127,16 +127,16 @@ Feature: CLIProxyAPI
 
     @mc
     Scenario: The pinned release is downloaded, checked against its checksums and run
-      Given the CLIProxyAPI 8.0.79 release for this machine, with its checksums
+      Given the CLIProxyAPI 8.1.29 release for this machine, with its checksums
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
-      Then the proxy runs from "bin/8.0.79/cli-proxy-api" in the plugin's data folder
+      Then the proxy runs from "bin/8.1.29/cli-proxy-api" in the plugin's data folder
       And the page shows the proxy "running"
-      And the page shows the proxy running CLIProxyAPI 8.0.79
+      And the page shows the proxy running CLIProxyAPI 8.1.29
 
     @mc
     Scenario: A download that does not match the checksums is not installed
-      Given the CLIProxyAPI 8.0.79 release for this machine, with a checksum that does not match it
+      Given the CLIProxyAPI 8.1.29 release for this machine, with a checksum that does not match it
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
       Then the page shows the proxy "failed" saying "does not match the release's checksum"
@@ -145,14 +145,14 @@ Feature: CLIProxyAPI
 
     @mc
     Scenario: A newer release is announced, never installed
-      Given CLIProxyAPI 8.1.0 is released
+      Given CLIProxyAPI 8.2.0 is released
       And the CLIProxyAPI plugin runs the fake binary
-      Then the page offers CLIProxyAPI "8.1.0" as an update
+      Then the page offers CLIProxyAPI "8.2.0" as an update
       And the page shows the proxy running the binary it was set to, downloading nothing
 
     @mc
     Scenario: Switching to Connect while the release downloads connects at once
-      Given the CLIProxyAPI 8.0.79 release for this machine, with its checksums
+      Given the CLIProxyAPI 8.1.29 release for this machine, with its checksums
       And the fake CLIProxyAPI holds its release downloads
       And the CLIProxyAPI plugin is set to run without a binary
       When the user turns the CLIProxyAPI plugin on
@@ -300,6 +300,29 @@ Feature: CLIProxyAPI
       When the user pastes the address the browser ended on
       Then the page lists the "claude" account "user@example.com"
       And no sign-in is waiting
+
+    @mc
+    Scenario: Signing in to Claude finishes automatically when the browser redirects to localhost
+      Given the CLIProxyAPI plugin runs the fake binary
+      And the fake CLIProxyAPI hands out a localhost callback sign-in address
+      When the user signs in to "claude" from the page
+      Then the sign-in is listening for a localhost callback
+      When the browser opens the localhost callback with code "auto-code"
+      Then the browser receives a signed-in confirmation page
+      And the page lists the "claude" account "user@example.com"
+      And no sign-in is waiting
+      And the localhost callback port is free again
+
+    @mc
+    Scenario: Pasting the callback address still works as backup while listening on localhost
+      Given the CLIProxyAPI plugin runs the fake binary
+      And the fake CLIProxyAPI hands out a localhost callback sign-in address
+      When the user signs in to "claude" from the page
+      Then the sign-in is listening for a localhost callback
+      When the user pastes the address the browser ended on
+      Then the page lists the "claude" account "user@example.com"
+      And no sign-in is waiting
+      And the localhost callback port is free again
 
     @mc
     Scenario: A sign-in the provider refused says why
@@ -661,7 +684,7 @@ Feature: CLIProxyAPI
     @desktop @mobile @backlog-mobile
     Scenario: The page shows the proxy, its accounts, usage, keys and log
       Given the CLIProxyAPI page with the proxy running and the "claude" account "user@example.com"
-      Then the page shows the proxy running CLIProxyAPI 8.0.79
+      Then the page shows the proxy running CLIProxyAPI 8.1.29
       And the page lists the account "user@example.com"
       And the page shows usage for "user@example.com"
       And the page shows the "claude" key "sk-a…mnop"
