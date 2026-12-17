@@ -530,6 +530,285 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       wait_runs(flow_b, 2)
       assert state_value(flow_b, "last")["threadId"] == "cyclic-thread"
     end
+
+    test "preserves flow origin when the original prompt message has been demoted to cold storage" do
+      previous = Application.get_env(:hal_c2, :stream_hot_items)
+      Application.put_env(:hal_c2, :stream_hot_items, 2)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(:hal_c2, :stream_hot_items, previous),
+          else: Application.delete_env(:hal_c2, :stream_hot_items)
+      end)
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      # Seed an initial settled flow-started run whose user message has a runId so it can go cold.
+      {:ok, _} =
+        Streams.commit("cold-flow-parent", :thread, [
+          {"thread", "cold-flow-parent",
+           %{"s" => %{"id" => "cold-flow-parent", "projectId" => "proj-1", "title" => "Cold"}}},
+          {"run", "run-cold-0",
+           %{
+             "s" => %{
+               "id" => "run-cold-0",
+               "threadId" => "cold-flow-parent",
+               "ordinal" => 0,
+               "userMessageId" => "user-cold-0",
+               "status" => "completed",
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"message", "user-cold-0",
+           %{
+             "s" => %{
+               "id" => "user-cold-0",
+               "threadId" => "cold-flow-parent",
+               "runId" => "run-cold-0",
+               "role" => "user",
+               "text" => "Original flow prompt",
+               "flowId" => flow_a,
+               "createdAt" => "2026-01-01T00:00:00Z"
+             }
+           }},
+          {"turn-item", "cold-item-0",
+           %{
+             "s" => %{
+               "id" => "cold-item-0",
+               "threadId" => "cold-flow-parent",
+               "runId" => "run-cold-0",
+               "type" => "assistant_message",
+               "text" => "Initial answer"
+             }
+           }},
+          {"subagent", "cold-task-1",
+           %{
+             "s" => %{
+               "id" => "cold-task-1",
+               "threadId" => "cold-flow-parent",
+               "runId" => "run-cold-0",
+               "childThreadId" => "cold-flow-child",
+               "origin" => "app_owned",
+               "status" => "running"
+             }
+           }}
+        ])
+
+      # Push enough subsequent settled runs + turn items to demote run-cold-0 and user-cold-0 to SQLite cold rows.
+      for i <- 1..6 do
+        run_id = "run-cold-#{i}"
+
+        {:ok, _} =
+          Streams.commit("cold-flow-parent", :thread, [
+            {"run", run_id,
+             %{
+               "s" => %{
+                 "id" => run_id,
+                 "threadId" => "cold-flow-parent",
+                 "ordinal" => i,
+                 "userMessageId" => "user-cold-#{i}",
+                 "status" => "completed",
+                 "createdAt" => "2026-01-01T00:0#{i}:00Z"
+               }
+             }},
+            {"message", "user-cold-#{i}",
+             %{
+               "s" => %{
+                 "id" => "user-cold-#{i}",
+                 "threadId" => "cold-flow-parent",
+                 "runId" => run_id,
+                 "role" => "user",
+                 "text" => "Filler #{i}",
+                 "createdAt" => "2026-01-01T00:0#{i}:00Z"
+               }
+             }},
+            {"turn-item", "cold-item-#{i}-a",
+             %{
+               "s" => %{
+                 "id" => "cold-item-#{i}-a",
+                 "threadId" => "cold-flow-parent",
+                 "runId" => run_id,
+                 "type" => "assistant_message",
+                 "text" => "Reply #{i}a"
+               }
+             }},
+            {"turn-item", "cold-item-#{i}-b",
+             %{
+               "s" => %{
+                 "id" => "cold-item-#{i}-b",
+                 "threadId" => "cold-flow-parent",
+                 "runId" => run_id,
+                 "type" => "assistant_message",
+                 "text" => "Reply #{i}b"
+               }
+             }}
+          ])
+      end
+
+      parent_stream = Streams.state("cold-flow-parent")
+      assert parent_stream.floor != nil
+      assert StreamState.get(parent_stream, "message")["user-cold-0"] == nil
+      assert StreamState.fetch(parent_stream, "message", "user-cold-0")["flowId"] == flow_a
+
+      # 1. Continuation turn on the parent thread referencing cold run-cold-0 still resolves flow_a.
+      seed_active_turn("cold-flow-parent", "run-cold-wake",
+        user_message_id: "message:delegate-result:cold-task-1",
+        user_role: "system",
+        assistant_text: "Woke after cold demotion",
+        created_at: "2026-01-01T00:10:00Z",
+        run_extra: %{"ordinal" => 7},
+        user_extra: %{
+          "runId" => "run-cold-wake",
+          "delegatedCompletion" => %{
+            "parentRunId" => "run-cold-0",
+            "taskIds" => ["cold-task-1"]
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("cold-flow-parent", "run-cold-wake", "completed", nil)
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["runId"] == "run-cold-wake"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 2. Delegated child thread spawned by cold run-cold-0 also resolves flow_a through cold fetch.
+      seed_active_turn("cold-flow-child", "run-cold-child-1",
+        user_message_id: "message:delegate:cold-child-1",
+        assistant_text: "Child finished after parent went cold",
+        thread_extra: %{
+          "lineage" => %{
+            "parentThreadId" => "cold-flow-parent",
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => "cold-flow-parent"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("cold-flow-child", "run-cold-child-1", "completed", nil)
+
+      wait_runs(flow_c, 2)
+      assert state_value(flow_c, "last")["runId"] == "run-cold-child-1"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+    end
+
+    test "inherits flow origin across restart continuations and delegated task notification wakes" do
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      seed_active_turn("parent-cont-flow", "run-orig-1",
+        assistant_text: "Initial flow turn",
+        user_extra: %{"flowId" => flow_a},
+        subagents: [
+          %{
+            "id" => "task-held",
+            "threadId" => "parent-cont-flow",
+            "runId" => "run-orig-1",
+            "childThreadId" => "child-held",
+            "origin" => "app_owned",
+            "status" => "running"
+          },
+          %{
+            "id" => "task-resumed",
+            "threadId" => "parent-cont-flow",
+            "runId" => "run-missing",
+            "resumedRunId" => "run-restart-2",
+            "childThreadId" => "child-resumed",
+            "origin" => "app_owned",
+            "status" => "running"
+          }
+        ]
+      )
+
+      # 1. Restart continuation turn (message:restart-continuation:<parent_run_id>).
+      seed_active_turn("parent-cont-flow", "run-restart-2",
+        user_message_id: "message:restart-continuation:run-orig-1",
+        assistant_text: "Continued after restart",
+        created_at: "2026-01-01T00:01:00Z"
+      )
+
+      :ok = TurnWriter.abandon("parent-cont-flow", "run-restart-2", "completed", nil)
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["runId"] == "run-restart-2"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 2. Delegated held-queue notification wake (notification.source.kind == "delegated_task").
+      seed_active_turn("parent-cont-flow", "run-held-wake-3",
+        user_message_id: "message:delegate-held:task-held:1",
+        user_role: "system",
+        assistant_text: "Handled held queue",
+        created_at: "2026-01-01T00:02:00Z",
+        user_extra: %{
+          "notification" => %{
+            "source" => %{"kind" => "delegated_task", "taskIds" => ["task-held"]},
+            "outcome" => "updated",
+            "summary" => "Worker has a held queue"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("parent-cont-flow", "run-held-wake-3", "completed", nil)
+
+      wait_runs(flow_c, 2)
+      assert state_value(flow_c, "last")["runId"] == "run-held-wake-3"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 3. Delegated approval/question notification wake resolving via subagent resumedRunId -> restart continuation -> flow_a.
+      seed_active_turn("parent-cont-flow", "run-request-wake-4",
+        user_message_id: "message:delegate-request:task-resumed:req-1",
+        user_role: "system",
+        assistant_text: "Answered delegated question",
+        created_at: "2026-01-01T00:03:00Z",
+        user_extra: %{
+          "notification" => %{
+            "source" => %{
+              "kind" => "delegated_task",
+              "taskIds" => ["unknown-task", "task-resumed"]
+            },
+            "outcome" => "updated",
+            "summary" => "Worker asks a question"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("parent-cont-flow", "run-request-wake-4", "completed", nil)
+
+      wait_runs(flow_c, 3)
+      assert state_value(flow_c, "last")["runId"] == "run-request-wake-4"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+    end
   end
 
   describe "trigger.page" do

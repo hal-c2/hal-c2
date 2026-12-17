@@ -1022,7 +1022,7 @@ defmodule HalC2.Flows do
   defp within_thread_run_origin(_stream, _run, _seen, _depth), do: {nil, false}
 
   defp run_user_message(stream, %{"userMessageId" => id}) when is_binary(id),
-    do: StreamState.get(stream, "message")[id]
+    do: StreamState.fetch(stream, "message", id)
 
   defp run_user_message(_stream, _run), do: nil
 
@@ -1032,7 +1032,7 @@ defmodule HalC2.Flows do
   defp direct_run_origin(_run, _message), do: {nil, false}
 
   defp follow_continued_run(stream, run, message, seen, depth) do
-    case continued_run_id(run, message) do
+    case continued_run_id(stream, run, message) do
       parent_run_id when is_binary(parent_run_id) ->
         case StreamState.get(stream, "run")[parent_run_id] do
           %{} = parent_run -> within_thread_run_origin(stream, parent_run, seen, depth - 1)
@@ -1044,14 +1044,46 @@ defmodule HalC2.Flows do
     end
   end
 
-  defp continued_run_id(run, message) do
+  defp continued_run_id(stream, run, message) do
     message_map = if is_map(message), do: message, else: %{}
 
     get_in(message_map, ["delegatedCompletion", "parentRunId"]) ||
       run["usageLimitContinuationOfRunId"] ||
       message_map["usageLimitContinuationOfRunId"] ||
-      message_map["resumedRunId"]
+      message_map["resumedRunId"] ||
+      restart_continuation_run_id(run) ||
+      delegated_notification_run_id(stream, message_map)
   end
+
+  defp restart_continuation_run_id(%{"userMessageId" => "message:restart-continuation:" <> id})
+       when id != "",
+       do: id
+
+  defp restart_continuation_run_id(_run), do: nil
+
+  defp delegated_notification_run_id(stream, %{
+         "notification" => %{"source" => %{"kind" => "delegated_task", "taskIds" => task_ids}}
+       })
+       when is_list(task_ids) do
+    subagents = StreamState.get(stream, "subagent")
+    runs = StreamState.get(stream, "run")
+
+    Enum.find_value(task_ids, &subagent_run_id(subagents, runs, &1))
+  end
+
+  defp delegated_notification_run_id(_stream, _message), do: nil
+
+  defp subagent_run_id(subagents, runs, task_id) when is_binary(task_id) do
+    with %{} = sub <- subagents[task_id],
+         run_id when is_binary(run_id) <- sub["resumedRunId"] || sub["runId"],
+         %{} <- runs[run_id] do
+      run_id
+    else
+      _ -> nil
+    end
+  end
+
+  defp subagent_run_id(_subagents, _runs, _task_id), do: nil
 
   defp ancestor_flow_origin(_stream, _thread_id, _visited, depth) when depth <= 1,
     do: {nil, false}
