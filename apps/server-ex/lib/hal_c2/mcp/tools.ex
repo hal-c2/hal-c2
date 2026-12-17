@@ -1666,10 +1666,12 @@ defmodule HalC2.Mcp.Tools do
   defp owner_timeout(_name, _args, _caller), do: @owner_timeout
 
   defp on_mc(mc, module, fun, args, timeout) do
-    :erpc.call(String.to_atom(mc), module, fun, args, timeout)
+    :erpc.call(mc_node(mc), module, fun, args, timeout)
   catch
     :error, {:erpc, reason} -> owner_unreachable(reason)
   end
+
+  defp mc_node(mc), do: String.to_atom(mc)
 
   defp owner_unreachable(reason) do
     {:error, "thread_unreachable",
@@ -1723,7 +1725,7 @@ defmodule HalC2.Mcp.Tools do
     deadline = System.monotonic_time(:millisecond) + timeout
 
     req_id =
-      :erpc.send_request(String.to_atom(mc), __MODULE__, :run, [
+      :erpc.send_request(mc_node(mc), __MODULE__, :run, [
         "hal_c2_thread_wait",
         args,
         caller
