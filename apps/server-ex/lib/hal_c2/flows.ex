@@ -892,39 +892,97 @@ defmodule HalC2.Flows do
     |> Enum.uniq_by(fn {_, _, config} -> HalC2.Flows.Nodes.McpTool.name(config) end)
   end
 
+  # `HalC2.Pump` matches messages by tag, so a flow tool wait consumes
+  # `:hal_c2_flow_call` and `:DOWN` messages arriving in the waiting process's mailbox;
+  # callers (Bandit MCP connections and direct MCP callers) do not multiplex unrelated
+  # flow calls or monitors on it.
+  @flow_call_tags %{hal_c2_flow_call: true, DOWN: true}
+
   @doc """
   Runs the flow that offers the tool `name` with `arguments` and answers what its
   tool answer took, or nil when no flow that is on offers it.
   """
   def call_tool(name, arguments) do
-    case Enum.find(offered(), fn {_, _, config} ->
-           HalC2.Flows.Nodes.McpTool.name(config) == name
-         end) do
+    case find_tool(name) do
       nil ->
         nil
 
-      {flow_id, node_id, _} ->
-        fired =
-          Live.call(flow_id, %{
-            node_id: node_id,
-            payload: if(is_map(arguments), do: arguments, else: %{}),
-            key: "mcp:" <> HalC2.Environment.uuid4(),
-            summary: "An agent called #{name}",
-            coalesce: false
-          })
+      {flow_id, node_id} ->
+        flow_id
+        |> Live.call(tool_trigger(node_id, name, arguments))
+        |> format_tool_answer()
+    end
+  end
 
-        case fired do
-          {:ok, %{"status" => "completed"}, answer} ->
-            {:ok, %{"answer" => answer}}
+  @doc false
+  def begin_call_tool(name, arguments) do
+    case find_tool(name) do
+      nil ->
+        nil
 
-          {:ok, run, _} ->
-            {:error, "flow_failed", run["error"] || "The flow's run #{run["status"]}."}
+      {flow_id, node_id} ->
+        ref = make_ref()
 
-          {:error, %{"message" => message}} ->
-            {:error, "flow_failed", message}
+        case Live.begin_call(flow_id, tool_trigger(node_id, name, arguments), ref, self()) do
+          {:waiting, live_pid} ->
+            mon = Process.monitor(live_pid)
+            {:receive, @flow_call_tags, :infinity, %{ref: ref, mon: mon}}
+
+          {:error, _} = err ->
+            {:done, format_tool_answer(err)}
         end
     end
   end
+
+  @doc false
+  def step_call_tool(%{ref: ref, mon: mon}, {:message, {:hal_c2_flow_call, ref, fired}}) do
+    Process.demonitor(mon, [:flush])
+    {:done, format_tool_answer(fired)}
+  end
+
+  def step_call_tool(%{ref: ref, mon: mon}, {:message, {:DOWN, mon, :process, _pid, reason}}) do
+    receive do
+      {:hal_c2_flow_call, ^ref, fired} ->
+        {:done, format_tool_answer(fired)}
+    after
+      0 ->
+        {:done, {:error, "flow_failed", "The flow stopped during this run (#{inspect(reason)})."}}
+    end
+  end
+
+  def step_call_tool(%{ref: _, mon: _} = state, {:message, _other}),
+    do: {:receive, @flow_call_tags, :infinity, state}
+
+  defp find_tool(name) do
+    case Enum.find(offered(), fn {_, _, config} ->
+           HalC2.Flows.Nodes.McpTool.name(config) == name
+         end) do
+      {flow_id, node_id, _} -> {flow_id, node_id}
+      nil -> nil
+    end
+  end
+
+  defp tool_trigger(node_id, name, arguments) do
+    %{
+      node_id: node_id,
+      payload: if(is_map(arguments), do: arguments, else: %{}),
+      key: "mcp:" <> HalC2.Environment.uuid4(),
+      summary: "An agent called #{name}",
+      coalesce: false
+    }
+  end
+
+  defp format_tool_answer({:ok, %{"status" => "completed"}, answer}),
+    do: {:ok, %{"answer" => answer}}
+
+  defp format_tool_answer({:ok, run, _}),
+    do: {:error, "flow_failed", run["error"] || "The flow's run #{run["status"]}."}
+
+  defp format_tool_answer({:error, %{"message" => message}}),
+    do: {:error, "flow_failed", message}
+
+  defp format_tool_answer({:error, reason}),
+    do: {:error, "flow_failed", inspect(reason)}
 
   @doc """
   Fires a flow's schedule trigger from its timer record (`HalC2.ScheduledTasks`) and

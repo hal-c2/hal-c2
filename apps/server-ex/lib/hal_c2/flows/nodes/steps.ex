@@ -65,6 +65,11 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   object with those fields, and the node hands it on as `report`. An answer whose
   report lacks one is sent back into the same thread, saying what is missing, and the
   node waits on that turn, three times at most before it fails.
+
+  When `ctx.park` is given (`HalC2.Flows.Run`), the wait runs in the run's own process
+  without holding any stack frames: the run watches the thread, parks with an empty
+  stack, and wakes to advance the node (`ctx.pending`) once the turn ends or hits its
+  one-hour cap.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -112,11 +117,269 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   @impl true
   def run(inputs, config, ctx) do
-    case text(config, "projectId") do
-      nil -> {:error, "Choose the project the agent works in."}
-      project_id -> start(project_id, to_text(inputs["prompt"]), fields(config), ctx)
+    case {ctx[:pending], ctx[:park]} do
+      {%{} = state, _} ->
+        drive(state, ctx)
+
+      {nil, park} when is_function(park, 1) ->
+        case begin(inputs, config, ctx) do
+          {:wait, state} -> drive_wait(state, ctx)
+          done -> done
+        end
+
+      _ ->
+        case text(config, "projectId") do
+          nil -> {:error, "Choose the project the agent works in."}
+          project_id -> start(project_id, to_text(inputs["prompt"]), fields(config), ctx)
+        end
     end
   end
+
+  @doc false
+  # Starts a parkable agent run: records the thread on the node, launches it (trapping
+  # a cancel landing mid-launch so the turn is stopped right after it commits), watches
+  # the thread in the caller's process, and advances once to see if the turn already
+  # ended or must wait.
+  def begin(inputs, config, ctx) do
+    case text(config, "projectId") do
+      nil ->
+        {:error, "Choose the project the agent works in."}
+
+      project_id ->
+        prompt = to_text(inputs["prompt"])
+        fields = fields(config)
+        thread_id = HalC2.Environment.uuid4()
+        message_id = prompt_id(ctx.run_id, ctx.node_id)
+        deadline = now_ms() + cap()
+
+        ctx.thread.(thread_id)
+
+        launched =
+          guard_cancel(thread_id, message_id, fn ->
+            HalC2.Orchestration.launch_thread(%{
+              "threadId" => thread_id,
+              "projectId" => project_id,
+              "title" => String.slice(prompt, 0, 60),
+              "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}",
+              "createdBy" => "user",
+              "initialMessage" => %{
+                "messageId" => message_id,
+                "text" => ask(prompt, fields),
+                "attachments" => []
+              }
+            })
+          end)
+
+        case launched do
+          {:ok, _} ->
+            HalC2.Streams.watch(thread_id, self())
+            ctx.waiting.()
+
+            advance(
+              %{
+                thread_id: thread_id,
+                message_id: message_id,
+                fields: fields,
+                try: 1,
+                deadline: deadline
+              },
+              ctx
+            )
+
+          {:error, message} when is_binary(message) ->
+            ctx.thread.(nil)
+            {:error, message}
+
+          other ->
+            ctx.thread.(nil)
+            {:error, "The thread did not start: #{inspect(other)}"}
+        end
+    end
+  end
+
+  @doc false
+  # Checks a waiting agent's turn: answers `{:ok, outputs}` or `{:error, message}` once
+  # settled (unwatching the thread), dispatches a report retry if needed, or answers
+  # `{:wait, state}` while the turn is still going within its deadline.
+  def advance(state, ctx) do
+    stream = HalC2.Streams.state(state.thread_id)
+
+    case find_run(stream, state.message_id) do
+      %{"status" => "completed"} = run ->
+        finish_turn(state, answer(stream, run["id"]), ctx)
+
+      %{"status" => status} when status in @ended ->
+        unwatch(state.thread_id)
+        {:error, "The agent's turn ended #{status}."}
+
+      _ ->
+        if now_ms() >= state.deadline do
+          unwatch(state.thread_id)
+          stop_turn(state.thread_id, {ctx.run_id, ctx.node_id})
+          {:error, "The agent did not finish within an hour."}
+        else
+          {:wait, state}
+        end
+    end
+  end
+
+  @doc false
+  # Whether a parked wait's turn ended or hit its deadline, so `HalC2.Flows.Run.parked/3`
+  # wakes and walks on rather than hibernating again on every streaming token.
+  def ready?(%{thread_id: thread_id, message_id: message_id, deadline: deadline}) do
+    now_ms() >= deadline or
+      match?(
+        %{"status" => status} when status in @ended,
+        find_run(HalC2.Streams.state(thread_id), message_id)
+      )
+  end
+
+  @doc false
+  def unwatch(thread_id) do
+    HalC2.Streams.unsubscribe(thread_id, self())
+    drain_stream(thread_id)
+  end
+
+  defp drain_stream(thread_id) do
+    receive do
+      {:hal_c2_stream, ^thread_id, _} -> drain_stream(thread_id)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp drive(state, ctx) do
+    case advance(state, ctx) do
+      {:wait, next} -> drive_wait(next, ctx)
+      done -> done
+    end
+  end
+
+  defp drive_wait(state, ctx) do
+    case ctx.park.({:agent, state}) do
+      :wait_here ->
+        __MODULE__.wait_here(state)
+        drive(state, ctx)
+    end
+  end
+
+  @doc false
+  def wait_here(state) do
+    unless ready?(state) do
+      delay = min(max(state.deadline - now_ms(), 0), @recheck)
+      thread_id = state.thread_id
+
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> __MODULE__.wait_here(state)
+      after
+        delay -> __MODULE__.wait_here(state)
+      end
+    end
+  end
+
+  defp finish_turn(%{fields: []} = state, text, _ctx) do
+    unwatch(state.thread_id)
+    {:ok, %{"text" => text, "thread" => %{"threadId" => state.thread_id}, "report" => nil}}
+  end
+
+  defp finish_turn(state, text, ctx) do
+    report = report(text)
+
+    case lacks(report, state.fields) do
+      [] ->
+        unwatch(state.thread_id)
+        {:ok, %{"text" => text, "thread" => %{"threadId" => state.thread_id}, "report" => report}}
+
+      lacking when state.try > @tries ->
+        unwatch(state.thread_id)
+        {:error, "The agent's report still lacks #{quoted(lacking)}."}
+
+      lacking ->
+        if now_ms() >= state.deadline do
+          unwatch(state.thread_id)
+          stop_turn(state.thread_id, {ctx.run_id, ctx.node_id})
+          {:error, "The agent did not finish within an hour."}
+        else
+          message_id = "flow-report:#{ctx.run_id}:#{ctx.node_id}:#{state.try}"
+
+          sent =
+            guard_cancel(state.thread_id, message_id, fn ->
+              HalC2.Orchestration.dispatch(%{
+                "type" => "message.dispatch",
+                "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}:report:#{state.try}",
+                "threadId" => state.thread_id,
+                "messageId" => message_id,
+                "text" =>
+                  "Your report lacks #{quoted(lacking)}. Answer again with the whole report as one JSON object with the fields #{quoted(state.fields)}.",
+                "attachments" => [],
+                "createdBy" => "user",
+                "dispatchMode" => %{"type" => "queue_after_active"}
+              })
+            end)
+
+          case sent do
+            {:ok, _} ->
+              advance(%{state | message_id: message_id, try: state.try + 1}, ctx)
+
+            {:error, %{"message" => message}} ->
+              unwatch(state.thread_id)
+              {:error, message}
+
+            {:error, message} when is_binary(message) ->
+              unwatch(state.thread_id)
+              {:error, message}
+
+            other ->
+              unwatch(state.thread_id)
+              {:error, "The report did not go back to the agent: #{inspect(other)}"}
+          end
+        end
+    end
+  end
+
+  # Traps exit signals only for the short call that launches a thread or dispatches a
+  # report retry: if a cancel stops the run's process mid-call, the write finishes and
+  # this process stops the turn itself before dying with the cancel's signal (bypassing
+  # `Run.safely/1`'s catch).
+  @doc false
+  def guard_cancel(thread_id, message_id, fun) do
+    was_trapping = Process.flag(:trap_exit, true)
+
+    try do
+      res = fun.()
+      abort_if_cancelled(thread_id, message_id, match?({:ok, _}, res))
+      res
+    catch
+      kind, reason ->
+        # A turn may have committed before `fun.()` raised or exited, so stop it too
+        # when a cancel arrived while exits were trapped.
+        abort_if_cancelled(thread_id, message_id, true)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    after
+      Process.flag(:trap_exit, was_trapping)
+    end
+  end
+
+  defp abort_if_cancelled(thread_id, message_id, stop?) do
+    receive do
+      {:EXIT, _, reason} when reason != :normal ->
+        try do
+          if stop?, do: stop_turn(thread_id, message_id)
+        after
+          # `:kill` cannot be caught by `Run.safely/1` or `ForEach.safely_agent/1`, so
+          # a `:shutdown` cancel stops the run immediately instead of walking on.
+          Process.exit(self(), :kill)
+        end
+    after
+      0 -> :ok
+    end
+  end
+
+  defp find_run(state, message_id),
+    do: Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message_id))
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+  defp cap, do: Application.get_env(:hal_c2, :flow_agent_cap_ms, @cap)
 
   defp fields(config) do
     for field <- List.wrap(config["report"]),
@@ -131,10 +394,10 @@ defmodule HalC2.Flows.Nodes.AgentRun do
     thread_id = HalC2.Environment.uuid4()
     message_id = prompt_id(ctx.run_id, ctx.node_id)
 
-    # The wait runs in its own process, so the thread's stream messages never reach
-    # the run's mailbox, and the watch ends with it. The thread goes on the node before
-    # it starts, so a cancel landing as it starts finds it, and stops its turn; it
-    # comes off again when it did not start.
+    # Without `ctx.park` (direct calls in tests), the wait runs in its own process, so
+    # the thread's stream messages never reach the caller's mailbox, and the watch ends
+    # with it. The thread goes on the node before it starts, so a cancel landing as it
+    # starts finds it, and stops its turn; it comes off again when it did not start.
     #
     # A cancel stops the run's process, and with it this one; a turn this one had
     # already sent for but the thread had not yet started would then go on, as the
@@ -184,7 +447,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         end
       end)
 
-    case Task.yield(task, @cap) || Task.shutdown(task, :brutal_kill) do
+    case Task.yield(task, cap()) || Task.shutdown(task, :brutal_kill) do
       {:ok, {:ok, text, report}} ->
         {:ok, %{"text" => text, "thread" => %{"threadId" => thread_id}, "report" => report}}
 
@@ -395,15 +658,14 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # Waits for the turn `message_id` started to end, as the thread's stream, which the
   # caller watches, says. Each wait is bounded, so the loop looks again at least every
   # `recheck` ms, and calls in again by name to do so: a turn can run for an hour, and
-  # the waiting process moves to the module's newest code. (The run's process, waiting
-  # on this one in `start/3`, does not.) The wait as a whole ends from outside: `start/3`
-  # gives up at `@cap`, and a cancel stops `parent`, the run's process, whose exit this
-  # one traps: it takes its turn out of the queue or stops it by run id, and exits with
-  # it. A nil `parent` waits on the turn alone.
+  # the waiting process moves to the module's newest code. The wait as a whole ends from
+  # outside: `start/4` gives up at `@cap`, and a cancel stops `parent`, the run's
+  # process, whose exit this one traps: it takes its turn out of the queue or stops it
+  # by run id, and exits with it. A nil `parent` waits on the turn alone.
   def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
-    case Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message_id)) do
+    case find_run(state, message_id) do
       %{"status" => "completed"} = run ->
         {:ok, answer(state, run["id"])}
 
