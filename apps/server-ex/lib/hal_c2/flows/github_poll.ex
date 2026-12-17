@@ -79,6 +79,8 @@ defmodule HalC2.Flows.GitHubPoll do
 
   use GenServer
 
+  require Logger
+
   alias HalC2.Flows
   alias HalC2.Flows.{Coordinator, GitHubEvents, Live, Nodes}
   alias HalC2.{PullRequests, Store, Streams}
@@ -117,7 +119,12 @@ defmodule HalC2.Flows.GitHubPoll do
   """
   def leader(repo_key) when is_binary(repo_key) do
     local = if repo_key in armed_repositories(), do: [node()], else: []
-    peers = peer_repos(%{repo_key => true}) |> Map.get(repo_key, [])
+
+    peers =
+      peer_watches(%{repo_key => true})
+      |> Map.get(repo_key, [])
+      |> Enum.map(&elem(&1, 0))
+
     Coordinator.leader(repo_key, local ++ peers)
   end
 
@@ -129,6 +136,71 @@ defmodule HalC2.Flows.GitHubPoll do
       watchers() |> Map.keys()
     else
       []
+    end
+  end
+
+  @doc false
+  # Per-repository watch summary on this MC, read directly from `HalC2.Flows.Triggers`
+  # so concurrent peer polls never deadlock on this GenServer.
+  def armed_watch_info do
+    if Process.whereis(HalC2.Flows.Triggers) do
+      Map.new(watchers(), fn {key, %{watching: watching}} ->
+        floor =
+          watching
+          |> Enum.map(fn {_, _, _, {_, since, _}} -> GitHubEvents.unix(since) end)
+          |> Enum.min()
+
+        hears_labelled =
+          Enum.any?(watching, fn {_, _, config, _} ->
+            Nodes.GitHub.hears_kind?(config, "labelled")
+          end)
+
+        hears_comments =
+          Enum.any?(watching, fn {_, _, config, _} ->
+            Nodes.GitHub.hears_kind?(config, "commented")
+          end)
+
+        {key, %{floor: floor, hears_labelled: hears_labelled, hears_comments: hears_comments}}
+      end)
+    else
+      %{}
+    end
+  end
+
+  @doc false
+  # Delivers events polled by a repository's elected leader to matching flows armed on
+  # this MC. Shared-identity flows deduplicate via `Coordinator.claim/2`; distinct
+  # flows on this MC fire without extra GitHub API calls.
+  def deliver_peer_events(%{"key" => key} = repo, events) when is_list(events) do
+    if Application.get_env(:hal_c2, :auto_actions, true) and
+         Process.whereis(HalC2.Flows.Triggers) do
+      _ = wake()
+      listeners = (watchers()[key] || %{watching: []}).watching
+
+      Enum.reduce_while(events, :ok, fn event, :ok ->
+        hearing =
+          for {_, _, config, {_, since, _}} = entry <- listeners,
+              GitHubEvents.heard_since?(event, since),
+              Nodes.GitHub.hears_kind?(config, event["kind"]),
+              do: entry
+
+        case fire_all(repo, event, hearing) do
+          :ok -> {:cont, :ok}
+          failed -> {:halt, failed}
+        end
+      end)
+    else
+      :ok
+    end
+  end
+
+  @doc false
+  # Applies a watch cursor replicated from a repository's elected leader so failover
+  # resumes from the leader's position without replaying already-processed events.
+  def sync_watch(key, %{} = watch) when is_binary(key) do
+    case Process.whereis(__MODULE__) do
+      nil -> :ok
+      pid -> GenServer.cast(pid, {:sync_watch, key, watch})
     end
   end
 
@@ -161,6 +233,29 @@ defmodule HalC2.Flows.GitHubPoll do
   @impl true
   def handle_call(:poll_now, _from, state) do
     {:reply, :ok, poll(state, fn _key, _found -> true end)}
+  end
+
+  @impl true
+  def handle_cast({:sync_watch, key, %{} = watch}, state) do
+    if Map.has_key?(watchers(), key) and watch_not_older?(state.watches[key], watch) do
+      if state.watches[key] != watch do
+        Store.put_meta(@prefix <> key, JSON.encode!(watch))
+      end
+
+      errors = Map.delete(state.errors, key)
+
+      next = %{
+        state
+        | watches: Map.put(state.watches, key, watch),
+          etags: Map.delete(state.etags, key),
+          leading: MapSet.delete(state.leading, key),
+          errors: errors
+      }
+
+      {:noreply, if(errors != state.errors, do: show(next, %{}), else: next)}
+    else
+      {:noreply, state}
+    end
   end
 
   @impl true
@@ -221,14 +316,15 @@ defmodule HalC2.Flows.GitHubPoll do
     state = forget_unarmed(state)
     failed = wake()
     watching = watchers()
-    peers_by_repo = peer_repos(watching)
+    peers_by_repo = peer_watches(watching)
 
     {state, leading} =
       Enum.reduce(watching, {state, MapSet.new()}, fn {key, found}, {state, leading} ->
-        candidates = [node() | Map.get(peers_by_repo, key, [])]
+        repo_peers = Map.get(peers_by_repo, key, [])
+        candidates = [node() | Enum.map(repo_peers, &elem(&1, 0))]
 
         if Coordinator.leader?(key, candidates) do
-          {state, polled?} = poll_repo(state, key, found, due?)
+          {state, polled?} = poll_repo(state, key, found, repo_peers, due?)
 
           leading =
             if polled? or MapSet.member?(state.leading, key),
@@ -244,10 +340,10 @@ defmodule HalC2.Flows.GitHubPoll do
     show(%{state | leading: leading}, failed)
   end
 
-  defp poll_repo(state, key, found, due?) do
+  defp poll_repo(state, key, found, repo_peers, due?) do
     if due?.(key, found) do
       polled = Map.put(state.polled, key, System.monotonic_time(:millisecond))
-      {look(%{state | polled: polled}, key, found), true}
+      {look(%{state | polled: polled}, key, found, repo_peers), true}
     else
       {state, false}
     end
@@ -255,11 +351,11 @@ defmodule HalC2.Flows.GitHubPoll do
 
   defp refresh_leadership(state) do
     watching = watchers()
-    peers_by_repo = peer_repos(watching)
+    peers_by_repo = peer_watches(watching)
 
     {leading, errors} =
       Enum.reduce(watching, {state.leading, state.errors}, fn {key, _found}, {leading, errors} ->
-        candidates = [node() | Map.get(peers_by_repo, key, [])]
+        candidates = [node() | Enum.map(Map.get(peers_by_repo, key, []), &elem(&1, 0))]
 
         if Coordinator.leader?(key, candidates) do
           {leading, errors}
@@ -268,29 +364,57 @@ defmodule HalC2.Flows.GitHubPoll do
         end
       end)
 
-    %{state | leading: leading, errors: errors}
+    next = %{state | leading: leading, errors: errors}
+    if errors != state.errors, do: show(next, %{}), else: next
   end
 
-  # Connected peers that have each repository armed, keyed by repository key.
+  # Connected peers that have each repository armed, keyed by repository key,
+  # carrying each peer's earliest arm floor and event-kind interest.
   # Standalone MCs (`Node.list() == []`) or MCs with no armed GitHub triggers
   # skip all cluster traffic.
-  defp peer_repos(watching) when map_size(watching) == 0, do: %{}
+  defp peer_watches(watching) when map_size(watching) == 0, do: %{}
 
-  defp peer_repos(_watching) do
+  defp peer_watches(_watching) do
     case Node.list() do
       [] ->
         %{}
 
       peers ->
-        results = :erpc.multicall(peers, __MODULE__, :armed_repositories, [], @peer_timeout_ms)
+        results = :erpc.multicall(peers, __MODULE__, :armed_watch_info, [], @peer_timeout_ms)
 
-        for {peer, {:ok, keys}} <- Enum.zip(peers, results),
-            is_list(keys),
-            key <- keys,
-            reduce: %{} do
-          acc -> Map.update(acc, key, [peer], &[peer | &1])
-        end
+        Enum.zip(peers, results)
+        |> Enum.reduce(%{}, &collect_peer_watch/2)
     end
+  end
+
+  defp collect_peer_watch({peer, {:ok, %{} = info}}, acc) do
+    Enum.reduce(info, acc, fn {key, meta}, inner ->
+      Map.update(inner, key, [{peer, meta}], &[{peer, meta} | &1])
+    end)
+  end
+
+  defp collect_peer_watch({peer, {:error, {:exception, :undef, _}}}, acc) do
+    case :erpc.call(peer, __MODULE__, :armed_repositories, [], @peer_timeout_ms) do
+      keys when is_list(keys) ->
+        Enum.reduce(keys, acc, fn key, inner ->
+          Map.update(inner, key, [{peer, %{}}], &[{peer, %{}} | &1])
+        end)
+
+      _ ->
+        acc
+    end
+  catch
+    _, _ -> acc
+  end
+
+  defp collect_peer_watch(_other, acc), do: acc
+
+  defp watch_not_older?(nil, _incoming), do: true
+
+  defp watch_not_older?(current, incoming) do
+    Enum.all?(@feeds, fn feed ->
+      (get_in(incoming, [feed, "at"]) || 0) >= (get_in(current, [feed, "at"]) || 0)
+    end)
   end
 
   # A watch whose repository no arm names any more goes, with its cursor and
@@ -388,11 +512,13 @@ defmodule HalC2.Flows.GitHubPoll do
     state
   end
 
-  defp look(state, key, %{repo: repo, watching: watching}) do
-    floor =
-      watching
-      |> Enum.map(fn {_, _, _, {_, since, _}} -> GitHubEvents.unix(since) end)
-      |> Enum.min()
+  defp look(state, key, %{repo: repo, watching: watching}, repo_peers) do
+    local_floors = Enum.map(watching, fn {_, _, _, {_, since, _}} -> GitHubEvents.unix(since) end)
+    peer_floors = for {_peer, %{floor: f}} <- repo_peers, is_integer(f), do: f
+    floor = Enum.min(local_floors ++ peer_floors)
+    peer_nodes = Enum.map(repo_peers, &elem(&1, 0))
+    peer_hears_labelled? = Enum.any?(repo_peers, fn {_p, m} -> m[:hears_labelled] == true end)
+    peer_hears_comments? = Enum.any?(repo_peers, fn {_p, m} -> m[:hears_comments] == true end)
 
     repository = repo["owner"] <> "/" <> repo["name"]
 
@@ -401,7 +527,8 @@ defmodule HalC2.Flows.GitHubPoll do
          # Who listens now, not when the look began: a node armed while GitHub
          # answered hears from its own moment, and one disarmed hears nothing.
          listeners = (watchers()[key] || %{watching: []}).watching,
-         {labels, issues, missed} = labels(repo, repository, listeners, read["issues"]),
+         {labels, issues, missed} =
+           labels(repo, repository, listeners, read["issues"], peer_hears_labelled?),
          read = %{read | "issues" => issues},
          comments = read["comments"],
          events =
@@ -415,7 +542,9 @@ defmodule HalC2.Flows.GitHubPoll do
              labels,
              Enum.map(issues.rows, &item(&1, repository))
            ),
-         :ok <- deliver(repo, listeners, events) do
+         {:ok, enriched_events} <- deliver(repo, listeners, events, peer_hears_comments?) do
+      synced_peers = fan_out_events(peer_nodes, repo, enriched_events)
+
       errors =
         if missed, do: Map.put(state.errors, key, missed), else: Map.delete(state.errors, key)
 
@@ -425,6 +554,7 @@ defmodule HalC2.Flows.GitHubPoll do
         watch = Map.new(@feeds, &{&1, read[&1].next})
         etags = Map.new(@feeds, &{&1, read[&1].tag})
         if state.watches[key] != watch, do: Store.put_meta(@prefix <> key, JSON.encode!(watch))
+        replicate_watch(synced_peers, key, watch)
 
         %{
           state
@@ -439,6 +569,53 @@ defmodule HalC2.Flows.GitHubPoll do
       :rearmed -> state
       {:error, message} -> %{state | errors: Map.put(state.errors, key, message)}
     end
+  end
+
+  defp fan_out_events([], _repo, _events), do: []
+  defp fan_out_events(peers, _repo, []), do: peers
+
+  defp fan_out_events(peers, repo, events) do
+    results =
+      :erpc.multicall(peers, __MODULE__, :deliver_peer_events, [repo, events], @peer_timeout_ms)
+
+    Enum.zip(peers, results)
+    |> Enum.reduce([], fn
+      {peer, {:ok, :ok}}, acc ->
+        [peer | acc]
+
+      {_peer, {:error, {:erpc, :noconnection}}}, acc ->
+        acc
+
+      {peer, other}, acc ->
+        Logger.warning(
+          "Failed to fan out GitHub events for #{repo["key"]} to #{peer}: #{inspect(other)}"
+        )
+
+        acc
+    end)
+    |> Enum.reverse()
+  end
+
+  defp replicate_watch([], _key, _watch), do: :ok
+
+  defp replicate_watch(peers, key, watch) do
+    results = :erpc.multicall(peers, __MODULE__, :sync_watch, [key, watch], @peer_timeout_ms)
+
+    Enum.zip(peers, results)
+    |> Enum.each(fn
+      {_peer, {:ok, :ok}} ->
+        :ok
+
+      {_peer, {:error, {:erpc, :noconnection}}} ->
+        :ok
+
+      {peer, other} ->
+        Logger.warning(
+          "Failed to replicate GitHub watch cursor for #{key} to #{peer}: #{inspect(other)}"
+        )
+    end)
+
+    :ok
   end
 
   defp item(row, repository), do: GitHubEvents.item(row, repository)
@@ -474,23 +651,25 @@ defmodule HalC2.Flows.GitHubPoll do
   # Each event to each node armed before it whose settings hear it, until one is
   # not taken. A comment's item GitHub did not send with the look is asked for on
   # its own, once, and only when some node would hear the comment.
-  defp deliver(repo, listeners, events) do
-    Enum.reduce_while(events, {:ok, %{}}, fn event, {:ok, items} ->
+  defp deliver(repo, listeners, events, peer_hears_comments?) do
+    Enum.reduce_while(events, {:ok, %{}, []}, fn event, {:ok, items, enriched} ->
       hearing =
         for {_, _, config, {_, since, _}} = entry <- listeners,
             GitHubEvents.heard_since?(event, since),
             Nodes.GitHub.hears_kind?(config, event["kind"]),
             do: entry
 
-      with {:ok, event, items} <- whole(repo, event, hearing, items),
+      enrich? = hearing != [] or (peer_hears_comments? and event["kind"] == "commented")
+
+      with {:ok, event, items} <- whole(repo, event, enrich?, items),
            :ok <- fire_all(repo, event, hearing) do
-        {:cont, {:ok, items}}
+        {:cont, {:ok, items, [event | enriched]}}
       else
         failed -> {:halt, failed}
       end
     end)
     |> case do
-      {:ok, _items} -> :ok
+      {:ok, _items, enriched} -> {:ok, Enum.reverse(enriched)}
       failed -> failed
     end
   end
@@ -513,12 +692,12 @@ defmodule HalC2.Flows.GitHubPoll do
     end)
   end
 
-  defp whole(_repo, event, [], items), do: {:ok, event, items}
+  defp whole(_repo, event, false, items), do: {:ok, event, items}
 
   defp whole(_repo, %{"item" => %{"kind" => kind}} = event, _, items) when kind != nil,
     do: {:ok, event, items}
 
-  defp whole(repo, %{"number" => number} = event, _listeners, items) when is_integer(number) do
+  defp whole(repo, %{"number" => number} = event, true, items) when is_integer(number) do
     found =
       case items do
         %{^number => item} ->
@@ -771,10 +950,11 @@ defmodule HalC2.Flows.GitHubPoll do
   # moves on. A label put on and taken off in the second the look read its item
   # leaves the item as it was read, so the items new in the newest second a look read
   # are read once more by the next, for labels from that second.
-  defp labels(repo, repository, listeners, issues) do
-    if Enum.any?(listeners, fn {_, _, config, _} ->
-         Nodes.GitHub.hears_kind?(config, "labelled")
-       end) do
+  defp labels(repo, repository, listeners, issues, peer_hears_labelled?) do
+    if peer_hears_labelled? or
+         Enum.any?(listeners, fn {_, _, config, _} ->
+           Nodes.GitHub.hears_kind?(config, "labelled")
+         end) do
       pending = issues.feed.feed["pending"] || []
       waiting = MapSet.new(pending, &hd/1)
       new = issues.new |> Enum.map(& &1["number"]) |> Enum.uniq() |> Enum.reject(&(&1 in waiting))

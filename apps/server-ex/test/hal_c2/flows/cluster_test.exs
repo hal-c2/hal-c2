@@ -308,11 +308,12 @@ defmodule HalC2.Flows.ClusterTest do
     end
   end
 
-  describe "cluster-wide HalC2.Flows.GitHubPoll leader election and failover" do
-    test "elects one MC per repository and fails over automatically on leader disconnect", %{
-      peer: peer,
-      b: b
-    } do
+  describe "cluster-wide HalC2.Flows.GitHubPoll leader election, fan-out, and failover" do
+    test "polls once per repo, fans out to distinct peer flows, dedupes shared flows, and replicates cursors across failover",
+         %{
+           peer: peer,
+           b: b
+         } do
       # Pick two repositories: one where peer `b` is elected leader and one where `node()` is.
       peer_repo_name = find_repo_for_leader(b, [node(), b])
       local_repo_name = find_repo_for_leader(node(), [node(), b])
@@ -324,44 +325,47 @@ defmodule HalC2.Flows.ClusterTest do
 
       issue_at = DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
 
-      issues_by_repo = %{
-        peer_key => [
-          %{
-            "number" => 101,
-            "title" => "Peer repo issue",
-            "state" => "open",
-            "created_at" => issue_at,
-            "updated_at" => issue_at,
-            "user" => %{"login" => "alice"},
-            "labels" => [],
-            "html_url" => "https://github.com/#{peer_repo}/issues/101"
-          }
-        ],
-        local_key => [
-          %{
-            "number" => 202,
-            "title" => "Local repo issue",
-            "state" => "open",
-            "created_at" => issue_at,
-            "updated_at" => issue_at,
-            "user" => %{"login" => "bob"},
-            "labels" => [],
-            "html_url" => "https://github.com/#{local_repo}/issues/202"
-          }
-        ]
+      peer_issue_101 = %{
+        "number" => 101,
+        "title" => "Peer repo issue",
+        "state" => "open",
+        "created_at" => issue_at,
+        "updated_at" => issue_at,
+        "user" => %{"login" => "alice"},
+        "labels" => [],
+        "html_url" => "https://github.com/#{peer_repo}/issues/101"
       }
 
+      local_issue_202 = %{
+        "number" => 202,
+        "title" => "Local repo issue",
+        "state" => "open",
+        "created_at" => issue_at,
+        "updated_at" => issue_at,
+        "user" => %{"login" => "bob"},
+        "labels" => [],
+        "html_url" => "https://github.com/#{local_repo}/issues/202"
+      }
+
+      {:ok, issues_agent} =
+        Agent.start_link(fn ->
+          %{
+            peer_key => [peer_issue_101],
+            local_key => [local_issue_202]
+          }
+        end)
+
       parent = self()
-      :ok = FlowClusterHelper.install_fake_github(parent, @joined, issues_by_repo)
+      :ok = FlowClusterHelper.install_fake_github(parent, @joined, issues_agent)
 
       :ok =
         :erpc.call(b, FlowClusterHelper, :install_fake_github, [
           parent,
           @joined,
-          issues_by_repo
+          issues_agent
         ])
 
-      # Arm both repos on BOTH MCs.
+      # Distinct flows on both MCs watching both repos.
       local_flow_for_peer_repo = FlowClusterHelper.arm_github_flow("Local peer-repo", peer_repo)
       local_flow_for_local_repo = FlowClusterHelper.arm_github_flow("Local own-repo", local_repo)
 
@@ -370,6 +374,24 @@ defmodule HalC2.Flows.ClusterTest do
 
       peer_flow_for_local_repo =
         :erpc.call(b, FlowClusterHelper, :arm_github_flow, ["Peer local-repo", local_repo])
+
+      # Shared-identity flow (same flow_id + node_id on both MCs) watching `peer_repo`.
+      shared_flow_id = "shared-gh-#{System.unique_integer([:positive])}"
+      shared_node_id = "shared-trig-1"
+
+      FlowClusterHelper.arm_shared_github_flow(
+        shared_flow_id,
+        shared_node_id,
+        "Shared peer-repo",
+        peer_repo
+      )
+
+      :erpc.call(b, FlowClusterHelper, :arm_shared_github_flow, [
+        shared_flow_id,
+        shared_node_id,
+        "Shared peer-repo",
+        peer_repo
+      ])
 
       # Both MCs agree on deterministic leadership.
       assert GitHubPoll.leader(peer_key) == b
@@ -391,29 +413,259 @@ defmodule HalC2.Flows.ClusterTest do
       assert Enum.any?(polls, fn {n, key, _} -> n == node() and key == local_key end)
       refute Enum.any?(polls, fn {n, key, _} -> n == b and key == local_key end)
 
-      # Each leader fired its own flow run; the non-leader did not.
+      # All distinct flows on BOTH leader and non-leader MCs fired via fan-out (no starvation).
       wait_until(fn ->
         length(FlowClusterHelper.runs(local_flow_for_local_repo)) == 1 and
-          length(:erpc.call(b, FlowClusterHelper, :runs, [peer_flow_for_peer_repo])) == 1
+          length(FlowClusterHelper.runs(local_flow_for_peer_repo)) == 1 and
+          length(:erpc.call(b, FlowClusterHelper, :runs, [peer_flow_for_peer_repo])) == 1 and
+          length(:erpc.call(b, FlowClusterHelper, :runs, [peer_flow_for_local_repo])) == 1
       end)
 
-      assert FlowClusterHelper.runs(local_flow_for_peer_repo) == []
-      assert :erpc.call(b, FlowClusterHelper, :runs, [peer_flow_for_local_repo]) == []
+      # Shared-identity flow fired exactly ONCE across the cluster (on peer `b` leader only).
+      wait_until(fn ->
+        length(:erpc.call(b, FlowClusterHelper, :runs, [shared_flow_id])) == 1
+      end)
+
+      assert FlowClusterHelper.runs(shared_flow_id) == []
 
       # Disconnect peer `b`: local MC must automatically take over `peer_key` on `:nodedown`
-      # WITHOUT calling `poll_now/0`, and must NOT needlessly re-poll `local_key`.
+      # WITHOUT calling `poll_now/0`, resume from the replicated cursor, and NOT replay #101.
       :peer.stop(peer)
 
       local_node = node()
       assert_receive {:github_poll, ^local_node, ^peer_key, _endpoint}, 5_000
       assert GitHubPoll.leader(peer_key) == local_node
 
-      wait_until(fn ->
-        length(FlowClusterHelper.runs(local_flow_for_peer_repo)) == 1
-      end)
-
+      # Drain failover poll and ensure GitHubPoll finished processing failover.
       failover_polls = drain_polls([])
       refute Enum.any?(failover_polls, fn {_n, key, _} -> key == local_key end)
+      _ = :sys.get_state(GitHubPoll)
+
+      # Issue #101 was NOT replayed after failover on either distinct or shared flow!
+      assert length(FlowClusterHelper.runs(local_flow_for_peer_repo)) == 1
+      assert FlowClusterHelper.runs(shared_flow_id) == []
+
+      # Now open a brand-new issue #102 after failover: local MC (the new leader) must fire it!
+      issue_102_at = DateTime.from_unix!(@joined + 120) |> DateTime.to_iso8601()
+
+      peer_issue_102 = %{
+        "number" => 102,
+        "title" => "Post-failover issue",
+        "state" => "open",
+        "created_at" => issue_102_at,
+        "updated_at" => issue_102_at,
+        "user" => %{"login" => "carol"},
+        "labels" => [],
+        "html_url" => "https://github.com/#{peer_repo}/issues/102"
+      }
+
+      Agent.update(issues_agent, fn map ->
+        Map.put(map, peer_key, [peer_issue_101, peer_issue_102])
+      end)
+
+      :ok = GitHubPoll.poll_now()
+
+      wait_until(fn ->
+        length(FlowClusterHelper.runs(local_flow_for_peer_repo)) == 2 and
+          length(FlowClusterHelper.runs(shared_flow_id)) == 1
+      end)
+    end
+
+    test "leader fetches label events when only a non-leader peer listens for labelled", %{b: b} do
+      peer_repo_name = find_repo_for_leader(b, [node(), b])
+      peer_repo = "acme/#{peer_repo_name}"
+      peer_key = "github.com/#{peer_repo}"
+
+      issue_at = DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
+
+      issues_by_repo = %{
+        peer_key => [
+          %{
+            "number" => 301,
+            "title" => "Labelled issue",
+            "state" => "open",
+            "created_at" => issue_at,
+            "updated_at" => issue_at,
+            "user" => %{"login" => "alice"},
+            "labels" => [%{"name" => "bug"}],
+            "html_url" => "https://github.com/#{peer_repo}/issues/301"
+          }
+        ]
+      }
+
+      events_by_issue = %{
+        {peer_key, 301} => [
+          %{
+            "id" => 9001,
+            "event" => "labeled",
+            "created_at" => issue_at,
+            "label" => %{"name" => "bug"}
+          }
+        ]
+      }
+
+      parent = self()
+
+      :ok =
+        FlowClusterHelper.install_fake_github(parent, @joined, issues_by_repo,
+          events_by_issue: events_by_issue
+        )
+
+      :ok =
+        :erpc.call(b, FlowClusterHelper, :install_fake_github, [
+          parent,
+          @joined,
+          issues_by_repo,
+          [events_by_issue: events_by_issue]
+        ])
+
+      # Peer leader only listens to "opened"; non-leader local MC listens to "labelled".
+      _peer_opened =
+        :erpc.call(b, FlowClusterHelper, :arm_github_flow, ["Peer opened", peer_repo, ["opened"]])
+
+      local_labelled =
+        FlowClusterHelper.arm_github_flow("Local labelled", peer_repo, ["labelled"])
+
+      :ok = :erpc.call(b, FlowClusterHelper, :github_poll_now, [])
+
+      wait_until(fn ->
+        length(FlowClusterHelper.runs(local_labelled)) == 1
+      end)
+
+      polls = drain_polls([])
+
+      assert Enum.any?(polls, fn {n, key, ep} ->
+               n == b and key == peer_key and ep =~ "/events?"
+             end)
+
+      refute Enum.any?(polls, fn {n, key, _} -> n == node() and key == peer_key end)
+    end
+
+    test "clears triggerError immediately when leadership is ceded on :nodeup", %{b: b} do
+      peer_repo_name = find_repo_for_leader(b, [node(), b])
+      peer_repo = "acme/#{peer_repo_name}"
+      peer_key = "github.com/#{peer_repo}"
+
+      parent = self()
+
+      :ok =
+        FlowClusterHelper.install_fake_github(parent, @joined, %{}, error: "GitHub is down")
+
+      :ok = :erpc.call(b, FlowClusterHelper, :install_fake_github, [parent, @joined, %{}])
+
+      # Initially only local MC watches `peer_repo`, so local MC is leader and records an error.
+      local_flow = FlowClusterHelper.arm_github_flow("Local error flow", peer_repo)
+      assert GitHubPoll.leader(peer_key) == node()
+
+      :ok = GitHubPoll.poll_now()
+      assert FlowClusterHelper.flow_trigger_error(local_flow) =~ "GitHub is down"
+
+      # Peer `b` now arms `peer_repo` and takes leadership. When `:nodeup` triggers
+      # `refresh_leadership/1`, local MC must clear `triggerError` immediately without polling.
+      _peer_flow =
+        :erpc.call(b, FlowClusterHelper, :arm_github_flow, ["Peer takes over", peer_repo])
+
+      assert GitHubPoll.leader(peer_key) == b
+
+      send(Process.whereis(GitHubPoll), {:nodeup, b})
+      _ = :sys.get_state(GitHubPoll)
+
+      assert FlowClusterHelper.flow_trigger_error(local_flow) == nil
+    end
+  end
+
+  describe "cluster-wide HalC2.Flows.scheduled/2 deduplication" do
+    test "deduplicates the same scheduled slot across MCs even with different local fire_key timestamps",
+         %{b: b} do
+      flow_id = "shared-sched-#{System.unique_integer([:positive])}"
+      node_id = "sched-node-1"
+
+      FlowClusterHelper.arm_schedule_flow(flow_id, node_id, "Shared schedule")
+      :erpc.call(b, FlowClusterHelper, :arm_schedule_flow, [flow_id, node_id, "Shared schedule"])
+
+      slot = "2026-12-17T09:00:00.000Z"
+
+      task_a = %{
+        "id" => "task-1",
+        "flow" => %{"flowId" => flow_id, "nodeId" => node_id},
+        "schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:00", "weekdays" => []},
+        "nextRunAt" => slot
+      }
+
+      # Equivalent slot formatted with timezone offset + different local firing ms in fire_key.
+      task_b = Map.put(task_a, "nextRunAt", "2026-12-17T10:00:00+01:00")
+
+      fire_key_a = "task-1:1765962000012:scheduled"
+      fire_key_b = "task-1:1765962000089:scheduled"
+
+      local_task = Task.async(fn -> FlowClusterHelper.fire_scheduled(task_a, fire_key_a) end)
+
+      remote_task =
+        Task.async(fn ->
+          :erpc.call(b, FlowClusterHelper, :fire_scheduled, [task_b, fire_key_b])
+        end)
+
+      assert {:ok, ^flow_id} = Task.await(local_task, 15_000)
+      assert {:ok, ^flow_id} = Task.await(remote_task, 15_000)
+
+      local_runs = FlowClusterHelper.runs(flow_id)
+      peer_runs = :erpc.call(b, FlowClusterHelper, :runs, [flow_id])
+
+      assert length(local_runs) + length(peer_runs) == 1
+    end
+
+    test "deduplicates webhook runs only when an external webhookKey is present", %{b: b} do
+      flow_id = "shared-hook-#{System.unique_integer([:positive])}"
+      node_id = "hook-node-1"
+
+      FlowClusterHelper.arm_schedule_flow(flow_id, node_id, "Shared webhook")
+      :erpc.call(b, FlowClusterHelper, :arm_schedule_flow, [flow_id, node_id, "Shared webhook"])
+
+      # 1. With an external webhookKey, only one MC executes the flow.
+      deduped_task = %{
+        "id" => "hook-1",
+        "flow" => %{"flowId" => flow_id, "nodeId" => node_id},
+        "schedule" => %{"type" => "webhook"},
+        "webhookPrompt" => "Deploy build 42",
+        "webhookKey" => "ext-delivery-42"
+      }
+
+      local_t =
+        Task.async(fn ->
+          FlowClusterHelper.fire_scheduled(deduped_task, "hook-1:1001:webhook:local-uuid-a")
+        end)
+
+      remote_t =
+        Task.async(fn ->
+          :erpc.call(b, FlowClusterHelper, :fire_scheduled, [
+            deduped_task,
+            "hook-1:1002:webhook:local-uuid-b"
+          ])
+        end)
+
+      assert {:ok, ^flow_id} = Task.await(local_t, 15_000)
+      assert {:ok, ^flow_id} = Task.await(remote_t, 15_000)
+
+      assert length(FlowClusterHelper.runs(flow_id)) +
+               length(:erpc.call(b, FlowClusterHelper, :runs, [flow_id])) == 1
+
+      # 2. Without an external webhookKey (local UUID delivery only), cluster claiming is skipped.
+      local_only_task = Map.delete(deduped_task, "webhookKey")
+
+      assert {:ok, ^flow_id} =
+               FlowClusterHelper.fire_scheduled(
+                 local_only_task,
+                 "hook-1:2001:webhook:local-uuid-c"
+               )
+
+      assert {:ok, ^flow_id} =
+               :erpc.call(b, FlowClusterHelper, :fire_scheduled, [
+                 local_only_task,
+                 "hook-1:2002:webhook:local-uuid-d"
+               ])
+
+      assert length(FlowClusterHelper.runs(flow_id)) +
+               length(:erpc.call(b, FlowClusterHelper, :runs, [flow_id])) == 3
     end
   end
 

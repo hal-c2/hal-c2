@@ -25,6 +25,8 @@ defmodule HalC2.Flows do
   }
 
   alias HalC2.Orchestration.Entities
+  require Logger
+
   alias HalC2.{Patch, StreamState, Streams}
 
   @index "flows"
@@ -897,31 +899,57 @@ defmodule HalC2.Flows do
 
   def alert_event(_event), do: :ok
 
-  defp fire_claimed(flow_id, trigger, source) do
-    if Node.list() == [] do
-      Live.fire(flow_id, trigger)
+  @doc false
+  def fire_claimed(flow_id, trigger, source, opts \\ []) do
+    peers = Keyword.get_lazy(opts, :peers, &Node.list/0)
+    fire_fn = Keyword.get(opts, :fire, &Live.fire/2)
+    claim_fn = Keyword.get(opts, :claim, &Coordinator.claim/2)
+    release_fn = Keyword.get(opts, :release, &Coordinator.release/1)
+
+    if peers == [] do
+      fire_fn.(flow_id, trigger)
     else
       claim_key = "flow:#{flow_id}:#{trigger.key}"
 
-      case Coordinator.claim(claim_key, %{
+      case claim_fn.(claim_key, %{
              source: source,
              flow_id: flow_id,
              node_id: trigger.node_id
            }) do
         :ok ->
-          case Live.fire(flow_id, trigger) do
-            {:ok, _} = ok ->
-              ok
+          fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn)
 
-            other ->
-              Coordinator.release(claim_key)
-              other
-          end
-
-        _ ->
+        {:error, {:already_claimed, _}} ->
           :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "Could not coordinate #{source} trigger for flow #{flow_id} (#{trigger.key}): #{inspect(reason)}"
+          )
+
+          {:error, reason}
       end
     end
+  end
+
+  defp fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn) do
+    case fire_fn.(flow_id, trigger) do
+      {:ok, _} = ok ->
+        ok
+
+      other ->
+        release_fn.(claim_key)
+        other
+    end
+  catch
+    :exit, reason ->
+      release_fn.(claim_key)
+
+      Logger.warning(
+        "Flow #{flow_id} exited before taking trigger #{trigger.key}: #{Exception.format_exit(reason)}"
+      )
+
+      {:error, {:exit, reason}}
   end
 
   @doc """
@@ -1058,7 +1086,11 @@ defmodule HalC2.Flows do
       end
 
     by_hand = String.ends_with?(fire_key, ":manual")
-    claim_key = if not by_hand and Node.list() != [], do: "flow:#{flow_id}:schedule:#{fire_key}"
+
+    claim_key =
+      if Node.list() != [] do
+        schedule_claim_key(flow_id, node_id, task, fire_key, by_hand)
+      end
 
     trigger = %{
       node_id: node_id,
@@ -1102,6 +1134,51 @@ defmodule HalC2.Flows do
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  @doc false
+  def schedule_claim_key(_flow_id, _node_id, _task, _fire_key, true), do: nil
+
+  def schedule_claim_key(flow_id, node_id, task, fire_key, false) do
+    webhook? =
+      is_binary(task["webhookPrompt"]) or
+        match?(%{"type" => "webhook"}, task["schedule"]) or
+        String.contains?(fire_key, ":webhook:")
+
+    if webhook? do
+      case task["webhookKey"] do
+        key when is_binary(key) and key != "" ->
+          "flow:#{flow_id}:webhook:#{node_id}:#{key}"
+
+        _ ->
+          nil
+      end
+    else
+      case schedule_slot(task) do
+        slot when is_binary(slot) -> "flow:#{flow_id}:schedule:#{node_id}:#{slot}"
+        nil -> nil
+      end
+    end
+  end
+
+  defp schedule_slot(task) do
+    raw =
+      task["nextRunAt"] ||
+        case task["schedule"] do
+          %{"type" => "once", "runAt" => run_at} -> run_at
+          _ -> nil
+        end
+
+    canonical_slot(raw)
+  end
+
+  defp canonical_slot(raw) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _offset} -> Integer.to_string(DateTime.to_unix(dt, :millisecond))
+      _ -> nil
+    end
+  end
+
+  defp canonical_slot(_), do: nil
 
   defp take_claimed(nil, flow_id, _node_id, trigger), do: Live.take(flow_id, trigger)
 
@@ -1194,7 +1271,6 @@ defmodule HalC2.Flows do
   start — and are aimed — as the flows they now are.
   """
   def boot do
-    require Logger
     migrate_scheduled_tasks()
 
     # The plugins' scan ran before flows started, so it pruned nothing. With no plugin

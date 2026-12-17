@@ -208,8 +208,13 @@ defmodule HalC2.Flows.Coordinator do
   defp peer_claim(_key, [], _timeout), do: :none
 
   defp peer_claim(key, peers, timeout) do
-    results = :erpc.multicall(peers, __MODULE__, :local_claim, [key], timeout)
+    peers
+    |> :erpc.multicall(__MODULE__, :local_claim, [key], timeout)
+    |> reduce_peer_claims()
+  end
 
+  @doc false
+  def reduce_peer_claims(results) when is_list(results) do
     Enum.reduce_while(results, :none, fn
       {:ok, %{} = claim}, _acc ->
         {:halt, {:claimed, claim}}
@@ -223,8 +228,11 @@ defmodule HalC2.Flows.Coordinator do
       {:error, {:exception, :undef, _}}, acc ->
         {:cont, acc}
 
+      {:exit, {:exception, :noproc}}, acc ->
+        {:cont, acc}
+
       _unanswered, _acc ->
-        {:halt, :timeout}
+        {:cont, :timeout}
     end)
   end
 

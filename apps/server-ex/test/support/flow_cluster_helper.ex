@@ -1,7 +1,7 @@
 defmodule HalC2.Test.FlowClusterHelper do
   @moduledoc false
 
-  alias HalC2.{Flows, StreamState, Streams}
+  alias HalC2.{Flows, Patch, StreamState, Streams}
   alias HalC2.Flows.{Coordinator, GitHubPoll, Live}
   alias HalC2.Flows.Nodes.Lock
 
@@ -78,18 +78,41 @@ defmodule HalC2.Test.FlowClusterHelper do
   end
 
   @doc "Installs a fake GitHub API and fixed clock on this node reporting asks to `notify`."
-  def install_fake_github(notify, joined_unix, issues_by_repo) do
+  def install_fake_github(notify, joined_unix, issues_by_repo, opts \\ []) do
+    events_by_issue = Keyword.get(opts, :events_by_issue, %{})
+    error = Keyword.get(opts, :error)
+
     Application.put_env(:hal_c2, :flow_github_clock, fn -> DateTime.from_unix!(joined_unix) end)
 
     Application.put_env(:hal_c2, :flow_github_api, fn repo, endpoint, _etag ->
       send(notify, {:github_poll, node(), repo["key"], endpoint})
 
       cond do
+        error != nil ->
+          {:error, error}
+
         String.contains?(endpoint, "/issues/comments?") ->
           {:ok, []}
 
+        String.contains?(endpoint, "/events?") ->
+          case Regex.run(~r{/issues/(\d+)/events}, endpoint) do
+            [_, number_str] ->
+              number = String.to_integer(number_str)
+              {:ok, Map.get(events_by_issue, {repo["key"], number}, [])}
+
+            _ ->
+              {:ok, []}
+          end
+
         String.contains?(endpoint, "/issues?") ->
-          {:ok, Map.get(issues_by_repo, repo["key"], [])}
+          issues =
+            if is_pid(issues_by_repo) do
+              Agent.get(issues_by_repo, &Map.get(&1, repo["key"], []))
+            else
+              Map.get(issues_by_repo, repo["key"], [])
+            end
+
+          {:ok, issues}
 
         true ->
           {:ok, []}
@@ -100,7 +123,7 @@ defmodule HalC2.Test.FlowClusterHelper do
   end
 
   @doc "Creates and enables a flow with a GitHub trigger watching `repo` (e.g. `acme/widgets`)."
-  def arm_github_flow(name, repo) do
+  def arm_github_flow(name, repo, events \\ ["opened"]) do
     {:ok, %{"id" => flow_id}} = Flows.create(name)
 
     {:ok, trig} =
@@ -108,7 +131,7 @@ defmodule HalC2.Test.FlowClusterHelper do
         "flowId" => flow_id,
         "type" => "trigger.github",
         "position" => %{"x" => 0, "y" => 0},
-        "config" => %{"repository" => repo}
+        "config" => %{"repository" => repo, "events" => events}
       })
 
     {:ok, writer} =
@@ -128,6 +151,120 @@ defmodule HalC2.Test.FlowClusterHelper do
     {:ok, _enabled} = Flows.set_enabled(flow_id, true)
     flow_id
   end
+
+  @doc """
+  Creates and enables a flow with explicit `flow_id` and `node_id` so two MCs can
+  hold the exact same flow identity (as with shipped/synced flows).
+  """
+  def arm_shared_github_flow(flow_id, node_id, name, repo, events \\ ["opened"]) do
+    {:ok, _} = Flows.create(name, flow_id)
+    writer_id = "#{node_id}-writer"
+
+    trig = %{
+      "id" => node_id,
+      "flowId" => flow_id,
+      "type" => "trigger.github",
+      "label" => nil,
+      "config" => %{"repository" => repo, "events" => events, "everyMinutes" => 1},
+      "position" => %{"x" => 0, "y" => 0},
+      "collapsed" => false,
+      "origin" => "user",
+      "overrides" => [],
+      "hidden" => false
+    }
+
+    writer = %{
+      "id" => writer_id,
+      "flowId" => flow_id,
+      "type" => "state.write",
+      "label" => nil,
+      "config" => %{"key" => "shared"},
+      "position" => %{"x" => 300, "y" => 0},
+      "collapsed" => false,
+      "origin" => "user",
+      "overrides" => [],
+      "hidden" => false
+    }
+
+    {:ok, :ok} =
+      Flows.transact(flow_id, fn _state ->
+        {[
+           {"flowNode", node_id, Patch.diff(nil, trig)},
+           {"flowNode", writer_id, Patch.diff(nil, writer)}
+         ], {:ok, :ok}}
+      end)
+
+    {:ok, _edge} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => node_id, "port" => "text"},
+        "to" => %{"nodeId" => writer_id, "port" => "value"}
+      })
+
+    {:ok, _enabled} = Flows.set_enabled(flow_id, true)
+    flow_id
+  end
+
+  @doc """
+  Creates and enables a flow with explicit `flow_id` and `trigger.schedule` `node_id`
+  wired to `state.write`.
+  """
+  def arm_schedule_flow(flow_id, node_id, name) do
+    {:ok, _} = Flows.create(name, flow_id)
+    writer_id = "#{node_id}-writer"
+
+    trig = %{
+      "id" => node_id,
+      "flowId" => flow_id,
+      "type" => "trigger.schedule",
+      "label" => nil,
+      "config" => %{
+        "schedule" => %{"type" => "fixed_time", "timeOfDay" => "09:00", "weekdays" => []}
+      },
+      "position" => %{"x" => 0, "y" => 0},
+      "collapsed" => false,
+      "origin" => "user",
+      "overrides" => [],
+      "hidden" => false
+    }
+
+    writer = %{
+      "id" => writer_id,
+      "flowId" => flow_id,
+      "type" => "state.write",
+      "label" => nil,
+      "config" => %{"key" => "scheduled"},
+      "position" => %{"x" => 300, "y" => 0},
+      "collapsed" => false,
+      "origin" => "user",
+      "overrides" => [],
+      "hidden" => false
+    }
+
+    {:ok, :ok} =
+      Flows.transact(flow_id, fn _state ->
+        {[
+           {"flowNode", node_id, Patch.diff(nil, trig)},
+           {"flowNode", writer_id, Patch.diff(nil, writer)}
+         ], {:ok, :ok}}
+      end)
+
+    {:ok, _edge} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => node_id, "port" => "event"},
+        "to" => %{"nodeId" => writer_id, "port" => "value"}
+      })
+
+    {:ok, _enabled} = Flows.set_enabled(flow_id, true)
+    flow_id
+  end
+
+  @doc "Calls `Flows.scheduled(task, fire_key)` on this node."
+  def fire_scheduled(task, fire_key), do: Flows.scheduled(task, fire_key)
+
+  @doc "Returns `Flows.get(flow_id)[\"triggerError\"]` on this node."
+  def flow_trigger_error(flow_id), do: Flows.get(flow_id)["triggerError"]
 
   @doc "Creates and enables a flow with a manual trigger feeding a lock node on `key`."
   def create_lock_flow(name, key) do

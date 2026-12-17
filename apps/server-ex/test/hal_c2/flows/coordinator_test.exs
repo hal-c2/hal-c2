@@ -1,6 +1,9 @@
 defmodule HalC2.Flows.CoordinatorTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
+  alias HalC2.Flows
   alias HalC2.Flows.Coordinator
 
   setup do
@@ -47,6 +50,108 @@ defmodule HalC2.Flows.CoordinatorTest do
 
       assert Enum.count(results, &(&1 == :ok)) == 1
       assert Enum.count(results, &match?({:error, {:already_claimed, _}}, &1)) == 19
+    end
+  end
+
+  describe "reduce_peer_claims/1" do
+    test "continues scanning past timeout errors and returns a peer claim if another peer holds it" do
+      claim = %{node: :c@host, meta: %{source: :slack}, claimed_at: 1234}
+
+      assert {:claimed, ^claim} =
+               Coordinator.reduce_peer_claims([
+                 {:error, {:erpc, :timeout}},
+                 {:ok, claim}
+               ])
+
+      assert {:claimed, ^claim} =
+               Coordinator.reduce_peer_claims([
+                 {:ok, nil},
+                 {:error, {:erpc, :timeout}},
+                 {:error, {:erpc, :noconnection}},
+                 {:ok, claim}
+               ])
+    end
+
+    test "returns :timeout when a peer timed out and no other peer holds the claim" do
+      assert :timeout ==
+               Coordinator.reduce_peer_claims([
+                 {:error, {:erpc, :timeout}},
+                 {:ok, nil}
+               ])
+    end
+
+    test "ignores absent peers (:noconnection, :undef, :noproc) and returns :none" do
+      assert :none ==
+               Coordinator.reduce_peer_claims([
+                 {:ok, nil},
+                 {:error, {:erpc, :noconnection}},
+                 {:error, {:exception, :undef, []}},
+                 {:exit, {:exception, :noproc}}
+               ])
+    end
+  end
+
+  describe "Flows.fire_claimed/4" do
+    test "returns :ok silently on :already_claimed without firing" do
+      trigger = %{node_id: "n1", key: "slack:evt-1"}
+      fired = :ets.new(:fired, [:set])
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   Flows.fire_claimed("flow-1", trigger, :slack,
+                     peers: [:peer@host],
+                     claim: fn _key, _meta ->
+                       {:error, {:already_claimed, %{node: :peer@host}}}
+                     end,
+                     fire: fn _, _ ->
+                       :ets.insert(fired, {:called, true})
+                       {:ok, "run-1"}
+                     end
+                   )
+        end)
+
+      assert log == ""
+      assert :ets.tab2list(fired) == []
+    end
+
+    test "logs a warning and returns the error on non-already_claimed claim failures" do
+      trigger = %{node_id: "n1", key: "alert:evt-2"}
+
+      for reason <- [:timeout, :aborted] do
+        log =
+          capture_log(fn ->
+            assert {:error, ^reason} =
+                     Flows.fire_claimed("flow-1", trigger, :alert,
+                       peers: [:peer@host],
+                       claim: fn _key, _meta -> {:error, reason} end,
+                       fire: fn _, _ -> flunk("must not fire when claim fails with #{reason}") end
+                     )
+          end)
+
+        assert log =~ "Could not coordinate alert trigger"
+        assert log =~ inspect(reason)
+      end
+    end
+
+    test "releases the Coordinator claim and logs a warning if Live.fire exits" do
+      trigger = %{node_id: "n1", key: "slack:evt-exit"}
+      claim_key = "flow:flow-exit:slack:evt-exit"
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:exit, :noproc}} =
+                   Flows.fire_claimed("flow-exit", trigger, :slack,
+                     peers: [:peer@host],
+                     claim: fn key, meta -> Coordinator.claim(key, meta) end,
+                     release: &Coordinator.release/1,
+                     fire: fn _, _ -> exit(:noproc) end
+                   )
+        end)
+
+      refute Coordinator.claimed?(claim_key)
+      assert log =~ "exited before taking trigger"
+      assert log =~ "no process"
     end
   end
 

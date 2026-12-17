@@ -530,6 +530,8 @@ defmodule HalC2.Flows.Nodes.Lock do
         :acquired -> :ok
         {:wait, holder} -> wait_on_holder(key, holder, waiting, wake, park)
         {:loop, keys} -> {:error, looped(keys)}
+        {:error, message} -> {:error, message}
+        :aborted -> {:error, cluster_lock_error(key, :aborted)}
       end
     end
   end
@@ -541,32 +543,45 @@ defmodule HalC2.Flows.Nodes.Lock do
     __MODULE__.await(key, ref, wake)
   end
 
+  @doc false
   # Serializes cluster-wide lock acquisition, wait recording, and deadlock detection
   # across all connected nodes so two MCs cannot acquire the same key or close a wait
   # cycle simultaneously without exactly one seeing the loop.
-  defp acquire_or_wait_cluster(key, peers) do
+  def acquire_or_wait_cluster(key, peers, rpc \\ default_rpc()) do
     :global.trans(
       {{__MODULE__, :waits}, self()},
       fn ->
-        current_peers = Node.list()
+        current_peers = rpc.peers.()
 
-        case cluster_holder(key, current_peers) do
-          nil ->
-            register_or_wait(key, current_peers)
+        case cluster_holder(key, current_peers, rpc) do
+          {:ok, nil} ->
+            register_or_wait(key, current_peers, rpc)
 
-          holder when holder == self() ->
+          {:ok, holder} when holder == self() ->
             Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
             :acquired
 
-          holder ->
-            check_cluster_wait(key, holder, current_peers)
+          {:ok, holder} ->
+            check_cluster_wait(key, holder, current_peers, rpc)
+
+          {:error, reason} ->
+            Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+            {:error, cluster_lock_error(key, reason)}
         end
       end,
       [node() | peers]
     )
   end
 
-  defp register_or_wait(key, peers) do
+  defp default_rpc do
+    %{
+      peers: &Node.list/0,
+      remote_holder: &remote_holder/2,
+      waits_for: &waits_for/1
+    }
+  end
+
+  defp register_or_wait(key, peers, rpc) do
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
         Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
@@ -577,19 +592,23 @@ defmodule HalC2.Flows.Nodes.Lock do
         :acquired
 
       {:error, {:already_registered, holder}} ->
-        check_cluster_wait(key, holder, peers)
+        check_cluster_wait(key, holder, peers, rpc)
     end
   end
 
-  defp check_cluster_wait(key, holder, peers) do
+  defp check_cluster_wait(key, holder, peers, rpc) do
     wait_for(key)
 
-    case cluster_loop(key, peers, []) do
-      keys when is_list(keys) ->
+    case cluster_loop(key, peers, [], rpc) do
+      {:loop, keys} ->
         Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
         {:loop, keys}
 
-      nil ->
+      {:error, reason} ->
+        Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+        {:error, cluster_lock_error(key, reason)}
+
+      :ok ->
         {:wait, holder}
     end
   end
@@ -650,40 +669,99 @@ defmodule HalC2.Flows.Nodes.Lock do
     end
   end
 
-  defp cluster_loop(key, peers, keys) do
-    with holder when is_pid(holder) <- cluster_holder(key, peers),
-         false <- key in keys do
-      if holder == self() and keys != [] do
-        Enum.reverse([key | keys])
-      else
-        case waits_for(holder) do
-          next when is_binary(next) -> cluster_loop(next, peers, [key | keys])
-          nil -> nil
-        end
-      end
+  defp cluster_loop(key, peers, keys, rpc) do
+    if key in keys do
+      :ok
     else
-      _ -> nil
+      case cluster_holder(key, peers, rpc) do
+        {:ok, holder} when is_pid(holder) ->
+          if holder == self() and keys != [] do
+            {:loop, Enum.reverse([key | keys])}
+          else
+            case rpc.waits_for.(holder) do
+              {:ok, next} when is_binary(next) -> cluster_loop(next, peers, [key | keys], rpc)
+              {:ok, nil} -> :ok
+              {:error, reason} -> {:error, reason}
+            end
+          end
+
+        {:ok, nil} ->
+          :ok
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
-  defp waits_for(pid) when node(pid) == node(), do: local_waits(pid)
+  defp waits_for(pid) when node(pid) == node(), do: {:ok, local_waits(pid)}
 
   defp waits_for(pid) do
-    :erpc.call(node(pid), __MODULE__, :local_waits, [pid], @rpc_timeout)
+    {:ok, :erpc.call(node(pid), __MODULE__, :local_waits, [pid], @rpc_timeout)}
   catch
-    _, _ -> nil
+    kind, reason -> classify_waits_error(kind, reason)
   end
 
-  defp cluster_holder(key, peers), do: local_holder(key) || remote_holder(key, peers)
+  @doc false
+  def classify_waits_error(:error, {:erpc, :noconnection}), do: {:ok, nil}
+  def classify_waits_error(:error, {:exception, :undef, _}), do: {:ok, nil}
+  def classify_waits_error(:exit, {:exception, :noproc}), do: {:ok, nil}
+  def classify_waits_error(:error, {:erpc, :noproc}), do: {:ok, nil}
+  def classify_waits_error(:exit, :noproc), do: {:ok, nil}
+  def classify_waits_error(_kind, reason), do: {:error, reason}
 
-  defp remote_holder(_key, []), do: nil
+  defp cluster_holder(key, peers, rpc) do
+    case local_holder(key) do
+      pid when is_pid(pid) -> {:ok, pid}
+      nil -> rpc.remote_holder.(key, peers)
+    end
+  end
+
+  defp remote_holder(_key, []), do: {:ok, nil}
 
   defp remote_holder(key, peers) do
-    :erpc.multicall(peers, __MODULE__, :local_holder, [key], @rpc_timeout)
-    |> Enum.find_value(fn
-      {:ok, pid} when is_pid(pid) -> pid
-      _ -> nil
+    peers
+    |> :erpc.multicall(__MODULE__, :local_holder, [key], @rpc_timeout)
+    |> classify_remote_holders()
+  end
+
+  @doc false
+  def classify_remote_holders(results) when is_list(results) do
+    Enum.reduce_while(results, {:ok, nil}, fn
+      {:ok, pid}, _acc when is_pid(pid) ->
+        {:halt, {:ok, pid}}
+
+      {:ok, nil}, acc ->
+        {:cont, acc}
+
+      {:error, {:erpc, :noconnection}}, acc ->
+        {:cont, acc}
+
+      {:error, {:exception, :undef, _}}, acc ->
+        {:cont, acc}
+
+      {:exit, {:exception, :noproc}}, acc ->
+        {:cont, acc}
+
+      {:error, {:erpc, :noproc}}, acc ->
+        {:cont, acc}
+
+      {:error, reason}, {:ok, nil} ->
+        {:cont, {:error, reason}}
+
+      {:exit, reason}, {:ok, nil} ->
+        {:cont, {:error, reason}}
+
+      other, {:ok, nil} ->
+        {:cont, {:error, other}}
+
+      _other, {:error, _} = acc ->
+        {:cont, acc}
     end)
+  end
+
+  defp cluster_lock_error(key, reason) do
+    "Could not verify cluster lock for #{key}: #{inspect(reason)}."
   end
 
   defp looped([wanted | rest]) do
@@ -698,7 +776,12 @@ defmodule HalC2.Flows.Nodes.Lock do
   end
 
   @doc "Who holds `key` now on this MC or a connected cluster peer, or nil."
-  def holder(key), do: local_holder(key) || remote_holder(key, Node.list())
+  def holder(key) do
+    case cluster_holder(key, Node.list(), default_rpc()) do
+      {:ok, pid} -> pid
+      {:error, _} -> nil
+    end
+  end
 
   @doc false
   def local_holder(key) do
