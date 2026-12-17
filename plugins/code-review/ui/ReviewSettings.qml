@@ -17,6 +17,7 @@ ColumnLayout {
     property var saved: ({})
     property var values: ({})
     property var providers: []
+    property var sandboxMachines: ({})
     // Trusted logins another account holds now, or none does, as the MC reports them:
     // read with the settings, then as each look changes them (the `reviews` topic).
     property var trustedWarnings: []
@@ -30,6 +31,12 @@ ColumnLayout {
     property string problem: ""
     readonly property var watched: values.repositories ?? []
     readonly property var provider: providers.find(each => each.instanceId === values.provider) ?? null
+    readonly property string sandboxTier: values.sandbox ?? "os"
+    readonly property bool usingOpenShell: sandboxTier === "openshell"
+    readonly property bool providerSandboxable: provider === null
+        ? true
+        : (usingOpenShell ? provider.sandboxable !== false : provider.agentSandboxable !== false)
+    readonly property var sandboxMachine: sandboxMachines[sandboxTier] ?? null
     // The model reviews will run on: the picked one, else the agent's default.
     readonly property var modelEntry: (provider?.models ?? []).find(each => each.slug === values.model) ?? (provider?.models ?? []).find(each => each.isDefault) ?? (provider?.models ?? [])[0] ?? null
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
@@ -67,6 +74,7 @@ ColumnLayout {
             settings.problem = "";
             settings.saved = result.settings ?? {};
             settings.providers = result.providers ?? [];
+            settings.sandboxMachines = result.sandboxMachines ?? {};
             settings.offered = result.repositories ?? [];
             settings.trustedWarnings = result.trustedWarnings ?? [];
             settings.loaded = true;
@@ -575,26 +583,47 @@ ColumnLayout {
             }
         }
 
+        SettingsField {
+            title: qsTr("Review sandbox")
+            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent (including Antigravity, Claude, Codex, OpenCode, Cursor, Grok, Pi, and Muse). OpenShell runs Claude or Codex in an OpenShell container with an API key.")
+
+            ShellChoice {
+                objectName: "codeReviewSetting:sandbox"
+                Layout.fillWidth: true
+                options: [
+                    { value: "os", label: qsTr("OS sandbox (Bubblewrap / Seatbelt)") },
+                    { value: "microvm", label: qsTr("MicroVM (Linux KVM)") },
+                    { value: "openshell", label: qsTr("OpenShell (Claude / Codex)") }
+                ]
+                value: settings.sandboxTier
+                onPicked: value => settings.set("sandbox", value)
+            }
+        }
+
         // Reviews run in a sandbox, and fail rather than run here when they cannot:
         // an agent that cannot run in one fails every review it would sandbox.
         Label {
             objectName: "codeReviewSandboxAgent"
             Layout.fillWidth: true
-            visible: settings.provider !== null && settings.provider.sandboxable === false
-            text: settings.values.reviewTrustedOnThisMachine === true
-                ? qsTr("%1 cannot run in a sandbox yet, so reviews of pull requests HAL-C2 does not trust fail. Pick Claude or Codex to review them.").arg(settings.provider?.name ?? "")
-                : qsTr("Every review runs in a sandbox, which %1 cannot run in yet, so its reviews fail. Pick Claude or Codex.").arg(settings.provider?.name ?? "")
+            visible: settings.provider !== null && !settings.providerSandboxable
+            text: settings.usingOpenShell
+                ? (settings.values.reviewTrustedOnThisMachine === true
+                    ? qsTr("%1 cannot run in an OpenShell sandbox yet, so reviews of pull requests HAL-C2 does not trust fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? "")
+                    : qsTr("Every review runs in an OpenShell sandbox, which %1 cannot run in yet, so its reviews fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? ""))
+                : (settings.values.reviewTrustedOnThisMachine === true
+                    ? qsTr("%1 cannot run in a sandbox yet, so reviews of pull requests HAL-C2 does not trust fail.").arg(settings.provider?.name ?? "")
+                    : qsTr("Every review runs in a sandbox, which %1 cannot run in yet, so its reviews fail.").arg(settings.provider?.name ?? ""))
             color: settings.errorColor
             wrapMode: Text.Wrap
             font.pixelSize: Theme.type.body.size
         }
 
-        // An agent that can run in a sandbox may still have no way to its model there,
+        // An OpenShell agent may still have no way to its model there,
         // a sign-in with no API key above all; the MC says why, and what to pick instead.
         Label {
             objectName: "codeReviewSandboxRoute"
             Layout.fillWidth: true
-            visible: settings.provider !== null && settings.provider.sandboxable !== false && !!settings.provider.sandboxRefusal
+            visible: settings.usingOpenShell && settings.provider !== null && settings.provider.sandboxable !== false && !!settings.provider.sandboxRefusal
             text: settings.values.reviewTrustedOnThisMachine === true
                 ? qsTr("Reviews of pull requests HAL-C2 does not trust run in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
                 : qsTr("Every review runs in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
@@ -603,10 +632,22 @@ ColumnLayout {
             font.pixelSize: Theme.type.body.size
         }
 
+        // When the chosen built-in sandbox backend is unavailable on this machine,
+        // tell the user before the first review fails on it.
+        Label {
+            objectName: "codeReviewSandboxMachine"
+            Layout.fillWidth: true
+            visible: !settings.usingOpenShell && settings.sandboxMachine !== null && settings.sandboxMachine.ready === false && !!settings.sandboxMachine.reason
+            text: settings.sandboxMachine?.reason ?? ""
+            color: settings.errorColor
+            wrapMode: Text.Wrap
+            font.pixelSize: Theme.type.body.size
+        }
+
         Toggle {
             key: "reviewTrustedOnThisMachine"
             title: qsTr("Review trusted pull requests on this machine")
-            description: qsTr("Off, every review runs in an OpenShell sandbox, with Claude or Codex and an API key; Settings → Review sandboxes shows whether this MC can make one. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way.")
+            description: qsTr("Off, every review runs in the chosen review sandbox. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way.")
         }
 
         // Side by side where they fit, one under the other on a narrow screen.

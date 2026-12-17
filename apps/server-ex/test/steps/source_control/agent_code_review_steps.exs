@@ -70,7 +70,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       "model" => "fake/one",
       "prompt" => @prompt,
       "pollMinutes" => 60,
-      "reviewTrustedOnThisMachine" => true
+      "reviewTrustedOnThisMachine" => true,
+      "sandbox" => "openshell"
     })
     |> watch()
   end
@@ -3901,7 +3902,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
           "model" => "fake/one",
           "prompt" => @prompt,
           "pollMinutes" => 60,
-          "reviewTrustedOnThisMachine" => true
+          "reviewTrustedOnThisMachine" => true,
+          "sandbox" => "openshell"
         },
         settings
       )

@@ -1799,11 +1799,24 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     cwd = (StreamState.get(stream, "provider-session")[session_id(stream, ids)] || %{})["cwd"]
     thread = StreamState.get(stream, "thread")[thread_id] || %{}
-    sandbox = get_in(thread, ["plugin", "sandboxed"]) == true
+
+    sandbox =
+      get_in(thread, ["plugin", "sandboxed"]) == true and
+        get_in(thread, ["plugin", "sandboxBackend"]) != "agent"
+
+    review_sandbox =
+      get_in(thread, ["plugin", "sandboxed"]) == true and
+        get_in(thread, ["plugin", "sandboxBackend"]) == "agent"
 
     %{
       thread_id: thread_id,
-      turn: %{ids: ids, cwd: cwd, run_ordinal: run["ordinal"], sandbox: sandbox}
+      turn: %{
+        ids: ids,
+        cwd: cwd,
+        run_ordinal: run["ordinal"],
+        sandbox: sandbox,
+        review_sandbox: review_sandbox
+      }
     }
   end
 

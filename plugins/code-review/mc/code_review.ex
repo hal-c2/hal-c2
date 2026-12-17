@@ -40,6 +40,7 @@ defmodule HalC2Plugins.CodeReview do
   @id "code-review"
   @tool "code_review_report"
   @modes ~w(local draft automatic)
+  @sandbox_tiers ~w(os microvm openshell)
   @verdicts ~w(approve comment request-changes)
   @severities ~w(high medium low)
   # How a severity reads on the pull request, and the names reports used before
@@ -248,6 +249,10 @@ defmodule HalC2Plugins.CodeReview do
           ) ->
         {:error, "#{key}: give a whole number of reviews, or 0 for no limit."}
 
+      (settings["sandbox"] || "os") not in @sandbox_tiers ->
+        {:error,
+         "sandbox: #{inspect(settings["sandbox"])} is not one of #{Enum.join(@sandbox_tiers, ", ")}."}
+
       not (is_number(settings["sandboxMinutes"] || 60) and (settings["sandboxMinutes"] || 60) >= 1) ->
         {:error, "sandboxMinutes: give a sandboxed review at least a minute."}
 
@@ -296,6 +301,7 @@ defmodule HalC2Plugins.CodeReview do
        "settings" => context.settings,
        "providers" => providers,
        "repositories" => repositories,
+       "sandboxMachines" => Host.sandbox_machines(@id),
        # The accounts the trusted logins are bound to on each server, and the logins
        # to warn of: one another account holds now, or none does.
        "trustedAccounts" => trusted.accounts,
@@ -1772,7 +1778,10 @@ defmodule HalC2Plugins.CodeReview do
       Process.spawn(
         fn ->
           found = look(settings, known)
-          if Node.list() != [], do: send(server, {:sandboxes, Host.sandboxes_ready?(@id)})
+
+          if Node.list() != [],
+            do: send(server, {:sandboxes, Host.sandboxes_ready?(@id, sandbox_tier(settings))})
+
           send(server, {:polled, found})
         end,
         [:link, :monitor]
@@ -3079,7 +3088,7 @@ defmodule HalC2Plugins.CodeReview do
         cond do
           # Offered again (`reoffer/1`) and taken by none: it does not run here, where
           # its sandbox would only fail again.
-          is_map(reoffer) and not Host.sandboxes_ready?(@id) ->
+          is_map(reoffer) and not Host.sandboxes_ready?(@id, sandbox_tier(settings)) ->
             server({:unoffered, key, thread_id})
 
           budget(review) == :ok ->
@@ -3115,7 +3124,8 @@ defmodule HalC2Plugins.CodeReview do
     peers = Node.list()
 
     with true <-
-           peers != [] and sandboxed?(settings, review) and not Host.sandboxes_ready?(@id),
+           peers != [] and sandboxed?(settings, review) and
+             not Host.sandboxes_ready?(@id, sandbox_tier(settings)),
          {:ok, projects} <- Host.projects(@id),
          %{"host" => host} <- Enum.find(projects, &(&1["id"] == review["projectId"])) do
       ask = %{
@@ -3347,7 +3357,7 @@ defmodule HalC2Plugins.CodeReview do
                {:error, "The project of #{review["repository"]} is no longer on this MC."},
            sandboxed = sandboxed?(settings, review),
            # Before the checkout, which nothing would remove if this failed after it.
-           {:ok, model} <- model(settings, sandboxed),
+           {:ok, model} <- model(settings, sandboxed and sandbox_tier(settings) == "openshell"),
            path = checkout_path(review, thread_id),
            clone = clone_path(project, review),
            {:ok, remote} <- remote(project, review),
@@ -3561,14 +3571,19 @@ defmodule HalC2Plugins.CodeReview do
       review["sandbox"] == true or settings["reviewTrustedOnThisMachine"] != true or
         untrusted(settings, review) != nil
 
+  defp sandbox_tier(settings), do: settings["sandbox"] || "os"
+
   # The review's sandbox, with its checkout made from the plugin's clone at the
   # commit checked out here.
   defp open_sandbox(review, settings, model, clone, checkout) do
     tokens = settings["sandboxTokens"] || 0
+    tier = sandbox_tier(settings)
 
     with {:ok, _} <-
            Host.open_sandbox(@id, review["threadId"], %{
+             tier: tier,
              instance: model["instanceId"],
+             checkout: checkout["path"],
              clone: clone,
              head_ref: checkout["headRef"],
              base_ref: checkout["baseRef"],
@@ -3588,7 +3603,7 @@ defmodule HalC2Plugins.CodeReview do
 
         case error do
           {:error, why} ->
-            if Host.sandboxes_ready?(@id), do: error, else: {:error, {:unboxed, why}}
+            if Host.sandboxes_ready?(@id, tier), do: error, else: {:error, {:unboxed, why}}
 
           _ ->
             error
@@ -5044,7 +5059,8 @@ defmodule HalC2Plugins.CodeReview do
          pr = if(ask["sandbox"] == true, do: Map.put(pr, "sandbox", true), else: pr),
          pr = Map.merge(pr, Map.take(ask, ~w(ask from))),
          true <-
-           (not sandboxed?(settings, pr) or Host.sandboxes_ready?(@id)) ||
+           (not sandboxed?(settings, pr) or
+              Host.sandboxes_ready?(@id, sandbox_tier(settings))) ||
              {:error, "Review sandboxes can't run on this machine either."},
          {:ok, _} = taken <- server({:take, pr, trigger || "user"}) do
       taken

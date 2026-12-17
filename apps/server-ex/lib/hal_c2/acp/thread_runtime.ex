@@ -829,10 +829,15 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{turn: turn} = state
       )
       when turn != nil do
+    attachments = not (Map.get(turn, :review_sandbox, false) or Map.get(turn, :sandbox, false))
+
     reply =
       if Antigravity.antigravity?(state.agent),
-        do: HalC2.Acp.Antigravity.ClientFiles.read(turn.cwd, params || %{}),
-        else: read_text_file(turn.cwd, params || %{})
+        do:
+          HalC2.Acp.Antigravity.ClientFiles.read(turn.cwd, params || %{},
+            attachments: attachments
+          ),
+        else: read_text_file(turn.cwd, params || %{}, attachments: attachments)
 
     Connection.respond(conn, id, reply)
     {:noreply, state}
@@ -1524,7 +1529,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        when conn != nil and sid != nil and agent == turn.ids.driver and mode == turn.runtime_mode do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
          agent_id(agent) == state.agent_id and
-         state.trusted == HalC2.Projects.trusted?(turn[:project_id], state.trusted),
+         state.trusted == turn_trusted(turn, state.trusted),
        do: {:ok, state},
        else: ensure_session(%{state | session_id: nil}, turn)
   end
@@ -1626,7 +1631,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = close_mcp_bridge(state)
     release_temp(state)
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
-    trusted = HalC2.Projects.trusted?(context[:project_id])
+    trusted = turn_trusted(context, false)
 
     with {:ok, command, env} <- HalC2.Acp.command(instance, mode, trusted: trusted),
          # The way back to HAL-C2's tools from the agent's terminal
@@ -2853,6 +2858,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   # How full the session's context is, for the context meter.
   defp update(%{"sessionUpdate" => "usage_update", "used" => used} = u, state)
        when is_integer(used) do
+    HalC2.ReviewSandbox.spent(state.thread_id, state.session_id || "main", used)
+
     usage =
       if is_integer(u["size"]) and u["size"] > 0,
         do: %{"usedTokens" => used, "maxTokens" => u["size"]},
@@ -4658,9 +4665,15 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # ACP's `fs/read_text_file`: an absolute path that stays, once symlinks resolve,
   # in the workspace or among the uploads, from `line` (1-based) for `limit` lines.
-  defp read_text_file(cwd, %{"path" => path} = params) when is_binary(path) do
+  defp turn_trusted(context, fallback) do
+    if Map.get(context, :review_sandbox, false) or Map.get(context, :sandbox, false),
+      do: false,
+      else: HalC2.Projects.trusted?(context[:project_id], fallback)
+  end
+
+  defp read_text_file(cwd, %{"path" => path} = params, opts) when is_binary(path) do
     if Path.type(path) == :absolute,
-      do: read_absolute(cwd, path, params),
+      do: read_absolute(cwd, path, params, opts),
       else:
         {:error,
          %{
@@ -4669,12 +4682,17 @@ defmodule HalC2.Acp.ThreadRuntime do
          }}
   end
 
-  defp read_text_file(_cwd, _params),
+  defp read_text_file(_cwd, _params, _opts),
     do: {:error, %{"code" => -32602, "message" => "fs/read_text_file needs a path"}}
 
-  defp read_absolute(cwd, path, params) do
+  defp read_absolute(cwd, path, params, opts) do
+    roots =
+      if Keyword.get(opts, :attachments, true),
+        do: [cwd, HalC2.Attachments.dir()],
+        else: [cwd]
+
     with {:ok, real} <- HalC2.Paths.real(path),
-         true <- Enum.any?([cwd, HalC2.Attachments.dir()], &inside?(real, &1)),
+         true <- Enum.any?(roots, &inside?(real, &1)),
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_read_bytes <-
            File.stat(real),
          {:ok, text} <- File.read(real),

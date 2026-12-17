@@ -154,6 +154,8 @@ defmodule HalC2.Application do
       HalC2.Usage,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,
+      # Built-in AgentSandbox (OS / microVM) review leases for any built-in agent.
+      HalC2.ReviewSandbox,
       # The OpenShell installs and checks Settings runs, one at a time.
       HalC2.OpenShell.Operations,
       # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).

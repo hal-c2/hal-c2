@@ -236,6 +236,7 @@ defmodule HalC2.Plugins.Host do
          "availability" => provider["availability"] || "available",
          "auth" => %{"status" => get_in(provider, ["auth", "status"]) || "unknown"},
          "sandboxable" => HalC2.OpenShell.Review.supported?(provider["driver"]),
+         "agentSandboxable" => HalC2.ReviewSandbox.supported?(provider["driver"]),
          "sandboxRefusal" => sandbox_refusal(provider),
          "models" =>
            for model <- provider["models"] || [] do
@@ -936,7 +937,18 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "threads:create"),
          :ok <- if(opts[:sandboxed], do: own_sandbox(id, input["threadId"]), else: :ok) do
       mark = %{"id" => id, "kind" => kind, "listed" => Keyword.get(opts, :listed, true)}
-      mark = if opts[:sandboxed], do: Map.put(mark, "sandboxed", true), else: mark
+
+      mark =
+        if opts[:sandboxed] do
+          mark = Map.put(mark, "sandboxed", true)
+
+          if HalC2.ReviewSandbox.opener(input["threadId"]) == id,
+            do: Map.put(mark, "sandboxBackend", "agent"),
+            else: mark
+        else
+          mark
+        end
+
       mark = if opts[:tools] == :plugin, do: Map.put(mark, "tools", "plugin"), else: mark
       mark = if Plugins.threads_stay?(id), do: Map.put(mark, "stays", true), else: mark
 
@@ -965,26 +977,68 @@ defmodule HalC2.Plugins.Host do
   """
   def open_sandbox(id, thread_id, spec) do
     with :ok <- permit(id, "threads:create"),
-         :ok <- own_thread(id, thread_id),
-         do: HalC2.OpenShell.Review.open(Map.merge(spec, %{thread_id: thread_id, owner: id}))
+         :ok <- own_thread(id, thread_id) do
+      args = Map.merge(spec, %{thread_id: thread_id, owner: id})
+      tier = Map.get(args, :tier) || Map.get(args, "tier") || "openshell"
+
+      if HalC2.ReviewSandbox.tier?(tier),
+        do: HalC2.ReviewSandbox.open(Map.put(args, :tier, tier)),
+        else: HalC2.OpenShell.Review.open(args)
+    end
   end
 
   @doc """
-  Whether this machine can open the plugin's sandboxes now
-  (`HalC2.OpenShell.Review.ready?/0`), asked each time: it reaches the gateway.
+  Whether this machine can open the plugin's sandboxes for `tier` (`"os"`, `"microvm"`,
+  or `"openshell"`), asked each time.
   """
-  def sandboxes_ready?(id) do
-    permit(id, "threads:create") == :ok and HalC2.OpenShell.Review.ready?()
+  def sandboxes_ready?(id, tier \\ "openshell") do
+    if permit(id, "threads:create") == :ok do
+      if HalC2.ReviewSandbox.tier?(tier),
+        do: HalC2.ReviewSandbox.ready?(tier),
+        else: HalC2.OpenShell.Review.ready?()
+    else
+      false
+    end
   end
 
   @doc """
-  Deletes the sandbox of thread `thread_id`, if it has one: its agent can run no
+  Machine readiness for every review sandbox backend (`"os"`, `"microvm"`, `"openshell"`),
+  for plugin settings UIs.
+  """
+  def sandbox_machines(id) do
+    if permit(id, "threads:create") == :ok do
+      %{
+        "os" => HalC2.ReviewSandbox.machine_status("os"),
+        "microvm" => HalC2.ReviewSandbox.machine_status("microvm"),
+        "openshell" => %{"ready" => HalC2.OpenShell.Review.ready?()}
+      }
+    else
+      %{}
+    end
+  end
+
+  @doc """
+  Closes/deletes the sandbox of thread `thread_id`, if it has one: its agent can run no
   more. `reason` says why for `sandbox_ended/2`.
   """
   def close_sandbox(id, thread_id, reason \\ nil) do
     with :ok <- permit(id, "threads:organize"),
-         :ok <- own_thread(id, thread_id),
-         do: HalC2.OpenShell.Review.close(thread_id, reason, id)
+         :ok <- own_thread(id, thread_id) do
+      review_opener = HalC2.ReviewSandbox.opener(thread_id)
+      openshell_opener = HalC2.OpenShell.Review.opener(thread_id)
+
+      cond do
+        review_opener != nil ->
+          HalC2.ReviewSandbox.close(thread_id, reason, id)
+
+        openshell_opener != nil ->
+          HalC2.OpenShell.Review.close(thread_id, reason, id)
+
+        true ->
+          _ = HalC2.ReviewSandbox.close(thread_id, reason, id)
+          HalC2.OpenShell.Review.close(thread_id, reason, id)
+      end
+    end
   end
 
   @doc """
@@ -993,12 +1047,34 @@ defmodule HalC2.Plugins.Host do
   or nil.
   """
   def sandbox_ended(id, thread_id) do
-    with :ok <- permit(id, "threads:create"),
-         true <- HalC2.OpenShell.Review.opener(thread_id) in [nil, id] || nil do
-      case HalC2.OpenShell.Review.ended_settled(thread_id) do
-        reason when reason in ~w(time output tokens) -> HalC2.OpenShell.Review.ended_text(reason)
-        :unsettled -> "The review's sandbox server was too busy to say whether it hit a limit."
-        _ -> nil
+    with :ok <- permit(id, "threads:create") do
+      cond do
+        HalC2.ReviewSandbox.opener(thread_id) == id ->
+          case HalC2.ReviewSandbox.ended_settled(thread_id) do
+            reason when reason in ~w(time output tokens) ->
+              HalC2.ReviewSandbox.ended_text(reason)
+
+            :unsettled ->
+              "The review's sandbox server was too busy to say whether it hit a limit."
+
+            _ ->
+              nil
+          end
+
+        HalC2.OpenShell.Review.opener(thread_id) in [nil, id] ->
+          case HalC2.OpenShell.Review.ended_settled(thread_id) do
+            reason when reason in ~w(time output tokens) ->
+              HalC2.OpenShell.Review.ended_text(reason)
+
+            :unsettled ->
+              "The review's sandbox server was too busy to say whether it hit a limit."
+
+            _ ->
+              nil
+          end
+
+        true ->
+          nil
       end
     end
   end
@@ -1015,9 +1091,11 @@ defmodule HalC2.Plugins.Host do
   end
 
   defp own_sandbox(id, thread_id) do
-    if is_binary(thread_id) and HalC2.OpenShell.Review.opener(thread_id) == id,
-      do: :ok,
-      else: {:error, "A sandboxed thread runs only in a sandbox its plugin opened for it."}
+    if is_binary(thread_id) and
+         (HalC2.ReviewSandbox.opener(thread_id) == id or
+            HalC2.OpenShell.Review.opener(thread_id) == id),
+       do: :ok,
+       else: {:error, "A sandboxed thread runs only in a sandbox its plugin opened for it."}
   end
 
   @doc """

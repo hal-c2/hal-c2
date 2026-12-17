@@ -1,0 +1,320 @@
+defmodule HalC2.ReviewSandboxTest do
+  use ExUnit.Case, async: false
+
+  alias HalC2.Acp.Antigravity.ClientFiles
+  alias HalC2.AgentSandbox
+  alias HalC2.AgentSandbox.{Bubblewrap, Paths, Proxy, Seatbelt}
+  alias HalC2.ReviewSandbox
+
+  setup do
+    if Process.whereis(Proxy) == nil, do: start_supervised!(Proxy)
+    if Process.whereis(ReviewSandbox) == nil, do: start_supervised!(ReviewSandbox)
+
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "hal-c2-review-sandbox-test-#{System.unique_integer([:positive])}"
+      )
+
+    checkout = Path.join(tmp, "checkout")
+    clone = Path.join(tmp, "clone.git")
+    File.mkdir_p!(checkout)
+    File.mkdir_p!(clone)
+
+    on_exit(fn -> File.rm_rf(tmp) end)
+
+    {:ok, tmp: tmp, checkout: checkout, clone: clone}
+  end
+
+  describe "supported?/1 and provider/1" do
+    test "supports every built-in agent driver including Antigravity" do
+      for driver <- ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry) do
+        assert ReviewSandbox.supported?(driver), "expected #{driver} to be supported"
+      end
+
+      refute ReviewSandbox.supported?("unknownDriver")
+      refute ReviewSandbox.supported?(nil)
+    end
+
+    test "AgentSandbox.provider/1 resolves built-in ACP and custom provider instances" do
+      assert AgentSandbox.provider("antigravity") == "antigravity"
+      assert AgentSandbox.provider("claudeAgent") == "claudeAgent"
+      assert AgentSandbox.provider("codex") == "codex"
+      assert AgentSandbox.provider("opencode") == "opencode"
+      assert AgentSandbox.provider("cursor") == "cursor"
+      assert AgentSandbox.provider("grok") == "grok"
+      assert AgentSandbox.provider("pi") == "pi"
+      assert AgentSandbox.provider("muse") == "muse"
+    end
+  end
+
+  describe "hardened review_spec/1" do
+    test "strips forge hosts, SSH, git config, providers, and attachments while keeping clone read-only",
+         %{checkout: checkout, clone: clone} do
+      thread_id = "review-spec-#{System.unique_integer([:positive])}"
+
+      assert {:ok, spec} =
+               AgentSandbox.review_spec(%{
+                 thread_id: thread_id,
+                 tier: "os",
+                 provider: "antigravity",
+                 workspace: checkout,
+                 clone: clone,
+                 loopback_ports: [8317]
+               })
+
+      on_exit(fn -> Proxy.close_thread(thread_id) end)
+
+      assert spec.review == true
+      assert spec.ssh == false
+      assert spec.tier == "os"
+      assert spec.provider == "antigravity"
+      assert spec.workspace == Path.expand(checkout)
+      assert spec.protected == []
+      assert 8317 in spec.loopback_ports
+      assert spec.mc_port in spec.loopback_ports
+
+      # Shared bare clone is readable (for git worktree reads) and NEVER writable.
+      assert Path.expand(clone) in spec.readable
+      refute Path.expand(clone) in spec.writable
+
+      # Review readable paths exclude host git config, provider state, and attachments.
+      home = HalC2.Paths.user_home()
+      refute Path.join(home, ".gitconfig") in spec.readable
+      refute Path.join(home, ".config/git") in spec.readable
+      refute HalC2.Attachments.dir() in spec.readable
+      refute Path.join(HalC2.Paths.data_dir(), "providers") in spec.readable
+
+      # No forge egress hosts are allowed.
+      for forge <-
+            ~w(github.com api.github.com ssh.github.com gitlab.com bitbucket.org codeberg.org) do
+        refute forge in spec.hosts, "forge host #{forge} must not be allowed in review sandbox"
+      end
+
+      # Antigravity model hosts and extra loopback port are present.
+      assert "*.googleapis.com" in spec.hosts
+      assert "127.0.0.1:8317" in spec.hosts
+
+      # Environment strips forge tokens and SSH vars and disables host git config.
+      base_env = %{
+        "HOME" => home,
+        "PATH" => "/usr/bin",
+        "SSH_AUTH_SOCK" => "/tmp/agent.sock",
+        "SSH_AGENT_PID" => "1234",
+        "GH_TOKEN" => "ghp_secret",
+        "GITHUB_TOKEN" => "ghp_secret2",
+        "FORGEJO_TOKEN" => "fj_secret",
+        "GITLAB_TOKEN" => "glpat_secret"
+      }
+
+      sanitized = base_env |> Enum.to_list() |> AgentSandbox.env(spec) |> Map.new()
+      assert sanitized["SSH_AUTH_SOCK"] in [nil, ""]
+      assert sanitized["SSH_AGENT_PID"] in [nil, ""]
+      assert sanitized["GH_TOKEN"] in [nil, ""]
+      assert sanitized["GITHUB_TOKEN"] in [nil, ""]
+      assert sanitized["FORGEJO_TOKEN"] in [nil, ""]
+      assert sanitized["GITLAB_TOKEN"] in [nil, ""]
+      refute Map.has_key?(sanitized, "GIT_SSH_COMMAND")
+      assert sanitized["GIT_CONFIG_NOSYSTEM"] == "1"
+      assert sanitized["GIT_CONFIG_GLOBAL"] == "/dev/null"
+      assert sanitized["GIT_TERMINAL_PROMPT"] == "0"
+
+      # Bubblewrap argv omits SSH, unsets forge/SSH env vars, and bridges extra loopback port.
+      if ReviewSandbox.ready?("os") and match?({:unix, :linux}, :os.type()) do
+        argv = Bubblewrap.wrap(["antigravity"], Enum.to_list(base_env), spec)
+        assert "--unsetenv" in argv
+        assert "GITHUB_TOKEN" in argv
+        assert "GH_TOKEN" in argv
+        assert "SSH_AUTH_SOCK" in argv
+        refute "/tmp/agent.sock" in argv
+
+        joined_argv = Enum.join(argv, " ")
+        assert joined_argv =~ "8317"
+        assert joined_argv =~ Integer.to_string(spec.mc_port)
+      end
+
+      # Seatbelt profile omits SSH unix-socket rule and permits the extra loopback port.
+      macos_spec = %{spec | endpoint: %{port: 49_123}}
+      profile = Seatbelt.profile(["antigravity"], Enum.to_list(base_env), macos_spec)
+      refute profile =~ "unix-socket"
+      assert profile =~ ~s[(remote ip "localhost:8317")]
+      assert profile =~ ~s[(remote ip "localhost:#{spec.mc_port}")]
+      assert profile =~ ~s[(remote ip "localhost:49123")]
+    end
+
+    test "refuses loopback provider routes under microvm tier", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-microvm-loopback-#{System.unique_integer([:positive])}"
+
+      assert {:error, message} =
+               AgentSandbox.review_spec(%{
+                 thread_id: thread_id,
+                 tier: "microvm",
+                 provider: "antigravity",
+                 workspace: checkout,
+                 clone: clone,
+                 loopback_ports: [8317]
+               })
+
+      assert message =~ "MicroVM"
+      assert message =~ "OS sandbox"
+    end
+
+    test "AgentSandbox.for_turn/1 returns nil for review_sandbox turns", %{checkout: checkout} do
+      assert AgentSandbox.for_turn(%{
+               thread_id: "t-review",
+               project_id: "p1",
+               cwd: checkout,
+               ids: %{instance: "antigravity"},
+               review_sandbox: true
+             }) == nil
+    end
+
+    test "Paths.readable_for_review/0 omits git config, providers, and attachments" do
+      paths = Paths.readable_for_review()
+      home = HalC2.Paths.user_home()
+      refute Path.join(home, ".gitconfig") in paths
+      refute Path.join(home, ".config/git") in paths
+      refute HalC2.Attachments.dir() in paths
+      refute Path.join(HalC2.Paths.data_dir(), "providers") in paths
+    end
+  end
+
+  describe "ReviewSandbox lease lifecycle and fail-closed guarantees" do
+    test "for_turn/1 fails closed when no lease exists or provider mismatches", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      missing_id = "review-missing-#{System.unique_integer([:positive])}"
+
+      assert {:error, msg} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: missing_id, driver: "antigravity", instance: "antigravity"}
+               })
+
+      assert msg =~ "sandbox is gone"
+
+      if ReviewSandbox.ready?("os") do
+        thread_id = "review-lease-#{System.unique_integer([:positive])}"
+        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+        assert {:ok, %{sandbox: "agent:os:" <> ^thread_id, deadline: deadline}} =
+                 ReviewSandbox.open(%{
+                   thread_id: thread_id,
+                   owner: "code-review",
+                   tier: "os",
+                   instance: "antigravity",
+                   checkout: checkout,
+                   clone: clone,
+                   minutes: 10,
+                   tokens: 1_000
+                 })
+
+        assert is_integer(deadline)
+        assert ReviewSandbox.opener(thread_id) == "code-review"
+
+        assert {:ok, spec} =
+                 ReviewSandbox.for_turn(%{
+                   ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+                 })
+
+        assert spec.review == true
+        assert spec.provider == "antigravity"
+        assert Path.expand(clone) in spec.readable
+        refute Path.expand(clone) in spec.writable
+
+        # Mismatched provider driver fails closed.
+        assert {:error, mismatch} =
+                 ReviewSandbox.for_turn(%{
+                   ids: %{thread: thread_id, driver: "codex", instance: "codex"}
+                 })
+
+        assert mismatch =~ "opened for Antigravity"
+
+        # Another plugin cannot close this plugin's sandbox.
+        assert {:error, _} = ReviewSandbox.close(thread_id, nil, "other-plugin")
+
+        # Token budget enforcement closes the sandbox with reason "tokens".
+        assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+        assert ReviewSandbox.ended_settled(thread_id) == nil
+        assert :ok = ReviewSandbox.spent(thread_id, "sub", 500)
+        assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+        assert ReviewSandbox.ended_text("tokens") =~ "token budget"
+
+        # Once closed, for_turn fails closed.
+        assert {:error, _} =
+                 ReviewSandbox.for_turn(%{
+                   ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+                 })
+      end
+    end
+
+    test "closing a thread before open refuses a racing open", %{checkout: checkout, clone: clone} do
+      thread_id = "review-preclose-#{System.unique_integer([:positive])}"
+      assert :ok = ReviewSandbox.close(thread_id, "stopped", "code-review")
+
+      assert {:error, msg} =
+               ReviewSandbox.open(%{
+                 thread_id: thread_id,
+                 owner: "code-review",
+                 tier: "os",
+                 instance: "antigravity",
+                 checkout: checkout,
+                 clone: clone,
+                 minutes: 10
+               })
+
+      assert msg =~ "stopped before its sandbox was made"
+    end
+  end
+
+  describe "host-side isolation catches" do
+    test "Antigravity ClientFiles.read refuses attachments dir when attachments: false", %{
+      checkout: checkout
+    } do
+      in_workspace = Path.join(checkout, "hello.txt")
+      File.write!(in_workspace, "inside")
+
+      attachments_dir = HalC2.Attachments.dir()
+      File.mkdir_p!(attachments_dir)
+
+      attachment =
+        Path.join(attachments_dir, "review-test-#{System.unique_integer([:positive])}.txt")
+
+      File.write!(attachment, "secret attachment")
+      on_exit(fn -> File.rm(attachment) end)
+
+      # Allowed in workspace either way.
+      assert {:ok, %{"content" => "inside"}} =
+               ClientFiles.read(checkout, %{"path" => in_workspace}, attachments: false)
+
+      # Allowed in attachments by default, refused when attachments: false.
+      assert {:ok, %{"content" => "secret attachment"}} =
+               ClientFiles.read(checkout, %{"path" => attachment})
+
+      assert {:error, %{"code" => -32002}} =
+               ClientFiles.read(checkout, %{"path" => attachment}, attachments: false)
+    end
+
+    test "ProjectEnvironment.for_turn/3 skips host .env loading for review_sandbox turns", %{
+      checkout: checkout
+    } do
+      File.write!(Path.join(checkout, ".env"), "REVIEW_ENV_LEAK=should_not_load\n")
+
+      env =
+        HalC2.ProjectEnvironment.for_turn(
+          %{
+            project_id: "proj-review-env-test",
+            cwd: checkout,
+            review_sandbox: true,
+            thread_id: "t-env"
+          },
+          []
+        )
+
+      refute List.keymember?(env, "REVIEW_ENV_LEAK", 0)
+    end
+  end
+end

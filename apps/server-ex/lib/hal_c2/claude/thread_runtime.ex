@@ -2048,12 +2048,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The trust a turn's launch asks for: a live process keeps its own when the
   # project's cannot be read (`HalC2.Projects.trusted?/2`); a new one, `start_session/2`,
   # reads it again and fails closed.
-  defp trust(state, turn),
-    do: HalC2.Projects.trusted?(turn.project_id, if(state.session, do: state.launch[:trusted]))
+  defp trust(state, turn) do
+    if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+      do: false,
+      else:
+        HalC2.Projects.trusted?(turn.project_id, if(state.session, do: state.launch[:trusted]))
+  end
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
-    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    trusted =
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+        do: false,
+        else: HalC2.Projects.trusted?(turn.project_id)
 
     launch =
       turn.launch
@@ -2093,7 +2101,9 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, opts} <- in_sandbox(opts, turn, state),
          :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
-      spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
+      spent =
+        if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+          do: Budget.new(opts[:resume] != nil)
 
       {:ok,
        %{
@@ -3729,7 +3739,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp budget(state, _message), do: state
 
   defp report(state, {budget, counts}) do
-    for {key, tokens} <- counts, do: HalC2.OpenShell.Review.spent(state.thread_id, key, tokens)
+    for {key, tokens} <- counts do
+      HalC2.OpenShell.Review.spent(state.thread_id, key, tokens)
+      HalC2.ReviewSandbox.spent(state.thread_id, key, tokens)
+    end
+
     %{state | sandbox_spent: budget}
   end
 

@@ -4,7 +4,8 @@ defmodule HalC2.AgentSandbox.Seatbelt do
   launch. Reads are open but for the home folder, of which only the toolchains, the
   provider's folders and the checkout show; writes go only to the checkout, the spec's
   writable folders, the temp folders and the provider's folders; the network reaches
-  only the loopback ports of the MC's egress proxy and of the MC itself, and the proxy
+  only the loopback ports of the MC's egress proxy and of the allowed loopback ports
+  (the MC itself, plus any loopback provider route in a review sandbox), and the proxy
   decides the rest.
 
   Not yet run on a Mac (the scenario is `@backlog`): the profile is unit-tested.
@@ -45,8 +46,17 @@ defmodule HalC2.AgentSandbox.Seatbelt do
         [spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs(spec.provider, lookup)
       )
 
-    ssh = AgentSandbox.ssh(lookup)
+    ssh =
+      if Map.get(spec, :ssh, true),
+        do: AgentSandbox.ssh(lookup),
+        else: %{agent: nil, known_hosts: nil}
+
     ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup) ++ List.wrap(ssh.known_hosts))
+
+    network_ports =
+      [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]
+      |> Enum.uniq()
+      |> Enum.map_join(" ", &~s[(remote ip "localhost:#{&1}")])
 
     """
     (version 1)
@@ -56,7 +66,7 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     (deny file-write*)
     (allow file-write* #{subpaths(rw)} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
     #{protect(spec.protected)}(deny network*)
-    (allow network* (remote ip "localhost:#{spec.endpoint.port}") (remote ip "localhost:#{spec.mc_port}"))
+    (allow network* #{network_ports})
     #{agent(ssh.agent)}
     """
   end

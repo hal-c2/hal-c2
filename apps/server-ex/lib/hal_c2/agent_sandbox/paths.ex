@@ -11,7 +11,12 @@ defmodule HalC2.AgentSandbox.Paths do
   # Toolchain folders under the home folder that programs on PATH resolve into.
   @toolchains ~w(.local/share/mise .config/mise .local/share/rtx .cargo .rustup .bun
                  .npm-global .nvm .volta .local/share/pnpm .local/share/fnm go .deno .pyenv
-                 .rbenv .asdf .local/share/uv .local/lib .gitconfig .config/git)
+                 .rbenv .asdf .local/share/uv .local/lib)
+
+  # User git settings: exposed in project sandboxes (so commits carry the user's author
+  # identity), omitted in untrusted code-review sandboxes (which may point to credential
+  # helpers or host git hooks).
+  @git_config ~w(.gitconfig .config/git)
 
   @doc """
   The folders every sandboxed agent may read under the hidden home folder: toolchains,
@@ -28,6 +33,29 @@ defmodule HalC2.AgentSandbox.Paths do
         checkout_root(),
         Path.join(HalC2.Paths.data_dir(), "providers"),
         HalC2.Attachments.dir()
+      ]
+
+    (Enum.map(@toolchains ++ @git_config, &Path.join(home, &1)) ++ mc)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&Path.expand/1)
+    |> Enum.filter(&File.exists?/1)
+    |> Enum.uniq()
+  end
+
+  @doc """
+  The read-only folders a code-review sandbox shows under the hidden home folder:
+  toolchains and the MC's own code/sidecars, without the user's git config (credential
+  helpers), other threads' attachments, or other providers' managed folders (the
+  reviewing agent's own provider folders are mounted explicitly).
+  """
+  @spec readable_for_review() :: [String.t()]
+  def readable_for_review do
+    home = HalC2.Paths.user_home()
+
+    mc =
+      [
+        :code.root_dir() |> to_string(),
+        checkout_root()
       ]
 
     (Enum.map(@toolchains, &Path.join(home, &1)) ++ mc)

@@ -525,7 +525,12 @@ defmodule HalC2.Muse.ThreadRuntime do
     instance = Entities.instance(turn.ids)
     # A live host keeps the trust it started with while the project cannot be read (#1965).
     launched = if state.conn, do: elem(state.host, 3)
-    trusted = HalC2.Projects.trusted?(turn[:project_id], launched)
+
+    trusted =
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+        do: false,
+        else: HalC2.Projects.trusted?(turn[:project_id], launched)
+
     host = {instance, turn.runtime_mode, turn.cwd, trusted}
 
     with {:ok, state} <- open_host(state, host, instance, turn),

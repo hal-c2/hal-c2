@@ -7,6 +7,9 @@ defmodule HalC2.AgentSandbox do
 
   `for_turn/1` returns nil, `{:ok, spec}`, or `{:error, reason}` before a turn;
   a machine that cannot make the selected tier fails instead of running bare.
+  `review_spec/1` builds a hardened containment spec for untrusted code reviews
+  (`HalC2.ReviewSandbox`): no git forges on egress, no SSH agent, read-only shared
+  bare clone, and stripped forge/SSH variables.
   `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches through
   `wrap/3`, preserving provider stdio and durable sessions.
 
@@ -24,19 +27,22 @@ defmodule HalC2.AgentSandbox do
   `key` that changes whenever any of it does.
   """
   @type spec :: %{
-          driver: module,
-          tier: String.t(),
-          provider: String.t(),
-          workspace: String.t(),
-          writable: [String.t()],
-          readable: [String.t()],
-          protected: [String.t()],
-          no_delete: [String.t()],
-          hosts: [String.t()],
-          endpoint: Proxy.endpoint(),
-          thread_id: String.t() | nil,
-          mc_port: pos_integer,
-          key: String.t()
+          required(:driver) => module,
+          required(:tier) => String.t(),
+          required(:provider) => String.t(),
+          required(:workspace) => String.t(),
+          required(:writable) => [String.t()],
+          required(:readable) => [String.t()],
+          required(:protected) => [String.t()],
+          required(:no_delete) => [String.t()],
+          required(:hosts) => [String.t()],
+          required(:endpoint) => Proxy.endpoint(),
+          required(:thread_id) => String.t() | nil,
+          required(:mc_port) => pos_integer,
+          required(:key) => String.t(),
+          optional(:review) => boolean,
+          optional(:ssh) => boolean,
+          optional(:loopback_ports) => [pos_integer]
         }
 
   @doc "Whether this machine can make the sandbox: `:ok` or `{:error, reason}`."
@@ -77,10 +83,17 @@ defmodule HalC2.AgentSandbox do
     "muse" => ~w(meta.ai *.meta.ai *.facebook.com graph.facebook.com)
   }
 
+  # Host-side forge/SSH credentials stripped from untrusted code-review sandboxes.
+  @review_unset_env ~w(SSH_AUTH_SOCK SSH_AGENT_PID GH_TOKEN GITHUB_TOKEN FORGEJO_TOKEN GITLAB_TOKEN)
+
+  @doc "Environment variables cleared/unset inside untrusted code-review sandboxes."
+  @spec review_unset_env() :: [String.t()]
+  def review_unset_env, do: @review_unset_env
+
   @doc """
   The sandbox `turn` runs in: nil when its project does not ask for one (or its agent
-  runs in a review sandbox elsewhere, `turn.sandbox`), `{:ok, spec}`, or `{:error,
-  reason}` when this machine cannot make it.
+  runs in a review sandbox, `turn.sandbox` or `turn.review_sandbox`), `{:ok, spec}`,
+  or `{:error, reason}` when this machine cannot make it.
   """
   @spec for_turn(map) :: nil | {:ok, spec} | {:error, String.t()}
   def for_turn(turn) do
@@ -88,7 +101,8 @@ defmodule HalC2.AgentSandbox do
 
     tier = tier(settings["agentSandbox"])
 
-    if tier != "off" and not Map.get(turn, :sandbox, false) do
+    if tier != "off" and not Map.get(turn, :sandbox, false) and
+         not Map.get(turn, :review_sandbox, false) do
       spec(%{
         provider: provider(turn.ids.instance),
         workspace: turn.cwd,
@@ -177,6 +191,86 @@ defmodule HalC2.AgentSandbox do
   end
 
   @doc """
+  A hardened containment spec for an untrusted code-review thread:
+  - Egress allows ONLY the provider's model hosts and allowed loopback ports (the MC's
+    MCP port plus any loopback provider route such as CLIProxyAPI). No git forges.
+  - No SSH agent socket, no `known_hosts`, no `GIT_SSH_COMMAND`.
+  - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
+    `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
+    objects, config, or hooks.
+  - Excludes `.gitconfig`, `.config/git`, `<data_dir>/providers`, and `Attachments.dir()`.
+  """
+  @spec review_spec(map) :: {:ok, spec} | {:error, String.t()}
+  def review_spec(%{provider: provider, workspace: workspace} = args) do
+    tier = tier(Map.get(args, :tier, "os"))
+    mc_port = HalC2.Web.port()
+
+    extra_loopback =
+      args
+      |> Map.get(:loopback_ports, [])
+      |> Enum.filter(&(is_integer(&1) and &1 in 1..65_535 and &1 != mc_port))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    loopback = Enum.uniq([mc_port | extra_loopback])
+
+    with {:ok, driver} <- driver(tier),
+         :ok <- check_review_loopback(tier, extra_loopback),
+         :ok <- workspace_allowed(workspace),
+         :ok <- driver.check(),
+         hosts = review_hosts(provider, loopback, Map.get(args, :extra_hosts, [])),
+         {:ok, endpoint} <- Proxy.listen(hosts, args[:thread_id]) do
+      git = HalC2.AgentSandbox.Paths.git(workspace)
+
+      clone_readable =
+        case Map.get(args, :clone) do
+          path when is_binary(path) and path != "" -> [Path.expand(path)]
+          _ -> []
+        end
+
+      spec = %{
+        driver: driver,
+        tier: tier,
+        provider: provider,
+        workspace: Path.expand(workspace),
+        writable: Enum.reject([thread_dir(args[:thread_id])], &is_nil/1),
+        readable:
+          Enum.uniq(
+            HalC2.AgentSandbox.Paths.readable_for_review() ++ git.writable ++ clone_readable
+          ),
+        protected: git.protected,
+        no_delete: [],
+        hosts: hosts,
+        endpoint: endpoint,
+        thread_id: args[:thread_id],
+        mc_port: mc_port,
+        loopback_ports: loopback,
+        review: true,
+        ssh: false
+      }
+
+      {:ok, Map.put(spec, :key, key(spec))}
+    end
+  end
+
+  defp check_review_loopback("microvm", [_ | _]) do
+    {:error,
+     "The MicroVM review sandbox cannot reach a local proxy route such as CLIProxyAPI yet. " <>
+       "Pick OS sandbox (or OpenShell) in Settings → Code review, or use the agent's direct sign-in."}
+  end
+
+  defp check_review_loopback(_tier, _extra), do: :ok
+
+  @doc "The loopback ports `spec` bridges into the sandbox (at least `spec.mc_port`)."
+  @spec loopback_ports(spec) :: [pos_integer]
+  def loopback_ports(%{loopback_ports: ports, mc_port: mc}) when is_list(ports) do
+    [mc | ports] |> Enum.filter(&is_integer/1) |> Enum.uniq() |> Enum.sort()
+  end
+
+  def loopback_ports(%{mc_port: mc}) when is_integer(mc), do: [mc]
+  def loopback_ports(_spec), do: []
+
+  @doc """
   The argv and environment that launch `argv` (with the variables `env`) inside `spec`.
   """
   @spec wrap([String.t()], [{String.t(), String.t()}], spec) ::
@@ -189,12 +283,27 @@ defmodule HalC2.AgentSandbox do
   @doc """
   The variables a contained program gets in place of `env`: the proxy's, through the
   usual variables (Node reads them only when told to), git's SSH command through the
-  same proxy, and a private temp folder where `env`'s is hidden.
+  same proxy (unless `spec.ssh` is false), and a private temp folder where `env`'s is
+  hidden. Review sandboxes also clear forge/SSH credentials and host git config.
   """
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
     env = Enum.map(env, fn {name, value} -> {to_string(name), value} end)
     proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
+
+    ssh_env = if Map.get(spec, :ssh, true), do: git_ssh(spec, lookup(env)), else: []
+
+    review_env =
+      if Map.get(spec, :review, false) do
+        Enum.map(@review_unset_env, &{&1, ""}) ++
+          [
+            {"GIT_CONFIG_NOSYSTEM", "1"},
+            {"GIT_CONFIG_GLOBAL", "/dev/null"},
+            {"GIT_TERMINAL_PROMPT", "0"}
+          ]
+      else
+        []
+      end
 
     added =
       for(
@@ -205,7 +314,7 @@ defmodule HalC2.AgentSandbox do
           {"NO_PROXY", "127.0.0.1,localhost"},
           {"no_proxy", "127.0.0.1,localhost"},
           {"NODE_USE_ENV_PROXY", "1"}
-        ] ++ git_ssh(spec, lookup(env))
+        ] ++ ssh_env ++ review_env
 
     names = MapSet.new(added, &elem(&1, 0))
 
@@ -383,6 +492,25 @@ defmodule HalC2.AgentSandbox do
   end
 
   @doc """
+  The hosts an untrusted code-review sandbox for `provider` may reach: only the
+  provider's model hosts, allowed loopback ports (MC MCP + any loopback provider route),
+  and explicit `extra` hosts. Never git forges.
+  """
+  @spec review_hosts(String.t(), [pos_integer], [String.t()]) :: [String.t()]
+  def review_hosts(provider, loopback_ports, extra \\ []) do
+    loopback =
+      Enum.flat_map(loopback_ports, fn port ->
+        ["127.0.0.1:#{port}", "localhost:#{port}"]
+      end)
+
+    extra = for entry <- extra, {:ok, pattern} <- [host_pattern(entry)], do: pattern
+
+    (Map.get(@provider_hosts, provider, []) ++ loopback ++ extra)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   An allowed-hosts entry as the proxy matches it, from what a user may type or paste:
   `{:ok, pattern}`, a bare `host` or `*.domain` with any `:port` kept and a URL's scheme,
   user, path, query and fragment dropped; `:blank`; or `{:error, reason}` when it names
@@ -510,7 +638,10 @@ defmodule HalC2.AgentSandbox do
       :readable,
       :protected,
       :no_delete,
-      :hosts
+      :hosts,
+      :review,
+      :ssh,
+      :loopback_ports
     ])
     |> :erlang.term_to_binary()
     |> then(&:crypto.hash(:sha256, &1))
@@ -518,14 +649,30 @@ defmodule HalC2.AgentSandbox do
     |> binary_part(0, 16)
   end
 
-  # The driver id the provider instance runs on, which names its folders and hosts.
-  defp provider("claudeAgent"), do: "claudeAgent"
-
-  defp provider(instance) do
+  @doc "The driver id the provider instance runs on, which names its folders and hosts."
+  @spec provider(String.t()) :: String.t()
+  def provider(instance) when is_binary(instance) do
     cond do
-      driver = HalC2.Acp.driver(instance) -> driver
-      HalC2.Settings.known_instance?(instance, "claudeAgent") -> "claudeAgent"
-      true -> "codex"
+      driver = HalC2.Acp.driver(instance) ->
+        driver
+
+      HalC2.Settings.known_instance?(instance, "claudeAgent") ->
+        "claudeAgent"
+
+      HalC2.Settings.known_instance?(instance, "codex") ->
+        "codex"
+
+      HalC2.Settings.known_instance?(instance, "pi") ->
+        "pi"
+
+      HalC2.Settings.known_instance?(instance, "muse") ->
+        "muse"
+
+      true ->
+        case get_in(HalC2.Settings.settings(), ["providerInstances", instance, "driver"]) do
+          driver when is_binary(driver) and driver != "" -> driver
+          _ -> "codex"
+        end
     end
   end
 end

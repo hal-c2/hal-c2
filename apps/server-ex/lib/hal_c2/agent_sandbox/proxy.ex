@@ -66,6 +66,18 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   @doc """
+  Immediately closes every egress listener owned by `thread_id` and deletes its folder.
+  Used when a review sandbox closes (deadline, token budget, or report) so any running
+  process loses outbound access at once.
+  """
+  @spec close_thread(String.t()) :: :ok
+  def close_thread(thread_id) when is_binary(thread_id) do
+    GenServer.call(__MODULE__, {:close_thread, thread_id})
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc """
   The calling process takes over the durable program in `durable_dir` (`HalC2.Subprocess.adopt/3`):
   the listener it goes out through stays open at least until the caller ends.
   """
@@ -268,6 +280,14 @@ defmodule HalC2.AgentSandbox.Proxy do
       else: {:reply, :ok, state}
   end
 
+  def handle_call({:close_thread, thread_id}, _from, state) do
+    keys =
+      for {key, %{thread: ^thread_id}} <- state.listeners, do: key
+
+    state = Enum.reduce(keys, state, &close_listener(&2, &1))
+    {:reply, :ok, state}
+  end
+
   @impl true
   def handle_cast(:sweep, state), do: {:noreply, sweep(state)}
 
@@ -320,17 +340,30 @@ defmodule HalC2.AgentSandbox.Proxy do
     used = if idle == [], do: MapSet.new(), else: in_use()
 
     Enum.reduce(idle, state, fn key, state ->
-      if MapSet.member?(used, key) do
+      if MapSet.member?(used, key), do: state, else: close_listener(state, key)
+    end)
+  end
+
+  # Only folders under `base_dir/0`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp close_listener(state, key) do
+    case Map.pop(state.listeners, key) do
+      {nil, _} ->
         state
-      else
-        %{acceptor: acceptor, socket: socket} = state.listeners[key]
+
+      {%{acceptor: acceptor, socket: socket}, listeners} ->
         Process.unlink(acceptor)
         Process.exit(acceptor, :kill)
         :gen_tcp.close(socket)
         _ = File.rm_rf(Path.join(state.base, key))
-        %{state | listeners: Map.delete(state.listeners, key)}
-      end
-    end)
+
+        holders =
+          Map.new(state.holders, fn {pid, {ref, keys}} ->
+            {pid, {ref, MapSet.delete(keys, key)}}
+          end)
+
+        %{state | listeners: listeners, holders: holders}
+    end
   end
 
   # The folder is `base_dir/0` joined with a hash of the allowlist.

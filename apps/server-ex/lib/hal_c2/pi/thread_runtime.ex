@@ -1071,11 +1071,21 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
   defp open(state, turn) do
+    sandboxed = Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
+
+    trusted =
+      if sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id, state.trusted)
+
     if state.conn != nil and state.instance == turn.instance and
          state.mode == turn.runtime_mode and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted),
+         state.trusted == trusted,
        do: switch(state, turn.native_thread_id),
-       else: launch(state, turn, HalC2.Projects.trusted?(turn.project_id))
+       else:
+         launch(
+           state,
+           turn,
+           if(sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id))
+         )
   end
 
   defp launch(state, turn, trusted) do
