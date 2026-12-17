@@ -381,6 +381,12 @@ defmodule HalC2.Space do
         {"block", id, %{"s" => %{"updatedBy" => %{} = author}}, _} ->
           if (after_blocks[id] || before_blocks[id] || %{})["pageId"] == page_id, do: author
 
+        {"page", ^page_id, %{"s" => %{"restoring" => %{"by" => %{} = author}}}} ->
+          author
+
+        {"page", ^page_id, %{"s" => %{"restoring" => %{"by" => %{} = author}}}, _} ->
+          author
+
         _ ->
           nil
       end)

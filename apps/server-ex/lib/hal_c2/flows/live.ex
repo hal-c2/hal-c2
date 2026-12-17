@@ -66,6 +66,7 @@ defmodule HalC2.Flows.Live do
   @github_receipts_s 30 * 86_400
   @ended ~w(completed failed cancelled)
   @stopped "The flow stopped during this run."
+  @trigger_kinds [:schedule, :slack, :mcp, :alert, :github, :turn, :page]
 
   def start_link(flow_id), do: GenServer.start_link(__MODULE__, flow_id, name: via(flow_id))
 
@@ -887,7 +888,7 @@ defmodule HalC2.Flows.Live do
         do: Map.values(Flows.graph(Streams.state(Flows.stream_id(state.flow_id))).nodes),
         else: []
 
-    for kind <- [:schedule, :slack, :mcp, :alert, :github],
+    for kind <- @trigger_kinds,
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     tasks =
@@ -1030,7 +1031,7 @@ defmodule HalC2.Flows.Live do
   end
 
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp, :alert, :github, :turn, :page],
+    for kind <- @trigger_kinds,
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     disable_timers(state.flow_id)

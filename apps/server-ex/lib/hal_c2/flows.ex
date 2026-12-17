@@ -889,7 +889,7 @@ defmodule HalC2.Flows do
       stream = Streams.state(thread_id)
       thread = StreamState.get(stream, "thread")[thread_id] || %{}
       run = StreamState.get(stream, "run")[run_id] || %{}
-      {origin_flow_id, from_flow?} = run_flow_origin(stream, run)
+      {origin_flow_id, from_flow?} = run_flow_origin(stream, run, thread_id)
 
       event =
         %{
@@ -979,11 +979,200 @@ defmodule HalC2.Flows do
     end
   end
 
-  defp run_flow_origin(stream, %{"userMessageId" => id}) when is_binary(id) do
-    message_flow_origin(StreamState.get(stream, "message")[id], id)
+  @max_origin_depth 16
+
+  defp run_flow_origin(stream, %{} = run, thread_id) do
+    tid = thread_id || run["threadId"]
+    visited = if is_binary(tid), do: MapSet.new([tid]), else: MapSet.new()
+    resolve_run_origin(stream, run, tid, visited, @max_origin_depth)
   end
 
-  defp run_flow_origin(_stream, _run), do: {nil, false}
+  defp run_flow_origin(_stream, _run, _thread_id), do: {nil, false}
+
+  defp resolve_run_origin(_stream, _run, _thread_id, _visited, depth) when depth <= 0,
+    do: {nil, false}
+
+  defp resolve_run_origin(stream, %{} = run, thread_id, visited, depth) do
+    case within_thread_run_origin(stream, run, MapSet.new(), @max_origin_depth) do
+      {_origin, true} = found -> found
+      {nil, false} -> ancestor_flow_origin(stream, thread_id, visited, depth)
+    end
+  end
+
+  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {nil, false}
+
+  defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {nil, false}
+
+  defp within_thread_run_origin(stream, %{} = run, seen, depth) do
+    run_id = run["id"]
+
+    if is_binary(run_id) and MapSet.member?(seen, run_id) do
+      {nil, false}
+    else
+      seen = if is_binary(run_id), do: MapSet.put(seen, run_id), else: seen
+      message = run_user_message(stream, run)
+
+      case direct_run_origin(run, message) do
+        {_origin, true} = found -> found
+        {nil, false} -> follow_continued_run(stream, run, message, seen, depth)
+      end
+    end
+  end
+
+  defp within_thread_run_origin(_stream, _run, _seen, _depth), do: {nil, false}
+
+  defp run_user_message(stream, %{"userMessageId" => id}) when is_binary(id),
+    do: StreamState.get(stream, "message")[id]
+
+  defp run_user_message(_stream, _run), do: nil
+
+  defp direct_run_origin(%{"userMessageId" => id}, message) when is_binary(id),
+    do: message_flow_origin(message, id)
+
+  defp direct_run_origin(_run, _message), do: {nil, false}
+
+  defp follow_continued_run(stream, run, message, seen, depth) do
+    case continued_run_id(run, message) do
+      parent_run_id when is_binary(parent_run_id) ->
+        case StreamState.get(stream, "run")[parent_run_id] do
+          %{} = parent_run -> within_thread_run_origin(stream, parent_run, seen, depth - 1)
+          _ -> {nil, false}
+        end
+
+      _ ->
+        {nil, false}
+    end
+  end
+
+  defp continued_run_id(run, message) do
+    message_map = if is_map(message), do: message, else: %{}
+
+    get_in(message_map, ["delegatedCompletion", "parentRunId"]) ||
+      run["usageLimitContinuationOfRunId"] ||
+      message_map["usageLimitContinuationOfRunId"] ||
+      message_map["resumedRunId"]
+  end
+
+  defp ancestor_flow_origin(_stream, _thread_id, _visited, depth) when depth <= 1,
+    do: {nil, false}
+
+  defp ancestor_flow_origin(stream, thread_id, visited, depth) when is_binary(thread_id) do
+    case StreamState.get(stream, "thread")[thread_id] do
+      %{"lineage" => %{} = lineage} ->
+        if lineage["relationshipToParent"] in ["subagent", nil] do
+          follow_lineage(lineage, thread_id, visited, depth)
+        else
+          {nil, false}
+        end
+
+      _ ->
+        {nil, false}
+    end
+  end
+
+  defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {nil, false}
+
+  defp follow_lineage(lineage, child_id, visited, depth) do
+    parent_id = lineage["parentThreadId"]
+    root_id = lineage["rootThreadId"]
+
+    cond do
+      is_binary(parent_id) and not MapSet.member?(visited, parent_id) ->
+        parent_origin(parent_id, root_id, child_id, visited, depth)
+
+      is_binary(root_id) and not MapSet.member?(visited, root_id) ->
+        thread_flow_origin(root_id, visited, depth - 1)
+
+      true ->
+        {nil, false}
+    end
+  end
+
+  defp parent_origin(parent_id, root_id, child_id, visited, depth) do
+    parent_stream = safe_stream_state(parent_id)
+    visited = MapSet.put(visited, parent_id)
+
+    case spawning_subagent_run(parent_stream, child_id) do
+      {:ok, %{} = parent_run} ->
+        resolve_run_origin(parent_stream, parent_run, parent_id, visited, depth - 1)
+
+      :none ->
+        fallback_parent_origin(parent_stream, parent_id, root_id, visited, depth)
+    end
+  end
+
+  defp fallback_parent_origin(parent_stream, parent_id, root_id, visited, depth) do
+    case latest_run(parent_stream) do
+      %{} = parent_run ->
+        resolve_run_origin(parent_stream, parent_run, parent_id, visited, depth - 1)
+
+      _ ->
+        cond do
+          is_map(StreamState.get(parent_stream, "thread")[parent_id]) ->
+            ancestor_flow_origin(parent_stream, parent_id, visited, depth - 1)
+
+          is_binary(root_id) and not MapSet.member?(visited, root_id) ->
+            thread_flow_origin(root_id, visited, depth - 1)
+
+          true ->
+            {nil, false}
+        end
+    end
+  end
+
+  defp spawning_subagent_run(parent_stream, child_id) do
+    parent_stream
+    |> StreamState.list("subagent")
+    |> Enum.find(&(&1["childThreadId"] == child_id))
+    |> case do
+      %{} = sub ->
+        runs = StreamState.get(parent_stream, "run")
+        run_id = sub["resumedRunId"] || sub["runId"]
+
+        case is_binary(run_id) && runs[run_id] do
+          %{} = run -> {:ok, run}
+          _ -> :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp thread_flow_origin(thread_id, visited \\ MapSet.new(), depth \\ @max_origin_depth)
+
+  defp thread_flow_origin(_thread_id, _visited, depth) when depth <= 0, do: {nil, false}
+
+  defp thread_flow_origin(thread_id, visited, depth) when is_binary(thread_id) do
+    if MapSet.member?(visited, thread_id) do
+      {nil, false}
+    else
+      stream = safe_stream_state(thread_id)
+      visited = MapSet.put(visited, thread_id)
+
+      case latest_run(stream) do
+        %{} = run -> resolve_run_origin(stream, run, thread_id, visited, depth)
+        _ -> ancestor_flow_origin(stream, thread_id, visited, depth)
+      end
+    end
+  end
+
+  defp thread_flow_origin(_thread_id, _visited, _depth), do: {nil, false}
+
+  defp latest_run(stream) do
+    runs = StreamState.list(stream, "run")
+
+    Enum.find(runs, &(&1["status"] in ["starting", "running", "waiting"])) ||
+      runs
+      |> Enum.sort_by(&{&1["createdAt"] || "", &1["id"] || ""})
+      |> List.last()
+  end
+
+  defp safe_stream_state(thread_id) do
+    Streams.state(thread_id)
+  catch
+    :exit, _ -> StreamState.new()
+  end
 
   defp message_flow_origin(%{} = message, id) do
     origin = message["flowId"] || message["scheduledTaskId"]
@@ -997,25 +1186,8 @@ defmodule HalC2.Flows do
 
   defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
        when is_binary(thread_id) do
-    stream = Streams.state(thread_id)
-    runs = StreamState.list(stream, "run")
-
-    latest =
-      Enum.find(runs, &(&1["status"] in ["starting", "running"])) ||
-        runs
-        |> Enum.sort_by(&{&1["createdAt"] || "", &1["id"] || ""})
-        |> List.last()
-
-    case latest do
-      %{} = run ->
-        {origin, from_flow?} = run_flow_origin(stream, run)
-        put_flow_origin(event, origin, from_flow?)
-
-      _ ->
-        event
-    end
-  catch
-    :exit, _ -> event
+    {origin, from_flow?} = thread_flow_origin(thread_id)
+    put_flow_origin(event, origin, from_flow?)
   end
 
   defp with_page_flow_origin(event), do: event

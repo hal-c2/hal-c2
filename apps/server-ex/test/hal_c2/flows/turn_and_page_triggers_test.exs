@@ -2,7 +2,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, Orchestration, ScheduledTasks, Space, StreamState, Streams}
-  alias HalC2.Flows.{NodeTypes, Nodes}
+  alias HalC2.Flows.{Live, NodeTypes, Nodes}
   alias HalC2.Orchestration.TurnWriter
   alias HalC2.Space.Schedule, as: SpaceSchedule
 
@@ -89,13 +89,19 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     {flow_id, t, w}
   end
 
-  # Creates a thread with an active run + user message + assistant message, ready for TurnWriter.abandon/4.
+  # Creates or updates a thread with an active run + user/system message + assistant message,
+  # ready for TurnWriter.abandon/4. Preserves existing thread fields, runs, and messages.
   defp seed_active_turn(thread_id, run_id, opts \\ []) do
     project_id = Keyword.get(opts, :project_id, "proj-1")
     title = Keyword.get(opts, :title, "Fix login")
     user_msg_id = Keyword.get(opts, :user_message_id, "user-#{run_id}")
+    user_role = Keyword.get(opts, :user_role, "user")
     assistant_text = Keyword.get(opts, :assistant_text, "All done.")
+    created_at = Keyword.get(opts, :created_at, "2026-01-01T00:00:00Z")
     user_extra = Keyword.get(opts, :user_extra, %{})
+    thread_extra = Keyword.get(opts, :thread_extra, %{})
+    run_extra = Keyword.get(opts, :run_extra, %{})
+    subagents = Keyword.get(opts, :subagents, [])
 
     :ok =
       Streams.transact(thread_id, :thread, fn state ->
@@ -104,9 +110,9 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
             %{
               "id" => user_msg_id,
               "threadId" => thread_id,
-              "role" => "user",
+              "role" => user_role,
               "text" => "Please fix it",
-              "createdAt" => "2026-01-01T00:00:00Z"
+              "createdAt" => created_at
             },
             user_extra
           )
@@ -117,33 +123,64 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
           "runId" => run_id,
           "role" => "assistant",
           "text" => assistant_text,
-          "createdAt" => "2026-01-01T00:00:01Z"
+          "createdAt" => created_at
         }
 
-        thread = %{
-          "id" => thread_id,
-          "projectId" => project_id,
-          "title" => title,
-          "activeRunId" => run_id
-        }
+        base_thread =
+          Map.merge(
+            %{
+              "id" => thread_id,
+              "projectId" => project_id,
+              "title" => title,
+              "activeRunId" => run_id
+            },
+            thread_extra
+          )
 
-        run = %{
-          "id" => run_id,
-          "threadId" => thread_id,
-          "userMessageId" => user_msg_id,
-          "status" => "running",
-          "createdAt" => "2026-01-01T00:00:00Z"
-        }
+        run =
+          Map.merge(
+            %{
+              "id" => run_id,
+              "threadId" => thread_id,
+              "userMessageId" => user_msg_id,
+              "status" => "running",
+              "createdAt" => created_at
+            },
+            run_extra
+          )
 
-        changes = [
-          Orchestration.upsert(state, "thread", thread_id, fn _ -> thread end),
-          Orchestration.upsert(state, "message", user_msg_id, fn _ -> user_msg end),
-          Orchestration.upsert(state, "message", assistant_msg["id"], fn _ -> assistant_msg end),
-          Orchestration.upsert(state, "run", run_id, fn _ -> run end)
-        ]
+        subagent_changes =
+          Enum.map(subagents, fn sub ->
+            Orchestration.upsert(state, "subagent", sub["id"], fn _ -> sub end)
+          end)
+
+        changes =
+          [
+            Orchestration.upsert(state, "thread", thread_id, fn existing ->
+              existing
+              |> Kernel.||(%{})
+              |> Map.merge(base_thread)
+            end),
+            Orchestration.upsert(state, "message", user_msg_id, fn _ -> user_msg end),
+            Orchestration.upsert(state, "message", assistant_msg["id"], fn _ -> assistant_msg end),
+            Orchestration.upsert(state, "run", run_id, fn _ -> run end)
+          ] ++ subagent_changes
 
         {changes, :ok}
       end)
+  end
+
+  defp hold_flow!(flow_id) do
+    _ =
+      add_node(
+        flow_id,
+        "aws.billing",
+        %{"connections" => ["prod"], "ops" => ["ce:GetCostAndUsage"]},
+        600
+      )
+
+    assert %{"code" => "awaitingGrant"} = Flows.get(flow_id)["held"]
+    :ok
   end
 
   defp state_value(flow_id, key) do
@@ -296,6 +333,202 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       Process.sleep(80)
       assert runs(flow_id) == []
+    end
+
+    test "editing, deleting, or holding an armed turn trigger clears stale registrations" do
+      {flow_id, t, _w} =
+        recording_flow("Editable turn", "trigger.turn", %{"projectId" => "proj-a"})
+
+      assert [{^flow_id, ^t, %{"projectId" => "proj-a"}}] =
+               Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+      # Narrow filter to proj-b while enabled: old proj-a stops firing, proj-b fires once, no duplicates.
+      {:ok, _} =
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => t,
+          "config" => %{"projectId" => "proj-b"}
+        })
+
+      assert [{^flow_id, ^t, %{"projectId" => "proj-b"}}] =
+               Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+      seed_active_turn("thread-edit-a", "run-edit-a", project_id: "proj-a")
+      :ok = TurnWriter.abandon("thread-edit-a", "run-edit-a", "completed", nil)
+      Process.sleep(60)
+      assert runs(flow_id) == []
+
+      seed_active_turn("thread-edit-b", "run-edit-b", project_id: "proj-b")
+      :ok = TurnWriter.abandon("thread-edit-b", "run-edit-b", "completed", nil)
+      [_] = wait_runs(flow_id, 1)
+      Process.sleep(60)
+      assert length(runs(flow_id)) == 1
+
+      # Deleting the armed trigger node while enabled stops firing.
+      {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [t]})
+      assert Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id)) == []
+
+      seed_active_turn("thread-after-del", "run-after-del", project_id: "proj-b")
+      :ok = TurnWriter.abandon("thread-after-del", "run-after-del", "completed", nil)
+      Process.sleep(60)
+      assert length(runs(flow_id)) == 1
+
+      # Holding an enabled flow with an armed turn trigger stops firing.
+      {held_flow, _ht, _hw} =
+        recording_flow("Held turn", "trigger.turn", %{"projectId" => "proj-h"})
+
+      assert length(Enum.filter(Live.armed(:turn), &(elem(&1, 0) == held_flow))) == 1
+      hold_flow!(held_flow)
+      assert Enum.filter(Live.armed(:turn), &(elem(&1, 0) == held_flow)) == []
+
+      seed_active_turn("thread-held", "run-held", project_id: "proj-h")
+      :ok = TurnWriter.abandon("thread-held", "run-held", "completed", nil)
+      Process.sleep(60)
+      assert runs(held_flow) == []
+    end
+
+    test "inherits flow origin for delegated child threads, completion wakes, and usage-limit continuations" do
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      {flow_b, _tb, _wb} = recording_flow("Flow B", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      # 1. Parent thread started by Flow A spawns a delegated child thread.
+      seed_active_turn("parent-flow-a", "run-parent-1",
+        assistant_text: "Delegating work",
+        user_extra: %{"flowId" => flow_a},
+        subagents: [
+          %{
+            "id" => "task-1",
+            "threadId" => "parent-flow-a",
+            "runId" => "run-parent-1",
+            "childThreadId" => "child-flow-a",
+            "origin" => "app_owned",
+            "status" => "running"
+          }
+        ]
+      )
+
+      seed_active_turn("child-flow-a", "run-child-1",
+        user_message_id: "message:delegate:child-1",
+        assistant_text: "Subagent finished",
+        thread_extra: %{
+          "lineage" => %{
+            "parentThreadId" => "parent-flow-a",
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => "parent-flow-a"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("child-flow-a", "run-child-1", "completed", nil)
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 2. Delegated completion wake-up turn on the parent thread inherits flowId via parentRunId.
+      seed_active_turn("parent-flow-a", "run-wake-2",
+        user_message_id: "message:delegate-result:task-1",
+        user_role: "system",
+        assistant_text: "Synthesized worker report",
+        created_at: "2026-01-01T00:01:00Z",
+        user_extra: %{
+          "delegatedCompletion" => %{
+            "parentRunId" => "run-parent-1",
+            "taskIds" => ["task-1"],
+            "acceptedAt" => "2026-01-01T00:01:00Z"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("parent-flow-a", "run-wake-2", "completed", nil)
+
+      wait_runs(flow_c, 2)
+      assert state_value(flow_c, "last")["runId"] == "run-wake-2"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(60)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 3. Usage-limit recovery continuation turn (via message usageLimitContinuationOfRunId)
+      # chained off the wake turn still traces back to Flow A.
+      seed_active_turn("parent-flow-a", "run-limit-3",
+        user_message_id: "limit-resume:3",
+        assistant_text: "Continued after limit",
+        created_at: "2026-01-01T00:02:00Z",
+        user_extra: %{"usageLimitContinuationOfRunId" => "run-wake-2"}
+      )
+
+      :ok = TurnWriter.abandon("parent-flow-a", "run-limit-3", "completed", nil)
+
+      wait_runs(flow_c, 3)
+      assert state_value(flow_c, "last")["runId"] == "run-limit-3"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+
+      # 4. Usage-limit recovery continuation via queue.resume (usageLimitContinuationOfRunId on run).
+      seed_active_turn("parent-flow-a", "run-limit-4",
+        user_message_id: "queued-4",
+        assistant_text: "Continued queued run",
+        created_at: "2026-01-01T00:03:00Z",
+        run_extra: %{"usageLimitContinuationOfRunId" => "run-limit-3"}
+      )
+
+      :ok = TurnWriter.abandon("parent-flow-a", "run-limit-4", "completed", nil)
+
+      wait_runs(flow_c, 4)
+      assert state_value(flow_c, "last")["runId"] == "run-limit-4"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      # 5. A user fork of a flow thread is NOT a subagent and does not inherit flow origin.
+      seed_active_turn("fork-of-flow-a", "run-fork-1",
+        assistant_text: "User fork turn",
+        thread_extra: %{
+          "lineage" => %{
+            "parentThreadId" => "parent-flow-a",
+            "relationshipToParent" => "fork",
+            "rootThreadId" => "parent-flow-a"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("fork-of-flow-a", "run-fork-1", "completed", nil)
+
+      wait_runs(flow_b, 1)
+      assert state_value(flow_b, "last")["threadId"] == "fork-of-flow-a"
+      refute state_value(flow_b, "last")["fromFlow"] == true
+
+      # 6. Cyclic continuation / lineage pointers terminate cleanly as non-flow turns.
+      seed_active_turn("cyclic-thread", "run-cycle-1",
+        assistant_text: "Cycle handled",
+        user_extra: %{
+          "delegatedCompletion" => %{"parentRunId" => "run-cycle-1"}
+        },
+        thread_extra: %{
+          "lineage" => %{
+            "parentThreadId" => "cyclic-thread",
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => "cyclic-thread"
+          }
+        }
+      )
+
+      :ok = TurnWriter.abandon("cyclic-thread", "run-cycle-1", "completed", nil)
+      wait_runs(flow_b, 2)
+      assert state_value(flow_b, "last")["threadId"] == "cyclic-thread"
     end
   end
 
@@ -547,6 +780,215 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {:ok, _} = Space.create_page(space["id"], "Silent page")
       Process.sleep(80)
       assert runs(flow_id) == []
+    end
+
+    test "editing, deleting, or holding an armed page trigger clears stale registrations" do
+      {:ok, space} = Space.create("Mutable")
+      {:ok, page_a} = Space.create_page(space["id"], "Page A")
+      {:ok, page_b} = Space.create_page(space["id"], "Page B")
+
+      {flow_id, t, _w} =
+        recording_flow("Editable page", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page_a["id"],
+          "events" => ["updated"]
+        })
+
+      assert [{^flow_id, ^t, %{"pageId" => page_a_id}}] =
+               Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+
+      assert page_a_id == page_a["id"]
+
+      # Narrow filter to page_b while enabled: page_a stops firing, page_b fires once, no duplicates.
+      {:ok, _} =
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => t,
+          "config" => %{
+            "spaceId" => space["id"],
+            "pageId" => page_b["id"],
+            "events" => ["updated"]
+          }
+        })
+
+      assert [{^flow_id, ^t, %{"pageId" => page_b_id}}] =
+               Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+
+      assert page_b_id == page_b["id"]
+
+      {:ok, _} =
+        Space.insert_block(space["id"], page_a["id"], %{
+          "kind" => "paragraph",
+          "text" => "Ignored edit on A"
+        })
+
+      Process.sleep(60)
+      assert runs(flow_id) == []
+
+      {:ok, _} =
+        Space.insert_block(space["id"], page_b["id"], %{
+          "kind" => "paragraph",
+          "text" => "Watched edit on B"
+        })
+
+      [_] = wait_runs(flow_id, 1)
+      Process.sleep(60)
+      assert length(runs(flow_id)) == 1
+
+      # Deleting the armed trigger node while enabled stops firing.
+      {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [t]})
+      assert Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id)) == []
+
+      {:ok, _} =
+        Space.insert_block(space["id"], page_b["id"], %{
+          "kind" => "paragraph",
+          "text" => "After delete"
+        })
+
+      Process.sleep(60)
+      assert length(runs(flow_id)) == 1
+
+      # Holding an enabled flow with an armed page trigger stops firing.
+      {held_flow, _ht, _hw} =
+        recording_flow("Held page", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page_b["id"],
+          "events" => ["updated"]
+        })
+
+      assert length(Enum.filter(Live.armed(:page), &(elem(&1, 0) == held_flow))) == 1
+      hold_flow!(held_flow)
+      assert Enum.filter(Live.armed(:page), &(elem(&1, 0) == held_flow)) == []
+
+      {:ok, _} =
+        Space.insert_block(space["id"], page_b["id"], %{
+          "kind" => "paragraph",
+          "text" => "While held"
+        })
+
+      Process.sleep(60)
+      assert runs(held_flow) == []
+    end
+
+    test "delegated child thread editing a Space page inherits ancestor flow origin" do
+      {:ok, space} = Space.create("Delegated Space")
+      {:ok, page} = Space.create_page(space["id"], "Worker Spec")
+
+      {flow_a, _ta, _wa} =
+        recording_flow("Flow A", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      {flow_b, _tb, _wb} =
+        recording_flow("Flow B", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      seed_active_turn("page-parent-a", "run-page-parent",
+        user_extra: %{"flowId" => flow_a},
+        subagents: [
+          %{
+            "id" => "page-task-1",
+            "threadId" => "page-parent-a",
+            "runId" => "run-page-parent",
+            "childThreadId" => "page-child-a",
+            "origin" => "app_owned",
+            "status" => "running"
+          }
+        ]
+      )
+
+      seed_active_turn("page-child-a", "run-page-child",
+        user_message_id: "message:delegate:page-child",
+        thread_extra: %{
+          "lineage" => %{
+            "parentThreadId" => "page-parent-a",
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => "page-parent-a"
+          }
+        }
+      )
+
+      {:ok, _} =
+        Space.insert_block(
+          space["id"],
+          page["id"],
+          %{"kind" => "paragraph", "text" => "Delegated worker note"},
+          :last,
+          Space.agent("page-child-a")
+        )
+
+      wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      Process.sleep(80)
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+    end
+
+    test "user version-restore that only deletes flow-agent blocks is attributed to the user and fires ignoreFlowWrites" do
+      {:ok, space} = Space.create("Restore Space")
+      {:ok, page} = Space.create_page(space["id"], "Changelog")
+      space_id = space["id"]
+      page_id = page["id"]
+
+      {:ok, _} =
+        Space.insert_block(space_id, page_id, %{
+          "kind" => "paragraph",
+          "text" => "User baseline"
+        })
+
+      {:ok, %{versions: [%{version: baseline_version} | _]}} =
+        Space.page_versions(space_id, page_id)
+
+      # Seed a flow-originating agent thread.
+      {:ok, %{"id" => writer_flow}} = Flows.create("Writer Flow")
+
+      seed_active_turn("restore-agent-thread", "run-restore-agent",
+        user_extra: %{"flowId" => writer_flow}
+      )
+
+      # Watcher ignores flow writes (default ignoreFlowWrites: true).
+      {watcher_flow, _tw, _ww} =
+        recording_flow("Watch user restores", "trigger.page", %{
+          "spaceId" => space_id,
+          "pageId" => page_id,
+          "events" => ["updated"]
+        })
+
+      # Flow agent adds a block: ignored by watcher.
+      {:ok, _} =
+        Space.insert_block(
+          space_id,
+          page_id,
+          %{"kind" => "paragraph", "text" => "Added by flow agent"},
+          :last,
+          Space.agent("restore-agent-thread")
+        )
+
+      Process.sleep(80)
+      assert runs(watcher_flow) == []
+
+      # User restores baseline version, which ONLY deletes the block added by the flow agent.
+      assert {:ok, _} = Space.restore_page_version(space_id, page_id, baseline_version)
+
+      [_] = wait_runs(watcher_flow, 1)
+      event = state_value(watcher_flow, "last")
+      assert event["author"] == %{"type" => "user"}
+      refute event["fromFlow"] == true
+      assert event["originFlowId"] == nil
+      assert event["text"] =~ "User baseline"
+      refute event["text"] =~ "Added by flow agent"
     end
   end
 end
