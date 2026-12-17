@@ -396,26 +396,33 @@ defmodule HalC2.Flows.Nodes.Lock do
   @moduledoc """
   Lets one run at a time through per key: the run that took the key holds it until it
   ends, however it ends, and another run reaching a lock on that key, in this flow or
-  any other on this MC, waits until then, shown waiting. The key is the `key`
-  template filled from the value (`issue-{{number}}`), and the value goes on as it
-  came. The key has no default: one shared by every run on the MC is never what was
-  meant, so a blank key is refused as it is saved, and a lock just added, with none
-  yet, fails as it runs.
+  any other on this MC or a connected cluster peer, waits until then, shown waiting.
+  The key is the `key` template filled from the value (`issue-{{number}}`), and the
+  value goes on as it came. The key has no default: one shared by every run on the MC
+  is never what was meant, so a blank key is refused as it is saved, and a lock just
+  added, with none yet, fails as it runs.
 
   The holder is the process the node runs in: the run's (`HalC2.Flows.Run`), or an
-  item's under a for each, which then holds the key for that item. Keys live in a
-  registry (`HalC2.Flows.Locks`), so a holder that dies, killed or crashed, lets its
-  keys go. A key outlives nothing: a run waiting on a proposal after a restart takes
-  its keys again as it goes on (`hold/4`).
+  item's under a for each, which then holds the key for that item. Keys live in each
+  MC's registry (`HalC2.Flows.Locks`), so a holder that dies, killed or crashed, lets
+  its keys go, and a peer MC that disconnects lets all of its keys go and wakes
+  waiting monitors with `:noconnection`. A key outlives nothing: a run waiting on a
+  proposal after a restart takes its keys again as it goes on (`hold/4`).
+
+  When no cluster peers are connected (`Node.list() == []`), acquisition takes a local
+  registry fast path with no cluster overhead. When cluster peers are connected,
+  acquisition, wait recording, and deadlock detection serialize across `[node() |
+  peers]` via `:global.trans/3` and inspect peer registries via `:erpc`, keeping
+  cluster-wide mutual exclusion and detecting multi-node wait cycles.
 
   Runs that take keys in different orders can wait on each other: one holds `a` and
   wants `b` while the other holds `b` and wants `a`. A run about to wait records the
-  key it waits for in the registry (`{:waits, pid}`) and then follows who holds that
-  key, what that holder waits for, and so on; reaching itself, it fails its lock
-  instead of waiting forever, naming the keys. Recording and looking are one step that
-  no other run's comes between (a lock on this MC, `:global.trans/3`), so no loop
-  forms that its last run did not see: of runs closing one at once, exactly one, the
-  last to look, fails, and the others wait on.
+  key it waits for in its MC's registry (`{:waits, pid}`) and then follows who holds
+  that key across the cluster, what that holder waits for, and so on; reaching itself,
+  it fails its lock instead of waiting forever, naming the keys. Recording and looking
+  are one atomic step (`:global.trans/3`), so no loop forms that its last run did not
+  see: of runs closing one at once, exactly one, the last to look, fails, and the
+  others wait on.
   """
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
@@ -453,6 +460,7 @@ defmodule HalC2.Flows.Nodes.Lock do
   # wait as long as another holds the key, so it wakes now and then to move to this
   # module's newest code, or it would hold back the next release upgrade.
   @wake 5_000
+  @rpc_timeout 5_000
 
   @impl true
   def run(inputs, config, ctx) do
@@ -477,19 +485,27 @@ defmodule HalC2.Flows.Nodes.Lock do
     do: "The lock needs a key that says what runs share it by, such as issue-{{number}}."
 
   @doc """
-  Takes `key` for the calling process, waiting while another holds it; `waiting` is
-  called once, as it starts to wait. A process holding it already holds it still.
-  Answers `{:error, message}`, holding nothing more, when waiting would never end: the
-  key's holder waits, through others perhaps, on a key the caller holds.
-  `wake` is how often, in ms, a wait moves to new code (see `await/3`, defaults to
-  5s when omitted or nil). `park`, when given, is called with `{:lock, ref}` for the
-  monitor on the key's holder instead of waiting here: the run's own process parks
-  with no stack (`HalC2.Flows.Run`), and walks on, taking the key, once that holder
-  goes. Should it answer, the wait goes on here.
+  Takes `key` for the calling process, waiting while another holds it (on this MC or a
+  connected cluster peer); `waiting` is called once, as it starts to wait. A process
+  holding it already holds it still. Answers `{:error, message}`, holding nothing
+  more, when waiting would never end: the key's holder waits, through others perhaps
+  across connected MCs, on a key the caller holds. `wake` is how often, in ms, a wait
+  moves to new code (see `await/3`, defaults to 5s when omitted or nil). `park`, when
+  given, is called with `{:lock, ref}` for the monitor on the key's holder instead of
+  waiting here: the run's own process parks with no stack (`HalC2.Flows.Run`), and
+  walks on, taking the key, once that holder goes. Should it answer, the wait goes on
+  here.
   """
   def hold(key, waiting \\ fn -> :ok end, wake \\ @wake, park \\ nil) do
     wake = wake || @wake
 
+    case Node.list() do
+      [] -> hold_local(key, waiting, wake, park)
+      peers -> hold_cluster(key, peers, waiting, wake, park)
+    end
+  end
+
+  defp hold_local(key, waiting, wake, park) do
     case Registry.register(HalC2.Flows.Locks, key, nil) do
       {:ok, _} ->
         Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
@@ -500,15 +516,81 @@ defmodule HalC2.Flows.Nodes.Lock do
 
       {:error, {:already_registered, holder}} ->
         case wait_unless_looped(key) do
-          nil ->
-            ref = Process.monitor(holder)
-            waiting.()
-            if park, do: park.({:lock, ref})
-            __MODULE__.await(key, ref, wake)
-
-          keys ->
-            {:error, looped(keys)}
+          nil -> wait_on_holder(key, holder, waiting, wake, park)
+          keys -> {:error, looped(keys)}
         end
+    end
+  end
+
+  defp hold_cluster(key, peers, waiting, wake, park) do
+    if local_holder(key) == self() do
+      :ok
+    else
+      case acquire_or_wait_cluster(key, peers) do
+        :acquired -> :ok
+        {:wait, holder} -> wait_on_holder(key, holder, waiting, wake, park)
+        {:loop, keys} -> {:error, looped(keys)}
+      end
+    end
+  end
+
+  defp wait_on_holder(key, holder, waiting, wake, park) do
+    ref = Process.monitor(holder)
+    waiting.()
+    if park, do: park.({:lock, ref})
+    __MODULE__.await(key, ref, wake)
+  end
+
+  # Serializes cluster-wide lock acquisition, wait recording, and deadlock detection
+  # across all connected nodes so two MCs cannot acquire the same key or close a wait
+  # cycle simultaneously without exactly one seeing the loop.
+  defp acquire_or_wait_cluster(key, peers) do
+    :global.trans(
+      {{__MODULE__, :waits}, self()},
+      fn ->
+        current_peers = Node.list()
+
+        case cluster_holder(key, current_peers) do
+          nil ->
+            register_or_wait(key, current_peers)
+
+          holder when holder == self() ->
+            Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+            :acquired
+
+          holder ->
+            check_cluster_wait(key, holder, current_peers)
+        end
+      end,
+      [node() | peers]
+    )
+  end
+
+  defp register_or_wait(key, peers) do
+    case Registry.register(HalC2.Flows.Locks, key, nil) do
+      {:ok, _} ->
+        Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+        :acquired
+
+      {:error, {:already_registered, holder}} when holder == self() ->
+        Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+        :acquired
+
+      {:error, {:already_registered, holder}} ->
+        check_cluster_wait(key, holder, peers)
+    end
+  end
+
+  defp check_cluster_wait(key, holder, peers) do
+    wait_for(key)
+
+    case cluster_loop(key, peers, []) do
+      keys when is_list(keys) ->
+        Registry.unregister(HalC2.Flows.Locks, {:waits, self()})
+        {:loop, keys}
+
+      nil ->
+        {:wait, holder}
     end
   end
 
@@ -553,19 +635,55 @@ defmodule HalC2.Flows.Nodes.Lock do
   # The keys from `key` round to one the caller holds, each held by a process that
   # waits for the next, or nil when the chain ends at a process not waiting.
   defp loop(key, keys \\ []) do
-    with holder when is_pid(holder) <- holder(key),
+    with holder when is_pid(holder) <- local_holder(key),
          false <- key in keys do
       if holder == self() and keys != [] do
         Enum.reverse([key | keys])
       else
-        case Registry.lookup(HalC2.Flows.Locks, {:waits, holder}) do
-          [{^holder, next}] -> loop(next, [key | keys])
-          [] -> nil
+        case local_waits(holder) do
+          next when is_binary(next) -> loop(next, [key | keys])
+          nil -> nil
         end
       end
     else
       _ -> nil
     end
+  end
+
+  defp cluster_loop(key, peers, keys) do
+    with holder when is_pid(holder) <- cluster_holder(key, peers),
+         false <- key in keys do
+      if holder == self() and keys != [] do
+        Enum.reverse([key | keys])
+      else
+        case waits_for(holder) do
+          next when is_binary(next) -> cluster_loop(next, peers, [key | keys])
+          nil -> nil
+        end
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp waits_for(pid) when node(pid) == node(), do: local_waits(pid)
+
+  defp waits_for(pid) do
+    :erpc.call(node(pid), __MODULE__, :local_waits, [pid], @rpc_timeout)
+  catch
+    _, _ -> nil
+  end
+
+  defp cluster_holder(key, peers), do: local_holder(key) || remote_holder(key, peers)
+
+  defp remote_holder(_key, []), do: nil
+
+  defp remote_holder(key, peers) do
+    :erpc.multicall(peers, __MODULE__, :local_holder, [key], @rpc_timeout)
+    |> Enum.find_value(fn
+      {:ok, pid} when is_pid(pid) -> pid
+      _ -> nil
+    end)
   end
 
   defp looped([wanted | rest]) do
@@ -579,11 +697,26 @@ defmodule HalC2.Flows.Nodes.Lock do
       "which this run holds."
   end
 
-  @doc "Who holds `key` now, or nil."
-  def holder(key) do
-    case Registry.lookup(HalC2.Flows.Locks, key) do
-      [{pid, _}] -> pid
-      [] -> nil
+  @doc "Who holds `key` now on this MC or a connected cluster peer, or nil."
+  def holder(key), do: local_holder(key) || remote_holder(key, Node.list())
+
+  @doc false
+  def local_holder(key) do
+    if Process.whereis(HalC2.Flows.Locks) do
+      case Registry.lookup(HalC2.Flows.Locks, key) do
+        [{pid, _}] -> pid
+        [] -> nil
+      end
+    end
+  end
+
+  @doc false
+  def local_waits(pid) do
+    if Process.whereis(HalC2.Flows.Locks) do
+      case Registry.lookup(HalC2.Flows.Locks, {:waits, pid}) do
+        [{^pid, key}] -> key
+        [] -> nil
+      end
     end
   end
 end

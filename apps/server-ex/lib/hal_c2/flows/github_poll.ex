@@ -4,18 +4,22 @@ defmodule HalC2.Flows.GitHubPoll do
   starts them on what is new (`HalC2.Flows.GitHubEvents`).
 
   Each repository is one watch, looked at once per round however many flows
-  watch it, on the shortest interval any of them asks for. A look reads two
-  feeds, the issues and pull requests and the comments, each sorted by when
-  GitHub last changed a row, oldest first, from the feed's cursor. Opening an
-  item, commenting on it and putting a label on it all change it, so when some
-  node hears labels the look also asks each item it found changed for its issue
-  events, where a label put on shows. Every ask goes through the one way the MC
-  runs `gh` (`HalC2.GitHub.gh/3`), so it passes the rate-limit gate that keeps a
-  tenth of the quota for what the user asks for. A feed's first ask carries the
-  ETag of the last one when that one answered the whole feed: the ask stays the
-  same while nothing changes, and a 304 costs no quota, so a quiet repository
-  costs one 304 a feed. The MC's pull-request sync answers only the pull
-  requests a thread is linked to, so nothing there can be reused.
+  watch it, on the shortest interval any of them asks for. When connected to
+  cluster peers, deterministic leader election (`HalC2.Flows.Coordinator.leader/2`)
+  over the MCs that have a repository armed picks one MC to poll it, and
+  `:net_kernel.monitor_nodes(true)` re-evaluates leadership on peer join or
+  disconnect so a surviving MC fails over immediately when a leader goes down. A
+  look reads two feeds, the issues and pull requests and the comments, each
+  sorted by when GitHub last changed a row, oldest first, from the feed's cursor.
+  Opening an item, commenting on it and putting a label on it all change it, so
+  when some node hears labels the look also asks each item it found changed for
+  its issue events, where a label put on shows. Every ask goes through the one
+  way the MC runs `gh` (`HalC2.GitHub.gh/3`), so it passes the rate-limit gate
+  that keeps a tenth of the quota for what the user asks for. A feed's first ask
+  carries the ETag of the last one when that one answered the whole feed: the ask
+  stays the same while nothing changes, and a 304 costs no quota, so a quiet
+  repository costs one 304 a feed. The MC's pull-request sync answers only the
+  pull requests a thread is linked to, so nothing there can be reused.
 
   A feed's cursor (`at`) is the newest change it read. A look asks from
   `@overlap_s` before it, as GitHub can show a change a little after a newer
@@ -76,7 +80,7 @@ defmodule HalC2.Flows.GitHubPoll do
   use GenServer
 
   alias HalC2.Flows
-  alias HalC2.Flows.{GitHubEvents, Live, Nodes}
+  alias HalC2.Flows.{Coordinator, GitHubEvents, Live, Nodes}
   alias HalC2.{PullRequests, Store, Streams}
 
   @prefix "flow-github:"
@@ -86,6 +90,7 @@ defmodule HalC2.Flows.GitHubPoll do
   # GitHub can show a change a little after a newer one; a look asks from this
   # far behind its cursor, and `seen` drops the rows it read before.
   @overlap_s 600
+  @peer_timeout_ms 5_000
   @unreadable "GitHub answered something HAL-C2 could not read."
   @not_found "GitHub has no such repository, or this machine's gh sign-in cannot see it."
 
@@ -106,10 +111,33 @@ defmodule HalC2.Flows.GitHubPoll do
     end
   end
 
+  @doc """
+  The cluster node elected to poll `repo_key` right now, or `nil` when no
+  connected MC has `repo_key` armed.
+  """
+  def leader(repo_key) when is_binary(repo_key) do
+    local = if repo_key in armed_repositories(), do: [node()], else: []
+    peers = peer_repos(%{repo_key => true}) |> Map.get(repo_key, [])
+    Coordinator.leader(repo_key, local ++ peers)
+  end
+
+  @doc false
+  # Repository keys armed on this MC right now, read directly from `HalC2.Flows.Triggers`
+  # so concurrent peer polls never deadlock on this GenServer.
+  def armed_repositories do
+    if Process.whereis(HalC2.Flows.Triggers) do
+      watchers() |> Map.keys()
+    else
+      []
+    end
+  end
+
   # --- server -------------------------------------------------------------------------
 
   @impl true
   def init(:ok) do
+    :ok = :net_kernel.monitor_nodes(true)
+
     watches =
       for {meta, text} <- Store.metas(Store.path(), @prefix),
           {:ok, %{} = watch} <- [JSON.decode(text)],
@@ -121,7 +149,13 @@ defmodule HalC2.Flows.GitHubPoll do
     # (tests stilling the clock) sets this one too.
     first = Application.get_env(:hal_c2, :flow_github_poll_ms, 1_000)
     Process.send_after(self(), :tick, first)
-    {:ok, %{watches: watches, polled: %{}, etags: %{}, errors: %{}}}
+    {:ok, %{watches: watches, polled: %{}, etags: %{}, errors: %{}, leading: MapSet.new()}}
+  end
+
+  @impl true
+  def code_change(_old, state, _extra) do
+    unless Map.has_key?(state, :leading), do: :ok = :net_kernel.monitor_nodes(true)
+    {:ok, Map.put_new(state, :leading, MapSet.new())}
   end
 
   @impl true
@@ -143,6 +177,20 @@ defmodule HalC2.Flows.GitHubPoll do
            state.polled[key] == nil or now - state.polled[key] >= interval(found)
          end)},
       else: {:noreply, state}
+  end
+
+  def handle_info({:nodedown, _node}, state) do
+    if Application.get_env(:hal_c2, :auto_actions, true) do
+      # Fail over immediately for any repository this MC newly leads without
+      # re-polling repositories it was already leading.
+      {:noreply, poll(state, fn key, _found -> not MapSet.member?(state.leading, key) end)}
+    else
+      {:noreply, refresh_leadership(state)}
+    end
+  end
+
+  def handle_info({:nodeup, _node}, state) do
+    {:noreply, refresh_leadership(state)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -172,18 +220,77 @@ defmodule HalC2.Flows.GitHubPoll do
   defp poll(state, due?) do
     state = forget_unarmed(state)
     failed = wake()
+    watching = watchers()
+    peers_by_repo = peer_repos(watching)
 
-    state =
-      Enum.reduce(watchers(), state, fn {key, found}, state ->
-        if due?.(key, found) do
-          polled = Map.put(state.polled, key, System.monotonic_time(:millisecond))
-          look(%{state | polled: polled}, key, found)
+    {state, leading} =
+      Enum.reduce(watching, {state, MapSet.new()}, fn {key, found}, {state, leading} ->
+        candidates = [node() | Map.get(peers_by_repo, key, [])]
+
+        if Coordinator.leader?(key, candidates) do
+          {state, polled?} = poll_repo(state, key, found, due?)
+
+          leading =
+            if polled? or MapSet.member?(state.leading, key),
+              do: MapSet.put(leading, key),
+              else: leading
+
+          {state, leading}
         else
-          state
+          {%{state | errors: Map.delete(state.errors, key)}, leading}
         end
       end)
 
-    show(state, failed)
+    show(%{state | leading: leading}, failed)
+  end
+
+  defp poll_repo(state, key, found, due?) do
+    if due?.(key, found) do
+      polled = Map.put(state.polled, key, System.monotonic_time(:millisecond))
+      {look(%{state | polled: polled}, key, found), true}
+    else
+      {state, false}
+    end
+  end
+
+  defp refresh_leadership(state) do
+    watching = watchers()
+    peers_by_repo = peer_repos(watching)
+
+    {leading, errors} =
+      Enum.reduce(watching, {state.leading, state.errors}, fn {key, _found}, {leading, errors} ->
+        candidates = [node() | Map.get(peers_by_repo, key, [])]
+
+        if Coordinator.leader?(key, candidates) do
+          {leading, errors}
+        else
+          {MapSet.delete(leading, key), Map.delete(errors, key)}
+        end
+      end)
+
+    %{state | leading: leading, errors: errors}
+  end
+
+  # Connected peers that have each repository armed, keyed by repository key.
+  # Standalone MCs (`Node.list() == []`) or MCs with no armed GitHub triggers
+  # skip all cluster traffic.
+  defp peer_repos(watching) when map_size(watching) == 0, do: %{}
+
+  defp peer_repos(_watching) do
+    case Node.list() do
+      [] ->
+        %{}
+
+      peers ->
+        results = :erpc.multicall(peers, __MODULE__, :armed_repositories, [], @peer_timeout_ms)
+
+        for {peer, {:ok, keys}} <- Enum.zip(peers, results),
+            is_list(keys),
+            key <- keys,
+            reduce: %{} do
+          acc -> Map.update(acc, key, [peer], &[peer | &1])
+        end
+    end
   end
 
   # A watch whose repository no arm names any more goes, with its cursor and
@@ -198,7 +305,8 @@ defmodule HalC2.Flows.GitHubPoll do
       | watches: Map.drop(state.watches, gone),
         etags: Map.drop(state.etags, gone),
         polled: Map.drop(state.polled, gone),
-        errors: Map.drop(state.errors, gone)
+        errors: Map.drop(state.errors, gone),
+        leading: MapSet.difference(state.leading, MapSet.new(gone))
     }
   end
 
@@ -438,14 +546,45 @@ defmodule HalC2.Flows.GitHubPoll do
 
   # Taken: a run started, its receipt already there, or the flow refused it as
   # off or held. Not taken: its node was armed again, or the Live did not answer.
+  # When cluster peers are connected, claim the event cluster-wide outside `Live`
+  # so a transient leadership overlap cannot fire the same flow twice.
   defp fire(flow_id, trigger) do
+    if Node.list() == [] do
+      fire_live(flow_id, trigger, nil)
+    else
+      claim_key = "flow:#{flow_id}:#{trigger.key}"
+
+      case Coordinator.claim(claim_key, %{flow_id: flow_id, node_id: trigger.node_id}) do
+        :ok ->
+          fire_live(flow_id, trigger, claim_key)
+
+        {:error, {:already_claimed, _}} ->
+          :ok
+
+        {:error, reason} ->
+          {:error,
+           "Could not coordinate \"#{trigger.summary}\" across cluster: #{inspect(reason)}"}
+      end
+    end
+  end
+
+  defp fire_live(flow_id, trigger, claim_key) do
     case Live.fire(flow_id, trigger) do
-      {:ok, _run} -> :ok
-      {:error, :rearmed} -> :rearmed
-      {:error, _off} -> :ok
+      {:ok, _run} ->
+        :ok
+
+      {:error, :rearmed} ->
+        if claim_key, do: Coordinator.release(claim_key)
+        :rearmed
+
+      {:error, _off} ->
+        if claim_key, do: Coordinator.release(claim_key)
+        :ok
     end
   catch
     :exit, reason ->
+      if claim_key, do: Coordinator.release(claim_key)
+
       {:error,
        "Could not start the flow for \"#{trigger.summary}\": #{Exception.format_exit(reason)}"}
   end
@@ -534,7 +673,7 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   # The pages asked from `since` (unix, a second before what is wanted, as GitHub's
-  # `since` may leave its own second out): `{:ok, rows, read to the end?, etag}`,
+  # `since` may leave out that second): `{:ok, rows, read to the end?, etag}`,
   # the ETag only when the first page was the whole feed, or `:not_modified` when it
   # is the one read before. After a full page the next ask starts from its last
   # row's change, or with the page all changed in that second, asks the page after
