@@ -1,0 +1,28 @@
+{
+  "nodes": [
+    {
+      "id": "schedule",
+      "type": "trigger.schedule",
+      "label": "Maintenance schedule",
+      "config": {
+        "timeOfDay": "06:00",
+        "weekdays": [1]
+      },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "run",
+      "type": "maintenance.runDue",
+      "label": "Run due maintenance",
+      "config": {},
+      "position": { "x": 320, "y": 0 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "schedule-run",
+      "from": { "nodeId": "schedule", "port": "event" },
+      "to": { "nodeId": "run", "port": "event" }
+    }
+  ]
+}
