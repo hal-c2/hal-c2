@@ -504,11 +504,12 @@ defmodule HalC2.OrchestrationPropTest do
       if(limited == [], do: [], else: [{4, {:call, __MODULE__, :recover, [oneof(limited)]}}]) ++
         if armed == [], do: [], else: [{4, {:call, __MODULE__, :sweep, []}}]
 
-    # A switch away while the MC's own message waits, which then starts on the instance
-    # switched to: too rare a run of commands to draw otherwise (#1048).
+    # A switch away while the MC's own notice or scheduled message waits, which then
+    # starts on the instance switched to: too rare a run of commands to draw otherwise
+    # (#1048, #34149).
     switchable =
       for {t, %{status: :live} = thread} <- threads,
-          Enum.any?(thread.queue, &thread.messages[&1].notice),
+          Enum.any?(thread.queue, &(thread.messages[&1].notice or thread.messages[&1].scheduled)),
           do: {t, hd(@instances -- [thread.instance])}
 
     on_notices =
