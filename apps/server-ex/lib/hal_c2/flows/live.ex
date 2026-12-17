@@ -282,7 +282,7 @@ defmodule HalC2.Flows.Live do
   end
 
   @doc """
-  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`, `:github`): `{flowId, nodeId, config}`,
+  The triggers armed of `kind` (`:schedule`, `:slack`, `:mcp`, `:alert`, `:github`, `:turn`, `:page`): `{flowId, nodeId, config}`,
   and for `:github` `{flowId, nodeId, config, {repositoryKey, since, id}}`, the arm.
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
@@ -999,6 +999,16 @@ defmodule HalC2.Flows.Live do
     tasks
   end
 
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.turn"} = node, tasks) do
+    Registry.register(HalC2.Flows.Triggers, :turn, {flow_id, node["id"], node["config"] || %{}})
+    tasks
+  end
+
+  defp arm_node(flow_id, _flow, %{"type" => "trigger.page"} = node, tasks) do
+    Registry.register(HalC2.Flows.Triggers, :page, {flow_id, node["id"], node["config"] || %{}})
+    tasks
+  end
+
   defp arm_node(flow_id, _flow, %{"type" => "trigger.mcpTool"} = node, tasks) do
     config = node["config"] || %{}
 
@@ -1020,7 +1030,7 @@ defmodule HalC2.Flows.Live do
   end
 
   defp disarm(state) do
-    for kind <- [:schedule, :slack, :mcp, :alert, :github],
+    for kind <- [:schedule, :slack, :mcp, :alert, :github, :turn, :page],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     disable_timers(state.flow_id)

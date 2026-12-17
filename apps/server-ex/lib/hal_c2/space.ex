@@ -197,16 +197,200 @@ defmodule HalC2.Space do
   Decides `fun.(state)` in the Space's stream, refusing a Space that does not exist.
   `fun` returns `{changes, reply}`, as `HalC2.Space.Pages` commands do.
   """
-  def transact(space_id, fun) when is_binary(space_id) do
-    Streams.transact(stream_id(space_id), :space, fn state ->
-      # The index is asked from inside the Space's stream: a delete decides there too.
-      if index_entry(space_id),
-        do: fun.(state) |> and_files(state) |> and_sites(state),
-        else: {[], no_space(space_id)}
+  def transact(space_id, fun), do: transact(space_id, [], fun)
+
+  @doc """
+  Like `transact/2`, with options for post-commit notifications (such as `flow_id:`
+  from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart).
+  """
+  def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
+    {reply, events} =
+      Streams.transact(stream_id(space_id), :space, fn state ->
+        # The index is asked from inside the Space's stream: a delete decides there too.
+        if index_entry(space_id) do
+          {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
+          {changes, {reply, page_events(space_id, state, changes, opts)}}
+        else
+          {[], {no_space(space_id), []}}
+        end
+      end)
+
+    if events != [] do
+      HalC2.Streams.Tasks.start(fn ->
+        Enum.each(events, &HalC2.Flows.page_event/1)
+      end)
+    end
+
+    reply
+  end
+
+  def transact(_space_id, _opts, _fun), do: {:error, :invalid, "spaceId is required."}
+
+  @page_block_content ~w(kind text checked linkedPageId imageId url level table language fence info depth indent marker start alert label gap chart order)
+
+  defp page_events(_space_id, _state, [], _opts), do: []
+
+  defp page_events(space_id, state, changes, opts) do
+    if HalC2.Flows.Live.armed(:page) == [] do
+      []
+    else
+      real =
+        Enum.reject(changes, fn
+          {_, _, :unchanged} -> true
+          {_, _, :unchanged, _} -> true
+          _ -> false
+        end)
+
+      if real == [] do
+        []
+      else
+        next = with_changes(state, real)
+        revision = state.seq + length(real)
+        before_pages = StreamState.get(state, "page")
+        after_pages = StreamState.get(next, "page")
+        before_blocks = StreamState.get(state, "block")
+        after_blocks = StreamState.get(next, "block")
+
+        changed_pages =
+          Enum.reduce(real, MapSet.new(), fn change, acc ->
+            case change_target(change) do
+              {"page", id} ->
+                MapSet.put(acc, id)
+
+              {"block", id} ->
+                page_id = (after_blocks[id] || before_blocks[id] || %{})["pageId"]
+                if is_binary(page_id), do: MapSet.put(acc, page_id), else: acc
+
+              _ ->
+                acc
+            end
+          end)
+
+        changed_block_ids =
+          Enum.reduce(real, MapSet.new(), fn change, acc ->
+            case change_target(change) do
+              {"block", id} -> MapSet.put(acc, id)
+              _ -> acc
+            end
+          end)
+
+        flow_id = opts[:flow_id]
+        at = Entities.now()
+        title_of = fn id -> get_in(after_pages, [id, "title"]) end
+
+        for page_id <- Enum.sort(changed_pages),
+            kind =
+              page_change_kind(
+                before_pages[page_id],
+                after_pages[page_id],
+                before_blocks,
+                after_blocks,
+                changed_block_ids,
+                page_id
+              ),
+            kind != nil do
+          page = after_pages[page_id] || before_pages[page_id]
+
+          author =
+            page_change_author(page_id, real, before_blocks, after_blocks, changed_block_ids)
+
+          text =
+            if kind == "deleted" do
+              ""
+            else
+              Markdown.export(page, Blocks.of_page(next, page_id), title_of)
+            end
+
+          %{
+            "type" => "page.changed",
+            "kind" => kind,
+            "spaceId" => space_id,
+            "pageId" => page_id,
+            "title" => page["title"],
+            "revision" => revision,
+            "text" => text,
+            "changedAt" => at
+          }
+          |> then(&if(is_map(author), do: Map.put(&1, "author", author), else: &1))
+          |> then(
+            &if(is_binary(flow_id),
+              do: Map.merge(&1, %{"originFlowId" => flow_id, "fromFlow" => true}),
+              else: &1
+            )
+          )
+        end
+      end
+    end
+  end
+
+  defp change_target({kind, id, _patch}), do: {kind, id}
+  defp change_target({kind, id, _patch, _meta}), do: {kind, id}
+  defp change_target(_), do: nil
+
+  defp page_change_kind(nil, %{} = after_page, _bb, _ab, _ids, _page_id) do
+    if after_page["trashedAt"] == nil, do: "created", else: nil
+  end
+
+  defp page_change_kind(%{} = before_page, nil, _bb, _ab, _ids, _page_id) do
+    if before_page["trashedAt"] == nil, do: "deleted", else: nil
+  end
+
+  defp page_change_kind(%{"trashedAt" => nil}, %{"trashedAt" => trashed}, _, _, _, _)
+       when not is_nil(trashed),
+       do: "deleted"
+
+  defp page_change_kind(%{"trashedAt" => trashed}, %{"trashedAt" => nil}, _, _, _, _)
+       when not is_nil(trashed),
+       do: "updated"
+
+  defp page_change_kind(%{}, %{"trashedAt" => trashed}, _, _, _, _) when not is_nil(trashed),
+    do: nil
+
+  defp page_change_kind(%{"title" => a}, %{"title" => b}, _, _, _, _) when a != b, do: "updated"
+
+  defp page_change_kind(%{}, %{}, before_blocks, after_blocks, ids, page_id) do
+    if blocks_changed?(before_blocks, after_blocks, ids, page_id), do: "updated", else: nil
+  end
+
+  defp page_change_kind(_before, _after, _bb, _ab, _ids, _page_id), do: nil
+
+  defp blocks_changed?(before_blocks, after_blocks, ids, page_id) do
+    Enum.any?(ids, fn id ->
+      b = before_blocks[id]
+      a = after_blocks[id]
+      owner = (a || b || %{})["pageId"]
+
+      owner == page_id and
+        case {b, a} do
+          {nil, %{}} -> true
+          {%{}, nil} -> true
+          {%{}, %{}} -> Map.take(b, @page_block_content) != Map.take(a, @page_block_content)
+          _ -> false
+        end
     end)
   end
 
-  def transact(_space_id, _fun), do: {:error, :invalid, "spaceId is required."}
+  defp page_change_author(page_id, real, before_blocks, after_blocks, ids) do
+    stamped =
+      real
+      |> Enum.reverse()
+      |> Enum.find_value(fn
+        {"block", id, %{"s" => %{"updatedBy" => %{} = author}}} ->
+          if (after_blocks[id] || before_blocks[id] || %{})["pageId"] == page_id, do: author
+
+        {"block", id, %{"s" => %{"updatedBy" => %{} = author}}, _} ->
+          if (after_blocks[id] || before_blocks[id] || %{})["pageId"] == page_id, do: author
+
+        _ ->
+          nil
+      end)
+
+    stamped ||
+      Enum.find_value(ids, fn id ->
+        block = after_blocks[id] || before_blocks[id]
+        if is_map(block) and block["pageId"] == page_id, do: block["updatedBy"]
+      end)
+  end
 
   # A page that is a project file and its file change together, or neither does
   # (`HalC2.Space.Files`).

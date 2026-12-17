@@ -1347,6 +1347,148 @@ defmodule HalC2.Steps.Flows.Flows do
     World.put_client(context, "watcher", client)
   end
 
+  # --- turn and page triggers ----------------------------------------------------------
+
+  step "the flow {string} with a turn trigger in {string} and a state writer",
+       %{args: [name, project]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.turn", %{"projectId" => context.projects[project]})
+    |> add("writer", "state.write", %{"key" => "last"})
+    |> connect!({"trigger", "text"}, {"writer", "value"})
+  end
+
+  step "a turn in {string} ends completed with {string}",
+       %{args: [project, answer]} = context do
+    finish_seeded_turn(context.projects[project], answer, %{})
+    context
+  end
+
+  step "a flow-started turn in {string} ends completed with {string}",
+       %{args: [project, answer]} = context do
+    finish_seeded_turn(context.projects[project], answer, %{"flowId" => "other-flow"})
+    context
+  end
+
+  step "the flow {string} with a page trigger on {string} and a state writer",
+       %{args: [name, page]} = context do
+    space = context.space
+    page_id = page_id(space, page)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.page", %{"spaceId" => space, "pageId" => page_id})
+    |> add("writer", "state.write", %{"key" => "last"})
+    |> connect!({"trigger", "text"}, {"writer", "value"})
+  end
+
+  step "the flow {string} with a page trigger on {string} that writes back to {string}",
+       %{args: [name, page, _target]} = context do
+    space = context.space
+    page_id = page_id(space, page)
+
+    context
+    |> create(name)
+    |> add("trigger", "trigger.page", %{
+      "spaceId" => space,
+      "pageId" => page_id,
+      "events" => ["updated"],
+      "ignoreFlowWrites" => false
+    })
+    |> add("template", "text.template", %{"template" => "Acknowledged\n\n{{value}}"})
+    |> add("page writer", "page.write", %{})
+    |> connect!({"trigger", "text"}, {"template", "variables"})
+    |> connect!({"trigger", "page"}, {"page writer", "page"})
+    |> connect!({"template", "text"}, {"page writer", "text"})
+  end
+
+  step "the user adds {string} to the page {string}", %{args: [text, page]} = context do
+    space = context.space
+
+    {:ok, _} =
+      HalC2.Space.insert_block(space, page_id(space, page), %{
+        "kind" => "paragraph",
+        "text" => text
+      })
+
+    context
+  end
+
+  step "{string} has run once with the text {string}", %{args: [name, text]} = context do
+    assert [_] = ended_runs(context, name, 1)
+    assert HalC2.Flows.State.read(flow_id(context, name))["last"] =~ text
+    context
+  end
+
+  step "the page {string} now says {string}", %{args: [page, text]} = context do
+    space = context.space
+    state = Streams.state(HalC2.Space.stream_id(space))
+
+    texts =
+      for b <- HalC2.Space.Blocks.of_page(state, page_id(space, page)), do: b["text"]
+
+    assert Enum.any?(texts, &(&1 =~ text)), inspect(texts)
+    context
+  end
+
+  defp finish_seeded_turn(project_id, answer, user_extra) do
+    thread_id = HalC2.Environment.uuid4()
+    run_id = HalC2.Environment.uuid4()
+    user_msg_id = "user-#{run_id}"
+
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        user_msg =
+          Map.merge(
+            %{
+              "id" => user_msg_id,
+              "threadId" => thread_id,
+              "role" => "user",
+              "text" => "Run check",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            },
+            user_extra
+          )
+
+        assistant_msg = %{
+          "id" => "asst-#{run_id}",
+          "threadId" => thread_id,
+          "runId" => run_id,
+          "role" => "assistant",
+          "text" => answer,
+          "createdAt" => "2026-01-01T00:00:01Z"
+        }
+
+        changes = [
+          HalC2.Orchestration.upsert(state, "thread", thread_id, fn _ ->
+            %{
+              "id" => thread_id,
+              "projectId" => project_id,
+              "title" => "Check",
+              "activeRunId" => run_id
+            }
+          end),
+          HalC2.Orchestration.upsert(state, "message", user_msg_id, fn _ -> user_msg end),
+          HalC2.Orchestration.upsert(state, "message", assistant_msg["id"], fn _ ->
+            assistant_msg
+          end),
+          HalC2.Orchestration.upsert(state, "run", run_id, fn _ ->
+            %{
+              "id" => run_id,
+              "threadId" => thread_id,
+              "userMessageId" => user_msg_id,
+              "status" => "running",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            }
+          end)
+        ]
+
+        {changes, :ok}
+      end)
+
+    :ok = HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "completed", nil)
+  end
+
   # --- helpers -------------------------------------------------------------------------
 
   # Flows run on the scenario's MC with the test node types on its catalog.

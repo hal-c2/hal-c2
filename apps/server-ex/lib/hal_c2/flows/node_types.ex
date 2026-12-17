@@ -12,6 +12,8 @@ defmodule HalC2.Flows.NodeTypes do
     Nodes.Schedule,
     Nodes.Slack,
     Nodes.GitHub,
+    Nodes.Turn,
+    Nodes.Page,
     Nodes.McpTool,
     Nodes.Alert,
     Nodes.ToolAnswer,

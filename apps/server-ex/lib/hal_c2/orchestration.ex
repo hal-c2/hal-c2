@@ -4698,7 +4698,8 @@ defmodule HalC2.Orchestration do
         "providerWake",
         "notification",
         "resumedRunId",
-        "usageLimitContinuationOfRunId"
+        "usageLimitContinuationOfRunId",
+        "flowId"
       ])
     )
   end

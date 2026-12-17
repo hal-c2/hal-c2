@@ -878,6 +878,161 @@ defmodule HalC2.Flows do
   def alert_event(_event), do: :ok
 
   @doc """
+  Starts the flows whose turn triggers hear `run_id` of `thread_id` end with `status`
+  (`HalC2.Orchestration.TurnWriter`). Does nothing when no `trigger.turn` node is armed.
+  """
+  def turn_finished(thread_id, run_id, status)
+      when is_binary(thread_id) and is_binary(run_id) and is_binary(status) do
+    if Live.armed(:turn) == [] do
+      :ok
+    else
+      stream = Streams.state(thread_id)
+      thread = StreamState.get(stream, "thread")[thread_id] || %{}
+      run = StreamState.get(stream, "run")[run_id] || %{}
+      {origin_flow_id, from_flow?} = run_flow_origin(stream, run)
+
+      event =
+        %{
+          "type" => "turn.finished",
+          "threadId" => thread_id,
+          "runId" => run_id,
+          "projectId" => thread["projectId"],
+          "threadTitle" => thread["title"],
+          "status" => status,
+          "text" => turn_answer(stream, run_id),
+          "finishedAt" => run["completedAt"] || Entities.now()
+        }
+        |> put_flow_origin(origin_flow_id, from_flow?)
+
+      turn_event(event)
+    end
+  end
+
+  def turn_finished(_thread_id, _run_id, _status), do: :ok
+
+  @doc "Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`)."
+  def turn_event(%{"runId" => run_id, "threadId" => thread_id} = event)
+      when is_binary(run_id) and is_binary(thread_id) do
+    status = event["status"] || "ended"
+    where = event["threadTitle"] || thread_id
+
+    for {flow_id, node_id, config} <- Live.armed(:turn),
+        HalC2.Flows.Nodes.Turn.hears?(config, event, flow_id) do
+      fire_trigger(flow_id, %{
+        node_id: node_id,
+        payload: event,
+        key: "turn:#{node_id}:#{run_id}",
+        summary: "Turn #{status} in #{where}",
+        coalesce: false
+      })
+    end
+
+    :ok
+  end
+
+  def turn_event(_event), do: :ok
+
+  @doc "Starts the flows whose page triggers hear `event` (`HalC2.Flows.Nodes.Page`)."
+  def page_event(%{"pageId" => page_id, "spaceId" => space_id, "kind" => kind} = event)
+      when is_binary(page_id) and is_binary(space_id) and is_binary(kind) do
+    case Live.armed(:page) do
+      [] -> :ok
+      armed -> dispatch_page_event(armed, with_page_flow_origin(event), page_id, kind)
+    end
+  end
+
+  def page_event(_event), do: :ok
+
+  defp dispatch_page_event(armed, event, page_id, kind) do
+    revision = event["revision"] || event["changedAt"] || ""
+    title = event["title"] || page_id
+
+    for {flow_id, node_id, config} <- armed,
+        HalC2.Flows.Nodes.Page.hears?(config, event, flow_id) do
+      fire_trigger(flow_id, %{
+        node_id: node_id,
+        payload: event,
+        key: "page:#{node_id}:#{page_id}:#{revision}",
+        summary: "Page #{kind}: #{title}",
+        coalesce: false
+      })
+    end
+
+    :ok
+  end
+
+  defp fire_trigger(flow_id, trigger) do
+    Live.fire(flow_id, trigger)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp turn_answer(stream, run_id) do
+    stream
+    |> StreamState.list("message")
+    |> Enum.filter(&(&1["runId"] == run_id and &1["role"] == "assistant"))
+    |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
+    |> List.last()
+    |> case do
+      nil -> ""
+      message -> message["text"] || ""
+    end
+  end
+
+  defp run_flow_origin(stream, %{"userMessageId" => id}) when is_binary(id) do
+    message_flow_origin(StreamState.get(stream, "message")[id], id)
+  end
+
+  defp run_flow_origin(_stream, _run), do: {nil, false}
+
+  defp message_flow_origin(%{} = message, id) do
+    origin = message["flowId"] || message["scheduledTaskId"]
+    {origin, is_binary(origin) or flow_message_id?(id)}
+  end
+
+  defp message_flow_origin(_message, id), do: {nil, flow_message_id?(id)}
+
+  defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
+  defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
+
+  defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
+       when is_binary(thread_id) do
+    stream = Streams.state(thread_id)
+    runs = StreamState.list(stream, "run")
+
+    latest =
+      Enum.find(runs, &(&1["status"] in ["starting", "running"])) ||
+        runs
+        |> Enum.sort_by(&{&1["createdAt"] || "", &1["id"] || ""})
+        |> List.last()
+
+    case latest do
+      %{} = run ->
+        {origin, from_flow?} = run_flow_origin(stream, run)
+        put_flow_origin(event, origin, from_flow?)
+
+      _ ->
+        event
+    end
+  catch
+    :exit, _ -> event
+  end
+
+  defp with_page_flow_origin(event), do: event
+
+  defp put_flow_origin(event, origin, true) do
+    event = Map.put(event, "fromFlow", true)
+    if is_binary(origin), do: Map.put(event, "originFlowId", origin), else: event
+  end
+
+  defp put_flow_origin(event, _origin, _from_flow?), do: event
+
+  defp flow_message_id?("flow-prompt:" <> _), do: true
+  defp flow_message_id?("flow-report:" <> _), do: true
+  defp flow_message_id?("flow-message:" <> _), do: true
+  defp flow_message_id?(_), do: false
+
+  @doc """
   The tools the flows that are on offer agents (`HalC2.Mcp`): one per name, the one
   `call_tool/2` runs when two flows offer the same name.
   """

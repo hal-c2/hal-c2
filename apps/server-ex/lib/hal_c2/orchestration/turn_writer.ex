@@ -1434,6 +1434,15 @@ defmodule HalC2.Orchestration.TurnWriter do
     # So does an agent asked from a page, to the page.
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
+    # Flows watching turns hear this one end, whether or not any plugin is observing.
+    if HalC2.Flows.Live.armed(:turn) != [] do
+      run_id = ids.run
+
+      HalC2.Streams.Tasks.start(fn ->
+        HalC2.Flows.turn_finished(thread_id, run_id, status)
+      end)
+    end
+
     :ok
   end
 
