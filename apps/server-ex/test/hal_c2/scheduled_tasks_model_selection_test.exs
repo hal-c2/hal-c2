@@ -404,4 +404,38 @@ defmodule HalC2.ScheduledTasksModelSelectionTest do
     assert thread["modelSelection"] == @claude
     assert task_by_id(task["id"])["modelSelection"] == @codex
   end
+
+  test "non-scheduled agent.send with explicit modelSelection still applies it on an existing thread",
+       %{project_id: project_id} do
+    thread_id = create_thread(project_id, "t-ordinary-flow", @codex)
+
+    assert {:ok, %{"thread" => %{"threadId" => ^thread_id}}} =
+             HalC2.Flows.Nodes.AgentSend.run(
+               %{},
+               %{
+                 "threadId" => thread_id,
+                 "prompt" => "Run with explicit model",
+                 "modelSelection" => @claude
+               },
+               %{flow_id: "flow-ordinary", run_id: "run-1", node_id: "node-1"}
+             )
+
+    [run] = StreamState.list(HalC2.Streams.state(thread_id), "run")
+    run_id = run["id"]
+
+    await_stream(thread_id, fn state ->
+      StreamState.get(state, "run")[run_id]["status"] == "completed"
+    end)
+
+    state = HalC2.Streams.state(thread_id)
+    completed = StreamState.get(state, "run")[run_id]
+    message = StreamState.get(state, "message")[completed["userMessageId"]]
+    thread = StreamState.get(state, "thread")[thread_id]
+
+    assert message["scheduledTaskId"] == nil
+    assert completed["providerInstanceId"] == "claudeAgent"
+    assert completed["modelSelection"] == @claude
+    assert thread["providerInstanceId"] == "claudeAgent"
+    assert thread["modelSelection"] == @claude
+  end
 end

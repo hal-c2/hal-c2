@@ -559,10 +559,12 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   # with turns of their own on it. A scheduled run stopped mid-send is cleaned
   # up by its timer instead, by exactly this message's id
   # (`HalC2.ScheduledTasks.cancel_flow_run/2`).
-  # `modelSelection` is omitted so deliveries into an existing thread (both
-  # `continue` and `fresh_session`) follow the thread's current provider and
-  # model instead of overriding it; `launch/4` still uses `config["modelSelection"]`
-  # when starting a new thread.
+  # For bound scheduled tasks (`scheduledTask: true`), `modelSelection` is
+  # omitted so deliveries into an existing thread (both `continue` and
+  # `fresh_session`) follow the thread's current provider and model instead of
+  # overriding it; `launch/4` still uses `config["modelSelection"]` when
+  # starting a new thread, and non-scheduled `agent.send` flows still forward an
+  # explicit `modelSelection` when configured.
   defp deliver(thread_id, prompt, config, ctx) do
     %{
       "type" => "message.dispatch",
@@ -575,11 +577,19 @@ defmodule HalC2.Flows.Nodes.AgentSend do
       "creationSource" => config["creationSource"],
       "dispatchMode" => %{"type" => "queue_after_active"}
     }
+    |> with_model_selection(config)
     |> with_task(config, ctx)
     |> then(&if(fresh_session?(config), do: Map.put(&1, "freshSession", true), else: &1))
     |> Orchestration.dispatch()
     |> sent(thread_id, prompt)
   end
+
+  defp with_model_selection(message, %{"scheduledTask" => true}), do: message
+
+  defp with_model_selection(message, %{"modelSelection" => selection}) when not is_nil(selection),
+    do: Map.put(message, "modelSelection", selection)
+
+  defp with_model_selection(message, _config), do: message
 
   defp launch(project_id, prompt, config, ctx) do
     thread_id = HalC2.Environment.uuid4()

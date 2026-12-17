@@ -1628,9 +1628,11 @@ defmodule HalC2.OrchestrationPropTest do
   # The questions a message the user wrote closes as the agent gets it (its run starts,
   # or the running turn takes it): those still open for a message and asked before it
   # was written; the user did not see a later one. One the message answers is resolved
-  # already (`answered/4`). The MC's own message closes none.
+  # already (`answered/4`). The MC's own message and scheduled messages close none.
   defp close_written_over(thread, msg) do
-    if thread.messages[msg].notice, do: thread, else: close_asked_before(thread, msg)
+    if thread.messages[msg].notice or thread.messages[msg].scheduled,
+      do: thread,
+      else: close_asked_before(thread, msg)
   end
 
   # A steer is written and taken in one step, after every question asked.
