@@ -288,10 +288,33 @@ defmodule HalC2.Flows.Live do
   None before flows start (`HalC2.Flows.Supervisor`), as MCP and Slack ask regardless.
   """
   def armed(kind) do
-    if Process.whereis(HalC2.Flows.Triggers),
-      do: for({_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind), do: entry),
-      else: []
+    if Process.whereis(HalC2.Flows.Triggers) do
+      for {_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind),
+          do: normalize_armed(kind, entry)
+    else
+      []
+    end
   end
+
+  @doc false
+  def armed_entries(kind) when kind in [:turn, :page] do
+    if Process.whereis(HalC2.Flows.Triggers) do
+      for {_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind) do
+        case entry do
+          {flow_id, node_id, config, armed_at} -> {flow_id, node_id, config, armed_at}
+          {flow_id, node_id, config} -> {flow_id, node_id, config, nil}
+        end
+      end
+    else
+      []
+    end
+  end
+
+  defp normalize_armed(kind, {flow_id, node_id, config, _armed_at})
+       when kind in [:turn, :page],
+       do: {flow_id, node_id, config}
+
+  defp normalize_armed(_kind, entry), do: entry
 
   def receipt_prefix(flow_id), do: "flow-receipt:#{flow_id}:"
 
@@ -937,6 +960,7 @@ defmodule HalC2.Flows.Live do
     # Register new/changed triggers before removing stale ones, leaving unchanged
     # registrations untouched so synchronous setup above never opens a zero-trigger gap.
     current = Map.get_lazy(state, :registrations, &current_registrations/0)
+    desired = stamp_timed_triggers(desired, current, System.monotonic_time())
 
     for {kind, entry} <- MapSet.difference(desired, current),
         do: Registry.register(HalC2.Flows.Triggers, kind, entry)
@@ -1049,6 +1073,32 @@ defmodule HalC2.Flows.Live do
   end
 
   defp arm_node(_flow_id, _flow, _node, tasks, regs), do: {tasks, regs}
+
+  # Stamps `:turn` and `:page` entries with the monotonic time they were armed, keeping
+  # the existing entry (and its `armed_at`, or legacy 3-tuple) whenever `{kind, flow,
+  # node, config}` is unchanged.
+  defp stamp_timed_triggers(desired, current, armed_now) do
+    existing =
+      for {kind, entry} <- current,
+          kind in [:turn, :page],
+          into: %{} do
+        case entry do
+          {flow_id, node_id, config, _armed_at} -> {{kind, flow_id, node_id, config}, entry}
+          {flow_id, node_id, config} -> {{kind, flow_id, node_id, config}, entry}
+        end
+      end
+
+    MapSet.new(desired, fn
+      {kind, {flow_id, node_id, config}} when kind in [:turn, :page] ->
+        {kind,
+         Map.get_lazy(existing, {kind, flow_id, node_id, config}, fn ->
+           {flow_id, node_id, config, armed_now}
+         end)}
+
+      other ->
+        other
+    end)
+  end
 
   # This Live's arm records, each only while it still names this Live's arm.
   defp drop_arms(state) do

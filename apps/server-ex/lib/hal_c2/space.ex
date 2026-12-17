@@ -210,20 +210,21 @@ defmodule HalC2.Space do
   from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart).
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
-    {reply, events} =
+    {reply, events, occurred_at} =
       Streams.transact(stream_id(space_id), :space, fn state ->
         # The index is asked from inside the Space's stream: a delete decides there too.
         if index_entry(space_id) do
           {changes, reply} = fun.(state) |> and_files(state) |> and_sites(state)
-          {changes, {reply, page_events(space_id, state, changes, opts)}}
+          occurred_at = System.monotonic_time()
+          {changes, {reply, page_events(space_id, state, changes, opts), occurred_at}}
         else
-          {[], {no_space(space_id), []}}
+          {[], {no_space(space_id), [], nil}}
         end
       end)
 
     if events != [] do
       HalC2.Streams.Tasks.start(fn ->
-        Enum.each(events, &HalC2.Flows.page_event/1)
+        Enum.each(events, &HalC2.Flows.page_event(&1, occurred_at: occurred_at))
       end)
     end
 

@@ -458,16 +458,27 @@ defmodule HalC2.Flows.LiveTest do
 
     migrated = :sys.get_state(pid)
     assert migrated.parked == %{}
-    assert MapSet.member?(migrated.registrations, {:turn, {flow_id, turn_node, turn_config}})
-    assert MapSet.member?(migrated.registrations, {:page, {flow_id, page_node, page_config}})
 
-    # Updating one trigger and removing the other must rearm cleanly with no stale or duplicate entries.
+    assert [{:turn, {^flow_id, ^turn_node, ^turn_config, turn_armed_at}}] =
+             Enum.filter(migrated.registrations, &match?({:turn, _}, &1))
+
+    assert is_integer(turn_armed_at)
+
+    assert [{:page, {^flow_id, ^page_node, ^page_config, page_armed_at}}] =
+             Enum.filter(migrated.registrations, &match?({:page, _}, &1))
+
+    assert is_integer(page_armed_at)
+
+    # Updating one trigger preserves the other's armed_at; removing the other drops it cleanly.
     {:ok, _} =
       Flows.update_node(%{
         "flowId" => flow_id,
         "nodeId" => turn_node,
         "config" => %{"projectId" => "proj-migrated"}
       })
+
+    assert [{^flow_id, ^page_node, ^page_config, ^page_armed_at}] =
+             Enum.filter(Live.armed_entries(:page), &(elem(&1, 0) == flow_id))
 
     {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [page_node]})
 

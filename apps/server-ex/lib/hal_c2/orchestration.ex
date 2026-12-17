@@ -609,9 +609,19 @@ defmodule HalC2.Orchestration do
       # run still waiting for its workspace ended above, its provider never asked.
       interrupted =
         cond do
-          before_start != nil -> interrupted_before_start(thread_id, before_start)
-          limited? and not active? -> :ok
-          true -> interrupt_any(thread_id, command["runId"])
+          before_start != nil ->
+            {run_id, finished_at, occurred_at} = before_start
+
+            interrupted_before_start(thread_id, run_id,
+              finished_at: finished_at,
+              occurred_at: occurred_at
+            )
+
+          limited? and not active? ->
+            :ok
+
+          true ->
+            interrupt_any(thread_id, command["runId"])
         end
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id)
@@ -963,6 +973,8 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.transact(thread_id, :thread, &thread_update(&1, command, thread_id, at))
       end)
 
+    occurred_at = System.monotonic_time()
+
     with {:ok, moved, extra, cancelled_runs} <- result do
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
@@ -984,7 +996,10 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
         for run_id <- cancelled_runs do
-          notify_turn_finished(thread_id, run_id, "cancelled")
+          notify_turn_finished(thread_id, run_id, "cancelled",
+            finished_at: at,
+            occurred_at: occurred_at
+          )
         end
       end
 
@@ -3450,7 +3465,8 @@ defmodule HalC2.Orchestration do
                 do: for(queued <- queued_runs(state), do: hold(state, queued)),
                 else: []
 
-            {Enum.reject([ended, preparation(state, run_id, item), error | held], &is_nil/1), :ok}
+            {Enum.reject([ended, preparation(state, run_id, item), error | held], &is_nil/1),
+             {:ok, at, System.monotonic_time()}}
 
           _ ->
             {[], {:error, not_preparing(run_id)}}
@@ -3461,16 +3477,24 @@ defmodule HalC2.Orchestration do
 
     # A child that never starts has no turn to report; a task waiting on it ends here.
     # Apart, so that one failing cannot lose the other's report.
-    if result == :ok do
-      HalC2.Streams.Tasks.start(fn ->
-        HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
-      end)
+    case result do
+      {:ok, finished_at, occurred_at} ->
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
+        end)
 
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-      notify_turn_finished(thread_id, run_id, status)
+        HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+
+        notify_turn_finished(thread_id, run_id, status,
+          finished_at: finished_at,
+          occurred_at: occurred_at
+        )
+
+        :ok
+
+      error ->
+        error
     end
-
-    result
   end
 
   @doc "Whether the thread is a delegated child, whose caller awaits its task's end."
@@ -3605,7 +3629,7 @@ defmodule HalC2.Orchestration do
             )
           )
 
-        {Enum.reject([ended, item, result], &is_nil/1), run_id}
+        {Enum.reject([ended, item, result], &is_nil/1), {run_id, at, System.monotonic_time()}}
 
       _ ->
         {[], nil}
@@ -3615,7 +3639,7 @@ defmodule HalC2.Orchestration do
   # What follows a run stopped before its agent started, as for one whose workspace
   # failed (`fail_prepared/5`): its setup stops as a cancel stops it, the queue moves on
   # unless the stop held it, and a task or page waiting on the run hears it ended.
-  defp interrupted_before_start(thread_id, run_id) do
+  defp interrupted_before_start(thread_id, run_id, opts) do
     HalC2.WorktreeSetup.interrupted(thread_id, run_id)
     start_next(thread_id)
 
@@ -3624,14 +3648,19 @@ defmodule HalC2.Orchestration do
     end)
 
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-    notify_turn_finished(thread_id, run_id, "interrupted")
+    notify_turn_finished(thread_id, run_id, "interrupted", opts)
     :ok
   end
 
-  defp notify_turn_finished(thread_id, run_id, status) do
+  defp notify_turn_finished(thread_id, run_id, status, opts) do
     if HalC2.Flows.Live.armed(:turn) != [] do
+      flow_opts = [
+        occurred_at: Keyword.get(opts, :occurred_at) || System.monotonic_time(),
+        finished_at: Keyword.get(opts, :finished_at)
+      ]
+
       HalC2.Streams.Tasks.start(fn ->
-        HalC2.Flows.turn_finished(thread_id, run_id, status)
+        HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
       end)
     end
   end

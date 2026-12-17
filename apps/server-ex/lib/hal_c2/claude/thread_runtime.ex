@@ -38,7 +38,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UserFacingErrors}
   alias HalC2.StreamState
 
-  @state_version 15
+  @state_version 14
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -2411,7 +2411,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp release_notices(%{notices: []} = state), do: state
 
   defp release_notices(state),
-    do: state.notices |> Enum.reverse() |> Enum.reduce(%{state | notices: []}, &message/2)
+    do:
+      state.notices
+      |> Enum.reverse()
+      |> Enum.reduce(%{state | notices: []}, &release_notice/2)
+
+  # A held notice released without a wake (timeout, turn start, or work ending) ends its
+  # work without queuing a stale origin in `:wake_origins` for an unrelated future wake.
+  defp release_notice(
+         %{"type" => "system", "subtype" => "task_notification"} = task,
+         state
+       ) do
+    state = state |> goal(task) |> task_tools(task)
+
+    if buffered_task?(state.wake, task["task_id"]),
+      do: put_in(state.wake.buffer, [task | state.wake.buffer]),
+      else: task_notification(task, state, record_wake_origin?: false)
+  end
+
+  defp release_notice(notice, state), do: message(notice, state)
 
   # Claude started a turn by itself: the thread gets a message for it, from the agent,
   # whose run (`handle_call({:start_turn, %{wake: true}})`) queues behind any other.
@@ -4034,8 +4052,14 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        )
        when is_list(content) do
+    origin =
+      case running_subagent(state, parent) do
+        {_tool, work} -> work_origin(work)
+        nil -> nil
+      end
+
     state
-    |> parent_work(Enum.filter(content, &parent_work?/1))
+    |> parent_work(Enum.filter(content, &parent_work?/1), origin)
     |> to_subagent(parent, fn sub ->
       {blocks, placed} =
         placed(sub[:placed], message["message"]["id"], with_presentation(content, message))
@@ -4074,25 +4098,48 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp parent_work?(%{"type" => "tool_use", "name" => "Monitor"}), do: true
   defp parent_work?(block), do: background_launch?(block)
 
-  defp parent_work(state, []), do: state
+  defp parent_work(state, [], _origin), do: state
 
-  defp parent_work(%{turn: nil} = state, blocks) do
+  defp parent_work(%{turn: nil} = state, blocks, origin) do
     case with_ids(state) do
       %{last_ids: nil} = state ->
         state
 
       state ->
+        before_keys = MapSet.new(Map.keys(state.work))
+
         blocks
         |> Enum.reduce(
           %{state | turn: %{ids: state.last_ids}},
           &assistant_block(&1, nil, nil, &2)
         )
         |> Map.put(:turn, nil)
+        |> inherit_work_origin(before_keys, origin)
     end
   end
 
-  defp parent_work(state, blocks),
-    do: Enum.reduce(blocks, flush(state), &assistant_block(&1, nil, nil, &2))
+  defp parent_work(state, blocks, origin) do
+    before_keys = MapSet.new(Map.keys(state.work))
+
+    blocks
+    |> Enum.reduce(flush(state), &assistant_block(&1, nil, nil, &2))
+    |> inherit_work_origin(before_keys, origin)
+  end
+
+  defp inherit_work_origin(state, _before_keys, origin) when not is_binary(origin), do: state
+
+  defp inherit_work_origin(state, before_keys, origin) do
+    work =
+      Map.new(state.work, fn {tool_id, entry} ->
+        if MapSet.member?(before_keys, tool_id) do
+          {tool_id, entry}
+        else
+          {tool_id, Map.put(entry, :origin_run_id, origin)}
+        end
+      end)
+
+    %{state | work: work}
+  end
 
   # Claude names a subagent's tool call before anything the subagent says, and this
   # runtime records the subagent then, so a message under a tool call it does not know
@@ -4677,7 +4724,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # Claude says a task ended: its work ends with the task's summary.
-  defp task_notification(task, state) do
+  defp task_notification(task, state, opts \\ []) do
     tool = state.tasks[task["task_id"]] || task["tool_use_id"]
     status = Map.get(@task_status, task["status"], "failed")
     work = state.work[tool]
@@ -4688,7 +4735,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     state =
-      if state.turn == nil do
+      if state.turn == nil and Keyword.get(opts, :record_wake_origin?, true) do
         case work_origin(work) do
           origin when is_binary(origin) ->
             Map.update(state, :wake_origins, [origin], &(&1 ++ [origin]))
@@ -4815,9 +4862,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp end_work(state, which, status) when is_function(which) do
     state = release_notices(state)
 
-    Enum.reduce(state.work, state, fn {tool, work}, state ->
-      if which.(work), do: end_work(state, tool, status, nil), else: state
-    end)
+    state =
+      Enum.reduce(state.work, state, fn {tool, work}, state ->
+        if which.(work), do: end_work(state, tool, status, nil), else: state
+      end)
+
+    if state.work == %{}, do: Map.put(state, :wake_origins, []), else: state
   end
 
   # Ends one piece of work: its subagent with the task's `result`, or its command item.

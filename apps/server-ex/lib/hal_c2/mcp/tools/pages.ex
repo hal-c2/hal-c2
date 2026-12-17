@@ -136,25 +136,56 @@ defmodule HalC2.Mcp.Tools.Pages do
   defp active_run_id(_caller), do: nil
 
   defp subagent_origin_run_id(thread_id, caller) do
-    case HalC2.Claude.ThreadRuntime.mcp_origin_run_id(thread_id, caller[:tool_use_id]) do
-      {:ok, run_id} when is_binary(run_id) ->
-        run_id
+    case caller_driver(caller) do
+      "claudeAgent" ->
+        claude_subagent_origin_run_id(thread_id, caller)
 
-      {:candidates, run_ids} ->
-        pick_candidate_run_id(thread_id, run_ids)
+      "codex" ->
+        codex_subagent_origin_run_id(thread_id, caller)
 
-      :none ->
-        case HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
-               thread_id,
-               caller[:tool_name],
-               caller[:tool_arguments]
-             ) do
-          {:ok, run_id} when is_binary(run_id) -> run_id
-          {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
-          :none -> nil
-        end
+      driver when is_binary(driver) ->
+        nil
+
+      nil ->
+        claude_subagent_origin_run_id(thread_id, caller) ||
+          codex_subagent_origin_run_id(thread_id, caller)
     end
   end
+
+  defp claude_subagent_origin_run_id(thread_id, caller) do
+    case HalC2.Claude.ThreadRuntime.mcp_origin_run_id(thread_id, caller[:tool_use_id]) do
+      {:ok, run_id} when is_binary(run_id) -> run_id
+      {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
+      :none -> nil
+    end
+  end
+
+  defp codex_subagent_origin_run_id(thread_id, caller) do
+    case HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+           thread_id,
+           caller[:tool_name],
+           caller[:tool_arguments]
+         ) do
+      {:ok, run_id} when is_binary(run_id) -> run_id
+      {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
+      :none -> nil
+    end
+  end
+
+  defp caller_driver(%{instance: instance}) when is_binary(instance) and instance != "" do
+    Enum.find_value(
+      HalC2.Environment.providers(),
+      &(&1["instanceId"] == instance && &1["driver"])
+    ) ||
+      get_in(HalC2.Settings.settings(), ["providerInstances", instance, "driver"]) ||
+      instance
+  rescue
+    _ -> instance
+  catch
+    :exit, _ -> instance
+  end
+
+  defp caller_driver(_caller), do: nil
 
   defp pick_candidate_run_id(_thread_id, []), do: nil
   defp pick_candidate_run_id(_thread_id, [single]), do: single

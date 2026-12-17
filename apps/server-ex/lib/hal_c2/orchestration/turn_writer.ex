@@ -1142,15 +1142,16 @@ defmodule HalC2.Orchestration.TurnWriter do
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
               ended(stream, state.turn.ids, status, failure, checkpoint, at)
 
-          {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
+          {Enum.filter(changes, &is_tuple/1),
+           {:ended, queue_starts?(stream, state.thread_id), System.monotonic_time()}}
         else
           {[], {:already, recorded?(stream, checkpoint)}}
         end
       end)
 
     case ended do
-      {:ended, queue?} ->
-        finished(state, status, failure, queue?)
+      {:ended, queue?, occurred_at} ->
+        finished(state, status, failure, queue?, occurred_at: occurred_at, finished_at: at)
 
       # Deleted, or abandoned, before the provider's turn ended: that end stands.
       {:already, recorded?} ->
@@ -1389,7 +1390,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp held_queue(_stream, _status, _failure), do: []
 
   # What follows a run ending, once it has.
-  defp finished(state, status, failure, queue?) do
+  defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
     TurnWatch.release(ids.run)
     # A command the run left running has no more output to show.
@@ -1438,8 +1439,13 @@ defmodule HalC2.Orchestration.TurnWriter do
     if HalC2.Flows.Live.armed(:turn) != [] do
       run_id = ids.run
 
+      flow_opts = [
+        occurred_at: Keyword.get(opts, :occurred_at) || System.monotonic_time(),
+        finished_at: Keyword.get(opts, :finished_at)
+      ]
+
       HalC2.Streams.Tasks.start(fn ->
-        HalC2.Flows.turn_finished(thread_id, run_id, status)
+        HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
       end)
     end
 
@@ -1574,7 +1580,8 @@ defmodule HalC2.Orchestration.TurnWriter do
                 )
 
             {Enum.filter(changes, &is_tuple/1),
-             {state, queue_starts?(stream, thread_id), closed_items(open)}}
+             {state, queue_starts?(stream, thread_id), closed_items(open),
+              System.monotonic_time()}}
 
           # Its runtime went as its end recorded: what it kept running went with it.
           %{} = run when not keep? ->
@@ -1601,12 +1608,12 @@ defmodule HalC2.Orchestration.TurnWriter do
         unless recorded?, do: drop_capture(cwd, checkpoint)
         :ok
 
-      {state, queue?, closed} ->
+      {state, queue?, closed, occurred_at} ->
         # A start still in flight for the run (its runtime stopped answering)
         # must not hold the thread's work behind it.
         HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
         observe_closed(state, closed, status)
-        finished(state, status, failure, queue?)
+        finished(state, status, failure, queue?, occurred_at: occurred_at, finished_at: at)
     end
   end
 
@@ -1747,7 +1754,8 @@ defmodule HalC2.Orchestration.TurnWriter do
                 open ++ ended(stream, turn.ids, "completed", nil, checkpoint, at)
 
             {Enum.filter(changes, &is_tuple/1),
-             {state, queue_starts?(stream, thread_id), closed_items(open)}}
+             {state, queue_starts?(stream, thread_id), closed_items(open),
+              System.monotonic_time()}}
 
           _ ->
             {[], nil}
@@ -1755,9 +1763,9 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
     case completed do
-      {state, queue?, closed} ->
+      {state, queue?, closed, occurred_at} ->
         observe_closed(state, closed, "completed")
-        finished(state, "completed", nil, queue?)
+        finished(state, "completed", nil, queue?, occurred_at: occurred_at, finished_at: at)
 
       nil ->
         :ok

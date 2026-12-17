@@ -60,7 +60,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities}
 
-  @state_version 15
+  @state_version 14
   # Extension failures queued between turns: only the newest are kept, so an
   # extension failing on a timer while idle cannot grow state without bound.
   @queued_extension_errors 20
@@ -322,7 +322,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # The run of a wake: nothing is sent to Pi. The part of the wake it takes (Wakes,
   # above) is replayed into it, and it follows Pi to its settle.
   def handle_call({:start_turn, %{wake: true} = turn}, _from, state) do
-    prev_last_run = state.last_run_id
+    prev_last_run = Map.get(state, :last_run_id)
     {part, left} = wake_part(state.wake, turn.ids.message)
     state = %{begin_turn(state, turn) | wake: nil, turn_active: true}
 
@@ -350,7 +350,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   def handle_call({:start_turn, turn}, _from, state) do
     conn = state.conn
-    prev_last_run = state.last_run_id
+    prev_last_run = Map.get(state, :last_run_id)
     state = begin_turn(state, turn)
     turn = state.turn
 
@@ -903,23 +903,25 @@ defmodule HalC2.Pi.ThreadRuntime do
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}
 
   # Every older state shape migrates forward here.
-  defp migrate(%{v: @state_version} = state), do: state
+  defp migrate(%{v: @state_version} = state) do
+    if Map.has_key?(state, :last_run_id) do
+      state
+    else
+      run_id =
+        case Map.get(state, :turn) do
+          %{ids: %{run: id}} -> id
+          _ -> nil
+        end
+
+      Map.put(state, :last_run_id, run_id)
+    end
+  end
 
   defp migrate(%{v: 11} = state), do: state |> Map.merge(%{v: 12, wake: nil}) |> migrate()
   # A wake's deliveries were refs, which name nothing once the runtime is gone.
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
   # A Pi launched before workspace trust was launched trusted.
   defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
-
-  defp migrate(%{v: 14} = state) do
-    run_id =
-      case Map.get(state, :turn) do
-        %{ids: %{run: id}} -> id
-        _ -> nil
-      end
-
-    state |> Map.merge(%{v: 15, last_run_id: run_id}) |> migrate()
-  end
 
   # Steers out at the upgrade are labelled with no steer: one Pi rejects is not resent.
   defp migrate(%{v: 10} = state) do
@@ -983,6 +985,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     state |> Map.merge(%{v: 3, steers: steers, refused: []}) |> migrate()
   end
+
+  defp migrate(state) when is_map(state), do: Map.put_new(state, :last_run_id, nil)
 
   # Stops the session's Pi process, leaving the runtime to open a fresh one.
   defp stop_session(state) do
@@ -1583,7 +1587,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Pi started work by itself: a wake of its own, whose run its delivery asks for.
   defp wake(state, type, event) do
-    origin_run_id = state.last_run_id
+    origin_run_id = Map.get(state, :last_run_id)
     {state, id} = deliver_wake(state, origin_run_id)
 
     %{
@@ -1618,7 +1622,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       },
       instance: state.instance,
       message_id: id,
-      origin_run_id: origin_run_id || state.last_run_id,
+      origin_run_id: origin_run_id || Map.get(state, :last_run_id),
       on_dropped: fn -> send(runtime, {:wake_refused, id}) end
     )
 
@@ -1629,7 +1633,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # joins that wake, less its settle, with a delivery of its own.
   defp buffer_wake(%{wake: %{open: false} = earlier} = state, "agent_start", event) do
     kept = Enum.reject(earlier.buffer, &match?({"agent_settled", _}, &1))
-    origin_run_id = earlier[:origin_run_id] || state.last_run_id
+    origin_run_id = earlier[:origin_run_id] || Map.get(state, :last_run_id)
     {state, id} = deliver_wake(state, origin_run_id)
 
     %{
