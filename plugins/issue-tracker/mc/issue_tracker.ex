@@ -47,6 +47,7 @@ defmodule HalC2Plugins.IssueTracker do
   @roles ~w(prioritising followingUp summarising implementing)
   @prompts ~w(prioritisePrompt followUpPrompt summarisePrompt implementPrompt)
   @kept_finished 50
+  @kept_flow_runs 100
   # An apply claim older than this is stale: its caller is gone or wedged.
   @stale_claim_ms 5 * 60_000
 
@@ -158,13 +159,14 @@ defmodule HalC2Plugins.IssueTracker do
 
   @doc false
   def triage_for_flow(action, repository, number, opts \\ []) do
-    settings = GenServer.call(__MODULE__, :settings)
+    server = Keyword.get(opts, :server, __MODULE__)
+    settings = GenServer.call(server, :settings)
     triage(action, repository, number, settings, Keyword.put(opts, :flow, true))
   end
 
   @doc false
-  def unwatch_run(run_id, pid) do
-    GenServer.call(__MODULE__, {:unwatch_run, run_id, pid})
+  def unwatch_run(run_id, pid, server \\ __MODULE__) do
+    GenServer.call(server, {:unwatch_run, run_id, pid})
   catch
     :exit, _ -> :ok
   end
@@ -359,13 +361,15 @@ defmodule HalC2Plugins.IssueTracker do
   # started from `issue-tracker.triage`).
   defp triage(action, repository, number, settings, opts \\ []) do
     {role, prompt_key} = @triage[action]
+    server = Keyword.get(opts, :server, __MODULE__)
     flow? = Keyword.get(opts, :flow, false)
     given_issue = Keyword.get(opts, :issue)
     prompt_template = Keyword.get(opts, :prompt) || settings[prompt_key]
+    message_id = Keyword.get(opts, :message_id)
     watcher = Keyword.get(opts, :watcher)
     on_thread = Keyword.get(opts, :on_thread)
     thread_id = uuid()
-    snapshot = GenServer.call(__MODULE__, :snapshot)
+    snapshot = GenServer.call(server, :snapshot)
 
     run = %{
       "id" => uuid(),
@@ -386,8 +390,14 @@ defmodule HalC2Plugins.IssueTracker do
            triage_values(action, repository, number, snapshot, project, given_issue),
          {:ok, model} <- model(settings[role]),
          run = Map.put(run, "title", values["threadTitle"]),
-         {:ok, run} <- register_started_run(run, flow?, watcher),
+         {:ok, run} <- register_started_run(server, run, flow?, watcher),
          _ <- if(is_function(on_thread, 1), do: on_thread.(thread_id)),
+         initial_message =
+           %{
+             "text" => Triage.fill(prompt_template, values) <> reporting(action, number),
+             "attachments" => []
+           }
+           |> maybe_put_message_id(message_id),
          {:ok, _} <-
            Host.launch_thread(
              @id,
@@ -400,10 +410,7 @@ defmodule HalC2Plugins.IssueTracker do
                "runtimeMode" => settings[role]["runtimeMode"] || "approval-required",
                "interactionMode" => "default",
                "workspaceStrategy" => %{"type" => "root"},
-               "initialMessage" => %{
-                 "text" => Triage.fill(prompt_template, values) <> reporting(action, number),
-                 "attachments" => []
-               }
+               "initialMessage" => initial_message
              },
              listed: false
            ) do
@@ -411,16 +418,28 @@ defmodule HalC2Plugins.IssueTracker do
     else
       {:error, message} ->
         if is_function(on_thread, 1), do: on_thread.(nil)
-        GenServer.call(__MODULE__, {:start_failed, thread_id, message})
+        safe_start_failed(server, thread_id, message)
         {:error, message}
     end
   end
 
-  defp register_started_run(run, true, watcher),
-    do: GenServer.call(__MODULE__, {:started_flow, run, watcher})
+  defp maybe_put_message_id(message, message_id)
+       when is_binary(message_id) and message_id != "",
+       do: Map.put(message, "messageId", message_id)
 
-  defp register_started_run(run, false, _watcher),
-    do: GenServer.call(__MODULE__, {:started, run})
+  defp maybe_put_message_id(message, _message_id), do: message
+
+  defp safe_start_failed(server, thread_id, message) do
+    GenServer.call(server, {:start_failed, thread_id, message})
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp register_started_run(server, run, true, watcher),
+    do: GenServer.call(server, {:started_flow, run, watcher})
+
+  defp register_started_run(server, run, false, _watcher),
+    do: GenServer.call(server, {:started, run})
 
   # The fill-ins for a triage prompt. A per-issue action reads its issue in full
   # from GitHub (or uses the issue a flow trigger already carried); prioritising
@@ -462,11 +481,19 @@ defmodule HalC2Plugins.IssueTracker do
     end
   end
 
-  defp issue_for_triage(_repository, _number, _project, %{"title" => title} = given)
-       when is_binary(title) and is_map_key(given, "body"),
-       do: {:ok, given}
+  defp issue_for_triage(repository, number, project, %{"title" => title} = given)
+       when is_binary(title) and is_map_key(given, "body") do
+    if String.trim(title) != "" do
+      {:ok, given}
+    else
+      fetch_issue_detail(repository, number, project)
+    end
+  end
 
-  defp issue_for_triage(repository, number, project, _given) do
+  defp issue_for_triage(repository, number, project, _given),
+    do: fetch_issue_detail(repository, number, project)
+
+  defp fetch_issue_detail(repository, number, project) do
     Host.issues(@id, "detail", %{
       "projectId" => project["id"],
       "repository" => repository,
@@ -767,7 +794,11 @@ defmodule HalC2Plugins.IssueTracker do
     send(self(), :poll)
     saved = read_state()
     runs = recover_applying(saved["runs"] || [])
-    flow_runs = recover_applying(saved["flowRuns"] || [])
+
+    flow_runs =
+      (saved["flowRuns"] || [])
+      |> recover_applying()
+      |> trim_flow_runs()
 
     {:ok,
      %{
@@ -777,6 +808,7 @@ defmodule HalC2Plugins.IssueTracker do
        runs: runs,
        flow_runs: flow_runs,
        waiters: %{},
+       waiter_monitors: %{},
        claims: %{},
        snapshot: %{
          "repositories" => [],
@@ -821,30 +853,16 @@ defmodule HalC2Plugins.IssueTracker do
   end
 
   def handle_call({:started_flow, run, watcher}, _from, state) do
-    state = put_flow_runs(state, [run | state.flow_runs])
-
     state =
-      if is_pid(watcher),
-        do: %{state | waiters: Map.update(state.waiters, run["id"], [watcher], &[watcher | &1])},
-        else: state
+      state
+      |> put_flow_runs([run | state.flow_runs])
+      |> watch_run(run["id"], watcher)
 
     {:reply, {:ok, run}, state}
   end
 
   def handle_call({:unwatch_run, run_id, pid}, _from, state) do
-    waiters =
-      case Map.get(state.waiters, run_id) do
-        nil ->
-          state.waiters
-
-        pids ->
-          case Enum.reject(pids, &(&1 == pid)) do
-            [] -> Map.delete(state.waiters, run_id)
-            kept -> Map.put(state.waiters, run_id, kept)
-          end
-      end
-
-    {:reply, :ok, %{state | waiters: waiters}}
+    {:reply, :ok, unwatch_run_state(state, run_id, pid)}
   end
 
   def handle_call({:ensure_flow_run, run_id, action, report}, _from, state) do
@@ -1082,6 +1100,9 @@ defmodule HalC2Plugins.IssueTracker do
         other -> other
       end)
 
+    runs = trim_runs(runs)
+    flow_runs = trim_flow_runs(flow_runs)
+
     state =
       %{state | runs: runs, flow_runs: flow_runs}
       |> publish(%{"runs" => runs, "threads" => threads})
@@ -1119,20 +1140,28 @@ defmodule HalC2Plugins.IssueTracker do
     {:noreply, publish(%{state | looking: nil, timer: timer}, changes)}
   end
 
-  # The caller holding an apply claim died: its run is proposed again, the
-  # operations it did reach GitHub with stayed on the run, so a retry is safe.
+  # A waiting flow task died (for example when cancelled): drop its watcher.
+  # Otherwise, the caller holding an apply claim died: its run is proposed again,
+  # the operations it did reach GitHub with stayed on the run, so a retry is safe.
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
-    case Enum.find(state.claims, fn {_run_id, claim} -> claim.ref == ref end) do
-      nil ->
-        {:noreply, state}
+    case Map.pop(state.waiter_monitors, ref) do
+      {{run_id, pid}, waiter_monitors} ->
+        waiters = drop_waiter_pid(state.waiters, run_id, pid)
+        {:noreply, %{state | waiters: waiters, waiter_monitors: waiter_monitors}}
 
-      {run_id, _claim} ->
-        {_run, state} =
-          state
-          |> release_claim(run_id)
-          |> update_run(run_id, &Map.put(&1, "status", "proposed"))
+      {nil, _} ->
+        case Enum.find(state.claims, fn {_run_id, claim} -> claim.ref == ref end) do
+          nil ->
+            {:noreply, state}
 
-        {:noreply, state}
+          {run_id, _claim} ->
+            {_run, state} =
+              state
+              |> release_claim(run_id)
+              |> update_run(run_id, &Map.put(&1, "status", "proposed"))
+
+            {:noreply, state}
+        end
     end
   end
 
@@ -1197,14 +1226,64 @@ defmodule HalC2Plugins.IssueTracker do
 
   defp notify_all(state, runs), do: Enum.reduce(runs, state, &notify_waiters(&2, &1))
 
+  defp watch_run(state, run_id, pid) when is_pid(pid) do
+    existing = Map.get(state.waiters, run_id, [])
+
+    if Enum.any?(existing, &(&1 == pid)) do
+      state
+    else
+      ref = Process.monitor(pid)
+
+      %{
+        state
+        | waiters: Map.put(state.waiters, run_id, [pid | existing]),
+          waiter_monitors: Map.put(state.waiter_monitors, ref, {run_id, pid})
+      }
+    end
+  end
+
+  defp watch_run(state, _run_id, _watcher), do: state
+
+  defp unwatch_run_state(state, run_id, pid) do
+    waiters = drop_waiter_pid(state.waiters, run_id, pid)
+
+    {matching, waiter_monitors} =
+      Enum.split_with(state.waiter_monitors, fn {_ref, entry} -> entry == {run_id, pid} end)
+
+    for {ref, _} <- matching, do: Process.demonitor(ref, [:flush])
+
+    %{state | waiters: waiters, waiter_monitors: Map.new(waiter_monitors)}
+  end
+
+  defp drop_waiter_pid(waiters, run_id, pid) do
+    case Map.get(waiters, run_id) do
+      nil ->
+        waiters
+
+      pids ->
+        case Enum.reject(pids, &(&1 == pid)) do
+          [] -> Map.delete(waiters, run_id)
+          kept -> Map.put(waiters, run_id, kept)
+        end
+    end
+  end
+
   defp notify_waiters(state, run) do
-    case Map.pop(state.waiters, run["id"]) do
+    run_id = run["id"]
+
+    case Map.pop(state.waiters, run_id) do
       {nil, _} ->
         state
 
       {pids, waiters} ->
-        for pid <- pids, do: send(pid, {:issue_tracker_run_settled, run["id"], run})
-        %{state | waiters: waiters}
+        for pid <- pids, do: send(pid, {:issue_tracker_run_settled, run_id, run})
+
+        {matching, waiter_monitors} =
+          Enum.split_with(state.waiter_monitors, fn {_ref, {id, _pid}} -> id == run_id end)
+
+        for {ref, _} <- matching, do: Process.demonitor(ref, [:flush])
+
+        %{state | waiters: waiters, waiter_monitors: Map.new(waiter_monitors)}
     end
   end
 
@@ -1220,7 +1299,7 @@ defmodule HalC2Plugins.IssueTracker do
   end
 
   defp put_flow_runs(state, flow_runs) do
-    state = %{state | flow_runs: trim_runs(flow_runs)}
+    state = %{state | flow_runs: trim_flow_runs(flow_runs)}
     write_state(state)
     state
   end
@@ -1230,6 +1309,19 @@ defmodule HalC2Plugins.IssueTracker do
       Enum.split_with(runs, &(&1["status"] in ["running", "proposed", "applying"]))
 
     open ++ Enum.take(finished, @kept_finished)
+  end
+
+  # Flow runs are not shown on the Issues page and cannot be discarded there, so
+  # abandoned or rejected flow runs are bounded overall (keeping active applies
+  # and the newest open runs first; `issue-tracker.apply` falls back to the
+  # proposal's embedded report if an older run was evicted).
+  defp trim_flow_runs(runs) do
+    {applying, rest} = Enum.split_with(runs, &(&1["status"] == "applying"))
+    {running, rest} = Enum.split_with(rest, &(&1["status"] == "running"))
+    {proposed, finished} = Enum.split_with(rest, &(&1["status"] == "proposed"))
+
+    (applying ++ running ++ proposed ++ Enum.take(finished, @kept_finished))
+    |> Enum.take(@kept_flow_runs)
   end
 
   defp publish(state, changes) do

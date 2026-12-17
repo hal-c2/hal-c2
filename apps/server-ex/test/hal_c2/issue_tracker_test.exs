@@ -6,12 +6,15 @@ defmodule HalC2.IssueTrackerTest do
   The issue tracker plugin's rules (`plugins/issue-tracker/mc`): what shape a
   triage agent's report must have, and what applying its proposal asks GitHub
   for. These are plain functions; the plugin process, its runs and GitHub are
-  covered by `features/source-control/issue-tracker.feature`.
+  covered by `HalC2.IssueTrackerFlowNodesTest` and
+  `features/source-control/issue-tracker.feature`.
   """
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias HalC2Plugins.IssueTracker
   alias HalC2Plugins.IssueTracker.{ApplyNode, Triage, TriageNode}
+
+  @valid_flow_categories ~w(trigger read transform ai human effect control)
 
   test "the package reads, and its own defaults are settings it accepts" do
     dir = Path.expand("../../../../plugins/issue-tracker", __DIR__)
@@ -232,8 +235,14 @@ defmodule HalC2.IssueTrackerTest do
     test "expose triage and apply specs matching the extension" do
       assert IssueTracker.node_types() == [TriageNode, ApplyNode]
 
+      for mod <- IssueTracker.node_types() do
+        spec = mod.spec()
+        assert spec["category"] in @valid_flow_categories
+      end
+
       triage_spec = TriageNode.spec()
       assert triage_spec["type"] == "triage"
+      assert triage_spec["category"] == "ai"
       assert Enum.map(triage_spec["inputs"], & &1["id"]) == ["issue"]
 
       assert Enum.map(triage_spec["outputs"], & &1["id"]) == [
@@ -245,6 +254,7 @@ defmodule HalC2.IssueTrackerTest do
 
       apply_spec = ApplyNode.spec()
       assert apply_spec["type"] == "apply"
+      assert apply_spec["category"] == "effect"
       assert Enum.map(apply_spec["inputs"], & &1["id"]) == ["proposal"]
 
       assert Enum.map(apply_spec["outputs"], & &1["id"]) == [
@@ -312,6 +322,462 @@ defmodule HalC2.IssueTrackerTest do
 
       assert Triage.branch(7, "Add Limits, please!") == "issue-7-add-limits-please"
       assert Triage.branch(7, nil) == "issue-7"
+    end
+  end
+end
+
+defmodule HalC2.IssueTrackerFlowNodesTest do
+  @moduledoc """
+  Regression tests for the issue-tracker GenServer and flow nodes:
+  bounded `flow_runs`, monitored waiters, `flow-prompt:<run>:<node>` message
+  correlation on cancel and timeout, pre-call server monitoring across crashes,
+  and detail fallback for bare trigger issue maps.
+  """
+  use ExUnit.Case, async: false
+
+  alias HalC2.Flows.Nodes.AgentRun
+  alias HalC2.{Plugins, StreamState}
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.World
+  alias HalC2Plugins.IssueTracker
+  alias HalC2Plugins.IssueTracker.TriageNode
+
+  @moduletag :tmp_dir
+  @moduletag capture_log: true
+
+  @package Path.expand("../../../../plugins/issue-tracker", __DIR__)
+  @manifest @package |> Path.join("plugin.json") |> File.read!() |> JSON.decode!()
+  @settings Map.new(@manifest["settings"], &{&1["key"], &1["default"]})
+  @ended ~w(completed failed cancelled interrupted)
+
+  describe "flow_runs retention and watcher monitoring" do
+    setup %{tmp_dir: dir} do
+      previous =
+        Map.new(
+          [:home, :bundled_plugins, :bundled_packages],
+          &{&1, Application.fetch_env(:hal_c2, &1)}
+        )
+
+      on_exit(fn ->
+        for {key, value} <- previous do
+          case value do
+            {:ok, value} -> Application.put_env(:hal_c2, key, value)
+            :error -> Application.delete_env(:hal_c2, key)
+          end
+        end
+      end)
+
+      Application.put_env(:hal_c2, :home, dir)
+      Application.put_env(:hal_c2, :bundled_plugins, [])
+      Application.put_env(:hal_c2, :bundled_packages, [])
+      start_supervised!(HalC2.Settings)
+      start_supervised!(Plugins)
+      start_supervised!(%{id: IssueTracker, start: {IssueTracker, :start_link, [@settings]}})
+      %{dir: dir}
+    end
+
+    test "bounds flow_runs in memory and state.json even when many proposed or running runs accumulate" do
+      report = %{
+        "summary" => "Follow-up needed.",
+        "items" => [%{"repository" => "acme/api", "number" => 7, "comment" => "More info?"}]
+      }
+
+      for i <- 1..125 do
+        assert {:ok, _} =
+                 GenServer.call(IssueTracker, {:ensure_flow_run, "prop-#{i}", "followUp", report})
+      end
+
+      state = :sys.get_state(IssueTracker)
+      assert length(state.flow_runs) == 100
+      ids = Enum.map(state.flow_runs, & &1["id"])
+      assert "prop-125" in ids
+      refute "prop-1" in ids
+
+      saved =
+        Path.join(HalC2.Plugins.Host.data_dir("issue-tracker"), "state.json")
+        |> File.read!()
+        |> JSON.decode!()
+
+      assert length(saved["flowRuns"]) == 100
+
+      for i <- 1..125 do
+        run = %{
+          "id" => "run-#{i}",
+          "action" => "followUp",
+          "repository" => "acme/api",
+          "number" => i,
+          "threadId" => "thread-#{i}",
+          "status" => "running",
+          "createdAt" => i,
+          "summary" => nil,
+          "report" => nil,
+          "done" => [],
+          "error" => nil
+        }
+
+        assert {:ok, _} = GenServer.call(IssueTracker, {:started_flow, run, nil})
+      end
+
+      state = :sys.get_state(IssueTracker)
+      assert length(state.flow_runs) == 100
+      ids = Enum.map(state.flow_runs, & &1["id"])
+      assert "run-125" in ids
+      refute "run-1" in ids
+    end
+
+    test "monitors flow watchers and cleans up waiters on watcher death, unwatch, and settlement" do
+      tracker = Process.whereis(IssueTracker)
+
+      watcher = spawn(fn -> Process.sleep(:infinity) end)
+
+      run1 = flow_run("watch-1", "thread-watch-1")
+      assert {:ok, _} = GenServer.call(IssueTracker, {:started_flow, run1, watcher})
+
+      state = :sys.get_state(IssueTracker)
+      assert state.waiters["watch-1"] == [watcher]
+      assert map_size(state.waiter_monitors) == 1
+
+      :erlang.trace(tracker, true, [:receive])
+      Process.exit(watcher, :kill)
+      assert_receive {:trace, ^tracker, :receive, {:DOWN, _, :process, ^watcher, _}}, 5_000
+      :erlang.trace(tracker, false, [:receive])
+
+      # Synchronize with the GenServer after its :DOWN message has been processed.
+      _ = GenServer.call(IssueTracker, :snapshot)
+      state = :sys.get_state(IssueTracker)
+      assert state.waiters == %{}
+      assert state.waiter_monitors == %{}
+
+      # Unwatching removes the waiter and demonitors it.
+      run2 = flow_run("watch-2", "thread-watch-2")
+      assert {:ok, _} = GenServer.call(IssueTracker, {:started_flow, run2, self()})
+      assert map_size(:sys.get_state(IssueTracker).waiter_monitors) == 1
+
+      assert :ok = IssueTracker.unwatch_run("watch-2", self())
+      state = :sys.get_state(IssueTracker)
+      assert state.waiters == %{}
+      assert state.waiter_monitors == %{}
+
+      # Settling notifies the waiter and demonitors it.
+      run3 = flow_run("watch-3", "thread-watch-3")
+      assert {:ok, _} = GenServer.call(IssueTracker, {:started_flow, run3, self()})
+      assert map_size(:sys.get_state(IssueTracker).waiter_monitors) == 1
+
+      assert {:ok, _} =
+               GenServer.call(
+                 IssueTracker,
+                 {:report, "thread-watch-3",
+                  %{
+                    "summary" => "Done.",
+                    "items" => [%{"repository" => "acme/api", "number" => 7}]
+                  }}
+               )
+
+      assert_receive {:issue_tracker_run_settled, "watch-3", %{"status" => "done"}}, 5_000
+      state = :sys.get_state(IssueTracker)
+      assert state.waiters == %{}
+      assert state.waiter_monitors == %{}
+    end
+  end
+
+  describe "TriageNode runtime behaviour" do
+    test "sets flow-prompt messageId and stops the active triage turn on cancel and timeout",
+         %{tmp_dir: dir} do
+      _context = start_tracker_mc(dir)
+      test = self()
+
+      # 1. Cancellation path: initialMessage["messageId"] matches flow-prompt:<run>:<node>,
+      #    so AgentRun.stop_turn/2 (used by Flows.Live.stop_turns/1) stops the running turn.
+      ctx1 = %{
+        run_id: "flow-run-cancel",
+        node_id: "triage",
+        thread: fn id -> send(test, {:thread1, id}) end,
+        waiting: fn -> send(test, :waiting1) end,
+        timeout_ms: 10_000
+      }
+
+      task =
+        spawn(fn ->
+          TriageNode.run(
+            %{
+              "issue" => %{
+                "repository" => "acme/api",
+                "number" => 7,
+                "title" => "Slow query",
+                "body" => "Needs trace"
+              }
+            },
+            %{},
+            ctx1
+          )
+        end)
+
+      assert_receive {:thread1, thread_id1}, 10_000
+      assert is_binary(thread_id1)
+      assert_receive :waiting1, 10_000
+
+      expected_msg1 = "flow-prompt:flow-run-cancel:triage"
+      await_run_status(thread_id1, expected_msg1, &(&1 in ~w(starting running)))
+
+      Process.exit(task, :kill)
+      assert :ok = AgentRun.stop_turn(thread_id1, {"flow-run-cancel", "triage"})
+      await_run_status(thread_id1, expected_msg1, &(&1 in @ended))
+
+      # 2. Timeout path: TriageNode unwatch + interrupts the active triage turn.
+      ctx2 = %{
+        run_id: "flow-run-timeout",
+        node_id: "triage",
+        thread: fn id -> send(test, {:thread2, id}) end,
+        waiting: fn -> send(test, :waiting2) end,
+        timeout_ms: 250
+      }
+
+      result =
+        TriageNode.run(
+          %{
+            "issue" => %{
+              "repository" => "acme/api",
+              "number" => 8,
+              "title" => "Timeout issue",
+              "body" => "Needs details"
+            }
+          },
+          %{},
+          ctx2
+        )
+
+      assert result == {:error, "The triage agent did not report in time."}
+      assert_receive {:thread2, thread_id2}, 10_000
+      assert_receive :waiting2, 10_000
+
+      expected_msg2 = "flow-prompt:flow-run-timeout:triage"
+      await_run_status(thread_id2, expected_msg2, &(&1 in @ended))
+      assert :sys.get_state(IssueTracker).waiters == %{}
+    end
+
+    test "fails fast when IssueTracker dies and restarts before await begins", %{tmp_dir: dir} do
+      _context = start_tracker_mc(dir)
+      old_pid = GenServer.whereis(IssueTracker)
+      assert is_pid(old_pid)
+
+      test = self()
+
+      # Kill IssueTracker from inside on_thread — after :started_flow registered the
+      # run on old_pid, but BEFORE triage_for_flow returns and await/2 begins — and
+      # wait for the supervisor to restart a brand-new IssueTracker process.
+      ctx = %{
+        run_id: "flow-run-crash",
+        node_id: "triage",
+        thread: fn
+          nil ->
+            :ok
+
+          thread_id ->
+            send(test, {:thread, thread_id})
+            Process.exit(old_pid, :kill)
+            await_restarted(old_pid)
+        end,
+        waiting: fn -> :ok end,
+        timeout_ms: 60_000
+      }
+
+      assert {:error, "The issue-tracker plugin stopped while triaging."} =
+               TriageNode.run(
+                 %{
+                   "issue" => %{
+                     "repository" => "acme/api",
+                     "number" => 9,
+                     "title" => "Crash race",
+                     "body" => "Details"
+                   }
+                 },
+                 %{},
+                 ctx
+               )
+
+      assert_receive {:thread, thread_id}, 5_000
+      new_pid = GenServer.whereis(IssueTracker)
+      assert is_pid(new_pid) and new_pid != old_pid
+      await_run_status(thread_id, "flow-prompt:flow-run-crash:triage", &(&1 in @ended))
+    end
+
+    test "fetches full issue detail via Host.issues when given a bare issue map with empty title",
+         %{tmp_dir: dir} do
+      context = start_tracker_mc(dir)
+
+      detail_response = %{
+        "data" => %{
+          "repository" => %{
+            "issue" => %{
+              "number" => 7,
+              "title" => "Crash on empty config",
+              "body" => "Stack trace attached.",
+              "state" => "OPEN",
+              "stateReason" => nil,
+              "url" => "https://github.com/acme/api/issues/7",
+              "createdAt" => "2026-10-01T00:00:00Z",
+              "updatedAt" => "2026-10-02T00:00:00Z",
+              "closedAt" => nil,
+              "repository" => %{"nameWithOwner" => "acme/api"},
+              "author" => %{"login" => "dana"},
+              "assignees" => %{"nodes" => []},
+              "labels" => %{"nodes" => [%{"name" => "bug"}]},
+              "milestone" => nil,
+              "issueType" => nil,
+              "parent" => nil,
+              "subIssues" => %{"nodes" => []},
+              "subIssuesSummary" => %{"total" => 0, "completed" => 0},
+              "blockedBy" => %{"nodes" => []},
+              "blocking" => %{"nodes" => []},
+              "closedByPullRequestsReferences" => %{"nodes" => []}
+            }
+          }
+        }
+      }
+
+      context =
+        World.cli_rules(context, [
+          %{
+            "args" => ["api graphql"],
+            "stdin" => ["{ ...IssueFields", ~s("number":7)],
+            "stdout" => JSON.encode!(detail_response)
+          }
+        ])
+
+      assert {:ok, run} =
+               IssueTracker.triage_for_flow(
+                 "followUp",
+                 "acme/api",
+                 7,
+                 issue: %{"repository" => "acme/api", "number" => 7, "title" => "", "body" => ""},
+                 message_id: "flow-prompt:bare-1:triage"
+               )
+
+      detail_calls =
+        context
+        |> World.cli_calls("api graphql")
+        |> Enum.filter(&(&1["stdin"] =~ "...IssueFields"))
+
+      assert detail_calls != []
+
+      prompt =
+        World.await_stream(run["threadId"], fn state ->
+          state
+          |> StreamState.list("message")
+          |> Enum.find_value(&(&1["role"] == "user" and &1["text"]))
+        end)
+
+      assert prompt =~ "Crash on empty config"
+      assert prompt =~ "Stack trace attached."
+
+      assert :ok = AgentRun.stop_turn(run["threadId"], {"bare-1", "triage"})
+      await_run_status(run["threadId"], "flow-prompt:bare-1:triage", &(&1 in @ended))
+    end
+  end
+
+  defp flow_run(id, thread_id) do
+    %{
+      "id" => id,
+      "action" => "followUp",
+      "repository" => "acme/api",
+      "number" => 7,
+      "threadId" => thread_id,
+      "status" => "running",
+      "createdAt" => System.system_time(:millisecond),
+      "summary" => nil,
+      "report" => nil,
+      "done" => [],
+      "error" => nil
+    }
+  end
+
+  defp start_tracker_mc(dir) do
+    mc = Mc.start(dir)
+
+    context =
+      %{mc: mc, clients: %{}, projects: %{}, threads: %{}}
+      |> World.create_project("api")
+      |> World.fake_providers()
+
+    root = World.project(context, "api").root
+
+    case System.cmd("git", ["-C", root, "remote", "get-url", "origin"], stderr_to_stdout: true) do
+      {_, 0} ->
+        {_, 0} =
+          System.cmd("git", [
+            "-C",
+            root,
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/api.git"
+          ])
+
+      _ ->
+        {_, 0} =
+          System.cmd("git", [
+            "-C",
+            root,
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/api.git"
+          ])
+    end
+
+    plugin_dir = Path.join([HalC2.Paths.data_dir(), "plugins", "issue-tracker"])
+    File.mkdir_p!(Path.dirname(plugin_dir))
+    File.cp_r!(@package, plugin_dir)
+
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(Plugins)
+    {:ok, _} = Plugins.handle("rescan", %{})
+
+    accepted = Enum.map(@manifest["permissions"], & &1["id"])
+
+    {:ok, _} =
+      Plugins.handle("enable", %{"id" => "issue-tracker", "acceptPermissions" => accepted})
+
+    settings =
+      Map.merge(@settings, %{
+        "repositories" => ["acme/api"],
+        "followUpPrompt" => "wait on {{repository}}\#{{number}} {{title}} {{body}}",
+        "followingUp" => %{
+          "provider" => "codex",
+          "model" => "gpt-5.4",
+          "modelOptions" => %{},
+          "runtimeMode" => "approval-required"
+        }
+      })
+
+    {:ok, _} = Plugins.handle("saveSettings", %{"id" => "issue-tracker", "settings" => settings})
+    assert is_pid(GenServer.whereis(IssueTracker))
+    context
+  end
+
+  defp await_run_status(thread_id, message_id, status_pred) do
+    World.await_stream(
+      thread_id,
+      fn state ->
+        Enum.find(StreamState.list(state, "run"), fn run ->
+          run["userMessageId"] == message_id and status_pred.(run["status"])
+        end)
+      end,
+      10_000
+    )
+  end
+
+  defp await_restarted(old_pid, attempts \\ 200) do
+    case GenServer.whereis(IssueTracker) do
+      pid when is_pid(pid) and pid != old_pid ->
+        pid
+
+      _ when attempts > 0 ->
+        Process.sleep(10)
+        await_restarted(old_pid, attempts - 1)
+
+      _ ->
+        flunk("IssueTracker did not restart after crash")
     end
   end
 end

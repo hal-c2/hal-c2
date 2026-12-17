@@ -6,6 +6,7 @@ defmodule HalC2Plugins.IssueTracker.TriageNode do
   validated proposal on for a `proposal` node and `issue-tracker.apply`.
   """
 
+  alias HalC2.Flows.Nodes.AgentRun
   alias HalC2Plugins.IssueTracker
   alias HalC2Plugins.IssueTracker.Triage
 
@@ -64,7 +65,7 @@ defmodule HalC2Plugins.IssueTracker.TriageNode do
   end
 
   def run(inputs, config, ctx) do
-    with :ok <- running?(),
+    with {:ok, server} <- running_server(),
          {:ok, action} <- action(config),
          issue = if(is_map(inputs["issue"]), do: inputs["issue"], else: %{}),
          {:ok, repository} <- repository(issue, config),
@@ -76,73 +77,133 @@ defmodule HalC2Plugins.IssueTracker.TriageNode do
         end
 
       opts = [
+        server: server,
         issue: issue,
         prompt: if(prompt == "", do: nil, else: prompt),
+        message_id: flow_message_id(ctx),
         watcher: self(),
         on_thread: fn thread_id ->
           if is_function(ctx[:thread], 1), do: ctx.thread.(thread_id)
         end
       ]
 
-      case IssueTracker.triage_for_flow(action, repository, number, opts) do
-        {:ok, run} ->
-          if is_function(ctx[:waiting], 0), do: ctx.waiting.()
-          await(run["id"], action, repository, number, ctx[:timeout_ms] || @cap_ms)
+      ref = Process.monitor(server)
 
-        {:error, message} ->
-          {:error, message}
-      end
-    end
-  end
+      try do
+        case call_triage_for_flow(action, repository, number, opts) do
+          {:ok, run} ->
+            if is_function(ctx[:waiting], 0), do: ctx.waiting.()
 
-  defp await(run_id, action, repository, number, timeout_ms) do
-    ref = Process.monitor(IssueTracker)
+            await(
+              %{
+                server: server,
+                ref: ref,
+                run_id: run["id"],
+                thread_id: run["threadId"],
+                stop_target: stop_target(ctx),
+                action: action,
+                repository: repository,
+                number: number
+              },
+              ctx[:timeout_ms] || @cap_ms
+            )
 
-    try do
-      receive do
-        {:issue_tracker_run_settled, ^run_id, %{"status" => status} = run}
-        when status in ["proposed", "done"] ->
-          report = run["report"] || %{}
-          applicable = Triage.applicable?(report)
-
-          proposal = %{
-            "runId" => run_id,
-            "action" => action,
-            "repository" => repository,
-            "number" => number,
-            "summary" => report["summary"] || "",
-            "proposalText" => Triage.proposal_text(report),
-            "report" => report,
-            "applicable" => applicable
-          }
-
-          {:ok,
-           %{
-             "proposal" => proposal,
-             "report" => report,
-             "summary" => report["summary"] || "",
-             "applicable" => applicable
-           }}
-
-        {:issue_tracker_run_settled, ^run_id, %{"status" => "failed"} = run} ->
-          {:error, run["error"] || "The triage agent failed."}
-
-        {:DOWN, ^ref, :process, _pid, _reason} ->
-          {:error, "The issue-tracker plugin stopped while triaging."}
+          {:error, message} ->
+            {:error, message}
+        end
       after
-        timeout_ms ->
-          IssueTracker.unwatch_run(run_id, self())
-          {:error, "The triage agent did not report in time."}
+        Process.demonitor(ref, [:flush])
       end
-    after
-      Process.demonitor(ref, [:flush])
     end
   end
 
-  defp running? do
-    if Process.whereis(IssueTracker),
-      do: :ok,
-      else: {:error, "The issue-tracker plugin is not running."}
+  defp call_triage_for_flow(action, repository, number, opts) do
+    IssueTracker.triage_for_flow(action, repository, number, opts)
+  catch
+    :exit, _reason ->
+      {:error, "The issue-tracker plugin stopped while triaging."}
+  end
+
+  defp await(
+         %{
+           server: server,
+           ref: ref,
+           run_id: run_id,
+           thread_id: thread_id,
+           stop_target: stop_target,
+           action: action,
+           repository: repository,
+           number: number
+         },
+         timeout_ms
+       ) do
+    receive do
+      {:issue_tracker_run_settled, ^run_id, %{"status" => status} = run}
+      when status in ["proposed", "done"] ->
+        report = run["report"] || %{}
+        applicable = Triage.applicable?(report)
+
+        proposal = %{
+          "runId" => run_id,
+          "action" => action,
+          "repository" => repository,
+          "number" => number,
+          "summary" => report["summary"] || "",
+          "proposalText" => Triage.proposal_text(report),
+          "report" => report,
+          "applicable" => applicable
+        }
+
+        {:ok,
+         %{
+           "proposal" => proposal,
+           "report" => report,
+           "summary" => report["summary"] || "",
+           "applicable" => applicable
+         }}
+
+      {:issue_tracker_run_settled, ^run_id, %{"status" => "failed"} = run} ->
+        {:error, run["error"] || "The triage agent failed."}
+
+      {:DOWN, ^ref, :process, _pid, _reason} ->
+        stop_turn(thread_id, stop_target)
+        {:error, "The issue-tracker plugin stopped while triaging."}
+    after
+      timeout_ms ->
+        IssueTracker.unwatch_run(run_id, self(), server)
+        stop_turn(thread_id, stop_target)
+        {:error, "The triage agent did not report in time."}
+    end
+  end
+
+  defp stop_turn(thread_id, target)
+       when is_binary(thread_id) and not is_nil(target) do
+    AgentRun.stop_turn(thread_id, target)
+  rescue
+    _ -> :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp stop_turn(_thread_id, _target), do: :ok
+
+  defp flow_message_id(%{run_id: run_id, node_id: node_id})
+       when is_binary(run_id) and run_id != "" and is_binary(node_id) and node_id != "",
+       do: "flow-prompt:#{run_id}:#{node_id}"
+
+  defp flow_message_id(_ctx), do: nil
+
+  defp stop_target(%{run_id: run_id, node_id: node_id})
+       when is_binary(run_id) and run_id != "" and is_binary(node_id) and node_id != "",
+       do: {run_id, node_id}
+
+  defp stop_target(_ctx), do: nil
+
+  defp running_server do
+    case GenServer.whereis(IssueTracker) do
+      pid when is_pid(pid) -> {:ok, pid}
+      nil -> {:error, "The issue-tracker plugin is not running."}
+    end
   end
 
   defp action(config) do
@@ -210,7 +271,7 @@ defmodule HalC2Plugins.IssueTracker.ApplyNode do
       "label" => "Apply triage proposal",
       "description" =>
         "Applies an approved triage proposal's labels and comments to GitHub with crash-safe idempotency.",
-      "category" => "action",
+      "category" => "effect",
       "role" => "step",
       "pluginId" => nil,
       "inputs" => [
