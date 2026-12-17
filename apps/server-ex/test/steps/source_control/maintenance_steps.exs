@@ -66,6 +66,14 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     |> Map.put(:repository, repository)
   end
 
+  step "{string} maintains {string} and {string} with concurrency {int}",
+       %{args: [@id, first, second, concurrency]} = context do
+    context
+    |> World.cli_rules([%{"args" => ["pr create"], "stdout" => @pr_url <> "\n"}])
+    |> save(%{"repositories" => [first, second], "concurrency" => concurrency})
+    |> Map.put(:repository, first)
+  end
+
   step "{string} runs in {string} mode", %{args: [@id, mode]} = context do
     save(context, %{"mode" => mode})
   end
@@ -89,6 +97,10 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
 
   step "{string} runs every {string} at {string}", %{args: [@id, weekday, time]} = context do
     save(context, %{"schedule" => "weekly", "weekday" => weekday, "time" => time})
+  end
+
+  step "{string} runs only when asked", %{args: [@id]} = context do
+    save(context, %{"schedule" => "manual"})
   end
 
   step "{string} has its own maintain skill in {string}", %{args: [project, dir]} = context do
@@ -487,12 +499,11 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
   # later plan puts back the slot it handled.
   step "the MC last ran maintenance on {string} for a slot long ago",
        %{args: [repository]} = context do
-    snapshot!(context)
-    {_, context} = World.call!(context, "plugins.disable", %{"id" => @id})
-    path = Path.join(HalC2.Plugins.Host.data_dir(@id), "state.json")
-    saved = path |> File.read!() |> JSON.decode!()
-    File.write!(path, JSON.encode!(put_in(saved, ["slots", repository], "2020-01-06T06:00:00")))
-    Map.put(context, :stopped, true)
+    write_saved_slot(context, repository, "2020-01-06T06:00:00")
+  end
+
+  step "the MC last saved a UTC slot for {string}", %{args: [repository]} = context do
+    write_saved_slot(context, repository, "2020-01-06T06:00:00Z")
   end
 
   step "the plugin starts again", context do
@@ -519,6 +530,18 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     assert run["status"] == "running", inspect(run)
     World.await_row(run["threadId"], & &1, 10_000)
     Map.merge(context, %{run: run, thread: run["threadId"]})
+  end
+
+  step "no scheduled maintenance run has started on {string}",
+       %{args: [repository]} = context do
+    runs =
+      Enum.filter(
+        snapshot!(context)["runs"],
+        &(&1["trigger"] == "scheduled" and &1["repository"] == repository)
+      )
+
+    assert runs == [], inspect(runs)
+    context
   end
 
   step "{string} shows when its next run is", %{args: [repository]} = context do
@@ -622,8 +645,7 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     {%{"runId" => run_id}, context} =
       World.call!(context, "flow.runNow", %{"flowId" => @flow_id})
 
-    runs = await_flow_runs(2)
-    run = Enum.find(runs, &(&1["id"] == run_id))
+    run = await_flow_run(run_id)
     assert run["status"] == "completed"
     context
   end
@@ -652,12 +674,92 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "the user edits the maintenance flow's schedule node to string weekday {string} at {string}",
+       %{args: [weekday, time]} = context do
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @flow_id,
+        "nodeId" => "schedule",
+        "config" => %{"timeOfDay" => time, "weekdays" => [weekday]}
+      })
+
+    context
+  end
+
+  step "the user edits the maintenance flow's schedule node to run every {int} minutes",
+       %{args: [minutes]} = context do
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @flow_id,
+        "nodeId" => "schedule",
+        "config" => %{"timeOfDay" => "", "weekdays" => [], "everyMinutes" => minutes}
+      })
+
+    {_, context} =
+      await_topic(context, fn value ->
+        match?(
+          %{"schedule" => "custom", "node" => %{"everyMinutes" => ^minutes}},
+          value["schedule"]
+        )
+      end)
+
+    context
+  end
+
+  step "the user moves and relabels the maintenance flow's schedule node", context do
+    {_, context} =
+      World.call!(context, "flow.node.move", %{
+        "flowId" => @flow_id,
+        "moves" => [%{"nodeId" => "schedule", "position" => %{"x" => 140, "y" => 90}}]
+      })
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @flow_id,
+        "nodeId" => "schedule",
+        "label" => "Maintenance timer"
+      })
+
+    context
+  end
+
+  step "the user removes the maintenance flow's schedule node", context do
+    {_, context} =
+      World.call!(context, "flow.node.remove", %{
+        "flowId" => @flow_id,
+        "nodeIds" => ["schedule"]
+      })
+
+    context
+  end
+
   step "maintenance's schedule reflects {string} at {string}",
        %{args: [weekday, time]} = context do
     {_, context} =
       await_topic(context, fn value ->
         value["schedule"] == %{"schedule" => "weekly", "weekday" => weekday, "time" => time}
       end)
+
+    context
+  end
+
+  step "maintenance's schedule reflects every day at {string}", %{args: [time]} = context do
+    {_, context} =
+      await_topic(context, fn value ->
+        match?(%{"schedule" => "daily", "time" => ^time}, value["schedule"])
+      end)
+
+    context
+  end
+
+  step "maintenance's schedule is manual", context do
+    assert snapshot!(context)["schedule"]["schedule"] == "manual"
+    context
+  end
+
+  step "maintenance's schedule is custom", context do
+    assert %{"schedule" => "custom", "node" => %{"everyMinutes" => 60}} =
+             snapshot!(context)["schedule"]
 
     context
   end
@@ -737,6 +839,15 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
 
   # --- helpers ---------------------------------------------------------------------------
 
+  defp write_saved_slot(context, repository, stamp) do
+    snapshot!(context)
+    {_, context} = World.call!(context, "plugins.disable", %{"id" => @id})
+    path = Path.join(HalC2.Plugins.Host.data_dir(@id), "state.json")
+    saved = path |> File.read!() |> JSON.decode!()
+    File.write!(path, JSON.encode!(put_in(saved, ["slots", repository], stamp)))
+    Map.put(context, :stopped, true)
+  end
+
   defp ensure_flow! do
     Mc.ensure(HalC2.ScheduledTasks)
     Mc.ensure(HalC2.Flows.Supervisor)
@@ -783,6 +894,17 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
       fn state ->
         runs = StreamState.list(state, "flowRun")
         length(runs) >= count and Enum.all?(runs, &(&1["status"] in @flow_ended)) and runs
+      end,
+      15_000
+    )
+  end
+
+  defp await_flow_run(run_id) do
+    World.await_stream(
+      Flows.stream_id(@flow_id),
+      fn state ->
+        run = StreamState.get(state, "flowRun")[run_id]
+        if run && run["status"] in @flow_ended, do: run
       end,
       15_000
     )

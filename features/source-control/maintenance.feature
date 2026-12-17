@@ -267,6 +267,66 @@ Feature: Repository maintenance
       And maintenance's schedule reflects "friday" at "09:15"
       And "acme/api" shows when its next run is
 
+    @mc
+    Scenario: Editing the schedule node with string weekdays updates the schedule
+      Given the maintenance flow is loaded
+      And "maintenance" runs every day at "06:00"
+      When the user edits the maintenance flow's schedule node to string weekday " 5 " at "09:15"
+      Then no maintenance thread starts
+      And maintenance's schedule reflects "friday" at "09:15"
+      And "acme/api" shows when its next run is
+
+    @mc
+    Scenario: A custom flow schedule drains waiting repositories as earlier runs finish
+      Given the project "web" whose remote is "acme/web" on GitHub
+      And "maintenance" maintains "acme/api" and "acme/web" with concurrency 1
+      And the maintenance flow is loaded
+      And the user edits the maintenance flow's schedule node to run every 60 minutes
+      When the user runs the maintenance flow now
+      Then a scheduled maintenance run starts on "acme/api"
+      And no scheduled maintenance run has started on "acme/web"
+      When its agent reports nothing applied in every category
+      Then a scheduled maintenance run starts on "acme/web"
+
+    @mc
+    Scenario: Switching back to manual stays manual across restarts
+      Given the maintenance flow is loaded
+      And "maintenance" runs every day at "07:30"
+      And the maintenance flow's schedule node is set to every day at "07:30"
+      When "maintenance" runs only when asked
+      And the plugin starts again
+      Then maintenance's schedule is manual
+      And no maintenance thread starts
+
+    @mc
+    Scenario: Moving or relabelling the schedule node keeps manual mode across restarts
+      Given the maintenance flow is loaded
+      When the user moves and relabels the maintenance flow's schedule node
+      And the plugin starts again
+      Then maintenance's schedule is manual
+      And no maintenance thread starts
+
+    @mc
+    Scenario: A custom flow schedule reports as custom and non-local saved slots heal on restart
+      Given the maintenance flow is loaded
+      And "maintenance" runs every day at "06:00"
+      When the user edits the maintenance flow's schedule node to run every 60 minutes
+      Then maintenance's schedule is custom
+      When "maintenance" runs every day at "07:00"
+      And the MC last saved a UTC slot for "acme/api"
+      And the plugin starts again
+      Then no maintenance thread starts
+      And "acme/api" shows when its next run is
+
+    @mc
+    Scenario: Removing the schedule node clears a canvas schedule override
+      Given the maintenance flow is loaded
+      And "maintenance" runs every day at "06:00"
+      And the user edits the maintenance flow's schedule node to "friday" at "09:15"
+      And maintenance's schedule reflects "friday" at "09:15"
+      When the user removes the maintenance flow's schedule node
+      Then maintenance's schedule reflects every day at "06:00"
+
   Rule: Repositories are picked from the MC's projects
 
     @mc

@@ -16,8 +16,9 @@ defmodule HalC2.MaintenancePropTest do
   - the schedule's laws: a slot is at or before now and the next one after it, one
     period apart, a run is due only for a slot later than the one handled, a plan
     starts no more due repositories than there is room for, keeping the rest due for
-    a later plan, and settings round-trip with the shipped flow's `trigger.schedule`
-    node config;
+    a later plan, settings round-trip with the shipped flow's `trigger.schedule`
+    node config (including string weekdays written by the inspector), and non-local
+    or malformed slot stamps are never due and heal on plan;
   - redaction: a redacted text keeps no token it was given and redacting again
     changes nothing.
 
@@ -239,11 +240,58 @@ defmodule HalC2.MaintenancePropTest do
           do: Map.take(settings, ~w(schedule time)),
           else: Map.take(settings, ~w(schedule weekday time))
 
+      string_config =
+        Map.update!(config, "weekdays", fn days -> Enum.map(days, &" #{&1} ") end)
+
       back == expected and
+        Schedule.from_node_config(string_config) == {:ok, expected} and
         Schedule.to_node_config(%{settings | "schedule" => "manual"}) == :manual and
         Schedule.from_node_config(%{"everyMinutes" => 60}) == :custom and
         Schedule.from_node_config(%{"timeOfDay" => "06:00", "weekdays" => [1, 3]}) == :custom and
+        Schedule.from_node_config(%{"timeOfDay" => "06:00", "weekdays" => ["1", "3"]}) == :custom and
         Schedule.from_node_config(%{"runAt" => "2026-05-01T06:00:00Z"}) == :custom
+    end
+  end
+
+  property "normalize_weekdays parses integer and trimmed string weekdays identically",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {days, pad_left, pad_right} <-
+             {list(integer(0, 6)), elements(["", " ", "  "]), elements(["", " ", "\t"])} do
+      as_strings = Enum.map(days, &"#{pad_left}#{&1}#{pad_right}")
+      mixed = Enum.zip_with(days, as_strings, fn i, s -> if rem(i, 2) == 0, do: i, else: s end)
+      expected = {:ok, days |> Enum.uniq() |> Enum.sort()}
+
+      Schedule.normalize_weekdays(days) == expected and
+        Schedule.normalize_weekdays(as_strings) == expected and
+        Schedule.normalize_weekdays(mixed) == expected and
+        Schedule.normalize_weekdays(["7"]) == :error and
+        Schedule.normalize_weekdays(["-1"]) == :error and
+        Schedule.normalize_weekdays(["fri"]) == :error
+    end
+  end
+
+  defp non_local_or_bad_stamp do
+    oneof([
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "Z"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> ".000Z"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "+02:00"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "-05:00"),
+      elements(["", "not-a-timestamp", "2026-02-30T06:00:00", "2026-01-06T06:00:00\n", 123, nil])
+    ])
+  end
+
+  property "non-local and malformed slot stamps are never due and heal safely on plan",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {settings, now, bad_stamp} <- {schedule(), moment(), non_local_or_bad_stamp()} do
+      stamp = NaiveDateTime.to_iso8601(Schedule.last_slot(settings, now))
+
+      {starting, planned} =
+        Schedule.plan(settings, ["acme/a"], %{"acme/a" => bad_stamp}, now, fn _ -> false end, 1)
+
+      not Schedule.local_slot?(bad_stamp) and
+        not Schedule.due?(settings, bad_stamp, now) and
+        starting == [] and
+        planned == %{"acme/a" => stamp}
     end
   end
 

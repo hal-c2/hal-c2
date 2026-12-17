@@ -15,6 +15,7 @@ defmodule HalC2Plugins.Maintenance.Schedule do
 
   @weekdays ~w(monday tuesday wednesday thursday friday saturday sunday)
   @schedules ~w(manual daily weekly)
+  @local_slot_regex ~r/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\z/
 
   @weekday_to_number %{
     "sunday" => 0,
@@ -44,6 +45,35 @@ defmodule HalC2Plugins.Maintenance.Schedule do
   end
 
   def normalize_time(_text), do: :error
+
+  @doc """
+  Normalizes a `trigger.schedule` `weekdays` list (`0..6`, Sunday..Saturday) to a
+  sorted, deduplicated list of integers. Accepts both integer entries and trimmed
+  string entries (such as `"5"` or `" 5 "`), matching `HalC2.Flows.Nodes.Schedule`.
+  """
+  def normalize_weekdays(nil), do: {:ok, []}
+
+  def normalize_weekdays(days) when is_list(days) do
+    days
+    |> Enum.reduce_while({:ok, []}, fn day, {:ok, acc} ->
+      case parse_weekday(day) do
+        {:ok, n} -> {:cont, {:ok, [n | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, parsed} -> {:ok, parsed |> Enum.uniq() |> Enum.sort()}
+      :error -> :error
+    end
+  end
+
+  def normalize_weekdays(_days), do: :error
+
+  @doc """
+  Whether `value` is a local naive ISO 8601 slot stamp (without a UTC `Z` or
+  timezone offset) that `due?/3` can compare safely against `last_slot/2`.
+  """
+  def local_slot?(value), do: match?({:ok, _}, parse_local_slot(value))
 
   @doc """
   The `trigger.schedule` node config for `settings`, or `:manual` when maintenance
@@ -137,23 +167,24 @@ defmodule HalC2Plugins.Maintenance.Schedule do
 
   @doc """
   Whether a run is due at `now` for a repository whose last handled slot is `handled`
-  (an ISO 8601 local time, or nil for one the server has not seen yet, which waits
-  for its first slot rather than running at once).
+  (a local naive ISO 8601 time without a UTC `Z` or offset; nil, non-local or
+  malformed stamps are never due).
   """
   def due?(settings, handled, now) do
-    case {last_slot(settings, now), handled} do
+    case {last_slot(settings, now), parse_local_slot(handled)} do
       {nil, _} -> false
-      {_slot, nil} -> false
-      {slot, handled} -> NaiveDateTime.compare(slot, NaiveDateTime.from_iso8601!(handled)) == :gt
+      {_slot, :error} -> false
+      {slot, {:ok, parsed}} -> NaiveDateTime.compare(slot, parsed) == :gt
     end
   end
 
   @doc """
   Which of `repositories` start at `now`, and the slots handled after: a repository
-  seen for the first time takes the latest slot as handled, so adding one or
-  changing the schedule does not start a run at once. A due repository that `held?`
-  lets its slot pass; beyond `room` (the runs at once not yet going or starting), a
-  due one keeps its slot due and starts on a later plan.
+  seen for the first time (or whose saved stamp is not a local naive slot) takes the
+  latest slot as handled, so adding one or changing the schedule does not start a run
+  at once. A due repository that `held?` lets its slot pass; beyond `room` (the runs
+  at once not yet going or starting), a due one keeps its slot due and starts on a
+  later plan.
   """
   def plan(settings, repositories, slots, now, held?, room) do
     slot = last_slot(settings, now)
@@ -166,7 +197,7 @@ defmodule HalC2Plugins.Maintenance.Schedule do
           slot == nil ->
             {due, planned}
 
-          not Map.has_key?(planned, repository) ->
+          not Map.has_key?(planned, repository) or not local_slot?(planned[repository]) ->
             {due, Map.put(planned, repository, stamp)}
 
           due?(settings, planned[repository], now) ->
@@ -218,17 +249,29 @@ defmodule HalC2Plugins.Maintenance.Schedule do
 
   defp period(_settings), do: :manual
 
-  defp normalize_weekdays(nil), do: {:ok, []}
+  defp parse_weekday(day) when is_integer(day) and day in 0..6, do: {:ok, day}
 
-  defp normalize_weekdays(days) when is_list(days) do
-    if Enum.all?(days, &(is_integer(&1) and &1 >= 0 and &1 <= 6)) do
-      {:ok, days |> Enum.uniq() |> Enum.sort()}
+  defp parse_weekday(day) when is_binary(day) do
+    case Integer.parse(String.trim(day)) do
+      {n, ""} when n in 0..6 -> {:ok, n}
+      _ -> :error
+    end
+  end
+
+  defp parse_weekday(_day), do: :error
+
+  defp parse_local_slot(value) when is_binary(value) do
+    if Regex.match?(@local_slot_regex, value) do
+      case NaiveDateTime.from_iso8601(value) do
+        {:ok, parsed} -> {:ok, parsed}
+        {:error, _} -> :error
+      end
     else
       :error
     end
   end
 
-  defp normalize_weekdays(_days), do: :error
+  defp parse_local_slot(_value), do: :error
 
   defp parse_time(text) when is_binary(text) do
     with [_, hours, minutes] <- Regex.run(~r/^\s*(\d{1,2}):(\d{2})\s*$/, text),
