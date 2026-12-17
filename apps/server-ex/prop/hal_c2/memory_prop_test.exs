@@ -1,4 +1,4 @@
-for file <- ~w(guard graph memory),
+for file <- ~w(guard graph memory nodes),
     do: Code.require_file("../../../../plugins/memory/mc/#{file}.ex", __DIR__)
 
 defmodule HalC2.MemoryPropTest do

@@ -15,6 +15,31 @@ next turn on, agents have the memory tools (`memory_search`, `memory_open`,
 HAL-C2's MCP server. Agents use them when they see a reason to. To make one
 check memory first, say so in your project's `AGENTS.md` or in your message.
 
+## Remember from turns (shipped flow)
+
+Memory also ships a **Remember from turns** flow (`plugin:memory:memory`) on
+the **Flows** canvas, turned **off** by default. Turn it on when you want
+HAL-C2 to watch finished turns and suggest memories automatically:
+
+1. **When a turn ends** (`trigger.turn`) listens for completed turns (ignoring
+   threads started by flows themselves).
+2. **Extract memories** (`memory.extract`) looks for explicit markers
+   (`Remember:`, `Memory:`, `Decision:`, `Convention:`, `Fact:`) or matching
+   markdown sections (`## Remember`, `## Decisions`, `## Conventions`,
+   `## Facts`), redacts secrets, and skips turns that have no candidates or
+   came from a thread that took in outside content.
+3. **Approve memories** (`proposal`) pauses and shows you the extracted
+   summary before anything is stored.
+4. **Save to memory** (`memory.save`) persists approved entries with
+   `human-approved` trust and the original thread, provider and model
+   provenance, enforcing secret redaction again.
+
+Because it is an ordinary flow, you can edit it on the canvas (for example,
+switch its scope to `user`, insert an LLM summarization step, or build other
+flows with `memory.extract`, `memory.save`, `memory.search` and `memory.read`)
+and revert it to what the plugin ships whenever you like. Leaving it off keeps
+Memory working purely through the agent MCP tools and the Memory page.
+
 ## Whose memory
 
 - **Yours** is read in every project. Agents write there what holds for you

@@ -13,11 +13,18 @@ defmodule HalC2.Steps.Plugins.Memory do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Flows
+  alias HalC2.Flows.Run
+  alias HalC2.Orchestration
+  alias HalC2.Orchestration.TurnWriter
   alias HalC2.Steps.Plugins.Fixtures
+  alias HalC2.Streams
+  alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @id "memory"
+  @flow_id "plugin:memory:memory"
   @package Path.expand("../../../../../plugins/memory", __DIR__)
   @on %{
     "codex" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
@@ -382,6 +389,134 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
+  # --- shipped turn-to-memory flow -------------------------------------------------------
+
+  step "flows start for the memory plugin", context do
+    boot_memory_flow(context)
+  end
+
+  step "the memory plugin's turn-to-memory flow is installed and turned off", context do
+    flow = StreamState.get(Streams.state(Flows.index()), "flow")[@flow_id]
+    assert is_map(flow)
+    assert flow["enabled"] == false
+    assert get_in(flow, ["owner", "pluginId"]) == @id
+    context
+  end
+
+  step "the flow node catalog includes {string}, {string}, {string} and {string}",
+       %{args: [a, b, c, d]} = context do
+    {%{"nodeTypes" => types}, context} = World.call!(context, "flow.nodeTypes", %{})
+    names = Enum.map(types, & &1["type"])
+
+    for expected <- [a, b, c, d] do
+      assert expected in names, "expected #{expected} in #{inspect(names)}"
+    end
+
+    context
+  end
+
+  step "the memory plugin's turn-to-memory flow is on", context do
+    context = boot_memory_flow(context)
+
+    {_, context} =
+      World.call!(context, "flow.setEnabled", %{"flowId" => @flow_id, "enabled" => true})
+
+    context
+  end
+
+  step "the turn in {string} finishes with {string}", %{args: [title, text]} = context do
+    thread_id = World.thread_id(context, title)
+    run_id = context.runs[title]
+    user_msg_id = "user-#{run_id}"
+    assistant_msg_id = "asst-#{run_id}"
+
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        thread = StreamState.get(state, "thread")[thread_id] || %{"id" => thread_id}
+
+        changes = [
+          Orchestration.upsert(state, "thread", thread_id, fn _ ->
+            Map.put(thread, "activeRunId", run_id)
+          end),
+          Orchestration.upsert(state, "message", user_msg_id, fn _ ->
+            %{
+              "id" => user_msg_id,
+              "threadId" => thread_id,
+              "role" => "user",
+              "text" => "Finish work",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            }
+          end),
+          Orchestration.upsert(state, "message", assistant_msg_id, fn _ ->
+            %{
+              "id" => assistant_msg_id,
+              "threadId" => thread_id,
+              "runId" => run_id,
+              "role" => "assistant",
+              "text" => text,
+              "createdAt" => "2026-01-01T00:00:01Z"
+            }
+          end),
+          Orchestration.upsert(state, "run", run_id, fn _ ->
+            %{
+              "id" => run_id,
+              "threadId" => thread_id,
+              "userMessageId" => user_msg_id,
+              "status" => "running",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            }
+          end)
+        ]
+
+        {changes, :ok}
+      end)
+
+    :ok = TurnWriter.abandon(thread_id, run_id, "completed", nil)
+    context
+  end
+
+  step "the turn-to-memory flow pauses on a proposal mentioning {string}",
+       %{args: [expected]} = context do
+    run = await_waiting_proposal()
+    proposal_text = get_in(run, ["nodes", "proposal", "proposal"]) || ""
+    assert proposal_text =~ expected, "expected #{inspect(expected)} in #{inspect(proposal_text)}"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  step "the turn-to-memory flow pauses on a proposal mentioning {string} without {string}",
+       %{args: [expected, forbidden]} = context do
+    run = await_waiting_proposal()
+    proposal_text = get_in(run, ["nodes", "proposal", "proposal"]) || ""
+    assert proposal_text =~ expected, "expected #{inspect(expected)} in #{inspect(proposal_text)}"
+
+    refute proposal_text =~ forbidden,
+           "did not expect #{inspect(forbidden)} in #{inspect(proposal_text)}"
+
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  step "the user approves the turn-to-memory flow's proposal", context do
+    decide_memory_proposal(context, "approved")
+  end
+
+  step "the user rejects the turn-to-memory flow's proposal", context do
+    decide_memory_proposal(context, "rejected")
+  end
+
+  step "the turn-to-memory flow run completes", context do
+    run = await_completed_run(context[:flow_run_id])
+    assert run["status"] == "completed"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  step "the turn-to-memory flow run completes with the proposal skipped", context do
+    run = await_completed_run(context[:flow_run_id])
+    assert run["status"] == "completed"
+    assert get_in(run, ["nodes", "proposal", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "save", "status"]) == "skipped"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp create(context, title, project, instance) do
@@ -575,5 +710,49 @@ defmodule HalC2.Steps.Plugins.Memory do
        |> World.put_client(@id, client)
        |> Map.put(:watched, {sub, value})}
     end
+  end
+
+  defp boot_memory_flow(context) do
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    World.await_stream(Flows.index(), fn state ->
+      Map.has_key?(StreamState.get(state, "flow"), @flow_id)
+    end)
+
+    context
+  end
+
+  defp await_waiting_proposal do
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      state
+      |> StreamState.get("flowRun")
+      |> Map.values()
+      |> Enum.find(&Run.proposal_waits?/1)
+    end)
+  end
+
+  defp await_completed_run(run_id) do
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      runs = StreamState.get(state, "flowRun")
+
+      if run_id do
+        run = runs[run_id]
+        if run && run["status"] == "completed", do: run
+      else
+        Enum.find(Map.values(runs), &(&1["status"] == "completed"))
+      end
+    end)
+  end
+
+  defp decide_memory_proposal(context, decision) do
+    {_, context} =
+      World.call!(context, "flow.run.decide", %{
+        "flowId" => @flow_id,
+        "runId" => context.flow_run_id,
+        "nodeId" => "proposal",
+        "decision" => decision
+      })
+
+    context
   end
 end

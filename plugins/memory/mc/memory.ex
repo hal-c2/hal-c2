@@ -55,6 +55,20 @@ defmodule HalC2Plugins.Memory do
   @impl HalC2.Plugins.Extension
   def validate_settings(_settings), do: :ok
 
+  @doc """
+  The flow node types this plugin offers (`memory.extract`, `memory.save`,
+  `memory.search` and `memory.read`), as its manifest declares.
+  """
+  @impl HalC2.Plugins.Extension
+  def node_types do
+    [
+      HalC2Plugins.Memory.Nodes.Extract,
+      HalC2Plugins.Memory.Nodes.Save,
+      HalC2Plugins.Memory.Nodes.Search,
+      HalC2Plugins.Memory.Nodes.Read
+    ]
+  end
+
   @impl HalC2.Plugins.Extension
   def call("scope", %{"key" => key}, _context) when is_binary(key),
     do: GenServer.call(__MODULE__, {:scope, key})
@@ -90,6 +104,94 @@ defmodule HalC2Plugins.Memory do
   def call("readAgain", _input, _context), do: GenServer.call(__MODULE__, :read_again)
   def call("startAfresh", _input, _context), do: GenServer.call(__MODULE__, :start_afresh)
   def call(method, _input, _context), do: {:error, "memory has no method #{method}."}
+
+  # --- flow node helpers ----------------------------------------------------------------
+
+  @doc false
+  # Checks whether `thread_id` is followed and untainted for flow extraction, waiting
+  # first for the synchronous turn feed to catch up (`Host.await_feed/1`).
+  def inspect_thread(thread_id) when is_binary(thread_id) and thread_id != "" do
+    fed = Host.await_feed(@id)
+    GenServer.call(__MODULE__, {:inspect_thread, thread_id, fed})
+  end
+
+  def inspect_thread(_thread_id), do: {:skip, "turn has no thread"}
+
+  @doc false
+  # Resolves a single write scope (`"user"` or `"project"`) to `{:ok, key, title}`.
+  def resolve_scope("user", _project_id, _thread_id), do: {:ok, "user", "You"}
+
+  def resolve_scope(scope, project_id, thread_id) when scope in [nil, "", "project"] do
+    cond do
+      is_binary(project_id) and project_id != "" ->
+        project_by_id(project_id)
+
+      is_binary(thread_id) and thread_id != "" ->
+        project(thread_id)
+
+      true ->
+        {:error, "This turn has no project memory; choose scope user."}
+    end
+  end
+
+  def resolve_scope(scope, _project_id, _thread_id),
+    do: {:error, "scope is user or project, not #{inspect(scope)}."}
+
+  @doc false
+  # Resolves read scopes (`"user"`, `"project"`, or `"both"`) to `{:ok, [{key, title}]}`.
+  def resolve_read_scopes("user", _project_id, _thread_id), do: {:ok, [{"user", "You"}]}
+
+  def resolve_read_scopes("project", project_id, thread_id) do
+    with {:ok, key, title} <- resolve_scope("project", project_id, thread_id),
+         do: {:ok, [{key, title}]}
+  end
+
+  def resolve_read_scopes(scope, project_id, thread_id) when scope in [nil, "", "both"] do
+    user = {"user", "You"}
+
+    case resolve_scope("project", project_id, thread_id) do
+      {:ok, key, title} -> {:ok, [user, {key, title}]}
+      {:error, _} -> {:ok, [user]}
+    end
+  end
+
+  def resolve_read_scopes(scope, _project_id, _thread_id),
+    do: {:error, "scope is user, project or both, not #{inspect(scope)}."}
+
+  @doc false
+  def thread_title_for(thread_id, fallback \\ nil) do
+    case is_binary(thread_id) && thread_id != "" && thread_title(thread_id) do
+      title when is_binary(title) and title != "" ->
+        title
+
+      _ ->
+        if is_binary(fallback) and String.trim(fallback) != "",
+          do: fallback |> String.trim() |> Guard.redact() |> elem(0)
+    end
+  end
+
+  @doc false
+  # Persists a checked change from `memory.save` with the graph's held/save/publish rules.
+  def flow_save(key, title, op, input, by),
+    do: GenServer.call(__MODULE__, {:flow_save, key, title, op, input, by})
+
+  @doc false
+  def flow_search(scopes, query) do
+    keys = Enum.map(scopes, &elem(&1, 0))
+
+    with {:ok, found} <- read("memory_search", keys, %{"query" => query}) do
+      {:ok, Map.put(found, "scopes", Map.new(scopes))}
+    end
+  end
+
+  @doc false
+  def flow_read(scopes, observations) do
+    keys = Enum.map(scopes, &elem(&1, 0))
+
+    with {:ok, found} <- read("memory_read", keys, %{"observations" => observations}) do
+      {:ok, Map.put(found, "scopes", Map.new(scopes))}
+    end
+  end
 
   # --- turns ----------------------------------------------------------------------------
 
@@ -358,16 +460,18 @@ defmodule HalC2Plugins.Memory do
   # The key and title of the memory of a thread's project, its git remote's where it
   # has one. Reading remotes runs git, so a project's key is kept a while.
   defp project(thread_id) do
-    with {:ok, project_id} <- thread_project(thread_id) do
-      case GenServer.call(__MODULE__, {:project, project_id}) do
-        {key, title} ->
-          {:ok, key, title}
+    with {:ok, project_id} <- thread_project(thread_id), do: project_by_id(project_id)
+  end
 
-        nil ->
-          {key, title} = project_key(project_id)
-          GenServer.cast(__MODULE__, {:project, project_id, {key, title}})
-          {:ok, key, title}
-      end
+  defp project_by_id(project_id) do
+    case GenServer.call(__MODULE__, {:project, project_id}) do
+      {key, title} ->
+        {:ok, key, title}
+
+      nil ->
+        {key, title} = project_key(project_id)
+        GenServer.cast(__MODULE__, {:project, project_id, {key, title}})
+        {:ok, key, title}
     end
   end
 
@@ -433,6 +537,33 @@ defmodule HalC2Plugins.Memory do
     do: {:reply, {:error, held_message(held)}, state}
 
   def handle_call({:read, fun}, _from, state), do: {:reply, {:ok, fun.(state.graph)}, state}
+
+  def handle_call({:inspect_thread, _thread_id, _fed}, _from, %{held: held} = state)
+      when held != nil,
+      do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:inspect_thread, thread_id, fed}, _from, state) do
+    state = feed_lost(state)
+    thread = state.threads[thread_id]
+
+    case review_reason(state, thread, fed) do
+      nil ->
+        {:reply, {:ok, Map.take(thread || %{}, ["provider", "model"])}, state}
+
+      reason ->
+        {:reply, {:skip, reason}, state}
+    end
+  end
+
+  def handle_call({:flow_save, _, _, _, _, _}, _from, %{held: held} = state) when held != nil,
+    do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:flow_save, key, title, op, input, by}, _from, state) do
+    case Graph.apply_op(state.graph, key, title, op, input, by, now()) do
+      {:ok, graph, summary} -> {:reply, {:ok, summary}, changed(state, graph)}
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
 
   def handle_call({:write, _, _, _, _, _, _, _}, _from, %{held: held} = state) when held != nil,
     do: {:reply, {:error, held_message(held)}, state}

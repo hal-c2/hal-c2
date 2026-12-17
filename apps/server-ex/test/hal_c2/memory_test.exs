@@ -1,4 +1,4 @@
-for file <- ~w(guard graph memory),
+for file <- ~w(guard graph memory nodes),
     do: Code.require_file("../../../../plugins/memory/mc/#{file}.ex", __DIR__)
 
 defmodule HalC2.MemoryTest do
@@ -11,12 +11,25 @@ defmodule HalC2.MemoryTest do
   use ExUnit.Case, async: true
 
   alias HalC2Plugins.Memory.{Graph, Guard}
+  alias HalC2Plugins.Memory.Nodes.{Extract, Read, Save, Search}
 
   test "the package reads" do
     dir = Path.expand("../../../../plugins/memory", __DIR__)
     assert {:ok, manifest, sources, _hash} = HalC2.Plugins.Package.read(dir)
     assert manifest.id == "memory"
-    assert Enum.map(sources, &Path.basename/1) == ["graph.ex", "guard.ex", "memory.ex"]
+
+    assert Enum.map(sources, &Path.basename/1) == [
+             "graph.ex",
+             "guard.ex",
+             "memory.ex",
+             "nodes.ex"
+           ]
+
+    assert [%{"id" => "memory", "path" => "flows/memory.json"}] =
+             manifest.package["contributes"]["flows"]
+
+    assert Enum.map(manifest.package["contributes"]["nodeTypes"], & &1["type"]) ==
+             ~w(extract save search read)
   end
 
   describe "redact/1" do
@@ -130,6 +143,82 @@ defmodule HalC2.MemoryTest do
              "git:github.com/acme/api"
 
     assert Guard.project_key(nil, "p3") == "project:p3"
+  end
+
+  describe "memory.extract extraction rules" do
+    test "extracts inline markers with typed entities, untyped entities and fallback entity" do
+      text = """
+      Finished the migration and ran tests.
+
+      Remember: auth-service (service): Issues JWTs that expire after 15 minutes
+      - Decision: api-versioning: Always use /v2 prefix for new endpoints
+      **Convention:** Keep migrations reversible
+      Remember: auth-service: Issues JWTs that expire after 15 minutes
+      Remember: auth-service: Rotates signing keys weekly
+      """
+
+      assert Extract.extract_entities(text, "Auth work", "note") == [
+               %{
+                 "name" => "auth-service",
+                 "type" => "service",
+                 "observations" => [
+                   "Issues JWTs that expire after 15 minutes",
+                   "Rotates signing keys weekly"
+                 ]
+               },
+               %{
+                 "name" => "api-versioning",
+                 "type" => "decision",
+                 "observations" => ["Always use /v2 prefix for new endpoints"]
+               },
+               %{
+                 "name" => "Auth work",
+                 "type" => "convention",
+                 "observations" => ["Keep migrations reversible"]
+               }
+             ]
+    end
+
+    test "extracts bullet items inside memory markdown sections and stops at next heading" do
+      text = """
+      ## Summary
+      - Not a memory bullet.
+
+      ## Decisions
+      - billing (service): Charges in integer cents
+      - Keep webhooks idempotent
+
+      ## Next steps
+      - Open PR
+      """
+
+      assert Extract.extract_entities(text, "Billing", "note") == [
+               %{
+                 "name" => "billing",
+                 "type" => "service",
+                 "observations" => ["Charges in integer cents"]
+               },
+               %{
+                 "name" => "Billing",
+                 "type" => "decision",
+                 "observations" => ["Keep webhooks idempotent"]
+               }
+             ]
+    end
+
+    test "returns empty list for ordinary turns without memory markers" do
+      assert Extract.extract_entities("All 42 tests passed. Nothing else to note.", "Auth") == []
+      assert Extract.extract_entities("   \n  ", "Auth") == []
+      assert Extract.extract_entities(nil, "Auth") == []
+    end
+
+    test "node specs are valid and memory.extract branches" do
+      assert Extract.branches?() == true
+      assert Extract.spec()["type"] == "extract"
+      assert Save.spec()["type"] == "save"
+      assert Search.spec()["type"] == "search"
+      assert Read.spec()["type"] == "read"
+    end
   end
 
   @by %{"tier" => "agent", "threadId" => "t1", "threadTitle" => "Auth", "provider" => "codex"}
@@ -473,6 +562,7 @@ defmodule HalC2.MemoryServerTest do
   use ExUnit.Case, async: false
 
   alias HalC2Plugins.Memory
+  alias HalC2Plugins.Memory.Nodes.{Extract, Read, Save, Search}
 
   @moduletag :tmp_dir
 
@@ -829,5 +919,147 @@ defmodule HalC2.MemoryServerTest do
     add = %{"key" => "git:github.com/acme/api", "entity" => "auth", "content" => "x"}
     assert {:error, "There is no such memory."} = Memory.call("add", add, %{})
     assert [%{"key" => "user"}] = Memory.summary(:sys.get_state(Memory))["scopes"]
+  end
+
+  describe "flow nodes" do
+    test "memory.extract emits redacted candidates for clean turns and skips tainted, empty or non-completed turns" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"provider" => "codex", "model" => "gpt-5.4"})
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "thread" => %{"threadId" => "t1", "title" => "Auth"},
+                   "status" => "completed",
+                   "text" =>
+                     "Remember: auth-service (service): Uses token ghp_0123456789abcdef0123456789abcdef0123"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert candidate["scope"] == "user"
+      assert candidate["redactions"] == 1
+      assert candidate["by"]["provider"] == "codex"
+      assert candidate["by"]["model"] == "gpt-5.4"
+      assert candidate["summary"] =~ "[redacted]"
+      refute candidate["summary"] =~ "ghp_"
+
+      # Non-completed turn skips cleanly without emitting candidate.
+      assert {:ok, %{"skipped" => %{"reason" => "turn ended with status failed"}}} =
+               Extract.run(
+                 %{
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "failed",
+                   "text" => "Remember: auth-service: Broken"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      # Ordinary turn without memory markers skips cleanly.
+      assert {:ok, %{"skipped" => %{"reason" => "no candidate memories found in turn"}}} =
+               Extract.run(
+                 %{
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "All tests pass."
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      # Tainted turn skips cleanly.
+      :ok = called("t1", "WebFetch")
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(
+                 %{
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "Remember: auth-service: Untrusted fact"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert reason =~ "WebFetch"
+    end
+
+    test "memory.save enforces secret redaction, persists human-approved provenance, and memory.search/read read it back" do
+      start_supervised!({Memory, %{}})
+
+      raw_candidate = %{
+        "scope" => "user",
+        "entities" => [
+          %{
+            "name" => "deploy",
+            "type" => "service",
+            "observations" => ["Uses key AKIAABCDEFGHIJKLMNOP"]
+          }
+        ],
+        "by" => %{
+          "threadId" => "t1",
+          "threadTitle" => "Deploy",
+          "provider" => "codex",
+          "model" => "gpt-5.4"
+        }
+      }
+
+      assert {:ok, %{"result" => result}} =
+               Save.run(%{"candidate" => raw_candidate}, %{}, %{})
+
+      assert result["created"] == ["deploy"]
+      assert result["scope"] == "user"
+      assert result["redacted"] =~ "1 secret"
+
+      assert {:ok, %{"entities" => [%{"name" => "deploy", "observations" => [obs]}]}} =
+               Search.run(%{"query" => "redacted"}, %{"scope" => "user"}, %{})
+
+      assert obs["content"] == "Uses key [redacted]"
+      refute obs["content"] =~ "AKIA"
+      assert obs["tier"] == "human-approved"
+      assert obs["threadTitle"] == "Deploy"
+      assert obs["provider"] == "codex"
+
+      assert {:ok,
+              %{
+                "entities" => [%{"observations" => [%{"threadId" => "t1", "model" => "gpt-5.4"}]}]
+              }} =
+               Memory.call("scope", %{"key" => "user"}, %{})
+
+      assert {:ok, %{"entities" => [%{"name" => "deploy", "observations" => [read_obs]}]}} =
+               Read.run(%{}, %{"scope" => "user", "observations" => 1}, %{})
+
+      assert read_obs["content"] == "Uses key [redacted]"
+    end
+
+    test "memory.save and memory.extract refuse while memory is held", %{memory_file: file} do
+      File.write!(file, "not memory")
+      start_supervised!({Memory, %{}})
+
+      assert {:error, "Memory is held: " <> _} =
+               Extract.run(
+                 %{
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "Remember: auth: Uses JWT"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert {:error, "Memory is held: " <> _} =
+               Save.run(
+                 %{
+                   "candidate" => %{
+                     "scope" => "user",
+                     "entities" => [%{"name" => "auth", "observations" => ["Uses JWT"]}]
+                   }
+                 },
+                 %{},
+                 %{}
+               )
+    end
   end
 end

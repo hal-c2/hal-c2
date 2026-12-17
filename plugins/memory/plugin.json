@@ -27,6 +27,40 @@
     }
   ],
   "contributes": {
-    "pages": [{ "id": "memory", "title": "Memory", "qml": "ui/MemoryPage.qml" }]
+    "pages": [{ "id": "memory", "title": "Memory", "qml": "ui/MemoryPage.qml" }],
+    "flows": [
+      {
+        "id": "memory",
+        "name": "Remember from turns",
+        "path": "flows/memory.json",
+        "description": "Extracts candidate memories when a turn finishes, asks you to approve them, and saves approved entries to the memory graph with secret redaction and provenance."
+      }
+    ],
+    "nodeTypes": [
+      {
+        "type": "extract",
+        "label": "Extract memories",
+        "description": "Extracts candidate entities and observations from a finished turn, redacting secrets and skipping tainted, unfollowed or empty turns.",
+        "permissions": ["turns:observe", "projects:read", "threads:read"]
+      },
+      {
+        "type": "save",
+        "label": "Save to memory",
+        "description": "Persists approved entities, observations and relations into the memory graph, enforcing secret redaction and provenance.",
+        "permissions": ["projects:read"]
+      },
+      {
+        "type": "search",
+        "label": "Search memory",
+        "description": "Searches shared memory for entities whose name, type or observations match every word of a query.",
+        "permissions": ["projects:read"]
+      },
+      {
+        "type": "read",
+        "label": "Read memory",
+        "description": "Reads an outline of entities and relations from shared memory, with optional recent observations.",
+        "permissions": ["projects:read"]
+      }
+    ]
   }
 }
