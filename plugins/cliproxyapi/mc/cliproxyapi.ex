@@ -330,11 +330,11 @@ defmodule HalC2Plugins.CliProxyApi do
         %{callback: ref, sign_in: %{"status" => "wait"}} = state
       )
       when is_binary(url) do
-    state = %{state | callback: nil}
+    state = clear_callback_listening(%{state | callback: nil})
 
     case complete_sign_in(url, state) do
       {:ok, state} ->
-        reply_callback(ref, callback_reply(state.sign_in))
+        reply_callback(ref, callback_reply(state.sign_in, url))
         {:noreply, publish(clear_callback_listening(state))}
 
       {:error, message, state} ->
@@ -347,6 +347,14 @@ defmodule HalC2Plugins.CliProxyApi do
     reply_callback(ref, {:error, "This sign-in is no longer active."})
     {:noreply, state}
   end
+
+  def handle_info({:hal_c2_oauth_callback_closed, ref, _reason}, %{callback: ref} = state) do
+    state = clear_callback_listening(%{state | callback: nil})
+    {:noreply, publish(state)}
+  end
+
+  def handle_info({:hal_c2_oauth_callback_closed, _ref, _reason}, state),
+    do: {:noreply, state}
 
   def handle_info(
         {:poll_sign_in, key, left},
@@ -403,13 +411,12 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   defp handle("signIn", %{"provider" => provider} = input, state) when is_binary(provider) do
-    state = stop_callback(state)
-
     with {:ok, _spec} <- known_oauth_provider(provider, state.oauth_providers),
          {:ok, conn} <- usable(state),
          {:ok, body, _} <- api(state, Api.get(conn, "/oauth/auth-url", OAuth.query(input))),
          {:ok, sign_in} <- OAuth.start(provider, body, state.oauth_providers),
          true <- address?(sign_in["url"]) || :not_web do
+      state = stop_callback(state)
       {sign_in, callback} = maybe_start_callback(sign_in)
       {:ok, sign_in, %{state | sign_in: sign_in, callback: callback}}
     else
@@ -1118,10 +1125,10 @@ defmodule HalC2Plugins.CliProxyApi do
       Host.oauth_callback(@id, "stop", %{"ref" => ref})
     end
 
-    %{state | callback: nil}
+    clear_callback_listening(%{state | callback: nil})
   end
 
-  defp stop_callback(state), do: state
+  defp stop_callback(state), do: clear_callback_listening(state)
 
   defp reply_callback(ref, result) when is_reference(ref) do
     if function_exported?(Host, :oauth_callback, 3) do
@@ -1138,12 +1145,53 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp clear_callback_listening(state), do: state
 
-  defp callback_reply(%{"status" => "error", "error" => message})
-       when is_binary(message) and message != "",
-       do: {:error, message}
+  defp callback_reply(sign_in, callback_url) do
+    case {sign_in, callback_url_error(callback_url)} do
+      {nil, _} ->
+        :ok
 
-  defp callback_reply(%{"status" => "error"}), do: {:error, "The sign-in failed."}
-  defp callback_reply(_), do: :ok
+      {%{"status" => "error", "error" => message}, _}
+      when is_binary(message) and message != "" ->
+        {:error, message}
+
+      {%{"status" => "error"}, _} ->
+        {:error, "The sign-in failed."}
+
+      {_, message} when is_binary(message) ->
+        {:error, message}
+
+      _ ->
+        {:pending,
+         "Callback received. HAL-C2 is confirming sign-in with CLIProxyAPI — return to HAL-C2 to check your accounts."}
+    end
+  end
+
+  defp callback_url_error(url) when is_binary(url) do
+    with %URI{query: query} when is_binary(query) <- URI.parse(url) do
+      params = query |> URI.query_decoder() |> Enum.to_list()
+      error = first_nonempty_param(params, "error")
+      description = first_nonempty_param(params, "error_description")
+
+      cond do
+        is_binary(error) and is_binary(description) -> description
+        is_binary(error) -> error
+        true -> nil
+      end
+    else
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp callback_url_error(_), do: nil
+
+  defp first_nonempty_param(params, key) do
+    Enum.find_value(params, fn
+      {^key, value} when is_binary(value) and value != "" -> value
+      _ -> nil
+    end)
+  end
 
   defp check_sign_in(%{sign_in: %{"status" => "wait", "state" => key}} = state, conn) do
     case Api.get(conn, "/oauth/status", state: key) do

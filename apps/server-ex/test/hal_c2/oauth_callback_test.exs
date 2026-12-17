@@ -27,7 +27,7 @@ defmodule HalC2.OAuthCallbackTest do
              ) == {:ok, %{host: "localhost", port: 8317, path: "/"}}
     end
 
-    test "ignores non-loopback, https, missing port, or missing redirect_uri" do
+    test "ignores non-loopback, https, missing explicit port, or missing redirect_uri" do
       assert OAuthCallback.parse_redirect_uri(
                "https://example.com/auth?redirect_uri=https%3A%2F%2Flocalhost%3A54545%2Fcallback"
              ) == :none
@@ -36,8 +36,37 @@ defmodule HalC2.OAuthCallbackTest do
                "https://example.com/auth?redirect_uri=http%3A%2F%2Fexample.com%3A54545%2Fcallback"
              ) == :none
 
+      assert OAuthCallback.parse_redirect_uri(
+               "https://example.com/auth?redirect_uri=http%3A%2F%2Flocalhost%2Fcallback"
+             ) == :none
+
+      assert OAuthCallback.parse_redirect_uri(
+               "https://example.com/auth?redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback"
+             ) == :none
+
       assert OAuthCallback.parse_redirect_uri("https://example.com/auth?state=st-1") == :none
       assert OAuthCallback.parse_redirect_uri(nil) == :none
+    end
+  end
+
+  describe "input validation" do
+    test "rejects invalid nodes, ttl_ms, host, and relative path" do
+      port = free_port()
+
+      assert {:error, :invalid} =
+               OAuthCallback.start(port: port, state: "st", nodes: ["not_an_atom"])
+
+      assert {:error, :invalid} =
+               OAuthCallback.start(port: port, state: "st", ttl_ms: 4_294_967_296)
+
+      assert {:error, :invalid} =
+               OAuthCallback.start(port: port, state: "st", ttl_ms: 0)
+
+      assert {:error, :invalid} =
+               OAuthCallback.start(port: port, state: "st", host: %{bad: 1}, nodes: [node()])
+
+      assert {:error, :invalid} =
+               OAuthCallback.start(port: port, state: "st", path: "callback", nodes: [node()])
     end
   end
 
@@ -70,8 +99,32 @@ defmodule HalC2.OAuthCallbackTest do
       assert response =~ "Signed in"
 
       wait_until(fn -> not OAuthCallback.alive?(ref) end)
+      refute_received {:hal_c2_oauth_callback_closed, ^ref, _}
       assert {:ok, sock} = :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
       :gen_tcp.close(sock)
+    end
+
+    test "renders a pending page when sign-in completion is not yet confirmed" do
+      port = free_port()
+
+      assert {:ok, %{ref: ref, port: ^port}} =
+               OAuthCallback.start(
+                 port: port,
+                 path: "/callback",
+                 state: "st-pend",
+                 nodes: [node()]
+               )
+
+      task = Task.async(fn -> http_get(port, "/callback?code=abc&state=st-pend") end)
+
+      assert_receive {:hal_c2_oauth_callback, ^ref, _}, 5_000
+      assert :ok = OAuthCallback.reply(ref, {:pending, "Still confirming in HAL-C2."})
+
+      response = Task.await(task, 5_000)
+      assert response =~ "HTTP/1.1 200 OK"
+      assert response =~ "Callback received"
+      assert response =~ "Still confirming in HAL-C2."
+      refute response =~ "Signed in"
     end
 
     test "ignores unrelated paths and invalid callbacks without stopping the listener" do
@@ -103,6 +156,85 @@ defmodule HalC2.OAuthCallbackTest do
 
       OAuthCallback.reply(ref, :ok)
       assert Task.await(task, 5_000) =~ "HTTP/1.1 200 OK"
+    end
+
+    test "survives aborted/idle connections and closes slowloris clients at the total deadline" do
+      previous = Application.fetch_env(:hal_c2, :oauth_callback_read_timeout)
+      Application.put_env(:hal_c2, :oauth_callback_read_timeout, 150)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:hal_c2, :oauth_callback_read_timeout, v)
+          :error -> Application.delete_env(:hal_c2, :oauth_callback_read_timeout)
+        end
+      end)
+
+      port = free_port()
+
+      assert {:ok, %{ref: ref, port: ^port}} =
+               OAuthCallback.start(
+                 port: port,
+                 path: "/callback",
+                 state: "st-slow",
+                 nodes: [node()]
+               )
+
+      # Immediate disconnect before any request bytes must not crash the listener.
+      {:ok, aborted} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
+      :gen_tcp.close(aborted)
+
+      # Trickle client sending 1 byte every 40ms must still be closed by the
+      # single 150ms monotonic header deadline (never reset per chunk).
+      {:ok, slow} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
+      started = System.monotonic_time(:millisecond)
+
+      closed? =
+        Enum.any?(1..15, fn _ ->
+          Process.sleep(40)
+
+          case :gen_tcp.send(slow, "G") do
+            :ok ->
+              case :gen_tcp.recv(slow, 0, 10) do
+                {:error, :closed} -> true
+                _ -> false
+              end
+
+            {:error, _} ->
+              true
+          end
+        end)
+
+      elapsed = System.monotonic_time(:millisecond) - started
+      :gen_tcp.close(slow)
+      assert closed?
+      assert elapsed < 1_000
+
+      # Listener is still alive and serves a real callback afterward.
+      task = Task.async(fn -> http_get(port, "/callback?code=after-slow&state=st-slow") end)
+      assert_receive {:hal_c2_oauth_callback, ^ref, _}, 5_000
+      OAuthCallback.reply(ref, :ok)
+      assert Task.await(task, 5_000) =~ "HTTP/1.1 200 OK"
+    end
+
+    test "closes incomplete client connections immediately when stopped" do
+      port = free_port()
+
+      assert {:ok, %{ref: ref, port: ^port}} =
+               OAuthCallback.start(
+                 port: port,
+                 path: "/callback",
+                 state: "st-idle",
+                 nodes: [node()]
+               )
+
+      {:ok, idle} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
+      :ok = :gen_tcp.send(idle, "GET /callback")
+
+      # Give the listener a moment to accept and hand off the socket.
+      Process.sleep(30)
+      assert :ok = OAuthCallback.stop(ref)
+      assert {:error, :closed} = :gen_tcp.recv(idle, 0, 1_000)
+      :gen_tcp.close(idle)
     end
 
     test "forwards OAuth error callbacks and HTML-escapes error replies" do
@@ -151,7 +283,7 @@ defmodule HalC2.OAuthCallbackTest do
 
       assert OAuthCallback.alive?(ref)
       assert :ok = OAuthCallback.stop(ref)
-      refute OAuthCallback.alive?(ref)
+      wait_until(fn -> not OAuthCallback.alive?(ref) end)
     end
 
     test "refuses the MC's own reserved ports and already-bound ports" do
@@ -183,7 +315,7 @@ defmodule HalC2.OAuthCallbackTest do
       end
     end
 
-    test "releases the port on stop, TTL expiry, and owner exit" do
+    test "releases the port on stop, TTL expiry, listener exit, and owner exit, notifying on unexpected closure" do
       port = free_port()
 
       assert {:ok, %{ref: ref}} =
@@ -195,6 +327,7 @@ defmodule HalC2.OAuthCallbackTest do
                )
 
       assert :ok = OAuthCallback.stop(ref)
+      refute_received {:hal_c2_oauth_callback_closed, ^ref, _}
       assert {:ok, sock} = :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
       :gen_tcp.close(sock)
 
@@ -207,9 +340,23 @@ defmodule HalC2.OAuthCallbackTest do
                  nodes: [node()]
                )
 
+      assert_receive {:hal_c2_oauth_callback_closed, ^ttl_ref, :expired}, 5_000
       wait_until(fn -> not OAuthCallback.alive?(ttl_ref) end)
       assert {:ok, sock2} = :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
       :gen_tcp.close(sock2)
+
+      assert {:ok, %{ref: down_ref}} =
+               OAuthCallback.start(
+                 port: port,
+                 path: "/callback",
+                 state: "st-down",
+                 nodes: [node()]
+               )
+
+      [{_, listener_pid, _, _}] = DynamicSupervisor.which_children(HalC2.OAuthCallback.Listeners)
+      Process.exit(listener_pid, :kill)
+      assert_receive {:hal_c2_oauth_callback_closed, ^down_ref, :listeners_closed}, 5_000
+      wait_until(fn -> not OAuthCallback.alive?(down_ref) end)
 
       parent = self()
 
@@ -299,7 +446,10 @@ defmodule HalC2.OAuthCallbackTest do
       end)
     end
 
-    test "a remote listener stops when the cluster link drops", %{peer: peer, mc: mc} do
+    test "a remote listener stops and notifies the owner when the cluster link drops", %{
+      peer: peer,
+      mc: mc
+    } do
       port = free_port()
 
       assert {:ok, %{ref: ref, nodes: [^mc]}} =
@@ -311,6 +461,8 @@ defmodule HalC2.OAuthCallbackTest do
                )
 
       true = Node.disconnect(mc)
+
+      assert_receive {:hal_c2_oauth_callback_closed, ^ref, :listeners_closed}, 5_000
 
       wait_until(fn ->
         :peer.call(peer, DynamicSupervisor, :which_children, [HalC2.OAuthCallback.Listeners]) ==
@@ -333,9 +485,24 @@ defmodule HalC2.OAuthCallbackTest do
       assert message =~ "providers:configure"
     end
 
-    test "rejects unknown methods" do
+    test "rejects unknown methods and non-reference refs cleanly" do
       assert {:error, message} =
                HalC2.Plugins.Host.oauth_callback("ungranted_plugin", "nope", %{})
+
+      assert message =~ "oauthCallback has no method"
+
+      assert {:error, message} =
+               HalC2.Plugins.Host.oauth_callback("ungranted_plugin", "reply", %{
+                 "ref" => "not-a-ref",
+                 "result" => :ok
+               })
+
+      assert message =~ "oauthCallback has no method"
+
+      assert {:error, message} =
+               HalC2.Plugins.Host.oauth_callback("ungranted_plugin", "stop", %{
+                 "ref" => "not-a-ref"
+               })
 
       assert message =~ "oauthCallback has no method"
     end

@@ -454,13 +454,13 @@ defmodule HalC2.Plugins.Host do
     end
   end
 
-  def oauth_callback(id, "reply", %{"ref" => ref, "result" => result}) do
+  def oauth_callback(id, "reply", %{"ref" => ref, "result" => result}) when is_reference(ref) do
     with :ok <- permit(id, "providers:configure") do
       HalC2.OAuthCallback.reply(ref, result)
     end
   end
 
-  def oauth_callback(id, "stop", %{"ref" => ref}) do
+  def oauth_callback(id, "stop", %{"ref" => ref}) when is_reference(ref) do
     with :ok <- permit(id, "providers:configure") do
       HalC2.OAuthCallback.stop(ref)
     end

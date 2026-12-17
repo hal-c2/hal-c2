@@ -28,6 +28,7 @@ defmodule HalC2.OAuthCallback do
   @coordinators HalC2.OAuthCallback.Coordinators
   @listeners HalC2.OAuthCallback.Listeners
   @default_ttl_ms 10 * 60_000
+  @max_ttl_ms 4_294_967_295
   @loopback_hosts ["localhost", "127.0.0.1", "::1"]
 
   def child_spec(_opts) do
@@ -48,7 +49,7 @@ defmodule HalC2.OAuthCallback do
   Extracts `{:ok, %{host, port, path}}` from an OAuth authorization URL's
   loopback `redirect_uri` query parameter, or `:none` when the URL does not
   name an `http://localhost:<port>...`, `http://127.0.0.1:<port>...`, or
-  `http://[::1]:<port>...` redirect.
+  `http://[::1]:<port>...` redirect with an explicit port.
   """
   @spec parse_redirect_uri(String.t() | nil) ::
           {:ok, %{host: String.t(), port: :inet.port_number(), path: String.t()}} | :none
@@ -56,13 +57,15 @@ defmodule HalC2.OAuthCallback do
     with %URI{query: query} when is_binary(query) <- URI.parse(url),
          redirect when is_binary(redirect) and redirect != "" <-
            query_param(query, "redirect_uri"),
-         %URI{scheme: scheme, host: host, port: port, path: path}
-         when is_binary(scheme) and is_binary(host) and is_integer(port) and port in 1..65_535 <-
-           URI.parse(redirect),
+         %URI{scheme: scheme, authority: authority, host: host, port: port, path: path}
+         when is_binary(scheme) and is_binary(authority) and is_binary(host) and
+                is_integer(port) and port in 1..65_535 <- URI.parse(redirect),
+         true <- Regex.match?(~r/:\d+$/, authority),
          "http" <- String.downcase(scheme),
          host_down = String.downcase(host),
-         true <- host_down in @loopback_hosts do
-      {:ok, %{host: host_down, port: port, path: normalize_path(path)}}
+         true <- host_down in @loopback_hosts,
+         {:ok, normalized_path} <- normalize_path(path) do
+      {:ok, %{host: host_down, port: port, path: normalized_path}}
     else
       _ -> :none
     end
@@ -80,8 +83,10 @@ defmodule HalC2.OAuthCallback do
       explicit `:port` (`0..65_535`), `:path` (default `"/"`), `:host` (default
       `"localhost"`)
     * `:owner` — process to receive `{:hal_c2_oauth_callback, ref, url}`
-      (defaults to `self()`)
-    * `:ttl_ms` — lifetime in ms before automatic cleanup (default 10 minutes)
+      (and `{:hal_c2_oauth_callback_closed, ref, reason}` if the wait ends
+      without delivery; defaults to `self()`)
+    * `:ttl_ms` — lifetime in ms before automatic cleanup (default 10 minutes,
+      max `4_294_967_295`)
     * `:nodes` — cluster nodes to listen on (default `[node() | Node.list()]`)
 
   Returns `{:ok, %{ref: ref, nodes: [node()], port: port}}` when at least one
@@ -109,11 +114,13 @@ defmodule HalC2.OAuthCallback do
   def start(_), do: {:error, :invalid}
 
   @doc """
-  Answers an active callback delivery from the owner process with `:ok` or
-  `{:error, message}`, which the listener renders to the user's browser before
-  closing all cluster listeners for this sign-in.
+  Answers an active callback delivery from the owner process with `:ok`,
+  `:pending` / `{:pending, message}`, or `{:error, message}`, which the
+  listener renders to the user's browser before closing all cluster listeners
+  for this sign-in.
   """
-  @spec reply(reference() | nil, :ok | {:error, String.t()}) :: :ok
+  @spec reply(reference() | nil, :ok | :pending | {:pending, String.t()} | {:error, String.t()}) ::
+          :ok
   def reply(ref, result) when is_reference(ref) do
     case lookup_owned(ref) do
       {:ok, pid} -> Coordinator.reply(pid, result)
@@ -140,7 +147,14 @@ defmodule HalC2.OAuthCallback do
 
   @doc false
   def alive?(ref) when is_reference(ref) do
-    Process.whereis(@registry) != nil and Registry.lookup(@registry, ref) != []
+    if Process.whereis(@registry) != nil do
+      case Registry.lookup(@registry, ref) do
+        [{pid, _}] -> Process.alive?(pid)
+        _ -> false
+      end
+    else
+      false
+    end
   end
 
   @doc false
@@ -200,8 +214,11 @@ defmodule HalC2.OAuthCallback do
 
     with true <- (is_binary(state) and state != "") || {:error, :invalid},
          true <- is_pid(owner) || {:error, :invalid},
-         true <- (is_integer(ttl_ms) and ttl_ms > 0) || {:error, :invalid},
-         true <- (is_list(nodes) and nodes != []) || {:error, :invalid},
+         true <-
+           (is_integer(ttl_ms) and ttl_ms > 0 and ttl_ms <= @max_ttl_ms) || {:error, :invalid},
+         true <-
+           (is_list(nodes) and nodes != [] and Enum.all?(nodes, &is_atom/1)) ||
+             {:error, :invalid},
          {:ok, target} <- resolve_target(opts) do
       {:ok,
        %{
@@ -226,13 +243,13 @@ defmodule HalC2.OAuthCallback do
 
       nil ->
         port = fetch_opt(opts, :port)
-        host = (fetch_opt(opts, :host) || "localhost") |> to_string() |> String.downcase()
-        path = normalize_path(fetch_opt(opts, :path))
+        raw_host = fetch_opt(opts, :host)
+        raw_path = fetch_opt(opts, :path)
 
-        if is_integer(port) and port in 0..65_535 and host in @loopback_hosts do
+        with {:ok, host} <- normalize_host(raw_host),
+             {:ok, path} <- normalize_path(raw_path),
+             true <- (is_integer(port) and port in 0..65_535) || {:error, :invalid} do
           {:ok, %{host: host, port: port, path: path}}
-        else
-          {:error, :invalid}
         end
 
       _ ->
@@ -242,8 +259,19 @@ defmodule HalC2.OAuthCallback do
 
   defp fetch_opt(opts, key), do: Map.get(opts, key, Map.get(opts, Atom.to_string(key)))
 
-  defp normalize_path(path) when is_binary(path) and path != "", do: path
-  defp normalize_path(_), do: "/"
+  defp normalize_host(nil), do: {:ok, "localhost"}
+
+  defp normalize_host(host) when is_binary(host) do
+    down = String.downcase(host)
+    if down in @loopback_hosts, do: {:ok, down}, else: {:error, :invalid}
+  end
+
+  defp normalize_host(_), do: {:error, :invalid}
+
+  defp normalize_path(nil), do: {:ok, "/"}
+  defp normalize_path(""), do: {:ok, "/"}
+  defp normalize_path("/" <> _ = path), do: {:ok, path}
+  defp normalize_path(_), do: {:error, :invalid}
 
   defp query_param(query, wanted) do
     query

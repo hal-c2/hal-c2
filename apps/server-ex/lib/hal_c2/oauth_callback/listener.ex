@@ -6,8 +6,9 @@ defmodule HalC2.OAuthCallback.Listener do
   Binds the exact callback port on loopback (`127.0.0.1` and, for `localhost`,
   also `::1` when available), never on wildcard addresses and never on this
   MC's reserved ports. Each incoming connection is handled in a short-lived
-  worker process so the listener never blocks while a callback is forwarded to
-  the coordinator (which may live on another cluster MC).
+  `HalC2.Pump` worker process so the listener never blocks while a callback is
+  forwarded to the coordinator (which may live on another cluster MC) and hot
+  code upgrades never find a process waiting inside this module.
 
   Stops automatically when the coordinator exits or its cluster node goes away.
   """
@@ -21,6 +22,8 @@ defmodule HalC2.OAuthCallback.Listener do
   @max_connections 16
   @max_request_bytes 16_384
   @read_timeout 5_000
+  @socket_tags %{socket: true}
+  @transient_accept_errors [:econnaborted, :econnreset, :emfile, :enfile, :enobufs]
 
   def start_link(spec), do: GenServer.start_link(__MODULE__, spec)
 
@@ -65,24 +68,39 @@ defmodule HalC2.OAuthCallback.Listener do
 
   def handle_info({:accepted, socket}, state) do
     config = %{
+      listener: self(),
       coordinator: state.coordinator,
       host: state.host,
       port: state.port,
       path: state.path,
-      expected_state: state.expected_state
+      expected_state: state.expected_state,
+      read_timeout: read_timeout()
     }
 
-    {worker, mon} = spawn_monitor(fn -> await_socket(config) end)
+    worker = HalC2.Pump.spawn(__MODULE__, {:await_socket, config})
+    mon = Process.monitor(worker)
 
     case :gen_tcp.controlling_process(socket, worker) do
       :ok ->
         send(worker, {:socket, socket})
-        {:noreply, %{state | workers: Map.put(state.workers, worker, mon)}}
+        entry = %{mon: mon, delivering: false}
+        {:noreply, %{state | workers: Map.put(state.workers, worker, entry)}}
 
       {:error, _} ->
         :gen_tcp.close(socket)
         Process.demonitor(mon, [:flush])
         Process.exit(worker, :kill)
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:delivering, worker}, state) do
+    case Map.fetch(state.workers, worker) do
+      {:ok, entry} ->
+        {:noreply,
+         %{state | workers: Map.put(state.workers, worker, %{entry | delivering: true})}}
+
+      :error ->
         {:noreply, state}
     end
   end
@@ -105,7 +123,100 @@ defmodule HalC2.OAuthCallback.Listener do
   @impl true
   def terminate(_reason, state) do
     for socket <- state.sockets, do: :gen_tcp.close(socket)
+
+    # Terminate workers still reading or idling so slow clients cannot pin
+    # sockets open after cancel/expiry. Workers already delivering a matched
+    # callback are left alone to finish writing their HTML reply and close.
+    for {worker, %{delivering: false}} <- state.workers do
+      Process.exit(worker, :kill)
+    end
+
     :ok
+  end
+
+  @doc false
+  def step({:accept, socket, _listener} = s, :start) do
+    {:call, {:gen_tcp, :accept, [socket]}, s}
+  end
+
+  def step({:accept, socket, listener} = s, {:called, {:ok, conn}}) do
+    case :gen_tcp.controlling_process(conn, listener) do
+      :ok -> send(listener, {:accepted, conn})
+      {:error, _} -> :gen_tcp.close(conn)
+    end
+
+    {:call, {:gen_tcp, :accept, [socket]}, s}
+  end
+
+  def step({:accept, _socket, _listener}, {:called, {:error, :closed}}) do
+    {:done, :ok}
+  end
+
+  def step({:accept, socket, _listener} = s, {:called, {:error, reason}})
+      when reason in @transient_accept_errors do
+    {:call, {:gen_tcp, :accept, [socket]}, s}
+  end
+
+  def step({:accept, _socket, _listener}, {:called, {:error, reason}}) do
+    exit({:shutdown, reason})
+  end
+
+  def step({:await_socket, config} = s, :start) do
+    {:receive, @socket_tags, config.read_timeout, s}
+  end
+
+  def step({:await_socket, config}, {:message, {:socket, socket}}) do
+    deadline = System.monotonic_time(:millisecond) + config.read_timeout
+    recv_next(socket, <<>>, deadline, config)
+  end
+
+  def step({:await_socket, _config}, :timeout), do: {:done, :ok}
+
+  def step({:read_headers, socket, acc, deadline, config}, {:called, {:ok, chunk}}) do
+    next = acc <> chunk
+
+    cond do
+      byte_size(next) > @max_request_bytes ->
+        send_html(
+          socket,
+          431,
+          "Request Header Fields Too Large",
+          "Request too large",
+          "Return to HAL-C2."
+        )
+
+        :gen_tcp.close(socket)
+        {:done, :ok}
+
+      :binary.match(next, "\r\n\r\n") != :nomatch ->
+        serve_raw(socket, next, config)
+        :gen_tcp.close(socket)
+        {:done, :ok}
+
+      true ->
+        recv_next(socket, next, deadline, config)
+    end
+  end
+
+  def step({:read_headers, socket, _acc, _deadline, _config}, {:called, {:error, _reason}}) do
+    :gen_tcp.close(socket)
+    {:done, :ok}
+  end
+
+  defp recv_next(socket, acc, deadline, config) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0 do
+      :gen_tcp.close(socket)
+      {:done, :ok}
+    else
+      {:call, {:gen_tcp, :recv, [socket, 0, remaining]},
+       {:read_headers, socket, acc, deadline, config}}
+    end
+  end
+
+  defp read_timeout do
+    Application.get_env(:hal_c2, :oauth_callback_read_timeout, @read_timeout)
   end
 
   defp check_port(0), do: :ok
@@ -160,78 +271,16 @@ defmodule HalC2.OAuthCallback.Listener do
   end
 
   defp acceptor(socket) do
-    listener = self()
-    spawn_link(fn -> accept(socket, listener) end)
+    HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, self()})
   end
 
-  defp accept(socket, listener) do
-    case :gen_tcp.accept(socket) do
-      {:ok, conn} ->
-        :ok = :gen_tcp.controlling_process(conn, listener)
-        send(listener, {:accepted, conn})
-        accept(socket, listener)
-
-      {:error, :closed} ->
-        :ok
-
-      {:error, reason} ->
-        exit({:shutdown, reason})
-    end
-  end
-
-  defp await_socket(config) do
-    receive do
-      {:socket, socket} ->
-        try do
-          serve(socket, config)
-        after
-          :gen_tcp.close(socket)
-        end
-    after
-      @read_timeout -> :ok
-    end
-  end
-
-  defp serve(socket, config) do
-    case read_request_line(socket, <<>>) do
+  defp serve_raw(socket, raw, config) do
+    case parse_request_line(raw) do
       {:ok, method, target} ->
         handle_request(socket, method, target, config)
 
-      {:error, :too_large} ->
-        send_html(
-          socket,
-          431,
-          "Request Header Fields Too Large",
-          "Request too large",
-          "Return to HAL-C2."
-        )
-
       {:error, _} ->
         :ok
-    end
-  end
-
-  defp read_request_line(socket, acc) do
-    case :binary.match(acc, "\r\n\r\n") do
-      {_pos, _len} ->
-        parse_request_line(acc)
-
-      :nomatch ->
-        if byte_size(acc) >= @max_request_bytes do
-          {:error, :too_large}
-        else
-          case :gen_tcp.recv(socket, 0, @read_timeout) do
-            {:ok, chunk} ->
-              next = acc <> chunk
-
-              if byte_size(next) > @max_request_bytes,
-                do: {:error, :too_large},
-                else: read_request_line(socket, next)
-
-            {:error, reason} ->
-              {:error, reason}
-          end
-        end
     end
   end
 
@@ -271,6 +320,7 @@ defmodule HalC2.OAuthCallback.Listener do
          true <- has_oauth_answer?(params) do
       host_part = if config.host == "::1", do: "[::1]", else: config.host
       callback_url = "http://#{host_part}:#{config.port}#{path}?#{raw_query}"
+      send(config.listener, {:delivering, self()})
 
       case Coordinator.deliver(config.coordinator, callback_url) do
         :ok ->
@@ -280,6 +330,15 @@ defmodule HalC2.OAuthCallback.Listener do
             "OK",
             "Signed in",
             "You can close this tab and return to HAL-C2."
+          )
+
+        {:pending, message} ->
+          send_html(
+            socket,
+            200,
+            "OK",
+            "Callback received",
+            message
           )
 
         {:error, message} ->
