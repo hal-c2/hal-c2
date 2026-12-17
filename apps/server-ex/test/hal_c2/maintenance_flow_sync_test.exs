@@ -567,6 +567,224 @@ defmodule HalC2.MaintenanceFlowSyncTest do
     assert get_in(snap, ["schedule", "node", "webhook"]) == true
   end
 
+  test "clears webhook and non-applicable schedule keys when saving daily or weekly settings" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    # Put the schedule node into webhook mode alongside stale interval/runAt keys,
+    # even with timeOfDay/weekdays already matching the daily schedule to be saved.
+    assert {:ok, _} =
+             Flows.update_node(
+               %{
+                 "flowId" => @flow_id,
+                 "nodeId" => "schedule",
+                 "config" => %{
+                   "timeOfDay" => "07:30",
+                   "weekdays" => [],
+                   "everyMinutes" => 30,
+                   "everyMs" => 1_800_000,
+                   "runAt" => "2099-05-01T06:00:00Z",
+                   "webhook" => %{"filters" => [], "dedupe" => %{}}
+                 }
+               },
+               webhook: true
+             )
+
+    await_until!(fn ->
+      snap = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+      if get_in(snap, ["schedule", "node", "webhook"]) == true, do: snap
+    end)
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "daily", "time" => "07:30"}
+             })
+
+    node =
+      await_schedule_node!(fn n ->
+        n["config"] == %{"timeOfDay" => "07:30", "weekdays" => []}
+      end)
+
+    refute Map.has_key?(node["config"], "webhook")
+    refute Map.has_key?(node["config"], "everyMinutes")
+    refute Map.has_key?(node["config"], "everyMs")
+    refute Map.has_key?(node["config"], "runAt")
+
+    assert HalC2.Flows.Nodes.Schedule.schedule(node["config"]) == %{
+             "type" => "fixed_time",
+             "timeOfDay" => "07:30",
+             "weekdays" => []
+           }
+
+    snap =
+      await_until!(fn ->
+        s = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+        if match?(%{"schedule" => "daily", "time" => "07:30"}, s["schedule"]), do: s
+      end)
+
+    assert %{"schedule" => "daily", "time" => "07:30"} = snap["schedule"]
+    refute Map.has_key?(snap["schedule"], "node")
+    assert :sys.get_state(HalC2Plugins.Maintenance).schedule_override == nil
+
+    # Switch from webhook mode to a weekly schedule as well.
+    assert {:ok, _} =
+             Flows.update_node(
+               %{
+                 "flowId" => @flow_id,
+                 "nodeId" => "schedule",
+                 "config" => %{
+                   "timeOfDay" => "",
+                   "weekdays" => [],
+                   "webhook" => %{"filters" => [], "dedupe" => %{}}
+                 }
+               },
+               webhook: true
+             )
+
+    await_until!(fn ->
+      snap = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+      if get_in(snap, ["schedule", "node", "webhook"]) == true, do: snap
+    end)
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{
+                 "schedule" => "weekly",
+                 "weekday" => "wednesday",
+                 "time" => "08:45"
+               }
+             })
+
+    node =
+      await_schedule_node!(fn n ->
+        n["config"] == %{"timeOfDay" => "08:45", "weekdays" => [3]}
+      end)
+
+    refute Map.has_key?(node["config"], "webhook")
+
+    assert HalC2.Flows.Nodes.Schedule.schedule(node["config"]) == %{
+             "type" => "fixed_time",
+             "timeOfDay" => "08:45",
+             "weekdays" => [3]
+           }
+
+    assert :sys.get_state(HalC2Plugins.Maintenance).schedule_override == nil
+  end
+
+  test "does not start a repository twice concurrently while it is still pending under overlapping custom triggers" do
+    enable_maintenance!()
+    await_flow_loaded!()
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{
+                 "repositories" => ["acme/first", "acme/second"],
+                 "concurrency" => 3
+               }
+             })
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "", "weekdays" => [], "everyMinutes" => 60}
+             })
+
+    await_until!(fn ->
+      s = :sys.get_state(HalC2Plugins.Maintenance)
+      if s.schedule_override == :custom, do: s
+    end)
+
+    parent = self()
+
+    caller1 =
+      spawn(fn ->
+        reply =
+          GenServer.call(
+            HalC2Plugins.Maintenance,
+            {:plan_due, %{"firedAt" => "2026-04-20T08:00:00Z"}}
+          )
+
+        send(parent, {:planned1, reply})
+        Process.sleep(:infinity)
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(caller1), do: Process.exit(caller1, :kill)
+    end)
+
+    assert_receive {:planned1, {:ok, ["acme/first", "acme/second"], _settings}}, 2_000
+
+    reserved = :sys.get_state(HalC2Plugins.Maintenance)
+    assert Map.keys(reserved.pending) |> Enum.sort() == ["acme/first", "acme/second"]
+    assert map_size(reserved.pending_monitors) == 1
+
+    # Concurrency is 3 with 2 pending (room = 1), yet an overlapping custom trigger must
+    # not re-select either repository while its first start is still pending.
+    assert {:ok, [], _settings} =
+             GenServer.call(
+               HalC2Plugins.Maintenance,
+               {:plan_due, %{"firedAt" => "2026-04-20T09:00:00Z"}}
+             )
+
+    after_overlap = :sys.get_state(HalC2Plugins.Maintenance)
+    assert after_overlap.pending == reserved.pending
+    assert map_size(after_overlap.pending_monitors) == 1
+
+    # Free acme/second while keeping acme/first pending (room = 2).
+    now_ms = System.system_time(:millisecond)
+
+    send(
+      HalC2Plugins.Maintenance,
+      {:scheduled_failed,
+       %{
+         "id" => "fail-second",
+         "repository" => "acme/second",
+         "trigger" => "scheduled",
+         "status" => "failed",
+         "createdAt" => now_ms,
+         "finishedAt" => now_ms,
+         "error" => "no project"
+       }}
+    )
+
+    state_one_pending =
+      await_until!(fn ->
+        s = :sys.get_state(HalC2Plugins.Maintenance)
+        if Map.keys(s.pending) == ["acme/first"], do: s
+      end)
+
+    first_pending_value = state_one_pending.pending["acme/first"]
+
+    # Another overlapping custom trigger must skip the pending acme/first and start
+    # only the unheld acme/second, keeping concurrency and pending accounting exact.
+    caller2 =
+      spawn(fn ->
+        reply =
+          GenServer.call(
+            HalC2Plugins.Maintenance,
+            {:plan_due, %{"firedAt" => "2026-04-20T10:00:00Z"}}
+          )
+
+        send(parent, {:planned2, reply})
+        Process.sleep(:infinity)
+      end)
+
+    on_exit(fn ->
+      if Process.alive?(caller2), do: Process.exit(caller2, :kill)
+    end)
+
+    assert_receive {:planned2, {:ok, ["acme/second"], _settings}}, 2_000
+
+    final_state = :sys.get_state(HalC2Plugins.Maintenance)
+    assert Map.keys(final_state.pending) |> Enum.sort() == ["acme/first", "acme/second"]
+    assert final_state.pending["acme/first"] == first_pending_value
+    assert map_size(final_state.pending_monitors) == 2
+  end
+
   defp hide_flow_entry! do
     flow = StreamState.get(Streams.state(Flows.index()), "flow")[@flow_id]
     assert flow != nil

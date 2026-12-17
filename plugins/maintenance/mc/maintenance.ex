@@ -33,7 +33,11 @@ defmodule HalC2Plugins.Maintenance do
   @flow_id "maintenance"
   @flow_stream "flow:plugin:#{@id}:#{@flow_id}"
   @schedule_node "schedule"
-  @schedule_override_keys ~w(config.timeOfDay config.weekdays config.runAt config.everyMinutes config.everyMs config.webhook)
+  @cleared_schedule_keys ~w(runAt everyMinutes everyMs webhook)
+  @schedule_override_keys Enum.map(
+                            ~w(timeOfDay weekdays) ++ @cleared_schedule_keys,
+                            &("config." <> &1)
+                          )
   @flow_sync_retry_ms 50
   @flow_sync_max_attempts 25
   @kind "maintenance"
@@ -1096,8 +1100,9 @@ defmodule HalC2Plugins.Maintenance do
     now = local_now()
     repositories = settings["repositories"] || []
 
-    # A repository whose last run is still going or waiting for the user lets its
-    # slot pass. Scheduled starts still on their way count toward the runs at once.
+    # A repository whose last run is still going, starting, or waiting for the user
+    # lets its slot pass. Scheduled starts still on their way also count toward the
+    # runs at once.
     room =
       (settings["concurrency"] || 1) - Enum.count(state.runs, &Runs.working?/1) -
         map_size(state.pending)
@@ -1116,7 +1121,7 @@ defmodule HalC2Plugins.Maintenance do
 
           if stamp != nil do
             {starting, slots} =
-              Schedule.plan_custom(repositories, state.slots, stamp, &held?(state.runs, &1), room)
+              Schedule.plan_custom(repositories, state.slots, stamp, &held?(state, &1), room)
 
             {starting, slots, next_custom, stamp}
           else
@@ -1125,7 +1130,7 @@ defmodule HalC2Plugins.Maintenance do
 
         effective ->
           {starting, slots} =
-            Schedule.plan(effective, repositories, state.slots, now, &held?(state.runs, &1), room)
+            Schedule.plan(effective, repositories, state.slots, now, &held?(state, &1), room)
 
           {starting, slots, Schedule.next_slot(effective, now), nil}
       end
@@ -1371,21 +1376,21 @@ defmodule HalC2Plugins.Maintenance do
   defp edit_schedule_node(hhmm, weekdays) do
     Host.edit_flow(@id, @flow_id, fn
       %{@schedule_node => %{"type" => "trigger.schedule", "config" => current}} ->
+        cleared =
+          for key <- @cleared_schedule_keys,
+              not is_nil(current[key]),
+              into: %{},
+              do: {key, nil}
+
         same? =
-          Schedule.normalize_time(current["timeOfDay"]) == {:ok, hhmm} and
-            Schedule.normalize_weekdays(current["weekdays"]) == {:ok, weekdays} and
-            is_nil(blank_to_nil(current["runAt"]))
+          cleared == %{} and
+            Schedule.normalize_time(current["timeOfDay"]) == {:ok, hhmm} and
+            Schedule.normalize_weekdays(current["weekdays"]) == {:ok, weekdays}
 
         if same? do
           []
         else
-          config = %{"timeOfDay" => hhmm, "weekdays" => weekdays}
-
-          config =
-            if is_nil(blank_to_nil(current["runAt"])),
-              do: config,
-              else: Map.put(config, "runAt", nil)
-
+          config = Map.merge(%{"timeOfDay" => hhmm, "weekdays" => weekdays}, cleared)
           [{:update, @schedule_node, %{"config" => config}}]
         end
 
@@ -1686,8 +1691,10 @@ defmodule HalC2Plugins.Maintenance do
     end
   end
 
-  defp held?(runs, repository),
-    do: Enum.any?(runs, &(&1["repository"] == repository and Runs.holding?(&1)))
+  defp held?(state, repository) do
+    Map.has_key?(state.pending, repository) or
+      Enum.any?(state.runs, &(&1["repository"] == repository and Runs.holding?(&1)))
+  end
 
   defp schedule_key(settings), do: Map.take(settings, ~w(schedule weekday time))
 
