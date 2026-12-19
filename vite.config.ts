@@ -61,6 +61,8 @@ export default defineConfig({
       "packages/qml/HalC2/Bricks/js/spaceChart.js",
       "packages/qml/HalC2/Bricks/js/spaceLinks.js",
       "packages/qml/HalC2/Bricks/js/nodeGraph.js",
+      // Vendored upstream hal-c2/ljos-components TypeScript helpers, kept in upstream style.
+      "packages/qml/Ljos/Components/**",
       // Exported Lottie animation, kept as the tool wrote it.
       "apps/desktop/examples/dashboard/cat-playing.json",
       "*.icon/**",
@@ -83,6 +85,8 @@ export default defineConfig({
       "*.tsbuildinfo",
       // QML-dialect JS (`.pragma library`) the parser cannot read.
       "packages/qml/HalC2/Bricks/js/**",
+      // Vendored upstream hal-c2/ljos-components TypeScript helpers.
+      "packages/qml/Ljos/Components/**",
     ],
     plugins: ["eslint", "oxc", "react", "unicorn", "typescript"],
     jsPlugins: ["./oxlint-plugin-hal-c2/index.ts"],

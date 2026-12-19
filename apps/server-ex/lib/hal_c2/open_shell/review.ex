@@ -802,7 +802,9 @@ defmodule HalC2.OpenShell.Review do
              %{
                env: HalC2.Settings.instance_env(instance),
                args: args,
-               plugin?: instance in plugin,
+               plugin?:
+                 instance in plugin or
+                   HalC2.Plugins.ProviderRoutes.routed_by?(instance, "cliproxyapi"),
                proxied: proxied(settings, plugin, driver),
                runtime: runtime
              },
@@ -815,7 +817,8 @@ defmodule HalC2.OpenShell.Review do
   end
 
   # The name of the CLIProxyAPI plugin's instance of `driver` that is on, if there is
-  # one: the way to a review without the upstream API's key.
+  # one (either a plugin-added instance or a local instance routed through it): the
+  # way to a review without the upstream API's key.
   defp proxied(settings, plugin, driver) do
     Enum.find_value(plugin, fn id ->
       case get_in(settings, ["providerInstances", id]) do
@@ -823,6 +826,24 @@ defmodule HalC2.OpenShell.Review do
         %{"driver" => ^driver} = entry -> entry["displayName"] || id
         _ -> nil
       end
+    end) || proxied_by_route(settings, driver)
+  end
+
+  defp proxied_by_route(settings, driver) do
+    Enum.find_value(HalC2.Plugins.ProviderRoutes.all(), fn
+      {id, %{plugin_id: "cliproxyapi"}} ->
+        entry = get_in(settings, ["providerInstances", id])
+        entry_driver = (is_map(entry) && entry["driver"]) || id
+
+        cond do
+          entry_driver != driver -> nil
+          HalC2.Settings.switch(settings, id) == false -> nil
+          is_map(entry) -> entry["displayName"] || id
+          true -> id
+        end
+
+      _ ->
+        nil
     end)
   end
 

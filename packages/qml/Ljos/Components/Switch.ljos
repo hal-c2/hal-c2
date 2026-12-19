@@ -1,0 +1,163 @@
+// On or off, as daisyUI's toggle: a track whose knob slides to the other
+// end and takes the colour. Built on Switch, so Space and a click flip it,
+// Tab reaches it and a screen reader reads it as a switch with its text and
+// whether it is on. With reduced motion the knob does not slide: the one
+// at the old end fades out as the one at the new end fades in.
+//
+//     Switch { text: t`Wi-Fi`; checked: true; color: "success" }
+//     Switch { text: t`Dark mode`; size: "sm" }
+//     Switch { text: t`Sync`; mark: "#0e7c66"; radius: 2 }
+//
+// What the look gives (`ground`, `ink`, `line`, `thumb`, `mark`,
+// `markInk`, `markLine`, `radius`, `font`) a using file sets; the track
+// and the text are parts it can replace (`indicator`, `contentItem`).
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Design
+import Ljos.Controls
+import "look.ts" as L
+
+Switch {
+    id: toggle
+
+    property L.Color color: "base"
+    property L.Size size: "md"
+    // A line under the text, in the muted ink, read with its name by a
+    // screen reader.
+    property string hint: ""
+
+    // Off: the track's fill and edge (hover follows the fill), and the
+    // knob. On: the track's fill, the knob and the edge. And the text.
+    // The look's until set.
+    property color ground: Look.base100
+    readonly property color hoverGround: Look.mix(ground, Look.base200, 0.6)
+    property color line: Look.mix(Look.base300, Look.baseContent, 0.4)
+    property color thumb: Look.muted
+    property color mark: color === "base" ? Look.baseContent : Look.fill(color)
+    property color markInk: color === "base" ? Look.base100 : Look.content(color)
+    property color markLine: Look.ink(color === "base" ? "neutral" : color, 3)
+    property color ink: Look.baseContent
+    readonly property real knobSide: Math.round(L.selectorSize(size) * 0.8) - 4
+    // The track's corners; the knob's are 4 less.
+    property real radius: Math.min(Look.radiusSelector + 2, (knobSide + 8) / 2)
+    readonly property real trackWidth: 2 * knobSide + 8
+    // How it changes: the knob slides, or with reduced motion two knobs
+    // cross-fade in place. `knobX` is where the sliding knob is; `onKnob`
+    // is how much the knob at the on end shows.
+    readonly property bool sliding: !Motion.reduced
+    readonly property bool fading: Motion.reduced
+    readonly property real knobX: knob.x
+    readonly property real onKnob: sliding ? (checked ? 1 : 0) : onEnd.opacity
+
+    hoverEnabled: true
+    padding: 0
+    spacing: L.padding(size) / 2
+    // A hint is a line more under the first, which stays the field's
+    // height so the track beside it stands where it stands without one.
+    implicitHeight: L.fieldHeight(size) + label.bottomPadding
+    implicitWidth: text.length > 0 || hint.length > 0 ? Math.max(label.implicitWidth, label.leftPadding + note.implicitWidth + label.rightPadding) : trackWidth
+    opacity: enabled ? 1 : 0.5
+    font.pixelSize: L.fontSize(size)
+
+    Accessible.role: Accessible.Switch
+    Accessible.name: text
+    Accessible.description: hint
+
+    indicator: Rectangle {
+        id: track
+        x: toggle.mirrored ? toggle.width - width : 0
+        y: (toggle.height - label.bottomPadding - height) / 2
+        width: toggle.trackWidth
+        height: toggle.knobSide + 8
+        radius: toggle.radius
+        // Off it is the base with a line's edge; on, the colour.
+        fill: toggle.checked ? toggle.mark
+            : toggle.hovered ? toggle.hoverGround : toggle.ground
+        border.width: Math.max(Look.border, 1)
+        border.color: toggle.checked ? toggle.markLine : toggle.line
+        Behavior on fill { ColorAnimation { duration: Motion.moveSmall; easing.type: Easing.OutCubic } }
+
+        readonly property real offX: 4
+        readonly property real onX: width - toggle.knobSide - 4
+        readonly property real knobRadius: Math.max(0, radius - 4)
+
+        // The knob that slides.
+        Rectangle {
+            id: knob
+            visible: toggle.sliding
+            x: (toggle.checked !== toggle.mirrored) ? track.onX : track.offX
+            y: 4
+            width: toggle.knobSide
+            height: toggle.knobSide
+            radius: track.knobRadius
+            fill: toggle.checked ? toggle.markInk : toggle.thumb
+            Behavior on x { NumberAnimation { duration: Motion.moveSmall; easing.type: Easing.OutCubic } }
+            Behavior on fill { ColorAnimation { duration: Motion.moveSmall; easing.type: Easing.OutCubic } }
+        }
+        // With reduced motion: one knob at each end, fading.
+        Rectangle {
+            id: offEnd
+            visible: toggle.fading
+            x: toggle.mirrored ? track.onX : track.offX
+            y: 4
+            width: toggle.knobSide
+            height: toggle.knobSide
+            radius: track.knobRadius
+            fill: toggle.thumb
+            opacity: toggle.checked ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: Motion.moveSmall; easing.type: Easing.InOutCubic } }
+        }
+        Rectangle {
+            id: onEnd
+            visible: toggle.fading
+            x: toggle.mirrored ? track.offX : track.onX
+            y: 4
+            width: toggle.knobSide
+            height: toggle.knobSide
+            radius: track.knobRadius
+            fill: toggle.markInk
+            opacity: toggle.checked ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Motion.moveSmall; easing.type: Easing.InOutCubic } }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: track.radius + 3
+            fill: rgba(0, 0, 0, 0)
+            border.width: 2
+            border.color: Look.focusRing
+            visible: toggle.visualFocus
+        }
+    }
+
+    contentItem: Text {
+        id: label
+        leftPadding: toggle.mirrored ? 0 : toggle.trackWidth + toggle.spacing
+        rightPadding: toggle.mirrored ? toggle.trackWidth + toggle.spacing : 0
+        text: toggle.text
+        color: toggle.ink
+        font.family: toggle.font.family
+        font.pixelSize: toggle.font.pixelSize
+        font.weight: toggle.font.weight
+        font.italic: toggle.font.italic
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        bottomPadding: note.visible ? note.implicitHeight : 0
+        Accessible.ignored: true
+
+        Text {
+            id: note
+            visible: toggle.hint.length > 0
+            x: label.leftPadding
+            y: label.height - label.bottomPadding
+            width: Math.max(0, label.width - label.leftPadding - label.rightPadding)
+            text: toggle.hint
+            color: Look.muted
+            font.family: toggle.font.family
+            font.pixelSize: toggle.font.pixelSize - 1
+            wrap: Text.WordWrap
+            Accessible.ignored: true
+        }
+    }
+}

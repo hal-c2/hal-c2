@@ -214,65 +214,65 @@ Feature: Planner
       When the user drags the end of the bar of "API" to "2026-11-03"
       Then "API" ends on "2026-11-03"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: The board moves a task between states
       Given the plan has "API" not started
       When the user drags "API" to "In progress" on the "Board"
       Then "API" is in progress
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The board shows dropped work
       Given the plan has "Docs" dropped
       When the user switches to the "Planner" tab with the view "Board"
       Then "Docs" is under "Dropped" on the board
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The board grouped by parent moves a subtask to another parent
       Given the plan has "Routes" under "API" and "Pages" under "Web"
       And the "Board" is grouped by "parent"
       When the user drags "Routes" to "Web" on the "Board"
       Then "Routes" is moved under "Web"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The board grouped by milestone moves a task to another milestone
       Given the milestones "Beta" and "Launch", with "Beta" waiting for "API"
       And the "Board" is grouped by "milestone"
       When the user drags "API" to "Launch" on the "Board"
       Then "Launch" waits for "API" and "Beta" no longer does
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The board not grouped shows every task in one column
       Given the plan has "API" not started and "Docs" dropped
       And the "Board" is grouped by "none"
       When the user switches to the "Planner" tab with the view "Board"
       Then "API" and "Docs" are in the one column of the board
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The list shows the fields the view picks
       Given the view "All tasks" shows the owner and the due date
       When the user opens "All tasks"
       Then each task's owner and due date are columns of the list
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The user edits a view and saves it
       Given the user is on the view "Timeline"
       When the user groups it by project, zooms to months and saves it
       Then "Timeline" is grouped by project at months on every client
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The user filters a view without saving it
       Given the user is on the view "All tasks"
       When the user types "limits" in the filter
       Then only tasks matching "limits" are shown
       And "All tasks" is marked as changed until it is saved or reverted
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The user picks a view with the keyboard
       Given the user is on the view "Timeline"
       When the user tabs from the view "Timeline" to "Board" and presses Enter
       Then the planner shows the view "Board"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario Outline: The user opens a task from the keyboard on <view>
       Given the plan has "API"
       When the user focuses "API" on "<view>" and presses Enter
@@ -284,7 +284,7 @@ Feature: Planner
         | Board     |
         | All tasks |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A group folds and unfolds from the keyboard
       Given the plan has "API"
       And the "All tasks" is grouped by "status"
@@ -297,7 +297,7 @@ Feature: Planner
       When the user scrolls the list sideways to its end
       Then the column of the last field is shown
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: The user edits a task from any view
       Given the plan has "API"
       When the user opens "API" and sets its owner to "dana" and its due date to "2026-11-06"

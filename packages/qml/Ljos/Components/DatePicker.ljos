@@ -1,0 +1,160 @@
+// A field that shows a date and opens a calendar to pick one. A click,
+// Return, Space or Down opens a popover under it with the keyboard on the
+// days; a pick sets the date and closes it, and Escape or a click outside
+// closes it as it was. The date is written in the locale's long pattern.
+// A screen reader hears a button named by the label that says it opens,
+// whether it is open and, as its description, the date. Right to left
+// (LayoutMirroring on it) the field and the calendar mirror, and Left on
+// the days goes on a day.
+//
+//     DatePicker {
+//         label: t`Due`
+//         today: app.today
+//         onPicked: (date: C.PlainDate) => task.due = date
+//     }
+//
+// Its and its calendar's `ground`, `ink`, `line`, `radius`, `hoverGround`,
+// the popover's `boxRadius`, the picked
+// day's `chosenGround` and `chosenInk`, the field's `iconName` and `font`
+// a using file sets.
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Design
+// Under a name: Ljos.Controls has a `Calendar` of its own (ljos-ui
+// b61a09b0), and an import comes before this directory's.
+import Ljos.Controls as T
+import "look.ts" as L
+import "calendar.ts" as C
+
+T.AbstractButton {
+    id: picker
+
+    property string label: t`Date`
+    property string placeholder: t`Pick a date`
+    property C.PlainDate date: C.none
+    // Ljós has no clock: the app gives today for the calendar to mark.
+    property C.PlainDate today: C.none
+    property L.Size size: "md"
+    // The field's, the popover's and the calendar's ground, words, edge and
+    // corners.
+    property color ground: Look.base100
+    property color ink: Look.baseContent
+    property color line: Look.base300
+    property real radius: Look.radiusField
+    // The popover's corners.
+    property real boxRadius: Look.radiusBox
+    property color hoverGround: Look.base200
+    // The picked day's ground and number.
+    property color chosenGround: Look.primary
+    property color chosenInk: Look.primaryContent
+    // The Lucide icon in the field.
+    property string iconName: "calendar"
+    // The locale's long pattern unless the app writes its own.
+    property string pattern: Locale.current.dateFormat(Locale.LongFormat)
+    // A day picked: `date` is already it.
+    signal picked(date: C.PlainDate)
+
+    readonly property string text: C.format(date, pattern, days.names)
+    readonly property alias open: pop.visible
+
+    implicitWidth: 260
+    implicitHeight: L.fieldHeight(size)
+    // The field's type and the calendar's.
+    font.pixelSize: L.fontSize(size)
+    hoverEnabled: true
+    focusPolicy: FocusPolicy.Strong
+    // While it fades out it is still visible but no longer open: a click
+    // then opens it again.
+    onClicked: pop.opened ? pop.close() : pop.open()
+    Keys.onPressed: (event: KeyEvent) => {
+        if (event.key === Key.Return || event.key === Key.Enter || event.key === Key.Down) {
+            pop.open()
+            event.accepted = true
+        }
+    }
+
+    Accessible.role: Accessible.Button
+    Accessible.name: label
+    Accessible.description: text.length > 0 ? text : placeholder
+    Accessible.expandable: true
+    Accessible.expanded: pop.visible
+
+    background: Rectangle {
+        radius: picker.radius
+        fill: picker.ground
+        border.width: picker.visualFocus || pop.visible ? 2 : Look.border
+        border.color: picker.visualFocus || pop.visible ? Look.focusRing : picker.line
+    }
+    contentItem: Item {
+        Glyph {
+            id: mark
+            x: picker.mirrored ? parent.width - width - L.padding(picker.size) : L.padding(picker.size)
+            anchors.verticalCenter: parent.verticalCenter
+            name: picker.iconName
+            size: L.iconSize(picker.size)
+            color: Look.muted
+        }
+        Text {
+            x: picker.mirrored ? L.padding(picker.size) : mark.x + mark.width + 8
+            width: parent.width - mark.width - 8 - 2 * L.padding(picker.size)
+            align: picker.mirrored ? Text.AlignRight : Text.AlignLeft
+            anchors.verticalCenter: parent.verticalCenter
+            text: picker.text.length > 0 ? picker.text : picker.placeholder
+            color: picker.text.length > 0 ? picker.ink : Look.muted
+            font: picker.font
+            elide: Text.ElideRight
+            Accessible.ignored: true
+        }
+    }
+
+    Popover {
+        id: pop
+        objectName: "popover"
+        padding: 12
+        // As wide as the calendar's seven days: a popup sizes what it
+        // holds to the room inside its padding, and the calendar lays its
+        // days and arrows out on that width.
+        width: 7 * days.cell + leftPadding + rightPadding
+        focus: true
+        // It grows in a little as it fades; with reduced motion the engine
+        // keeps only the fade.
+        enter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.enterPanelFrequent; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: Motion.enterPanelFrequent; easing.type: Easing.OutCubic }
+        }
+        exit: Transition {
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exitPanelFrequent; easing.type: Easing.OutCubic }
+        }
+        onOpened: days.focusDays()
+        onClosed: picker.forceActiveFocus()
+
+        background: Rectangle {
+            radius: picker.boxRadius
+            fill: picker.ground
+            border.width: Look.border
+            border.color: picker.line
+        }
+        contentItem: Calendar {
+            id: days
+            objectName: picker.objectName.length > 0 ? `${picker.objectName}-calendar` : ""
+            size: picker.size
+            ground: picker.ground
+            ink: picker.ink
+            line: picker.line
+            radius: picker.radius
+            hoverGround: picker.hoverGround
+            chosenGround: picker.chosenGround
+            chosenInk: picker.chosenInk
+            font: picker.font
+            // Its own LayoutMirroring would read false where inherited.
+            mirrored: picker.mirrored
+            selected: picker.date
+            today: picker.today
+            onPicked: (date: C.PlainDate) => {
+                picker.date = date
+                pop.close()
+                picker.picked(date)
+            }
+        }
+    }
+}

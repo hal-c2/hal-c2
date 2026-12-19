@@ -778,7 +778,9 @@ defmodule HalC2.FlowsPropTest do
                    {2, :kill},
                    {2, :edit},
                    {1, :cancel},
-                   {1, :lose}
+                   {1, :lose},
+                   {2, :wait_lock},
+                   {1, :reload}
                  ])
                )
              ) do
@@ -922,7 +924,7 @@ defmodule HalC2.FlowsPropTest do
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @event})
-    flow = %{id: flow_id, proposal: proposal, second: second, template: template}
+    flow = %{id: flow_id, first: first, proposal: proposal, second: second, template: template}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 
@@ -1031,6 +1033,57 @@ defmodule HalC2.FlowsPropTest do
 
   defp proposal_step(:lose, decision, _flow, _run_id), do: {decision, []}
 
+  # Kills Live, grabs the first lock key, and restarts Live so the resumed run must
+  # wait on its first lock before returning to the proposal. Verifies zero flow frames
+  # and clean `soft_purge` while parked on the resumed lock, then releases the lock.
+  defp proposal_step(:wait_lock, nil, flow, run_id) do
+    broke =
+      case live(flow.id) do
+        nil ->
+          []
+
+        live ->
+          refs = monitor_live(live)
+          Process.exit(live, :kill)
+          Enum.flat_map(refs, &await_down/1)
+      end
+
+    holder = holding("prop-first-12")
+    Live.ensure(flow.id)
+
+    waiting? =
+      await_receipt(
+        flow.id,
+        run_id,
+        &(&1["nodes"][flow.first]["status"] == "waiting")
+      )
+
+    while_waiting =
+      if waiting?, do: holds_nothing() ++ reload_and_purge(), else: [:not_lock_waiting]
+
+    ref = Process.monitor(holder)
+    Process.exit(holder, :kill)
+    downs = await_down(ref)
+
+    resumed? =
+      await_receipt(
+        flow.id,
+        run_id,
+        &(&1["nodes"][flow.first]["status"] == "completed" and Flows.Run.proposal_waits?(&1))
+      )
+
+    after_resume = if resumed?, do: holds_nothing(), else: [:not_resumed_after_lock]
+    {nil, broke ++ while_waiting ++ downs ++ after_resume}
+  end
+
+  defp proposal_step(:wait_lock, decision, _flow, _run_id), do: {decision, []}
+
+  defp proposal_step(:reload, nil, flow, run_id) do
+    {nil, elem(still_waits(nil, flow, run_id), 1) ++ reload_and_purge()}
+  end
+
+  defp proposal_step(:reload, decision, _flow, _run_id), do: {decision, []}
+
   defp proposal_step(:restart, decision, flow, run_id) do
     :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
     still_waits(decision, flow, run_id)
@@ -1130,7 +1183,33 @@ defmodule HalC2.FlowsPropTest do
         do: {:holds, pid, frames}
   end
 
-  @frame ~r/\('Elixir\.HalC2\.Flows\.(?:Run|Nodes\.Proposal)':[^)]*\)/
+  @flow_modules [
+    HalC2.Flows.Run,
+    HalC2.Flows.Nodes.AgentRun,
+    HalC2.Flows.Nodes.ForEach,
+    HalC2.Flows.Nodes.Lock,
+    HalC2.Flows.Nodes.Proposal
+  ]
+
+  @frame ~r/\('Elixir\.HalC2\.Flows\.(?:Run|Nodes\.(?:AgentRun|ForEach|Lock|Proposal))':[^)]*\)/
+
+  # Reloads all five flow modules and checks that no process holds old code and
+  # `:code.soft_purge/1` succeeds for every one of them.
+  defp reload_and_purge do
+    Enum.flat_map(@flow_modules, fn module ->
+      {^module, binary, file} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, file, binary)
+
+      old =
+        for pid <- Process.list(),
+            pid != self(),
+            :erlang.check_process_code(pid, module),
+            do: {:old_code, module, pid, Process.info(pid, :current_stacktrace)}
+
+      purged = if :code.soft_purge(module), do: [], else: [{:not_purged, module}]
+      old ++ purged
+    end)
+  end
 
   defp frames(pid, deadline) do
     frames =
@@ -2028,6 +2107,382 @@ defmodule HalC2.FlowsPropTest do
           do: {:too_soon, run, t - prev}
 
     over ++ soon
+  end
+
+  defmodule AgentEffectsStub do
+    use GenServer
+
+    def start_link(_),
+      do: GenServer.start_link(__MODULE__, nil, name: HalC2.Orchestration.Effects)
+
+    def child_spec(arg), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [arg]}}
+
+    @impl true
+    def init(nil), do: {:ok, nil}
+
+    @impl true
+    def handle_call(_req, _from, state), do: {:reply, :ok, state}
+  end
+
+  property "a run waiting on an agent holds no flow frames and goes on once without duplicating work",
+    numtests: HalC2.Prop.numtests(20) do
+    forall steps <-
+             resize(
+               8,
+               list(
+                 frequency([
+                   {4, :reload},
+                   {3, :note},
+                   {2, :noop},
+                   {1, :cancel},
+                   {1, :restart},
+                   {1, :crash},
+                   {1, :kill},
+                   {2, {:finish, oneof(~w(completed failed))}}
+                 ])
+               )
+             ) do
+      steps = at_most(steps, :restart, 2)
+
+      trap_exit do
+        home = start_agent()
+        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_test_probe, self())
+
+        try do
+          HalC2.Prop.explain(fn -> agent_case(steps, home) end, fn -> flow_report(steps) end)
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  defp start_agent do
+    home = HalC2.Prop.scratch_home("flows-agent")
+    work = Path.join(home, "work")
+    File.mkdir_p!(work)
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Streams,
+      HalC2.Shell,
+      AgentEffectsStub,
+      HalC2.Flows.Supervisor
+    ])
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p",
+        "title" => "Prop",
+        "workspaceRoot" => work
+      })
+
+    home
+  end
+
+  defp agent_case(steps, home) do
+    {flow, run_id, thread_id} = agent_run()
+
+    {outcome, broke} =
+      Enum.reduce(steps, {nil, []}, fn step, {outcome, broke} ->
+        {outcome, more} = agent_step(step, outcome, flow, run_id, thread_id)
+        step_done(step, outcome)
+        {outcome, broke ++ Enum.map(more, &{step, &1})}
+      end)
+
+    # If the agent thread is still running at the end of the trace, complete it now.
+    {outcome, broke} =
+      case outcome do
+        nil ->
+          {outcome, more} = agent_step({:finish, "completed"}, nil, flow, run_id, thread_id)
+          {outcome, broke ++ more}
+
+        _ ->
+          {outcome, broke}
+      end
+
+    ran = ran()
+    run = receipt(flow.id, run_id)
+
+    threads =
+      home
+      |> Path.join("hal-c2.sqlite")
+      |> HalC2.Store.list_streams()
+      |> Enum.count(&(&1.kind == "thread"))
+
+    {expected_status, expected_ran} =
+      case outcome do
+        "completed" -> {"completed", [{"after", "agent done"}]}
+        "failed" -> {"failed", []}
+        :cut_off -> {"failed", []}
+        :cancelled -> {"cancelled", []}
+      end
+
+    broke =
+      broke ++
+        if(threads == 1, do: [], else: [{:duplicate_threads, threads}]) ++
+        if(outcome == :cut_off or run["nodes"][flow.agent]["threadId"] == thread_id,
+          do: [],
+          else: [{:thread_changed, run["nodes"][flow.agent]["threadId"], thread_id}]
+        ) ++
+        if(run["status"] == expected_status, do: [], else: [{:run_status, run["status"]}]) ++
+        if(ran == expected_ran, do: [], else: [{:ran, ran, expected_ran}])
+
+    report = broke != [] && flow_report(steps)
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{broke: broke, report: report}, limit: :infinity))
+    |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+  end
+
+  defp agent_run do
+    {:ok, %{"id" => flow_id}} = Flows.create("ParkedAgent")
+    Process.put({__MODULE__, :flow}, flow_id)
+
+    {:ok, trigger} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "trigger.manual",
+        "position" => %{"x" => 0, "y" => 0},
+        "config" => %{}
+      })
+
+    {:ok, prompt} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "text.template",
+        "position" => %{"x" => 0, "y" => 1},
+        "config" => %{"template" => "{{prompt}}"}
+      })
+
+    {:ok, agent} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "agent.run",
+        "position" => %{"x" => 0, "y" => 2},
+        "config" => %{"projectId" => "p"}
+      })
+
+    {:ok, probe} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "prop.probe",
+        "position" => %{"x" => 0, "y" => 3},
+        "config" => %{"branch" => "after"}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger["id"], "port" => "event"},
+        "to" => %{"nodeId" => prompt["id"], "port" => "variables"}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => prompt["id"], "port" => "text"},
+        "to" => %{"nodeId" => agent["id"], "port" => "prompt"}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => agent["id"], "port" => "text"},
+        "to" => %{"nodeId" => probe["id"], "port" => "value"}
+      })
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    {:ok, %{"runId" => run_id}} =
+      Flows.run_now(%{"flowId" => flow_id, "inputs" => %{"prompt" => "go"}})
+
+    true =
+      await_receipt(flow_id, run_id, fn run ->
+        entry = run["nodes"][agent["id"]]
+        entry["status"] == "waiting" and is_binary(entry["threadId"])
+      end)
+
+    thread_id = receipt(flow_id, run_id)["nodes"][agent["id"]]["threadId"]
+    {%{id: flow_id, agent: agent["id"]}, run_id, thread_id}
+  end
+
+  defp agent_step(:reload, nil, flow, run_id, _thread_id) do
+    {nil, agent_waiting(flow, run_id) ++ reload_and_purge()}
+  end
+
+  defp agent_step(:reload, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step(:note, nil, flow, run_id, thread_id) do
+    id = "msg-#{System.unique_integer([:positive])}"
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+
+    {:ok, _} =
+      Streams.commit(thread_id, :thread, [
+        {"message", id,
+         %{
+           "s" => %{
+             "id" => id,
+             "role" => "assistant",
+             "text" => "still working",
+             "streaming" => true,
+             "createdAt" => now,
+             "updatedAt" => now
+           }
+         }}
+      ])
+
+    {nil, agent_waiting(flow, run_id)}
+  end
+
+  defp agent_step(:note, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step(:noop, nil, flow, run_id, _thread_id) do
+    case Registry.lookup(Flows.Registry, {:run, flow.id, run_id}) do
+      [{pid, _}] -> send(pid, {:hal_c2_stream, "noop", %{}})
+      [] -> :ok
+    end
+
+    {nil, agent_waiting(flow, run_id)}
+  end
+
+  defp agent_step(:noop, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step(:restart, nil, flow, run_id, _thread_id) do
+    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+    ok? = await_receipt(flow.id, run_id, &(&1["status"] == "failed"))
+    {:cut_off, if(ok?, do: [], else: [:not_cut_off])}
+  end
+
+  defp agent_step(:restart, outcome, _flow, _run_id, _thread_id) do
+    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+    {outcome, []}
+  end
+
+  defp agent_step(:crash, nil, flow, run_id, _thread_id) do
+    case live(flow.id) do
+      nil ->
+        {:cut_off, [:no_live]}
+
+      live ->
+        refs = monitor_live(live)
+        catch_exit(GenServer.call(live, :no_such_call))
+        downs = Enum.flat_map(refs, &await_down/1)
+        Live.ensure(flow.id)
+        ok? = await_receipt(flow.id, run_id, &(&1["status"] == "failed"))
+        {:cut_off, downs ++ if(ok?, do: [], else: [:not_cut_off])}
+    end
+  end
+
+  defp agent_step(:crash, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step(:kill, nil, flow, run_id, _thread_id) do
+    case live(flow.id) do
+      nil ->
+        {:cut_off, [:no_live]}
+
+      live ->
+        refs = monitor_live(live)
+        Process.exit(live, :kill)
+        downs = Enum.flat_map(refs, &await_down/1)
+        Live.ensure(flow.id)
+        ok? = await_receipt(flow.id, run_id, &(&1["status"] == "failed"))
+        {:cut_off, downs ++ if(ok?, do: [], else: [:not_cut_off])}
+    end
+  end
+
+  defp agent_step(:kill, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step(:cancel, nil, flow, run_id, _thread_id) do
+    case Flows.cancel_run(%{"flowId" => flow.id, "runId" => run_id}) do
+      {:ok, _} ->
+        ok? = await_receipt(flow.id, run_id, &(&1["status"] == "cancelled"))
+        {:cancelled, if(ok?, do: [], else: [:not_cancelled])}
+
+      other ->
+        {nil, [{:cancel, other}]}
+    end
+  end
+
+  defp agent_step(:cancel, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_step({:finish, status}, nil, flow, run_id, thread_id) do
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+    [thread_run | _] = HalC2.StreamState.list(Streams.state(thread_id), "run")
+
+    changes =
+      if status == "completed" do
+        msg_id = "msg-final-#{System.unique_integer([:positive])}"
+
+        [
+          {"message", msg_id,
+           %{
+             "s" => %{
+               "id" => msg_id,
+               "role" => "assistant",
+               "text" => "agent done",
+               "streaming" => false,
+               "runId" => thread_run["id"],
+               "createdAt" => now,
+               "updatedAt" => now
+             }
+           }},
+          {"run", thread_run["id"],
+           %{"s" => Map.merge(thread_run, %{"status" => "completed", "updatedAt" => now})}}
+        ]
+      else
+        [
+          {"run", thread_run["id"],
+           %{
+             "s" =>
+               Map.merge(thread_run, %{
+                 "status" => "failed",
+                 "error" => "boom",
+                 "updatedAt" => now
+               })
+           }}
+        ]
+      end
+
+    {:ok, _} = Streams.commit(thread_id, :thread, changes)
+    ok? = await_receipt(flow.id, run_id, &(&1["status"] == status))
+    {status, if(ok?, do: [], else: [{:did_not_finish, status}])}
+  end
+
+  defp agent_step({:finish, _}, outcome, _flow, _run_id, _thread_id), do: {outcome, []}
+
+  defp agent_waiting(flow, run_id) do
+    ok? =
+      await_receipt(flow.id, run_id, fn run ->
+        run["nodes"][flow.agent]["status"] == "waiting" and run["status"] == "waiting"
+      end)
+
+    parked? =
+      case Registry.lookup(Flows.Registry, {:run, flow.id, run_id}) do
+        [{pid, _}] -> await_hibernated(pid)
+        [] -> false
+      end
+
+    if(ok?, do: [], else: [:not_agent_waiting]) ++
+      if(parked?, do: [], else: [:not_hibernated]) ++
+      holds_nothing()
+  end
+
+  defp await_hibernated(pid, deadline \\ System.monotonic_time(:millisecond) + @wait) do
+    case Process.info(pid, :current_function) do
+      {:current_function, {:erlang, :hibernate, 3}} ->
+        true
+
+      _ ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          false
+        else
+          Process.sleep(5)
+          await_hibernated(pid, deadline)
+        end
+    end
   end
 
   defp start do
