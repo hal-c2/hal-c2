@@ -4285,16 +4285,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   # What a sandboxed review spends counts against its budget (#1412): each native
   # thread's running total, under that thread, so the main thread's and each
   # subagent's add up. It counts whichever turn Codex tells it in, also once its
-  # turn ended, so nothing a notification is dropped for below hides it.
+  # turn ended, so nothing a notification is dropped for below hides it. An
+  # AgentSandbox review's lease outlives the turn too (a finished turn can leave its
+  # subagents running), so its count goes by the lease alone: `ReviewSandbox.spent/3`
+  # does nothing for a thread without one.
   defp spent(state, params) do
-    with true <-
-           Map.get(state, :sandboxed) ||
-             match?(%{sandbox: true}, state.turn) ||
-             match?(%{review_sandbox: true}, state.turn),
-         %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
+    with %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
            params["tokenUsage"] do
       key = params["threadId"] || "main"
-      HalC2.OpenShell.Review.spent(state.thread_id, key, total)
+
+      if Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn),
+        do: HalC2.OpenShell.Review.spent(state.thread_id, key, total)
+
       HalC2.ReviewSandbox.spent(state.thread_id, key, total)
     else
       _ -> :ok

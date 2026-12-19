@@ -6013,39 +6013,41 @@ defmodule HalC2.CodeReviewTest do
 
     test "untrusted pull requests run in HAL-C2's built-in OS sandbox without OpenShell",
          context do
-      if HalC2.ReviewSandbox.ready?("os") do
-        Application.put_env(:hal_c2, :review_sandbox_proxy, %{
-          base: "http://127.0.0.1:8317",
-          key: "cliproxyapi-key"
-        })
+      # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+      # runs them, and the namespace probe runs `true`.
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
 
-        on_exit(fn -> Application.delete_env(:hal_c2, :review_sandbox_proxy) end)
-        rules!(context, head: 1, association: "NONE")
-        save_settings(%{"sandbox" => "os"})
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
 
-        # OpenShell is NOT installed / started in this test.
-        refute HalC2.OpenShell.Review.ready?()
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => "os"})
 
-        start_untrusted()
-        assert %{"status" => "running", "threadId" => thread_id} = review()
-        assert is_binary(thread_id)
+      # OpenShell is NOT installed / started in this test.
+      refute HalC2.OpenShell.Review.ready?()
 
-        # Wait for the background start task to open the sandbox and launch the thread.
-        :ok = HalC2.Streams.watch(thread_id, self())
-        await_state(thread_id, fn s -> HalC2.StreamState.get(s, "thread")[thread_id] != nil end)
-        HalC2.Streams.Server.unsubscribe(thread_id, self())
+      start_untrusted()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      assert is_binary(thread_id)
 
-        # Thread is marked for built-in AgentSandbox ("agent"), with a live ReviewSandbox lease.
-        t = thread(thread_id)
-        assert t["plugin"]["sandboxed"] == true
-        assert t["plugin"]["sandboxBackend"] == "agent"
-        assert %{tier: "os", driver: "codex"} = HalC2.ReviewSandbox.binding(thread_id)
+      # Wait for the background start task to open the sandbox and launch the thread.
+      :ok = HalC2.Streams.watch(thread_id, self())
+      await_state(thread_id, fn s -> HalC2.StreamState.get(s, "thread")[thread_id] != nil end)
+      HalC2.Streams.Server.unsubscribe(thread_id, self())
 
-        # Stopping the review closes the ReviewSandbox lease cleanly.
-        {:ok, _} = call("stop", %{"key" => @key})
-        settle()
-        assert HalC2.ReviewSandbox.binding(thread_id) == nil
-      end
+      # Thread is marked for built-in AgentSandbox ("agent"), with a live ReviewSandbox lease.
+      t = thread(thread_id)
+      assert t["plugin"]["sandboxed"] == true
+      assert t["plugin"]["sandboxBackend"] == "agent"
+      assert %{tier: "os", driver: "codex"} = HalC2.ReviewSandbox.binding(thread_id)
+
+      # Stopping the review closes the ReviewSandbox lease cleanly.
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      assert HalC2.ReviewSandbox.binding(thread_id) == nil
     end
   end
 

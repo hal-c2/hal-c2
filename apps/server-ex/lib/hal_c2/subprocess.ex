@@ -82,8 +82,13 @@ defmodule HalC2.Subprocess do
   def start(cmd, opts \\ []) do
     {durable, opts} = Keyword.pop(opts, :durable)
     {contain, opts} = Keyword.pop(opts, :contain)
-    {cmd, opts} = contained(cmd, opts, if(opts[:sandbox], do: nil, else: contain))
+    contain = if opts[:sandbox], do: nil, else: contain
 
+    with {:ok, cmd, opts} <- contained(cmd, opts, contain),
+         do: start(cmd, opts, durable, contain)
+  end
+
+  defp start(cmd, opts, durable, contain) do
     cond do
       # In a sandbox the program gets only the sandbox's environment and directory,
       # never `:env` or `:cd` (`HalC2.Subprocess.Sandboxed`).
@@ -167,7 +172,14 @@ defmodule HalC2.Subprocess do
     end
   end
 
-  defp contained(cmd, opts, nil), do: {cmd, opts}
+  defp contained(cmd, opts, nil), do: {:ok, cmd, opts}
+
+  # A review's sandbox closes with its lease (`HalC2.ReviewSandbox`): a program launched
+  # after that would open its egress listener again, so it is refused instead.
+  defp contained(cmd, opts, %{review: true} = spec) do
+    with {:ok, endpoint} <- HalC2.AgentSandbox.Proxy.listen_review(spec.hosts, spec.thread_id),
+         do: contained_in(cmd, opts, %{spec | endpoint: endpoint})
+  end
 
   # The proxy listener the program goes out through stays open while the process that
   # starts it lives (`HalC2.AgentSandbox.Proxy.listen/2`), opened again if it had closed
@@ -180,6 +192,10 @@ defmodule HalC2.Subprocess do
         {:error, _} -> spec
       end
 
+    contained_in(cmd, opts, spec)
+  end
+
+  defp contained_in(cmd, opts, spec) do
     env = HalC2.AgentSandbox.env(Enum.to_list(opts[:env] || []), spec)
 
     cmd = fn dir ->
@@ -189,7 +205,7 @@ defmodule HalC2.Subprocess do
       spec.driver.wrap(if(is_function(cmd, 1), do: cmd.(dir), else: cmd), env, spec)
     end
 
-    {cmd, Keyword.put(opts, :env, env)}
+    {:ok, cmd, Keyword.put(opts, :env, env)}
   end
 
   defp start_durable(thread_id, cmd, opts) do

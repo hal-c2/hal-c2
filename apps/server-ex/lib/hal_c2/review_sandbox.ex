@@ -175,6 +175,7 @@ defmodule HalC2.ReviewSandbox do
   @doc "Human-readable sentence for why a review sandbox ended."
   def ended_text("time"), do: "The review reached its sandbox time limit."
   def ended_text("tokens"), do: "The review reached its sandbox token budget."
+  def ended_text("restart"), do: "The review's sandbox closed when its lease was lost."
   def ended_text(_other), do: "The review's sandbox is gone."
 
   @doc """
@@ -330,13 +331,14 @@ defmodule HalC2.ReviewSandbox do
   def for_turn(_turn), do: {:error, "The review's sandbox is gone. Run the review again."}
 
   @doc """
-  Records cumulative tokens spent by `thread_id` under `key` (e.g. session or subagent id).
-  If the sum exceeds the sandbox's `sandboxTokens` budget, closes the sandbox with `"tokens"`.
-  No-op for threads without an active AgentSandbox review binding.
+  Records the tokens `thread_id` has spent under `key` (a session, subagent or result),
+  replacing that key's last count, zero included, as `HalC2.OpenShell.Review.spent/3`
+  does. If the keys' sum exceeds the sandbox's `sandboxTokens` budget, closes the
+  sandbox with `"tokens"`. No-op for threads without an active AgentSandbox review binding.
   """
   @spec spent(String.t(), term, number) :: :ok
   def spent(thread_id, key, count)
-      when is_binary(thread_id) and is_number(count) and count > 0 do
+      when is_binary(thread_id) and is_number(count) and count >= 0 do
     case binding(thread_id) do
       %{tokens: limit} when limit > 0 ->
         if server = Process.whereis(__MODULE__) do
@@ -351,6 +353,20 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def spent(_thread_id, _key, _count), do: :ok
+
+  @doc """
+  The count `spent/3` takes from a runtime that reports how full its context is
+  (`used`), not a running total: a compaction lowers `used`, so each fall starts a new
+  run on top of the peak before it. `run` is what the last call returned (nil at first);
+  returns `{count, run}`. The count never falls, and is at least every context filled.
+  """
+  @spec running_count({non_neg_integer, non_neg_integer} | nil, non_neg_integer) ::
+          {non_neg_integer, {non_neg_integer, non_neg_integer}}
+  def running_count(run, used) do
+    {base, last} = run || {0, 0}
+    base = if used < last, do: base + last, else: base
+    {base + used, {base, used}}
+  end
 
   @doc """
   Closes the review sandbox of `thread_id`, immediately revoking its gateway
@@ -586,7 +602,7 @@ defmodule HalC2.ReviewSandbox do
     case get_in(HalC2.Settings.settings(), ["providerInstances", instance]) do
       %{} = config ->
         if String.starts_with?(instance, "plugin_cliproxyapi_") do
-          extract_proxy_from_instance(config)
+          extract_proxy_from_instance(instance, config)
         end
 
       _ ->
@@ -600,9 +616,9 @@ defmodule HalC2.ReviewSandbox do
     instances = get_in(HalC2.Settings.settings(), ["providerInstances"]) || %{}
 
     Enum.find_value(instances, fn
-      {"plugin_cliproxyapi_" <> _, %{} = config} ->
+      {"plugin_cliproxyapi_" <> _ = id, %{} = config} ->
         if Map.get(config, "enabled", true) != false,
-          do: extract_proxy_from_instance(config),
+          do: extract_proxy_from_instance(id, config),
           else: nil
 
       _ ->
@@ -610,13 +626,20 @@ defmodule HalC2.ReviewSandbox do
     end)
   end
 
-  defp extract_proxy_from_instance(config) when is_map(config) do
-    env = Map.get(config, "env") || %{}
-    args = List.wrap(Map.get(config, "launchArgs"))
+  # A standalone instance keeps its variables in `environment` (secrets resolved by
+  # `HalC2.Settings.instance_env/1`, as its runtime launches with) and Codex's proxy in
+  # its `config.launchArgs` string.
+  defp extract_proxy_from_instance(id, config) when is_map(config) do
+    env = HalC2.Settings.instance_env(id)
+    args = launch_args_list(get_in(config, ["config", "launchArgs"]))
     base = base_from_env(env) || base_from_launch_args(args)
     key = key_from_env(env)
     if is_binary(base) and is_binary(key), do: %{base: base, key: key}, else: nil
   end
+
+  defp launch_args_list(args) when is_binary(args), do: OptionParser.split(args)
+  defp launch_args_list(args) when is_list(args), do: args
+  defp launch_args_list(_), do: []
 
   defp base_from_env(env) when is_map(env) do
     ~w(ANTHROPIC_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_BASE_URL OPENAI_BASE_URL KIMI_BASE_URL XAI_BASE_URL)
@@ -766,7 +789,31 @@ defmodule HalC2.ReviewSandbox do
       :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
     end
 
-    {:ok, %{timers: %{}, spent: %{}}}
+    {:ok, %{timers: %{}, spent: %{}}, {:continue, :reclaim}}
+  end
+
+  # A binding, its deadline timer and its spend live in this process, so a restart of it
+  # (or of the MC) loses them while the review may still run. Each open lease leaves a
+  # file the sandbox cannot see (`lease_path/1`); the leases found here were lost, and
+  # their reviews are stopped, latched closed with "restart", and cleaned up.
+  @impl true
+  def handle_continue(:reclaim, state) do
+    for lease <- Path.wildcard(Path.join(leases_dir(), "*.json")) do
+      with {:ok, body} <- File.read(lease),
+           {:ok, %{"thread" => thread_id} = record} when is_binary(thread_id) <-
+             JSON.decode(body) do
+        owner = record["owner"]
+        if is_binary(owner), do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
+        :ets.insert(@table, {{:closed, thread_id}, true})
+        :ets.insert_new(@table, {{:ended, thread_id}, "restart"})
+        stop_review(thread_id, owner, "restart", record["home"])
+        Process.send_after(self(), {:forget, thread_id}, @forget_ms)
+      else
+        _ -> File.rm(lease)
+      end
+    end
+
+    {:noreply, state}
   end
 
   @impl true
@@ -817,6 +864,7 @@ defmodule HalC2.ReviewSandbox do
              }}
           )
 
+          write_lease(thread_id, owner, binding.review_home)
           state = cancel_timer(state, thread_id)
           ref = Process.send_after(self(), {:expire, thread_id}, timeout_ms)
           state = %{state | timers: Map.put(state.timers, thread_id, ref)}
@@ -843,11 +891,11 @@ defmodule HalC2.ReviewSandbox do
     case binding(thread_id) do
       %{tokens: limit, owner: owner} when limit > 0 ->
         prev = Map.get(state.spent, thread_id, %{})
-        next = Map.update(prev, key, count, &max(&1, count))
+        next = Map.put(prev, key, count)
         total = next |> Map.values() |> Enum.sum()
         state = %{state | spent: Map.put(state.spent, thread_id, next)}
 
-        if total >= limit do
+        if total > limit do
           {:noreply, do_close(state, thread_id, "tokens", owner)}
         else
           {:noreply, state}
@@ -903,28 +951,49 @@ defmodule HalC2.ReviewSandbox do
     effective_owner = owner || (is_map(prev) && prev.owner) || opener(thread_id)
     review_home = if is_map(prev), do: Map.get(prev, :review_home), else: nil
 
-    # Stop active turns and ALL subprocesses (durable + non-durable) asynchronously
-    # so ReviewSandbox never deadlocks with Orchestration, then wipe review_home.
-    if prev != nil do
-      Task.start(fn ->
-        try do
-          if is_binary(effective_owner) and reason in ~w(time tokens) do
-            _ = HalC2.Orchestration.stop_plugin_thread(thread_id, effective_owner)
-          end
-
-          _ = HalC2.Subprocess.kill_thread(thread_id)
-        rescue
-          _ -> :ok
-        catch
-          _, _ -> :ok
-        after
-          cleanup_review_home(review_home)
-        end
-      end)
-    end
+    if prev != nil, do: stop_review(thread_id, effective_owner, reason, review_home)
 
     Process.send_after(self(), {:forget, thread_id}, @forget_ms)
     state
+  end
+
+  # Stops the review's active turn (on a limit or a lost lease) and ALL its subprocesses
+  # (durable + non-durable) asynchronously, so ReviewSandbox never deadlocks with
+  # Orchestration, then wipes review_home. Its lease file goes last: an MC that goes
+  # down before this ends finds the lease on boot and stops the review again.
+  defp stop_review(thread_id, owner, reason, review_home) do
+    Task.start(fn ->
+      try do
+        if is_binary(owner) and reason in ~w(time tokens restart) do
+          _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
+        end
+
+        _ = Proxy.close_thread(thread_id)
+        _ = HalC2.Subprocess.kill_thread(thread_id)
+      rescue
+        _ -> :ok
+      catch
+        _, _ -> :ok
+      after
+        cleanup_review_home(review_home)
+        File.rm(lease_path(thread_id))
+      end
+    end)
+  end
+
+  defp leases_dir, do: Path.join(HalC2.Paths.cache_dir(), "review-leases")
+
+  defp lease_path(thread_id),
+    do: Path.join(leases_dir(), Base.url_encode64(thread_id, padding: false) <> ".json")
+
+  # The lease's record for `handle_continue(:reclaim, _)`, outside review_home so the
+  # agent in the sandbox cannot rewrite it.
+  defp write_lease(thread_id, owner, review_home) do
+    mkdir_private(leases_dir())
+    path = lease_path(thread_id)
+    _ = File.write(path, JSON.encode!(%{thread: thread_id, owner: owner, home: review_home}))
+    _ = File.chmod(path, 0o600)
+    :ok
   end
 
   defp check_owner(_thread_id, nil), do: :ok

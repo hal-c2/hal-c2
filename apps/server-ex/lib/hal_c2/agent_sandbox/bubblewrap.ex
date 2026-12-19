@@ -86,6 +86,9 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
           AgentSandbox.provider_dirs_for(spec, lookup) ++ List.wrap(ssh.agent)
       )
 
+    # A review hides the MC's own folders outside the home folder as it hides the home.
+    hidden = if Map.get(spec, :review, false), do: Paths.hidden_for_review(), else: []
+
     # The rest of the system is already shown read-only, and binding over a path there
     # that is a symlink (`/bin` on a merged-usr system) fails.
     ro =
@@ -95,7 +98,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       |> Enum.uniq()
       |> Enum.reject(&(&1 in rw))
       |> Enum.filter(fn path ->
-        Enum.any?([home, "/tmp", "/run"], &AgentSandbox.within?(path, &1))
+        Enum.any?([home, "/tmp", "/run" | hidden], &AgentSandbox.within?(path, &1))
       end)
 
     mounts =
@@ -111,6 +114,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       ~w(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run) ++
       Enum.flat_map(@run_shown, &["--ro-bind-try", &1, &1]) ++
       ["--tmpfs", home] ++
+      Enum.flat_map(hidden, &["--tmpfs", &1]) ++
       Enum.flat_map(mounts, fn {flag, where, _shows} -> [flag, where, where] end) ++
       Enum.flat_map(protected(spec.protected, mounts, home), &["--ro-bind-try", &1, &1]) ++
       egress(spec.endpoint) ++

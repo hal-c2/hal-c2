@@ -2,6 +2,7 @@
 #   plugins/code-review/plugin.json (settings, permissions, pages, thread kinds)
 #   apps/server-ex/lib/hal_c2/provider_usage_limits.ex (an instance's account changing ends a usage-limit pause)
 #   apps/server-ex/lib/hal_c2/open_shell/review.ex, broker.ex (review sandboxes, their lease and the report broker)
+#   apps/server-ex/lib/hal_c2/review_sandbox.ex, review_sandbox/gateway.ex (reviews in the built-in sandbox, through CLIProxyAPI)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
@@ -1166,6 +1167,51 @@ Feature: Agent code review
       And a review sandbox within its time is left on the gateway from before
       When the MC starts again
       Then that sandbox and its provider are deleted
+
+    # The built-in sandbox (Bubblewrap, Seatbelt or the microVM) instead of OpenShell, when
+    # the plugin's sandbox backend is "agent". Every provider reaches its model only
+    # through the MC's per-review CLIProxyAPI gateway on loopback. The MC carries these
+    # (test/hal_c2/review_sandbox_test.exs, prop/hal_c2/review_sandbox_prop_test.exs,
+    # proof/hal_c2/agent_review_lease_proof_test.exs); their steps are not written yet.
+    @mc @backlog-mc
+    Scenario Outline: A review in the built-in sandbox reaches its model through CLIProxyAPI alone
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And "code-review" reviews with <agent> through the CLIProxyAPI plugin
+      When #12 is reviewed
+      Then its agent runs with a home of its own and none of this machine's agent settings or credentials
+      And its model requests go through the MC's gateway for that review to CLIProxyAPI
+      And it reaches no other host
+
+      Examples:
+        | agent  |
+        | Claude |
+        | Codex  |
+        | Gemini |
+
+    @mc @backlog-mc
+    Scenario: A review in the built-in sandbox past its token budget is stopped
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And sandboxed reviews may use 500 tokens
+      And the sandboxed agent uses 1000 tokens without reporting
+      When #12 is reviewed
+      Then the review of #12 is failed saying it used up its token budget
+      And its gateway token no longer reaches CLIProxyAPI
+      And its agent's programs are stopped
+
+    @mc @backlog-mc
+    Scenario: A program a closed built-in sandboxed review starts gets no way out
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And the review of #12 reached its time limit
+      When its agent starts another program
+      Then the program is refused saying the review reached its sandbox time limit
+
+    @mc @backlog-mc
+    Scenario: A built-in sandboxed review the MC lost track of is stopped
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #12 is being reviewed in the built-in sandbox
+      When the MC starts again
+      Then the review of #12 is stopped saying its sandbox closed when its lease was lost
+      And its agent's programs are stopped
 
     @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A sandboxed review says so, and offers to stop it

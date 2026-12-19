@@ -65,6 +65,34 @@ defmodule HalC2.AgentSandbox.Paths do
     |> Enum.uniq()
   end
 
+  @doc """
+  The MC's own folders (config, data with its attachments, state, cache) that lie
+  outside the home folder, as an OS-service install keeps them. A sandbox hides the
+  whole home folder already; a review sandbox hides these too, and binds back only
+  what the spec names inside them (the checkout, its git folders, the review home).
+  """
+  @spec hidden_for_review() :: [String.t()]
+  def hidden_for_review do
+    home = HalC2.Paths.user_home()
+
+    dirs =
+      [
+        HalC2.Paths.config_dir(),
+        HalC2.Paths.data_dir(),
+        HalC2.Attachments.dir(),
+        HalC2.Paths.state_dir(),
+        HalC2.Paths.cache_dir()
+      ]
+      |> Enum.map(&Path.expand/1)
+      |> Enum.reject(&HalC2.AgentSandbox.within?(&1, home))
+      |> Enum.filter(&File.dir?/1)
+      |> Enum.uniq()
+
+    Enum.reject(dirs, fn dir ->
+      Enum.any?(dirs, &(&1 != dir and HalC2.AgentSandbox.within?(dir, &1)))
+    end)
+  end
+
   # The repository an MC run from a checkout lives in, which holds the sidecars some
   # providers start from (Cursor's `packages/cursor-acp`).
   defp checkout_root do

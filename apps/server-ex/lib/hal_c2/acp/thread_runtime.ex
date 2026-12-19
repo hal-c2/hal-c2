@@ -243,6 +243,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        trusted: nil,
        capabilities: %{},
        session_id: nil,
+       # Each session's `{base, last}` context counts for a review's budget (`review_spent/2`).
+       review_spent: %{},
        model: nil,
        model_method: "session/set_config_option",
        # The models the session advertises, through configOptions or models.
@@ -2858,7 +2860,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # How full the session's context is, for the context meter.
   defp update(%{"sessionUpdate" => "usage_update", "used" => used} = u, state)
        when is_integer(used) do
-    HalC2.ReviewSandbox.spent(state.thread_id, state.session_id || "main", used)
+    state = review_spent(state, used)
 
     usage =
       if is_integer(u["size"]) and u["size"] > 0,
@@ -2988,6 +2990,14 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp update(_update, state), do: state
+
+  # What a review sandbox's budget counts for this session (`HalC2.ReviewSandbox.running_count/2`).
+  defp review_spent(state, used) do
+    key = state.session_id || "main"
+    {count, run} = HalC2.ReviewSandbox.running_count(Map.get(state.review_spent, key), used)
+    HalC2.ReviewSandbox.spent(state.thread_id, key, count)
+    %{state | review_spent: Map.put(state.review_spent, key, run)}
+  end
 
   defp terminal_bytes(data) when is_binary(data) do
     case Base.decode64(data) do

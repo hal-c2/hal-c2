@@ -116,24 +116,36 @@ defmodule HalC2.ReviewSandboxTest do
       assert sanitized["GITHUB_TOKEN"] in [nil, ""]
       assert sanitized["FORGEJO_TOKEN"] in [nil, ""]
       assert sanitized["GITLAB_TOKEN"] in [nil, ""]
-      refute Map.has_key?(sanitized, "GIT_SSH_COMMAND")
+      assert sanitized["GIT_SSH_COMMAND"] in [nil, ""]
       assert sanitized["GIT_CONFIG_NOSYSTEM"] == "1"
       assert sanitized["GIT_CONFIG_GLOBAL"] == "/dev/null"
       assert sanitized["GIT_TERMINAL_PROMPT"] == "0"
 
-      # Bubblewrap argv omits SSH, unsets forge/SSH env vars, and bridges extra loopback port.
-      if ReviewSandbox.ready?("os") and match?({:unix, :linux}, :os.type()) do
-        argv = Bubblewrap.wrap(["antigravity"], Enum.to_list(base_env), spec)
-        assert "--unsetenv" in argv
-        assert "GITHUB_TOKEN" in argv
-        assert "GH_TOKEN" in argv
-        assert "SSH_AUTH_SOCK" in argv
-        refute "/tmp/agent.sock" in argv
+      # Bubblewrap argv omits SSH, unsets forge/SSH env vars, hides the MC's folders and
+      # bridges the extra loopback port. `arguments/4` is the argv without the program, so
+      # this holds on a machine without bubblewrap or socat too.
+      argv = Bubblewrap.arguments(["antigravity"], Enum.to_list(base_env), spec)
 
-        joined_argv = Enum.join(argv, " ")
-        assert joined_argv =~ "8317"
-        assert joined_argv =~ Integer.to_string(spec.mc_port)
-      end
+      unset =
+        argv |> Enum.chunk_every(2, 1, :discard) |> Enum.filter(&match?(["--unsetenv", _], &1))
+
+      unset = MapSet.new(unset, fn [_, name] -> name end)
+
+      for name <-
+            ~w(GITHUB_TOKEN GH_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID GIT_SSH_COMMAND GIT_ASKPASS),
+          do: assert(name in unset, "#{name} must be unset in the review sandbox")
+
+      refute "/tmp/agent.sock" in argv
+
+      tmpfs = argv |> Enum.chunk_every(2, 1, :discard) |> Enum.filter(&match?(["--tmpfs", _], &1))
+      tmpfs = MapSet.new(tmpfs, fn [_, dir] -> dir end)
+
+      for dir <- Paths.hidden_for_review(),
+          do: assert(dir in tmpfs, "#{dir} must be hidden in the review sandbox")
+
+      joined_argv = Enum.join(argv, " ")
+      assert joined_argv =~ "8317"
+      assert joined_argv =~ Integer.to_string(spec.mc_port)
 
       # Seatbelt profile omits SSH unix-socket rule and permits the extra loopback port.
       macos_spec = %{spec | endpoint: %{port: 49_123}}
@@ -142,6 +154,44 @@ defmodule HalC2.ReviewSandboxTest do
       assert profile =~ ~s[(remote ip "localhost:8317")]
       assert profile =~ ~s[(remote ip "localhost:#{spec.mc_port}")]
       assert profile =~ ~s[(remote ip "localhost:49123")]
+    end
+
+    test "a review hides the MC's folders that sit outside the home folder", %{
+      checkout: checkout,
+      tmp: tmp
+    } do
+      thread_id = "review-hidden-#{System.unique_integer([:positive])}"
+      on_exit(fn -> Proxy.close_thread(thread_id) end)
+
+      # A home folder apart from the MC's folders, as on a machine whose HAL-C2 home is
+      # elsewhere: the home's tmpfs no longer covers them.
+      prev_home = System.get_env("HOME")
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      System.put_env("HOME", home)
+
+      on_exit(fn ->
+        if prev_home, do: System.put_env("HOME", prev_home), else: System.delete_env("HOME")
+      end)
+
+      data = Path.expand(HalC2.Paths.data_dir())
+      File.mkdir_p!(data)
+      assert data in Paths.hidden_for_review()
+
+      assert {:ok, spec} =
+               AgentSandbox.review_spec(%{
+                 thread_id: thread_id,
+                 tier: "os",
+                 provider: "claudeAgent",
+                 workspace: checkout
+               })
+
+      argv = Bubblewrap.arguments(["claude"], [{"HOME", home}], spec)
+      assert ["--tmpfs", data] in Enum.chunk_every(argv, 2, 1, :discard)
+
+      # An agent sandbox that is not a review keeps today's mounts.
+      plain = Bubblewrap.arguments(["claude"], [{"HOME", home}], %{spec | review: false})
+      refute ["--tmpfs", data] in Enum.chunk_every(plain, 2, 1, :discard)
     end
 
     test "microvm reviews bridge loopback ports like the OS tier", %{
@@ -229,12 +279,39 @@ defmodule HalC2.ReviewSandboxTest do
 
   describe "ReviewSandbox lease lifecycle and fail-closed guarantees" do
     setup do
-      Application.put_env(:hal_c2, :review_sandbox_proxy, %{
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
         base: "http://127.0.0.1:8317",
         key: "cliproxyapi-key"
       })
 
-      on_exit(fn -> Application.delete_env(:hal_c2, :review_sandbox_proxy) end)
+      # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+      # runs them, and the namespace probe runs `true`.
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+      :ok
+    end
+
+    defp open_review(thread_id, checkout, clone, tokens) do
+      on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+      ReviewSandbox.open(%{
+        thread_id: thread_id,
+        owner: "code-review",
+        tier: "os",
+        instance: "antigravity",
+        checkout: checkout,
+        clone: clone,
+        minutes: 10,
+        tokens: tokens
+      })
+    end
+
+    defp lease_file(thread_id) do
+      Path.join([
+        HalC2.Paths.cache_dir(),
+        "review-leases",
+        Base.url_encode64(thread_id, padding: false) <> ".json"
+      ])
     end
 
     test "open/1 refuses when no CLIProxyAPI is running", %{checkout: checkout} do
@@ -267,59 +344,47 @@ defmodule HalC2.ReviewSandboxTest do
 
       assert msg =~ "sandbox is gone"
 
-      if ReviewSandbox.ready?("os") do
-        thread_id = "review-lease-#{System.unique_integer([:positive])}"
-        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+      thread_id = "review-lease-#{System.unique_integer([:positive])}"
 
-        assert {:ok, %{sandbox: "agent:os:" <> ^thread_id, deadline: deadline}} =
-                 ReviewSandbox.open(%{
-                   thread_id: thread_id,
-                   owner: "code-review",
-                   tier: "os",
-                   instance: "antigravity",
-                   checkout: checkout,
-                   clone: clone,
-                   minutes: 10,
-                   tokens: 1_000
-                 })
+      assert {:ok, %{sandbox: "agent:os:" <> ^thread_id, deadline: deadline}} =
+               open_review(thread_id, checkout, clone, 1_000)
 
-        assert is_integer(deadline)
-        assert ReviewSandbox.opener(thread_id) == "code-review"
+      assert is_integer(deadline)
+      assert ReviewSandbox.opener(thread_id) == "code-review"
 
-        assert {:ok, spec} =
-                 ReviewSandbox.for_turn(%{
-                   ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
-                 })
+      assert {:ok, spec} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+               })
 
-        assert spec.review == true
-        assert spec.provider == "antigravity"
-        assert Path.expand(clone) in spec.readable
-        refute Path.expand(clone) in spec.writable
+      assert spec.review == true
+      assert spec.provider == "antigravity"
+      assert Path.expand(clone) in spec.readable
+      refute Path.expand(clone) in spec.writable
 
-        # Mismatched provider driver fails closed.
-        assert {:error, mismatch} =
-                 ReviewSandbox.for_turn(%{
-                   ids: %{thread: thread_id, driver: "codex", instance: "codex"}
-                 })
+      # Mismatched provider driver fails closed.
+      assert {:error, mismatch} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "codex", instance: "codex"}
+               })
 
-        assert mismatch =~ "opened for Antigravity"
+      assert mismatch =~ "opened for Antigravity"
 
-        # Another plugin cannot close this plugin's sandbox.
-        assert {:error, _} = ReviewSandbox.close(thread_id, nil, "other-plugin")
+      # Another plugin cannot close this plugin's sandbox.
+      assert {:error, _} = ReviewSandbox.close(thread_id, nil, "other-plugin")
 
-        # Token budget enforcement closes the sandbox with reason "tokens".
-        assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
-        assert ReviewSandbox.ended_settled(thread_id) == nil
-        assert :ok = ReviewSandbox.spent(thread_id, "sub", 500)
-        assert ReviewSandbox.ended_settled(thread_id) == "tokens"
-        assert ReviewSandbox.ended_text("tokens") =~ "token budget"
+      # Token budget enforcement closes the sandbox with reason "tokens".
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+      assert :ok = ReviewSandbox.spent(thread_id, "sub", 500)
+      assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+      assert ReviewSandbox.ended_text("tokens") =~ "token budget"
 
-        # Once closed, for_turn fails closed.
-        assert {:error, _} =
-                 ReviewSandbox.for_turn(%{
-                   ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
-                 })
-      end
+      # Once closed, for_turn fails closed.
+      assert {:error, _} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+               })
     end
 
     test "closing a thread before open refuses a racing open", %{checkout: checkout, clone: clone} do
@@ -338,6 +403,130 @@ defmodule HalC2.ReviewSandboxTest do
                })
 
       assert msg =~ "stopped before its sandbox was made"
+    end
+
+    test "each count replaces its key's last one, zero included", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-spent-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+
+      # Runtimes send their running total: summing 600 and 900 would pass the budget.
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 900)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+
+      # A count of zero (a fresh session) is a count, not ignored.
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 0)
+      assert :ok = ReviewSandbox.spent(thread_id, "sub", 1_000)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 1)
+      assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+    end
+
+    test "a closed review's programs get no egress listener", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-late-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+
+      assert {:ok, spec} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+               })
+
+      assert {:ok, _endpoint} = Proxy.listen_review(spec.hosts, thread_id)
+      assert :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+
+      # The listen and the launch after it are refused: nothing opens the way out again.
+      assert {:error, message} = Proxy.listen_review(spec.hosts, thread_id)
+      assert message =~ "token budget"
+      assert {:error, ^message} = HalC2.Subprocess.start(["true"], contain: spec)
+    end
+
+    test "a lease the MC lost is stopped and latched closed when it starts again", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-reclaim-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      %{review_home: review_home} = ReviewSandbox.binding(thread_id)
+      assert File.exists?(lease_file(thread_id))
+
+      # The binding lives in the process: a restart loses it, the lease file does not.
+      stop_supervised!(ReviewSandbox)
+      start_supervised!(ReviewSandbox)
+
+      # `ended_settled/1` waits for the new process to have read the leases.
+      assert ReviewSandbox.ended_settled(thread_id) == "restart"
+      assert ReviewSandbox.binding(thread_id) == nil
+      assert ReviewSandbox.opener(thread_id) == "code-review"
+      assert {:error, message} = Proxy.listen_review([], thread_id)
+      assert message =~ "lease was lost"
+
+      assert {:error, _} =
+               ReviewSandbox.open(%{
+                 thread_id: thread_id,
+                 owner: "code-review",
+                 tier: "os",
+                 instance: "antigravity",
+                 checkout: checkout,
+                 clone: clone,
+                 minutes: 10
+               })
+
+      assert is_binary(review_home)
+    end
+  end
+
+  describe "running_count/2" do
+    test "a context that compaction lowers still counts what it filled before" do
+      counts =
+        [400, 900, 300, 700, 0, 50]
+        |> Enum.map_reduce(nil, &ReviewSandbox.running_count(&2, &1))
+        |> elem(0)
+
+      # 900 filled, then compacted to 300 and grown to 700, then a fresh context of 50.
+      assert counts == [400, 900, 1_200, 1_600, 1_600, 1_650]
+    end
+  end
+
+  describe "resolve_proxy/1" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      HalC2.Test.Env.put_app(:home, Path.join(dir, "mc"))
+      Application.delete_env(:hal_c2, :review_sandbox_proxy)
+      start_supervised!(HalC2.Settings)
+      :ok
+    end
+
+    test "reads a standalone instance's environment list and its launchArgs string" do
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{
+            "providerInstances" => %{
+              "plugin_cliproxyapi_codex" => %{
+                "driver" => "codex",
+                "config" => %{
+                  "launchArgs" =>
+                    "-c model_provider=cliproxyapi -c model_providers.cliproxyapi.base_url=http://127.0.0.1:8317/v1"
+                },
+                "environment" => [%{"name" => "OPENAI_API_KEY", "value" => "cpa-key"}]
+              }
+            }
+          },
+          0
+        )
+
+      assert {:ok, %{base: "http://127.0.0.1:8317", key: "cpa-key"}} =
+               ReviewSandbox.resolve_proxy("plugin_cliproxyapi_codex")
+
+      # Without naming it, the enabled standalone instance is still found.
+      assert {:ok, %{key: "cpa-key"}} = ReviewSandbox.resolve_proxy()
     end
   end
 

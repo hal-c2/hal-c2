@@ -67,6 +67,23 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   @doc """
+  `listen/2` for a review sandbox's program (`HalC2.ReviewSandbox`): refused once the
+  review's lease has closed. The lease is checked in this process, where `close_thread/1`
+  runs too, and a close deletes the binding before it closes the listeners, so a
+  listener is never opened after the close that should have taken it.
+  """
+  @spec listen_review([String.t()], String.t()) :: {:ok, endpoint} | {:error, String.t()}
+  def listen_review(hosts, thread_id) when is_binary(thread_id) do
+    GenServer.call(
+      __MODULE__,
+      {:listen_review, hosts |> Enum.uniq() |> Enum.sort(), thread_id}
+    )
+  catch
+    :exit, reason ->
+      {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
+  end
+
+  @doc """
   Immediately closes every egress listener owned by `thread_id` and deletes its folder.
   Used when a review sandbox closes (deadline, token budget, or report) so any running
   process loses outbound access at once.
@@ -215,7 +232,8 @@ defmodule HalC2.AgentSandbox.Proxy do
     used = in_use()
 
     # Listen again where the MC before this one did, for the agents that outlived it;
-    # a folder none of them uses goes.
+    # a folder none of them uses goes, and so does a review's whose lease is not open
+    # (none is, on boot: `HalC2.ReviewSandbox` stops the reviews it finds leases of).
     state =
       base
       |> Path.join("*")
@@ -230,6 +248,9 @@ defmodule HalC2.AgentSandbox.Proxy do
           end
 
         with true <- MapSet.member?(used, Path.basename(dir)),
+             true <-
+               not File.exists?(Path.join(dir, "review")) or
+                 HalC2.ReviewSandbox.binding(thread_id) != nil,
              {:ok, text} <- File.read(file),
              {:ok, state, _endpoint} <-
                open(state, String.split(text, "\n", trim: true), thread_id) do
@@ -275,6 +296,22 @@ defmodule HalC2.AgentSandbox.Proxy do
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
+    end
+  end
+
+  # A review's listener is marked so a proxy starting again listens there only while
+  # its lease is open (`init/1`).
+  def handle_call({:listen_review, hosts, thread_id}, from, state) do
+    if HalC2.ReviewSandbox.binding(thread_id) do
+      reply = handle_call({:listen, hosts, thread_id}, from, state)
+
+      if match?({:reply, {:ok, _}, _}, reply),
+        do: File.write(Path.join([state.base, folder(hosts, thread_id), "review"]), "")
+
+      reply
+    else
+      ended = HalC2.ReviewSandbox.ended_text(HalC2.ReviewSandbox.ended(thread_id))
+      {:reply, {:error, ended <> " Run the review again."}, state}
     end
   end
 
@@ -356,8 +393,18 @@ defmodule HalC2.AgentSandbox.Proxy do
         state
 
       {%{acceptor: acceptor, socket: socket}, listeners} ->
+        # The acceptor is gone before its workers are killed, so none it was handing a
+        # connection to outlives the close.
+        ref = Process.monitor(acceptor)
         Process.unlink(acceptor)
         Process.exit(acceptor, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          1_000 -> Process.demonitor(ref, [:flush])
+        end
+
         kill_workers(key)
         :gen_tcp.close(socket)
         _ = File.rm_rf(Path.join(state.base, key))

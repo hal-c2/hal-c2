@@ -17,8 +17,9 @@ defmodule HalC2.ReviewSandboxPropTest do
     `lookup_gateway/1`, and closing (explicitly or by token budget) revokes that token
     immediately;
   - closing a thread before it is opened latches it closed so a later `open/1` fails;
-  - `spent/3` tracks the monotonic maximum per key and closes the sandbox with reason
-    `"tokens"` as soon as the sum reaches the thread's token budget.
+  - `spent/3` replaces each key's count, zero included (a late subagent count lowers a
+    result's remainder), and closes the sandbox with reason `"tokens"` as soon as the
+    sum exceeds the thread's token budget.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -93,7 +94,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_for_turn, [oneof(@threads), oneof(@providers)]},
       {:call, __MODULE__, :do_lookup_gateway, [oneof(@threads)]},
       {:call, __MODULE__, :do_spent,
-       [oneof(@threads), oneof(@spend_keys), oneof([100, 300, 600, 1_000])]},
+       [oneof(@threads), oneof(@spend_keys), oneof([0, 100, 300, 600, 1_000])]},
       {:call, __MODULE__, :do_close,
        [oneof(@threads), oneof([nil, "done", "time"]), oneof(@owners)]}
     ])
@@ -131,11 +132,11 @@ defmodule HalC2.ReviewSandboxPropTest do
     t = thread_state(state, thread)
 
     if t.status == :open and t.tokens > 0 do
-      spent = Map.update(t.spent, key, count, &max(&1, count))
+      spent = Map.put(t.spent, key, count)
       total = spent |> Map.values() |> Enum.sum()
 
       next_t =
-        if total >= t.tokens do
+        if total > t.tokens do
           %{t | status: :closed, spent: %{}, ended: t.ended || "tokens"}
         else
           %{t | spent: spent}
@@ -227,10 +228,10 @@ defmodule HalC2.ReviewSandboxPropTest do
     t = thread_state(state, thread)
 
     if t.status == :open and t.tokens > 0 do
-      spent = Map.update(t.spent, key, count, &max(&1, count))
+      spent = Map.put(t.spent, key, count)
       total = spent |> Map.values() |> Enum.sum()
 
-      if total >= t.tokens do
+      if total > t.tokens do
         ended_after == (t.ended || "tokens") and ReviewSandbox.binding(tid(thread)) == nil
       else
         ended_after == t.ended and ReviewSandbox.binding(tid(thread)) != nil
@@ -340,8 +341,7 @@ defmodule HalC2.ReviewSandboxPropTest do
     File.mkdir_p!(clone)
 
     prev_proxy = Application.get_env(:hal_c2, :review_sandbox_proxy)
-    prev_bwrap = Application.get_env(:hal_c2, :agent_sandbox_bwrap)
-    prev_socat = Application.get_env(:hal_c2, :agent_sandbox_socat)
+    prev_paths = Application.get_env(:hal_c2, :bwrap_paths)
     prev_os = Application.get_env(:hal_c2, :os_type)
 
     Application.put_env(:hal_c2, :review_sandbox_proxy, %{
@@ -349,12 +349,10 @@ defmodule HalC2.ReviewSandboxPropTest do
       key: "prop-test-key"
     })
 
-    # Ensure AgentSandbox.review_spec/1 works even on hosts without bubblewrap/socat.
-    if not ReviewSandbox.ready?("os") do
-      Application.put_env(:hal_c2, :os_type, {:unix, :linux})
-      Application.put_env(:hal_c2, :agent_sandbox_bwrap, "/bin/true")
-      Application.put_env(:hal_c2, :agent_sandbox_socat, "/bin/true")
-    end
+    # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+    # runs them, and the namespace probe runs `true`.
+    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
+    Application.put_env(:hal_c2, :bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
 
     Process.put(:review_sandbox_prop_ctx, %{
       run_id: run_id,
@@ -363,8 +361,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       clone: clone,
       tokens: %{},
       prev_proxy: prev_proxy,
-      prev_bwrap: prev_bwrap,
-      prev_socat: prev_socat,
+      prev_paths: prev_paths,
       prev_os: prev_os
     })
   end
@@ -382,8 +379,7 @@ defmodule HalC2.ReviewSandboxPropTest do
         end
 
         restore_env(:review_sandbox_proxy, ctx.prev_proxy)
-        restore_env(:agent_sandbox_bwrap, ctx.prev_bwrap)
-        restore_env(:agent_sandbox_socat, ctx.prev_socat)
+        restore_env(:bwrap_paths, ctx.prev_paths)
         restore_env(:os_type, ctx.prev_os)
         HalC2.Prop.stop_services()
         File.rm_rf(ctx.tmp)

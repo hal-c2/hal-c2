@@ -53,6 +53,9 @@ defmodule HalC2.AgentSandbox.Seatbelt do
 
     ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup) ++ List.wrap(ssh.known_hosts))
 
+    # A review hides the MC's own folders outside the home folder as it hides the home.
+    hidden = if Map.get(spec, :review, false), do: Paths.hidden_for_review(), else: []
+
     network_ports =
       [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]
       |> Enum.uniq()
@@ -61,7 +64,7 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     """
     (version 1)
     (allow default)
-    (deny file-read* (subpath #{string(home)}))
+    (deny file-read* #{subpaths([home | hidden])})
     (allow file-read* #{subpaths(ro ++ rw)})
     (deny file-write*)
     (allow file-write* #{subpaths(rw)} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))

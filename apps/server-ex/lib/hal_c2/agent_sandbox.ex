@@ -88,7 +88,7 @@ defmodule HalC2.AgentSandbox do
   # code-review sandboxes so only the ephemeral per-review CLIProxyAPI gateway token
   # and isolated review home enter the sandbox.
   @review_unset_env ~w(
-    SSH_AUTH_SOCK SSH_AGENT_PID
+    SSH_AUTH_SOCK SSH_AGENT_PID GIT_SSH_COMMAND GIT_SSH GIT_ASKPASS SSH_ASKPASS
     GH_TOKEN GITHUB_TOKEN FORGEJO_TOKEN GITLAB_TOKEN
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     OPENAI_API_KEY OPENAI_BASE_URL OPENAI_API_BASE
