@@ -2033,7 +2033,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     child = World.thread_id(context, "subagent")
     World.await_row(child, &(&1["activeRunId"] == nil))
     assert :ok = HalC2.Orchestration.release_session(child)
-    Mc.ensure(HalC2.Orchestration.IdleSessions)
     HalC2.Orchestration.IdleSessions.check()
     context
   end

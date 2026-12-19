@@ -403,7 +403,6 @@ defmodule HalC2.Steps.Providers.Cursor do
   end
 
   step "the MC checks its Cursor sessions", context do
-    Mc.ensure(HalC2.Orchestration.IdleSessions)
     HalC2.Orchestration.IdleSessions.check()
     context
   end

@@ -108,6 +108,7 @@ defmodule HalC2.Test.AcpFixtures do
     )
 
     HalC2.Test.Mc.ensure(HalC2.Acp.UrlAuth)
+    HalC2.Test.Mc.ensure(HalC2.Orchestration.IdleSessions)
     cursor_node(dir)
     Map.put(ctx, :acp, %{dir: dir})
   end
