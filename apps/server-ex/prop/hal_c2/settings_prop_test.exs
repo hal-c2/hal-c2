@@ -20,8 +20,10 @@ defmodule HalC2.SettingsPropTest do
   top of them. While the document cannot be read the shared keys stand in for it,
   so a write then resets none it left alone. Providers that change together are told
   to a watcher once. A second property races writers on one version, and clients
-  adding the same provider instance: an add never writes over an instance, so of two
-  adding one id only one is told it was added (#2272).
+  adding provider instances through the MC's add (`HalC2.ProviderInstanceIds.add/2`):
+  an add never writes over an instance, so of two adding one id only one is told it
+  was added (#2272), and of two adding by the same label each gets an id of its own,
+  numbered past the taken ones.
   """
 
   use ExUnit.Case, async: false
@@ -47,11 +49,11 @@ defmodule HalC2.SettingsPropTest do
 
   setup do
     previous = :persistent_term.get({HalC2.Environment, :id}, nil)
-    :persistent_term.put({HalC2.Environment, :id}, @own)
+    HalC2.PersistentTerm.put({HalC2.Environment, :id}, @own)
 
     on_exit(fn ->
       if previous,
-        do: :persistent_term.put({HalC2.Environment, :id}, previous),
+        do: HalC2.PersistentTerm.put({HalC2.Environment, :id}, previous),
         else: :persistent_term.erase({HalC2.Environment, :id})
     end)
   end
@@ -136,6 +138,7 @@ defmodule HalC2.SettingsPropTest do
         {6, {:call, __MODULE__, :put_retry, [doc()]}},
         {4,
          {:call, __MODULE__, :add_instance, [oneof(["codex_work", "fresh"]), oneof(["a", "b"])]}},
+        {3, {:call, __MODULE__, :add_labelled, [oneof(["Work", "work!"])]}},
         {1, {:call, __MODULE__, :put_queued_before_upgrade, [doc()]}},
         {3, {:call, __MODULE__, :put_stale, [stale_version(state), doc()]}},
         {2, {:call, __MODULE__, :put_invalid, [doc()]}},
@@ -265,7 +268,7 @@ defmodule HalC2.SettingsPropTest do
   def precondition(state, {:call, _, :rules_link_intact, _}), do: state.rules_link
 
   def precondition(state, {:call, _, op, _})
-      when op in [:put_on_read, :put_provider_changed, :add_instance],
+      when op in [:put_on_read, :put_provider_changed, :add_instance, :add_labelled],
       do: state.file != :garbage and not state.held
 
   # A shrunk sequence can leave a version that is no longer stale.
@@ -317,6 +320,17 @@ defmodule HalC2.SettingsPropTest do
           )
         )
   end
+
+  defp advance(state, _result, {:call, _, :add_labelled, [label]}),
+    do:
+      accepted(
+        state,
+        Map.put(
+          state.doc,
+          "providerInstances",
+          Map.put(instances(state.doc), labelled_id(state.doc), instance(label))
+        )
+      )
 
   defp advance(state, _result, {:call, _, op, [patch]}) when op in [:merge, :put_on_read],
     do: accepted(state, Map.merge(state.doc, patch))
@@ -571,6 +585,10 @@ defmodule HalC2.SettingsPropTest do
       result ==
         if(Map.has_key?(instances(state.doc), id), do: :taken, else: {:ok, state.version + 1})
 
+  # Both labels name `codex_work`; a taken one is numbered past.
+  def postcondition(state, {:call, _, :add_labelled, _}, result),
+    do: result == {:ok, labelled_id(state.doc), state.version + 1}
+
   def postcondition(state, {:call, _, :put_over_hand_edit, _}, result),
     do: result == {:ok, state.version + 2}
 
@@ -685,22 +703,31 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  # What a client's add-provider wizard does: read, refuse an id the document already
-  # has, else add it and write at the version read; a stale write reads and checks again.
+  # An add under the id the user confirmed: refused when the document has it, else
+  # added at the version read; a stale write reads and checks again.
   def add_instance(id, name) do
-    {doc, version} = Settings.get()
-
-    if Map.has_key?(instances(doc), id) do
-      :taken
-    else
-      next = Map.put(doc, "providerInstances", Map.put(instances(doc), id, instance(name)))
-
-      case write(next, version) do
-        {:ok, %{"version" => version}} -> {:ok, version}
-        {:error, %{"_tag" => "StaleSettings"}} -> add_instance(id, name)
-        {:error, _} = refused -> refused
-      end
+    case HalC2.ProviderInstanceIds.add(
+           %{"driver" => "codex", "instanceId" => id, "label" => name},
+           fn -> [] end
+         ) do
+      {:ok, %{"instanceId" => ^id, "version" => version}} -> {:ok, version}
+      {:error, %{"message" => "An instance named '" <> _}} -> :taken
+      {:error, _} = refused -> refused
     end
+  end
+
+  # An add by label alone: the MC derives the id.
+  def add_labelled(label) do
+    case HalC2.ProviderInstanceIds.add(%{"driver" => "codex", "label" => label}, fn -> [] end) do
+      {:ok, %{"instanceId" => id, "version" => version}} -> {:ok, id, version}
+      {:error, _} = refused -> refused
+    end
+  end
+
+  # The first of codex_work, codex_work_2, ... the document does not hold.
+  defp labelled_id(doc) do
+    ["codex_work" | Enum.map(2..100, &"codex_work_#{&1}")]
+    |> Enum.find(&(not Map.has_key?(instances(doc), &1)))
   end
 
   defp instances(doc) do
@@ -710,7 +737,8 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  defp instance(name), do: %{"driver" => "codex", "enabled" => true, "displayName" => name}
+  defp instance(name),
+    do: %{"driver" => "codex", "enabled" => true, "displayName" => String.trim(name)}
 
   # The same writer, as the release before writers were named sent it, still queued when
   # an in-place upgrade loads this one.

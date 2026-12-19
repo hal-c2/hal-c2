@@ -296,6 +296,94 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
     HalC2.Test.Mc.World.put_client(context, "second", client)
   end
 
+  # --- adding an instance (hal-c2.addProviderInstance) -------------------------------
+
+  defp add_instance(ctx, input, name \\ "default") do
+    Mc.ensure(HalC2.Settings)
+    {reply, ctx} = Mc.World.call(ctx, "hal-c2.addProviderInstance", input, name)
+    Map.put(ctx, :reply, reply)
+  end
+
+  # Without an id the MC derives one; with `shown_id` the user confirmed the id their
+  # wizard derived from the settings it read.
+  defp add_labelled(context, label) do
+    input = %{"driver" => "claudeAgent", "label" => label}
+    input = if id = context[:shown_id], do: Map.put(input, "instanceId", id), else: input
+    add_instance(context, input)
+  end
+
+  step "the user adds a Claude instance labelled {string}", %{args: [label]} = context do
+    add_labelled(context, label)
+  end
+
+  step "the user adds another Claude instance labelled {string}", %{args: [label]} = context do
+    add_labelled(context, label)
+  end
+
+  step "its instance id is {string}", %{args: [id]} = context do
+    assert {:ok, %{"instanceId" => ^id}} = context.reply
+
+    assert %{"driver" => "claudeAgent", "displayName" => "Work", "enabled" => true} =
+             HalC2.Settings.settings()["providerInstances"][id]
+
+    context
+  end
+
+  step "the instance {string} exists", %{args: [id]} = context do
+    Mc.ensure(HalC2.Settings)
+
+    Acp.put_instance(id, %{"driver" => "claudeAgent", "enabled" => true, "displayName" => "Work"})
+    context
+  end
+
+  step "the user sets the instance id to {string}", %{args: [id]} = context do
+    Mc.ensure(HalC2.Settings)
+    before = HalC2.Settings.get()
+    context = add_instance(context, %{"driver" => "claudeAgent", "instanceId" => id})
+    # Refused, so nothing was written.
+    assert HalC2.Settings.get() == before
+    context
+  end
+
+  step "another client adds the instance {string} while the user adds one",
+       %{args: [id]} = context do
+    # The user's wizard derived its id from the settings it read, before the other add.
+    Mc.ensure(HalC2.Settings)
+    {%{"settings" => read}, ctx} = Mc.World.call!(context, "hal-c2.readSettings", %{})
+    taken = HalC2.ProviderInstanceIds.taken(read, [])
+    assert HalC2.ProviderInstanceIds.derive("claudeAgent", "Work", taken) == id
+
+    {_, ctx} =
+      Mc.World.call!(
+        ctx,
+        "hal-c2.addProviderInstance",
+        %{
+          "driver" => "claudeAgent",
+          "instanceId" => id,
+          "label" => "Work",
+          "accentColor" => "#16a34a"
+        },
+        "second"
+      )
+
+    Map.merge(ctx, %{shown_id: id, other: HalC2.Settings.settings()["providerInstances"][id]})
+  end
+
+  step "the user stays on the identity step and is told {string}", %{args: [message]} = context do
+    id = context.shown_id
+
+    assert {:error, ^message, %{"_tag" => "ProviderInstanceIdError", "instanceId" => ^id}} =
+             context.reply
+
+    context
+  end
+
+  step "the instance {string} is still the other client's", %{args: [id]} = context do
+    assert %{"accentColor" => "#16a34a"} = context.other
+    assert HalC2.Settings.settings()["providerInstances"][id] == context.other
+    context
+  end
+
   # --- background health checks -------------------------------------------------------
 
   defp tick do

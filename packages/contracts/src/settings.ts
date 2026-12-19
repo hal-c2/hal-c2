@@ -32,9 +32,9 @@ import {
   PreviewZoomFactor,
 } from "./preview.ts";
 import {
+  ProviderDriverKind,
   ProviderInstanceConfig,
   ProviderInstanceId,
-  type ProviderDriverKind,
 } from "./providerInstance.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 
@@ -1318,6 +1318,39 @@ export const McSettingsDocument = Schema.Struct({
   shared: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type McSettingsDocument = typeof McSettingsDocument.Type;
+
+/**
+ * The MC's `hal-c2.addProviderInstance`: one provider instance added under the MC's
+ * id rules. Without `instanceId` the MC derives one from `label` (`claudeAgent_work`
+ * for Claude labelled "Work"), numbered past a taken one (`claudeAgent_work_2`). A
+ * given `instanceId` is checked as it is and refused with a `ProviderInstanceIdError`
+ * when it breaks the rules or is taken, another client's add included: the write is
+ * versioned, so nothing is written over.
+ */
+export const AddProviderInstanceInput = Schema.Struct({
+  driver: ProviderDriverKind,
+  label: Schema.optionalKey(Schema.String),
+  instanceId: Schema.optionalKey(Schema.String),
+  accentColor: Schema.optionalKey(Schema.String),
+  config: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type AddProviderInstanceInput = typeof AddProviderInstanceInput.Type;
+
+/** The added instance's id and the settings version that holds it. */
+export const AddProviderInstanceResult = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  version: Schema.Int,
+});
+export type AddProviderInstanceResult = typeof AddProviderInstanceResult.Type;
+
+/** Why an instance id was refused, in words the user is shown as they are. */
+export class ProviderInstanceIdError extends Schema.TaggedError<ProviderInstanceIdError>()(
+  "ProviderInstanceIdError",
+  {
+    instanceId: Schema.optional(Schema.String),
+    message: Schema.String,
+  },
+) {}
 
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
