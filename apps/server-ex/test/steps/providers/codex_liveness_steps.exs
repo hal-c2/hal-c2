@@ -124,15 +124,26 @@ defmodule HalC2.Steps.Providers.CodexLiveness do
     Map.put(context, :session, %{runtime: runtime, conn: state.conn})
   end
 
-  # Params the approval's handling cannot read: it raises.
+  # Params the approval's handling cannot read: it raises. Codex's answer is awaited
+  # here, so the log of the failure is captured with it.
   step "the MC fails while handling that question", context do
-    send(
-      context.session.runtime,
-      {:json_rpc, context.session.conn,
-       {:request, "approval-broken", "item/commandExecution/requestApproval", ["not", "a", "map"]}}
-    )
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(
+          context.session.runtime,
+          {:json_rpc, context.session.conn,
+           {:request, "approval-broken", "item/commandExecution/requestApproval",
+            ["not", "a", "map"]}}
+        )
 
-    context
+        World.await_provider_log(
+          context,
+          "codex",
+          &(get_in(&1, ["in", "id"]) == "approval-broken")
+        )
+      end)
+
+    Map.put(context, :failure_log, log)
   end
 
   step "Codex receives an error and the session remains usable", context do
@@ -142,6 +153,13 @@ defmodule HalC2.Steps.Providers.CodexLiveness do
       &(get_in(&1, ["in", "id"]) == "approval-broken" and
           get_in(&1, ["in", "error", "code"]) == -32603)
     )
+
+    # The log names the exception and where it was raised, not the request's params.
+    log = context.failure_log
+    assert log =~ "item/commandExecution/requestApproval", log
+    assert log =~ "ArgumentError", log
+    assert log =~ "thread_runtime.ex", log
+    refute log =~ "\"not\"", log
 
     # The same runtime goes on, on the same app-server, and opens the next approval.
     {runtime, state} = World.codex_runtime(context, @thread)
