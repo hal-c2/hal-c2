@@ -9310,6 +9310,7 @@ defmodule HalC2.Steps.Providers.Claude do
              [
                %{"decision" => "cancel", "label" => "Cancel"},
                %{"decision" => "decline", "label" => "Decline"},
+               %{"decision" => "acceptForSession", "label" => "Always allow this session"},
                %{"decision" => "accept", "label" => "Approve"}
              ]
 
@@ -9384,10 +9385,173 @@ defmodule HalC2.Steps.Providers.Claude do
     |> Map.put(:thread, @thread)
   end
 
-  step "Claude declines it without asking the user", context do
+  step "Claude cancels it without asking the user", context do
     World.await_runs(context, @thread, ["completed"])
-    assert Enum.any?(World.replies(context, @thread), &(&1 == "elicitation decline"))
+    assert Enum.any?(World.replies(context, @thread), &(&1 == "elicitation cancel"))
     assert World.entities(context, @thread, "runtime-request") == []
+    context
+  end
+
+  # "mcp confirm twice": the demo server asks again once its first request is accepted.
+  step "an MCP server asks for input through Claude", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "mcp confirm twice")
+      |> Map.put(:thread, @thread)
+
+    Map.put(context, :request, World.await_request(context, @thread))
+  end
+
+  step "the request is accepted", context do
+    assert elicitation_answer(context, "elicit-1") == "accept"
+
+    assert %{"status" => "resolved", "decision" => "acceptForSession"} =
+             runtime_request(context, context.request["id"])
+
+    context
+  end
+
+  step "the same server's later requests in that session are not asked again", context do
+    # The server's second request in the turn went through without a new ask.
+    World.await_runs(context, @thread, ["completed"])
+    assert "elicitation accept" in World.replies(context, @thread)
+
+    # So did a request in the session's next turn.
+    context = World.post_message(context, @thread, "mcp confirm")
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    assert Enum.count(World.replies(context, @thread), &(&1 == "elicitation accept")) == 2
+    assert [_asked_once] = World.entities(context, @thread, "runtime-request")
+    context
+  end
+
+  # "mcp form": a form with fields the approval card cannot present.
+  step "an MCP server asks Claude for a form the client cannot present", context do
+    context
+    |> World.fake_providers()
+    |> World.launch_on(@thread, "claudeAgent", "mcp form")
+    |> Map.put(:thread, @thread)
+  end
+
+  step "the MC handles the request", context do
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the server receives a cancellation without attributing a refusal to the user",
+       context do
+    assert elicitation_answer(context, "elicit-1") == "cancel"
+    assert "elicitation cancel" in World.replies(context, @thread)
+    assert World.entities(context, @thread, "runtime-request") == []
+    context
+  end
+
+  defp runtime_request(context, id),
+    do: Enum.find(World.entities(context, @thread, "runtime-request"), &(&1["id"] == id))
+
+  # What the MC answered the fake CLI's control request `native` with.
+  defp control_answer(context, native) do
+    entry =
+      World.await_provider_log(
+        context,
+        "claude",
+        &(get_in(&1, ["in", "type"]) == "control_response" and
+            get_in(&1, ["in", "response", "request_id"]) == native)
+      )
+
+    get_in(entry, ["in", "response", "response"])
+  end
+
+  defp elicitation_answer(context, native), do: control_answer(context, native)["action"]
+  defp permission_answer(context, native), do: control_answer(context, native)
+
+  # --- Approval feedback ---------------------------------------------------------------
+
+  # "subagent and parent approve run": the subagent asks to run the command while the
+  # parent asks to run "git push" beside it, each under its own request.
+  step "a Claude subagent waits on approval to run a command", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "subagent and parent approve run: npm test")
+      |> Map.put(:thread, @thread)
+
+    requests =
+      World.await_value(context, @thread, fn state ->
+        pending =
+          state
+          |> HalC2.StreamState.list("runtime-request")
+          |> Enum.filter(&(&1["status"] == "pending"))
+
+        length(pending) == 2 && pending
+      end)
+
+    Map.merge(context, %{
+      subagent_request: Enum.find(requests, &(&1["id"] =~ ":perm-agent-")),
+      parent_request: Enum.find(requests, &(&1["id"] =~ ":perm-parent"))
+    })
+  end
+
+  step "the parent thread waits on an approval of its own", context do
+    assert %{"kind" => "command", "status" => "pending"} = context.parent_request
+    context
+  end
+
+  step "the user types {string} and sends it as the answer to the subagent's approval",
+       %{args: [feedback]} = context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "threadId" => World.thread_id(context, @thread),
+        "requestId" => context.subagent_request["id"],
+        "feedback" => feedback
+      })
+
+    Map.put(context, :feedback, feedback)
+  end
+
+  step "the subagent's command is declined with that feedback", context do
+    "runtime-request:claudeAgent:" <> native = context.subagent_request["id"]
+    answer = permission_answer(context, native)
+    assert answer["behavior"] == "deny"
+    assert answer["message"] =~ context.feedback
+
+    assert %{"status" => "resolved", "decision" => "decline", "feedback" => feedback} =
+             runtime_request(context, context.subagent_request["id"])
+
+    assert feedback == context.feedback
+    context
+  end
+
+  step "the parent's approval still waits for an answer", context do
+    assert %{"status" => "pending"} =
+             runtime_request(context, context.parent_request["id"])
+
+    refute Enum.any?(
+             World.provider_log(context, "claude"),
+             &(get_in(&1, ["in", "response", "request_id"]) == "perm-parent")
+           )
+
+    context
+  end
+
+  step "the reply is shown in the thread without starting a parent turn", context do
+    item =
+      Enum.find(
+        World.entities(context, @thread, "turn-item"),
+        &(&1["requestId"] == context.subagent_request["id"])
+      )
+
+    assert %{"type" => "approval_request", "feedback" => feedback} = item
+    assert feedback == context.feedback
+
+    refute Enum.any?(
+             World.entities(context, @thread, "message"),
+             &(&1["role"] == "user" and &1["text"] =~ context.feedback)
+           )
+
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
     context
   end
 

@@ -1342,7 +1342,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -2224,10 +2224,12 @@ Feature: Claude
     Then the tool goes on with that request
     And the next request from that tool asks the user again
 
-  # Upstream #21903: requests the approval card cannot answer are declined without asking.
-  Scenario Outline: An MCP tool's request on Claude that needs more than a yes or no is declined
+  # Upstream #21903: requests the approval card cannot answer are not put to the user.
+  # Upstream #33575 superseded its decline: they are cancelled, so no refusal is put in
+  # the user's name.
+  Scenario Outline: An MCP tool's request on Claude that needs more than a yes or no is cancelled
     When an MCP tool on Claude asks the user for <request>
-    Then Claude declines it without asking the user
+    Then Claude cancels it without asking the user
 
     Examples:
       | request                        |
@@ -2951,10 +2953,9 @@ Feature: Claude
     And no compaction failure or error is recorded
   # Upstream #33707: an MCP server's request for input through Claude offered no way to allow it
   # for the rest of the session.
-  @backlog
   Scenario: A Claude MCP request for input can be allowed for the session
     Given an MCP server asks for input through Claude
-    When the user answers "Always allow this session"
+    When the user chooses "Always allow this session"
     Then the request is accepted
     And the same server's later requests in that session are not asked again
 
@@ -3311,7 +3312,7 @@ Feature: Claude
     Then the account still shows its five-hour usage and omits the unmeasured window
 
   # Upstream #33575: Claude MCP elicitations T3 cannot show are cancelled, not declined.
-  @backlog @priority-high
+  @priority-high
   Scenario: An unsupported Claude MCP form is cancelled
     Given an MCP server asks Claude for a form the client cannot present
     When the MC handles the request

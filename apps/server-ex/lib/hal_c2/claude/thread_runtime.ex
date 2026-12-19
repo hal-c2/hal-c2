@@ -75,6 +75,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   @web_tools ~w(WebSearch WebFetch)
   # Claude's subagent tool; "Task" before Claude Code 2.1.
   @agent_tools ~w(Agent Task)
+  # What an MCP tool's elicitation card offers (`ask_elicitation/4`).
+  @elicitation_decisions ~w(accept acceptForSession decline cancel)
   # The turn item types of `tool_kind/2`'s kinds.
   @item_types %{
     command: "command_execution",
@@ -325,6 +327,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # (`:once` for rules when Claude forbids remembering the answer) or
        # `{:question, control id, input}`.
        requests: %{},
+       # The MCP servers allowed for the session (`grant_elicitations/2`).
+       elicit_grants: nil,
        # The open tool approvals Claude asked only because of its permission mode,
        # which a switch to Full access approves (`allow_mode_asks/1`).
        mode_asks: MapSet.new(),
@@ -755,19 +759,30 @@ defmodule HalC2.Claude.ThreadRuntime do
         state = resolve_request(%{state | requests: requests}, request_id, response, status)
         {:reply, :ok, state}
 
-      # An MCP tool's elicitation: the answer is for this one request, and no
-      # session or standing grant is written for the next one. A decision the card
-      # does not offer ("acceptForSession") declines.
+      # An MCP tool's elicitation: an approval is for this one request, and
+      # "acceptForSession" also lets the same server's later requests in this
+      # Claude session through without asking (`elicit_grants`). A decision the card
+      # does not offer ("acceptAlways") declines.
       {{:elicitation, control_id, params}, requests} ->
         decision =
           cond do
             response["dismissed"] -> "cancel"
-            response["decision"] in ["accept", "decline", "cancel"] -> response["decision"]
+            response["decision"] in @elicitation_decisions -> response["decision"]
             true -> "decline"
           end
 
-        answer = HalC2.Codex.Elicitation.response(params, decision)
+        answer =
+          HalC2.Codex.Elicitation.response(
+            params,
+            if(decision == "acceptForSession", do: "accept", else: decision)
+          )
+
         Session.answer_elicitation(state.session, control_id, answer)
+
+        state =
+          if decision == "acceptForSession",
+            do: grant_elicitations(state, params["serverName"]),
+            else: state
 
         state =
           resolve_request(
@@ -793,11 +808,17 @@ defmodule HalC2.Claude.ThreadRuntime do
           end
 
         cancelled? = decision == "cancel" or response["dismissed"] == true
+        feedback = if not cancelled? and decision == "decline", do: response["feedback"]
 
         answer =
           case decision do
             _ when cancelled? ->
               :cancel
+
+            # The user's own words go to whoever asked: the subagent, for a
+            # subagent's request.
+            _ when is_binary(feedback) ->
+              {:deny, "The user declined this and said: " <> feedback}
 
             "accept" ->
               :allow
@@ -815,7 +836,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           resolve_request(
             %{state | requests: requests},
             request_id,
-            decision,
+            if(feedback, do: %{"decision" => decision, "feedback" => feedback}, else: decision),
             if(cancelled?, do: "cancelled", else: "resolved")
           )
 
@@ -980,15 +1001,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, state}
   end
 
+  # Nobody can be asked without a turn, so the request is cancelled rather than
+  # declined in the user's name (Upstream #33575).
   def handle_info({:claude, session, {:elicitation, id, _request}}, %{turn: nil} = state) do
-    Session.answer_elicitation(session, id, %{"action" => "decline"})
+    Session.answer_elicitation(session, id, %{"action" => "cancel"})
     {:noreply, state}
   end
 
   # An MCP tool asks the user to confirm before it goes on: an approval naming
-  # its server, offering only that one request's approve, decline or cancel.
-  # A request the card cannot answer (a web sign-in, form values it cannot
-  # fill, input it does not describe) is declined without asking.
+  # its server, offering approve, decline or cancel for that one request, or
+  # approving the server's requests for the rest of the session. A server the user
+  # allowed for this session is approved without asking. A request the card cannot
+  # answer (a web sign-in, form values it cannot fill, input it does not describe)
+  # is cancelled without asking: the user refused nothing (Upstream #33575).
   def handle_info({:claude, _session, {:elicitation, id, request}}, state) do
     params = %{
       "mode" => request["mode"],
@@ -1001,25 +1026,18 @@ defmodule HalC2.Claude.ThreadRuntime do
       request["mode"] != "url" and is_map(request["requested_schema"]) and
         HalC2.Codex.Elicitation.response(params, "accept")["action"] == "accept"
 
-    if answerable? do
-      %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
-      options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+    cond do
+      not answerable? ->
+        Session.answer_elicitation(state.session, id, %{"action" => "cancel"})
+        {:noreply, state}
 
-      {state, request_id} =
-        open_request(
-          flush(state),
-          "mcp-elicitation:#{id}",
-          "mcp-elicitation",
-          request["message"],
-          options,
-          %{"appName" => app}
-        )
+      elicitations_granted?(state, params["serverName"]) ->
+        answer = HalC2.Codex.Elicitation.response(params, "accept")
+        Session.answer_elicitation(state.session, id, answer)
+        {:noreply, state}
 
-      request = {:elicitation, id, params}
-      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
-    else
-      Session.answer_elicitation(state.session, id, %{"action" => "decline"})
-      {:noreply, state}
+      true ->
+        ask_elicitation(state, id, request, params)
     end
   end
 
@@ -1304,6 +1322,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
+       |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
@@ -1379,6 +1398,61 @@ defmodule HalC2.Claude.ThreadRuntime do
         ]
     end
   end
+
+  # The elicitation as an approval naming its server. Claude's own answer has no
+  # session grant, so "Always allow this session" is offered here and kept by the
+  # runtime (`grant_elicitations/2`).
+  defp ask_elicitation(state, id, request, params) do
+    %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
+    options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+
+    options =
+      if is_binary(params["serverName"]) do
+        {once, approve} = Enum.split(options, -1)
+
+        once ++
+          [%{"decision" => "acceptForSession", "label" => "Always allow this session"}] ++ approve
+      else
+        options
+      end
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        "mcp-elicitation:#{id}",
+        "mcp-elicitation",
+        request["message"],
+        options,
+        %{"appName" => app}
+      )
+
+    request = {:elicitation, id, params}
+    {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+  end
+
+  # The MCP servers whose requests the user allowed for one Claude session, kept as
+  # `{session_id, servers}`: a new session (a rollback, a release, a fork) asks again.
+  defp grant_elicitations(%{session_id: session_id} = state, server)
+       when is_binary(session_id) and is_binary(server) do
+    servers =
+      case state.elicit_grants do
+        {^session_id, servers} -> servers
+        _ -> MapSet.new()
+      end
+
+    %{state | elicit_grants: {session_id, MapSet.put(servers, server)}}
+  end
+
+  defp grant_elicitations(state, _server), do: state
+
+  defp elicitations_granted?(
+         %{session_id: session_id, elicit_grants: {session_id, servers}},
+         server
+       )
+       when is_binary(session_id),
+       do: MapSet.member?(servers, server)
+
+  defp elicitations_granted?(_state, _server), do: false
 
   # Before session approvals, a pending permission held only its control id.
   defp upgrade_requests(requests),

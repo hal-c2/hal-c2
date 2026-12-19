@@ -1371,6 +1371,9 @@ defmodule HalC2.Orchestration do
       not answers_shape?(command["answers"]) ->
         {:error, "Each answer must be text or a list of chosen options."}
 
+      Map.has_key?(command, "feedback") ->
+        feedback_answerable(request, command)
+
       attached == [] ->
         :ok
 
@@ -1381,6 +1384,31 @@ defmodule HalC2.Orchestration do
         question["id"] in attached and question["allowCustomAnswer"] == false
       end) ->
         {:error, "This question does not accept file references."}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Feedback declines an approval and tells the agent why, as text only. It goes only
+  # where the provider hands it to the agent (a Claude tool approval, which may be a
+  # subagent's); anything else is refused, so the client keeps the user's draft.
+  defp feedback_answerable(request, command) do
+    feedback = command["feedback"]
+
+    cond do
+      not is_binary(feedback) or String.trim(feedback) == "" ->
+        {:error, "Feedback must be text."}
+
+      command["decision"] not in [nil, "decline"] ->
+        {:error, "Feedback goes with declining the approval."}
+
+      request == nil or request["status"] != "pending" ->
+        {:error, "This approval is no longer pending."}
+
+      request["kind"] not in ["command", "file-change", "file-read"] or
+          get_in(request, ["nativeRequestRef", "driver"]) != "claudeAgent" ->
+        {:error, "This approval cannot take feedback."}
 
       true ->
         :ok
@@ -1685,6 +1713,9 @@ defmodule HalC2.Orchestration do
       {:ok, %{"answers" => with_attachment_paths(answers, claimed), "questionAnswer" => answer}}
     end
   end
+
+  defp response(_thread_id, %{"feedback" => feedback}),
+    do: {:ok, %{"decision" => "decline", "feedback" => String.trim(feedback)}}
 
   defp response(_thread_id, command), do: {:ok, %{"decision" => command["decision"] || "decline"}}
 
