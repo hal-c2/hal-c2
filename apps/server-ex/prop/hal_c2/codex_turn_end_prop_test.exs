@@ -55,6 +55,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   one run (the turn's own subagents are the turn's run), the request is that run's.
   When they are of different runs, as a subagent an earlier turn left running and the
   turn now running are, the request is ambiguous and names those runs in start order.
+  The calls it leaves of that group stay ambiguous between those runs: a request that
+  takes one later is ambiguous too.
 
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
@@ -252,9 +254,11 @@ defmodule HalC2.CodexTurnEndPropTest do
       calls: []
     }
 
+  # Every call has the same arguments, so each request after an ambiguity is of its
+  # group until the calls run out.
   def command(%{focus: :mcp} = state) do
     spawn = {:call, __MODULE__, :spawn, [length(state.subs) + 1]}
-    request = {:call, __MODULE__, :mcp_request, [oneof([1, 2])]}
+    request = {:call, __MODULE__, :mcp_request, [1]}
 
     case state.phase do
       # The first turn spawns subagents and reports its end; the next then calls along
@@ -268,8 +272,12 @@ defmodule HalC2.CodexTurnEndPropTest do
       :reported when state.earlier == [] ->
         {:call, __MODULE__, :next_turn, [1]}
 
+      # Two calls before any request, so a request has a group to be ambiguous in.
+      :running when length(state.calls) < 2 ->
+        state |> mcp_commands(1, [1]) |> hd() |> elem(1)
+
       :running ->
-        frequency(mcp_commands(state, 1))
+        frequency(mcp_commands(state, 1, [1]))
 
       _ ->
         request
@@ -344,13 +352,13 @@ defmodule HalC2.CodexTurnEndPropTest do
   end
 
   # The turn or a subagent still running starts an MCP call, or the MC asks which run a
-  # request is for. Arguments come from a pool of two, so calls collide.
-  defp mcp_commands(state, weight) do
+  # request is for. Arguments come from `pool`, two by default, so calls collide.
+  defp mcp_commands(state, weight, pool \\ [1, 2]) do
     callers = [:parent] ++ for({"running", n} <- Enum.with_index(state.subs, 1), do: n)
 
     [
-      {weight, {:call, __MODULE__, :mcp_start, [oneof(callers), oneof([1, 2])]}},
-      {weight, {:call, __MODULE__, :mcp_request, [oneof([1, 2])]}}
+      {weight, {:call, __MODULE__, :mcp_start, [oneof(callers), oneof(pool)]}},
+      {weight, {:call, __MODULE__, :mcp_request, [oneof(pool)]}}
     ]
   end
 
@@ -413,8 +421,26 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def next_state(state, _result, {:call, _, :mcp_request, [a]}) do
     case claimable(state, a) do
-      [first | _] -> %{state | calls: List.delete(state.calls, first)}
-      [] -> state
+      [first | rest] = matching ->
+        calls = List.delete(state.calls, first)
+
+        case group(state, matching) do
+          [_] ->
+            %{state | calls: calls}
+
+          runs ->
+            marked =
+              Enum.map(calls, fn call ->
+                if call in rest,
+                  do: Map.update(call, :ambiguous, runs, &Enum.uniq(&1 ++ runs)),
+                  else: call
+              end)
+
+            %{state | calls: marked}
+        end
+
+      [] ->
+        state
     end
   end
 
@@ -556,13 +582,23 @@ defmodule HalC2.CodexTurnEndPropTest do
         ended -> ended
       end)
 
+  # The runs a request taking the first of `matching` may be for: those of every call
+  # it may take, after the runs of an ambiguity the first was left waiting in.
+  defp group(state, [first | _] = matching),
+    do: Enum.uniq(Map.get(first, :ambiguous, []) ++ Enum.map(matching, &origin(state, &1)))
+
   # A request is the run of every call it may take, or ambiguous between their runs.
   # With none, it may still be guessed from calls already taken, but never ambiguous.
   def postcondition(state, {:call, _, :mcp_request, [a]}, reply) do
-    case state |> claimable(a) |> Enum.map(&origin(state, &1)) |> Enum.uniq() do
-      [] -> not match?({:ambiguous, _}, reply)
-      [run] -> reply == {:ok, run}
-      runs -> reply == {:ambiguous, runs}
+    case claimable(state, a) do
+      [] ->
+        not match?({:ambiguous, _}, reply)
+
+      matching ->
+        case group(state, matching) do
+          [run] -> reply == {:ok, run}
+          runs -> reply == {:ambiguous, runs}
+        end
     end
   end
 

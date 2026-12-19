@@ -4713,7 +4713,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   #
   # Either way the earliest started call is marked claimed, so each call answers one
   # request. That keeps the next request exact when requests do come in start order,
-  # the usual case: the call left is the one it made.
+  # the usual case: the call left is the one it made. An ambiguity holds for its whole
+  # group, though: the request may have been the one a later call made, so the calls
+  # still waiting with it keep its runs (`:ambiguous`) and the requests that take them
+  # are ambiguous too. Calls started after it are not of its group.
   defp claim_mcp_call(_state, tool_name, _arguments) when not is_binary(tool_name), do: nil
 
   defp claim_mcp_call(state, tool_name, arguments) do
@@ -4741,16 +4744,26 @@ defmodule HalC2.Codex.ThreadRuntime do
       [] ->
         nil
 
-      [{call, origin, path} | _] = matching ->
-        reply =
-          case matching |> Enum.map(&elem(&1, 1)) |> Enum.uniq() do
-            [^origin] -> {:ok, origin}
-            origins -> {:ambiguous, origins}
-          end
+      [{call, origin, path} | rest] = matching ->
+        origins = Enum.uniq(Map.get(call, :ambiguous, []) ++ Enum.map(matching, &elem(&1, 1)))
+        state = put_in(state, mcp_call_path(path), Map.put(call, :claimed, true))
 
-        {reply, put_in(state, Enum.map(path, &Access.key(&1)), Map.put(call, :claimed, true))}
+        case origins do
+          [^origin] ->
+            {{:ok, origin}, state}
+
+          origins ->
+            {{:ambiguous, origins},
+             Enum.reduce(rest, state, fn {_call, _origin, path}, state ->
+               update_in(state, mcp_call_path(path), fn call ->
+                 Map.update(call, :ambiguous, origins, &Enum.uniq(&1 ++ origins))
+               end)
+             end)}
+        end
     end
   end
+
+  defp mcp_call_path(path), do: Enum.map(path, &Access.key(&1))
 
   defp resolve_subagent_mcp_origin(
          active_subagents,

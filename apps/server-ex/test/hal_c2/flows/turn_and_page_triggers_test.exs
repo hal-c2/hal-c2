@@ -3220,7 +3220,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
              ) == {:ok, "run-codex-bg-flow"}
     end
 
-    test "identical MCP calls from Codex subagents of different runs each go to the call that started first" do
+    test "identical MCP calls from Codex subagents of different runs count as ordinary whichever claims first" do
       {:ok, space} = Space.create("Multi Subagent Candidates Space")
       {:ok, page} = Space.create_page(space["id"], "Multi Subagent Candidates Doc")
 
@@ -3302,8 +3302,9 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  )
       end
 
-      # Whichever subagent the map holds first, the user's call started first, so the
-      # first write is the user's and the second the flow's.
+      # Whichever subagent the map holds first, the first request could be either
+      # run's, so it is ordinary; the call it leaves stays ambiguous between the same
+      # runs, so the second request is ordinary too.
       orderings = [
         {%{"aaa-user-sub" => user_entry, "zzz-flow-sub" => flow_entry}, 1},
         {%{"aaa-flow-sub" => flow_entry, "zzz-user-sub" => user_entry}, 2}
@@ -3323,16 +3324,16 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
         write.()
         _ = wait_runs(observer, 2 * round)
-        assert state_value(observer, "last")["originFlowId"] == flow_a
-        assert state_value(observer, "last")["fromFlow"] == true
+        assert state_value(observer, "last")["originFlowId"] == nil
+        refute state_value(observer, "last")["fromFlow"] == true
       end
 
-      # Flow A hears the user's writes but not its own; the watcher only the user's.
-      _ = wait_runs(flow_a, 2)
-      _ = wait_runs(watcher, 2)
+      # Every write may be a person's, so Flow A and the watcher hear all four.
+      _ = wait_runs(flow_a, 4)
+      _ = wait_runs(watcher, 4)
       Process.sleep(80)
-      assert length(runs(flow_a)) == 2
-      assert length(runs(watcher)) == 2
+      assert length(runs(flow_a)) == 4
+      assert length(runs(watcher)) == 4
 
       # Also verify tool-name-only fallback returns {:candidates, origins} when turn == nil.
       :sys.replace_state(codex_pid, fn st ->
@@ -3597,7 +3598,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
     # Regression (PR #2919 review): identical calls of different runs could be either
     # run's, so the request counts as the ordinary one's, and the call that started first
-    # is used up.
+    # is used up; the call left of that group stays ambiguous.
     test "Codex identical MCP calls in a flow parent turn and an ordinary subagent count as ordinary" do
       {:ok, space} = Space.create("Codex Parent Subagent Collision Space")
       {:ok, page} = Space.create_page(space["id"], "Collision Doc")
@@ -3709,8 +3710,9 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       wait_runs(flow_a, 1)
       wait_runs(watcher, 1)
 
-      # It used up the parent's call, which started first; the subagent's is left.
-      assert {:ok, "run-sub-user"} =
+      # It used up the parent's call, which started first; the subagent's is left, still
+      # ambiguous between the same runs.
+      assert {:ambiguous, ["run-parent-flow", "run-sub-user"]} =
                HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
                  thread_id,
                  "hal_c2_page_block_insert",
@@ -3815,7 +3817,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert state_value(observer, "last")["originFlowId"] == nil
       assert state_value(observer, "last")["fromFlow"] != true
 
-      assert {:ok, "run-sub-flow"} =
+      # The flow's call is left, still ambiguous: that request may have been its.
+      assert {:ambiguous, ["run-parent-user", "run-sub-flow"]} =
                HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
                  thread_id,
                  "hal_c2_page_block_insert",
@@ -3959,6 +3962,132 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         |> Enum.map(& &1[:claimed])
 
       assert claimed == [true, true]
+    end
+
+    # Regression (PR #2919 review): the parent's call starts first and the flow
+    # subagent's identical request reaches the MC first. It is ambiguous and takes the
+    # parent's call, so the parent's request that follows finds only the flow's call
+    # left. It is still ambiguous, being of the same group, and the person's write is
+    # heard. A call started after the ambiguity is not of its group.
+    test "Codex ambiguity holds for the identical calls still waiting with it" do
+      {:ok, space} = Space.create("Codex Ambiguous Group Space")
+      {:ok, page} = Space.create_page(space["id"], "Ambiguous Group Doc")
+      {:ok, %{"id" => flow_b}} = Flows.create("Flow B")
+
+      {watcher, _tw, _ww} =
+        recording_flow("Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      ensure_registry(HalC2.Codex.Registry)
+      thread_id = "codex-ambiguous-group-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-amb", "title" => "Ambiguous"}}},
+          {"message", "msg-sub-flow",
+           %{
+             "s" => %{
+               "id" => "msg-sub-flow",
+               "role" => "user",
+               "text" => "flow sub",
+               "flowId" => flow_b
+             }
+           }},
+          {"run", "run-sub-flow",
+           %{
+             "s" => %{
+               "id" => "run-sub-flow",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-sub-flow",
+               "status" => "completed",
+               "ordinal" => 1
+             }
+           }},
+          {"message", "msg-parent-user",
+           %{"s" => %{"id" => "msg-parent-user", "role" => "user", "text" => "user parent"}}},
+          {"run", "run-parent-user",
+           %{
+             "s" => %{
+               "id" => "run-parent-user",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-parent-user",
+               "status" => "running",
+               "ordinal" => 2
+             }
+           }}
+        ])
+
+      {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
+      on_exit(fn -> stop_runtime(codex_pid) end)
+
+      shared_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Ambiguous group identical call"
+      }
+
+      # The parent's call started first.
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: %{ids: %{run: "run-parent-user"}},
+          mcp_calls: %{
+            "parent-mcp-1" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 1}
+          },
+          subagents: %{
+            "sub-flow-thread" => %{
+              sub: %{run: "run-sub-flow"},
+              done: false,
+              origin_run_id: "run-sub-flow",
+              mcp_calls: %{
+                "sub-mcp-1" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 2}
+              }
+            }
+          }
+        })
+      end)
+
+      # The flow subagent's request arrives first.
+      assert {:ambiguous, ["run-parent-user", "run-sub-flow"]} =
+               HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+                 thread_id,
+                 "hal_c2_page_block_insert",
+                 shared_args
+               )
+
+      # The parent's request follows, and its write is heard as a person's.
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", shared_args, %{
+                 thread_id: thread_id,
+                 instance: "codex",
+                 row: %{"activeRunId" => "run-parent-user"},
+                 tool_use_id: nil,
+                 tool_name: "hal_c2_page_block_insert",
+                 tool_arguments: shared_args
+               })
+
+      wait_runs(watcher, 1)
+      assert state_value(watcher, "last")["originFlowId"] == nil
+      assert state_value(watcher, "last")["fromFlow"] != true
+
+      # A call started after the ambiguity is matched exactly.
+      :sys.replace_state(codex_pid, fn st ->
+        put_in(st.mcp_calls["parent-mcp-2"], %{
+          tool: "hal_c2_page_block_insert",
+          arguments: shared_args,
+          seq: 3
+        })
+      end)
+
+      assert {:ok, "run-parent-user"} =
+               HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+                 thread_id,
+                 "hal_c2_page_block_insert",
+                 shared_args
+               )
     end
 
     test "Claude interrupt while idle clears wake_origins after releasing notices" do
