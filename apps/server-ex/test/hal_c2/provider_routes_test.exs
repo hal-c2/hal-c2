@@ -468,6 +468,9 @@ defmodule HalC2.ProviderRoutesTest do
                  })
                end)
 
+      # A settings save makes HalC2.Plugins re-sync the active set; let that land first
+      # so it cannot take back the mark below.
+      sync_plugins()
       assert :ok = ProviderRoutes.mark_active("cliproxyapi")
 
       assert {:ok, _, _} =
@@ -635,6 +638,9 @@ defmodule HalC2.ProviderRoutesTest do
       # Unrouted without API key fails closed
       assert {:error, _} = Review.route("claudeAgent")
 
+      # A settings save makes HalC2.Plugins re-sync the active set; let that land first
+      # so it cannot take back the mark below.
+      sync_plugins()
       assert :ok = ProviderRoutes.mark_active("cliproxyapi")
 
       assert {:ok, _, _} =
@@ -654,6 +660,9 @@ defmodule HalC2.ProviderRoutesTest do
     end
 
     test "Acp.command, Pi.launch, and Muse.launch honor route prependLaunchArgs and appendLaunchArgs" do
+      # A settings save makes HalC2.Plugins re-sync the active set; let that land first
+      # so it cannot take back the mark below.
+      sync_plugins()
       assert :ok = ProviderRoutes.mark_active("cliproxyapi")
 
       assert {:ok, _, _} =
@@ -778,6 +787,9 @@ defmodule HalC2.ProviderRoutesTest do
       assert CodexProvider.installed?("codex-direct")
 
       # Boot-routed primary "codex" before any unproxied local cache exists still gets fallback descriptors
+      # A settings save makes HalC2.Plugins re-sync the active set; let that land first
+      # so it cannot take back the mark below.
+      sync_plugins()
       assert :ok = ProviderRoutes.mark_active("cliproxyapi")
       Application.put_env(:hal_c2, :codex_command, [proxied_codex, "app-server"])
 

@@ -156,16 +156,75 @@ defmodule HalC2.Subprocess.PriorityTest do
     end
   end
 
-  # An `env` option the check does not know leaves `env` to run what it names.
+  # The interpreter after `#!` may be a script itself, which the kernel runs through
+  # its own interpreter in turn. In a short folder: the kernel reads only so much of a
+  # `#!` line.
+  test "a script whose interpreter's interpreter is gone fails as one that could not be started" do
+    dir = Path.join(System.tmp_dir!(), "hp#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    orphan = Path.join(dir, "orphan-interpreter")
+    File.write!(orphan, "#!/nonexistent/hal-c2-no-interpreter\n")
+    File.chmod!(orphan, 0o755)
+    bad = Path.join(dir, "bad-script")
+    File.write!(bad, "#!#{orphan}\n")
+    File.chmod!(bad, 0o755)
+
+    [cmd | args] = Priority.wrap([bad])
+    assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert out =~ "[spawner] execvp(): failed"
+    assert out =~ bad
+
+    interpreter = Path.join(dir, "script-interpreter")
+    File.write!(interpreter, "#!/bin/sh\necho started\n")
+    File.chmod!(interpreter, 0o755)
+    good = Path.join(dir, "good-script")
+    File.write!(good, "#!#{interpreter}\n")
+    File.chmod!(good, 0o755)
+
+    [cmd | args] = Priority.wrap([good])
+    assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+  end
+
+  # `env -S` splits its string into the program and its arguments, in a script's
+  # `#!` line (an npm-installed `claude` asking node for flags) or as a command.
   @tag :tmp_dir
-  test "a script through env with an option the check does not know still starts",
-       %{tmp_dir: dir} do
+  test "the program env -S runs is checked, not env", %{tmp_dir: dir} do
+    missing = Path.join(dir, "env-split-missing")
+    File.write!(missing, "#!/usr/bin/env -S hal-c2-no-such-program --no-warnings\n")
+    File.chmod!(missing, 0o755)
+
+    for argv <- [
+          [missing],
+          ["env", "-S", "hal-c2-no-such-program --no-warnings"],
+          ["env", "-Shal-c2-no-such-program --no-warnings"],
+          ["env", "--split-string=HAL_C2_X=1 hal-c2-no-such-program"]
+        ] do
+      [cmd | args] = Priority.wrap(argv)
+      assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+      assert out =~ "[spawner] execvp(): failed"
+    end
+
     script = Path.join(dir, "env-split")
     File.write!(script, "#!/usr/bin/env -S sh -e\necho started\n")
     File.chmod!(script, 0o755)
 
-    [cmd | args] = Priority.wrap([script])
-    assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    only_here = Path.join(bin, "hal-c2-only-here")
+    File.write!(only_here, "#!/bin/sh\necho started\n")
+    File.chmod!(only_here, 0o755)
+
+    # The last two are `env`'s to run: a PATH it sets, and quotes the check does not
+    # split.
+    for argv <- [
+          [script],
+          ["env", "-S", "PATH=#{bin}:/usr/bin:/bin hal-c2-only-here"],
+          ["env", "-S", "sh -c 'echo started'"]
+        ] do
+      [cmd | args] = Priority.wrap(argv)
+      assert {"started\n", 0} = System.cmd(cmd, args, stderr_to_stdout: true)
+    end
   end
 
   # `env PATH=…` finds its program on that PATH, not the one the check sees.
@@ -188,6 +247,35 @@ defmodule HalC2.Subprocess.PriorityTest do
 
     assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
     assert out =~ "[spawner] execvp(): failed"
+  end
+
+  # What the check cannot see, such as an ELF file whose loader is missing, still
+  # ends as the spawner's report when the shell's own `exec` of it fails; a program
+  # that starts keeps its own exit status, 127 included.
+  @tag :tmp_dir
+  test "a program whose exec fails past the check fails as one that could not be started",
+       %{tmp_dir: dir} do
+    true_bin = System.find_executable("true") |> File.read!()
+
+    case Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, true_bin) do
+      [loader] ->
+        orphan = Path.join(dir, "no-loader")
+        gone = String.replace(loader, "/ld-", "/xx-")
+        File.write!(orphan, :binary.replace(true_bin, loader, gone))
+        File.chmod!(orphan, 0o755)
+
+        [cmd | args] = Priority.checked([orphan])
+        assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
+        assert out =~ "[spawner] execvp(): failed"
+        assert out =~ orphan
+
+      nil ->
+        # A static `true` names no loader to take away.
+        :ok
+    end
+
+    [cmd | args] = Priority.checked(["sh", "-c", "exit 127"])
+    assert {"", 127} = System.cmd(cmd, args, stderr_to_stdout: true)
   end
 
   # ...while a builtin shadowed by a program on PATH still runs that program.

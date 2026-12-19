@@ -62,6 +62,49 @@ Rectangle {
             flexDirection: "column"
             flexShrink: 0
         }
+        // A planner thread's run, which the terminal draws itself (`Shell.state.plannerHeader`).
+        Item {
+            objectName: "plannerHeader"
+            visible: Shell.state.plannerHeader !== null
+            flexDirection: "column"
+            flexShrink: 0
+            Item {
+                flexDirection: "row"
+                flexShrink: 0
+                Text {
+                    objectName: "plannerHeaderTitle"
+                    flexGrow: 1
+                    flexShrink: 1
+                    text: Shell.state.plannerHeader ? Shell.state.plannerHeader.title : ""
+                    font.bold: true
+                }
+                Text {
+                    objectName: "plannerHeaderTask"
+                    visible: Shell.state.plannerHeader !== null && Shell.state.plannerHeader.task !== ""
+                    text: Shell.state.plannerHeader ? "  " + Shell.state.plannerHeader.task : ""
+                    color: Theme.colors.dim
+                }
+                Text {
+                    objectName: "plannerHeaderApply"
+                    visible: Shell.state.plannerHeader !== null && Shell.state.plannerHeader.apply !== ""
+                    text: Shell.state.plannerHeader ? "  [" + Shell.state.plannerHeader.apply + "]" : ""
+                    color: Theme.colors.accent
+                    onMouseDown: Qt.callLater(Shell.dispatch, "planner.applyRun")
+                }
+            }
+            Text {
+                objectName: "plannerHeaderStatus"
+                text: Shell.state.plannerHeader ? Shell.state.plannerHeader.status : ""
+                color: Theme.colors.dim
+            }
+            Text {
+                objectName: "plannerHeaderProblem"
+                visible: Shell.state.plannerHeader !== null && Shell.state.plannerHeader.problem !== ""
+                text: Shell.state.plannerHeader ? Shell.state.plannerHeader.problem : ""
+                color: Theme.colors.error
+                wrapMode: "word"
+            }
+        }
         Text {
             objectName: "pluginHeaderProblem"
             visible: Shell.state.pluginExtras.header !== null

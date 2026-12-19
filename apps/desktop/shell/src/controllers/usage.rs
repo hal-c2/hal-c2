@@ -9,7 +9,9 @@
 //! directory several environments share, an environment keeps only the
 //! providers whose directories it owns, and one on an older contract is left
 //! out and named. An environment still scanning does not hold back the
-//! others.
+//! others. A plugin's source that other sources already count
+//! (`countsInTotals: false`, such as CLIProxyAPI's) is shown beside the
+//! totals and kept out of them, the models and the chart.
 //!
 //! Limits: no call of their own. While limits show, each chosen
 //! environment's `config` shape brings its providers' `usageLimits`, and
@@ -24,7 +26,8 @@
 //! refreshing, notices [text], message (why there is nothing to show, or ""),
 //! summary {costUsd, totalTokens, sessions, unpricedShare, cacheSavingsUsd,
 //! cachedInputTokens, uncachedInputTokens, cacheCreationTokens, outputTokens,
-//! providers [{id, label, costUsd, totalTokens, sessions}], models
+//! providers [{id, label, costUsd, totalTokens, sessions}], beside [{id,
+//! label, costUsd, totalTokens, requests}] (not in the totals), models
 //! [{provider, model, costUsd, totalTokens, unpriced}], periods [{key, label,
 //! costUsd, totalTokens}] newest first, chart [{key, label, heading, costUsd
 //! [one per provider], totalTokens [one per provider]}] every period of the
@@ -69,7 +72,7 @@ const WINDOWS: [i64; 4] = [1, 7, 30, 90];
 const LIMITS_THROTTLE_SECS: i64 = 5 * 60;
 /// The contract versions whose summaries merge.
 const CONTRACT_SINCE: i64 = 4;
-const CONTRACT: i64 = 5;
+const CONTRACT: i64 = 6;
 
 /// The providers usage reports, in the order the page lists them.
 const USAGE_PROVIDERS: [(&str, &str); 3] = [
@@ -972,9 +975,13 @@ impl Usage {
         // its last answer, asked over an earlier window, and keeps its place
         // on the chart.
         let mut parts: HashMap<i64, HashMap<String, Sum>> = HashMap::new();
+        // Plugin sources: their names, and those other sources already count.
+        let mut labels: BTreeMap<String, String> = BTreeMap::new();
+        let mut beside: BTreeMap<String, Sum> = BTreeMap::new();
         let hourly = self.window_days == 1;
         for contribution in &current {
             let mut owned: HashSet<String> = HashSet::new();
+            let mut aside: HashSet<String> = HashSet::new();
             for source in array(&contribution.summary, "sources") {
                 if text(&source, "status") == "missing"
                     || owners.get(&fingerprint(&source)) != Some(&contribution.id)
@@ -982,6 +989,14 @@ impl Usage {
                     continue;
                 }
                 let provider = text(&object(&source, "fingerprint"), "provider");
+                let label = text(&source, "label");
+                if !label.is_empty() {
+                    labels.insert(provider.clone(), label);
+                }
+                if source.get("countsInTotals").and_then(Json::as_bool) == Some(false) {
+                    aside.insert(provider);
+                    continue;
+                }
                 // Distinct within a directory; buckets would count a
                 // session once a day.
                 let sessions = number(&source, "distinctSessions");
@@ -991,14 +1006,21 @@ impl Usage {
             }
             for bucket in array(&contribution.summary, "buckets") {
                 let provider = text(&bucket, "provider");
-                if !owned.contains(&provider) {
-                    continue;
-                }
                 let totals = object(&bucket, "totals");
                 let cost = number(&bucket, "costUsd");
                 let used = tokens(&totals);
                 let records = number(&bucket, "records");
                 let unpriced = number(&bucket, "unpricedRecords");
+                if aside.contains(&provider) {
+                    beside
+                        .entry(provider)
+                        .or_default()
+                        .add(cost, used, records, unpriced);
+                    continue;
+                }
+                if !owned.contains(&provider) {
+                    continue;
+                }
                 let period = if hourly {
                     text(&bucket, "hourStart")
                 } else {
@@ -1033,12 +1055,26 @@ impl Usage {
 
         let mut provider_rows = Vec::new();
         let mut listed: Vec<&str> = Vec::new();
-        for (id, name) in USAGE_PROVIDERS {
+        // The transcript providers in their order, then any counting plugin.
+        let mut plugins: Vec<&str> = providers
+            .keys()
+            .map(String::as_str)
+            .filter(|id| USAGE_PROVIDERS.iter().all(|(known, _)| known != id))
+            .collect();
+        plugins.sort_unstable();
+        let order = USAGE_PROVIDERS.iter().map(|(id, _)| *id).chain(plugins);
+        for id in order {
             let sum = providers.get(id).cloned().unwrap_or_default();
             if sum.tokens <= 0.0 && sum.cost <= 0.0 {
                 continue;
             }
             listed.push(id);
+            let name = USAGE_PROVIDERS
+                .iter()
+                .find(|(known, _)| *known == id)
+                .map(|(_, name)| (*name).to_owned())
+                .or_else(|| labels.get(id).cloned())
+                .unwrap_or_else(|| id.to_owned());
             provider_rows.push(json!({
                 "id": id,
                 "label": name,
@@ -1047,6 +1083,19 @@ impl Usage {
                 "sessions": sum.sessions,
             }));
         }
+        let beside_rows: Vec<Json> = beside
+            .iter()
+            .filter(|(_, sum)| sum.records > 0.0 || sum.tokens > 0.0)
+            .map(|(id, sum)| {
+                json!({
+                    "id": id,
+                    "label": labels.get(id).cloned().unwrap_or_else(|| id.clone()),
+                    "costUsd": sum.cost,
+                    "totalTokens": sum.tokens,
+                    "requests": sum.records,
+                })
+            })
+            .collect();
         let mut model_list: Vec<((String, String), Sum)> = models.into_iter().collect();
         let by_tokens = self.metric == "tokens";
         model_list.sort_by(|(_, a), (_, b)| {
@@ -1156,6 +1205,7 @@ impl Usage {
             "cacheCreationTokens": creation,
             "outputTokens": output,
             "providers": provider_rows,
+            "beside": beside_rows,
             "models": model_rows,
             "periods": period_rows,
             "chart": chart_rows,

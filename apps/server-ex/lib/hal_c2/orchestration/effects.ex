@@ -216,6 +216,9 @@ defmodule HalC2.Orchestration.Effects do
     HalC2.Orchestration.execute_effect(record, payload, will_retry)
   catch
     kind, reason ->
+      # A try stopped while git ran ends with its worker, without an answer.
+      HalC2.Git.exit_if_stopped()
+
       {:retry,
        if(is_exception(reason),
          do: Exception.message(reason),

@@ -10,7 +10,7 @@ defmodule HalC2Plugins.CliProxyApi.Release do
   the PATH lookup somewhere else, as the tests do.
   """
 
-  @version "8.0.79"
+  @version "8.1.29"
   @releases "https://github.com/router-for-me/CLIProxyAPI/releases/download/v#{@version}"
 
   def version, do: @version
@@ -48,7 +48,7 @@ defmodule HalC2Plugins.CliProxyApi.Release do
   end
 
   @doc """
-  The release archive for this machine, such as `CLIProxyAPI_8.0.79_linux_amd64.tar.gz`,
+  The release archive for this machine, such as `CLIProxyAPI_8.1.29_linux_amd64.tar.gz`,
   or `{:error, message}` on one the release has no build for.
   """
   def asset, do: asset(:os.type(), :erlang.system_info(:system_architecture))

@@ -289,14 +289,17 @@ the API's own key.
 
 To start, turn the plugin on, open its **CLIProxyAPI** tab and click **Sign in to
 Claude** or **Sign in to Codex**. Open the address it shows in a browser on any
-device and sign in. The browser then ends on a localhost page that does not load:
-copy that page's whole address, paste it into the page and click **Finish**. Sign
+machine in your cluster and sign in: HAL-C2 listens on `localhost` across the
+cluster and finishes the sign-in automatically when the browser redirects back.
+If you sign in from a device outside the cluster (or the callback port is busy),
+paste the localhost callback address into the backup field and click **Finish**. Sign
 in again to add another account. The page also shows what each account and model
 used over the last 7 days, the upstream API keys (add or remove them there), and
-the proxy's log.
+the proxy's log. What the proxy handed out also shows on **Usage**, beside the
+totals rather than in them ([why](usage.md#understand-your-usage)).
 
 - **Which proxy.** The plugin runs the `cli-proxy-api` you set in its settings,
-  or the one on PATH, or else downloads CLIProxyAPI 8.0.79, the version it was
+  or the one on PATH, or else downloads CLIProxyAPI 8.1.29, the version it was
   tested with, and checks it against the release's checksums. A newer release is
   shown on the page but never installed. To use a proxy you run yourself, set
   **Proxy** to **Connect** and give its address and management key. The key goes

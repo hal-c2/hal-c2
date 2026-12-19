@@ -799,7 +799,9 @@ defmodule HalC2.Orchestration.TurnWriter do
           stream,
           "runtime-request",
           request_id,
+          # Claude reuses an answered request's id, so an earlier answer's feedback goes.
           &(&1
+            |> Map.delete("feedback")
             |> Map.merge(%{"status" => status, "resolvedAt" => at})
             |> Map.merge(response_fields(decision)))
         ),
@@ -808,6 +810,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           "turn-item",
           "turn-item:approval:#{native}",
           &(&1
+            |> Map.delete("feedback")
             |> Map.merge(%{"status" => item_status, "completedAt" => at, "updatedAt" => at})
             |> Map.merge(question_answer(decision)))
         ),
@@ -823,14 +826,18 @@ defmodule HalC2.Orchestration.TurnWriter do
     state
   end
 
-  # What the user answered a question with, attachments included, for the question item.
+  # What the user answered a question with, attachments included, for the question item;
+  # the feedback they declined an approval with, for the approval item.
   defp question_answer(%{"questionAnswer" => answer}), do: %{"questionAnswer" => answer}
+  defp question_answer(%{"feedback" => feedback}), do: %{"feedback" => feedback}
   defp question_answer(_decision), do: %{}
 
   # A decision string, or a response's `decision`/`answers`.
   defp response_fields(nil), do: %{}
   defp response_fields(decision) when is_binary(decision), do: %{"decision" => decision}
-  defp response_fields(%{} = response), do: Map.take(response, ["decision", "answers"])
+
+  defp response_fields(%{} = response),
+    do: Map.take(response, ["decision", "answers", "feedback"])
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
@@ -1325,8 +1332,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   # or a runtime that went while starting it): the timeline says the turn failed to
   # start, or for a run that left the queue, that the queued message's provider could
   # not start.
+  # A run that has had a provider turn began, though its runtime no longer names one (a
+  # Codex run waiting for its next: a goal's, or a retry after Codex was overloaded).
   defp queued_start_failure(stream, ids, "failed", failure) when is_binary(failure) do
-    began = StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil
+    attempt = Map.get(ids, :attempt)
+
+    began =
+      StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil or
+        (attempt != nil and
+           Enum.any?(StreamState.list(stream, "provider-turn"), &(&1["runAttemptId"] == attempt)))
+
     starting = (StreamState.get(stream, "run")[ids.run] || %{})["status"] == "starting"
     message = Map.get(ids, :message)
     item = message && StreamState.get(stream, "turn-item")["turn-item:user:#{message}"]

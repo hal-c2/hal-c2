@@ -129,7 +129,7 @@ defmodule HalC2.Claude.Session do
         with {:ok, sub} <-
                Subprocess.start(
                  cmd,
-                 [stderr_prefix: @spawner_prefix] ++
+                 [stderr_prefix: @spawner_prefix, stderr_tail: true] ++
                    Keyword.take(opts, [:cd, :env, :durable, :sandbox, :contain])
                ) do
           HalC2.ProviderLog.options(Keyword.get(opts, :log), opts)
@@ -160,7 +160,7 @@ defmodule HalC2.Claude.Session do
             {:error, reason} ->
               # A program the spawner could not exec is gone before it is written to.
               stop = ended(%{sub: sub, heard: false, spawner: false, exit: nil}, reason)
-              Subprocess.stop(sub)
+              stop_program(sub)
               {:error, stop}
           end
         end
@@ -253,33 +253,76 @@ defmodule HalC2.Claude.Session do
   # How a session whose program is gone (its output ended, or it could not be written
   # to) stops: `{:shutdown, :cannot_start}` for a program that said nothing and that the
   # spawner could not exec (its line on stderr, exit 125), for the turn to name where
-  # the binary path is set; `otherwise` for any other. The spawner's line and the exit
-  # status come from other processes than the output, so either may still be on its
-  # way: the exit status always comes, for a program this MC started.
-  defp ended(%{heard: true}, otherwise), do: otherwise
-
+  # the binary path is set; `{:shutdown, {:exited, status, stderr}}` for one whose exit
+  # the turn can name: any exit of a program that said nothing, with the last lines of
+  # its stderr (its only account of why), and a failing exit of one that did, without;
+  # `otherwise` for any other. The spawner's line and the exit status come from other
+  # processes than the output, so either may still be on its way: the exit status always
+  # comes, for a program this MC started.
   defp ended(state, otherwise) do
     deadline = System.monotonic_time(:millisecond) + @spawner_wait_ms
-    if never_ran?(state, deadline), do: {:shutdown, :cannot_start}, else: otherwise
+
+    case {state.heard, await_end(%{state | spawner: state.spawner and not state.heard}, deadline)} do
+      {false, {spawner, status}} when spawner or status == 125 ->
+        {:shutdown, :cannot_start}
+
+      {false, {_, status}} when is_integer(status) ->
+        {:shutdown, {:exited, status, stderr(state)}}
+
+      {true, {_, status}} when is_integer(status) and status != 0 ->
+        {:shutdown, {:exited, status, ""}}
+
+      _ ->
+        otherwise
+    end
   end
 
-  defp never_ran?(%{spawner: true}, _deadline), do: true
-  defp never_ran?(%{exit: status}, _deadline) when is_integer(status), do: status == 125
+  # `{spawner, status}`: whether the spawner said it could not exec the program, and the
+  # program's exit status, or nil when it has none by `deadline`.
+  defp await_end(%{spawner: true} = state, _deadline), do: {true, state.exit}
+  defp await_end(%{exit: status}, _deadline) when is_integer(status), do: {false, status}
 
-  defp never_ran?(state, deadline) do
+  # A program the MC keeps reported its status before the end of its output. Only one
+  # that said nothing can be one the spawner could not exec.
+  defp await_end(%{sub: %Subprocess{durable: %{}}} = state, deadline) do
+    case Subprocess.exited(state.sub, 0) do
+      {:ok, status} -> {false, status}
+      _ when state.heard -> {false, nil}
+      _ -> await_spawner(state, deadline)
+    end
+  end
+
+  defp await_end(state, deadline) do
     ref = exit_ref(state.sub)
 
     receive do
       {:subprocess_stderr, _reader, lines} ->
-        never_ran?(%{state | spawner: spawner?(lines)}, deadline)
+        await_end(%{state | spawner: not state.heard and spawner?(lines)}, deadline)
 
       {^ref, {:ok, status}} = exited ->
         _ = Subprocess.exit_status(state.sub, exited)
-        status == 125
+        # Back in the mailbox for `Subprocess.stop/1`, which waits on it.
+        send(self(), exited)
+        {false, status}
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) -> false
+      remaining(deadline) -> {false, nil}
     end
   end
+
+  defp await_spawner(state, deadline) do
+    receive do
+      {:subprocess_stderr, _reader, lines} ->
+        if spawner?(lines), do: {true, nil}, else: await_spawner(state, deadline)
+    after
+      remaining(deadline) -> {false, nil}
+    end
+  end
+
+  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+
+  # The last lines the program wrote to stderr, which only a program that said nothing
+  # is asked for: the account of why it ended, at the chance of a secret in it.
+  defp stderr(state), do: Subprocess.stderr_tail(state.sub, 500)
 
   defp spawner?(lines), do: Enum.any?(lines, &(&1 =~ "execvp(): failed"))
 
@@ -300,10 +343,18 @@ defmodule HalC2.Claude.Session do
     for {_id, from} <- state.pending, do: GenServer.reply(from, {:error, :closed})
 
     try do
-      Subprocess.stop(state.sub)
+      stop_program(state.sub)
     after
       cleanup_config(state)
     end
+  end
+
+  # A program slow to report its exit (one whose core is being dumped) must not turn
+  # how the session ended into a timeout: Exile's process ends it with this one.
+  defp stop_program(sub) do
+    Subprocess.stop(sub)
+  catch
+    :exit, _ -> :ok
   end
 
   # A session from an MC that still wrote Claude's MCP config to a file

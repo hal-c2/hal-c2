@@ -1,0 +1,66 @@
+defmodule HalC2.ClaudeCompactionTest do
+  # A compaction Claude reports while it runs (#2908), played into an open turn.
+  use ExUnit.Case, async: false
+
+  alias HalC2.StreamState
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.World
+
+  @moduletag :tmp_dir
+  @thread "Compacting"
+
+  setup %{tmp_dir: dir} do
+    context =
+      %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
+      |> World.create_project("shop")
+      |> then(&World.put_client(&1, World.client(&1)))
+      |> World.fake_providers()
+      # The fake leaves a turn that says "wait" open: the test plays Claude's side.
+      |> World.launch_on(@thread, "claudeAgent", "wait for it")
+
+    World.await_running(context, @thread)
+    {:ok, context: context}
+  end
+
+  # Regression (the compaction property): a compaction Claude gave up on its own, with
+  # no steer or stop to cut it short, crashed the runtime instead of reading failed.
+  test "a compaction Claude gives up on its own reads failed, with its error",
+       %{context: context} do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => "compacting",
+      "uuid" => "compacting-1"
+    })
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => nil,
+      "compact_result" => "failed",
+      "compact_error" => "Prompt is too long"
+    })
+
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["status"] == "failed"))
+    end)
+
+    assert [
+             %{
+               "type" => "compaction",
+               "status" => "failed",
+               "title" => "Context compaction failed",
+               "summary" => "Prompt is too long"
+             }
+           ] =
+             World.entities(context, @thread, "turn-item")
+             |> Enum.filter(&(&1["type"] == "compaction"))
+
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+  end
+
+  defp claude_says(context, message) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
+  end
+end

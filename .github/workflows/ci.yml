@@ -601,6 +601,7 @@ jobs:
     permissions:
       contents: read
       actions: write # the fail-fast step cancels the run
+      checks: write # mc-capped.sh's notes, which outlive a lost runner
     # The sum of the steps' own limits, as the MC tests job's is, so the Scenarios step's
     # limit always fires first and keeps its log: Scenarios' 37, the heaviest shard's
     # installs (fuse3, bubblewrap and ripgrep 10 each, the microVM image 15), and 5 for
@@ -740,18 +741,25 @@ jobs:
 
       # Under the job's limit and in mc-capped.sh, as the MC tests' chunks are (#2675): a
       # shard that hangs or takes the runner down fails with its log, which the job's limit
-      # throws away. mc/platform's shard lost five main checks' logs, the last two with a
-      # runner lost around this step's limit (#2579), so mc-capped.sh stops the run itself
-      # 90 s before it, naming the tests still running from the trace, and says every five
-      # minutes how far the run got. A shard that ends prints its slowest tests. Healthy
-      # shards have taken up to 34 minutes here, so the deadline sits as late as it can.
+      # throws away. mc/platform's shard has lost its runner, log and all, every main check
+      # since 2026-12-14 (#2579). This step's limit is the runner's to enforce, so a lost
+      # runner never reaches it; mc-capped.sh stops the run itself 90 s before it, naming
+      # the tests still running from the trace, and every five minutes notes how far the run
+      # got. A lost runner takes the log, the summary and every annotation with it, so the
+      # notes and the report also go to a check run, "Scenarios notes (<dirs>)", outside
+      # pull requests. A shard that ends prints its slowest tests. Healthy shards have taken
+      # up to 34 minutes here, so the deadline sits as late as it can, but for mc/platform's:
+      # it takes about 17 minutes when healthy, and is stopped at 25 so that its report goes
+      # out while the runner still can.
       - name: Scenarios
         timeout-minutes: 37
         env:
           DIRS: ${{ matrix.dirs }}
-          MC_DEADLINE: 2130
+          MC_DEADLINE: ${{ matrix.dirs == 'mc/platform parity connections' && 1500 || 2130 }}
           HAL_C2_TEST_TRACE: ${{ runner.temp }}/scenarios-trace.tsv
           HAL_C2_TEST_SLOWEST: 20
+          MC_REPORT_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          MC_REPORT_NAME: Scenarios notes (${{ matrix.dirs }})
         run: |
           if [ "$DIRS" = rest ]; then
             globs=$(cd ../../features && find . -name '*.feature' -printf '%h\n' | sed 's|^\./||' | sort -u \

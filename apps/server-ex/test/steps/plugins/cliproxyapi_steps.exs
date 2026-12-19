@@ -24,13 +24,14 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   @id "cliproxyapi"
   @package Path.expand("../../../../../plugins/cliproxyapi", __DIR__)
   @binary Path.expand("../../support/fake_cli_proxy_api.sh", __DIR__)
-  @version "8.0.79"
+  @version "8.1.29"
 
   # --- background ------------------------------------------------------------------------
 
   step "a fake CLIProxyAPI", context do
     fake = Fake.start()
     Mc.ensure(HalC2.Plugins.ProviderRoutes)
+    Mc.ensure(HalC2.OAuthCallback)
     previous = Application.get_env(:hal_c2, :cliproxyapi)
 
     # No PATH lookup, so a cli-proxy-api on this machine is never run.
@@ -293,16 +294,16 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "CLIProxyAPI 8.1.0 is released", context do
-    Fake.update(context.fake, &%{&1 | latest: "v8.1.0"})
+  step "CLIProxyAPI 8.2.0 is released", context do
+    Fake.update(context.fake, &%{&1 | latest: "v8.2.0"})
     context
   end
 
-  step "the CLIProxyAPI 8.0.79 release for this machine, with its checksums", context do
+  step "the CLIProxyAPI 8.1.29 release for this machine, with its checksums", context do
     release(context, :match)
   end
 
-  step "the CLIProxyAPI 8.0.79 release for this machine, with a checksum that does not match it",
+  step "the CLIProxyAPI 8.1.29 release for this machine, with a checksum that does not match it",
        context do
     release(context, :mismatch)
   end
@@ -337,6 +338,75 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
       end
 
     Fake.update(context.fake, &%{&1 | queue: &1.queue ++ records})
+    context
+  end
+
+  # --- Usage (providers/usage_steps.exs opens it) ---
+
+  step "no agent has a transcript on this machine", context do
+    empty = Path.join(context.mc.home, "no-transcripts")
+
+    World.merge_settings(%{
+      "providers" => %{
+        "claudeAgent" => %{"homePath" => Path.join(empty, "claude")},
+        "codex" => %{"homePath" => Path.join(empty, "codex")}
+      },
+      "providerInstances" => %{
+        "grok" => %{
+          "driver" => "grok",
+          "environment" => [%{"name" => "GROK_HOME", "value" => Path.join(empty, "grok")}]
+        }
+      }
+    })
+
+    Mc.ensure(HalC2.Usage)
+    context
+  end
+
+  step "Usage shows {string} beside the totals with {int} requests and {int} tokens",
+       %{args: [label, requests, tokens]} = context do
+    {source, buckets} = proxy_usage(context.usage)
+    assert source["label"] == label
+    assert source["status"] == "ok"
+    assert Enum.sum_by(buckets, & &1["records"]) == requests
+
+    assert Enum.sum_by(buckets, fn %{"totals" => t} ->
+             t["uncachedInputTokens"] + t["cachedInputTokens"] + t["cacheCreationTokens"] +
+               t["outputTokens"]
+           end) == tokens
+
+    context
+  end
+
+  step "the proxy's {string} requests are in the hour they were handed out",
+       %{args: [model]} = context do
+    now = DateTime.utc_now()
+    hour = %{now | minute: 0, second: 0, microsecond: {0, 0}}
+    since = DateTime.add(hour, -23, :hour)
+    until = DateTime.add(hour, 1, :hour)
+
+    {{:ok, usage}, context} =
+      World.call(context, "server.getUsageSummary", %{
+        "sinceDay" => Date.to_iso8601(DateTime.to_date(since)),
+        "untilDay" => Date.to_iso8601(DateTime.to_date(until)),
+        "timeZone" => "UTC",
+        "resolution" => "hour",
+        "sinceTime" => DateTime.to_iso8601(since),
+        "untilTime" => DateTime.to_iso8601(until)
+      })
+
+    {_, buckets} = proxy_usage(usage)
+    assert [bucket] = Enum.filter(buckets, &(&1["model"] == model))
+    {:ok, start, _} = DateTime.from_iso8601(bucket["hourStart"])
+    assert DateTime.compare(start, hour) == :eq
+    context
+  end
+
+  step "Usage marks the proxy as counted by the agents' own transcripts", context do
+    {source, buckets} = proxy_usage(context.usage)
+    assert source["countsInTotals"] == false
+    # Its buckets are its own, never Claude's or Codex's.
+    assert Enum.all?(buckets, &(&1["provider"] == "cliproxyapi"))
     context
   end
 
@@ -654,6 +724,65 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   step "the user tries to sign in to {string} from the page", %{args: [provider]} = context do
     {reply, context} = call(context, "signIn", %{"provider" => provider})
     Map.put(context, :reply, reply)
+  end
+
+  step "the fake CLIProxyAPI hands out a localhost callback sign-in address", context do
+    {:ok, sock} = :gen_tcp.listen(0, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
+    {:ok, port} = :inet.port(sock)
+    :gen_tcp.close(sock)
+
+    redirect_uri = "http://localhost:#{port}/callback"
+    key = "st-auto-#{port}"
+
+    url =
+      "https://example.invalid/oauth/claude?redirect_uri=#{URI.encode_www_form(redirect_uri)}&state=#{key}"
+
+    Fake.update(context.fake, fn st ->
+      %{
+        st
+        | oauth: Map.put(st.oauth, key, %{"status" => "wait", "provider" => "claude"}),
+          next:
+            Map.update(
+              st.next,
+              "GET /oauth/auth-url",
+              [{200, %{"status" => "ok", "url" => url, "state" => key}}],
+              &(&1 ++ [{200, %{"status" => "ok", "url" => url, "state" => key}}])
+            )
+      }
+    end)
+
+    Map.put(context, :callback_port, port)
+  end
+
+  step "the sign-in is listening for a localhost callback", context do
+    assert context.sign_in["callbackListening"] == true
+    assert view(context)["signIn"]["callbackListening"] == true
+    context
+  end
+
+  step "the browser opens the localhost callback with code {string}", %{args: [code]} = context do
+    port = context.callback_port
+    key = state(context)
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
+
+    request =
+      "GET /callback?code=#{code}&state=#{key} HTTP/1.1\r\nHost: localhost:#{port}\r\nConnection: close\r\n\r\n"
+
+    :ok = :gen_tcp.send(socket, request)
+    response = recv_all_http(socket, <<>>)
+    :gen_tcp.close(socket)
+    Map.put(context, :callback_response, response)
+  end
+
+  step "the browser receives a signed-in confirmation page", context do
+    assert context.callback_response =~ "HTTP/1.1 200 OK"
+    assert context.callback_response =~ "Signed in"
+    context
+  end
+
+  step "the localhost callback port is free again", context do
+    await_port_free(context.callback_port, 50)
+    context
   end
 
   step "the user pastes the address the browser ended on", context do
@@ -1096,7 +1225,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "the page shows the proxy running CLIProxyAPI 8.0.79", context do
+  step "the page shows the proxy running CLIProxyAPI 8.1.29", context do
     assert %{"state" => "running", "version" => @version, "source" => "download"} =
              status(context)
 
@@ -1286,7 +1415,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   # hands, and the `refresh` after it answers once that drain has read it. A line
   # already there is read by the first drain.
   step "the page shows the proxy's own output in place of the log", context do
-    line = "CLIProxyAPI Version: 8.0.79 (fake)"
+    line = "CLIProxyAPI Version: 8.1.29 (fake)"
     proxy = Process.whereis(HalC2Plugins.CliProxyApi.Proxy)
     :erlang.trace(proxy, true, [:receive])
 
@@ -1528,6 +1657,14 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     World.call!(context, "plugins.call", %{"id" => @id, "method" => method, "input" => input})
   end
 
+  # The plugin's source in a usage summary, and its buckets.
+  defp proxy_usage(usage) do
+    assert [source] =
+             Enum.filter(usage["sources"], &(&1["fingerprint"]["provider"] == "cliproxyapi"))
+
+    {source, Enum.filter(usage["buckets"], &(&1["provider"] == "cliproxyapi"))}
+  end
+
   defp view(context) do
     {view, _} = call!(context, "status")
     view
@@ -1660,6 +1797,28 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
         )
 
       World.put_client(context, "cliproxyapi", client)
+    end
+  end
+
+  defp recv_all_http(socket, acc) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, chunk} -> recv_all_http(socket, acc <> chunk)
+      {:error, :closed} -> acc
+    end
+  end
+
+  defp await_port_free(port, tries) do
+    case :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true]) do
+      {:ok, sock} ->
+        :gen_tcp.close(sock)
+        :ok
+
+      {:error, :eaddrinuse} when tries > 0 ->
+        Process.sleep(20)
+        await_port_free(port, tries - 1)
+
+      other ->
+        flunk("expected localhost callback port #{port} to be released, got: #{inspect(other)}")
     end
   end
 end
