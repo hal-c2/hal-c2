@@ -8,7 +8,6 @@ import { step } from "../../steps.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
-  connected,
   documentOf,
   pageText,
   paneWords,
@@ -17,10 +16,6 @@ import {
 } from "../settingsWorld.ts";
 
 const words = (text: string) => text.replace(/\s+/g, " ");
-
-step("the user has opened the General settings", async (ctx: SettingsWorld) => {
-  await connected(ctx);
-});
 
 step('"Pull request wakes" is on', async (ctx: SettingsWorld) => {
   // The MC stores no value until the user changes it, and no value means on.
