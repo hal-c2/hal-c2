@@ -162,6 +162,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["s", "i", "o"],
       },
       {
+        keys: "← / →",
+        description: "Planner list: scroll sideways to columns wider than the pane",
+        chords: ["left", "right"],
+      },
+      {
         keys: "PgUp/PgDn",
         description: "Scroll a file, diff, settings or Spaces",
         chords: ["pageup", "pagedown"],
@@ -453,6 +458,8 @@ export const KEYMAP_LAYERS = {
     "up, k": "section.previous",
     "down, j": "section.next",
     "return, space": "section.activate",
+    left: "section.scrollLeft",
+    right: "section.scrollRight",
     escape: "section.back",
     "ctrl+p": "section.close",
     "ctrl+k": "palette.open",

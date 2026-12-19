@@ -291,7 +291,7 @@ Feature: Planner
       When the user focuses the group "To do" on "All tasks" and presses Space
       Then "API" is hidden until the user presses Space again
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The list scrolls sideways to columns wider than it
       Given the view "All tasks" shows every field
       When the user scrolls the list sideways to its end
