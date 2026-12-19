@@ -24,7 +24,8 @@ defmodule HalC2.SpaceFilesPropTest do
     changed the same words the edit loses to the file, and the page says so;
   - an edit naming only the revision of a block read earlier (an agent's, say) lands
     when nothing happened since, and is refused as a conflict once the block's words
-    changed since, the file taking them among them: it never writes over them;
+    changed since, the file taking them among them: it never writes over them; a block
+    the file made one that takes no words (a divider, a table) refuses them outright;
   - an edit to a page whose file is read-only is refused, and neither changes;
   - an edit to a page whose file is gone stays on the page, and a file that comes back
     wins over it, and the page says so; an edit that reaches the file clears that;
@@ -322,13 +323,16 @@ defmodule HalC2.SpaceFilesPropTest do
 
   # Nothing happened since the look: the edit lands as any does. The block's words
   # changed since: refused as a conflict, which the block keeps, so the page, changed,
-  # reads its file again.
-  def step(s, res, {:call, _, :stale_edit, [path, id, _rev, looked, word]}) do
+  # reads its file again. A block that became one taking no words (a divider, a table)
+  # refuses them before any merge, and nothing changes.
+  def step(s, res, {:call, _, :stale_edit, [path, id, _rev, looked, word]} = call) do
     link = s.links[path]
 
-    if link.word == looked,
-      do: step(s, res, {:call, __MODULE__, :edit, [path, id, word]}),
-      else: put_in(s, [:links, path], read(link, text(s, path)))
+    cond do
+      link.word == looked -> step(s, res, {:call, __MODULE__, :edit, [path, id, word]})
+      invalid?(s, call) -> s
+      true -> put_in(s, [:links, path], read(link, text(s, path)))
+    end
   end
 
   def step(s, _res, {:call, _, :edit, [path, _id, word]}) do
@@ -492,6 +496,15 @@ defmodule HalC2.SpaceFilesPropTest do
 
   defp stale?(_s, _call), do: false
 
+  # A stale edit's plain words to a block that became one they cannot be: the block
+  # refuses them before it looks at the revision (`HalC2.Space.Blocks.edit/4`).
+  defp invalid?(s, {:call, _, :stale_edit, [path | _]} = call),
+    do: stale?(s, call) and not takes_words?(s.links[path].word)
+
+  defp invalid?(_s, _call), do: false
+
+  defp takes_words?(word), do: kind(word) != :table and word not in ["***", "___"]
+
   def postcondition(s, {:call, _, :open, [path]} = call, res) do
     expected =
       cond do
@@ -516,6 +529,7 @@ defmodule HalC2.SpaceFilesPropTest do
   def postcondition(s, call, res) do
     expected =
       cond do
+        invalid?(s, call) -> {:error, :invalid}
         stale?(s, call) -> {:error, :conflict}
         refused?(s, call) -> {:error, :unavailable}
         true -> :ok
