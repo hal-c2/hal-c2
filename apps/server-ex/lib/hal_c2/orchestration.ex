@@ -70,9 +70,14 @@ defmodule HalC2.Orchestration do
     "flow-message:",
     "message:restart-continuation:"
   ]
+  # Commands only the MC sends itself: a client's gets the answer an unknown one does.
+  @internal_commands ~w(thread.title.regeneration.complete)
 
   @doc "Handles one client RPC by method name; see `packages/contracts/src/orchestrationV2.ts`."
   @spec handle(String.t(), map) :: {:ok, term} | {:error, String.t() | map}
+  def handle("orchestration.dispatchCommand", %{"type" => type}) when type in @internal_commands,
+    do: {:error, "#{type} is not supported by this MC yet"}
+
   def handle("orchestration.dispatchCommand", command) do
     case internal_message_id(command) do
       nil -> dispatch_rpc(strip_internal_command_fields(command))
@@ -741,43 +746,10 @@ defmodule HalC2.Orchestration do
   # Cancelling a delegated result's wake gives up waking the agent for its tasks: they
   # are not woken for again, and their results stay readable from their status.
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
-    queue_change(thread_id, fn state ->
-      at = Entities.now()
-      run = StreamState.get(state, "run")[run_id]
-
-      # A run that already started is not the queue's to cancel.
-      if run["status"] == "queued" do
-        message = StreamState.get(state, "message")[run["userMessageId"]] || %{}
-
-        disposed =
-          for task_id <- get_in(message, ["delegatedCompletion", "taskIds"]) || [],
-              do:
-                upsert(state, "subagent", task_id, fn
-                  # One the caller already acknowledged keeps the run that saw it.
-                  %{"completionDelivery" => %{"state" => waiting}} = task
-                  when waiting in ["pending", "delivered"] ->
-                    Map.merge(task, %{
-                      "completionDelivery" => %{"state" => "disposed", "observedByRunId" => nil},
-                      "updatedAt" => at
-                    })
-
-                  _ ->
-                    nil
-                end)
-
-        [
-          upsert(
-            state,
-            "run",
-            run_id,
-            &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
-          )
-          | disposed
-        ]
-      else
-        []
-      end
-    end)
+    with {:ok, _} = reply <- cancel_queued(thread_id, run_id) do
+      queued_run_cancelled(thread_id, run_id)
+      reply
+    end
   end
 
   def dispatch(
@@ -899,6 +871,9 @@ defmodule HalC2.Orchestration do
               links
               |> Enum.map(&if(PullRequests.key(&1) == key, do: changed, else: &1))
               |> then(&pull_request_fields(thread, &1))
+              |> Map.merge(
+                if(Map.has_key?(command, "drop"), do: %{}, else: watch_started(thread, changed))
+              )
 
             # What it woke for before this write and after it, read in the write.
             {:reply, fields,
@@ -3035,7 +3010,9 @@ defmodule HalC2.Orchestration do
   waiting as `preparing` until it is ready.
 
   `plugin:` marks the thread as one a plugin started (`HalC2.Plugins.Host`); clients
-  cannot set it.
+  cannot set it. `start: :background` answers once the thread and its first run are
+  recorded, the run `starting`, and leaves its provider to start the turn after, as a
+  delegated task does so its caller is not held by a slow or stuck provider start.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3148,7 +3125,7 @@ defmodule HalC2.Orchestration do
     release_unused_worktree_claims(in_worktree, transacted)
 
     with {:ok, created, first} <- transacted,
-         do: launch_message(thread_id, strategy, command, titling, created, first)
+         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
   end
 
   # Releases uploads claimed and long text folded for a worktree launch whenever the
@@ -3244,11 +3221,17 @@ defmodule HalC2.Orchestration do
     })
   end
 
-  defp launch_message(thread_id, strategy, command, titling, created, first) do
+  defp launch_message(thread_id, strategy, command, titling, created, first, opts) do
     result = %{"threadId" => thread_id, "resumed" => created == :resumed}
 
     if titling,
-      do: generate_title(thread_id, command["text"] || "", command["attachments"] || [])
+      do:
+        generate_title(
+          thread_id,
+          titling["requestId"],
+          command["text"] || "",
+          command["attachments"] || []
+        )
 
     launched =
       case first do
@@ -3261,14 +3244,24 @@ defmodule HalC2.Orchestration do
         # Recorded with the thread rather than dispatched, so its command is answered
         # from a receipt like one `dispatch_once/1` ran.
         {:in_place, command, {:ok, _} = decided} ->
-          outcome = dispatched(thread_id, command, decided)
+          send_first = fn ->
+            outcome = dispatched(thread_id, command, decided)
 
-          with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
-            key = "command-receipt:" <> id
-            put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
+              key = "command-receipt:" <> id
+              put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            end
+
+            outcome
           end
 
-          outcome
+          # The turn's start is a recorded effect that runs whoever waits on it.
+          if opts[:start] == :background do
+            {:ok, _} = Task.start(fn -> start_in_background(thread_id, decided, send_first) end)
+            {:ok, %{"sequence" => sequence(thread_id)}}
+          else
+            send_first.()
+          end
 
         {project, command, {:ok, {:prepared, run_id}}} ->
           :ok = HalC2.WorktreeSetup.start(thread_id, run_id, project, strategy, command["text"])
@@ -3282,6 +3275,28 @@ defmodule HalC2.Orchestration do
       end
 
     with {:ok, _} <- launched, do: {:ok, result}
+  end
+
+  # A first message started after its launch answered has no caller to exit to: a
+  # handoff that exits instead (the effects worker stopping before it answered the
+  # turn's start) fails a run its provider never got, so a delegated task ends failed
+  # and wakes its parent rather than read "starting" with nothing left to start it.
+  defp start_in_background(thread_id, decided, send_first) do
+    send_first.()
+  catch
+    kind, reason ->
+      with {:ok, %{ids: %{run: run_id}}} <- decided,
+           %{"status" => "starting"} <-
+             StreamState.get(HalC2.Streams.state(thread_id), "run")[run_id] do
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "failed", %{
+          "class" => "unknown",
+          "code" => "turn_start_lost",
+          "message" =>
+            "The turn could not start: its start was lost before the provider got it " <>
+              "(#{kind |> Exception.format_banner(reason) |> String.slice(0, 500)}).",
+          "retryable" => true
+        })
+      end
   end
 
   defp workspace_fields(%{"type" => "existing_worktree"} = strategy),
@@ -3342,14 +3357,17 @@ defmodule HalC2.Orchestration do
   # `attachments`, or, regenerating, from its user and assistant messages and
   # its `previous` title. The thread keeps its title until a new one arrives;
   # generation that fails or keeps the title clears the thread's in-flight
-  # mark (`titleRegeneration`). It is an effect on its own lane, so it neither
-  # waits for nor delays the thread's provider work; a first title that fails
-  # is retried by the effect worker, a regeneration is tried once.
-  defp generate_title(thread_id, text, attachments, previous \\ nil, fork_source \\ nil) do
+  # mark (`titleRegeneration`). Both land only while `request` is still the
+  # mark's, so a rename or a newer request made meanwhile wins. It is an effect
+  # on its own lane, so it neither waits for nor delays the thread's provider
+  # work; a first title that fails is retried by the effect worker, a
+  # regeneration is tried once.
+  defp generate_title(thread_id, request, text, attachments, previous \\ nil, fork_source \\ nil) do
     HalC2.Orchestration.Effects.enqueue(
       thread_id,
       "thread-title.generate",
       %{
+        "requestId" => request,
         "text" => text,
         "attachments" => attachments,
         "previous" => previous,
@@ -3388,20 +3406,14 @@ defmodule HalC2.Orchestration do
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
       {:ok, %{"title" => title}} when title != "New thread" ->
-        if previous != nil and String.trim(title) == String.trim(previous) do
-          title_settled(thread_id)
-        else
-          dispatch(%{
-            "type" => "thread.metadata.update",
-            "threadId" => thread_id,
-            "title" => title
-          })
-        end
+        if previous != nil and String.trim(title) == String.trim(previous),
+          do: title_settled(thread_id, args),
+          else: title_settled(thread_id, args, title)
 
         :ok
 
       {:ok, _} ->
-        title_settled(thread_id)
+        title_settled(thread_id, args)
         :ok
 
       failure ->
@@ -3412,19 +3424,38 @@ defmodule HalC2.Orchestration do
         else
           require Logger
           Logger.warning(message)
-          title_settled(thread_id)
+          title_settled(thread_id, args)
           {:error, message}
         end
     end
   end
 
-  defp title_settled(thread_id),
+  # Lands `title`, or with none clears the mark, only while the effect's request
+  # is the thread's in-flight one. An effect enqueued by a release that did not
+  # carry its request lands as it did then, unguarded.
+  defp title_settled(thread_id, args, title \\ nil)
+
+  defp title_settled(thread_id, %{"requestId" => request}, title),
     do:
-      dispatch(%{
-        "type" => "thread.metadata.update",
-        "threadId" => thread_id,
-        "regenerateTitle" => false
-      })
+      dispatch(
+        %{
+          "type" => "thread.title.regeneration.complete",
+          "threadId" => thread_id,
+          "requestId" => request
+        }
+        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+      )
+
+  defp title_settled(thread_id, _args, title),
+    do:
+      dispatch(
+        %{
+          "type" => "thread.metadata.update",
+          "threadId" => thread_id,
+          "regenerateTitle" => false
+        }
+        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+      )
 
   defp regenerate_title(thread_id) do
     # The first message counts, so older runs' are read too.
@@ -3436,12 +3467,16 @@ defmodule HalC2.Orchestration do
 
     {messages, fork_source} = fork_title_context(thread, messages, ordinals)
 
-    case HalC2.TextGeneration.Prompts.thread_context(messages) do
-      {"", []} ->
-        title_settled(thread_id)
+    # The request in flight; one renamed away already has nothing left to title.
+    case {thread["titleRegeneration"], HalC2.TextGeneration.Prompts.thread_context(messages)} do
+      {%{"requestId" => request}, {"", []}} ->
+        title_settled(thread_id, %{"requestId" => request})
 
-      {text, attachments} ->
-        generate_title(thread_id, text, attachments, thread["title"] || "", fork_source)
+      {%{"requestId" => request}, {text, attachments}} ->
+        generate_title(thread_id, request, text, attachments, thread["title"] || "", fork_source)
+
+      {_, _} ->
+        :ok
     end
   end
 
@@ -5618,7 +5653,15 @@ defmodule HalC2.Orchestration do
       pull_requests =
         kept_branch ++ Enum.reject(links, &(PullRequests.key(&1) == key)) ++ [link]
 
-      Map.put(pull_request_fields(thread, pull_requests), "updatedAt", at)
+      thread
+      |> pull_request_fields(pull_requests)
+      |> Map.put("updatedAt", at)
+      |> Map.merge(
+        if(command["automatic"] != true and source != "stack",
+          do: watch_started(thread, link),
+          else: %{}
+        )
+      )
     end
   end
 
@@ -5717,6 +5760,18 @@ defmodule HalC2.Orchestration do
          |> Map.take(~w(title))
          |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
        else: %{}
+  end
+
+  # A pull request the user or the agent starts watching (a link or a subscription that
+  # wakes the thread on some news) drops a settle the agent asked for earlier in its
+  # turn (upstream #34884): settling at the turn's end would stop the watch just
+  # started. Asking to settle again after it settles the thread as before. A link the
+  # MC makes on its own (a stack's layer, a handover, a pull request found opened)
+  # starts no watch of anyone's choosing and leaves the request be.
+  defp watch_started(thread, link) do
+    if thread["settleRequest"] != nil and HalC2.PullRequests.Wakes.subscribed(link) != [],
+      do: %{"settleRequest" => nil},
+      else: %{}
   end
 
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)
@@ -6527,6 +6582,58 @@ defmodule HalC2.Orchestration do
       HalC2.Streams.transact(thread_id, :thread, fn state -> {renumber(state), :ok} end)
       {:ok, %{"sequence" => sequence(thread_id)}}
     end
+  end
+
+  defp cancel_queued(thread_id, run_id) do
+    queue_change(thread_id, fn state ->
+      at = Entities.now()
+      run = StreamState.get(state, "run")[run_id]
+
+      # A run that already started is not the queue's to cancel.
+      if run["status"] == "queued" do
+        message = StreamState.get(state, "message")[run["userMessageId"]] || %{}
+
+        disposed =
+          for task_id <- get_in(message, ["delegatedCompletion", "taskIds"]) || [],
+              do:
+                upsert(state, "subagent", task_id, fn
+                  # One the caller already acknowledged keeps the run that saw it.
+                  %{"completionDelivery" => %{"state" => waiting}} = task
+                  when waiting in ["pending", "delivered"] ->
+                    Map.merge(task, %{
+                      "completionDelivery" => %{"state" => "disposed", "observedByRunId" => nil},
+                      "updatedAt" => at
+                    })
+
+                  _ ->
+                    nil
+                end)
+
+        [
+          upsert(
+            state,
+            "run",
+            run_id,
+            &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
+          )
+          | disposed
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  # A provider's wake waits in its runtime for the run the queue just cancelled: the
+  # runtime hears so, or it holds the wake with no run to tell it (Upstream #30114).
+  defp queued_run_cancelled(thread_id, run_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    with %{"status" => "cancelled", "userMessageId" => id} = run <-
+           StreamState.fetch(state, "run", run_id),
+         nil <- run["startedAt"],
+         %{"providerWake" => true} <- StreamState.fetch(state, "message", id),
+         do: HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
   end
 
   # The queue in the order it starts, by position: the order runs were queued in, with the

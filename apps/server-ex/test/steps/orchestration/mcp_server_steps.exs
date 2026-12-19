@@ -489,19 +489,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
   # Each Claude start is handed its MCP servers over stdin (`World.claude_mcp_servers/1`).
   step "the agent of a running Claude thread uses the {string} server",
        %{args: [name]} = context do
-    context =
-      context
-      |> World.create_thread(@claude_thread, "demo", %{
-        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku"},
-        "runtimeMode" => "full-access",
-        "interactionMode" => "default"
-      })
-      |> World.send_turn(@claude_thread, "hello")
-
-    World.await_runs(context, @claude_thread, ["completed"])
-    assert [auth] = claude_credentials(context, name)
-    assert {200, _} = HalC2.Mcp.handle(auth, request("tools/list", %{}))
-    Map.put(context, :credential, auth)
+    claude_with_server(context, name)
   end
 
   # The credential lapses once the idle agent presents it after the idle limit; the
@@ -553,6 +541,93 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     assert {401, %{"error" => "invalid_mcp_credential"}} =
              HalC2.Mcp.handle(context.credential, request("tools/list", %{}))
 
+    context
+  end
+
+  # --- a wall clock step (upstream #34532) ------------------------------------------
+
+  # A Claude thread, as its next turn starts a new process with a renewed credential.
+  step "a thread's MCP token has been idle for 24 hours", context do
+    context = claude_with_server(context, "hal-c2")
+    "Bearer " <> token = context.credential
+    before = System.monotonic_time(:millisecond)
+    assert {200, _} = HalC2.Mcp.handle(context.credential, request("ping"))
+    [{_, _, used}] = :ets.lookup(HalC2.Mcp.Credentials, token)
+    # Its last use is a reading of the monotonic clock, which no wall clock step moves.
+    assert used in before..System.monotonic_time(:millisecond)
+    idle_since = used - (24 * 60 + 1) * 60 * 1_000
+    assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
+    context
+  end
+
+  # A test cannot step the host's clock. The token's idle time is read on the monotonic
+  # clock alone (the step above checked its last use was), so a wall clock step is
+  # nothing the MC sees.
+  step("the host wall clock steps backward", context, do: context)
+
+  step "the token is still rejected as expired until a new turn refreshes it", context do
+    assert {401, %{"error" => "invalid_mcp_credential", "reason" => "unknown_or_expired_token"}} =
+             HalC2.Mcp.handle(context.credential, request("tools/list", %{}))
+
+    context = World.send_turn(context, @claude_thread, "hello again")
+    World.await_runs(context, @claude_thread, ["completed", "completed"])
+    assert [old, new] = claude_credentials(context, "hal-c2")
+    assert old == context.credential and new != old
+
+    assert {200, %{"result" => %{"tools" => [_ | _]}}} =
+             HalC2.Mcp.handle(new, request("tools/list", %{}))
+
+    assert {401, _} = HalC2.Mcp.handle(old, request("tools/list", %{}))
+    context
+  end
+
+  # --- browser origins (upstream #35810) ---------------------------------------------
+
+  # The MCP transport serves no browser page, so every Origin is one MCP refuses.
+  step "a browser origin is not allowed to use MCP", context do
+    Map.put(context, :origin, "https://page.example")
+  end
+
+  step "it sends an unauthenticated request or a preflight to {string}",
+       %{args: [path]} = context do
+    responses =
+      for {method, headers, body} <- [
+            {:post, [{"content-type", "application/json"}], request("ping")},
+            {:options,
+             [
+               {"access-control-request-method", "POST"},
+               {"access-control-request-headers", "authorization, content-type"}
+             ], nil}
+          ] do
+        conn = Plug.Test.conn(method, path, body)
+
+        [{"origin", context.origin} | headers]
+        |> Enum.reduce(conn, fn {k, v}, conn -> Plug.Conn.put_req_header(conn, k, v) end)
+        |> HalC2.Web.Entry.call([])
+      end
+
+    Map.merge(context, %{origin_responses: responses, origin_path: path})
+  end
+
+  step "the MC returns 403 without a sign-in challenge or a cross-origin grant", context do
+    for conn <- context.origin_responses do
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "www-authenticate") == []
+
+      refute Enum.any?(conn.resp_headers, fn {k, _} ->
+               String.starts_with?(k, "access-control-")
+             end)
+    end
+
+    # The same request without an Origin, as an agent's MCP client sends it, is still
+    # asked for its credential.
+    conn =
+      Plug.Test.conn(:post, context.origin_path, request("ping"))
+      |> Plug.Conn.put_req_header("content-type", "application/json")
+      |> HalC2.Web.Entry.call([])
+
+    assert conn.status == 401
+    assert Plug.Conn.get_resp_header(conn, "www-authenticate") == ["Bearer"]
     context
   end
 
@@ -1649,6 +1724,24 @@ defmodule HalC2.Steps.Orchestration.McpServer do
 
   defp request(method, params \\ %{}),
     do: JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => method, "params" => params})
+
+  # A Claude thread whose finished turn's agent was handed the server `name`, which answers;
+  # its credential in `context.credential`.
+  defp claude_with_server(context, name) do
+    context =
+      context
+      |> World.create_thread(@claude_thread, "demo", %{
+        "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+      |> World.send_turn(@claude_thread, "hello")
+
+    World.await_runs(context, @claude_thread, ["completed"])
+    assert [auth] = claude_credentials(context, name)
+    assert {200, _} = HalC2.Mcp.handle(auth, request("tools/list", %{}))
+    Map.put(context, :credential, auth)
+  end
 
   # The credential each Claude start was handed for the server `name`, oldest first.
   defp claude_credentials(context, name) do

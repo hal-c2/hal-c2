@@ -93,9 +93,11 @@ A run keeps what each node produced, trigger values included: a turn's answer, a
 comment or webhook body. To keep those out of storage, turn off **Keep trigger values** in the
 flow's menu (in the terminal, on the open flow). The run still passes them on, but its record
 shows them as **Not kept**. A run taken up again after a restart reads a turn's answer from the
-thread once more; a value it cannot read again fails the node that needs it, saying the flow
-does not keep its trigger's values. A proposal still keeps the text it shows, since that is what
-gets approved. The Memory plugin's flow ships with keeping off.
+thread once more, if it is still the answer the flow started with; a value it cannot read again
+unchanged fails the node that needs it, saying the flow does not keep its trigger's values. A
+proposal still keeps the text it shows, since that is what gets approved. Only whole trigger
+values are left out: text a node builds from one, such as a **Template** that adds a prefix to a
+turn's answer, is stored like any other output. The Memory plugin's flow ships with keeping off.
 
 ## In the terminal
 

@@ -159,6 +159,24 @@ defmodule HalC2.ScheduledTasksQueueTest do
     assert {skipped, ran} == {"2026-06-01T08:02:00.000Z", "2026-06-01T08:01:00.000Z"}
   end
 
+  # A scheduler that restarts while flows run rebuilds its view of them in a
+  # process of its own, and a tick can come first: the view, emptied here as
+  # it is then, does not yet name the task's thread, and the run reads it
+  # from the flow.
+  test "a run due before a restarted scheduler's view is rebuilt still finds its last prompt waiting" do
+    hold_queue("busy")
+    continue_task("busy")
+
+    next_minute()
+    assert [_one] = queued_copies("busy")
+
+    :sys.replace_state(ScheduledTasks, &%{&1 | view: []})
+    next_minute()
+
+    assert [_one] = queued_copies("busy")
+    assert %{"runCount" => 1} = task()
+  end
+
   test "a run by hand is logged with what started it, and is not held back by the queue" do
     hold_queue("busy")
     continue_task("busy")

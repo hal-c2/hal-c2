@@ -278,7 +278,8 @@ defmodule HalC2.Mcp.Tools.Threads do
              "settlesWhenTurnEnds" => true,
              "message" =>
                "The thread settles when this turn ends, unless the turn fails or is " <>
-                 "interrupted, or the user sends another message first."
+                 "interrupted, the user sends another message first, or this thread " <>
+                 "starts watching a pull request (link_pull_request, subscribe_pull_request)."
            }},
         else: {:ok, %{"sequence" => sequence}}
     end
@@ -572,13 +573,22 @@ defmodule HalC2.Mcp.Tools.Threads do
   # a name nothing resolves is refused before a thread is made (Upstream #22732). A
   # launch goes ahead whenever the MC cannot rule its base out: a remote has a branch of
   # that name, a fetch from a remote comes first, or there is no commit or no repository
-  # to look in.
+  # to look in. A remote's HEAD left pointing at a branch the remote deleted is refused
+  # even then (Upstream #36268): a fetch cannot bring that branch back.
   defp base_ref(project, %{"type" => "worktree", "baseRef" => base} = strategy)
        when is_binary(base) and base != "" do
     root = project["workspaceRoot"]
     found? = &match?({:ok, _}, HalC2.Git.ok(root, &1))
 
     cond do
+      stale = stale_remote_head(root, base) ->
+        {remote, gone} = stale
+
+        {:error, "invalid_request",
+         "The base ref \"#{base}\" names \"#{gone}\", a branch the remote \"#{remote}\" has deleted. " <>
+           "Run `git remote set-head #{remote} --auto` in #{root} to point \"#{remote}/HEAD\" at its default branch now, " <>
+           "or launch from that branch."}
+
       not found?.(~w(rev-parse --verify --quiet HEAD^{commit})) ->
         :ok
 
@@ -606,6 +616,30 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   defp base_ref(_project, _strategy), do: :ok
+
+  # `{remote, branch}` when `base` names a remote's HEAD (`origin/HEAD`, or the branch
+  # that HEAD points at) and that branch is gone: the remote deleted it and a prune
+  # dropped its copy. Only local refs are read; telling whether the remote still has
+  # the branch would take a network call on every launch.
+  defp stale_remote_head(root, base) do
+    Enum.find_value(HalC2.Git.remotes(root), fn remote ->
+      head = "refs/remotes/#{remote}/HEAD"
+
+      with {:ok, target} <- HalC2.Git.ok(root, ["symbolic-ref", "--quiet", head]),
+           target = String.trim(target),
+           name = String.replace_prefix(target, "refs/remotes/", ""),
+           true <- base in [head, "#{remote}/HEAD", target, name],
+           false <-
+             match?(
+               {:ok, _},
+               HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", target <> "^{commit}"])
+             ) do
+        {remote, name}
+      else
+        _ -> nil
+      end
+    end)
+  end
 
   # A new worktree's strategy as the launch runs it: from the project's default branch
   # when it names no base (never the caller's branch, Upstream #31819), and fetched first

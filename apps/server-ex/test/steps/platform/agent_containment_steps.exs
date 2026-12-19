@@ -527,7 +527,8 @@ defmodule HalC2.Steps.Platform.AgentContainment do
     context
   end
 
-  step "a model change restarts the agent", context do
+  # A model or effort change reaches the running session; turning thinking off does not.
+  step "a change that needs a new session restarts the agent", context do
     %{thread: thread, scope: original_scope} = context.scoped_agent
     id = World.thread_id(context, thread)
 
@@ -537,13 +538,14 @@ defmodule HalC2.Steps.Platform.AgentContainment do
         "threadId" => id,
         "modelSelection" => %{
           "instanceId" => "claudeAgent",
-          "model" => "claude-opus-4-6"
+          "model" => "claude-haiku-4-5",
+          "options" => [%{"id" => "thinking", "value" => false}]
         }
       })
 
     assert {:ok, _} = context.reply
 
-    context = World.dispatch_message(context, thread, "continue on opus")
+    context = World.dispatch_message(context, thread, "continue without thinking")
     assert {:ok, _} = context.reply
 
     World.await_thread(context, thread, fn state ->

@@ -70,7 +70,8 @@ Feature: Command and event parity with the TypeScript server
       | provider.switch                 | thread update |
 
   # These commands are sent by the TypeScript server's own workers, never by a client. The
-  # MC does the same work in-process or over MCP, so it answers that the command is not supported.
+  # MC does the same work in-process or over MCP, so it answers a client that the command is
+  # not supported, including one it sends itself (`HalC2.Orchestration`'s `@internal_commands`).
   @dropped @mc
   Scenario Outline: The MC refuses the internal <command> command
     When the client dispatches <command>
@@ -78,7 +79,7 @@ Feature: Command and event parity with the TypeScript server
 
     Examples: 10 dropped commands
       | command                                        | reason                                                                             |
-      | thread.title.regeneration.complete             | Node's title worker reports back; here thread.metadata.update regenerates in place |
+      | thread.title.regeneration.complete             | Node's title worker reports back; here the MC's own title effect settles with it   |
       | prepared-run.release                           | Node's launch worker; runs start in-process here                                   |
       | notification.delivery.accept                   | Node's notification worker                                                         |
       | prepared-run.progress                          | Node's launch worker; runs start in-process here                                   |

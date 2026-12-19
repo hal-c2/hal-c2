@@ -56,10 +56,12 @@ defmodule HalC2.FlowsPropTest do
   through restarts, crashes, kills and reloads: a flow that does not keep them never
   has the trigger's value in its run's outputs, checkpoint or receipt. Its run goes on
   with the value whole while its process holds it; once a restart, crash or kill took
-  the process, it ends failed at the proposal, saying the flow does not keep its
-  trigger's values, as does the tool answer that answered with the value before the
-  run waited, and what did not need the value runs either way. A flow that keeps
-  them waits on as the fifth does.
+  the process, it goes on with the value its trigger reads again only when that is the
+  value it fired with. Otherwise, the trigger reading nothing or something else, it
+  ends failed at the proposal, saying the flow does not keep its trigger's values, as
+  does the tool answer that answered with the value before the run waited and the lock
+  whose key was the value, whose template below feeds nothing on; what did not need
+  the value runs either way. A flow that keeps them waits on as the fifth does.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
@@ -805,6 +807,45 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # A trigger that passes on what was said, whole and as its `body`, and reads it again
+  # (`HalC2.Flows.NodeType.reread/2`) as the case's `:flow_prop_reread` has it now: not
+  # at all, `{:same, event}`, or `{:changed, event}`, its body said otherwise since.
+  defmodule Said do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "prop.said",
+        "label" => "Said",
+        "description" => "Starts with what was said.",
+        "category" => "trigger",
+        "role" => "source",
+        "outputs" => [output("event", "Event", "event"), output("said", "Said", "text")]
+      })
+    end
+
+    @impl true
+    def run(_inputs, _config, ctx) do
+      event = ctx.trigger || %{}
+      {:ok, %{"event" => event, "said" => event["body"]}}
+    end
+
+    @impl true
+    def ref(_outputs), do: %{"said" => "again"}
+
+    @impl true
+    def reread(_ref, config) do
+      case Application.get_env(:hal_c2, :flow_prop_reread) do
+        {:same, event} -> run(%{}, config, %{trigger: event})
+        {:changed, event} -> run(%{}, config, %{trigger: %{event | "body" => "June, now"}})
+        _ -> {:error, "It is not said again."}
+      end
+    end
+  end
+
   # Over what `flow.run.value` keeps of one value (256 KiB), so a run that went on with
   # that instead of the value itself shows.
   @event %{"body" => String.duplicate("a\"b", 70_000), "n" => 12}
@@ -1341,8 +1382,8 @@ defmodule HalC2.FlowsPropTest do
 
   property "a flow not keeping its trigger's values stores none, and a run that lost them fails",
     numtests: HalC2.Prop.numtests(30) do
-    forall {keep, steps} <-
-             {boolean(),
+    forall {keep, reread, steps} <-
+             {boolean(), oneof([:none, :same, :changed]),
               resize(
                 6,
                 list(
@@ -1359,11 +1400,14 @@ defmodule HalC2.FlowsPropTest do
 
       trap_exit do
         start()
-        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_node_types, [Probe, Said])
         HalC2.Prop.put_env(:flow_test_probe, self())
+        HalC2.Prop.put_env(:flow_prop_reread, reread != :none && {reread, @secret})
 
         try do
-          HalC2.Prop.explain(fn -> keep_case(keep, steps) end, fn -> flow_report(steps) end)
+          HalC2.Prop.explain(fn -> keep_case({keep, reread}, steps) end, fn ->
+            flow_report(steps)
+          end)
         after
           HalC2.Prop.stop_services()
         end
@@ -1372,9 +1416,11 @@ defmodule HalC2.FlowsPropTest do
   end
 
   # The model: the run `:waits`, was `{:decided, choice}`, or `:lost` the values its
-  # process held, which only a flow not keeping them can.
-  defp keep_case(keep, steps) do
+  # process held, which only a flow not keeping them can, and only when its trigger
+  # does not read them again as they were (`reread`).
+  defp keep_case({keep, reread}, steps) do
     {flow, run_id} = keep_run(keep)
+    keep = {keep, reread}
 
     {state, broke} =
       Enum.reduce(steps, {:waits, stored(keep, flow, run_id)}, fn step, {state, broke} ->
@@ -1401,11 +1447,12 @@ defmodule HalC2.FlowsPropTest do
     {status, expected, node_ok?} =
       case state do
         {:decided, choice} ->
-          {"completed", [{choice, @secret}, {"below", "Fix 12"}],
+          {"completed", [{choice, @secret}, {"below", "Fix 12"}, {"reviewed", "Reviewed"}],
            proposal["status"] == "completed" and answer["status"] == "completed"}
 
         :lost ->
-          {"failed", [{"below", "Fix 12"}], not_kept?(proposal) and not_kept?(answer)}
+          {"failed", [{"below", "Fix 12"}],
+           not_kept?(proposal) and not_kept?(answer) and not_kept?(run["nodes"][flow.said_lock])}
       end
 
     ran = ran()
@@ -1423,16 +1470,19 @@ defmodule HalC2.FlowsPropTest do
 
     (broke == [])
     |> when_fail(IO.inspect(%{keep: keep, broke: broke}, limit: :infinity))
-    |> aggregate([{:keep, keep} | Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1))])
+    |> aggregate([
+      {:keep, keep} | Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1))
+    ])
   end
 
   defp not_kept?(entry),
     do: entry["status"] == "failed" and entry["error"] =~ "does not keep its trigger's values"
 
-  # A flow that is on, keeping its trigger's values or not: a manual trigger feeds a
+  # A flow that is on, keeping its trigger's values or not: a trigger (`Said`) feeds a
   # tool answer, which answers with it before the run waits; a lock, which passes the
   # value on to a proposal whose "approved" and "rejected" outputs each feed a probe;
-  # and a template that feeds a probe "below", which waits its turn after the proposal.
+  # a template that feeds a probe "below", which waits its turn after the proposal; and
+  # a lock keyed by what was said, whose template feeds a probe "reviewed" after that.
   defp keep_run(keep) do
     {:ok, %{"id" => flow_id}} = Flows.create("Keep")
     Process.put({__MODULE__, :flow}, flow_id)
@@ -1459,12 +1509,15 @@ defmodule HalC2.FlowsPropTest do
         })
     end
 
-    trigger = add.("trigger.manual", %{}, 0)
+    trigger = add.("prop.said", %{}, 0)
     answer = add.("tool.answer", %{}, 1)
     lock = add.("lock", %{"key" => "prop-keep-{{n}}"}, 1)
     template = add.("text.template", %{"template" => "Fix {{n}}"}, 2)
     proposal = add.("proposal", %{"text" => "Close issue 12"}, 3)
     below = add.("prop.probe", %{"branch" => "below"}, 5)
+    said_lock = add.("lock", %{"key" => "{{value}}"}, 1)
+    reviewing = add.("text.template", %{"template" => "Reviewed"}, 2)
+    reviewed = add.("prop.probe", %{"branch" => "reviewed"}, 6)
 
     for branch <- ~w(approved rejected),
         probe = add.("prop.probe", %{"branch" => branch}, 4),
@@ -1475,10 +1528,13 @@ defmodule HalC2.FlowsPropTest do
     wire.(lock, "value", proposal, "value")
     wire.(trigger, "event", template, "variables")
     wire.(template, "text", below, "value")
+    wire.(trigger, "said", said_lock, "value")
+    wire.(said_lock, "value", reviewing, "variables")
+    wire.(reviewing, "text", reviewed, "value")
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @secret})
-    flow = %{id: flow_id, proposal: proposal, answer: answer}
+    flow = %{id: flow_id, proposal: proposal, answer: answer, said_lock: said_lock}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 
@@ -1507,8 +1563,10 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # A run resumed after a restart shows waiting from its receipt before its process
+  # parks again, so the reload waits until no process is in the flows' code.
   defp keep_step(:reload, :waits, keep, flow, run_id),
-    do: keep_waits(:waits, keep, flow, run_id, reload_and_purge())
+    do: keep_waits(:waits, keep, flow, run_id, holds_nothing() ++ reload_and_purge())
 
   defp keep_step(:restart, state, keep, flow, run_id) do
     :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
@@ -1536,8 +1594,9 @@ defmodule HalC2.FlowsPropTest do
   defp keep_step(_step, state, _keep, _flow, _run_id), do: {state, []}
 
   # A waiting run whose process went: a flow that keeps its trigger's values takes it
-  # up whole, one that does not has lost them.
-  defp lose(:waits, false), do: :lost
+  # up whole, one that does not has lost them, unless its trigger reads them again as
+  # they were.
+  defp lose(:waits, {false, reread}) when reread != :same, do: :lost
   defp lose(state, _keep), do: state
 
   # The run as the model says, once the flows' processes took it up again.
@@ -1554,9 +1613,9 @@ defmodule HalC2.FlowsPropTest do
   end
 
   # The trigger's value, wherever the run stored it, for a flow that does not keep it.
-  defp stored(true, _flow, _run_id), do: []
+  defp stored({true, _reread}, _flow, _run_id), do: []
 
-  defp stored(false, flow, run_id) do
+  defp stored({false, _reread}, flow, run_id) do
     json =
       JSON.encode!([
         Flows.State.outputs(flow.id, run_id),
