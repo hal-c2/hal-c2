@@ -32,6 +32,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     ]
 
   alias HalC2.{Orchestration, StreamState, ThreadMove}
+  alias HalC2.Settings.ModelPreferences
 
   @tools ~w(hal_c2_thread_launch create_threads hal_c2_thread_fork hal_c2_thread_merge_back hal_c2_thread_update
             hal_c2_thread_configure hal_c2_thread_configuration hal_c2_thread_organize hal_c2_thread_transfers
@@ -400,6 +401,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     parent = thread(me["id"]) || me
     only = if is_binary(args["providerInstanceId"]), do: args["providerInstanceId"]
     providers = HalC2.Settings.providers_for(parent["projectId"])
+    settings = HalC2.Settings.settings()
 
     if only && not Enum.any?(providers, &(&1["instanceId"] == only)) do
       {:error, "invalid_request", "Unknown providerInstanceId #{only}."}
@@ -416,7 +418,8 @@ defmodule HalC2.Mcp.Tools.Threads do
                 args,
                 options?,
                 only != nil,
-                get_in(parent, ["modelSelection", "model"])
+                get_in(parent, ["modelSelection", "model"]),
+                ModelPreferences.hidden(settings, provider["instanceId"])
               ),
             not (narrowed? and entry["modelCount"] == 0),
             do: entry
@@ -741,13 +744,20 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   # One provider's entry in orchestrator_capabilities, narrowed by the call's arguments.
   # Legacy models stay out of the default list, counted apart; a search, a model id or
-  # the provider's full list still finds them.
-  defp capabilities_provider(provider, args, options?, all?, own) do
+  # the provider's full list still finds them. Models the user hid from the pickers
+  # (`hidden`) are left out altogether, but for one they added or the caller runs on.
+  defp capabilities_provider(provider, args, options?, all?, own, hidden) do
     constraints = constraints(provider)
     models = provider["models"] || []
     wanted = if is_binary(args["model"]), do: args["model"]
 
-    candidates = Enum.filter(models, &(wanted == nil or &1["slug"] == wanted))
+    candidates =
+      Enum.filter(
+        models,
+        &((wanted == nil or &1["slug"] == wanted) and
+            (&1["slug"] not in hidden or &1["isCustom"] == true or &1["slug"] == own))
+      )
+
     current? = &(all? or wanted != nil or not legacy?(&1, own))
     matching = search(candidates, provider, args["query"], current?)
 

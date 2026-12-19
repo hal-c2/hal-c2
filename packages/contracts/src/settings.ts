@@ -295,6 +295,30 @@ export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
 export const EffortDisplay = Schema.Literals(["label", "bars"]);
 export type EffortDisplay = typeof EffortDisplay.Type;
 
+/**
+ * A favourite model. `provider` is a `ProviderInstanceId` (it was a provider kind
+ * once; a kind is a valid instance id, so old favourites still decode and point at
+ * that kind's default instance). The name stays `provider` for storage stability.
+ */
+export const ModelFavorite = Schema.Struct({
+  provider: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+});
+export type ModelFavorite = typeof ModelFavorite.Type;
+
+export const ModelFavorites = Schema.Array(ModelFavorite);
+export type ModelFavorites = typeof ModelFavorites.Type;
+
+/** Per provider instance, the models the user hid from the pickers and their order. */
+export const ProviderModelPreferences = Schema.Record(
+  ProviderInstanceId,
+  Schema.Struct({
+    hiddenModels: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+    modelOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  }),
+);
+export type ProviderModelPreferences = typeof ProviderModelPreferences.Type;
+
 export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
@@ -409,31 +433,13 @@ export const ClientSettingsSchema = Schema.Struct({
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  // Model favorites. Historically keyed by provider kind, now
-  // widened to `ProviderInstanceId` so users can favorite a specific model
-  // on a custom provider instance (e.g. "Codex Personal · gpt-5") without
-  // the UI collapsing it into the same bucket as the default Codex. The
-  // widening is backward-compatible by construction: prior provider-kind
-  // strings satisfy the `ProviderInstanceId` slug schema, so previously
-  // persisted favorites decode unchanged and continue to point at the
-  // default instance for their kind (because `defaultInstanceIdForDriver(kind)`
-  // uses the same slug). The field name is kept as `provider` for storage
-  // stability; new call sites should treat the value as an instance id.
-  favorites: Schema.Array(
-    Schema.Struct({
-      provider: ProviderInstanceId,
-      model: TrimmedNonEmptyString,
-    }),
-  ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  providerModelPreferences: Schema.Record(
-    ProviderInstanceId,
-    Schema.Struct({
-      hiddenModels: Schema.Array(Schema.String).pipe(
-        Schema.withDecodingDefault(Effect.succeed([])),
-      ),
-      modelOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-    }),
-  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  // The device's model favourites and per-provider hidden models and order. The
+  // environment keeps its own (`ServerSettings.favorites`); these are what a client
+  // kept before, moved into an environment that has none (`ModelPreferenceChange`).
+  favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  providerModelPreferences: ProviderModelPreferences.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   pullRequestMergeMethodOverrides: Schema.Record(
     TrimmedNonEmptyString,
     PullRequestMergeMethod,
@@ -1093,6 +1099,16 @@ export const ServerSettings = Schema.Struct({
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /**
+   * The environment's model favourites, shared by every client. `null` until a client
+   * keeps one here; an empty list is the user's. Changed one model at a time with
+   * `hal-c2.updateModelPreferences`.
+   */
+  favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** As `favorites`, for the hidden models and model order of each provider instance. */
+  providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -1175,7 +1191,8 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
 
 // ── Unified type ─────────────────────────────────────────────────────
 
-export type UnifiedSettings = ServerSettings & ClientSettings;
+// Model preferences come from the device until the clients read the environment's.
+export type UnifiedSettings = Omit<ServerSettings, keyof ModelPreferences> & ClientSettings;
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_SERVER_SETTINGS,
   ...DEFAULT_CLIENT_SETTINGS,
@@ -1319,6 +1336,53 @@ export const McSettingsDocument = Schema.Struct({
 });
 export type McSettingsDocument = typeof McSettingsDocument.Type;
 
+export interface ModelPreferences {
+  readonly favorites: ModelFavorites;
+  readonly providerModelPreferences: ProviderModelPreferences;
+}
+
+/**
+ * One change to the environment's model preferences. A change names one model, so
+ * two clients changing different models at once both keep theirs. `migrate` moves a
+ * device's lists in, each only while the environment has none (`null`); an empty list
+ * there stays empty, and an empty device list is not moved.
+ */
+export const ModelPreferenceChange = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("favorite"),
+    provider: ProviderInstanceId,
+    model: TrimmedNonEmptyString,
+    favorite: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("hidden"),
+    provider: ProviderInstanceId,
+    model: TrimmedNonEmptyString,
+    hidden: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("order"),
+    provider: ProviderInstanceId,
+    modelOrder: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("migrate"),
+    favorites: Schema.optionalKey(ModelFavorites),
+    providerModelPreferences: Schema.optionalKey(ProviderModelPreferences),
+  }),
+]);
+export type ModelPreferenceChange = typeof ModelPreferenceChange.Type;
+
+/**
+ * The MC's `hal-c2.updateModelPreferences` request; it replies `{ version }`, the
+ * settings version after the changes, applied in order as one step. Every client
+ * subscribed to the config sees them in its next `config.settings` push.
+ */
+export const UpdateModelPreferencesInput = Schema.Struct({
+  changes: Schema.Array(ModelPreferenceChange),
+});
+export type UpdateModelPreferencesInput = typeof UpdateModelPreferencesInput.Type;
+
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
@@ -1358,27 +1422,8 @@ export const ClientSettingsPatch = Schema.Struct({
   fontFamilyTerminal: Schema.optionalKey(FontFamilyPreference),
   fontSmoothing: Schema.optionalKey(Schema.Boolean),
   persistComposerContextStrip: Schema.optionalKey(Schema.Boolean),
-  favorites: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        provider: ProviderInstanceId,
-        model: TrimmedNonEmptyString,
-      }),
-    ),
-  ),
-  providerModelPreferences: Schema.optionalKey(
-    Schema.Record(
-      ProviderInstanceId,
-      Schema.Struct({
-        hiddenModels: Schema.Array(Schema.String).pipe(
-          Schema.withDecodingDefault(Effect.succeed([])),
-        ),
-        modelOrder: Schema.Array(Schema.String).pipe(
-          Schema.withDecodingDefault(Effect.succeed([])),
-        ),
-      }),
-    ),
-  ),
+  favorites: Schema.optionalKey(ModelFavorites),
+  providerModelPreferences: Schema.optionalKey(ProviderModelPreferences),
   pullRequestMergeMethodOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, PullRequestMergeMethod),
   ),
