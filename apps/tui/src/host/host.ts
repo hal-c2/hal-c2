@@ -284,6 +284,7 @@ const DECLINABLE_ACTIONS = new Set([
   "composer.history.next",
   "approval.approve",
   "approval.decline",
+  "approval.reply",
   "approval.approveSession",
   "approval.cancel",
   "approval.previous",
@@ -479,6 +480,8 @@ export function createHost(options: HostOptions): Host {
     ...(options.cellPixels ? { cellPixels: options.cellPixels } : {}),
     // The image preview fills the conversation pane (ImageLightbox).
     size: () => ({ columns: layout.chatWidth, rows: layout.panesRows }),
+    promptText: () => (state.get("composer") as { text?: string } | undefined)?.text ?? "",
+    clearPromptText: () => void composer?.dispatch("composer.text.set", { text: "" }),
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
