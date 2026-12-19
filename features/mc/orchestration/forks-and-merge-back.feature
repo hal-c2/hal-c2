@@ -360,7 +360,7 @@ Feature: Forking a thread and merging work back
 
   # Upstream #34879: deleting a source thread deleted attachment, inline HTML, MCP App, recording
   # and answer files that live run forks still referenced.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Deleting a source thread keeps attachments and artifacts still shown by a live fork
     Given a thread has attachments, inline HTML pages, MCP App outputs, recordings or answer files
     And a live run fork of that thread references those artifacts
