@@ -19,6 +19,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   @busy ~w(preparing starting running waiting queued)
 
+  # 196 characters, a joined family emoji where a wake's 200-character quote is cut
+  # (at 197, before its "..."), then more.
+  @long_comment_kept String.duplicate("x", 196) <> "👨‍👩‍👧"
+  @long_comment @long_comment_kept <> " and the rest of the review"
+
   # --- arranging --------------------------------------------------------------------
 
   step "an MC with a project {string} on GitHub {string}",
@@ -143,6 +148,39 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     |> change(pr, "its checks start failing")
     |> read()
     |> woken_once(thread, pr)
+  end
+
+  # The thread runs on the fake Claude, which logs each message it is sent, so the
+  # wake is seen reaching the agent. The emoji (a joined family, one character of
+  # five code points) straddles the cut: a cut by code point or byte keeps part of it.
+  step "a trusted reviewer comments on {string} at length with an emoji where the wake shortens it",
+       %{args: [pr]} = context do
+    context
+    |> World.providers()
+    |> World.log_claude_prompts()
+    |> World.patch_thread("t1", %{
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-haiku"},
+      "providerInstanceId" => "claudeAgent"
+    })
+    |> change(pr, "a collaborator comments at length with an emoji where the wake shortens it")
+  end
+
+  # The agent's turn on the fake Codex, still running, asked to settle its own thread.
+  step "a running turn asked to settle the thread at turn end", context do
+    context =
+      context
+      |> World.providers()
+      |> World.patch_thread("t1", %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "providerInstanceId" => "codex"
+      })
+      |> World.running_turn("t1")
+
+    assert {:ok, %{"settlesWhenTurnEnds" => true}} =
+             World.mcp_tool(context, "t1", "hal_c2_thread_organize", %{"action" => "settle"})
+
+    assert %{"requestedAt" => _} = World.thread(context, "t1")["settleRequest"]
+    Map.put(context, :working, context.running)
   end
 
   step "the agent of {string} is working", %{args: [thread]} = context do
@@ -450,6 +488,96 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   end
 
   # --- outcomes ---------------------------------------------------------------------
+
+  step "the agent starts watching a pull request later in the same turn", context do
+    context = open(context, "acme/app#13")
+
+    assert {:ok, %{"events" => [_ | _]}} =
+             World.mcp_tool(context, "t1", "subscribe_pull_request", %{
+               "url" => "https://github.com/acme/app/pull/13"
+             })
+
+    context
+  end
+
+  step "the message quotes the comment shortened to end on a whole character", context do
+    context = woken_once(context, "t1", "acme/app#12")
+    text = context.wake["text"]
+    assert String.valid?(text)
+    assert text =~ ~s("#{@long_comment_kept}..."), "the message was:\n#{text}"
+    refute text =~ "and the rest"
+
+    # The comment's text was read as news; sweeps once the link's snapshot holds it
+    # read none.
+    reads = fn ->
+      context
+      |> World.cli_calls("api graphql")
+      |> Enum.count(&(&1["stdin"] =~ "PullRequestBodies"))
+    end
+
+    read_as_news = reads.()
+    assert read_as_news > 0
+    context = read(context)
+    assert reads.() == read_as_news
+    context
+  end
+
+  step "the agent of {string} receives the wake", %{args: [thread]} = context do
+    run = World.state(context, thread).entities["run"][context.wake["runId"]]
+    assert run["status"] == "completed"
+    assert Enum.any?(World.claude_prompts(context), &(&1 =~ ~s("#{@long_comment_kept}...")))
+    context
+  end
+
+  step "the deferred settle is cancelled", context do
+    assert World.thread(context, "t1")["settleRequest"] == nil
+    context
+  end
+
+  # The asking turn completes; the watch then still wakes the thread with news.
+  step "when the turn ends, the thread stays open and the pull request watch stays active",
+       context do
+    context = World.complete_codex_turn(context, "t1")
+
+    World.await_thread(
+      context,
+      "t1",
+      &(&1.entities["run"][context.running]["status"] == "completed")
+    )
+
+    context = context |> Map.delete(:working) |> check()
+    thread = World.thread(context, "t1")
+    assert thread["settledAt"] == nil and thread["settledOverride"] != "settled"
+    assert [link] = Enum.filter(Links.visible(links(context, "t1")), &(name(&1) == "acme/app#13"))
+    assert HalC2.PullRequests.Wakes.subscribed(link) != []
+
+    context
+    |> read()
+    |> change("acme/app#13", "its checks start failing")
+    |> read()
+    |> woken_once("t1", "acme/app#13")
+  end
+
+  step "the running turn asks to settle the thread again before it ends", context do
+    assert {:ok, %{"settlesWhenTurnEnds" => true}} =
+             World.mcp_tool(context, "t1", "hal_c2_thread_organize", %{"action" => "settle"})
+
+    context
+  end
+
+  step "when the turn ends, the thread settles", context do
+    context = World.complete_codex_turn(context, "t1")
+    id = World.thread_id(context, "t1")
+
+    World.await_thread(
+      context,
+      "t1",
+      &(HalC2.StreamState.get(&1, "thread")[id]["settledOverride"] == "settled")
+    )
+
+    assert World.thread(context, "t1")["settleRequest"] == nil
+    Map.delete(context, :working)
+  end
 
   step "the agent of {string} is woken once about {string}", %{args: [thread, pr]} = context do
     woken_once(context, thread, pr)
@@ -772,6 +900,12 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         "a collaborator comments" ->
           comment(pr_state, at, "collaborator-1", "User", "COLLABORATOR")
 
+        "a collaborator comments at length with an emoji where the wake shortens it" ->
+          comment(pr_state, at, "collaborator-1", "User", "COLLABORATOR")
+          |> update_in(["comments", "nodes"], fn nodes ->
+            List.update_at(nodes, -1, &Map.put(&1, "bodyText", @long_comment))
+          end)
+
         "the account the MC is signed in as comments" ->
           comment(pr_state, at, "monalisa", "User", "NONE")
 
@@ -855,6 +989,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   defp comment(pr, at, login, type, association) do
     node = %{
+      "id" => "comment-#{login}-#{at}",
       "createdAt" => at,
       "authorAssociation" => association,
       "author" => %{"__typename" => type, "login" => login}
@@ -865,6 +1000,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   defp review(pr, at, state, login, type, association) do
     node = %{
+      "id" => "review-#{login}-#{at}",
       "state" => state,
       "submittedAt" => if(state == "PENDING", do: nil, else: at),
       "authorAssociation" => association,
@@ -874,22 +1010,31 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     update_in(pr, ["reviews", "nodes"], &(&1 ++ [node]))
   end
 
-  # The fake's summary rule, replaced each time a pull request changes.
+  # The fake's summary rule, and the one answering the read of a comment's or review's
+  # text, replaced each time a pull request changes.
   defp serve(context) do
-    rule = %{
-      "args" => ["api graphql"],
-      "stdin" => ["PullRequestSummaries"],
-      "summaries" => context.prs,
-      "viewer" => "monalisa",
-      "pr-wakes" => true
-    }
+    rules = [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "summaries" => context.prs,
+        "viewer" => "monalisa",
+        "pr-wakes" => true
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestBodies"],
+        "bodies" => context.prs,
+        "pr-wakes" => true
+      }
+    ]
 
     existing =
       context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["pr-wakes"])
 
     # A slow host's rule stays ahead of the one answering every host.
     {slow, rest} = Enum.split_with(existing, & &1["slow"])
-    File.write!(context.cli.rules, JSON.encode!(slow ++ [rule | rest]))
+    File.write!(context.cli.rules, JSON.encode!(slow ++ rules ++ rest))
     context
   end
 

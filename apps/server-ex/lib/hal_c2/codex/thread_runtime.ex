@@ -821,7 +821,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     native = params["itemId"] || "request-#{id}"
     {state, request_id} = open_question(flush(state), native, questions)
-    ids = Enum.map(questions, & &1["id"])
+
+    # The user answers each question by the id shown, trimmed; Codex takes the answer
+    # under its own id, byte for byte (upstream #35886).
+    ids =
+      for {question, shown} <- Enum.zip(params["questions"] || [], questions),
+          into: %{},
+          do: {shown["id"], native_question_id(question["id"], shown["id"])}
+
     {:noreply, %{state | requests: Map.put(state.requests, request_id, {:question, id, ids})}}
   end
 
@@ -1025,12 +1032,64 @@ defmodule HalC2.Codex.ThreadRuntime do
   defoverridable handle_info: 2, handle_call: 3
 
   @impl true
-  def handle_info(message, state),
-    do: Unrecorded.handle_info(__MODULE__, message, state, fn m, s -> super(m, s) end)
+  def handle_info(message, state) do
+    handle = fn m, s -> answering(m, s, fn m, s -> super(m, s) end) end
+    Unrecorded.handle_info(__MODULE__, message, state, handle)
+  end
 
   @impl true
   def handle_call(request, from, state),
     do: Unrecorded.handle_call(request, from, state, fn r, f, s -> super(r, f, s) end)
+
+  # A request Codex waits on is answered whatever its handling does: one the MC fails
+  # to handle is refused as an internal error and the session goes on, where this
+  # runtime's crash would end it (upstream #31192). The log names the method, the
+  # exception's module and its stacktrace, never the request's params or the exception's
+  # message, as either may quote the request. Any other message's failure still crashes
+  # the runtime, and a store that refuses the turn's writes is `Unrecorded`'s to handle.
+  defp answering({:json_rpc, conn, {:request, id, method, _}} = message, state, handle) do
+    handle.(message, state)
+  rescue
+    error in HalC2.Streams.Unrecorded -> reraise error, __STACKTRACE__
+  catch
+    kind, reason when kind in [:error, :exit, :throw] ->
+      Logger.error(
+        "codex request #{inspect(method)} failed while it was handled (#{kind}: " <>
+          "#{failure_shape(kind, reason)})\n#{failure_trace(kind, __STACKTRACE__)}"
+      )
+
+      Connection.respond(conn, id, {:error, %{"code" => -32603, "message" => "Internal error"}})
+      {:noreply, state}
+  end
+
+  defp answering(message, state, handle), do: handle.(message, state)
+
+  # What a failure is, without what it carries: the exception module, or the tag of a
+  # tuple exit or throw.
+  defp failure_shape(:error, %module{}), do: inspect(module)
+  defp failure_shape(:error, reason) when is_atom(reason), do: inspect(reason)
+
+  defp failure_shape(_kind, reason) when is_tuple(reason) and tuple_size(reason) > 0,
+    do: shape_tag(elem(reason, 0))
+
+  defp failure_shape(_kind, reason) when is_atom(reason), do: inspect(reason)
+  defp failure_shape(_kind, _reason), do: "other"
+
+  defp shape_tag(tag) when is_atom(tag), do: "{#{inspect(tag)}, ...}"
+  defp shape_tag(_tag), do: "tuple"
+
+  # A stacktrace carries module, function, arity and location, but the arguments only
+  # of a failed call's top frame, so that one is formatted without them.
+  defp failure_trace(:error, stacktrace) do
+    stacktrace
+    |> Enum.map(fn
+      {module, function, [_ | _] = args, location} -> {module, function, length(args), location}
+      frame -> frame
+    end)
+    |> Exception.format_stacktrace()
+  end
+
+  defp failure_trace(_kind, _stacktrace), do: ""
 
   # The app-server, and the terminals it runs, stop with this process: released when
   # idle, or stopped with its thread. Its writes may fail when the MC itself is
@@ -1138,13 +1197,32 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp non_empty(_value, default), do: default
 
+  # "preCompact hook (project): <its stop entries>", as Codex's own TUI names it.
+  defp hook_stop_reason(%{"eventName" => event} = run) when is_binary(event) do
+    reason =
+      for %{"kind" => "stop", "text" => text} when is_binary(text) <- List.wrap(run["entries"]),
+          String.trim(text) != "",
+          do: String.trim(text)
+
+    source = if is_binary(run["source"]), do: " (#{run["source"]})", else: ""
+
+    if reason != [], do: "#{event} hook#{source}: #{Enum.join(reason, "\n")}"
+  end
+
+  defp hook_stop_reason(_run), do: nil
+
   # Codex takes each answered question's choices as strings; what is not text is left
   # out rather than failing the answer.
+  # `question_ids` maps the id each question was shown under to Codex's own (a list of
+  # ids alone in a runtime an earlier MC checkpointed, shown as Codex sent them).
+  defp codex_answers(answers, question_ids) when is_list(question_ids),
+    do: codex_answers(answers, Map.new(question_ids, &{&1, &1}))
+
   defp codex_answers(answers, question_ids) when is_map(answers) do
     for {id, value} <- answers,
-        id in question_ids,
+        {:ok, native} <- [Map.fetch(question_ids, id)],
         into: %{},
-        do: {id, %{"answers" => choices(value)}}
+        do: {native, %{"answers" => choices(value)}}
   end
 
   defp codex_answers(_answers, _question_ids), do: %{}
@@ -1154,6 +1232,11 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp choices(value) when is_binary(value), do: [value]
   defp choices(value) when is_number(value), do: [to_string(value)]
   defp choices(_value), do: []
+
+  defp native_question_id(id, shown) when is_binary(id),
+    do: if(String.trim(id) == "", do: shown, else: id)
+
+  defp native_question_id(_id, shown), do: shown
 
   defp text(value, default) when is_binary(value) do
     if String.trim(value) == "", do: default, else: String.trim(value)
@@ -1727,10 +1810,38 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  defp duration(ms) when ms < 1000, do: "#{ms} ms"
+  defp duration(ms), do: "#{div(ms, 1000)} seconds"
+
   # An app-server that dies at once can stop its connection before this call reaches
   # it; the call then fails with its exit and what it printed (`Connection.gone/2`).
+  # One that does not answer in time (hung while starting) fails the waiting run and
+  # is stopped, as is one that refuses: the connection is not kept, so the next run
+  # starts a fresh app-server with the settings it has then (upstream #26555).
   defp initialize(conn) do
-    Connection.call(conn, "initialize", %{
+    timeout = Application.get_env(:hal_c2, :codex_initialize_timeout_ms, 30_000)
+
+    reply =
+      try do
+        Connection.call(conn, "initialize", initialize_params(), timeout)
+      catch
+        :exit, {:timeout, _} ->
+          {:error, "the Codex App Server did not answer within #{duration(timeout)}"}
+
+        :exit, reason ->
+          Connection.gone(conn, reason)
+      end
+
+    with {:error, _} <- reply do
+      Process.unlink(conn)
+      stop_conn(conn)
+    end
+
+    reply
+  end
+
+  defp initialize_params do
+    %{
       "clientInfo" => %{
         "name" => "hal_c2_desktop",
         "title" => "HAL-C2 Desktop",
@@ -1741,9 +1852,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         "optOutNotificationMethods" => ["turn/diff/updated"],
         "extensions" => HalC2.McpApps.client_extensions()
       }
-    })
-  catch
-    :exit, reason -> Connection.gone(conn, reason)
+    }
   end
 
   # An app-server that has just exited (its `:EXIT` not handled yet) is already stopped.
@@ -2761,6 +2870,22 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Between turns, everything above (background commands, memory threads,
   # subagents and images) still lands; a turn's own notifications need its turn.
   defp notification(_method, _params, %{turn: nil} = state), do: state
+
+  # A hook that stopped this turn says why (upstream #27399): its stop entries, by
+  # whichever event it ran on, including ones newer than this MC knows (upstream
+  # #35885). The run shows it if the turn then ends interrupted with nobody else
+  # having stopped it (`HalC2.Orchestration.TurnWriter.finish/3`).
+  defp notification(
+         "hook/completed",
+         %{"threadId" => thread, "turnId" => turn_id, "run" => %{"status" => "stopped"} = run},
+         %{native_thread_id: thread, turn: %{native_turn_id: turn_id}} = state
+       )
+       when is_binary(turn_id) do
+    case hook_stop_reason(run) do
+      nil -> state
+      reason -> %{state | turn: Map.put(state.turn, :stop_reason, reason)}
+    end
+  end
 
   # Another turn's item that is not running any more (a command stopped with its
   # turn, say) is not this turn's.

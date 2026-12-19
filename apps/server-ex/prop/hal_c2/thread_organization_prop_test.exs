@@ -12,12 +12,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
   An agent can settle its own thread during its turn (`"whenTurnEnds"`): the settle waits
   as the thread's `settleRequest` for the turn to complete (upstream #17145), and an
   interrupt, a settle or an unsettle drops it, as does a message the user queues after the
-  agent asked. A turn completes here only when the user sends a queued message into it
+  agent asked. So does a pull request watch started after it (upstream #34884): linking one,
+  or subscribing a linked one to its news; dropping news from a subscription starts none and
+  keeps the request. A turn completes here only when the user sends a queued message into it
   (`steer_queued/3`): the queued run is cancelled and its message steers the turn, which
   the provider answers and ends. That keeps a settle the agent asked for after the message
   was queued (upstream #36896), unless a user message stamped ahead of now still waits for
-  its turn. The settle's other guards (an archived, deleted or moving thread drops the
-  request) are in orchestration_settle_test.exs.
+  its turn. The settle on completion is in mcp_test.exs and mcp-thread-tools.feature, and its
+  other guards (an archived, deleted or moving thread drops the request) in
+  orchestration_settle_test.exs.
 
   It also links pull requests and asks `Settlement.settled_at/4` whether a thread settles
   on its merge: a pull request linked after it already merged is only a record and never
@@ -184,6 +187,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
     closed = for t <- live, match?({:closed, _, _, _}, threads[t].pr), do: t
     untold = for t <- live, match?({:closed, _, _, true}, threads[t].pr), do: t
     untimed = for t <- live, threads[t].status == :live, threads[t].pr == :untimed, do: t
+    linked = for t <- live, threads[t].status == :live, threads[t].pr != nil, do: t
+    # A turn that asked to settle at its end, for a watch started after it to drop that.
+    requested = for {t, %{request: true}} <- threads, t in live, do: t
+    requested_unlinked = Enum.filter(requested, &(&1 in unlinked))
+    requested_linked = Enum.filter(requested, &(&1 in linked))
 
     frequency(
       always ++
@@ -227,6 +235,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
           do: [],
           else: [{6, {:call, __MODULE__, :link_pr, [oneof(unlinked), boolean()]}}]
         ) ++
+        if(linked == [],
+          do: [],
+          else: [{6, {:call, __MODULE__, :watch_pr, [oneof(linked), boolean()]}}]
+        ) ++
         if(open == [],
           do: [],
           else: [
@@ -244,6 +256,18 @@ defmodule HalC2.ThreadOrganizationPropTest do
              {:call, __MODULE__, :steer_queued,
               [oneof(running_live), "m#{next}", oneof([:before, :after])]}}
           ]
+        ) ++
+        if(running == [],
+          do: [],
+          else: [{6, {:call, __MODULE__, :settle_after_turn, [oneof(running)]}}]
+        ) ++
+        if(requested_unlinked == [],
+          do: [],
+          else: [{10, {:call, __MODULE__, :link_pr, [oneof(requested_unlinked), boolean()]}}]
+        ) ++
+        if(requested_linked == [],
+          do: [],
+          else: [{10, {:call, __MODULE__, :watch_pr, [oneof(requested_linked), boolean()]}}]
         ) ++
         if(candidates == [],
           do: [],
@@ -267,6 +291,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   def precondition(%{threads: threads}, {:call, _, :link_pr, [tid, _]}),
     do: match?(%{status: :live, pr: nil}, threads[tid])
+
+  def precondition(%{threads: threads}, {:call, _, :watch_pr, [tid, _]}),
+    do: match?(%{status: :live, pr: pr} when pr != nil, threads[tid])
 
   def precondition(%{threads: threads}, {:call, _, fun, [tid | _]})
       when fun in [:merge_pr, :close_pr],
@@ -412,8 +439,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
       else: ended
   end
 
+  # A link the user makes watches every kind of news, so it drops a settle the turn asked
+  # for; subscribing to news does too, dropping news does not.
   defp organized(thread, :link_pr, [_, finished]),
-    do: %{thread | pr: if(finished, do: :record, else: :open)}
+    do: %{thread | pr: if(finished, do: :record, else: :open), request: false}
+
+  defp organized(thread, :watch_pr, [_, true]), do: thread
+  defp organized(thread, :watch_pr, [_, false]), do: %{thread | request: false}
 
   # `merge_pr/3`, `time_pr/1` and `close_pr/2` time a merge or a close no earlier than now
   # or the newest message the user wrote. A wake only ever falls at :now, so the newest
@@ -987,6 +1019,26 @@ defmodule HalC2.ThreadOrganizationPropTest do
           sync_pr(tid, "open", %{})
         end
       end
+    end)
+  end
+
+  # Subscribes the linked pull request to every kind of news, as it was (a subscription
+  # that changes what it hears would change when a close settles the thread), or, on
+  # `drop`, drops no kind from it.
+  def watch_pr(tid, drop) do
+    change = if drop, do: %{"drop" => []}, else: %{"notify" => HalC2.PullRequests.Wakes.events()}
+
+    observe(fn ->
+      Orchestration.dispatch(
+        Map.merge(change, %{
+          "type" => "thread.pull-request-link.notify",
+          "threadId" => tid,
+          "host" => "github.com",
+          "repository" => "acme/demo",
+          "number" => 1,
+          "url" => "https://github.com/acme/demo/pull/1"
+        })
+      )
     end)
   end
 
