@@ -994,20 +994,26 @@ defmodule HalC2.Steps.Providers.Usage do
         }
       })
 
-    for {tier, days_ago} <- @tier_days do
-      settings = %{
-        "type" => "event_msg",
-        "payload" => %{
-          "type" => "thread_settings_applied",
-          "thread_settings" => %{"model" => @tier_model, "service_tier" => tier}
+    # Each tier's day is kept from when its transcript was written, so a UTC midnight
+    # between writing and asserting cannot shift the lookup onto another tier's day.
+    days =
+      for {tier, days_ago} <- @tier_days, into: %{} do
+        at = noon(days_ago)
+
+        settings = %{
+          "type" => "event_msg",
+          "payload" => %{
+            "type" => "thread_settings_applied",
+            "thread_settings" => %{"model" => @tier_model, "service_tier" => tier}
+          }
         }
-      }
 
-      count = codex_count(noon(days_ago), input: 10_000, output: 1_000)
-      codex(context.usage_dirs.codex, "tier-#{tier}", @tier_model, [settings, count])
-    end
+        count = codex_count(at, input: 10_000, output: 1_000)
+        codex(context.usage_dirs.codex, "tier-#{tier}", @tier_model, [settings, count])
+        {tier, day(at)}
+      end
 
-    context
+    Map.put(context, :tier_days, days)
   end
 
   step "the Usage tab prices it", context do
@@ -1017,7 +1023,7 @@ defmodule HalC2.Steps.Providers.Usage do
   step "Fast counts at 2x and Ultrafast at 6x the standard rate for models that bill so",
        context do
     cost = fn tier ->
-      bucket = hd(buckets(context.usage, "codex", @tier_model, day(noon(@tier_days[tier]))))
+      bucket = hd(buckets(context.usage, "codex", @tier_model, context.tier_days[tier]))
       assert bucket["costSource"] == "modelPriced"
       bucket["costUsd"]
     end
