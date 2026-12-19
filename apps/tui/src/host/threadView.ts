@@ -634,6 +634,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? [
             ...(count > 1 ? ["↑/↓ select"] : []),
             ...options.map((option) => `${option.key} ${option.label}`),
+            // The prompt's text goes with a decline as the reply.
+            ...(options.some((option) => option.decision === "decline")
+              ? ["Alt+R Deny with reply"]
+              : []),
           ].join(" · ")
         : "",
     });
