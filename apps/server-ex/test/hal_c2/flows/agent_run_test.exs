@@ -106,6 +106,38 @@ defmodule HalC2.Flows.AgentRunTest do
     assert_receive {:ended, ^watching, {:error, "The agent's turn ended failed."}}, @wait
   end
 
+  # Regression guard (#2885): the wait ended with its run's stop by `exit/1`, so a catch
+  # around it (as `Run.safely/1` and a for each's items have) could take the stop for
+  # the node's failure and go on after its run had stopped.
+  test "a wait whose run stops ends with it, past a catch around the wait" do
+    test = self()
+
+    for reason <- [:shutdown, {:shutdown, :cancelled}, :normal] do
+      run = spawn(fn -> receive do: ({:stop, why} -> exit(why)) end)
+
+      {waiter, ref} =
+        spawn_monitor(fn ->
+          Process.flag(:trap_exit, true)
+          Process.link(run)
+          send(test, {:waiting, self()})
+
+          try do
+            AgentRun.await("t", "m", :timer.minutes(10), run)
+          catch
+            kind, caught -> send(test, {:caught, kind, caught})
+          end
+
+          send(test, :went_on)
+        end)
+
+      assert_receive {:waiting, ^waiter}, @wait
+      send(run, {:stop, reason})
+      assert_receive {:DOWN, ^ref, :process, ^waiter, ^reason}, @wait
+      refute_received {:caught, _, _}
+      refute_received :went_on
+    end
+  end
+
   # Holds the agent's process (the one `ctx.thread` marked) at each call it makes to its
   # thread's stream, until the test lets it go on.
   def hold(test, :ensured, stream_id) do
