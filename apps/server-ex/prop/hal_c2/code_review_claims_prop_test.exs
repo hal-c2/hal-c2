@@ -2771,8 +2771,6 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => {ok, nil}}};
     answer(_, _, _) ->
         none.
-    %% A take withdrawn before it landed is refused, as the laptop's server remembers
-    %% the ask it was told of.
     %% A take and a withdrawal each read the rows and asks, then write them, and each
     %% comes in a call of its own: one at a time, as the laptop's server answers them,
     %% or a withdrawal of an older take that read before a newer take landed drops the
@@ -2789,6 +2787,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
                 persistent_term:put(cr_peer_asks, maps:remove(Key, Asks)),
                 persistent_term:put(cr_peer_rows, maps:remove(Key, persistent_term:get(cr_peer_rows, \#{})))
         end.
+    %% A take withdrawn before it landed is refused, as the laptop's server remembers
+    %% the ask it was told of.
     take(Ask) -> serially(fun() -> take_now(Ask) end).
     take_now(Ask) ->
         case lists:member(maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_withdrawn, [])) of
