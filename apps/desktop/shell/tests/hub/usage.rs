@@ -78,7 +78,7 @@ fn source(provider: &str, home: &str, sessions: u64) -> Json {
 }
 
 fn summary(read_at: &str, sources: Vec<Json>, buckets: Vec<Json>) -> Json {
-    json!({"contractVersion": 5, "readAt": read_at, "sources": sources, "buckets": buckets})
+    json!({"contractVersion": 6, "readAt": read_at, "sources": sources, "buckets": buckets})
 }
 
 fn provider(driver: &str, email: &str, used: f64, checked: &str) -> Json {
@@ -170,6 +170,38 @@ fn environments_merge_and_a_shared_transcript_directory_counts_once() {
         "Counted once across environments sharing a transcript directory: Laptop: /home/a/.codex"
     );
     assert_eq!(page["scanning"], false);
+}
+
+#[test]
+fn a_proxy_source_shows_beside_the_totals_and_never_in_them() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    let mut proxy = source("cliproxyapi", "/data/plugins/cliproxyapi", 0);
+    proxy["label"] = json!("CLIProxyAPI");
+    proxy["countsInTotals"] = json!(false);
+    let mut requests = bucket("cliproxyapi", "gpt-5", "2026-03-10", 3000, 0.75);
+    requests["records"] = json!(4);
+    hub.mc.answer_on(
+        &hub.engine,
+        "env-1",
+        "server.getUsageSummary",
+        Ok(summary(
+            "2026-03-10T11:00:00Z",
+            vec![source("codex", "/home/a/.codex", 1), proxy],
+            vec![bucket("codex", "gpt-5", "2026-03-10", 1000, 1.0), requests],
+        )),
+    );
+
+    let summary = &usage(&hub)["summary"];
+    assert_eq!(summary["costUsd"], 1.0);
+    assert_eq!(summary["totalTokens"], 1000.0);
+    assert_eq!(summary["providers"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["models"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["chart"][29]["costUsd"], json!([1.0]));
+    assert_eq!(
+        summary["beside"],
+        json!([{"id": "cliproxyapi", "label": "CLIProxyAPI", "costUsd": 0.75, "totalTokens": 3000.0, "requests": 4.0}])
+    );
 }
 
 #[test]

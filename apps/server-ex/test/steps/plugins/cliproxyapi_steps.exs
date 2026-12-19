@@ -341,6 +341,75 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  # --- Usage (providers/usage_steps.exs opens it) ---
+
+  step "no agent has a transcript on this machine", context do
+    empty = Path.join(context.mc.home, "no-transcripts")
+
+    World.merge_settings(%{
+      "providers" => %{
+        "claudeAgent" => %{"homePath" => Path.join(empty, "claude")},
+        "codex" => %{"homePath" => Path.join(empty, "codex")}
+      },
+      "providerInstances" => %{
+        "grok" => %{
+          "driver" => "grok",
+          "environment" => [%{"name" => "GROK_HOME", "value" => Path.join(empty, "grok")}]
+        }
+      }
+    })
+
+    Mc.ensure(HalC2.Usage)
+    context
+  end
+
+  step "Usage shows {string} beside the totals with {int} requests and {int} tokens",
+       %{args: [label, requests, tokens]} = context do
+    {source, buckets} = proxy_usage(context.usage)
+    assert source["label"] == label
+    assert source["status"] == "ok"
+    assert Enum.sum_by(buckets, & &1["records"]) == requests
+
+    assert Enum.sum_by(buckets, fn %{"totals" => t} ->
+             t["uncachedInputTokens"] + t["cachedInputTokens"] + t["cacheCreationTokens"] +
+               t["outputTokens"]
+           end) == tokens
+
+    context
+  end
+
+  step "the proxy's {string} requests are in the hour they were handed out",
+       %{args: [model]} = context do
+    now = DateTime.utc_now()
+    hour = %{now | minute: 0, second: 0, microsecond: {0, 0}}
+    since = DateTime.add(hour, -23, :hour)
+    until = DateTime.add(hour, 1, :hour)
+
+    {{:ok, usage}, context} =
+      World.call(context, "server.getUsageSummary", %{
+        "sinceDay" => Date.to_iso8601(DateTime.to_date(since)),
+        "untilDay" => Date.to_iso8601(DateTime.to_date(until)),
+        "timeZone" => "UTC",
+        "resolution" => "hour",
+        "sinceTime" => DateTime.to_iso8601(since),
+        "untilTime" => DateTime.to_iso8601(until)
+      })
+
+    {_, buckets} = proxy_usage(usage)
+    assert [bucket] = Enum.filter(buckets, &(&1["model"] == model))
+    {:ok, start, _} = DateTime.from_iso8601(bucket["hourStart"])
+    assert DateTime.compare(start, hour) == :eq
+    context
+  end
+
+  step "Usage marks the proxy as counted by the agents' own transcripts", context do
+    {source, buckets} = proxy_usage(context.usage)
+    assert source["countsInTotals"] == false
+    # Its buckets are its own, never Claude's or Codex's.
+    assert Enum.all?(buckets, &(&1["provider"] == "cliproxyapi"))
+    context
+  end
+
   step "the proxy handed out a failed request with credentials in its diagnostics", context do
     record = %{
       "request_id" => "req-secret",
@@ -1586,6 +1655,14 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
 
   defp call!(context, method, input \\ %{}) do
     World.call!(context, "plugins.call", %{"id" => @id, "method" => method, "input" => input})
+  end
+
+  # The plugin's source in a usage summary, and its buckets.
+  defp proxy_usage(usage) do
+    assert [source] =
+             Enum.filter(usage["sources"], &(&1["fingerprint"]["provider"] == "cliproxyapi"))
+
+    {source, Enum.filter(usage["buckets"], &(&1["provider"] == "cliproxyapi"))}
   end
 
   defp view(context) do

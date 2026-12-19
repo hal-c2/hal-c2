@@ -117,6 +117,63 @@ defmodule HalC2.CliProxyApiRequestsTest do
     assert Usage.load(Usage.dump(usage)) == usage
   end
 
+  test "usage is kept per hour and handed to HAL-C2's Usage per hour and model" do
+    today = ~D[2026-12-17]
+    later = %{hd(@records) | "timestamp" => "2026-12-17T11:30:00Z", "request_id" => "three"}
+    other = %{later | "auth_id" => "claude-other.json", "estimated_cost_usd" => nil}
+    usage = Usage.add(Usage.new(), @records ++ [later, other], today)
+
+    # The page still sums a day per account and model.
+    assert usage |> Usage.rows(today, 7) |> Map.new(&{&1["account"], &1["requests"]}) ==
+             %{"claude-user.json" => 3, "claude-other.json" => 1}
+
+    # Usage gets each hour across accounts; cached input is not input twice.
+    assert Usage.records(usage) == [
+             %{
+               "at" => "2026-12-17T10:00:00Z",
+               "model" => "claude-sonnet-4",
+               "requests" => 2,
+               "inputTokens" => 135,
+               "cachedInputTokens" => 15,
+               "outputTokens" => 30,
+               "reasoningTokens" => 5,
+               "costUsd" => 0.75
+             },
+             # One request of the hour reported no cost, so the hour has none.
+             %{
+               "at" => "2026-12-17T11:00:00Z",
+               "model" => "claude-sonnet-4",
+               "requests" => 2,
+               "inputTokens" => 180,
+               "cachedInputTokens" => 20,
+               "outputTokens" => 40,
+               "reasoningTokens" => 10,
+               "costUsd" => nil
+             }
+           ]
+
+    assert Usage.load(Usage.dump(usage)) == usage
+  end
+
+  test "usage kept per day before it was kept per hour counts at the day's first hour" do
+    legacy = [
+      %{
+        "day" => "2026-12-16",
+        "account" => "claude-user.json",
+        "model" => "claude-sonnet-4",
+        "requests" => 4,
+        "inputTokens" => 40,
+        "outputTokens" => 8
+      }
+    ]
+
+    assert [%{"at" => "2026-12-16T00:00:00Z", "requests" => 4, "inputTokens" => 40}] =
+             Usage.records(Usage.load(legacy))
+
+    assert [%{"day" => "2026-12-16", "requests" => 4}] =
+             Usage.rows(Usage.load(legacy), ~D[2026-12-17], 7)
+  end
+
   test "CLIProxyAPI v8 success fail payload, cost_details, reasoning_effort and service_tier decode cleanly" do
     records = [
       %{
