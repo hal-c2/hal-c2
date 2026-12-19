@@ -263,8 +263,7 @@ pub fn register(steps: &mut Steps) {
             more_menu_offers_update(world, false)
         },
     );
-    // The footer's buttons, off macOS. On macOS the More menu alone holds
-    // them, so these steps find the footer hidden there.
+    // The footer's buttons, on every platform (the More menu holds them too).
     steps.step("the user looks at the sidebar's footer", |world, _, _| {
         let brick = Brick::new(
             world,
