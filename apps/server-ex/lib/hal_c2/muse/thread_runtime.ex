@@ -525,7 +525,12 @@ defmodule HalC2.Muse.ThreadRuntime do
     instance = Entities.instance(turn.ids)
     # A live host keeps the trust it started with while the project cannot be read (#1965).
     launched = if state.conn, do: elem(state.host, 3)
-    trusted = HalC2.Projects.trusted?(turn[:project_id], launched)
+
+    trusted =
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+        do: false,
+        else: HalC2.Projects.trusted?(turn[:project_id], launched)
+
     host = {instance, turn.runtime_mode, turn.cwd, trusted}
 
     with {:ok, state} <- open_host(state, host, instance, turn),
@@ -1509,6 +1514,14 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp last_turn_usage(%{last_ids: nil} = state, _usage), do: state
 
   defp last_turn_usage(state, usage) do
+    if is_integer(usage["usedTokens"]) do
+      HalC2.ReviewSandbox.spent(
+        state.thread_id,
+        state.last_ids.provider_turn || "main",
+        usage["usedTokens"]
+      )
+    end
+
     usage = Map.put(usage, "updatedAt", Entities.now())
     ids = state.last_ids
 
@@ -1540,6 +1553,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     ids = if state.turn, do: state.turn.ids, else: state.last_ids
 
     if is_integer(usage["usedTokens"]) and ids do
+      HalC2.ReviewSandbox.spent(state.thread_id, ids.provider_turn || "main", usage["usedTokens"])
       usage = Map.put(usage, "updatedAt", Entities.now())
 
       commit(state, fn stream ->

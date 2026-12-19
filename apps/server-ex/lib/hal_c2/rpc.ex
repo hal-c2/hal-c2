@@ -240,10 +240,7 @@ defmodule HalC2.Rpc do
   # Settings' check of a secret reference: read fresh, never returned.
   def handle("server.checkSecretSource", %{"source" => source}) do
     if HalC2.SecretProviders.reference?(source) do
-      case HalC2.SecretResolver.check(source) do
-        :ok -> {:ok, %{"_tag" => "Resolved"}}
-        {:error, detail} -> {:ok, %{"_tag" => "Failed", "detail" => detail}}
-      end
+      HalC2.Environment.check_secret_source(source)
     else
       {:error, "a secret reference names its provider and reference"}
     end

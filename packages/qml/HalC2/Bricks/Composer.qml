@@ -990,6 +990,7 @@ Rectangle {
                 enabled: input.enabled
                 cursorShape: Qt.IBeamCursor
                 Accessible.ignored: true
+                // ljos-allow(focus-pointer-only): a click's way to the prompt, which is already a Tab stop and what the keyboard types into
                 onPressed: input.forceActiveFocus(Qt.MouseFocusReason)
             }
 

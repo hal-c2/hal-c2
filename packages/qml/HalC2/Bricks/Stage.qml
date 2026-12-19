@@ -513,11 +513,26 @@ Rectangle {
                     height: parent.height
                     cursorShape: Qt.SplitHCursor
                     preventStealing: true
+                    // From the keyboard it is a Tab stop: the arrows move it, Enter evens the panes.
+                    Accessible.name: qsTr("Resize the panes")
+                    Accessible.role: Accessible.Splitter
+                    Accessible.onPressAction: stage.columnShare = 0.5
+                    activeFocusOnTab: true
+                    Keys.onLeftPressed: stage.columnShare = Math.max(0.15, stage.columnShare - 0.05)
+                    Keys.onRightPressed: stage.columnShare = Math.min(0.85, stage.columnShare + 0.05)
+                    Keys.onReturnPressed: stage.columnShare = 0.5
+                    Keys.onEnterPressed: stage.columnShare = 0.5
                     onPositionChanged: mouse => {
                         if (pressed)
                             stage.columnShare = Math.max(0.15, Math.min(0.85, mapToItem(area, mouse.x, 0).x / area.width));
                     }
                     onDoubleClicked: stage.columnShare = 0.5
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.palette.color("focus", "#3b82f6")
+                        visible: parent.activeFocus
+                    }
                 }
             }
 
@@ -535,11 +550,26 @@ Rectangle {
                     height: 7
                     cursorShape: Qt.SplitVCursor
                     preventStealing: true
+                    // From the keyboard it is a Tab stop: the arrows move it, Enter evens the panes.
+                    Accessible.name: qsTr("Resize the panes")
+                    Accessible.role: Accessible.Splitter
+                    Accessible.onPressAction: stage.rowShare = 0.5
+                    activeFocusOnTab: true
+                    Keys.onUpPressed: stage.rowShare = Math.max(0.15, stage.rowShare - 0.05)
+                    Keys.onDownPressed: stage.rowShare = Math.min(0.85, stage.rowShare + 0.05)
+                    Keys.onReturnPressed: stage.rowShare = 0.5
+                    Keys.onEnterPressed: stage.rowShare = 0.5
                     onPositionChanged: mouse => {
                         if (pressed)
                             stage.rowShare = Math.max(0.15, Math.min(0.85, mapToItem(area, 0, mouse.y).y / area.height));
                     }
                     onDoubleClicked: stage.rowShare = 0.5
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: Theme.palette.color("focus", "#3b82f6")
+                        visible: parent.activeFocus
+                    }
                 }
             }
         }

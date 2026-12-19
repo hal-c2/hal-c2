@@ -168,6 +168,26 @@ defmodule HalC2.Space.FilesTest do
     assert hd(texts(space, a)) == "gamma"
   end
 
+  # Merged word by word, the lines the edit added in the quote landed inside the list: a
+  # page of a bullet, a quote starting blank and another bullet, which neither side wrote.
+  test "a block the file made another kind wins over lines an edit added to what it was",
+       %{root: root} do
+    a = open!(root, "a.md", "# A\n\n> x\n")
+    space = space()
+    File.write!(Path.join(root, "a.md"), "# A\n\n- a\n- b\n")
+
+    {:ok, state} = Space.state(space)
+    [block] = Blocks.of_page(state, a)
+    {:ok, _} = Space.edit_block(space, block["id"], %{"alert" => nil, "text" => "a\n\nb"})
+    :ok = Files.drain()
+
+    assert File.read!(Path.join(root, "a.md")) == "# A\n\n- a\n- b\n"
+    assert texts(space, a) == ["a", "b"]
+    {:ok, state} = Space.state(space)
+    page = state |> HalC2.StreamState.list("page") |> Enum.find(&(&1["id"] == a))
+    assert page["file"]["conflictAt"] != nil
+  end
+
   # A merge word by word over the whole file took minutes here, in the Space's stream.
   test "a file rewritten throughout wins over an edit made after it changed", %{root: root} do
     para = fn tag, i -> Enum.map_join(1..12, " ", &"#{tag}#{i}w#{&1}") end

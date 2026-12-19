@@ -374,11 +374,13 @@ Feature: Claude
       | Claude is turned off in the provider settings      | Claude is disabled in HAL-C2 settings.                                            |
       | the MC has not checked Claude yet since it started | Claude provider status has not been checked in this session yet.                  |
 
+  # The running session takes the model live, so the switch keeps its process and
+  # whatever that process runs in the background.
   Scenario: A Claude thread switches model between turns
     Given a Claude thread has answered on "claude-sonnet-5"
     When the user sends the next message on "claude-opus-5"
     Then Claude answers it on "claude-opus-5"
-    And the conversation continues in the same Claude session
+    And the conversation continues in the same Claude process
 
   # Upstream #20849: an explicit effort is kept for a Claude model the catalog does not know.
   Scenario: A chosen effort is kept for a Claude model HAL-C2 does not know yet
@@ -1342,7 +1344,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -1352,7 +1354,7 @@ Feature: Claude
     And the reply is shown in the thread without starting a parent turn
 
   # Upstream #23657: approval feedback is text only and the draft is kept when it cannot be sent.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An approval reply that cannot be sent keeps the draft
     Given a Claude thread waiting on a command approval
     When the user's feedback for the approval cannot be delivered

@@ -2,14 +2,16 @@ defmodule HalC2.Plugins.ProviderRoutes do
   @moduledoc """
   Ephemeral, in-memory routing overrides a running plugin attaches to existing
   local provider instances (such as `"claudeAgent"`, `"codex"`, `"opencode"`,
-  `"pi"`, or a user-configured `"acpRegistry"` instance).
+  `"pi"`, or a user-configured `"acpRegistry"` instance), plus ephemeral proxy
+  endpoints a running plugin exposes (such as CLIProxyAPI for sandboxed reviews).
 
-  Routes live strictly in ETS and are never written to `settings.json`:
+  Routes and proxy endpoints live strictly in ETS and are never written to
+  `settings.json`:
   - The plugin must hold the `providers:configure` scope (`HalC2.Plugins.Host`).
   - Only one plugin may own a route for a given `instance_id` at a time.
   - Stopping, disabling, uninstalling, crash-looping, or revoking the plugin's
-    `providers:configure` scope clears all of its routes immediately; restarting
-    the MC starts with an empty table.
+    `providers:configure` scope clears all of its routes and proxy endpoints
+    immediately; restarting the MC starts with an empty table.
   - Because no settings file or provider home directory is edited, the user's
     saved credentials, sessions, and `settings.json` stay untouched.
   """
@@ -26,6 +28,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
             %{optional(String.t()) => String.t()} | [String.t()] | String.t()
         }
   @type entry :: %{plugin_id: String.t(), route: route()}
+  @type proxy_endpoint :: %{base: String.t(), key: String.t()}
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -70,6 +73,48 @@ defmodule HalC2.Plugins.ProviderRoutes do
       {:ok, %{"cleared" => []}}
     end
   end
+
+  @doc """
+  Registers an ephemeral proxy endpoint (`%{base: url, key: api_key}`) owned by
+  `plugin_id`. Used by plugins such as CLIProxyAPI so core features like
+  `HalC2.ReviewSandbox` can route through the running proxy even when global
+  local-provider routing is turned off.
+  """
+  @spec put_proxy(String.t(), map()) :: :ok | {:error, String.t()}
+  def put_proxy(plugin_id, proxy) when is_binary(plugin_id) and is_map(proxy) do
+    with {:ok, normalized} <- validate_proxy(proxy) do
+      if Process.whereis(__MODULE__) do
+        GenServer.call(__MODULE__, {:put_proxy, plugin_id, normalized})
+      else
+        {:error, "Provider routes service is not running."}
+      end
+    end
+  end
+
+  @doc "Removes the ephemeral proxy endpoint registered by `plugin_id`."
+  @spec clear_proxy(String.t()) :: :ok
+  def clear_proxy(plugin_id) when is_binary(plugin_id) do
+    if Process.whereis(__MODULE__) do
+      GenServer.call(__MODULE__, {:clear_proxy, plugin_id})
+    else
+      :ok
+    end
+  end
+
+  @doc "The ephemeral proxy endpoint registered by `plugin_id`, or `nil`."
+  @spec proxy(String.t()) :: proxy_endpoint() | nil
+  def proxy(plugin_id) when is_binary(plugin_id) do
+    if :ets.whereis(@table) != :undefined do
+      case :ets.lookup(@table, {:proxy, plugin_id}) do
+        [{{:proxy, ^plugin_id}, endpoint}] -> endpoint
+        [] -> nil
+      end
+    else
+      nil
+    end
+  end
+
+  def proxy(_plugin_id), do: nil
 
   @doc "The active routes currently owned by `plugin_id`, keyed by `instance_id`."
   @spec list(String.t()) :: %{optional(String.t()) => route()}
@@ -122,7 +167,8 @@ defmodule HalC2.Plugins.ProviderRoutes do
 
   @doc false
   # Updates the set of currently active plugins permitted to hold routes, clearing
-  # any routes whose owner is no longer in `active_ids`. Safe when not running.
+  # any routes or proxy endpoints whose owner is no longer in `active_ids`. Safe
+  # when not running.
   @spec sync_active(MapSet.t(String.t())) :: {:ok, [String.t()]}
   def sync_active(%MapSet{} = active_ids) do
     if Process.whereis(__MODULE__) do
@@ -145,7 +191,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
   end
 
   @doc false
-  # Marks `plugin_id` inactive and clears all of its routes atomically.
+  # Marks `plugin_id` inactive and clears all of its routes and proxy endpoints atomically.
   @spec deactivate(String.t()) :: {:ok, %{String.t() => [String.t()]}}
   def deactivate(plugin_id) when is_binary(plugin_id) do
     if Process.whereis(__MODULE__) do
@@ -233,16 +279,39 @@ defmodule HalC2.Plugins.ProviderRoutes do
     {:reply, {:ok, %{"cleared" => cleared}}, state}
   end
 
+  def handle_call({:put_proxy, plugin_id, endpoint}, _from, state) do
+    case active_in_table(plugin_id) do
+      :ok ->
+        :ets.insert(@table, {{:proxy, plugin_id}, endpoint})
+        {:reply, :ok, state}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:clear_proxy, plugin_id}, _from, state) do
+    :ets.delete(@table, {:proxy, plugin_id})
+    {:reply, :ok, state}
+  end
+
   def handle_call({:sync_active, active_ids}, _from, state) do
     :ets.insert(@table, {@active_key, active_ids})
 
+    entries = :ets.tab2list(@table)
+
     cleared =
-      for {instance_id, owner, _route} <- :ets.tab2list(@table),
+      for {instance_id, owner, _route} <- entries,
           is_binary(instance_id),
           not MapSet.member?(active_ids, owner) do
         :ets.delete(@table, instance_id)
         instance_id
       end
+
+    for {{:proxy, owner}, _endpoint} <- entries,
+        not MapSet.member?(active_ids, owner) do
+      :ets.delete(@table, {:proxy, owner})
+    end
 
     {:reply, {:ok, Enum.sort(cleared)}, state}
   end
@@ -268,6 +337,7 @@ defmodule HalC2.Plugins.ProviderRoutes do
         :ok
     end
 
+    :ets.delete(@table, {:proxy, plugin_id})
     cleared = delete_owned(plugin_id)
     {:reply, {:ok, %{"cleared" => cleared}}, state}
   end
@@ -316,6 +386,42 @@ defmodule HalC2.Plugins.ProviderRoutes do
   end
 
   # --- Validation helpers ----------------------------------------------------------------
+
+  defp validate_proxy(raw) when is_map(raw) do
+    base = Map.get(raw, :base) || Map.get(raw, "base")
+    key = Map.get(raw, :key) || Map.get(raw, "key")
+
+    with {:ok, normalized_base} <- validate_proxy_base(base),
+         {:ok, normalized_key} <- validate_proxy_key(key) do
+      {:ok, %{base: normalized_base, key: normalized_key}}
+    end
+  end
+
+  defp validate_proxy_base(base) when is_binary(base) do
+    trimmed = base |> String.trim() |> String.trim_trailing("/")
+
+    case URI.parse(trimmed) do
+      %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        {:ok, trimmed}
+
+      _ ->
+        {:error, "proxy base must be a valid http:// or https:// URL without credentials."}
+    end
+  end
+
+  defp validate_proxy_base(_other),
+    do: {:error, "proxy base must be a valid http:// or https:// URL."}
+
+  defp validate_proxy_key(key) when is_binary(key) do
+    cond do
+      String.trim(key) == "" -> {:error, "proxy key must be a non-empty string."}
+      String.contains?(key, <<0>>) -> {:error, "proxy key cannot contain NUL bytes."}
+      true -> {:ok, key}
+    end
+  end
+
+  defp validate_proxy_key(_other), do: {:error, "proxy key must be a non-empty string."}
 
   defp validate_instance_id(id) when is_binary(id) do
     trimmed = String.trim(id)

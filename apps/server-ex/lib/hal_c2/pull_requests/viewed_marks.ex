@@ -17,7 +17,7 @@ defmodule HalC2.PullRequests.ViewedMarks do
   request's marks go once a listing or a preview shows it closed or merged.
   """
 
-  alias HalC2.PullRequests.Identities
+  alias HalC2.PullRequests.{Hosts, Identities}
   alias HalC2.SourceControl.Cli
   alias HalC2.Store
   require Logger
@@ -165,30 +165,13 @@ defmodule HalC2.PullRequests.ViewedMarks do
   # The signed-in GitLab account, or `""` when the host does not name one, believed for
   # as long as `HalC2.PullRequests.Identities` holds it.
   defp viewer(project) do
-    Identities.believed("gitlab", project.host, credential(project), fn ->
+    Identities.believed("gitlab", project.host, Hosts.credential(project), fn ->
       case glab(project, ["api", "user"]) do
         {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
         {:ok, _} -> {:ok, ""}
         error -> error
       end
     end)
-  end
-
-  # A fingerprint of the token `glab` holds for the project's host, nil when it holds none.
-  defp credential(project) do
-    case Cli.run("glab", ["config", "get", "token", "--host", project.host],
-           cd: project.root,
-           timeout: @timeout
-         ) do
-      {:ok, out, _} ->
-        case String.trim(out) do
-          "" -> nil
-          token -> :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
-        end
-
-      _ ->
-        nil
-    end
   end
 
   # The version the change request's head has of each of `paths`, as blob ids, `""` for a

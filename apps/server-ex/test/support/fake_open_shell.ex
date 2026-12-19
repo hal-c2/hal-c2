@@ -18,6 +18,8 @@ defmodule HalC2.Test.FakeOpenShell do
   (gRPC's trailers-only form).
   """
 
+  import HalC2.Test.Shell, only: [sh: 1]
+
   alias HalC2.OpenShell.Proto.Openshell.Datamodel.V1.ObjectMeta
   alias HalC2.OpenShell.Proto.Openshell.V1, as: Pb
 
@@ -155,7 +157,7 @@ defmodule HalC2.Test.FakeOpenShell do
   def release(control, archives, version) do
     script = """
     #!/bin/sh
-    control="#{control}"
+    control=#{sh(control)}
     echo "$*" >> "$control/calls"
     case "$1" in
       generate-certs)

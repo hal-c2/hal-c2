@@ -59,8 +59,8 @@ defmodule HalC2.Orchestration do
   # client resumes a run with `manualContinuationOfRunId`, which the MC resolves itself.
   # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
   # parent a thread's turns inherit a flow origin from.
-  @internal_command_fields ~w(flowId fromFlow originRunId scheduledTaskId delegatedCompletion
-                              providerWake notification resumedRunId
+  @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
+                              delegatedCompletion providerWake notification resumedRunId
                               usageLimitContinuationOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
@@ -367,18 +367,13 @@ defmodule HalC2.Orchestration do
         run = StreamState.get(state, "run")[run_id]
 
         inherited =
-          Map.take(message, ~w(text attachments context flowId scheduledTaskId fromFlow))
+          Map.take(message, ~w(text attachments context flowId flowIds scheduledTaskId fromFlow))
 
         origin_fields =
-          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]) do
-            %{}
-          else
-            case HalC2.Flows.run_origin(state, run, command["threadId"]) do
-              {origin, true} when is_binary(origin) -> %{"flowId" => origin, "fromFlow" => true}
-              {nil, true} -> %{"fromFlow" => true}
-              _ -> %{}
-            end
-          end
+          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]),
+            do: %{},
+            else:
+              HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
         |> Map.merge(origin_fields)
@@ -1877,6 +1872,32 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
+  Releases (`release_session/2`) every thread whose live session runs on one of
+  `instances`, so the thread's next message starts the provider again with what
+  settings hold then. A thread mid-turn keeps its session. Returns the threads released.
+  """
+  def release_instances(instances, reason \\ nil) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
+        Enum.any?(instances, &live_on?(thread_id, &1)),
+        release_session(thread_id, reason) == :ok,
+        uniq: true,
+        do: thread_id
+  end
+
+  defp live_on?(thread_id, instance) do
+    match?(
+      %{"status" => status} when status != "stopped",
+      HalC2.Streams.get(
+        thread_id,
+        "provider-session",
+        Entities.provider_session_id(instance, thread_id)
+      )
+    )
+  end
+
+  @doc """
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since.
@@ -2251,7 +2272,12 @@ defmodule HalC2.Orchestration do
   # `turn.contain`, which the built-in runtimes launch their provider in. A provider
   # plugin with a runtime of its own cannot be contained yet, so it is refused.
   defp contain(turn) do
-    case HalC2.AgentSandbox.for_turn(turn) do
+    spec =
+      if Map.get(turn, :review_sandbox, false),
+        do: HalC2.ReviewSandbox.for_turn(turn),
+        else: HalC2.AgentSandbox.for_turn(turn)
+
+    case spec do
       nil ->
         {:ok, Map.put(turn, :contain, nil)}
 
@@ -2414,7 +2440,7 @@ defmodule HalC2.Orchestration do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
         # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox),
+        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
@@ -4917,7 +4943,9 @@ defmodule HalC2.Orchestration do
         "resumedRunId",
         "usageLimitContinuationOfRunId",
         "originRunId",
+        "originRunIds",
         "flowId",
+        "flowIds",
         "fromFlow"
       ])
     )
@@ -7655,9 +7683,16 @@ defmodule HalC2.Orchestration do
       # A bare `/logout`: the instance it signs out, if the MC does that itself
       # (`begin_turn_now/2`).
       sign_out: sign_out_instance(state, ordinal, command, instance),
-      # The thread's agent runs in its review sandbox, never on this machine
+      # The thread's agent runs in its OpenShell review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.
-      sandbox: get_in(thread, ["plugin", "sandboxed"]) == true,
+      sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) != "agent",
+      # The thread's agent runs in a hardened AgentSandbox review (`HalC2.ReviewSandbox`):
+      # `contain/1` attaches the spec and fails closed if the lease is gone.
+      review_sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),
       text: provider_text,

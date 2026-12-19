@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Plugins.AcpRegistry do
   agent (`test/support/fake_acp.py`).
   """
 
+  import HalC2.Test.Shell, only: [sh: 1]
   alias HalC2.Test.Mc.World
 
   defmodule Files do
@@ -49,7 +50,7 @@ defmodule HalC2.Steps.Plugins.AcpRegistry do
     end)
 
     script = Path.join(served, "fake")
-    File.write!(script, "#!/bin/sh\nexec python3 -u #{@fake_acp} \"$@\"\n")
+    File.write!(script, "#!/bin/sh\nexec python3 -u #{sh(@fake_acp)} \"$@\"\n")
     File.chmod!(script, 0o755)
     archive = Path.join(served, "fake.tar.gz")
 
@@ -718,6 +719,7 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
   @moduledoc "Steps for `features/plugins/agent-plugins.feature`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.StreamState
   alias HalC2.Steps.Plugins.{AcpRegistry, Fixtures, Turns}
@@ -832,7 +834,7 @@ defmodule HalC2.Steps.Plugins.AgentPlugins do
     commands =
       for id <- ~w(opencode grok cursor pi), into: %{} do
         script = Path.join(markers, "#{id}-agent")
-        File.write!(script, "#!/bin/sh\ntouch #{Path.join(markers, id)}\n")
+        File.write!(script, "#!/bin/sh\ntouch #{sh(Path.join(markers, id))}\n")
         File.chmod!(script, 0o755)
         {id, [script]}
       end

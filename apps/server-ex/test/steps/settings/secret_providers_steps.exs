@@ -555,6 +555,151 @@ defmodule HalC2.Steps.Settings.SecretProviders do
     context
   end
 
+  # --- refreshing and checking -----------------------------------------------------
+
+  step ~r/^the reference behind "([^"]+)" now holds a new value$/,
+       %{args: [name]} = context do
+    context = rotated(context, name)
+    # Nothing reads it until the user asks.
+    assert HalC2.Settings.instance_env(@claude)[name] == "sk-before"
+    context
+  end
+
+  step "the user refreshes the Claude provider in Settings", context do
+    refresh(context)
+  end
+
+  step "the MC reads the references again", context do
+    assert length(calls(context)) > context.asked, "the refresh did not read 1Password again"
+    assert HalC2.Settings.instance_env(@claude)["ANTHROPIC_API_KEY"] == "sk-after"
+    context
+  end
+
+  step "only the instances whose values changed start again", context do
+    assert_only_claude_restarted(context)
+
+    # Codex's reference is read again too, and holds what it did: it keeps running.
+    asked = length(calls(context))
+    context = refresh(context, "codex")
+    assert length(calls(context)) > asked
+    assert Process.alive?(context.runtimes["Codex work"])
+    context
+  end
+
+  step "the user has saved a secret reference for a provider in Settings", context do
+    rotated(context, "ANTHROPIC_API_KEY")
+  end
+
+  step "the user checks that secret reference", context do
+    {reply, context} = check(context)
+    Map.put(context, :reply, reply)
+  end
+
+  step "the MC reads the secret fresh from its secret provider and reports whether it resolved or why it failed",
+       context do
+    assert {:ok, %{"_tag" => "Resolved"}} = context.reply
+    assert length(calls(context)) == context.asked + 1
+
+    # One it cannot read says why, and changes nothing.
+    lock(context)
+    {failed, context} = check(context)
+    File.rm!(Path.join(context.op, "locked"))
+    assert {:ok, %{"_tag" => "Failed", "detail" => detail}} = failed
+    assert detail =~ ~s(secret provider "Work")
+    assert HalC2.Settings.instance_env(@claude)["ANTHROPIC_API_KEY"] == "sk-after"
+    Map.put(context, :failed, failed)
+  end
+
+  step "the secret's raw value is never returned to the client", context do
+    for reply <- [context.reply, context.failed],
+        value <- ~w(sk-before sk-after sk-codex),
+        do: refute(inspect(reply) =~ value)
+
+    context
+  end
+
+  step "when resolution succeeds, only the provider instances using that secret are refreshed without restarting the MC",
+       context do
+    assert_only_claude_restarted(context)
+    assert Process.whereis(HalC2.Settings) == context.settings
+    assert provider(@claude)["availability"] != "unavailable"
+    context
+  end
+
+  # A Claude thread and a Codex thread whose sessions run with values read from "Work",
+  # after which the reference behind the Claude instance's `name` changed in 1Password.
+  defp rotated(context, name) do
+    vault(context, "op://vault/claude/key", "sk-before")
+    vault(context, "op://vault/codex/key", "sk-codex")
+
+    :ok =
+      World.merge_settings(%{
+        "secretProviders" => %{"work" => one_password("Work")},
+        "providerInstances" => %{
+          @claude => instance(@claude, name, "op://vault/claude/key"),
+          "codex" => instance("codex", "OPENAI_API_KEY", "op://vault/codex/key")
+        }
+      })
+
+    SecretResolver.await_idle()
+
+    context =
+      context
+      |> World.create_project("shop")
+      |> World.fake_providers()
+      |> World.run_turns("Claude work", @claude, ["hello"])
+      |> World.run_turns("Codex work", "codex", ["hello"])
+
+    runtimes =
+      Map.new(["Claude work", "Codex work"], fn title ->
+        [pid] = runtimes(context, title)
+        Process.monitor(pid)
+        {title, pid}
+      end)
+
+    rotate(context, "op://vault/claude/key", "sk-after")
+
+    Map.merge(context, %{
+      runtimes: runtimes,
+      ref: %{"provider" => "work", "reference" => "op://vault/claude/key"},
+      asked: length(calls(context)),
+      settings: Process.whereis(HalC2.Settings)
+    })
+  end
+
+  # The Claude thread's session stopped, so its next message starts Claude with the new
+  # value; the Codex thread's runs on.
+  defp assert_only_claude_restarted(context) do
+    claude = context.runtimes["Claude work"]
+    assert_receive {:DOWN, _, :process, ^claude, _}, 10_000
+    Mc.settle_registry(HalC2.Claude.Registry)
+    assert runtimes(context, "Claude work") == []
+    assert [%{"status" => "stopped"}] = World.entities(context, "Claude work", "provider-session")
+    assert HalC2.Settings.instance_env(@claude)["ANTHROPIC_API_KEY"] == "sk-after"
+
+    assert [context.runtimes["Codex work"]] == runtimes(context, "Codex work")
+    assert [%{"status" => status}] = World.entities(context, "Codex work", "provider-session")
+    refute status == "stopped"
+  end
+
+  defp runtimes(context, title) do
+    id = World.thread_id(context, title)
+
+    for registry <- [HalC2.Claude.Registry, HalC2.Codex.Registry],
+        {pid, _} <- Registry.lookup(registry, id),
+        do: pid
+  end
+
+  defp check(context),
+    do:
+      World.call_keeping(
+        context,
+        "server.checkSecretSource",
+        %{"source" => context.ref},
+        "default",
+        60_000
+      )
+
   # --- helpers ----------------------------------------------------------------------
 
   defp provider_id(label), do: label |> String.downcase() |> String.replace(~r/[^a-z0-9_-]/, "-")
@@ -583,6 +728,19 @@ defmodule HalC2.Steps.Settings.SecretProviders do
 
   defp vault(context, reference, value),
     do: File.write!(Path.join(context.op, "vault"), "#{reference}\t#{value}\n", [:append])
+
+  # 1Password now holds `value` for `reference` in place of what it held.
+  defp rotate(context, reference, value) do
+    path = Path.join(context.op, "vault")
+
+    kept =
+      path
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.reject(&String.starts_with?(&1, reference <> "\t"))
+
+    File.write!(path, Enum.map_join(kept ++ ["#{reference}\t#{value}"], &(&1 <> "\n")))
+  end
 
   defp lock(context), do: File.touch!(Path.join(context.op, "locked"))
 
@@ -628,14 +786,14 @@ defmodule HalC2.Steps.Settings.SecretProviders do
     context
   end
 
-  defp refresh(context) do
+  defp refresh(context, instance \\ @claude) do
     context = World.fake_providers(context)
 
     {reply, context} =
       World.call_keeping(
         context,
         "server.refreshProviders",
-        %{"instanceId" => @claude, "reloadSecrets" => true},
+        %{"instanceId" => instance, "reloadSecrets" => true},
         "default",
         60_000
       )

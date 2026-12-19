@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Providers.Claude do
   words in the message and logs what it was sent.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.StreamState
@@ -240,7 +241,7 @@ defmodule HalC2.Steps.Providers.Claude do
     File.write!(real, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
-    exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
     """)
 
     File.chmod!(real, 0o755)
@@ -342,7 +343,7 @@ defmodule HalC2.Steps.Providers.Claude do
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
     if [ "$1" = "update" ]; then exit 0; fi
-    exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
     """)
 
     File.chmod!(path, 0o755)
@@ -1047,10 +1048,10 @@ defmodule HalC2.Steps.Providers.Claude do
       """
       #!/bin/sh
       if [ "$1" = "--version" ]; then
-        if [ ! -e #{marker} ]; then touch #{marker}; sleep 15; fi
+        if [ ! -e #{sh(marker)} ]; then touch #{sh(marker)}; sleep 15; fi
         echo "2.1.0 (Claude Code)"; exit 0
       fi
-      exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+      exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
       """
     )
   end
@@ -1093,22 +1094,25 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # The fake answers "what model are you?" with the model its session runs now.
   step "the user sends the next message on {string}", %{args: [model]} = context do
     selection = %{"instanceId" => "claudeAgent", "model" => model}
-    context = World.send_turn(context, @thread, "and now?", %{"modelSelection" => selection})
+
+    context =
+      World.send_turn(context, @thread, "what model are you?", %{"modelSelection" => selection})
+
     World.await_runs(context, @thread, ["completed", "completed"])
     context
   end
 
   step "Claude answers it on {string}", %{args: [model]} = context do
-    assert [_, argv] = World.claude_starts(context)
     # The model's default context window may add a suffix, such as "[1m]".
-    assert Enum.any?(pairs(argv), &match?(["--model", ^model <> _], &1))
-    Map.put(context, :argv, argv)
+    assert Enum.any?(World.replies(context, @thread), &(&1 =~ "I am " <> model))
+    context
   end
 
-  step "the conversation continues in the same Claude session", context do
-    assert ["--resume", "fake-session-1"] in Enum.chunk_every(context.argv, 2, 1, :discard)
+  step "the conversation continues in the same Claude process", context do
+    assert [_] = World.claude_starts(context)
     context
   end
 
@@ -3832,7 +3836,12 @@ defmodule HalC2.Steps.Providers.Claude do
     World.await_runs(context, @thread, ["completed"])
     root = World.project(context).root
     hook = Path.join(Mc.tmp_dir(context.mc, "claude-hooks"), "block.sh")
-    File.write!(hook, "#!/bin/sh\nif grep -q '#{word}'; then echo '#{reason}' >&2; exit 2; fi\n")
+
+    File.write!(
+      hook,
+      "#!/bin/sh\nif grep -q #{sh(word)}; then echo #{sh(reason)} >&2; exit 2; fi\n"
+    )
+
     File.chmod!(hook, 0o755)
 
     settings = %{
@@ -8456,7 +8465,7 @@ defmodule HalC2.Steps.Providers.Claude do
       |> World.fake_providers()
       |> claude_script(
         "claude",
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 3; echo \"2.1.0 (Claude Code)\"; exit 0; fi\nexec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 3; echo \"2.1.0 (Claude Code)\"; exit 0; fi\nexec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} \"$@\"\n"
       )
 
     task = Task.async(fn -> HalC2.Claude.Provider.entry() end)
@@ -8532,7 +8541,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
     File.write!(
       exe,
-      "#!/bin/sh\nexec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} \"$@\"\n"
+      "#!/bin/sh\nexec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} \"$@\"\n"
     )
 
     File.chmod!(exe, 0o755)

@@ -2,8 +2,11 @@ defmodule HalC2.ClaudeWakeOriginTest do
   # Work Claude starts in a wake belongs to the wake's run, also when a user's turn
   # takes the wake over and replays its messages. Regression (PR #2919 review): the
   # replay gave a background command the user's run, so a flow's wake lost its origin.
+  # A wake answers every run whose work its notices end.
   use ExUnit.Case, async: false
 
+  alias HalC2.Claude.ThreadRuntime
+  alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -60,6 +63,68 @@ defmodule HalC2.ClaudeWakeOriginTest do
     [_, %{"id" => user_run} | _] = World.runs(context, @thread)
     assert user_run != first_run
     assert %{origin_run_id: ^first_run} = :sys.get_state(pid).work["tool-bg"]
+  end
+
+  # Regression (#2989): notices of work two runs started, held together, wake Claude
+  # once, and that wake answers both runs. It named only the oldest notice's, so a flow
+  # whose task ended into another flow's wake heard its own turn as that flow's.
+  test "two-run wake", %{context: context} do
+    id = World.thread_id(context, @thread)
+
+    for {text, n} <- [{"background commands: build", 2}, {"background commands: lint", 3}] do
+      World.post_message(context, @thread, text)
+      World.await_runs(context, @thread, List.duplicate("completed", n))
+    end
+
+    [_, %{"id" => build_run}, %{"id" => lint_run}] =
+      Enum.sort_by(World.runs(context, @thread), & &1["ordinal"])
+
+    pid = runtime(context)
+    work = :sys.get_state(pid).work
+    tasks = :sys.get_state(pid).tasks
+
+    [{build_task, build_tool}, {lint_task, lint_tool}] =
+      Enum.sort_by(tasks, fn {_task, tool} -> work[tool].origin_run_id == lint_run end)
+
+    assert work[build_tool].origin_run_id == build_run
+    assert work[lint_tool].origin_run_id == lint_run
+    {:ok, _} = ThreadRuntime.await_background(id, [build_task, lint_task], true)
+
+    # Both commands end between turns, their notices held for Claude's answer, which
+    # then comes as one wake.
+    for {task, tool} <- [{build_task, build_tool}, {lint_task, lint_tool}] do
+      says(pid, %{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => task,
+        "tool_use_id" => tool,
+        "status" => "completed",
+        "summary" => "#{tool} passed"
+      })
+    end
+
+    says(pid, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-both",
+        "content" => [%{"type" => "text", "text" => "Both passed"}]
+      }
+    })
+
+    World.await_value(context, @thread, fn state ->
+      state |> StreamState.list("message") |> Enum.any?(& &1["providerWake"])
+    end)
+
+    assert [wake] =
+             context
+             |> World.stream(@thread)
+             |> StreamState.list("message")
+             |> Enum.filter(& &1["providerWake"])
+
+    assert wake["originRunId"] == build_run
+    assert wake["originRunIds"] == [build_run, lint_run]
+
+    says(pid, %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => "ok"})
   end
 
   defp says(pid, message),

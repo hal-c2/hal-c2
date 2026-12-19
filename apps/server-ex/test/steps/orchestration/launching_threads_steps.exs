@@ -765,9 +765,9 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
     File.write!(Path.join([root, ".git", "hooks", "post-checkout"]), """
     #!/bin/sh
-    printf '%s\\t%s\\t%s\\t%s\\n' "$$" "$PPID" "$(pwd)" "$(git symbolic-ref --short HEAD)" > '#{fifo}'
+    printf '%s\\t%s\\t%s\\t%s\\n' "$$" "$PPID" "$(pwd)" "$(git symbolic-ref --short HEAD)" > #{sh(fifo)}
     i=0
-    while [ -d '#{dir}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
+    while [ -d #{sh(dir)} ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done
     """)
 
     worktrees = World.worktrees(root)
@@ -1014,7 +1014,7 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
         f.write(json.dumps({"argv": args, "prompt": prompt}) + "\\n")
     with open(#{inspect(text_log(context))}) as f:
         calls = len(f.read().splitlines())
-    if calls <= #{fails}:
+    if calls <= #{inspect(fails)}:
         sys.exit(1)
     with open(args[args.index("--output-last-message") + 1], "w") as f:
         f.write(json.dumps({"title": #{inspect(title)}, "needsRefinement": False}))

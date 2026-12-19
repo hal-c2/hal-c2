@@ -8,6 +8,8 @@ defmodule HalC2.Application do
     # Before anything logs or serves a request: no log line or trace keeps a credential
     # from an address (`HalC2.Redact`), and requests are traced while tracing is on.
     :ok = observe()
+    # Owned by the application, so a crashed proxy's connections can still be closed.
+    :ok = HalC2.AgentSandbox.Proxy.connections_table()
 
     children =
       if Application.fetch_env!(:hal_c2, :start_mc) do
@@ -156,6 +158,8 @@ defmodule HalC2.Application do
       HalC2.Usage,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,
+      # Built-in AgentSandbox (OS / microVM) review leases for any built-in agent.
+      HalC2.ReviewSandbox,
       # The OpenShell installs and checks Settings runs, one at a time.
       HalC2.OpenShell.Operations,
       # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).

@@ -26,8 +26,10 @@ defmodule HalC2.Orchestration.Wake do
   the latest run on provider instance `opts[:instance]`, the one that woke, or of the
   latest run when it has none. `opts[:message_id]` is the message's id, which is its
   run's (`turn.ids.message`), so the caller can tell that run apart; a new one by
-  default. `opts[:on_dropped]` runs, in that task, when no wake will be sent: the
-  thread was put away, or every try failed.
+  default. `opts[:origin_run_ids]` are the runs whose work it answers, oldest first
+  (`opts[:origin_run_id]` for one), the latest run when none. `opts[:on_dropped]`
+  runs, in that task, when no wake will be sent: the thread was put away, or every
+  try failed.
   """
   def deliver(thread_id, message, opts \\ []) do
     message_id = opts[:message_id] || Entities.new_id("message")
@@ -37,7 +39,10 @@ defmodule HalC2.Orchestration.Wake do
       message_id: message_id,
       message: message,
       instance: opts[:instance],
-      origin_run_id: opts[:origin_run_id],
+      origin_run_ids:
+        (opts[:origin_run_ids] || [opts[:origin_run_id]])
+        |> Enum.filter(&is_binary/1)
+        |> Enum.uniq(),
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
@@ -83,7 +88,11 @@ defmodule HalC2.Orchestration.Wake do
       latest =
         HalC2.Projection.Shell.latest_run(own) || HalC2.Projection.Shell.latest_run(runs) || %{}
 
-      origin_run_id = wake.origin_run_id || wake.message["originRunId"] || latest["id"]
+      origin_run_ids =
+        case wake.origin_run_ids do
+          [] -> Enum.filter([wake.message["originRunId"] || latest["id"]], &is_binary/1)
+          ids -> ids
+        end
 
       command =
         Map.merge(
@@ -100,10 +109,8 @@ defmodule HalC2.Orchestration.Wake do
           },
           wake.message
         )
-        |> then(fn cmd ->
-          if is_binary(origin_run_id), do: Map.put(cmd, "originRunId", origin_run_id), else: cmd
-        end)
-        |> with_flow_origin(stream, origin_run_id, thread_id)
+        |> with_origin_runs(origin_run_ids)
+        |> with_flow_origin(stream, origin_run_ids, thread_id)
 
       case dispatch(command) do
         {:ok, _} -> :ok
@@ -114,24 +121,30 @@ defmodule HalC2.Orchestration.Wake do
     kind, reason -> retry(wake, attempt, {kind, reason})
   end
 
-  # A wake carries on its origin run's work, so its message keeps that run's flow
-  # provenance, as a resumed run's does (`HalC2.Orchestration.dispatch/1`). Flows read
-  # it there rather than walking back through every wake before it, a walk they cut
-  # short (`HalC2.Flows.run_origin/3`).
-  defp with_flow_origin(command, stream, origin_run_id, thread_id) do
-    run = is_binary(origin_run_id) && StreamState.fetch(stream, "run", origin_run_id)
+  # `originRunId` names the first run whose work the wake answers, `originRunIds` every
+  # one when it answers several (Claude's notices of tasks different runs started).
+  defp with_origin_runs(command, []), do: command
+  defp with_origin_runs(command, [run_id]), do: Map.put(command, "originRunId", run_id)
 
-    if is_map(run) and not Enum.any?(~w(flowId scheduledTaskId fromFlow), &command[&1]) do
-      case HalC2.Flows.run_origin(stream, run, thread_id) do
-        {origin, true} when is_binary(origin) ->
-          Map.merge(command, %{"flowId" => origin, "fromFlow" => true})
+  defp with_origin_runs(command, [first | _] = run_ids),
+    do: Map.merge(command, %{"originRunId" => first, "originRunIds" => run_ids})
 
-        {nil, true} ->
-          Map.put(command, "fromFlow", true)
+  # A wake carries on its origin runs' work, so its message keeps their flow
+  # provenance, every flow among them, as a resumed run's does
+  # (`HalC2.Orchestration.dispatch/1`). Flows read it there rather than walking back
+  # through every wake before it, a walk they cut short (`HalC2.Flows.run_origin/3`).
+  defp with_flow_origin(command, stream, origin_run_ids, thread_id) do
+    runs =
+      for id <- origin_run_ids, run = StreamState.fetch(stream, "run", id), is_map(run), do: run
 
-        _ ->
-          command
-      end
+    if runs != [] and not Enum.any?(~w(flowId scheduledTaskId fromFlow), &command[&1]) do
+      runs
+      |> Enum.reduce({[], false}, fn run, {flow_ids, from_flow?} ->
+        {more, more_from_flow?} = HalC2.Flows.run_origin(stream, run, thread_id)
+        {Enum.uniq(flow_ids ++ more), from_flow? or more_from_flow?}
+      end)
+      |> HalC2.Flows.origin_fields()
+      |> then(&Map.merge(command, &1))
     else
       command
     end

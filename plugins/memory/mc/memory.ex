@@ -55,6 +55,20 @@ defmodule HalC2Plugins.Memory do
   @impl HalC2.Plugins.Extension
   def validate_settings(_settings), do: :ok
 
+  @doc """
+  The flow node types this plugin offers (`memory.extract`, `memory.save`,
+  `memory.search` and `memory.read`), as its manifest declares.
+  """
+  @impl HalC2.Plugins.Extension
+  def node_types do
+    [
+      HalC2Plugins.Memory.Nodes.Extract,
+      HalC2Plugins.Memory.Nodes.Save,
+      HalC2Plugins.Memory.Nodes.Search,
+      HalC2Plugins.Memory.Nodes.Read
+    ]
+  end
+
   @impl HalC2.Plugins.Extension
   def call("scope", %{"key" => key}, _context) when is_binary(key),
     do: GenServer.call(__MODULE__, {:scope, key})
@@ -91,10 +105,113 @@ defmodule HalC2Plugins.Memory do
   def call("startAfresh", _input, _context), do: GenServer.call(__MODULE__, :start_afresh)
   def call(method, _input, _context), do: {:error, "memory has no method #{method}."}
 
+  # --- flow node helpers ----------------------------------------------------------------
+
+  @doc false
+  # Checks whether run `run_id` of `thread_id` is one of the conversation the plugin
+  # follows now, untainted, for flow extraction, waiting first for the synchronous turn
+  # feed to catch up (`Host.await_feed/1`). A run of an earlier conversation, or one the
+  # plugin did not hear start, is skipped: the thread's record is another conversation's.
+  # Answers that run's provider and model, and the mark of memory now (`flow_save/6`).
+  def inspect_thread(thread_id, run_id)
+      when is_binary(thread_id) and thread_id != "" and is_binary(run_id) and run_id != "" do
+    fed = Host.await_feed(@id)
+    GenServer.call(__MODULE__, {:inspect_thread, thread_id, run_id, fed})
+  end
+
+  def inspect_thread(thread_id, _run_id) when is_binary(thread_id) and thread_id != "",
+    do: {:skip, "turn names no run"}
+
+  def inspect_thread(_thread_id, _run_id), do: {:skip, "turn has no thread"}
+
+  @doc false
+  # The answer run `run_id` of `thread_id` ended with, read for `memory.extract` so a
+  # flow need not keep the turn's text among its run's outputs.
+  def turn_answer(thread_id, run_id), do: Host.turn_answer(@id, thread_id, run_id)
+
+  @doc false
+  # Resolves a single write scope (`"user"` or `"project"`) to `{:ok, key, title}`.
+  def resolve_scope("user", _project_id, _thread_id), do: {:ok, "user", "You"}
+
+  def resolve_scope(scope, project_id, thread_id) when scope in [nil, "", "project"] do
+    cond do
+      is_binary(project_id) and project_id != "" ->
+        project_by_id(project_id)
+
+      is_binary(thread_id) and thread_id != "" ->
+        project(thread_id)
+
+      true ->
+        {:error, "This turn has no project memory; choose scope user."}
+    end
+  end
+
+  def resolve_scope(scope, _project_id, _thread_id),
+    do: {:error, "scope is user or project, not #{inspect(scope)}."}
+
+  @doc false
+  # Resolves read scopes (`"user"`, `"project"`, or `"both"`) to `{:ok, [{key, title}]}`.
+  def resolve_read_scopes("user", _project_id, _thread_id), do: {:ok, [{"user", "You"}]}
+
+  def resolve_read_scopes("project", project_id, thread_id) do
+    with {:ok, key, title} <- resolve_scope("project", project_id, thread_id),
+         do: {:ok, [{key, title}]}
+  end
+
+  def resolve_read_scopes(scope, project_id, thread_id) when scope in [nil, "", "both"] do
+    user = {"user", "You"}
+
+    case resolve_scope("project", project_id, thread_id) do
+      {:ok, key, title} -> {:ok, [user, {key, title}]}
+      {:error, _} -> {:ok, [user]}
+    end
+  end
+
+  def resolve_read_scopes(scope, _project_id, _thread_id),
+    do: {:error, "scope is user, project or both, not #{inspect(scope)}."}
+
+  @doc false
+  def thread_title_for(thread_id, fallback \\ nil) do
+    case is_binary(thread_id) && thread_id != "" && thread_title(thread_id) do
+      title when is_binary(title) and title != "" ->
+        title
+
+      _ ->
+        if is_binary(fallback) and String.trim(fallback) != "",
+          do: fallback |> String.trim() |> Guard.redact() |> elem(0)
+    end
+  end
+
+  @doc false
+  # Persists a checked change from `memory.save` with the graph's held/save/publish rules.
+  # `mark` is memory's as `inspect_thread/2` read the turn: a change to a scope forgotten
+  # since is refused, as Forget all drops the proposals waiting on the Memory page. A
+  # change memory keeps but could not write to disk is an error saying so.
+  def flow_save(key, title, op, input, by, mark \\ nil),
+    do: GenServer.call(__MODULE__, {:flow_save, key, title, op, input, by, mark})
+
+  @doc false
+  def flow_search(scopes, query) do
+    keys = Enum.map(scopes, &elem(&1, 0))
+
+    with {:ok, found} <- read("memory_search", keys, %{"query" => query}) do
+      {:ok, Map.put(found, "scopes", Map.new(scopes))}
+    end
+  end
+
+  @doc false
+  def flow_read(scopes, observations) do
+    keys = Enum.map(scopes, &elem(&1, 0))
+
+    with {:ok, found} <- read("memory_read", keys, %{"observations" => observations}) do
+      {:ok, Map.put(found, "scopes", Map.new(scopes))}
+    end
+  end
+
   # --- turns ----------------------------------------------------------------------------
 
   # What of a turn event the server looks at.
-  @heard ~w(type threadId provider model newConversation tool itemType dropped waiting)
+  @heard ~w(type threadId runId provider model newConversation tool itemType dropped waiting)
 
   # Runs in the plugin's feed, one event at a time; each call into the server is
   # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
@@ -358,16 +475,18 @@ defmodule HalC2Plugins.Memory do
   # The key and title of the memory of a thread's project, its git remote's where it
   # has one. Reading remotes runs git, so a project's key is kept a while.
   defp project(thread_id) do
-    with {:ok, project_id} <- thread_project(thread_id) do
-      case GenServer.call(__MODULE__, {:project, project_id}) do
-        {key, title} ->
-          {:ok, key, title}
+    with {:ok, project_id} <- thread_project(thread_id), do: project_by_id(project_id)
+  end
 
-        nil ->
-          {key, title} = project_key(project_id)
-          GenServer.cast(__MODULE__, {:project, project_id, {key, title}})
-          {:ok, key, title}
-      end
+  defp project_by_id(project_id) do
+    case GenServer.call(__MODULE__, {:project, project_id}) do
+      {key, title} ->
+        {:ok, key, title}
+
+      nil ->
+        {key, title} = project_key(project_id)
+        GenServer.cast(__MODULE__, {:project, project_id, {key, title}})
+        {:ok, key, title}
     end
   end
 
@@ -433,6 +552,41 @@ defmodule HalC2Plugins.Memory do
     do: {:reply, {:error, held_message(held)}, state}
 
   def handle_call({:read, fun}, _from, state), do: {:reply, {:ok, fun.(state.graph)}, state}
+
+  def handle_call({:inspect_thread, _thread_id, _run_id, _fed}, _from, %{held: held} = state)
+      when held != nil,
+      do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:inspect_thread, thread_id, run_id, fed}, _from, state) do
+    state = feed_lost(state)
+    thread = state.threads[thread_id]
+    run = Enum.find((thread || %{})["runs"] || [], &(&1["runId"] == run_id))
+
+    case review_reason(state, thread, fed) do
+      nil when run == nil ->
+        {:reply, {:skip, "the memory plugin has not followed this run's conversation"}, state}
+
+      nil ->
+        mark = %{"gen" => state.graph["gen"], "next" => state.graph["next"]}
+        {:reply, {:ok, run |> Map.take(["provider", "model"]) |> Map.put("mark", mark)}, state}
+
+      reason ->
+        {:reply, {:skip, reason}, state}
+    end
+  end
+
+  def handle_call({:flow_save, _, _, _, _, _, _}, _from, %{held: held} = state)
+      when held != nil,
+      do: {:reply, {:error, held_message(held)}, state}
+
+  def handle_call({:flow_save, key, title, op, input, by, mark}, _from, state) do
+    with :ok <- unforgotten(state.graph, key, mark),
+         {:ok, graph, summary} <- Graph.apply_op(state.graph, key, title, op, input, by, now()) do
+      durable(changed(state, graph), {:ok, summary}, "The memory is visible now but not durable.")
+    else
+      {:error, message} -> {:reply, {:error, message}, state}
+    end
+  end
 
   def handle_call({:write, _, _, _, _, _, _, _}, _from, %{held: held} = state) when held != nil,
     do: {:reply, {:error, held_message(held)}, state}
@@ -521,13 +675,21 @@ defmodule HalC2Plugins.Memory do
     end
   end
 
+  # What is forgotten stays so: a candidate a flow read before (`flow_save/6`) is refused
+  # by the mark kept in `"forgotten"`, which the file keeps over a restart. A mark that
+  # could not be written refuses it only until the MC stops, and the answer says so.
   def handle_call({:forget, key}, _from, state) do
     graph =
       state.graph
       |> update_in(["scopes"], &Map.delete(&1, key))
       |> update_in(["pending"], &Enum.reject(&1, fn proposal -> proposal["scope"] == key end))
+      |> Graph.forgotten(key)
 
-    {:reply, {:ok, %{}}, changed(state, graph)}
+    durable(
+      changed(state, graph),
+      {:ok, %{}},
+      "It is forgotten until the MC stops, but the forgetting is not durable."
+    )
   end
 
   # Memory that is not held is what the file has, or newer: reading it again would drop
@@ -550,11 +712,15 @@ defmodule HalC2Plugins.Memory do
       case File.rename(path, aside) do
         result when result == :ok or result == {:error, :enoent} ->
           # The unreadable file's proposals and observations may still be on a page, or
-          # read again from the kept file: a new graph's ids never repeat them.
-          graph = Graph.new()
+          # read again from the kept file: a new graph's ids never repeat them. What it
+          # forgot is not known, so a flow's change read before is refused (`unforgotten/3`).
+          graph = Map.put(Graph.new(), "afresh", true)
 
-          {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
-           changed(%{state | held: nil}, graph)}
+          durable(
+            changed(%{state | held: nil}, graph),
+            {:ok, %{"keptAs" => Path.basename(aside)}},
+            "Memory started afresh until the MC stops, but not durably."
+          )
 
         {:error, reason} ->
           {:reply, {:error, "#{@file_name} could not be moved aside: #{reason}"}, state}
@@ -627,6 +793,39 @@ defmodule HalC2Plugins.Memory do
 
   defp put_thread(state, thread_id, thread), do: put_in(state.threads[thread_id], thread)
 
+  # The runs of the conversation a thread's record follows, newest first, each with the
+  # provider and model it ran on: `memory.extract` ties a finished run to the record by
+  # them (`inspect_thread/2`).
+  @runs_kept 20
+  @forgotten "That memory was forgotten after this change was proposed, so it is not saved."
+  @set_aside "Memory was started afresh after this change was proposed, so it is not saved."
+
+  defp put_run(thread, %{"runId" => run_id} = event, earlier) when is_binary(run_id) do
+    run = %{"runId" => run_id, "provider" => event["provider"], "model" => event["model"]}
+    Map.put(thread, "runs", Enum.take([run | earlier], @runs_kept))
+  end
+
+  defp put_run(thread, _event, _earlier), do: Map.put(thread, "runs", [])
+
+  # Whether a change read with `mark` may still go to scope `key`: not once it was
+  # forgotten after the mark. Marks count only within one memory. Memory started afresh
+  # (`"afresh"`) does not know what the memory it set aside forgot, so it refuses every
+  # change read from another. A memory never written before a restart has a new `gen`
+  # too, with nothing forgotten: any forgetting of the scope is after the mark.
+  defp unforgotten(graph, key, %{"gen" => gen, "next" => next}) do
+    at = graph["forgotten"][key]
+
+    cond do
+      gen == graph["gen"] and (at == nil or (is_integer(next) and next > at)) -> :ok
+      gen == graph["gen"] -> {:error, @forgotten}
+      graph["afresh"] == true -> {:error, @set_aside}
+      at == nil -> :ok
+      true -> {:error, @forgotten}
+    end
+  end
+
+  defp unforgotten(_graph, _key, _mark), do: :ok
+
   @missed "the memory plugin missed some of what agents did"
 
   defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event, state)
@@ -649,21 +848,29 @@ defmodule HalC2Plugins.Memory do
         kept = if unsure, do: (known || %{})["taint"]
 
         thread =
-          by |> Map.put("taint", kept) |> Map.put("history", "judging") |> put_passed(known)
+          by
+          |> Map.put("taint", kept)
+          |> Map.put("history", "judging")
+          |> put_passed(known)
+          |> put_run(event, [])
 
         {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
 
       event["newConversation"] == true ->
         kept = if unsure, do: known["taint"]
-        thread = by |> Map.put("taint", kept) |> put_passed(known)
+        thread = by |> Map.put("taint", kept) |> put_passed(known) |> put_run(event, [])
         {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
 
       known != nil and known["status"] != "judging" ->
-        thread = known |> Map.merge(by) |> Map.delete("status")
+        thread =
+          known |> Map.merge(by) |> Map.delete("status") |> put_run(event, known["runs"] || [])
+
         {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
 
       true ->
-        thread = by |> Map.put("status", "judging") |> Map.put("taint", nil)
+        thread =
+          by |> Map.put("status", "judging") |> Map.put("taint", nil) |> put_run(event, [])
+
         {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
     end
   end
@@ -901,6 +1108,15 @@ defmodule HalC2Plugins.Memory do
       end
 
     publish(state)
+  end
+
+  # The reply to a change kept in memory: `ok` once it is on disk, else an error saying
+  # what could not be saved and `not_durable`, what that leaves of the change.
+  defp durable(state, ok, not_durable) do
+    case Map.get(state, :unsaved) do
+      nil -> {:reply, ok, state}
+      unsaved -> {:reply, {:error, "#{unsaved} #{not_durable}"}, state}
+    end
   end
 
   defp publish(state) do

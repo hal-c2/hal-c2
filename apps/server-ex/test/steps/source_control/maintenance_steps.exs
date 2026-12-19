@@ -13,6 +13,9 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
   plugin's tool through the MC's MCP endpoint as a thread's agent would.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, HalC2Plugins.Maintenance}
   import ExUnit.Assertions
 
   alias HalC2.Flows

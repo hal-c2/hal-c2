@@ -510,7 +510,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(
       git,
-      "#!/bin/sh\ncase \"$*\" in *\"#{command}\"*) exec sleep 120;; esac\nexec git \"$@\"\n"
+      "#!/bin/sh\ncase \"$*\" in *#{sh(command)}*) exec sleep 120;; esac\nexec git \"$@\"\n"
     )
 
     File.chmod!(git, 0o755)
@@ -714,7 +714,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
           *) echo "error: unable to create file: Filename too long" >&2; exit 128 ;;
         esac ;;
     esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)

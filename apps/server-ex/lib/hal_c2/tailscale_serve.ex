@@ -10,10 +10,17 @@ defmodule HalC2.TailscaleServe do
   The id is public at the well-known endpoint, so it is a sanity check, not
   proof; the loopback-same-port shape is what the reuse trusts.
 
-  The `tailscale` executable comes from `config :hal_c2, tailscale_command: [...]`.
+  The `tailscale` executable comes from `config :hal_c2, tailscale_command: [...]`. A
+  status question to it has `:tailscale_timeout_ms` (4 s) to answer, under cluster
+  discovery's five seconds a strategy (`HalC2.Cluster.Discovery`), and is stopped past
+  that, even when it ignores SIGTERM (`HalC2.Command`).
   """
 
   @default_port 443
+  @timeout_ms 4_000
+  # A status document grows with the tailnet (a very large one is some MiB); the cap only
+  # bounds memory against a runaway program, well past the runner's 8 MiB default.
+  @max_status_bytes 64 * 1024 * 1024
 
   def default_port, do: @default_port
 
@@ -64,20 +71,44 @@ defmodule HalC2.TailscaleServe do
 
   @doc "This machine's MagicDNS name, `{:ok, name}` or `{:error, message}`."
   def magic_dns_name do
-    case run(["status", "--json"]) do
+    case status() do
       {:ok, %{"Self" => %{"DNSName" => dns}}} when is_binary(dns) and dns not in ["", "."] ->
         {:ok, String.trim_trailing(dns, ".")}
 
       {:ok, _} ->
         {:error, "This machine has no MagicDNS name. Run `tailscale up` and enable MagicDNS."}
 
+      {:error, :timed_out} ->
+        {:error, timed_out("status")}
+
+      {:error, :too_large} ->
+        {:error, too_large("status")}
+
       :error ->
         {:error, "Could not talk to Tailscale. Is tailscaled running? Try `tailscale status`."}
     end
   end
 
+  @doc """
+  The local daemon's `tailscale status --json`: `{:ok, status}`, `{:error, :timed_out}`
+  when it did not answer in time, `{:error, :too_large}` when its output passed
+  `:tailscale_max_bytes`, or `:error` when Tailscale is absent, down or answered
+  with something else.
+  """
+  @spec status() :: {:ok, term} | {:error, :timed_out | :too_large} | :error
+  def status, do: run(["status", "--json"])
+
+  defp timed_out(what),
+    do:
+      "The Tailscale check timed out: `tailscale #{what}` did not answer within #{timeout()} ms. Is tailscaled stuck? Try `tailscale #{what}`."
+
+  defp too_large(what),
+    do:
+      "The output of `tailscale #{what}` was too large to read (more than #{max_bytes()} bytes). Try `tailscale #{what}` to see why."
+
   defp claim(name, port, target, expected_id, command_name) do
     case mapping(name, port) do
+      {:error, _} = error -> error
       nil -> serve(port, target)
       ^target -> :ok
       other -> check_existing(other, target, port, expected_id, command_name)
@@ -179,39 +210,49 @@ defmodule HalC2.TailscaleServe do
   defp mapping(name, port) do
     case run(["serve", "status", "--json"]) do
       {:ok, %{"Web" => %{} = web}} -> get_in(web, ["#{name}:#{port}", "Handlers", "/", "Proxy"])
+      {:error, :timed_out} -> {:error, timed_out("serve status")}
+      {:error, :too_large} -> {:error, too_large("serve status")}
       _ -> nil
     end
   end
 
+  # Not a status question: it may wait on the daemon, so it has the runner's own minute.
   defp serve(port, target) do
-    case cmd(["serve", "--bg", "--https=#{port}", target]) do
-      {_, 0} ->
-        :ok
+    failed =
+      "tailscale serve failed for HTTPS port #{port}. Run `tailscale serve --https=#{port} --bg <local-url>` by hand to see why.\n"
 
-      {out, _} ->
-        {:error,
-         "tailscale serve failed for HTTPS port #{port}. Run `tailscale serve --https=#{port} --bg <local-url>` by hand to see why.\n" <>
-           out}
+    case cmd(["serve", "--bg", "--https=#{port}", target], []) do
+      {:ok, %{code: 0}} -> :ok
+      {:ok, %{stdout: out, stderr: err}} -> {:error, failed <> out <> err}
+      {:error, {_reason, message}} -> {:error, failed <> message}
     end
   end
 
   defp run(args) do
-    case cmd(args, false) do
-      {json, 0} ->
+    case cmd(args, timeout: timeout(), max_bytes: max_bytes()) do
+      {:ok, %{code: 0, stdout: json}} ->
         case JSON.decode(json) do
           {:ok, decoded} -> {:ok, decoded}
           _ -> :error
         end
+
+      {:error, {:timed_out, _}} ->
+        {:error, :timed_out}
+
+      {:error, {:output_limit, _}} ->
+        {:error, :too_large}
 
       _ ->
         :error
     end
   end
 
-  defp cmd(args, stderr? \\ true) do
+  defp cmd(args, opts) do
     [exe | pre] = Application.get_env(:hal_c2, :tailscale_command, ["tailscale"])
-    System.cmd(exe, pre ++ args, stderr_to_stdout: stderr?)
-  rescue
-    e in ErlangError -> {Exception.message(e), 127}
+    HalC2.Command.run(exe, pre ++ args, opts)
   end
+
+  defp max_bytes, do: Application.get_env(:hal_c2, :tailscale_max_bytes, @max_status_bytes)
+
+  defp timeout, do: Application.get_env(:hal_c2, :tailscale_timeout_ms, @timeout_ms)
 end

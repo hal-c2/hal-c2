@@ -14,6 +14,9 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   topic.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, [HalC2Plugins.CliProxyApi, HalC2Plugins.CliProxyApi.Proxy]}
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
@@ -224,6 +227,23 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
 
   step "the fake CLIProxyAPI lets agents in with the key {string}", %{args: [key]} = context do
     Fake.update(context.fake, &%{&1 | access: [key]})
+    context
+  end
+
+  step "sandboxed reviews go through the plugin's proxy", context do
+    assert %{base: _, key: _} = HalC2.Plugins.ProviderRoutes.proxy(@id)
+    context
+  end
+
+  step "sandboxed reviews have no proxy of the plugin's", context do
+    assert HalC2.Plugins.ProviderRoutes.proxy(@id) == nil
+    context
+  end
+
+  # The routes service loses its table with it; the plugin it served runs on.
+  step "the MC's provider routes restart", context do
+    ExUnit.Callbacks.stop_supervised!(HalC2.Plugins.ProviderRoutes)
+    Mc.ensure(HalC2.Plugins.ProviderRoutes)
     context
   end
 

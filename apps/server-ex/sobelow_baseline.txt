@@ -2,7 +2,6 @@ CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/claude/provider.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/claude/thread_runtime.ex | command
-CI.System: Command Injection via `System` function | lib/hal_c2/cluster/tailscale.ex | command
 CI.System: Command Injection via `System` function | lib/hal_c2/editors.ex | reg
 CI.System: Command Injection via `System` function | lib/hal_c2/environment/machine.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/local_servers.ex | path
@@ -11,7 +10,6 @@ CI.System: Command Injection via `System` function | lib/hal_c2/service.ex | pat
 CI.System: Command Injection via `System` function | lib/hal_c2/service.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/subprocess/durable.ex | cmd
 CI.System: Command Injection via `System` function | lib/hal_c2/subprocess/orphans.ex | helper
-CI.System: Command Injection via `System` function | lib/hal_c2/tailscale_serve.ex | exe
 CI.System: Command Injection via `System` function | lib/hal_c2/terminal/hub.ex | ps
 Config.HTTPS: HTTPS Not Enabled | config/prod.exs | -
 Crypto.WeakHash: Weak or Inappropriate Hash | lib/hal_c2/settings.ex | md5

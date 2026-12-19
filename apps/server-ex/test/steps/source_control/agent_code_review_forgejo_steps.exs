@@ -14,6 +14,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
   with a prompt that keeps the turn open, and report through the MCP tool.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, HalC2Plugins.CodeReview}
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures

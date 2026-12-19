@@ -330,8 +330,22 @@ Item {
                 text: block.linkedTitle
                 color: Theme.palette.color("accent", "#3b82f6")
                 font.pixelSize: Theme.type.title.size
-                font.underline: linkMouse.containsMouse
+                font.underline: linkMouse.containsMouse || activeFocus
                 elide: Text.ElideRight
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Link
+                Accessible.name: block.linkedTitle
+                Accessible.onPressAction: link.open()
+                Keys.onEnterPressed: link.open()
+                Keys.onReturnPressed: link.open()
+                Keys.onSpacePressed: link.open()
+
+                function open() {
+                    Shell.dispatch("space.openLink", {
+                        targetPageId: block.linkedPageId,
+                        targetTitle: block.linkedTitle
+                    });
+                }
 
                 MouseArea {
                     id: linkMouse
@@ -339,7 +353,7 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: Shell.dispatch("space.openLink", { targetPageId: block.linkedPageId, targetTitle: block.linkedTitle })
+                    onClicked: link.open()
                 }
             }
 

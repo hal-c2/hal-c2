@@ -3,8 +3,12 @@
 #   plugins/memory/mc/memory.ex (agent tools, scopes, following turns, proposals, keeping memory, the memory topic)
 #   plugins/memory/mc/graph.ex (entities, relations, observations and their provenance; proposals; search, open, read)
 #   plugins/memory/mc/guard.ex (secrets redacted, tools that bring outside content in, project keys)
+#   plugins/memory/mc/nodes.ex (memory.extract, memory.save, memory.search, memory.read flow nodes)
+#   plugins/memory/flows/memory.json (shipped turn-to-memory flow, off by default)
+#   apps/server-ex/lib/hal_c2/flows/nodes/triggers.ex (trigger.turn's includeText)
+#   apps/server-ex/lib/hal_c2/flows/run.ex (ctx.approved?: a person approved the proposal)
 #   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
-#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, projects/1 for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, turn_answer/3, projects/1 for plugins)
 #   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
 #   docs/user/memory.md
 #
@@ -344,3 +348,132 @@ Feature: Memory
       Given the memory of "acme/api" holds "auth-service" with "Issues JWTs"
       When the user forgets the memory of "acme/api" on the Memory page
       Then the page lists only the user's memory
+
+  Rule: The plugin ships a turn-to-memory flow that asks before remembering
+
+    @mc
+    Scenario: The shipped turn-to-memory flow is installed turned off
+      When flows start for the memory plugin
+      Then the memory plugin's turn-to-memory flow is installed and turned off
+
+    @mc
+    Scenario: The memory plugin registers its flow node types
+      When flows start for the memory plugin
+      Then the flow node catalog includes "memory.extract", "memory.save", "memory.search" and "memory.read"
+
+    @mc
+    Scenario: Every input of the memory node types says whether it is optional
+      When flows start for the memory plugin
+      Then every input of the memory node types says whether it is optional
+
+    @mc
+    Scenario: A memory save with nothing connected to its candidate fails saying so
+      Given flows start for the memory plugin
+      When the user runs a flow whose "memory.save" node has nothing connected
+      Then the run of that flow fails with "Nothing is connected to Candidate."
+
+    @mc
+    Scenario: Approving the shipped flow's proposal saves extracted memories with provenance
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs that last 15 minutes"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs that last 15 minutes"
+      And the agent in "Auth" does not find "auth-service" in memory
+      When the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run completes
+      And the agent in "Auth" finds "auth-service" holding "Issues JWTs that last 15 minutes"
+      And that was written by the agent of "Auth" on "codex", trusted as "human-approved"
+
+    @mc
+    Scenario: The shipped flow's run keeps none of the turn's text
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs that last 15 minutes"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs that last 15 minutes"
+      And the turn-to-memory flow's run keeps none of the turn's text
+
+    @mc
+    Scenario: Forgetting a scope refuses the turn-to-memory proposal waiting for it
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "billing" "Bills monthly"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs"
+      When the user forgets the memory of "acme/api" on the Memory page
+      And the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run fails with "That memory was forgotten after this change was proposed, so it is not saved."
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: Starting afresh refuses the turn-to-memory proposal waiting from before
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs"
+      When the memory plugin's file holds something that is not memory
+      And the memory plugin restarts
+      And the user starts afresh on the Memory page
+      And the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run fails with "Memory was started afresh after this change was proposed, so it is not saved."
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A turn-to-memory flow that saves without asking marks what it saves as saved by a flow
+      Given the memory plugin's turn-to-memory flow is on, set to apply its proposal without asking
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow run completes
+      And the agent in "Auth" finds "auth-service" holding "Issues JWTs"
+      And that was written by the agent of "Auth" on "codex", trusted as "flow"
+
+    @mc
+    Scenario: Rejecting the shipped flow's proposal saves nothing
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Tokens never expire"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Tokens never expire"
+      When the user rejects the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run completes
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A tainted turn is skipped by the turn-to-memory flow without proposing or saving
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api" whose agent called "WebFetch"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Untrusted fact from the web"
+      Then the turn-to-memory flow run completes with the proposal skipped
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A turn with no candidate memories is skipped without pausing
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "All tests pass."
+      Then the turn-to-memory flow run completes with the proposal skipped
+      And the agent in "Auth" searches memory and finds it empty
+
+    @mc
+    Scenario: A turn in a thread with no project is skipped without pausing
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Chat" that belongs to no project
+      When the turn in "Chat" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory
+
+    @mc
+    Scenario: A turn whose thread is deleted before Extract memories reads it is skipped
+      Given flows start for the memory plugin
+      And a Codex thread "Auth" in "api"
+      And the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      And "Auth" is deleted
+      When Extract memories reads the turn in "Auth"
+      Then it skips the turn, saying "Auth" was deleted
+
+    @mc
+    Scenario: Secrets in extracted memories are redacted in both the proposal and saved memory
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: deploy (service): Uses token ghp_abcdefghijklmnopqrstuvwxyz0123"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Uses token [redacted]" without "ghp_"
+      When the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run completes
+      And the agent in "Auth" finds "deploy" holding "Uses token [redacted]"

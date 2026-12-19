@@ -1096,11 +1096,21 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
   defp open(state, turn) do
+    sandboxed = Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
+
+    trusted =
+      if sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id, state.trusted)
+
     if state.conn != nil and state.instance == turn.instance and
          state.mode == turn.runtime_mode and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted),
+         state.trusted == trusted,
        do: switch(state, turn.native_thread_id),
-       else: launch(state, turn, HalC2.Projects.trusted?(turn.project_id))
+       else:
+         launch(
+           state,
+           turn,
+           if(sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id))
+         )
   end
 
   defp launch(state, turn, trusted) do
@@ -2280,25 +2290,43 @@ defmodule HalC2.Pi.ThreadRuntime do
     if used == state.live_tokens do
       state
     else
-      token_usage(state, %{
-        "usedTokens" => used,
-        "maxTokens" => window,
-        "inputTokens" => usage["input"],
-        "cachedInputTokens" => usage["cacheRead"],
-        "outputTokens" => usage["output"]
-      })
+      token_usage(
+        state,
+        %{
+          "usedTokens" => used,
+          "maxTokens" => window,
+          "inputTokens" => usage["input"],
+          "cachedInputTokens" => usage["cacheRead"],
+          "outputTokens" => usage["output"]
+        },
+        :live
+      )
       |> Map.put(:live_tokens, used)
     end
   end
 
   defp live_usage(state, _usage), do: state
 
-  defp token_usage(state, usage) do
+  # `scope` is what Pi counted: `:live` one message's context while it streams,
+  # `:session` the whole session's totals, every earlier turn's included.
+  defp token_usage(state, usage, scope) do
     usage =
       usage
       |> Enum.reject(fn {_k, v} -> v == nil end)
       |> Map.new()
       |> Map.put("updatedAt", Entities.now())
+
+    spent =
+      max(
+        usage["usedTokens"] || 0,
+        Enum.sum([
+          usage["inputTokens"] || 0,
+          usage["cachedInputTokens"] || 0,
+          usage["outputTokens"] || 0
+        ])
+      )
+
+    if spent > 0 and is_map(state.turn), do: review_spent(state.thread_id, scope, spent)
 
     commit(state, fn stream ->
       [
@@ -2312,6 +2340,17 @@ defmodule HalC2.Pi.ThreadRuntime do
     end)
 
     state
+  end
+
+  # A review sandbox's budget (`HalC2.ReviewSandbox.spent/3` keeps each key's last
+  # count): a session total replaces the last one and the live count it now includes,
+  # so no turn is counted twice; the next turn's messages count on top of it.
+  defp review_spent(thread_id, :live, spent),
+    do: HalC2.ReviewSandbox.spent(thread_id, "live", spent)
+
+  defp review_spent(thread_id, :session, spent) do
+    HalC2.ReviewSandbox.spent(thread_id, "live", 0)
+    HalC2.ReviewSandbox.spent(thread_id, "session", spent)
   end
 
   # --- extension dialogs ---------------------------------------------------------
@@ -2744,13 +2783,17 @@ defmodule HalC2.Pi.ThreadRuntime do
         when is_integer(used) and is_integer(window) and window > 0 ->
           totals = stats["tokens"] || %{}
 
-          token_usage(state, %{
-            "usedTokens" => used,
-            "maxTokens" => window,
-            "inputTokens" => totals["input"],
-            "cachedInputTokens" => totals["cacheRead"],
-            "outputTokens" => totals["output"]
-          })
+          token_usage(
+            state,
+            %{
+              "usedTokens" => used,
+              "maxTokens" => window,
+              "inputTokens" => totals["input"],
+              "cachedInputTokens" => totals["cacheRead"],
+              "outputTokens" => totals["output"]
+            },
+            :session
+          )
 
         _ ->
           state

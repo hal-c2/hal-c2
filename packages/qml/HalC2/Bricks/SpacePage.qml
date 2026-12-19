@@ -823,14 +823,24 @@ Rectangle {
             text: qsTr("Replacing this chart. Click here to keep it.")
             color: page.muted
             font.pixelSize: Theme.type.meta.size
+            font.underline: activeFocus
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Keep this chart")
+            Accessible.onPressAction: keep()
+            Keys.onEnterPressed: keep()
+            Keys.onReturnPressed: keep()
+            Keys.onSpacePressed: keep()
+
+            function keep() {
+                page.replacing = "";
+                page.setPrompt("");
+            }
 
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    page.replacing = "";
-                    page.setPrompt("");
-                }
+                onClicked: parent.keep()
             }
         }
 
@@ -840,6 +850,14 @@ Rectangle {
             text: qsTr("Adding after “%1”").arg(page.insertAfterText)
             color: page.muted
             font.pixelSize: Theme.type.meta.size
+            font.underline: activeFocus
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Stop adding after this block")
+            Accessible.onPressAction: page.insertAfter = ""
+            Keys.onEnterPressed: page.insertAfter = ""
+            Keys.onReturnPressed: page.insertAfter = ""
+            Keys.onSpacePressed: page.insertAfter = ""
 
             MouseArea {
                 anchors.fill: parent

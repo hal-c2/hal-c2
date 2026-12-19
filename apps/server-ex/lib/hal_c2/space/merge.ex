@@ -21,6 +21,8 @@ defmodule HalC2.Space.Merge do
   edits one at a time.
   """
 
+  alias HalC2.Space.Markdown
+
   @doc "Merges `proposed` onto `current`, both made from `base`: `{:ok, text}` or `:conflict`."
   def merge(base, current, proposed)
       when is_binary(base) and is_binary(current) and is_binary(proposed) do
@@ -45,7 +47,11 @@ defmodule HalC2.Space.Merge do
   Merges `proposed` onto `current`, whole Markdown documents both made from `base`:
   `{:ok, text}` or `:conflict`. Blocks (runs of text between blank lines) only one side
   changed take that side's change; blocks both sides changed merge word by word, as
-  `merge/3`. The work is bounded: a document past `@max_blocks` blocks, either side
+  `merge/3`. Where one side made them another kind of block (a quote a list, say), the
+  other's lines are written in the old kind, so it may change their words but not add or
+  drop lines, and two new kinds do not merge: either would leave a block neither wrote,
+  the two kinds' markers interleaved. The work is bounded: a document past `@max_blocks`
+  blocks, either side
   inserting and deleting more than `@max_changes` blocks, or both sides changing more
   than `@word_bytes` of the same blocks, is a conflict.
   """
@@ -127,10 +133,48 @@ defmodule HalC2.Space.Merge do
     spent = spent + byte_size(region) + byte_size(one) + byte_size(two)
 
     with true <- spent <= @word_bytes * 3,
+         true <- kept?(region, one, two),
          {:ok, text} <- merge(region, one, two) do
       {:ok, {s, e - s, [text]}, spent}
     else
       _ -> :conflict
+    end
+  end
+
+  # Whether two sides' changes to a region keep it one kind of block: both the same kind
+  # (a blank side, the region deleted, is any), or one made it another and the other kept
+  # the region's lines, changing only their words.
+  defp kept?(region, one, two) do
+    case Enum.uniq(Enum.reject([kind(one), kind(two)], &is_nil/1)) do
+      [_, _] = kinds ->
+        same = Enum.find([one, two], &(kind(&1) == kind(region)))
+        kind(region) in kinds and lines(same) == lines(region)
+
+      _ ->
+        true
+    end
+  end
+
+  defp lines(text), do: length(String.split(text, "\n"))
+
+  # What kind of block text starts with, by its first line that is not blank: nil for
+  # none. Only the kinds whose markers a word merge could interleave are told apart.
+  defp kind(text) do
+    case Regex.run(~r/^[ \t]*(\S.*)$/m, text, capture: :all_but_first) do
+      nil -> nil
+      [line] -> line_kind(String.trim_trailing(line))
+    end
+  end
+
+  defp line_kind(line) do
+    cond do
+      Markdown.divider?(line) -> :rule
+      String.starts_with?(line, ">") -> :quote
+      String.starts_with?(line, "|") -> :table
+      Regex.match?(~r/^\#{1,6}(\s|$)/, line) -> :heading
+      Regex.match?(~r/^(`{3,}|~{3,}|\$\$)/, line) -> :code
+      Regex.match?(~r/^([-*+]|\d{1,9}[.)])(\s|$)/, line) -> :list
+      true -> :paragraph
     end
   end
 

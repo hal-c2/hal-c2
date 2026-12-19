@@ -332,7 +332,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        # turn waits for it to end (`stop_leftover/1`). The next turn stops it first.
        leftover: nil,
        # A usage-limit failure whose reset Codex had not named when the turn
-       # stopped: `%{item: failure item id}` while its reset is still unknown.
+       # stopped: `%{ids: the turn's ids}` while its reset is still unknown.
        usage_failure: nil,
        # Codex's goal for the native thread (`HalC2.Codex.Goals.from_codex/1`), the
        # provider thread it is shown on, the follow-up turn a goal's run waits for
@@ -1567,6 +1567,47 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Hardened AgentSandbox review: Codex routes strictly through the per-review
+  # CLIProxyAPI gateway (`ReviewSandbox.launch_args/1` + `AgentSandbox.env/2`)
+  # with an isolated `CODEX_HOME`, no host `launch_args`/`instance_env`, and
+  # `sandboxed: true` so quota updates, generated images, and late token usage
+  # notifications all respect the review sandbox boundary.
+  defp connect(%{conn: nil} = state, %{ids: ids, review_sandbox: true} = turn) do
+    instance = Entities.instance(ids)
+    cmd = HalC2.Codex.Installation.command(instance)
+    args = HalC2.ReviewSandbox.launch_args(turn)
+    env = HalC2.Codex.Provider.app_server_env([])
+
+    with {:ok, conn} <-
+           Connection.start_link(
+             cmd: cmd ++ args,
+             handler: self(),
+             cd: turn.cwd,
+             env: env,
+             log: turn.ids.thread,
+             durable: turn.ids.thread,
+             contain: Map.get(turn, :contain),
+             program: "Codex App Server",
+             stderr_tail: true,
+             eof_grace: 250
+           ),
+         {:ok, _} <- initialize(conn) do
+      Connection.notify(conn, "initialized", nil)
+
+      {:ok,
+       state
+       |> Map.put(:last_turn, nil)
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: instance,
+         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         sandboxed: true
+       })}
+    else
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
   defp connect(%{conn: nil} = state, %{ids: ids} = turn) do
     instance = Entities.instance(ids)
 
@@ -1827,7 +1868,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp ensure_native_thread(%{native_thread_id: id} = state, turn) when is_binary(id) do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted) do
+         state.trusted == turn_trusted(turn, state.trusted) do
       {:ok, state}
     else
       ensure_native_thread(%{state | native_thread_id: nil}, turn)
@@ -2107,7 +2148,13 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex reads the working directory's trust level when a native thread opens, so it
   # is read then and kept for the thread's turns (`ensure_native_thread/2`).
-  defp trusted(state, turn), do: %{state | trusted: HalC2.Projects.trusted?(turn.project_id)}
+  defp trusted(state, turn), do: %{state | trusted: turn_trusted(turn, false)}
+
+  defp turn_trusted(turn, fallback) do
+    if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+      do: false,
+      else: HalC2.Projects.trusted?(turn.project_id, fallback)
+  end
 
   # A sandboxed review's agent gets the report broker, never HAL-C2's MCP server.
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
@@ -2283,12 +2330,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = with_instance(state)
 
     # A sandboxed review's quota is its sandbox key's (#1412), not this machine's account.
-    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn)),
-      do:
-        HalC2.ProviderUsageLimits.update(
-          state.instance,
-          HalC2.ProviderUsageLimits.Codex.windows(snapshot)
-        )
+    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn) ||
+              match?(%{review_sandbox: true}, state.turn)),
+       do:
+         HalC2.ProviderUsageLimits.update(
+           state.instance,
+           HalC2.ProviderUsageLimits.Codex.windows(snapshot)
+         )
 
     state =
       if snapshot["limitId"] in [nil, "codex"],
@@ -2298,38 +2346,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     # A turn that stopped on a limit before Codex named its reset learns it from
     # this report; a reset already named does not move.
-    case Map.get(state, :usage_failure) do
-      %{item: item_id} ->
-        snapshot = Map.get(state, :rate_limits) || snapshot
-        at = DateTime.utc_now()
-
-        case usage_limit_reset(snapshot, at) do
-          nil ->
-            state
-
-          reset ->
-            message = usage_limit_message(snapshot, at)
-
-            commit(state, fn stream ->
-              [
-                Orchestration.upsert(stream, "turn-item", item_id, fn item ->
-                  failure =
-                    Map.merge(item["failure"] || %{}, %{
-                      "message" => message,
-                      "resetAt" => reset
-                    })
-
-                  Map.put(item, "failure", failure)
-                end)
-              ]
-            end)
-
-            Map.put(state, :usage_failure, nil)
-        end
-
-      _ ->
-        state
-    end
+    learn_reset(state, Map.get(state, :rate_limits) || snapshot)
   end
 
   # A background command ended, between turns or during a later one. Its output
@@ -2417,8 +2434,18 @@ defmodule HalC2.Codex.ThreadRuntime do
     "imageGeneration" => {"image_generation", "image_generation"}
   }
 
+  # How a subagent's own turn ended, as the state Codex gives its agent then.
+  @turn_agent_status %{
+    "completed" => "completed",
+    "interrupted" => "interrupted",
+    "failed" => "errored"
+  }
+
   # A subagent's own thread reports under its thread id: its answer goes to its child
-  # thread, and nothing it says (its `turn/completed` least of all) is this turn's.
+  # thread, and nothing it says (its `turn/completed` least of all) is this turn's. Its
+  # `turn/completed` ends the subagent, as Codex's own state of the agent then does: once
+  # this thread's turn is over, no wait of it asks after the subagent again
+  # (hal-c2#2988).
   defp notification(method, %{"threadId" => thread} = params, %{subagents: subagents} = state)
        when is_map_key(subagents, thread) do
     entry =
@@ -2567,7 +2594,16 @@ defmodule HalC2.Codex.ThreadRuntime do
           entry
       end
 
-    %{state | subagents: Map.put(subagents, thread, entry)}
+    state = %{state | subagents: Map.put(subagents, thread, entry)}
+
+    case {method, params} do
+      {"turn/completed", %{"turn" => %{"status" => status}}} when not entry.done ->
+        agent = %{"status" => Map.get(@turn_agent_status, status, "completed")}
+        subagent_states(state, %{"agentsStates" => %{thread => agent}})
+
+      _ ->
+        state
+    end
   end
 
   # The app-server can carry conversations besides the thread's own (a reviewer's, or
@@ -3356,22 +3392,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     # A usage-limit stop whose reset Codex had not named learns it from a later
-    # report (`notification("account/rateLimits/updated", ...)`).
+    # report (`learn_reset/2`), the failure being the one the run ends with: a turn
+    # stopped at its retry deadline ends with the retry's (`retry_ending/3`).
     state =
-      case failure do
-        %{"class" => "usage_limit", "resetAt" => nil} ->
+      case retry_ending(state, status, failure) do
+        {"failed", %{"class" => "usage_limit"} = ending} ->
           # A sharing limit has no reset of its own: an ordinary usage
           # window's reset reported later is not taken as its.
-          if Map.get(state, :sharing_limit) do
+          if ending["resetAt"] != nil or Map.get(state, :sharing_limit) do
             state
           else
-            item =
-              HalC2.Orchestration.TurnWriter.item_id(
-                state.turn.ids,
-                "terminal-failure:#{Map.get(state.turn.ids, :provider_turn, state.turn.ids.run)}"
-              )
-
-            Map.put(state, :usage_failure, %{item: item})
+            Map.put(state, :usage_failure, %{ids: state.turn.ids})
           end
 
         _ ->
@@ -3397,7 +3428,29 @@ defmodule HalC2.Codex.ThreadRuntime do
     })
     |> Map.put(:last_turn_status, status)
     |> Map.put(:last_run, run_id)
+    # Windows reported while the turn was ending already name the reset.
+    |> learn_reset(Map.get(state, :rate_limits))
   end
+
+  # A turn that stopped on a limit before Codex named its reset (`usage_failure`)
+  # takes it from `snapshot`, the first reading of Codex's windows that names one, as
+  # if the windows had been there when it stopped: its failure, and with it the
+  # thread's `usageLimitResetAt` and limit recovery (`HalC2.Orchestration.LimitRecovery`).
+  defp learn_reset(%{usage_failure: %{ids: ids}} = state, snapshot) do
+    at = DateTime.utc_now()
+
+    case usage_limit_reset(snapshot, at) do
+      nil ->
+        state
+
+      reset ->
+        fields = %{"message" => usage_limit_message(snapshot, at), "resetAt" => reset}
+        commit(state, &learned_reset(&1, ids, fields))
+        Map.put(state, :usage_failure, nil)
+    end
+  end
+
+  defp learn_reset(state, _snapshot), do: state
 
   # --- Codex goals ------------------------------------------------------------------
   #
@@ -4586,12 +4639,19 @@ defmodule HalC2.Codex.ThreadRuntime do
   # What a sandboxed review spends counts against its budget (#1412): each native
   # thread's running total, under that thread, so the main thread's and each
   # subagent's add up. It counts whichever turn Codex tells it in, also once its
-  # turn ended, so nothing a notification is dropped for below hides it.
+  # turn ended, so nothing a notification is dropped for below hides it. An
+  # AgentSandbox review's lease outlives the turn too (a finished turn can leave its
+  # subagents running), so its count goes by the lease alone: `ReviewSandbox.spent/3`
+  # does nothing for a thread without one.
   defp spent(state, params) do
-    with true <- Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn),
-         %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
+    with %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
            params["tokenUsage"] do
-      HalC2.OpenShell.Review.spent(state.thread_id, params["threadId"] || "main", total)
+      key = params["threadId"] || "main"
+
+      if Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn),
+        do: HalC2.OpenShell.Review.spent(state.thread_id, key, total)
+
+      HalC2.ReviewSandbox.spent(state.thread_id, key, total)
     else
       _ -> :ok
     end
@@ -4635,14 +4695,14 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Where each agent of a collab tool call stands; one that ended ends its subagent
   # with what it said last, and a late older report does not reopen it.
   defp subagent_states(state, item) do
-    {subagents, finished} =
-      for {thread, agent} <- item["agentsStates"] || %{}, reduce: {state.subagents, []} do
-        {subagents, finished} ->
+    {subagents, finished, ended} =
+      for {thread, agent} <- item["agentsStates"] || %{}, reduce: {state.subagents, [], false} do
+        {subagents, finished, ended} ->
           with %{done: false, sub: sub} = entry <- subagents[thread],
                status when is_binary(status) <- @agent_status[agent["status"]] do
             if status in ["pending", "running"] do
               sub = HalC2.Orchestration.NativeSubagent.show(sub, status)
-              {Map.put(subagents, thread, %{entry | sub: sub}), finished}
+              {Map.put(subagents, thread, %{entry | sub: sub}), finished, ended}
             else
               sub =
                 HalC2.Orchestration.NativeSubagent.finish(
@@ -4662,15 +4722,33 @@ defmodule HalC2.Codex.ThreadRuntime do
                 entry
                 |> Map.merge(%{sub: sub, done: true, mcp_calls: %{}})
 
-              {Map.put(subagents, thread, ended_entry), finished}
+              {Map.put(subagents, thread, ended_entry), finished, true}
             end
           else
-            _ -> {subagents, finished}
+            _ -> {subagents, finished, ended}
           end
       end
 
-    %{state | subagents: subagents} |> wake_finished_subagents(finished)
+    state = %{state | subagents: subagents}
+    if ended, do: settle_finished_subagents(state, finished), else: state
   end
+
+  # A subagent that ended between turns was work this thread left running: unless it
+  # wakes the thread, a run of which reports its own end, it may have been the last
+  # thing a delegated task of this thread waited on (hal-c2#2988), as Grok's
+  # background work is (`HalC2.Acp.ThreadRuntime`).
+  defp settle_finished_subagents(%{turn: nil} = state, finished) do
+    if finished != [] and wakes?(state) do
+      wake_finished_subagents(state, finished)
+    else
+      thread_id = state.thread_id
+      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
+      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      state
+    end
+  end
+
+  defp settle_finished_subagents(state, _finished), do: state
 
   # A tool call Codex started, as `claim_mcp_call/3` matches requests to it.
   defp mcp_call(item),
@@ -4853,26 +4931,26 @@ defmodule HalC2.Codex.ThreadRuntime do
   # otherwise sit unseen. Not after a stop or a failure, not while a turn is
   # already running (the result is that turn's), and not into a thread that is
   # itself a subagent (its own parent is told through its states).
-  defp wake_finished_subagents(state, []), do: state
-
   defp wake_finished_subagents(state, finished) do
-    if state.turn == nil and Map.get(state, :last_turn_status) == "completed" and
-         not Map.get(state, :stopped) and not native_subagent_thread?(state) do
-      for {result, origin_run_id} <- finished do
-        text =
-          if result in [nil, ""],
-            do: "A subagent finished.",
-            else: "A subagent finished. Its result:\n\n#{result}"
+    for {result, origin_run_id} <- finished do
+      text =
+        if result in [nil, ""],
+          do: "A subagent finished.",
+          else: "A subagent finished. Its result:\n\n#{result}"
 
-        HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
-          instance: state.conn_instance,
-          origin_run_id: origin_run_id || Map.get(state, :last_run)
-        )
-      end
+      HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
+        instance: state.conn_instance,
+        origin_run_id: origin_run_id || Map.get(state, :last_run)
+      )
     end
 
     state
   end
+
+  defp wakes?(state),
+    do:
+      Map.get(state, :last_turn_status) == "completed" and not Map.get(state, :stopped) and
+        not native_subagent_thread?(state)
 
   defp native_subagent_thread?(state) do
     thread =
