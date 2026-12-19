@@ -510,7 +510,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
 
     File.write!(
       git,
-      "#!/bin/sh\ncase \"$*\" in *\"#{command}\"*) exec sleep 120;; esac\nexec git \"$@\"\n"
+      "#!/bin/sh\ncase \"$*\" in *#{sh(command)}*) exec sleep 120;; esac\nexec git \"$@\"\n"
     )
 
     File.chmod!(git, 0o755)

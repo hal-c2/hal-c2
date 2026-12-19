@@ -130,7 +130,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
       echo "end $2" >> #{sh(log)}
       """)
 
-      File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{log}\n")
+      File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{sh(log)}\n")
       for tool <- ["brew", "npm"], do: File.chmod!(Path.join(bin, tool), 0o755)
       System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     end
@@ -1207,7 +1207,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     bin = Path.join(context.mc.home, "path-bin")
     log = Path.join(context.mc.home, "npm-view.log")
     File.mkdir_p!(bin)
-    File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"$*\" >> #{log}\n#{answer}\n")
+    File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"$*\" >> #{sh(log)}\n#{answer}\n")
     File.chmod!(Path.join(bin, "npm"), 0o755)
     World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     context

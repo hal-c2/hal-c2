@@ -2259,7 +2259,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   defp avds(context, names) do
     script(Path.join([context.devices.sdk, "emulator", "emulator"]), """
     #!/bin/sh
-    [ "$1" = "-list-avds" ] && printf '%s\\n' #{sh(Enum.join(names, " "))}
+    [ "$1" = "-list-avds" ] && printf '%s\\n' #{Enum.map_join(names, " ", &sh/1)}
     exit 0
     """)
   end

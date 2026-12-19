@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   and a fake Bitbucket API.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
@@ -228,7 +229,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
     Host.home(context)
     marker = Path.join(Mc.tmp_dir(context.mc, "askpass"), "asked")
     askpass = Path.join(Path.dirname(marker), "askpass.sh")
-    File.write!(askpass, "#!/bin/sh\ntouch '#{marker}'\necho hunter2\n")
+    File.write!(askpass, "#!/bin/sh\ntouch #{sh(marker)}\necho hunter2\n")
     File.chmod!(askpass, 0o755)
     env = [{"GIT_ASKPASS", askpass}, {"SSH_ASKPASS", askpass}, {"SSH_ASKPASS_REQUIRE", "force"}]
     previous = for {name, _} <- env, do: {name, System.get_env(name)}

@@ -415,7 +415,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
     File.ln_s!(real, binary)
 
     npm = Path.join(prefix, "bin/npm")
-    File.write!(npm, "#!/bin/sh\necho \"$0 $*\" >> #{Path.join(home, "npm.log")}\n")
+    File.write!(npm, "#!/bin/sh\necho \"$0 $*\" >> #{sh(Path.join(home, "npm.log"))}\n")
     File.chmod!(npm, 0o755)
 
     Acp.put_instance(id, %{
