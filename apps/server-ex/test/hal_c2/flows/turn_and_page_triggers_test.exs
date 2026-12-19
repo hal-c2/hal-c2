@@ -23,34 +23,33 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     :ok
   end
 
+  # A stand-in effects worker that answers every call `:ok`, the first after putting
+  # `HalC2.Streams.Tasks` back under its name (`tasks_back_on_first_effect_call/0`).
+  defmodule EffectsStandIn do
+    use GenServer
+
+    def start_link(tasks),
+      do: GenServer.start_link(__MODULE__, tasks, name: HalC2.Orchestration.Effects)
+
+    @impl true
+    def init(tasks), do: {:ok, tasks}
+
+    @impl true
+    def handle_call(_call, _from, nil), do: {:reply, :ok, nil}
+
+    def handle_call(_call, _from, tasks) do
+      Process.register(tasks, Streams.Tasks)
+      {:reply, :ok, nil}
+    end
+  end
+
   # `HalC2.Streams.Tasks` is down (its name unregistered, so `Streams.Tasks.start/1`
-  # answers `:stopped`) until the first call to a stand-in effects worker, which
-  # answers that call and every later one `:ok`: the clean-up after an end runs with
-  # the task supervisor back.
+  # answers `:stopped`) until the first call to the effects worker: the clean-up after
+  # an end runs with the task supervisor back.
   defp tasks_back_on_first_effect_call do
     tasks = Process.whereis(Streams.Tasks)
     Process.unregister(Streams.Tasks)
-
-    effects =
-      spawn(fn ->
-        receive do
-          {:"$gen_call", from, _call} ->
-            Process.register(tasks, Streams.Tasks)
-            GenServer.reply(from, :ok)
-            answer_effects()
-        end
-      end)
-
-    on_exit(fn -> Process.exit(effects, :kill) end)
-    Process.register(effects, HalC2.Orchestration.Effects)
-  end
-
-  defp answer_effects do
-    receive do
-      {:"$gen_call", from, _call} -> GenServer.reply(from, :ok)
-    end
-
-    answer_effects()
+    start_supervised!({EffectsStandIn, tasks})
   end
 
   defp add_node(flow_id, type, config, x) do

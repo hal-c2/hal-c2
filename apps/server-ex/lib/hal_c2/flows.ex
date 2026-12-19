@@ -1163,8 +1163,6 @@ defmodule HalC2.Flows do
     end
   end
 
-  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {nil, false}
-
   defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {nil, false}
 
   defp within_thread_run_origin(stream, %{} = run, seen, depth) do
