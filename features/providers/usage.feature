@@ -553,7 +553,7 @@ Feature: Usage
   # A usage-source plugin (HalC2.Plugins.UsageSource) whose usage the transcripts already
   # count: the requests an agent sends through CLIProxyAPI are in its own transcript too.
   # The MC side is in plugins/cliproxyapi.feature.
-  @desktop @tui @mobile @backlog-mobile @plugin-cliproxyapi
+  @desktop @backlog-desktop @tui @mobile @backlog-mobile @plugin-cliproxyapi
   Scenario: What a proxy handed out shows beside the totals, not in them
     Given a connected environment whose CLIProxyAPI handed out 4 requests
     When the user opens Usage
