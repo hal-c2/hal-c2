@@ -1571,6 +1571,30 @@ defmodule HalC2.OrchestrationTest do
       assert %{"title" => "Mine", "titleRegeneration" => nil} = thread(thread_id)
     end
 
+    test "a client cannot send the MC's own title settle" do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-regen")
+      assert_receive {:title_held, held}, 5_000
+
+      assert {:error, "thread.title.regeneration.complete is not supported by this MC yet"} =
+               Orchestration.handle("orchestration.dispatchCommand", %{
+                 "type" => "thread.title.regeneration.complete",
+                 "threadId" => thread_id,
+                 "requestId" => "cmd-regen",
+                 "title" => "Forged"
+               })
+
+      assert %{"titleRegeneration" => %{"requestId" => "cmd-regen"}} = thread = thread(thread_id)
+      refute thread["title"] == "Forged"
+      ref = Process.monitor(held)
+      send(held, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+    end
+
     test "a stale title failure leaves a newer request in flight" do
       thread_id = launch("list the files")
       _ = await_run(thread_id, "completed")

@@ -70,9 +70,14 @@ defmodule HalC2.Orchestration do
     "flow-message:",
     "message:restart-continuation:"
   ]
+  # Commands only the MC sends itself: a client's gets the answer an unknown one does.
+  @internal_commands ~w(thread.title.regeneration.complete)
 
   @doc "Handles one client RPC by method name; see `packages/contracts/src/orchestrationV2.ts`."
   @spec handle(String.t(), map) :: {:ok, term} | {:error, String.t() | map}
+  def handle("orchestration.dispatchCommand", %{"type" => type}) when type in @internal_commands,
+    do: {:error, "#{type} is not supported by this MC yet"}
+
   def handle("orchestration.dispatchCommand", command) do
     case internal_message_id(command) do
       nil -> dispatch_rpc(strip_internal_command_fields(command))
