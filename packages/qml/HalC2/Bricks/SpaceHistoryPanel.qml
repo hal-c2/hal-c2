@@ -103,7 +103,9 @@ Rectangle {
                     id: rowArea
 
                     Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Read this version")
+                    Accessible.name: qsTr("Read version from %1").arg(Format.dateTime(row.at))
+                    // Pointer-only here; keyboard reach is #2901.
+                    Accessible.focusable: false
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor

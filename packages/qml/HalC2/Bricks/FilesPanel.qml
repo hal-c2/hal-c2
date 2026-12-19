@@ -792,6 +792,8 @@ Rectangle {
                         MouseArea {
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("Select line %1").arg(line.number)
+                            // Pointer-only; the list handles keyboard selection.
+                            Accessible.focusable: false
                             objectName: "fileLineGutter-" + line.number
                             width: lines.gutter
                             height: line.height
