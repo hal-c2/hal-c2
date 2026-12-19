@@ -1405,16 +1405,45 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       # Add a schedule trigger alongside the turn trigger so rearm performs synchronous schedule work.
       _sched = add_node(flow_id, "trigger.schedule", %{"cadence" => "hourly"}, 100)
 
-      # Updating the unrelated state.write node must leave the turn trigger armed without dropping it.
-      {:ok, _} =
-        Flows.update_node(%{
-          "flowId" => flow_id,
-          "nodeId" => w,
-          "config" => %{"key" => "updated_key"}
-        })
+      armed = fn ->
+        {Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id)),
+         Enum.filter(Live.activations(:turn), &(elem(&1, 0) == flow_id))}
+      end
 
-      assert [{^flow_id, ^t, %{"projectId" => "proj-stable"}}] =
-               Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [activation]} = armed.()
+
+      # Updating the unrelated state.write node must leave the turn trigger armed without
+      # dropping it, all through the rearm: held in its schedule work, the trigger and its
+      # activation are still registered as they were.
+      [{live, _}] = Registry.lookup(Flows.Registry, flow_id)
+      scheduler = Process.whereis(ScheduledTasks)
+      :erlang.trace(scheduler, true, [:receive])
+      :ok = :sys.suspend(scheduler)
+
+      on_exit(fn ->
+        if Process.alive?(scheduler), do: :sys.resume(scheduler)
+      end)
+
+      edit =
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => w,
+            "config" => %{"key" => "updated_key"}
+          })
+        end)
+
+      assert_receive {:trace, ^scheduler, :receive,
+                      {:"$gen_call", {^live, _}, {:put_flow_task, _}}},
+                     @wait
+
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [^activation]} = armed.()
+
+      :ok = :sys.resume(scheduler)
+      assert {:ok, _} = Task.await(edit, @wait)
+      :erlang.trace(scheduler, false, [:receive])
+
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [^activation]} = armed.()
     end
   end
 
@@ -1484,6 +1513,28 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {:ok, _} = Space.delete_page(space_id, page_id)
       Process.sleep(80)
       assert length(runs(flow_id)) == 6
+    end
+
+    # The end-to-end Space cases below change the page as well as the Space, so they
+    # pass whatever the Space filter does: this changes only the Space (PR #2919 review).
+    test "an update that differs from one the trigger hears only in its Space is not heard" do
+      config = %{"spaceId" => "space-a", "pageId" => "page-1", "events" => ["updated"]}
+
+      event = %{
+        "type" => "page.changed",
+        "kind" => "updated",
+        "spaceId" => "space-a",
+        "pageId" => "page-1"
+      }
+
+      assert Nodes.Page.hears?(config, event)
+      refute Nodes.Page.hears?(config, %{event | "spaceId" => "space-b"})
+
+      # The filter that keeps Space work from starting at all (`HalC2.Space.transact/3`).
+      assert Nodes.Page.matches_scope?(config, "space-a", "page-1", "updated")
+      refute Nodes.Page.matches_scope?(config, "space-b", "page-1", "updated")
+      assert Nodes.Page.matches_space?(config, "space-a")
+      refute Nodes.Page.matches_space?(config, "space-b")
     end
 
     test "filters by spaceId, pageId, and events, ignores metadata-only writes, and deduplicates by revision" do
