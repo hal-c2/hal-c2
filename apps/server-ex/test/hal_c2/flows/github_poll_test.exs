@@ -119,6 +119,13 @@ defmodule HalC2.Flows.GitHubPollTest do
           row -> {:ok, row}
         end
 
+      {:open_pulls, page, _} ->
+        world.pulls
+        |> Map.values()
+        |> Enum.filter(&match?(%{"state" => "open"}, &1))
+        |> Enum.sort_by(& &1["number"])
+        |> paged(page, etag)
+
       {{:pull, number}, _, _} ->
         case Map.get(world.pulls, number) do
           nil -> {:error, @not_found}
@@ -178,6 +185,10 @@ defmodule HalC2.Flows.GitHubPollTest do
 
         match = Regex.run(~r{/pulls/(\d+)$}, path) ->
           {:pull, String.to_integer(List.last(match))}
+
+        String.ends_with?(path, "/pulls") ->
+          assert query["state"] == "open"
+          :open_pulls
 
         Regex.match?(~r{^repos/[^/]+/[^/]+$}, path) ->
           :repository
@@ -2515,10 +2526,13 @@ defmodule HalC2.Flows.GitHubPollTest do
 
   test "a pre-existing PR pushed after arming fires pushed, and a transient PR read failure retries",
        %{github: github} do
+    # PR #2 is open before the flow arms: arming reads its head as it stands.
+    github(github, %{pulls: %{2 => pull(2, "sha-old", -3600)}})
     flow_id = flow(%{"events" => ["pushed"]})
     :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
 
-    # PR #2 existed before arming; a push updates it, but the first /pulls/2 call fails.
+    # A push updates it, but the first /pulls/2 call fails.
     github(github, %{
       issues: [pr_item(2, [], -3600, 60)],
       pulls: %{2 => pull(2, "sha-new", 60)},
@@ -2545,6 +2559,55 @@ defmodule HalC2.Flows.GitHubPollTest do
 
     :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(2, "pushed", "sha-new")]
+  end
+
+  test "a comment on a PR open before the flow armed does not fire pushed", %{github: github} do
+    github(github, %{pulls: %{4 => pull(4, "sha1", -3600)}})
+    flow_id = flow(%{"events" => ["pushed"]})
+    :ok = GitHubPoll.poll_now()
+
+    # The comment moves the PR's row, not its head.
+    github(github, %{
+      issues: [pr_item(4, [], -3600, 60)],
+      pulls: %{4 => pull(4, "sha1", 60)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert asked(github, {:pull, 4}) != []
+    assert heard(flow_id) == []
+
+    # Its first push after that fires.
+    github(github, %{
+      issues: [pr_item(4, [], -3600, 90)],
+      pulls: %{4 => pull(4, "sha2", 90)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(4, "pushed", "sha2")]
+  end
+
+  test "the open PRs' heads are read again from the page GitHub refused", %{github: github} do
+    per_page(1)
+    pulls = %{5 => pull(5, "sha1", -3600), 6 => pull(6, "sha1", -3600)}
+    github(github, %{pulls: pulls, failing: [{:open_pulls, 2}]})
+    flow_id = flow(%{"events" => ["pushed"]})
+    :ok = GitHubPoll.poll_now()
+    assert Flows.get(flow_id)["triggerError"] =~ "open pull requests"
+
+    github(github, %{pulls: pulls})
+    forget(github)
+    :ok = GitHubPoll.poll_now()
+    assert asked(github, :open_pulls) |> Enum.map(&elem(&1, 0)) == [2, 3]
+    assert Flows.get(flow_id)["triggerError"] == nil
+
+    # Neither PR's comment fires pushed: both heads were read in before it.
+    github(github, %{
+      issues: [pr_item(5, [], -3600, 60), pr_item(6, [], -3600, 60)],
+      pulls: %{5 => pull(5, "sha1", 60), 6 => pull(6, "sha1", 60)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
   end
 
   test "a flow with default events never fetches pull request heads", %{github: github} do
