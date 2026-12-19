@@ -110,16 +110,21 @@ defmodule HalC2.FlowsPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {:ok, flow} = Flows.create("Prop")
-        Process.put(:flow, flow["id"])
-        Process.put(:ids, %{})
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {:ok, flow} = Flows.create("Prop")
+            Process.put(:flow, flow["id"])
+            Process.put(:ids, %{})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -143,73 +148,78 @@ defmodule HalC2.FlowsPropTest do
       steps = steps |> at_most(:later, 6) |> at_most(:others, 3)
 
       trap_exit do
-        start()
-        clock = :counters.new(1, [])
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            clock = :counters.new(1, [])
 
-        HalC2.Prop.put_env(:flow_github_clock, fn ->
-          DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
-        end)
+            HalC2.Prop.put_env(:flow_github_clock, fn ->
+              DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
+            end)
 
-        {:ok, flow} = Flows.create("Receipts")
+            {:ok, flow} = Flows.create("Receipts")
 
-        {:ok, node} =
-          Flows.add_node(%{
-            "flowId" => flow["id"],
-            "type" => "trigger.manual",
-            "position" => %{"x" => 0, "y" => 0}
-          })
+            {:ok, node} =
+              Flows.add_node(%{
+                "flowId" => flow["id"],
+                "type" => "trigger.manual",
+                "position" => %{"x" => 0, "y" => 0}
+              })
 
-        trigger = fn key ->
-          %{
-            node_id: node["id"],
-            payload: %{},
-            key: key,
-            summary: "Prop",
-            coalesce: false,
-            by_hand: true
-          }
-        end
+            trigger = fn key ->
+              %{
+                node_id: node["id"],
+                payload: %{},
+                key: key,
+                summary: "Prop",
+                coalesce: false,
+                by_hand: true
+              }
+            end
 
-        {runs, others, ok?} =
-          Enum.reduce(steps, {%{}, [], true}, fn
-            :restart, acc ->
-              :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
-              acc
+            {runs, others, ok?} =
+              Enum.reduce(steps, {%{}, [], true}, fn
+                :restart, acc ->
+                  :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                  acc
 
-            :later, acc ->
-              :counters.add(clock, 1, 86_400)
-              acc
+                :later, acc ->
+                  :counters.add(clock, 1, 86_400)
+                  acc
 
-            # Each waits for its run to end, so the runs before the burst are pruned.
-            :others, {runs, others, ok?} ->
-              burst =
-                for _ <- 1..21 do
-                  {:ok, run, _} = Live.call(flow["id"], trigger.(HalC2.Environment.uuid4()))
-                  run["id"]
-                end
+                # Each waits for its run to end, so the runs before the burst are pruned.
+                :others, {runs, others, ok?} ->
+                  burst =
+                    for _ <- 1..21 do
+                      {:ok, run, _} = Live.call(flow["id"], trigger.(HalC2.Environment.uuid4()))
+                      run["id"]
+                    end
 
-              {runs, others ++ burst, ok? and Enum.all?(burst, &(&1 not in Map.values(runs)))}
+                  {runs, others ++ burst, ok? and Enum.all?(burst, &(&1 not in Map.values(runs)))}
 
-            {:fire, key}, {runs, others, ok?} ->
-              {:ok, run_id} = Live.fire(flow["id"], trigger.(key))
+                {:fire, key}, {runs, others, ok?} ->
+                  {:ok, run_id} = Live.fire(flow["id"], trigger.(key))
 
-              case runs[key] do
-                nil ->
-                  new? = run_id not in Map.values(runs) and run_id not in others
-                  {Map.put(runs, key, run_id), others, ok? and new?}
+                  case runs[key] do
+                    nil ->
+                      new? = run_id not in Map.values(runs) and run_id not in others
+                      {Map.put(runs, key, run_id), others, ok? and new?}
 
-                first ->
-                  {runs, others, ok? and first == run_id}
-              end
-          end)
+                    first ->
+                      {runs, others, ok? and first == run_id}
+                  end
+              end)
 
-        kept = Streams.state(Flows.stream_id(flow["id"])) |> HalC2.StreamState.get("flowRun")
-        HalC2.Prop.stop_services()
+            kept = Streams.state(Flows.stream_id(flow["id"])) |> HalC2.StreamState.get("flowRun")
+            HalC2.Prop.stop_services()
 
-        # No run the model did not start.
-        (ok? and Enum.all?(Map.keys(kept), &(&1 in Map.values(runs) or &1 in others)))
-        |> when_fail(IO.inspect(%{steps: steps, runs: runs, kept: Map.keys(kept)}))
-        |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+            # No run the model did not start.
+            (ok? and Enum.all?(Map.keys(kept), &(&1 in Map.values(runs) or &1 in others)))
+            |> when_fail(IO.inspect(%{steps: steps, runs: runs, kept: Map.keys(kept)}))
+            |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -286,14 +296,19 @@ defmodule HalC2.FlowsPropTest do
     numtests: HalC2.Prop.numtests(60) do
     forall {types, edges, fired} <- gating_case() do
       trap_exit do
-        start()
-        HalC2.Prop.put_env(:flow_node_types, [Strict, Loose])
-        # Stopped whatever fails below, so the next case starts clean.
-        try do
-          gating(types, edges, fired)
-        after
-          HalC2.Prop.stop_services()
-        end
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            HalC2.Prop.put_env(:flow_node_types, [Strict, Loose])
+            # Stopped whatever fails below, so the next case starts clean.
+            try do
+              gating(types, edges, fired)
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{types: types, edges: edges, fired: fired} end
+        )
       end
     end
   end
@@ -1539,7 +1554,12 @@ defmodule HalC2.FlowsPropTest do
 
       # An item that brings the case down takes the shell with it but for this.
       trap_exit do
-        each_property(fails, limit, picks)
+        HalC2.Prop.explain(
+          fn ->
+            each_property(fails, limit, picks)
+          end,
+          fn -> %{fails: fails, limit: limit, picks: picks} end
+        )
       end
     end
   end
@@ -1626,31 +1646,36 @@ defmodule HalC2.FlowsPropTest do
                )
              ) do
       trap_exit do
-        HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
 
-        try do
-          model = %{runs: [], holders: %{}, waits: %{}}
+            try do
+              model = %{runs: [], holders: %{}, waits: %{}}
 
-          {model, broke} =
-            Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
-              {model, more} = lock_step(step, model)
-              {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
-            end)
+              {model, broke} =
+                Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
+                  {model, more} = lock_step(step, model)
+                  {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
+                end)
 
-          broke =
-            broke ++
-              for {key, pid} <- model.holders,
-                  Flows.Nodes.Lock.holder(key) != pid,
-                  do: {:holder, key}
+              broke =
+                broke ++
+                  for {key, pid} <- model.holders,
+                      Flows.Nodes.Lock.holder(key) != pid,
+                      do: {:holder, key}
 
-          for pid <- model.runs, do: Process.exit(pid, :kill)
+              for pid <- model.runs, do: Process.exit(pid, :kill)
 
-          (broke == [])
-          |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
-          |> aggregate(Enum.map(steps, &elem(&1, 0)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (broke == [])
+              |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
+              |> aggregate(Enum.map(steps, &elem(&1, 0)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -1967,43 +1992,48 @@ defmodule HalC2.FlowsPropTest do
       steps = at_most(steps, :restart, 3)
 
       trap_exit do
-        start()
-        HalC2.Prop.put_env(:flow_node_types, [Paid])
-        HalC2.Prop.put_env(:prop_paid_case, self())
-        clock = :counters.new(1, [])
-        HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            HalC2.Prop.put_env(:flow_node_types, [Paid])
+            HalC2.Prop.put_env(:prop_paid_case, self())
+            clock = :counters.new(1, [])
+            HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
 
-        try do
-          {flow_id, sources} = paid_flow()
+            try do
+              {flow_id, sources} = paid_flow()
 
-          {_model, billed, failures} =
-            Enum.reduce(steps, {nil, [], []}, fn
-              {:later, minutes}, acc ->
-                :counters.add(clock, 1, minutes * 60_000)
-                acc
+              {_model, billed, failures} =
+                Enum.reduce(steps, {nil, [], []}, fn
+                  {:later, minutes}, acc ->
+                    :counters.add(clock, 1, minutes * 60_000)
+                    acc
 
-              :restart, acc ->
-                :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
-                :ok = HalC2.Prop.restart_service(HalC2.Streams)
-                acc
+                  :restart, acc ->
+                    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                    :ok = HalC2.Prop.restart_service(HalC2.Streams)
+                    acc
 
-              {:fire, how, n}, {model, billed, failures} ->
-                {run_id, got} = paid_fire(flow_id, sources, how, n)
-                now = @paid_start + :counters.get(clock, 1)
-                {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
-                broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
-                times = List.duplicate({now, run_id, how}, got)
-                {model, billed ++ times, failures ++ broke}
-            end)
+                  {:fire, how, n}, {model, billed, failures} ->
+                    {run_id, got} = paid_fire(flow_id, sources, how, n)
+                    now = @paid_start + :counters.get(clock, 1)
+                    {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
+                    broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
+                    times = List.duplicate({now, run_id, how}, got)
+                    {model, billed ++ times, failures ++ broke}
+                end)
 
-          failures = failures ++ paid_floor(billed)
+              failures = failures ++ paid_floor(billed)
 
-          (failures == [])
-          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (failures == [])
+              |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
+              |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -2507,22 +2537,27 @@ defmodule HalC2.FlowsPropTest do
                 )
               ), oneof([:none, :catch_all, :catch_exit])} do
       trap_exit do
-        home = HalC2.Prop.scratch_home("flows-wait")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("flows-wait")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams
+            ])
 
-        try do
-          {got, expected} = wait_case(steps, wrap)
+            try do
+              {got, expected} = wait_case(steps, wrap)
 
-          (got == expected)
-          |> when_fail(IO.inspect(%{steps: steps, wrap: wrap, got: got, expected: expected}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (got == expected)
+              |> when_fail(IO.inspect(%{steps: steps, wrap: wrap, got: got, expected: expected}))
+              |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps, wrap: wrap} end
+        )
       end
     end
   end
