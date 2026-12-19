@@ -123,8 +123,7 @@ defmodule HalC2.ReviewTest do
 
   test "a worktree under the MC's worktrees directory is reviewed before a thread names it",
        %{repo: repo, tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, Path.join(dir, "home"))
 
     worktree = elem(HalC2.Vcs.worktree_path(repo, "fix/tax"), 1)
     git!(repo, ["worktree", "add", "-q", "-b", "fix/tax", worktree, "feature"])
