@@ -433,7 +433,8 @@ defmodule HalC2.Test.Storage do
   Writes systemctl, loginctl and launchctl stand-ins into `bin` and returns the file
   they log each call that changes something to. Read-only questions (the user
   manager's environment, linger, is-enabled, is-active) are answered from state
-  files beside them and not logged: `enabled`, `active` and `linger` follow what
+  files beside them and not logged (`activating`, a unit still starting, is set only
+  by `service_state/3`): `enabled`, `active` and `linger` follow what
   the service manager was asked to do, and `service_state/3` can set or clear
   them, or `no-user-manager` and `no-logind` to make those questions fail.
   `stop-fails` makes the stop of an active unit (or a loaded agent's bootout) fail,
@@ -455,7 +456,8 @@ defmodule HalC2.Test.Storage do
     case "$2" in
       show-environment) [ -f "$state/no-user-manager" ] && exit 1; exit 0 ;;
       is-enabled) [ -f "$state/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
-      is-active) [ -f "$state/active" ] && { echo active; exit 0; }; echo inactive; exit 3 ;;
+      is-active) [ -f "$state/active" ] && { echo active; exit 0; }
+                 [ -f "$state/activating" ] && { echo activating; exit 3; }; echo inactive; exit 3 ;;
     esac
     # The user's Podman: its unit is installed with `podman-unit`, runs while
     # `podman-socket-active` and starts at login with `podman-socket-enabled`;
