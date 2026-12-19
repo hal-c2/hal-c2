@@ -599,7 +599,45 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "the clone reported to every client carries {string}", %{args: [url]} = context do
+    assert {:ok, %{"remoteUrl" => ^url}} = context.reply
     assert current_clone(context)["remoteUrl"] == url
+    context
+  end
+
+  step "once the clone is done, the project's repository is shown as {string}",
+       %{args: [url]} = context do
+    context = to_checkout(context)
+    CloneGate.release(context.gate, "ok")
+    context = await_clone(context, &(&1["phase"] == "done"), 15_000)
+
+    # A client following the shell while the MC names each project's repository, as
+    # it does when it starts.
+    id = context.clone.id
+    client = Mc.connect(context.mc) |> Mc.sub(91, %{"type" => "shell"})
+    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 91))
+    # The shell has the project's row by now.
+    World.await_row(id, & &1)
+    :ok = HalC2.Projects.identify_repositories()
+
+    {update, _client} =
+      Mc.await(client, fn frame ->
+        frame["t"] == "shell.rows" and
+          Enum.any?(frame["rows"], &match?([^id, "project", %{"repositoryIdentity" => _}], &1))
+      end)
+
+    assert [[^id, "project", row]] = for([^id, _, _] = r <- update["rows"], do: r)
+
+    assert %{"canonicalKey" => "example.com/acme/shop", "locator" => %{"remoteUrl" => ^url}} =
+             row["repositoryIdentity"]
+
+    refute inspect({snapshot, update}) =~ "s3cret"
+    context
+  end
+
+  step "the checkout's remote keeps the token, so git can fetch", context do
+    assert {"#{context.clone.url}\n", 0} ==
+             System.cmd("git", ~w(config remote.origin.url), cd: context.clone.dest)
+
     context
   end
 

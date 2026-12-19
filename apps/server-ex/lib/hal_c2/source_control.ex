@@ -536,7 +536,12 @@ defmodule HalC2.SourceControl do
              # `discard_clone/2` removes what they write into `dest`.
              stop_children: {:clone, dest}
            ) do
-      {:ok, %{"cwd" => dest, "remoteUrl" => url, "repository" => repository}}
+      {:ok,
+       %{
+         "cwd" => dest,
+         "remoteUrl" => HalC2.ProjectClones.redact(url),
+         "repository" => repository
+       }}
     else
       {:error, {_status, detail}} ->
         unless existed?, do: discard_clone(dest, input)

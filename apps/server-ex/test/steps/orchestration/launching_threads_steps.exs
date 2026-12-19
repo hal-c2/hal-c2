@@ -987,6 +987,94 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  # --- waiting from the terminal (upstream #34696) ----------------------------------
+
+  # The fake's first turn starts a background command (task task-build-1), replies
+  # "They are running" and ends; the agent marks the command as work it waits on.
+  step "a Claude thread whose first turn ended while a background command it awaits runs",
+       context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on("Background", "claudeAgent", "background commands: build")
+
+    World.await_runs(context, "Background", ["completed"])
+    id = World.thread_id(context, "Background")
+
+    assert {:ok, ["task-build-1"]} =
+             HalC2.Claude.ThreadRuntime.await_background(id, ["task-build-1"], true)
+
+    World.await_row(id, &match?([_], &1["pendingBackgroundTasks"]))
+    context
+  end
+
+  # The wait watches the thread's stream until it ends (`HalC2.Mcp.Tools`): the
+  # stream's server, traced, shows the wait's process and when it stops watching.
+  step "the operator waits on that thread from the terminal with {string}",
+       %{args: ["hal-c2 thread wait"]} = context do
+    context = World.providers(context)
+    {:ok, _} = Application.ensure_all_started(:inets)
+    id = World.thread_id(context, "Background")
+    cwd = World.project(context, "demo").root
+    server = HalC2.Streams.ensure(id)
+    :erlang.trace(server, true, [:receive])
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if Process.alive?(server), do: :erlang.trace(server, false, [:receive])
+    end)
+
+    wait = Task.async(fn -> HalC2.ThreadCommand.run(["wait", id], cwd) end)
+
+    waiter =
+      receive do
+        {:trace, ^server, :receive, {:"$gen_call", {pid, _}, {:subscribe, pid, nil, :watch}}} ->
+          pid
+      after
+        15_000 -> flunk("the terminal never waited on the thread")
+      end
+
+    Map.merge(context, %{terminal_wait: wait, waiter: {server, waiter}})
+  end
+
+  # Claude says the command ended, then answers it in a wake turn of its own. In the
+  # gap between, the command's notice waits for that turn's run. Whether the wait had
+  # stopped watching is read while that run is still going.
+  step "the background command finishes and triggers the wake turn", context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "task_id" => "task-build-1",
+      "tool_use_id" => "build-1",
+      "status" => "completed",
+      "summary" => "The build passed"
+    })
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-build-done",
+        "content" => [%{"type" => "text", "text" => "The build passed"}]
+      }
+    })
+
+    World.await_runs(context, "Background", ["completed", "running"])
+    {server, waiter} = context.waiter
+    _ = :sys.get_state(server)
+    :erlang.trace(server, false, [:receive])
+    stopped = stopped_watching?(server, waiter)
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, "Background", ["completed", "completed"])
+    Map.put(context, :stopped_in_gap, stopped)
+  end
+
+  step "the wait stays blocked through the gap and prints the wake turn's final reply",
+       context do
+    refute context.stopped_in_gap
+    assert {:ok, ["The build passed"], 0} = Task.await(context.terminal_wait, 15_000)
+    context
+  end
+
   # --- helpers -----------------------------------------------------------------------
 
   defp message(text, attachments \\ []),
@@ -1293,6 +1381,27 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
   defp await_title_tasks(context) do
     assert :ok =
              HalC2.Orchestration.Effects.drain(World.thread_id(context, "new"), 10_000)
+  end
+
+  # Whether `waiter` stopped watching the stream (`HalC2.Streams.Server.unsubscribe/2`)
+  # in what `server` received while traced; the trace's other messages go with it.
+  defp stopped_watching?(server, waiter) do
+    receive do
+      {:trace, ^server, :receive, {:"$gen_cast", {:unsubscribe, ^waiter}}} -> true
+      {:trace, ^server, :receive, _} -> stopped_watching?(server, waiter)
+    after
+      0 -> false
+    end
+  end
+
+  defp claude_runtime(context) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, "Background"))
+    pid
+  end
+
+  defp claude_says(context, message) do
+    pid = claude_runtime(context)
+    send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
   end
 
   # Puts an app env key back as it was; one that was unset stays unset (a nil value

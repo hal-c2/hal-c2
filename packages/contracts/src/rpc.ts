@@ -464,6 +464,7 @@ import {
   FlowRunValueInput,
   FlowRunValueResult,
   FlowSetEnabledInput,
+  FlowSetKeepTriggerValuesInput,
 } from "./flow.ts";
 import {
   ProjectCloneActionInput,
@@ -707,6 +708,7 @@ export const WS_METHODS = {
   flowRename: "flow.rename",
   flowDelete: "flow.delete",
   flowSetEnabled: "flow.setEnabled",
+  flowSetKeepTriggerValues: "flow.setKeepTriggerValues",
   flowNodeAdd: "flow.node.add",
   flowNodeUpdate: "flow.node.update",
   flowNodeMove: "flow.node.move",
@@ -2494,6 +2496,12 @@ const WsFlowSetEnabledRpc = Rpc.make(WS_METHODS.flowSetEnabled, {
   error: FlowRpcError,
 });
 
+const WsFlowSetKeepTriggerValuesRpc = Rpc.make(WS_METHODS.flowSetKeepTriggerValues, {
+  payload: FlowSetKeepTriggerValuesInput,
+  success: FlowIdResult,
+  error: FlowRpcError,
+});
+
 const WsFlowNodeAddRpc = Rpc.make(WS_METHODS.flowNodeAdd, {
   payload: FlowNodeAddInput,
   success: FlowNodeAddResult,
@@ -2748,6 +2756,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFlowRenameRpc,
   WsFlowDeleteRpc,
   WsFlowSetEnabledRpc,
+  WsFlowSetKeepTriggerValuesRpc,
   WsFlowNodeAddRpc,
   WsFlowNodeUpdateRpc,
   WsFlowNodeMoveRpc,

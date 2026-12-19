@@ -706,6 +706,37 @@ defmodule HalC2.Flows.Nodes.Turn do
       do: {:ok, Map.put(outputs, "event", Map.delete(event, "text"))},
       else: {:ok, Map.merge(outputs, %{"text" => event["text"] || "", "event" => event})}
   end
+
+  @impl true
+  def ref(%{"event" => %{"threadId" => thread_id, "runId" => run_id, "status" => status}})
+      when is_binary(thread_id) and is_binary(run_id),
+      do: %{"threadId" => thread_id, "runId" => run_id, "status" => status}
+
+  def ref(_outputs), do: nil
+
+  # The turn as its thread has it now; a thread deleted or moved away has none to give.
+  @impl true
+  def reread(%{"threadId" => thread_id, "runId" => run_id, "status" => status}, config)
+      when is_binary(thread_id) and is_binary(run_id) do
+    HalC2.Streams.read(thread_id, fn stream ->
+      case HalC2.StreamState.get(stream, "thread")[thread_id] do
+        %{"deletedAt" => at} when at != nil ->
+          {:error, "The turn's thread was deleted."}
+
+        %{"movedTo" => %{}} ->
+          {:error, "The turn's thread is on another machine."}
+
+        %{} ->
+          event = HalC2.Flows.turn_event(stream, thread_id, run_id, status)
+          run(%{}, config, %{trigger: event})
+
+        nil ->
+          {:error, "The turn's thread is gone."}
+      end
+    end)
+  end
+
+  def reread(_ref, _config), do: {:error, "The turn cannot be read again."}
 end
 
 defmodule HalC2.Flows.Nodes.Page do

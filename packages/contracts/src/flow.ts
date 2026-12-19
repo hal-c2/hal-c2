@@ -118,6 +118,13 @@ export const Flow = Schema.Struct({
   enabledId: Schema.optional(Schema.String),
   /** Runs at once; extra triggers while one runs coalesce into one more run. */
   concurrency: Schema.Literal(1),
+  /**
+   * Whether its runs keep the raw values their triggers passed on (a turn's answer, a
+   * page's text, a comment) in their stored outputs and checkpoints. Absent means kept.
+   * When false, nodes downstream still get them within the run, and the run's nodes
+   * list the outputs it did not keep in `notKept`.
+   */
+  keepTriggerValues: Schema.optional(Schema.Boolean),
   owner: FlowOwner,
   held: Schema.NullOr(FlowHold),
   /** Why a trigger cannot be watched just now (GitHub unreachable); the flow stays armed. */
@@ -244,6 +251,11 @@ export const FlowRunNode = Schema.Struct({
   error: Schema.optional(Schema.String),
   /** Its output, cut to `FLOW_LIMITS.previewBytes`; `flow.run.value` has the whole. */
   preview: Schema.optional(Schema.String),
+  /**
+   * Its output ports the run did not keep, because they carry its trigger's raw values and
+   * the flow does not keep them (`Flow.keepTriggerValues`).
+   */
+  notKept: Schema.optional(Schema.Array(Schema.String)),
   /** The thread it started, if it started one. */
   threadId: Schema.optional(ThreadId),
   /** A for each's items' threads, by item number, while their turns go on. */
@@ -375,6 +387,12 @@ export type FlowDeleteInput = typeof FlowDeleteInput.Type;
 
 export const FlowSetEnabledInput = Schema.Struct({ flowId: FlowId, enabled: Schema.Boolean });
 export type FlowSetEnabledInput = typeof FlowSetEnabledInput.Type;
+
+export const FlowSetKeepTriggerValuesInput = Schema.Struct({
+  flowId: FlowId,
+  keepTriggerValues: Schema.Boolean,
+});
+export type FlowSetKeepTriggerValuesInput = typeof FlowSetKeepTriggerValuesInput.Type;
 
 /** What an edit that names no new entity answers. */
 export const FlowAck = Schema.Struct({});

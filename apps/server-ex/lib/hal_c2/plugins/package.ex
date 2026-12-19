@@ -68,7 +68,7 @@ defmodule HalC2.Plugins.Package do
                   "flows" =>
                     {:list,
                      {:map, %{"id" => :slug, "name" => :text, "path" => :path},
-                      %{"description" => :string}}},
+                      %{"description" => :string, "keepTriggerValues" => :bool}}},
                   "nodeTypes" =>
                     {:list,
                      {:map, %{"type" => :node_type, "label" => :text},
