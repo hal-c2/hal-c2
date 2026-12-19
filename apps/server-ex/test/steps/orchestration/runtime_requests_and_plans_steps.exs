@@ -204,6 +204,79 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     context
   end
 
+  # --- context in answers (features/composer/question-answers.feature) ---------------
+
+  step "the agent has asked {string} with options {string} and {string}",
+       %{args: [question, first, second]} = context do
+    context
+    |> World.create_project("demo")
+    |> World.named_thread("t1", "demo")
+    |> World.running_turn("t1")
+    |> questions(question, [first, second])
+  end
+
+  # The longest comment the contract takes (`COMPOSER_CONTEXT_PREVIEW_COMMENT_MAX_CHARS`),
+  # far past the 200 a context link's label is cut to.
+  step "the user attaches a preview annotation with a long comment to a free-text answer",
+       context do
+    comment =
+      String.slice("The total jumps when the coupon applies. " |> String.duplicate(200), 0, 8_000)
+
+    annotation = %{
+      "version" => 1,
+      "contextId" => "annotation-1",
+      "label" => "Checkout button",
+      "kind" => "preview-annotation",
+      "annotationId" => "a1",
+      "pageUrl" => "http://localhost:5173/cart",
+      "pageTitle" => "Cart",
+      "comment" => comment,
+      "targetSummary" => "1 element",
+      "styleChanges" => [],
+      "elements" => [
+        %{
+          "pageUrl" => "http://localhost:5173/cart",
+          "pageTitle" => "Cart",
+          "tagName" => "button",
+          "selector" => "#checkout",
+          "htmlPreview" => ~s(<button id="checkout">Pay</button>),
+          "componentName" => "CheckoutButton",
+          "source" => nil,
+          "styles" => ""
+        }
+      ]
+    }
+
+    Map.merge(context, %{
+      answer: "Fix this [Checkout button](hal-c2-context://v1/preview-annotation/annotation-1)",
+      answer_context: %{"version" => 1, "records" => [annotation]},
+      comment: comment
+    })
+  end
+
+  step "the user submits the answer", context do
+    respond(context, %{
+      "answers" => %{"q1" => context.answer},
+      "context" => context.answer_context
+    })
+  end
+
+  step "the agent receives the selected element and the complete comment alongside the answer",
+       context do
+    assert %{"answers" => %{"q1" => %{"answers" => [text]}}} = received(context)
+
+    assert String.starts_with?(
+             text,
+             "Fix this [Preview annotation: Checkout button; ref=annotation-1]"
+           )
+
+    assert text =~ ~s(<context kind="preview-annotation" id="annotation-1">)
+    assert text =~ "\ncomment: " <> context.comment <> "\n"
+    assert text =~ "tag: button\n"
+    assert text =~ "selector: #checkout\n"
+    context
+  end
+
   # --- after a restart ---------------------------------------------------------------
 
   step "the request expires", context do
@@ -1110,7 +1183,7 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
     provider_request(context, method, Map.put(params, "reason", prompt))
   end
 
-  defp questions(context, question) do
+  defp questions(context, question, options \\ ["Postgres", "SQLite"]) do
     context
     |> Map.put(:question, question)
     |> provider_request("item/tool/requestUserInput", %{
@@ -1119,7 +1192,7 @@ defmodule HalC2.Steps.Orchestration.RuntimeRequestsAndPlans do
           "id" => "q1",
           "header" => "Question",
           "question" => question,
-          "options" => [%{"label" => "Postgres"}, %{"label" => "SQLite"}]
+          "options" => Enum.map(options, &%{"label" => &1})
         }
       ]
     })

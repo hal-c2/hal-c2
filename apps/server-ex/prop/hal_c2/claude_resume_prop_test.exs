@@ -4,7 +4,8 @@ defmodule HalC2.ClaudeResumePropTest do
   its conversation, on the fake CLI in `test/support/fake_claude.py`: turns Claude
   answers ("where are we", which says the message its process resumed at), turns the
   user stops after Claude wrote part of its answer ("answer halfway") or before it
-  wrote anything ("start and wait"), turns Claude cannot be started for, turns whose run ended
+  wrote anything ("start and wait"), turns Claude cannot be started for, turns whose
+  resume Claude rejects at startup for a reason other than the session being gone, turns whose run ended
   while Claude started for them (and the next turn that started meanwhile), rewinds to a message an earlier turn ended at (or to
   the thread's start, or to a message Claude cannot resume at, which ends its process
   at startup as a subagent's message does), and the idle sweep letting go of the
@@ -18,7 +19,9 @@ defmodule HalC2.ClaudeResumePropTest do
   to, as long as no turn since had Claude write anything; once one did, it resumes
   the whole conversation. A live process keeps the conversation it has. A turn Claude cannot
   resume at the message for goes on in a new conversation handed the thread
-  (`Handoff.fresh_start/2`), so the thread recovers by itself. A turn whose run ended before Claude
+  (`Handoff.fresh_start/2`), so the thread recovers by itself. A resume Claude rejects for
+  another reason fails the turn and leaves the session and where to resume as they were, for
+  the next turn to resume (Upstream #34762). A turn whose run ended before Claude
   got it leaves where to resume as it found it, unless a later turn started meanwhile.
   A turn stopped before Claude wrote leaves where to resume as it found it too, unless
   it went on in a new conversation: that one is resumed whole.
@@ -52,6 +55,7 @@ defmodule HalC2.ClaudeResumePropTest do
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             System.delete_env("FAKE_CLAUDE_USAGE")
+            System.delete_env("FAKE_CLAUDE_ARGV_LOG")
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -73,6 +77,8 @@ defmodule HalC2.ClaudeResumePropTest do
     # every turn's reserve as spent, and the message an unstarted turn leaves to hand
     # over soon no longer fits the conversation, which the run then replaces.
     System.put_env("FAKE_CLAUDE_USAGE", "1")
+    # Every start's arguments, for how many resumed a session (`resumes/0`).
+    System.put_env("FAKE_CLAUDE_ARGV_LOG", Path.join(home, "claude-argv.log"))
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -147,7 +153,11 @@ defmodule HalC2.ClaudeResumePropTest do
           do: [{2, {:call, __MODULE__, :rewind, [rewind_to(state.heads)]}}],
           else: []
         ) ++
-        if(state.heads != [], do: [{1, {:call, __MODULE__, :rewind, [@broken]}}], else: [])
+        if(state.heads != [], do: [{1, {:call, __MODULE__, :rewind, [@broken]}}], else: []) ++
+        if(resumes?(state),
+          do: [{if(pending, do: 4, else: 3), {:call, __MODULE__, :rejected, [n]}}],
+          else: []
+        )
     )
   end
 
@@ -164,6 +174,7 @@ defmodule HalC2.ClaudeResumePropTest do
   def precondition(state, {:call, _, :rewind, [head]}), do: state.n > 1 and head in state.heads
   # A live process takes the message whatever its command is now.
   def precondition(state, {:call, _, :unstarted, _}), do: not state.session
+  def precondition(state, {:call, _, :rejected, _}), do: resumes?(state)
   # An overtaken turn starts a new conversation on a fresh thread, which releases the
   # held runtime first: the two turns then race to the fresh runtime, and the late
   # stale one may land after the live one. Production cannot reorder them (the first
@@ -193,6 +204,14 @@ defmodule HalC2.ClaudeResumePropTest do
 
   # Claude never got the message: nothing about the conversation changed.
   def next_state(state, _result, {:call, _, :unstarted, [_n]}), do: %{state | n: state.n + 1}
+
+  # Nor when Claude rejects the resume. At @broken it says the message is gone first, and
+  # the turn goes on in a new conversation, which it answers.
+  def next_state(state, result, {:call, _, :rejected, [n]}) do
+    if broken?(state),
+      do: next_state(state, result, {:call, __MODULE__, :answered, [n]}),
+      else: %{state | n: state.n + 1}
+  end
 
   # Nor here, but the runtime had a process started for the turn, at the pinned
   # message, unless it had one. A turn that started meanwhile is answered on it.
@@ -239,6 +258,14 @@ defmodule HalC2.ClaudeResumePropTest do
 
   def postcondition(_state, {:call, _, :unstarted, _}, seen), do: seen.status == "failed"
 
+  def postcondition(state, {:call, _, :rejected, _}, seen) do
+    if broken?(state),
+      do: answered?(unbroken(state), seen),
+      else:
+        seen.status == "failed" and seen.resumed and seen.head == state.pinned and
+          seen.session == seen.before
+  end
+
   def postcondition(state, {:call, _, :abandoned, [_n, false]} = call, seen),
     do: seen.status == "interrupted" and seen.head == next_state(state, seen, call).pinned
 
@@ -249,6 +276,9 @@ defmodule HalC2.ClaudeResumePropTest do
   def postcondition(_state, {:call, _, :release, []}, seen), do: seen == :ok
 
   defp broken?(state), do: not state.session and state.pinned == @broken
+
+  # A new process resumes the thread's session: it has one, and no process is up.
+  defp resumes?(state), do: not state.session and not state.fresh
 
   # The process exits at startup, and the turn goes on in a new conversation.
   defp unbroken(state), do: if(broken?(state), do: %{state | pinned: nil}, else: state)
@@ -314,6 +344,27 @@ defmodule HalC2.ClaudeResumePropTest do
       %{status: run["status"]}
     after
       Application.put_env(:hal_c2, :claude_command, command)
+    end
+  end
+
+  # A turn whose new process Claude ends at startup, before it answers, for a reason other
+  # than the session being gone (`FAKE_CLAUDE_RESUME_FAILS`, which only a resume takes).
+  def rejected(n) do
+    before = native_session()
+    resumes = resumes()
+    System.put_env("FAKE_CLAUDE_RESUME_FAILS", "API Error: 529 Overloaded")
+
+    try do
+      seen = n |> send_message("where are we") |> reply()
+
+      Map.merge(seen, %{
+        head: head(),
+        session: native_session(),
+        before: before,
+        resumed: resumes() == resumes + 1
+      })
+    after
+      System.delete_env("FAKE_CLAUDE_RESUME_FAILS")
     end
   end
 
@@ -458,6 +509,25 @@ defmodule HalC2.ClaudeResumePropTest do
   defp head do
     case StreamState.list(current(), "provider-thread") do
       [thread] -> get_in(thread, ["nativeConversationHeadRef", "nativeId"])
+      [] -> nil
+    end
+  end
+
+  # How many Claude processes were started resuming a session.
+  defp resumes do
+    case File.read(System.fetch_env!("FAKE_CLAUDE_ARGV_LOG")) do
+      {:ok, text} ->
+        text |> String.split("\n", trim: true) |> Enum.count(&("--resume" in JSON.decode!(&1)))
+
+      {:error, :enoent} ->
+        0
+    end
+  end
+
+  # The Claude session the provider thread records, which a new process resumes.
+  defp native_session do
+    case StreamState.list(current(), "provider-thread") do
+      [thread] -> get_in(thread, ["nativeThreadRef", "nativeId"])
       [] -> nil
     end
   end

@@ -28,6 +28,26 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # The viewer holds nothing between opens: closing it is not calling the MC again.
+  step "the user closed a file and an agent edited it on the host", context do
+    context = read(context, "shop", "src/app.ts", %{})
+    assert {:ok, %{"contents" => first}} = context.reply
+    edited = "export const app = () => \"edited by an agent\";\n"
+    refute first == edited
+    File.write!(Path.join(World.project(context, "shop").root, "src/app.ts"), edited)
+    Map.put(context, :contents, edited)
+  end
+
+  step "the user reopens the file", context do
+    read(context, "shop", "src/app.ts", %{})
+  end
+
+  step "the viewer shows the new text", context do
+    assert {:ok, %{"contents" => contents}} = context.reply
+    assert contents == context.contents
+    context
+  end
+
   step "the result is not marked as truncated", context do
     assert {:ok, %{"truncated" => false}} = context.reply
     context

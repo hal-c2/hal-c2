@@ -27,6 +27,11 @@ defmodule HalC2.Command do
   program as soon as a stream passes the limit and fails; `:truncate` keeps each stream
   up to the limit followed by `:marker` and lets the program finish. Output that is not
   valid UTF-8 has its bad bytes replaced and is marked so.
+
+  A program stopped for its time or its output is sent SIGTERM, then SIGKILL within
+  half a second, and has exited by the time this returns, so a caller can retry or
+  free what it held straight away. So have the children it started, unless one left
+  its process group.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, result} | {:error, {reason, String.t()}}
@@ -77,75 +82,181 @@ defmodule HalC2.Command do
     timeout = opts[:timeout] || Application.get_env(:hal_c2, :command_timeout_ms, 60_000)
     max = opts[:max_bytes] || @max_bytes
     mode = opts[:output] || :error
+    deadline = System.monotonic_time(:millisecond) + timeout
 
     exile =
-      [
-        stderr: :consume,
-        ignore_epipe: true,
-        # Exile's own 5 s wait for the exit after both streams close would stop a
-        # command that outlives them; the task's deadline below is the only limit.
-        exit_timeout: :infinity,
-        env: HalC2.Subprocess.Env.overlay(opts[:env] || [])
-      ] ++
-        if(opts[:cd], do: [cd: opts[:cd]], else: []) ++
-        if(opts[:input], do: [input: [opts[:input]]], else: [])
+      [stderr: :consume, env: HalC2.Subprocess.Env.overlay(opts[:env] || [])] ++
+        if(opts[:cd], do: [cd: opts[:cd]], else: [])
 
-    # In a task: a program that outlives its time is stopped by the task's end, which
-    # Exile's watcher turns into signals to the program.
-    task = Task.async(fn -> collect(argv, exile, max, mode) end)
+    # The program is owned by a task, so its link and messages never reach the caller;
+    # the task returns only once the program has exited, however the run ends.
+    task = Task.async(fn -> own(argv, exile, opts[:input], deadline, max, mode) end)
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:limit, stream}} ->
+    case Task.await(task, :infinity) do
+      {:limit, stream} ->
         {:error, {:output_limit, "#{name} wrote more than #{max} bytes to #{stream}"}}
 
-      {:ok, {:ok, streams, code}} ->
+      {:ok, streams, code} ->
         {:ok, result(streams, code, max, opts[:marker] || "")}
 
-      {:ok, {:error, message}} ->
+      {:error, message} ->
         {:error, {:not_started, "#{name} could not start: #{message}"}}
 
-      {:exit, reason} ->
-        {:error, {:not_started, "#{name} could not start: #{inspect(reason)}"}}
-
-      nil ->
+      :timed_out ->
         {:error, {:timed_out, "#{name} timed out after #{timeout} ms"}}
     end
   end
 
-  defp collect(argv, exile, max, mode) do
-    empty = %{stdout: {[], 0}, stderr: {[], 0}}
+  # Reads in one task and writes the input in another, so this one is free to stop the
+  # program at the deadline. A program that closed its streams still has until the
+  # deadline to exit.
+  defp own(argv, exile, input, deadline, max, mode) do
+    case Exile.Process.start_link(argv, exile) do
+      {:ok, process} -> run_owned(process, input, deadline, max, mode)
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
 
-    Exile.stream(argv, exile)
-    |> Enum.reduce_while({empty, 1}, fn
-      {:exit, {:status, code}}, {streams, _} ->
-        {:cont, {streams, code}}
+  defp run_owned(process, input, deadline, max, mode) do
+    group = group(process)
+    reader = Task.async(fn -> read(process, max, mode) end)
+    writer = if input, do: Task.async(fn -> write(process, input) end)
+    left = fn -> max(0, deadline - System.monotonic_time(:millisecond)) end
+    %{exit_ref: exit_ref, monitor_ref: monitor_ref} = process
 
-      {:exit, _other}, acc ->
-        {:cont, acc}
+    outcome =
+      case Task.yield(reader, left.()) do
+        {:ok, {:eof, streams}} ->
+          receive do
+            {^exit_ref, {:ok, code}} -> {:ok, streams, code}
+            {^exit_ref, {:error, reason}} -> {:error, inspect(reason)}
+            {:DOWN, ^monitor_ref, _, _, reason} -> {:error, inspect(reason)}
+          after
+            left.() -> stop(process, group, :timed_out)
+          end
 
-      {stream, data}, {streams, code} ->
+        {:ok, other} ->
+          stop(process, group, other)
+
+        nil ->
+          stop(process, group, :timed_out)
+      end
+
+    # A program's own child can hold its streams open after it exits.
+    Task.shutdown(reader, :brutal_kill)
+    if writer, do: Task.shutdown(writer, :brutal_kill)
+    outcome
+  end
+
+  # Every port program leads its own session and process group (`erl_child_setup`
+  # calls `setsid`), and its children share that group unless they leave it. The
+  # group's id is the program's pid, taken while the program is surely unreaped.
+  defp group(process) do
+    case Exile.Process.os_pid(process) do
+      {:ok, os_pid} -> os_pid
+      :undefined -> nil
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  # The whole group gets SIGTERM now. Exile's exit sequence sends the program it again
+  # and then SIGKILL within the grace, and `await_exit` returns once its exit is in;
+  # whatever else of the group outlives the grace gets SIGKILL. Neither waits past
+  # the group being gone, so nothing is left running.
+  @grace_ms 500
+  defp stop(process, group, outcome) do
+    until = System.monotonic_time(:millisecond) + @grace_ms
+    signal_group(group, :sigterm)
+
+    try do
+      Exile.Process.await_exit(process, @grace_ms)
+    catch
+      # Its server is gone, and the port with it.
+      :exit, _ -> :ok
+    end
+
+    unless gone?(group, until) do
+      signal_group(group, :sigkill)
+      gone?(group, System.monotonic_time(:millisecond) + @grace_ms)
+    end
+
+    outcome
+  end
+
+  # Exile's NIFs pass the pid straight to kill(2), where a negative one names a group.
+  defp signal_group(nil, _signal), do: :ok
+
+  defp signal_group(group, signal) do
+    if alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal)
+  end
+
+  # Members of the group are not the MC's children, so nothing reports their exit:
+  # this looks every few milliseconds, until `until`. A member killed with SIGKILL is
+  # gone once its new parent (init or a subreaper) has reaped it.
+  @look_ms 5
+  defp gone?(nil, _until), do: true
+
+  defp gone?(group, until) do
+    cond do
+      not alive?(group) ->
+        true
+
+      System.monotonic_time(:millisecond) >= until ->
+        false
+
+      true ->
+        Process.sleep(@look_ms)
+        gone?(group, until)
+    end
+  end
+
+  defp alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
+
+  defp write(process, input) do
+    with :ok <- Exile.Process.change_pipe_owner(process, :stdin, self()),
+         :ok <- Exile.Process.write(process, input) do
+      Exile.Process.close_stdin(process)
+    end
+  end
+
+  defp read(process, max, mode) do
+    with :ok <- Exile.Process.change_pipe_owner(process, :stdout, self()),
+         :ok <- Exile.Process.change_pipe_owner(process, :stderr, self()) do
+      read(process, %{stdout: {[], 0}, stderr: {[], 0}}, max, mode)
+    else
+      {:error, reason} -> {:error, "could not read its output: #{inspect(reason)}"}
+    end
+  end
+
+  defp read(process, streams, max, mode) do
+    case Exile.Process.read_any(process) do
+      {:ok, {stream, data}} ->
+        data = IO.iodata_to_binary(data)
         {kept, before} = streams[stream]
         size = before + byte_size(data)
 
         cond do
           size <= max ->
-            {:cont, {%{streams | stream => {[kept, data], size}}, code}}
+            read(process, %{streams | stream => {[kept, data], size}}, max, mode)
 
           mode == :error ->
-            {:halt, {:limit, stream}}
+            {:limit, stream}
 
           # Past the limit only the count grows: the program runs on to its exit.
           true ->
             kept = if before < max, do: [kept, binary_part(data, 0, max - before)], else: kept
-            {:cont, {%{streams | stream => {kept, size}}, code}}
+            read(process, %{streams | stream => {kept, size}}, max, mode)
         end
-    end)
-    |> case do
-      {:limit, stream} -> {:limit, stream}
-      {streams, code} -> {:ok, streams, code}
+
+      :eof ->
+        {:eof, streams}
+
+      {:error, reason} ->
+        {:error, "could not read its output: #{inspect(reason)}"}
     end
-  rescue
-    error -> {:error, Exception.message(error)}
   end
 
   # The atoms are made from the two streams named here, never from input.

@@ -199,7 +199,7 @@ Feature: Viewing and editing files
   Rule: Reading
 
     # Upstream #29409: reopened files show host edits instead of the first read.
-    @backlog @mc @shared @priority-high
+    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
     Scenario: A reopened file reflects host edits
       Given the user closed a file and an agent edited it on the host
       When the user reopens the file

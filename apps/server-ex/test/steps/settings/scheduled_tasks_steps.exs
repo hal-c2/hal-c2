@@ -1206,8 +1206,22 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context
   end
 
+  # The task runs on Claude (the fake CLI), in a project with the skill "deploy" and the
+  # file `secrets.env`, so what the agent receives is what Claude is sent.
   step "a webhook task whose prompt is {string}", %{args: [prompt]} = context do
-    save_hook(context, %{}, %{"prompt" => prompt})
+    context = World.fake_providers(context)
+    root = World.project(context, "api").root
+    World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-home"))
+    skill = Path.join([root, ".claude", "skills", "deploy", "SKILL.md"])
+    File.mkdir_p!(Path.dirname(skill))
+    File.write!(skill, "---\ndescription: Deploys the app\n---\nDeploy it.\n")
+    File.write!(Path.join(root, "secrets.env"), "TOKEN=hunter2\n")
+
+    save_hook(context, %{}, %{
+      "prompt" => prompt,
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}
+    })
+    |> Map.put(:template, prompt)
   end
 
   step "a webhook task whose prompt has no placeholders", context do
@@ -1215,7 +1229,7 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   step "a request arrives whose text is {string}", %{args: [text]} = context do
-    deliver(context, %{"text" => text})
+    context |> deliver(%{"text" => text}) |> Map.put(:text, text)
   end
 
   step "a request arrives", context do
@@ -1250,6 +1264,46 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   step "placeholder text inside the value is not filled in", context do
     context = deliver(context, %{"text" => "{{headers.host}}"})
     assert last_prompt(context) =~ ">{{headers.host}}</request-data-"
+    context
+  end
+
+  # A provider reads a mention wherever its sign is followed by its name: Codex a
+  # `$skill` anywhere in the text, Claude Code an `@path` as a file to attach, and the
+  # MC's adapters a `$skill` as the provider's command (`HalC2.Claude.Skills`). A
+  # command runs only from text that starts with `/`.
+  step ~r/^the agent receives the text without running (?<what>.+)$/, %{args: [what]} = context do
+    sent = claude_received(context)
+    text = Enum.join(sent)
+    assert String.replace(text, "\u2060", "") =~ context.text
+
+    case what do
+      ~s(the skill "deploy") ->
+        refute Enum.any?(sent, &String.starts_with?(&1, "/deploy"))
+        refute text =~ ~r/\p{Sc}deploy/u
+
+      "the file mention" ->
+        refute text =~ "@secrets.env"
+        assert [%{"attachments" => []}] = run_messages(context)
+
+      "the slash command" ->
+        refute Enum.any?(sent, &String.starts_with?(String.trim_leading(&1), "/"))
+    end
+
+    context
+  end
+
+  # The same request to the task with a skill and a file of its own in front of its
+  # prompt: those run, the request's still do not.
+  step "the template's own mentions still work", context do
+    context = edit(context, %{"prompt" => "$deploy @secrets.env " <> context.template})
+    assert {:ok, _} = context.reply
+    context = deliver(context, %{"text" => context.text})
+    sent = claude_received(context)
+    text = Enum.join(sent)
+
+    assert String.starts_with?(List.last(sent), "/deploy @secrets.env ")
+    assert length(String.split(text, "@secrets.env")) == 2
+    refute text =~ ~r/\p{Sc}deploy/u
     context
   end
 
@@ -1749,6 +1803,32 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
     assert {:ok, %{"deliveries" => deliveries}} = reply
     deliveries
+  end
+
+  # The text blocks of the message Claude was sent for the task's latest run, once
+  # that run's turn has ended.
+  defp claude_received(context) do
+    thread = List.last(run_threads(context)) || flunk("no run sent a prompt")
+    context = Map.update(context, :threads, %{thread => thread}, &Map.put(&1, thread, thread))
+    World.await_runs(context, thread, ["completed"])
+
+    World.provider_log(context, "claude")
+    |> Enum.filter(&(get_in(&1, ["in", "type"]) == "user"))
+    |> List.last()
+    |> get_in(["in", "message", "content"])
+    |> case do
+      text when is_binary(text) -> [text]
+      blocks -> for %{"type" => "text", "text" => text} <- blocks, do: text
+    end
+  end
+
+  # The user messages of the task's latest run's thread.
+  defp run_messages(context) do
+    thread = List.last(run_threads(context)) || flunk("no run sent a prompt")
+
+    HalC2.Streams.Server.state(HalC2.Streams.ensure(thread))
+    |> HalC2.StreamState.list("message")
+    |> Enum.filter(&(&1["role"] == "user"))
   end
 
   # The prompt the task's latest run sent, in the thread it launched.

@@ -1195,7 +1195,8 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # An approval's decision, or answers to questions (`answers`, by question id).
+  # An approval's decision, or answers to questions (`answers`, by question id), whose
+  # context links (`context`, as a message's) go to the provider with them.
   # A request that can no longer be answered (`not_resumable`) refuses with its reason,
   # before anything reaches a provider; so do answers the provider could not use.
   def dispatch(%{"type" => "runtime-request.respond", "threadId" => thread_id} = command) do
@@ -1599,7 +1600,11 @@ defmodule HalC2.Orchestration do
         {:error, reason}
 
       true ->
-        answer = %{"requestId" => request["id"], "answers" => answers}
+        context = answer_context(command)
+
+        answer =
+          %{"requestId" => request["id"], "answers" => answers}
+          |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
 
         HalC2.Streams.transact(thread_id, :thread, fn state ->
           {resolve_message_request(state, request, "resolved", answer), :ok}
@@ -1612,7 +1617,7 @@ defmodule HalC2.Orchestration do
           |> StreamState.list("run")
           |> Enum.find(&(&1["status"] == "running" and steerable?(&1)))
 
-        dispatch(%{
+        %{
           "type" => "message.dispatch",
           "commandId" => command["commandId"],
           "threadId" => thread_id,
@@ -1628,7 +1633,9 @@ defmodule HalC2.Orchestration do
               do: %{"type" => "steer_active", "targetRunId" => running["id"]},
               else: %{"type" => "queue_after_active"}
             )
-        })
+        }
+        |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
+        |> dispatch()
     end
   end
 
@@ -1820,13 +1827,22 @@ defmodule HalC2.Orchestration do
       end)
 
     with {:ok, claimed} <- claimed do
-      answer = %{
-        "requestId" => command["requestId"],
-        "answers" => answers,
-        "attachmentsByQuestionId" => claimed
-      }
+      context = answer_context(command)
 
-      {:ok, %{"answers" => with_attachment_paths(answers, claimed), "questionAnswer" => answer}}
+      answer =
+        %{
+          "requestId" => command["requestId"],
+          "answers" => answers,
+          "attachmentsByQuestionId" => claimed
+        }
+        |> then(&if(context, do: Map.put(&1, "context", context), else: &1))
+
+      provider_answers =
+        answers
+        |> answers_with_context(context)
+        |> with_attachment_paths(claimed)
+
+      {:ok, %{"answers" => provider_answers, "questionAnswer" => answer}}
     end
   end
 
@@ -1845,6 +1861,31 @@ defmodule HalC2.Orchestration do
   end
 
   defp release_answers(_command, _response), do: :ok
+
+  # The records an answer's context links point at (`context`, as a message carries
+  # them), or nil for none.
+  defp answer_context(%{"context" => %{} = context}), do: context
+  defp answer_context(_command), do: nil
+
+  # Typed text with context links reads as a message with them does
+  # (`HalC2.ComposerContext.for_provider/2`): a marker in place of each link and the
+  # records in full after it, so every provider gets them in the answer itself.
+  defp answers_with_context(answers, nil), do: answers
+
+  defp answers_with_context(answers, context) do
+    Map.new(answers, fn
+      {question, list} when is_list(list) ->
+        {question, Enum.map(list, &answer_text(&1, context))}
+
+      {question, answer} ->
+        {question, answer_text(answer, context)}
+    end)
+  end
+
+  defp answer_text(text, context) when is_binary(text),
+    do: HalC2.ComposerContext.for_provider(text, context)
+
+  defp answer_text(value, _context), do: value
 
   # Answers keep their provider's shape; files are named by where they are saved.
   defp with_attachment_paths(answers, claimed) do
@@ -1905,16 +1946,22 @@ defmodule HalC2.Orchestration do
   Releases the thread's session `release_instances/2` found mid-turn, now that the turn
   ended, so its next turn starts the provider with what settings hold. A session that
   stopped since (none of its runtimes is left) needs nothing; one that took another
-  turn first stays marked for that turn's end.
+  turn first stays marked for that turn's end. A turn that starts before this runs
+  releases it itself (`leave_marked/2`).
   """
-  def release_marked(thread_id) do
-    with {pids, reason} <- IdleSessions.take_mark(thread_id),
-         [_ | _] = live <- Enum.filter(pids, &Process.alive?/1),
-         :busy <- release_session(thread_id, reason) do
-      _ = IdleSessions.mark(thread_id, live, reason)
-      :busy
-    else
-      _ -> :ok
+  def release_marked(thread_id), do: release_mark(thread_id, &release_session/2)
+
+  # The mark stays until its session stopped: taken off first, a turn starting while
+  # the release ran would find no mark and go on in the old session.
+  defp release_mark(thread_id, release) do
+    case IdleSessions.marked(thread_id) do
+      nil ->
+        :ok
+
+      {_, _, pids, reason} = mark ->
+        if Enum.any?(pids, &Process.alive?/1) and release.(thread_id, reason) == :busy,
+          do: :busy,
+          else: IdleSessions.unmark(mark)
     end
   end
 
@@ -2463,6 +2510,7 @@ defmodule HalC2.Orchestration do
     }
 
   defp start_turn_now(thread_id, turn) do
+    leave_marked(thread_id, turn)
     turn = refresh_provider_thread(thread_id, turn)
     # What plugins add to a new conversation, or what the one it resumes was given.
     turn = HalC2.Orchestration.RunShape.apply(thread_id, turn)
@@ -2605,6 +2653,18 @@ defmodule HalC2.Orchestration do
   end
 
   defp leave_conversation(_thread_id, _turn), do: :ok
+
+  # A session whose secrets changed during its last turn (`release_instances/2`) stops
+  # before this turn can start in it, should the turn come before that turn's end
+  # released it (`release_marked/1`, run off the finishing runtime): a message sent
+  # straight to the thread, a queued one sent now, a delegated result. A provider's wake
+  # is that session's own turn, already under way in it; its end releases the session.
+  # Only its runtimes stop: the run taking the thread readied its session record as it
+  # was accepted (`new_run/5`). A thread with no mark costs one ETS lookup.
+  defp leave_marked(_thread_id, %{wake: true}), do: :ok
+
+  defp leave_marked(thread_id, _turn),
+    do: _ = release_mark(thread_id, fn thread_id, _reason -> stop_session(thread_id) end)
 
   # A run on another provider leaves the one the thread ran on: its idle runtime stops,
   # unless work it started still runs in the background, which it is left to finish.

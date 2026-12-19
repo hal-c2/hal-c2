@@ -627,7 +627,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A runtime holding a wake whose run is queued (`wake/2`) leaves only its session:
   # stopped, the wake's messages would be gone before its run replays them. The next
   # turn opens a new session (`:kept`, a new conversation's `leave_conversation`), and
-  # the wake's run replays what Claude said, cut short as at the session's exit.
+  # the wake's run replays what Claude said, cut short as at the session's exit: work
+  # the wake started went with the session (`cut`).
   def handle_call(:release, _from, %{turn: nil, wake: %{buffer: [_ | _]} = wake} = state) do
     state = end_work(state, "interrupted")
     if state.session, do: GenServer.stop(state.session)
@@ -638,7 +639,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        | session: nil,
          session_id: nil,
          permission_mode: nil,
-         wake: %{wake | open: false}
+         wake: Map.merge(wake, %{open: false, cut: "interrupted"})
      }}
   end
 
@@ -1187,8 +1188,11 @@ defmodule HalC2.Claude.ThreadRuntime do
           end_work(state, "failed")
       end
 
-    # A wake waiting for its run ends there, cut short.
-    wake = if match?(%{buffer: [_ | _]}, state.wake), do: %{state.wake | open: false}
+    # A wake waiting for its run ends there, cut short, and the work it started with it.
+    wake =
+      if match?(%{buffer: [_ | _]}, state.wake),
+        do: Map.merge(state.wake, %{open: false, cut: "failed"})
+
     {:noreply, %{state | session: nil, wake: wake}}
   end
 
@@ -2007,12 +2011,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, state} <- ensure_session(state, turn), do: {:ok, state, turn}
   end
 
-  defp opened?(session) do
+  defp opened?(session), do: opening(session) == :ok
+
+  # `:ok` once Claude answers `initialize` (or has not ended by the deadline), or
+  # `{:ended, reason}` for a process that ended first.
+  defp opening(session) do
     receive do
-      {:claude, ^session, {:initialized, _reply}} -> true
-      {:EXIT, ^session, _reason} -> false
+      {:claude, ^session, {:initialized, _reply}} -> :ok
+      {:EXIT, ^session, reason} -> {:ended, reason}
     after
-      20_000 -> true
+      20_000 -> :ok
     end
   end
 
@@ -2169,9 +2177,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # a prompt and Claude went down before writing it (Upstream #19637): it exits, and
   # every later turn would too. Such a session is replaced by a new one, handed the
   # whole thread (`HalC2.Orchestration.Handoff.fresh_start/2`). Its transcript tells,
-  # where this instance keeps them. Any other session is opened, and replaced if
-  # Claude ends before it answers: its transcript may not be found here, or hold no
-  # message to resume at where the turn asks (a subagent's).
+  # where this instance keeps them. Any other session is opened, and replaced the same
+  # way if Claude ends before it answers saying it has no such conversation (its
+  # transcript is not where this instance looks) or no message to resume at where the
+  # turn asks (a subagent's). Ending for any other reason, the prompt never reached
+  # Claude and the session may well be there: the turn fails and the thread keeps it,
+  # for the next turn to resume (Upstream #34762).
   defp ensure_session(state, turn) do
     Process.flag(:trap_exit, true)
 
@@ -2184,16 +2195,29 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       :resume ->
         with {:ok, state} <- start_session(state, turn) do
-          if opened?(state.session),
-            do: {:ok, state},
-            else:
-              start_session(
-                Map.put(%{state | session: nil}, :fresh_start, true),
-                new_conversation(turn)
-              )
+          case opening(state.session) do
+            :ok ->
+              {:ok, state}
+
+            {:ended, reason} ->
+              if resume_gone?(reason),
+                do:
+                  start_session(
+                    Map.put(%{state | session: nil}, :fresh_start, true),
+                    new_conversation(turn)
+                  ),
+                else: {:error, reason}
+          end
         end
     end
   end
+
+  # Claude Code's account of a resume it cannot make at all: the session, or the
+  # message to resume it at, is not in its transcripts.
+  defp resume_gone?({:shutdown, {:exited, _status, stderr}}) when is_binary(stderr),
+    do: stderr =~ "No conversation found" or stderr =~ "No message found"
+
+  defp resume_gone?(_reason), do: false
 
   # The running turn's session takes the selection's model, effort and fast mode live
   # (`retune/2`), and the turn goes on with them. A selection on another provider, one
@@ -2791,9 +2815,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp replay(state, wake, messages) do
     previous = Map.get(state, :replaying)
     state = Map.put(state, :replaying, %{origin_run_id: wake[:origin_run_id]})
-    state = Enum.reduce(messages, state, &message/2)
+    state = end_cut_work(state, wake, &Enum.reduce(messages, &1, fn m, s -> message(m, s) end))
     if previous, do: Map.put(state, :replaying, previous), else: Map.delete(state, :replaying)
   end
+
+  # Replays a wake's messages with `replay`. A wake whose session stopped before its
+  # messages replayed (`cut`: a new conversation's release, or the CLI's exit) started
+  # its work in a process that is gone: that work ends as the rest of the session's
+  # did, rather than running for good with nothing left to end it.
+  defp end_cut_work(state, %{cut: status}, replay) do
+    before = state.work
+    state = replay.(state)
+
+    state.work
+    |> Map.keys()
+    |> Enum.reject(&Map.has_key?(before, &1))
+    |> Enum.reduce(state, &end_work(&2, &1, status, nil))
+  end
+
+  defp end_cut_work(state, _wake, replay), do: replay.(state)
 
   defp fallback_origin_run_id(state) do
     (state.last_ids && state.last_ids[:run]) || state.last_run
@@ -2801,7 +2841,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A wake's run started: the messages Claude sent meanwhile are its turn's.
   defp replay_wake(state, wake, buffer) do
-    state = Enum.reduce(buffer, state, &receive_message/2)
+    state =
+      end_cut_work(state, wake, &Enum.reduce(buffer, &1, fn m, s -> receive_message(m, s) end))
 
     # Replayed to its end, or Claude is still at it; a wake a user's turn took over
     # (`take_wake/2`) leaves its run nothing to show.

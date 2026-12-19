@@ -12,6 +12,9 @@ defmodule HalC2.RotatedSessionsPropTest do
   - a message queued behind that turn starts in a new runtime when the turn ends, not
     in the old one (`Orchestration.start_next/1`), and one queued behind a turn whose
     secrets did not change goes on in the same runtime;
+  - a message sent straight to the thread once that turn ended, before what follows the
+    end has run, starts in a new runtime too (hal-c2#3048), and what follows the end,
+    running late, leaves that runtime alone;
   - a session mid-turn that stops for another reason first (its runtime crashes) needs
     nothing more: the thread's next session is not stopped at the end of its turn;
   - the idle release (`Orchestration.release_session/2`) stops an idle session and
@@ -155,6 +158,7 @@ defmodule HalC2.RotatedSessionsPropTest do
           do: [],
           else: [
             {2, {:call, __MODULE__, :queue, [oneof(unqueued)]}},
+            {2, {:call, __MODULE__, :finish_and_send, [oneof(unqueued)]}},
             {2, {:call, __MODULE__, :stop, [oneof(unqueued)]}},
             {1, {:call, __MODULE__, :crash, [oneof(unqueued)]}}
           ]
@@ -169,6 +173,9 @@ defmodule HalC2.RotatedSessionsPropTest do
     do: state[tid].busy and not state[tid].queued
 
   def precondition(state, {:call, _, :stop, [tid]}), do: state[tid].busy and not state[tid].queued
+
+  def precondition(state, {:call, _, :finish_and_send, [tid]}),
+    do: state[tid].busy and not state[tid].queued
 
   def precondition(state, {:call, _, :crash, [tid]}),
     do: state[tid].busy and not state[tid].queued
@@ -201,6 +208,15 @@ defmodule HalC2.RotatedSessionsPropTest do
 
       t ->
         %{t | busy: false}
+    end)
+  end
+
+  # A turn that ends and a message that starts the next one at once: a marked session
+  # stops between them, so the new turn runs in a new session.
+  def next_state(state, _result, {:call, _, :finish_and_send, [tid]}) do
+    Map.update!(state, tid, fn
+      %{marked: true, gen: gen} = t -> %{t | session: gen + 1, gen: gen + 1, marked: false}
+      t -> t
     end)
   end
 
@@ -314,6 +330,30 @@ defmodule HalC2.RotatedSessionsPropTest do
         if stopping, do: await_down(tid, stopping)
     end
 
+    observe()
+  end
+
+  # The provider completes the turn, and a message sent straight to the thread starts
+  # the next before what follows the end has run: `HalC2.Streams.Tasks`, which runs it,
+  # is held (its name taken away, so nothing starts) until that turn runs. Then what
+  # follows the end runs late, as `TurnWriter` would have started it.
+  def finish_and_send(tid) do
+    tasks = Process.whereis(HalC2.Streams.Tasks)
+    Process.unregister(HalC2.Streams.Tasks)
+
+    try do
+      File.write!(
+        Path.join(System.get_env("FAKE_CODEX_GATE"), "g-" <> Process.get({:turn, tid})),
+        ""
+      )
+
+      await(tid, &(not active?(&1)))
+      send(tid)
+    after
+      Process.register(tasks, HalC2.Streams.Tasks)
+    end
+
+    _ = Orchestration.start_next(tid)
     observe()
   end
 

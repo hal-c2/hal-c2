@@ -2925,6 +2925,9 @@ defmodule HalC2.Test.Mc.World do
           ),
           HalC2.Mcp,
           HalC2.Orchestration.TurnWatch,
+          # Holds the marks of sessions to stop once their turn ends; its check
+          # runs on a five-minute timer, so only a step that asks for it runs.
+          HalC2.Orchestration.IdleSessions,
           HalC2.Orchestration.CommandTail,
           HalC2.Orchestration.Effects
         ],
@@ -3251,6 +3254,7 @@ defmodule HalC2.Test.Mc.World do
         HalC2.Terminal.Hub,
         HalC2.Mcp,
         HalC2.Orchestration.TurnWatch,
+        HalC2.Orchestration.IdleSessions,
         HalC2.Orchestration.CommandTail
       ],
       &Mc.ensure/1
@@ -3867,6 +3871,7 @@ defmodule HalC2.Test.Mc.World do
 
     Mc.ensure({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
     Mc.ensure(HalC2.Orchestration.CommandTail)
+    Mc.ensure(HalC2.Orchestration.IdleSessions)
 
     # The built-in ACP agents run the fake through their binary setting, unless the
     # scenario already pointed them elsewhere.
