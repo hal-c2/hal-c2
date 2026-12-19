@@ -2331,6 +2331,22 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
              }
     end
 
+    # Regression (PR #2919 review): a run's end reads the armed triggers after it commits
+    # (`HalC2.Orchestration.TurnWriter`); the registry stopping between `armed/1`'s check
+    # and its lookup, as the Flows tree restarts, leaves nothing armed, not a raise that
+    # skips the rest of the end. A name the registry no longer backs stands in for it.
+    test "the triggers armed while the triggers registry stops are none" do
+      :ok = stop_supervised(Flows.Supervisor)
+      Process.register(self(), HalC2.Flows.Triggers)
+
+      try do
+        assert HalC2.Flows.Live.activations(:turn) == []
+        assert HalC2.Flows.Live.armed(:page) == []
+      after
+        Process.unregister(HalC2.Flows.Triggers)
+      end
+    end
+
     test "prepared-run.fail transitions a preparing run to failed and emits to trigger.turn" do
       {flow_id, _t, _w} =
         recording_flow("Prepared run fail", "trigger.turn", %{"statuses" => ["failed"]})

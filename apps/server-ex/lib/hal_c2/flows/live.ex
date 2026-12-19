@@ -293,6 +293,9 @@ defmodule HalC2.Flows.Live do
     else
       []
     end
+  rescue
+    # The registry stopped after the check (the Flows tree restarting): nothing is armed.
+    ArgumentError -> []
   end
 
   @doc """
