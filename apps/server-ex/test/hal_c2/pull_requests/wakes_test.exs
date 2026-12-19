@@ -227,4 +227,48 @@ defmodule HalC2.PullRequests.WakesTest do
     assert wake["text"] =~ "It left the merge queue (dequeued by user)."
     assert wake["notification"]["outcome"] == "updated"
   end
+
+  # Upstream #29633: a snippet cut by UTF-16 units split an emoji's surrogate pair, and
+  # the provider's JSON parser refused the wake. The cut counts graphemes.
+  describe "excerpt/1" do
+    test "a long body is cut to 200 graphemes, ending on a whole one" do
+      for tail <- ["👨‍👩‍👧", "🇮🇸", "é", "e\u0301"] do
+        body = String.duplicate("x", 196) <> tail <> " and the rest"
+        excerpt = Wakes.excerpt(body)
+
+        assert String.valid?(excerpt)
+        assert String.length(excerpt) == 200
+        assert excerpt == String.duplicate("x", 196) <> tail <> "..."
+      end
+    end
+
+    test "a short body is kept whole, its whitespace and HTML comments folded away" do
+      assert Wakes.excerpt("  Looks\n\n good <!-- hidden\nnote -->  to me 👍 ") ==
+               "Looks good to me 👍"
+
+      assert Wakes.excerpt(String.duplicate("🙂", 200)) == String.duplicate("🙂", 200)
+    end
+
+    test "nothing to quote is nil" do
+      for body <- [nil, "", "   ", "<!-- only a template -->", <<0xFF, 0xFE>>],
+          do: assert(Wakes.excerpt(body) == nil)
+    end
+  end
+
+  test "a comment or review wake quotes its excerpt, and one without says as before" do
+    link = %{
+      "host" => "github.com",
+      "repository" => "acme/app",
+      "number" => 12,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    comment = %{"kind" => "comment", "author" => "ann", "excerpt" => "Rename this 🙂"}
+    review = %{"kind" => "review", "author" => "bo", "state" => "CHANGES_REQUESTED"}
+
+    wake = Wakes.wake("t1", [{link, [{:activity, comment}, {:activity, review}]}])
+
+    assert wake["text"] =~ ~s(- New comment from ann. "Rename this 🙂")
+    assert wake["text"] =~ "- New review from bo (CHANGES REQUESTED).\n"
+  end
 end

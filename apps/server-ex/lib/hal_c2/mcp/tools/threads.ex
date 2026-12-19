@@ -278,7 +278,8 @@ defmodule HalC2.Mcp.Tools.Threads do
              "settlesWhenTurnEnds" => true,
              "message" =>
                "The thread settles when this turn ends, unless the turn fails or is " <>
-                 "interrupted, or the user sends another message first."
+                 "interrupted, the user sends another message first, or this thread " <>
+                 "starts watching a pull request (link_pull_request, subscribe_pull_request)."
            }},
         else: {:ok, %{"sequence" => sequence}}
     end

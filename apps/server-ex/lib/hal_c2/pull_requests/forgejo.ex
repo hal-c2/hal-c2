@@ -325,7 +325,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
   # The newest published review or comment by someone trusted (`activity`) and the
   # newest by the signed-in account (`ownActivity`), as `%{"at", "author", "kind",
-  # "state"}` or nil; and the newest review and newest comment of each (`activities`,
+  # "state"}` (and the `"excerpt"` a wake quotes) or nil; and the newest review and newest comment of each (`activities`,
   # `ownActivities`), which `HalC2.PullRequests.Wakes` tells apart.
   defp activity(reviews, comments, viewer, trusted) do
     viewer = down(viewer || "")
@@ -335,7 +335,7 @@ defmodule HalC2.PullRequests.Forgejo do
           review["state"] in ~w(APPROVED REQUEST_CHANGES COMMENT),
           at = utc(review["submitted_at"]),
           author = login(review["user"]),
-          do: {author, at, "review", review_state(review["state"])}
+          do: {author, at, "review", review_state(review["state"]), review["body"]}
 
     # A comment's news is when it last changed: an edit is news once, as a new
     # comment is (upstream #18120).
@@ -348,12 +348,12 @@ defmodule HalC2.PullRequests.Forgejo do
               fn -> nil end
             ),
           author = login(comment["user"]),
-          do: {author, at, "comment", nil}
+          do: {author, at, "comment", nil, comment["body"]}
 
     {own, others} =
-      Enum.split_with(reviews ++ comments, fn {author, _, _, _} -> down(author) == viewer end)
+      Enum.split_with(reviews ++ comments, fn {author, _, _, _, _} -> down(author) == viewer end)
 
-    trusted = Enum.filter(others, fn {author, _, _, _} -> down(author) in trusted end)
+    trusted = Enum.filter(others, fn {author, _, _, _, _} -> down(author) in trusted end)
 
     %{
       "activity" => newest(trusted),
@@ -368,7 +368,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
   defp newest_of_each_kind(activities) do
     activities
-    |> Enum.group_by(fn {_, _, kind, _} -> kind end)
+    |> Enum.group_by(fn {_, _, kind, _, _} -> kind end)
     |> Enum.map(fn {_, of_kind} -> newest(of_kind) end)
     |> Enum.sort_by(&(epoch(&1["at"]) || 0))
   end
@@ -378,12 +378,17 @@ defmodule HalC2.PullRequests.Forgejo do
   defp review_state(_), do: "commented"
 
   defp newest(activities) do
-    case Enum.max_by(activities, fn {_, at, _, _} -> epoch(at) || 0 end, fn -> nil end) do
+    case Enum.max_by(activities, fn {_, at, _, _, _} -> epoch(at) || 0 end, fn -> nil end) do
       nil ->
         nil
 
-      {author, at, kind, state} ->
-        %{"at" => at, "author" => author, "kind" => kind, "state" => state}
+      {author, at, kind, state, body} ->
+        activity = %{"at" => at, "author" => author, "kind" => kind, "state" => state}
+
+        case HalC2.PullRequests.Wakes.excerpt(body) do
+          nil -> activity
+          excerpt -> Map.put(activity, "excerpt", excerpt)
+        end
     end
   end
 
