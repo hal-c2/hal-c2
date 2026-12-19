@@ -1025,12 +1025,32 @@ defmodule HalC2.Codex.ThreadRuntime do
   defoverridable handle_info: 2, handle_call: 3
 
   @impl true
-  def handle_info(message, state),
-    do: Unrecorded.handle_info(__MODULE__, message, state, fn m, s -> super(m, s) end)
+  def handle_info(message, state) do
+    handle = fn m, s -> answering(m, s, fn m, s -> super(m, s) end) end
+    Unrecorded.handle_info(__MODULE__, message, state, handle)
+  end
 
   @impl true
   def handle_call(request, from, state),
     do: Unrecorded.handle_call(request, from, state, fn r, f, s -> super(r, f, s) end)
+
+  # A request Codex waits on is answered whatever its handling does: one the MC fails
+  # to handle is refused as an internal error and the session goes on, where this
+  # runtime's crash would end it (upstream #31192). The log names the method only, as
+  # the failure may quote the request. Any other message's failure still crashes the
+  # runtime, and a store that refuses the turn's writes is `Unrecorded`'s to handle.
+  defp answering({:json_rpc, conn, {:request, id, method, _}} = message, state, handle) do
+    handle.(message, state)
+  rescue
+    error in HalC2.Streams.Unrecorded -> reraise error, __STACKTRACE__
+  catch
+    kind, _reason when kind in [:error, :exit, :throw] ->
+      Logger.error("codex request #{inspect(method)} failed while it was handled (#{kind})")
+      Connection.respond(conn, id, {:error, %{"code" => -32603, "message" => "Internal error"}})
+      {:noreply, state}
+  end
+
+  defp answering(message, state, handle), do: handle.(message, state)
 
   # The app-server, and the terminals it runs, stop with this process: released when
   # idle, or stopped with its thread. Its writes may fail when the MC itself is
@@ -1729,8 +1749,33 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # An app-server that dies at once can stop its connection before this call reaches
   # it; the call then fails with its exit and what it printed (`Connection.gone/2`).
+  # One that does not answer in time (hung while starting) fails the waiting run and
+  # is stopped, as is one that refuses: the connection is not kept, so the next run
+  # starts a fresh app-server with the settings it has then (upstream #26555).
   defp initialize(conn) do
-    Connection.call(conn, "initialize", %{
+    timeout = Application.get_env(:hal_c2, :codex_initialize_timeout_ms, 30_000)
+
+    reply =
+      try do
+        Connection.call(conn, "initialize", initialize_params(), timeout)
+      catch
+        :exit, {:timeout, _} ->
+          {:error, "the Codex App Server did not answer within #{div(timeout, 1000)} seconds"}
+
+        :exit, reason ->
+          Connection.gone(conn, reason)
+      end
+
+    with {:error, _} <- reply do
+      Process.unlink(conn)
+      stop_conn(conn)
+    end
+
+    reply
+  end
+
+  defp initialize_params do
+    %{
       "clientInfo" => %{
         "name" => "hal_c2_desktop",
         "title" => "HAL-C2 Desktop",
@@ -1741,9 +1786,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         "optOutNotificationMethods" => ["turn/diff/updated"],
         "extensions" => HalC2.McpApps.client_extensions()
       }
-    })
-  catch
-    :exit, reason -> Connection.gone(conn, reason)
+    }
   end
 
   # An app-server that has just exited (its `:EXIT` not handled yet) is already stopped.
