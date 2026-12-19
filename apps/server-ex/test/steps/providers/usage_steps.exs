@@ -702,14 +702,14 @@ defmodule HalC2.Steps.Providers.Usage do
 
   step "the MC saved its scan of the history before it restarted", context do
     context = summary(context)
-    assert File.exists?(Path.join(context.mc.home, "usage-scan-cache.bin"))
+    assert File.exists?(HalC2.Usage.cache_path())
     ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
     Mc.ensure(HalC2.Usage)
     World.trace_usage_reads(context)
   end
 
   step ~r/^the saved scan (?<damage>.+)$/, %{args: [damage]} = context do
-    cache = Path.join(context.mc.home, "usage-scan-cache.bin")
+    cache = HalC2.Usage.cache_path()
     [main] = Path.wildcard(Path.join(context.usage_dirs.claude, "projects/main/*.jsonl"))
 
     case damage do
@@ -755,6 +755,44 @@ defmodule HalC2.Steps.Providers.Usage do
   step "the usage page is still shown", context do
     assert {:ok, %{"buckets" => [_ | _]}} = context.reply
     assert output(context.usage, "claude") == 500
+    context
+  end
+
+  step "an older MC saved its scan of the history", context do
+    # The scan as the release before speeds saved it: its own file, six-field records.
+    context = summary(context)
+    ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
+    saved = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    narrow = &Enum.map(&1, fn record -> Tuple.delete_at(record, 6) end)
+
+    files =
+      Map.new(saved.files, fn {path, entry} ->
+        {path, %{entry | records: narrow.(entry.records), tail: narrow.(entry.tail)}}
+      end)
+
+    older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.bin")
+    bytes = :erlang.term_to_binary(%{saved | version: 3, files: files})
+    File.write!(older, bytes)
+    File.rm!(HalC2.Usage.cache_path())
+    Map.put(context, :older_cache, {older, bytes})
+  end
+
+  step "the CLI has since deleted a transcript the older MC counted", context do
+    [main] = Path.wildcard(Path.join(context.usage_dirs.claude, "projects/main/*.jsonl"))
+    File.rm!(main)
+    Mc.ensure(HalC2.Usage)
+    context
+  end
+
+  step "the deleted transcript still counts", context do
+    assert output(context.usage, "claude") == 500
+    context
+  end
+
+  step "the older MC's saved scan is unchanged, for an MC rolled back to read", context do
+    {older, bytes} = context.older_cache
+    assert File.read!(older) == bytes
+    assert %{version: 4} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
     context
   end
 
@@ -890,11 +928,14 @@ defmodule HalC2.Steps.Providers.Usage do
   step "Codex's transcript does not record a tier for that turn", context do
     {thread, turn} = context.fast_turn
 
-    # 10,000 input and 1,000 output tokens: $0.08 at Standard, $0.20 at Fast.
+    # 10,000 input and 1,000 output tokens: $0.08 at Standard, $0.20 at Fast. Noon
+    # yesterday, so the turn's later request shares its day and its bucket.
+    at = noon(1)
+
     lines = [
       %{"type" => "session_meta", "payload" => %{"id" => thread}},
       %{"type" => "turn_context", "payload" => %{"turn_id" => turn, "model" => "gpt-5.5"}},
-      codex_count(now() - 60_000, input: 10_000, output: 1_000)
+      codex_count(at, input: 10_000, output: 1_000)
     ]
 
     path =
@@ -902,7 +943,7 @@ defmodule HalC2.Steps.Providers.Usage do
 
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, Enum.map_join(lines, &(JSON.encode!(&1) <> "\n")))
-    Map.put(context, :fast_rollout, path)
+    Map.merge(context, %{fast_rollout: path, fast_at: at})
   end
 
   step "that turn is priced at the Fast rate", context do
@@ -924,7 +965,7 @@ defmodule HalC2.Steps.Providers.Usage do
     File.write!(
       context.fast_rollout,
       Enum.map_join(
-        [settings, codex_count(now() - 30_000, input: 10_000, output: 2_000)],
+        [settings, codex_count(context.fast_at + 30_000, input: 10_000, output: 2_000)],
         &(JSON.encode!(&1) <> "\n")
       ),
       [:append]

@@ -399,7 +399,7 @@ Feature: Where HAL-C2 keeps its files
         | downloaded tools                | ~/.cache/hal-c2/elixir/tools                      |
         | the ACP registry                | ~/.cache/hal-c2/elixir/acp-registry               |
         | the Pi cache                    | ~/.cache/hal-c2/elixir/pi                         |
-        | the usage scan cache            | ~/.cache/hal-c2/elixir/usage-scan-cache.bin       |
+        | the usage scan cache            | ~/.cache/hal-c2/elixir/usage-scan-cache.v4.bin    |
         | model rates for usage           | ~/.cache/hal-c2/elixir/usage-model-rates.json     |
         | temporary files                 | ~/.cache/hal-c2/elixir/tmp                        |
 

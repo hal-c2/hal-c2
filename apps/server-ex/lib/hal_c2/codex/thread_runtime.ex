@@ -1264,7 +1264,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     # As `started/1` does, with Codex's native turn and thread.
     TurnWatch.claim(state.thread_id, ids.run)
     # Codex can leave the turn's tier out of its rollout; Usage prices it at this. Codex
-    # took the prompt, so the turn runs whatever happens to the run below.
+    # took the prompt, so the turn runs whatever happens to the run below. Kept before
+    # the run shows as running, so a Usage scan that sees it running prices it; the
+    # call never raises or waits on a missing store, so it cannot keep the commit below
+    # from landing.
     if tier = service_tier(turn), do: HalC2.Usage.asked_codex_tier(native_turn, tier)
 
     commit_active(state, ids.run, fn stream ->

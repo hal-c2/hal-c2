@@ -22,6 +22,7 @@ defmodule HalC2.Usage do
   use GenServer
 
   alias HalC2.Usage.{Aggregator, Pricing, Transcripts}
+  require Logger
 
   @contract_version 6
   # Files are filtered by mtime; a session whose last write lands just before local
@@ -631,13 +632,33 @@ defmodule HalC2.Usage do
     end
   end
 
-  @doc false
-  def cache_path, do: Path.join(HalC2.Paths.cache_dir(), "usage-scan-cache.bin")
+  @doc """
+  The scan cache this MC writes. Each cache version from 4 on has a file of its own, so
+  this MC never overwrites an older one: an MC rolled back to an older release reads
+  its own cache, history of deleted transcripts included, and a fresh one starts from
+  the newest older cache there is.
+  """
+  def cache_path, do: cache_path(@cache_version)
+
+  defp cache_path(version) when version < 4,
+    do: Path.join(HalC2.Paths.cache_dir(), "usage-scan-cache.bin")
+
+  defp cache_path(version),
+    do: Path.join(HalC2.Paths.cache_dir(), "usage-scan-cache.v#{version}.bin")
 
   defp load_cache(%{loaded: true} = state), do: state
 
   defp load_cache(state) do
-    case File.read(cache_path()) do
+    # The newest cache file there is; versions below 4 share one.
+    read =
+      Enum.find_value(@cache_version..3//-1, {:error, :enoent}, fn version ->
+        case File.read(cache_path(version)) do
+          {:error, :enoent} -> nil
+          read -> read
+        end
+      end)
+
+    case read do
       {:ok, binary} ->
         case :erlang.binary_to_term(binary, [:safe]) do
           %{version: version, files: %{} = files, sources: %{} = sources}
@@ -702,21 +723,38 @@ defmodule HalC2.Usage do
   @doc """
   Remembers that HAL-C2 asked Codex to run `turn` (Codex's turn id) at `tier`, which
   prices the turn when Codex's rollout records no tier for it. Standard is not kept.
+
+  Always `:ok`: the caller is handing over a turn Codex already took, which a price
+  must never hold up. A store that is not there is not waited for, and a write that
+  fails is logged and the turn priced as its rollout says.
   """
   def asked_codex_tier(turn, tier) when is_binary(turn) do
-    case Transcripts.tier(tier) do
-      "standard" ->
-        :ok
-
-      speed ->
-        HalC2.Store.put_meta(
-          @asked_tier <> turn,
-          "#{speed} #{System.system_time(:millisecond)}"
-        )
+    with speed when speed != "standard" <- Transcripts.tier(tier),
+         store when is_pid(store) <- Process.whereis(HalC2.Store),
+         :ok <-
+           HalC2.Store.put_meta(
+             store,
+             @asked_tier <> turn,
+             "#{speed} #{System.system_time(:millisecond)}"
+           ) do
+      :ok
+    else
+      "standard" -> :ok
+      other -> asked_tier_lost(turn, other)
     end
+  catch
+    kind, reason -> asked_tier_lost(turn, {kind, reason})
   end
 
   def asked_codex_tier(_turn, _tier), do: :ok
+
+  defp asked_tier_lost(turn, reason) do
+    Logger.warning(
+      "usage: the tier asked for Codex turn #{turn} was not kept: #{inspect(reason)}"
+    )
+
+    :ok
+  end
 
   # The asked tiers by turn; ones older than the retained history are dropped.
   defp asked_tiers(cutoff) do

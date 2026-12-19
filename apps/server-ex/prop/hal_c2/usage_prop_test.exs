@@ -10,6 +10,9 @@ defmodule HalC2.UsagePropTest do
   limit, with and without usage in them, and the turns and service tiers each request
   ran under.
 
+  Each request carries the tier it ran under, a request written only as its own record
+  included when a later total takes it in.
+
   Pricing: a request is priced at the rate of the tier that served it, the one its
   rollout recorded or else the one HAL-C2 asked for its turn, and at the standard rate
   when the model has no rate for that tier.
@@ -61,6 +64,79 @@ defmodule HalC2.UsagePropTest do
     end
   end
 
+  property "a request written only as its own record keeps the tier it ran under",
+    numtests: HalC2.Prop.numtests(200) do
+    forall events <- interrupted_events() do
+      HalC2.Prop.scratch_home("usage-tiers")
+      path = Path.join(HalC2.Paths.data_dir(), "rollout-prop.jsonl")
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, rollout(events))
+      speeds = record_speeds(events)
+
+      # Only a request a later total took in carries its own record's time.
+      taken =
+        for record <- Transcripts.read(path, "codex").records,
+            Map.has_key?(speeds, elem(record, 0)),
+            do: record
+
+      wrong = for record <- taken, elem(record, 6) != elem(speeds[elem(record, 0)], 1), do: record
+      reconciled = Enum.any?(taken, &(elem(speeds[elem(&1, 0)], 0) == :record))
+
+      (wrong == [])
+      |> when_fail(IO.puts("Events: #{inspect(events)}\nWrong: #{inspect(wrong)}"))
+      |> collect(if(reconciled, do: :interrupted_requests_taken_in, else: :none))
+    end
+  end
+
+  # As `events/0`, mostly interrupted requests and the totals that take them in, with
+  # the turn or the tier changing between them.
+  defp interrupted_events do
+    resize(
+      25,
+      list(
+        frequency([
+          {4, {:record, integer(1, 9)}},
+          {3, {:taken, integer(1, 9)}},
+          {2, {:turn, integer(1, 3)}},
+          {2, {:tier, oneof(["default", "priority", "ultrafast", nil])}},
+          {1, {:count, integer(0, 3), integer(1, 9)}},
+          {1, {:alone, integer(0, 3), integer(1, 9)}},
+          {1, {:restart, integer(1, 9)}},
+          {1, {:resend}}
+        ])
+      )
+    )
+  end
+
+  # The kind and speed of each `:record` and `:taken` request, by its own record's time:
+  # the tier the rollout last recorded, else the turn it was asked in.
+  defp record_speeds(events) do
+    {_, speeds} =
+      Enum.reduce(events, {%{at: @t0, tier: nil, turn: nil}, %{}}, fn event, {s, speeds} ->
+        s = %{s | at: s.at + 1000}
+
+        case event do
+          {:tier, tier} ->
+            {%{s | tier: speed(tier)}, speeds}
+
+          {:turn, n} ->
+            {%{s | turn: "t#{n}"}, speeds}
+
+          {kind, _} when kind in [:record, :taken] ->
+            {s, Map.put(speeds, s.at, {kind, s.tier || (s.turn && {:asked, s.turn})})}
+
+          _ ->
+            {s, speeds}
+        end
+      end)
+
+    speeds
+  end
+
+  defp speed(tier) when tier in ["fast", "priority"], do: "fast"
+  defp speed("ultrafast"), do: "ultrafast"
+  defp speed(_tier), do: "standard"
+
   # Writes `bytes` up to each cut in turn, reading on from the last read's position.
   defp grow(path, bytes, cuts) do
     size = byte_size(bytes)
@@ -85,6 +161,7 @@ defmodule HalC2.UsagePropTest do
           {6, {:count, integer(0, 3), integer(1, 9)}},
           {2, {:alone, integer(0, 3), integer(1, 9)}},
           {2, {:record, integer(1, 9)}},
+          {2, {:taken, integer(1, 9)}},
           {1, {:repeat}},
           {1, {:resend}},
           {1, {:restart, integer(1, 9)}},
@@ -100,7 +177,9 @@ defmodule HalC2.UsagePropTest do
   defp cuts, do: resize(4, list(integer(0, 100)))
 
   # Codex's lines for `events`: `:count` a request with the running total, `:alone`
-  # one without it, `:record` a request written only as its own record, `:repeat` the
+  # one without it, `:record` a request written only as its own record (an interrupted
+  # turn's, which the running total takes in), `:taken` a request written as its own
+  # record and then as a count whose total takes in it and those records, `:repeat` the
   # last count again, `:resend` the first count again, `:restart` a new process whose
   # total is its first request, `:noise` a tool output (past the line limit when long,
   # holding a usage marker when asked), `:garbled` a count cut short, `:turn` a new
@@ -130,16 +209,14 @@ defmodule HalC2.UsagePropTest do
     {[line], %{s | last: line}}
   end
 
-  defp line({:record, output}, s) do
-    usage = %{"input_tokens" => 0, "output_tokens" => output}
+  defp line({:record, output}, s), do: {[record(s.at, output)], %{s | total: s.total + output}}
 
-    record = %{
-      "type" => "token_usage_record",
-      "timestamp" => iso(s.at),
-      "payload" => %{"usage" => usage}
-    }
-
-    {[record], s}
+  defp line({:taken, output}, s) do
+    total = s.total + output
+    # The count a millisecond on: only the record has the request's own time, which a
+    # count replayed later (`:repeat`, `:resend`) never carries.
+    line = count(s.at + 1, 0, output, total)
+    {[record(s.at, output), line], %{s | total: total, last: line, first: s.first || line}}
   end
 
   defp line({:repeat}, s), do: {List.wrap(s.last), s}
@@ -182,6 +259,13 @@ defmodule HalC2.UsagePropTest do
            }
          }
        ], s}
+
+  defp record(at, output),
+    do: %{
+      "type" => "token_usage_record",
+      "timestamp" => iso(at),
+      "payload" => %{"usage" => %{"input_tokens" => 0, "output_tokens" => output}}
+    }
 
   defp count(at, input, output, total) do
     last = %{"input_tokens" => input, "output_tokens" => output}

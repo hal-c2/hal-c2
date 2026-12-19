@@ -468,7 +468,8 @@ defmodule HalC2.Usage.Transcripts do
     with ts when is_integer(ts) <- timestamp(line["timestamp"]),
          true <- state.model != "",
          {false, state} <- fork_copy(state, ts) do
-      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage)}]}}
+      # The tier in force now, which a later total that takes this request in keeps.
+      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage), speed(state)}]}}
     else
       {true, state} -> {[], state}
       _ -> {[], state}
@@ -508,7 +509,7 @@ defmodule HalC2.Usage.Transcripts do
     if signature == state.signature,
       do: {[], state},
       else:
-        {records([{ts, state.model, last}], state),
+        {records([{ts, state.model, last, speed(state)}], state),
          %{state | signature: signature, total: state.total && plus(state.total, last)}}
   end
 
@@ -516,7 +517,7 @@ defmodule HalC2.Usage.Transcripts do
     if state.start == {ts, last} or state.total == last,
       do: {[], state},
       else:
-        {records([{ts, state.model, last}], state),
+        {records([{ts, state.model, last, speed(state)}], state),
          %{state | total: last, start: {ts, last}, signature: signature}}
   end
 
@@ -532,7 +533,7 @@ defmodule HalC2.Usage.Transcripts do
         if state.pending != [] and
              Enum.reduce(state.pending, zero(), &plus(elem(&1, 2), &2)) == delta,
            do: state.pending,
-           else: [{ts, state.model, delta}]
+           else: [{ts, state.model, delta, speed(state)}]
 
       {records(requests, state), %{state | total: running, signature: signature}}
     end
@@ -543,7 +544,7 @@ defmodule HalC2.Usage.Transcripts do
   defp baseline(running, last, pending) do
     before =
       case List.last(pending) do
-        {_, _, ^last} -> Enum.drop(pending, -1)
+        {_, _, ^last, _} -> Enum.drop(pending, -1)
         _ -> pending
       end
 
@@ -581,13 +582,17 @@ defmodule HalC2.Usage.Transcripts do
       |> List.to_tuple()
 
   defp records(requests, state) do
-    for {ts, model, {input, cached, creation, output, reasoning}} <- requests,
+    for {ts, model, {input, cached, creation, output, reasoning}, speed} <- requests,
         # Codex counts the cached portion inside input_tokens.
         totals =
           {max(0, input - cached - creation), cached, creation, output, min(output, reasoning)},
         total(totals) > 0,
-        do: {ts, model, state.session, totals, nil, nil, state.tier || asked(state.turn)}
+        do: {ts, model, state.session, totals, nil, nil, speed}
   end
+
+  # The speed a request made now ran at: the tier the rollout recorded, else the one
+  # HAL-C2 asked for this turn.
+  defp speed(state), do: state.tier || asked(state.turn)
 
   @doc "The speed a Codex service tier bills at: Fast is also called priority."
   def tier(tier) when tier in ["fast", "priority"], do: "fast"
@@ -645,7 +650,9 @@ defmodule HalC2.Usage.Transcripts do
         totals = grok_totals(usage)
 
         if total(totals) > 0,
-          do: [{ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok")}],
+          do: [
+            {ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok"), nil}
+          ],
           else: []
 
       true ->

@@ -257,7 +257,7 @@ defmodule HalC2.UsageTest do
     assert speeds.(line.("standard", "fast")) == [nil, "fast"]
   end
 
-  test "a scan cache from before advisor calls reads Claude transcripts again", ctx do
+  test "an older release's scan cache seeds this one's and is left as it was", ctx do
     File.write!(
       Path.join(ctx.claude, "a.jsonl"),
       claude_line(1, 5, iterations: [advisor("claude-opus-5", 40)])
@@ -282,15 +282,20 @@ defmodule HalC2.UsageTest do
         {path, %{entry | records: records}}
       end)
 
-    File.write!(
-      HalC2.Usage.cache_path(),
-      :erlang.term_to_binary(%{cache | version: 2, files: files})
-    )
+    # It kept its cache in a file of its own, which a release rolled back to reads.
+    older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.bin")
+    saved = :erlang.term_to_binary(%{cache | version: 2, files: files})
+    File.write!(older, saved)
+    File.rm!(HalC2.Usage.cache_path())
 
     # A transcript the CLI deleted since keeps what the old cache counted.
     File.rm!(Path.join(ctx.claude, "b.jsonl"))
     start_supervised!(HalC2.Usage)
     assert output_tokens(summary()) == 5 + 40 + 7
+
+    # This release saved its own cache and left the older one's as it was.
+    assert File.read!(older) == saved
+    assert %{version: 4} = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
   end
 
   test "a fast or ultrafast request is priced at its tier's rate" do
@@ -384,6 +389,128 @@ defmodule HalC2.UsageTest do
       Enum.flat_map_reduce(lines, Transcripts.codex_state(), &Transcripts.codex/2)
 
     assert Enum.map(records, &elem(&1, 6)) == [{:asked, "t1"}, "fast", "ultrafast", "standard"]
+  end
+
+  test "an interrupted Codex request keeps its tier when a later total takes it in" do
+    alias HalC2.Usage.Transcripts
+
+    at = fn second -> "2026-08-01T10:00:0#{second}Z" end
+
+    request = fn second, output ->
+      %{
+        "type" => "token_usage_record",
+        "timestamp" => at.(second),
+        "payload" => %{"usage" => %{"input_tokens" => 0, "output_tokens" => output}}
+      }
+    end
+
+    settings = fn second, tier ->
+      %{
+        "type" => "event_msg",
+        "timestamp" => at.(second),
+        "payload" => %{
+          "type" => "thread_settings_applied",
+          "thread_settings" => %{"service_tier" => tier}
+        }
+      }
+    end
+
+    total = fn second, last, total ->
+      %{
+        "type" => "event_msg",
+        "timestamp" => at.(second),
+        "payload" => %{
+          "type" => "token_count",
+          "info" => %{
+            "last_token_usage" => %{"input_tokens" => 0, "output_tokens" => last},
+            "total_token_usage" => %{"input_tokens" => 0, "output_tokens" => total}
+          }
+        }
+      }
+    end
+
+    # The thread's first total, then a Fast request cut off by an interrupt, then a
+    # Standard one, both written only as their own records until the next total.
+    lines = [
+      %{"type" => "session_meta", "payload" => %{"id" => "s"}},
+      %{"type" => "turn_context", "payload" => %{"turn_id" => "t1", "model" => "gpt-5.5"}},
+      total.(1, 10, 10),
+      settings.(2, "priority"),
+      request.(3, 390),
+      %{"type" => "turn_context", "payload" => %{"turn_id" => "t2", "model" => "gpt-5.5"}},
+      settings.(4, "default"),
+      request.(5, 120),
+      total.(6, 120, 520)
+    ]
+
+    {records, _} =
+      Enum.flat_map_reduce(lines, Transcripts.codex_state(), &Transcripts.codex/2)
+
+    assert [{:asked, "t1"}, "fast", "standard"] = Enum.map(records, &elem(&1, 6))
+    assert [10, 390, 120] = Enum.map(records, &elem(elem(&1, 3), 3))
+
+    # Before any tier is recorded, a request keeps the turn it was asked in.
+    lines = [
+      %{"type" => "session_meta", "payload" => %{"id" => "s"}},
+      %{"type" => "turn_context", "payload" => %{"turn_id" => "t1", "model" => "gpt-5.5"}},
+      total.(1, 10, 10),
+      request.(3, 390),
+      %{"type" => "turn_context", "payload" => %{"turn_id" => "t2", "model" => "gpt-5.5"}},
+      request.(5, 120),
+      total.(6, 120, 520)
+    ]
+
+    {records, _} =
+      Enum.flat_map_reduce(lines, Transcripts.codex_state(), &Transcripts.codex/2)
+
+    assert [{:asked, "t1"}, {:asked, "t1"}, {:asked, "t2"}] = Enum.map(records, &elem(&1, 6))
+  end
+
+  test "a Codex turn's asked tier that cannot be kept is logged, never raised" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        # No store on this node: nothing waits for one.
+        assert HalC2.Usage.asked_codex_tier("turn-1", "fast") == :ok
+
+        # A store whose write fails: here a process that dies on the call.
+        {:ok, store} = Agent.start(fn -> nil end, name: HalC2.Store)
+        assert HalC2.Usage.asked_codex_tier("turn-2", "priority") == :ok
+        refute Process.alive?(store)
+      end)
+
+    assert log =~ "turn-1"
+    assert log =~ "turn-2"
+  end
+
+  test "a Grok turn with only aggregate usage counts", ctx do
+    alias HalC2.Usage.Transcripts
+
+    line = %{
+      "timestamp" => 1_785_578_400_000,
+      "params" => %{
+        "sessionId" => "grok-1",
+        "update" => %{
+          "sessionUpdate" => "turn_completed",
+          "prompt_id" => "p1",
+          "usage" => %{"inputTokens" => 30, "outputTokens" => 70, "modelUsage" => %{}}
+        }
+      }
+    }
+
+    assert [{_, "grok", "grok-1", _, nil, _, nil}] = Transcripts.grok(line)
+
+    # A whole scan holding one still answers, counted, rather than failing.
+    dir = Path.join([Path.dirname(ctx.home), "grok", "sessions", "grok-1"])
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "updates.jsonl"), JSON.encode!(line) <> "\n")
+    start(ctx.home, ctx.settings)
+
+    usage = summary()
+
+    assert %{"status" => "ok"} =
+             Enum.find(usage["sources"], &(&1["fingerprint"]["provider"] == "grok"))
+
+    assert output_tokens(usage) == 70
   end
 
   test "days are the requested zone's wall-clock days", ctx do

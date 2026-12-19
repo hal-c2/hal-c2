@@ -320,6 +320,16 @@ Feature: Usage
       | has one entry that is damaged                  |
       | has one entry whose records are damaged        |
 
+  # Release downgrades (OTP release_handler): each scan cache version keeps a file of its
+  # own, so a rolled-back MC reads its own intact cache.
+  @mc
+  Scenario: A newer MC leaves an older MC's saved scan as it was
+    Given an older MC saved its scan of the history
+    And the CLI has since deleted a transcript the older MC counted
+    When the user opens Usage
+    Then the deleted transcript still counts
+    And the older MC's saved scan is unchanged, for an MC rolled back to read
+
   # Legacy: apps/server/src/usage/UsageService.ts (in-flight scans keyed by request and prices)
   @mc @priority-low
   Scenario: Identical requests that overlap share one scan
