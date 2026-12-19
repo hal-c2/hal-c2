@@ -421,6 +421,32 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     context
   end
 
+  # The settings usage feature has no Background: this sets up the fake Codex itself.
+  step "Codex is not signed in", context do
+    context = World.fake_providers(context)
+    System.put_env("FAKE_CODEX_ACCOUNT", "none")
+    World.put_client(context, World.client(context))
+  end
+
+  step "the user views limits", context do
+    context = limits(context)
+    {_, context} = World.call!(context, "server.refreshProviders", %{"instanceId" => "codex"})
+    context
+  end
+
+  step "the Codex limit says to sign in with {string}", %{args: [command]} = context do
+    {limits, context} = usage_limits(context, "codex")
+    assert %{"reason" => "probeFailed", "message" => message} = limits["unavailable"]
+    assert message =~ command
+    context
+  end
+
+  step "it does not say {string}", %{args: [text]} = context do
+    {limits, context} = usage_limits(context, "codex")
+    refute limits["unavailable"]["message"] in [nil, text]
+    context
+  end
+
   step "the user refreshes the providers", context do
     context = context |> limits() |> Map.put(:checks_before, checks(context))
     drain_hub()
