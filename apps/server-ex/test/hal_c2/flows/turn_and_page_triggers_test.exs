@@ -4324,6 +4324,61 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       refute Map.has_key?(state, :replaying)
     end
 
+    # Regression (PR #2919 review): a refused wake still open goes on as that wake's
+    # until its result: the work it starts then is the wake's, not the thread's last
+    # run's, and its notices leave no origin in wake_origins for a later wake.
+    test "Claude work a refused, still-open wake starts after its refusal is the wake's" do
+      ensure_registry(HalC2.Claude.Registry)
+      thread_id = "claude-wake-refused-open-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-refused", "title" => "Refused"}}}
+        ])
+
+      {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
+      on_exit(fn -> stop_runtime(pid) end)
+
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | turn: nil,
+            last_ids: %{run: "run-user-ordinary"},
+            wake: %{open: true, buffer: nil, origin_run_id: "run-flow-wake"},
+            items: Map.put(st.items, "tool-late-1", %{kind: :command}),
+            wake_origins: []
+        }
+      end)
+
+      claude = fn message -> send(pid, {:claude, nil, {:message, message}}) end
+
+      claude.(%{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => "task-late-1",
+        "tool_use_id" => "tool-late-1",
+        "is_backgrounded" => true
+      })
+
+      assert %{origin_run_id: "run-flow-wake"} = :sys.get_state(pid).work["tool-late-1"]
+
+      claude.(%{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => "task-late-1",
+        "tool_use_id" => "tool-late-1",
+        "status" => "completed",
+        "summary" => "done"
+      })
+
+      state = :sys.get_state(pid)
+      refute Map.has_key?(state.work, "tool-late-1")
+      assert state.wake_origins == []
+      assert %{open: true, buffer: nil} = state.wake
+      refute Map.has_key?(state, :replaying)
+    end
+
     test "turn_finished preserves captured finished_at when run completedAt was cleared by retry" do
       project_id = "proj-captured-at-#{System.unique_integer([:positive])}"
 
