@@ -707,16 +707,25 @@ defmodule HalC2.Flows.Nodes.Turn do
       else: {:ok, Map.merge(outputs, %{"text" => event["text"] || "", "event" => event})}
   end
 
+  # The turn and when it ended, which the event it fired with names: a later read of it
+  # (`reread/2`) says the same, as its run's `completedAt` may not.
   @impl true
-  def ref(%{"event" => %{"threadId" => thread_id, "runId" => run_id, "status" => status}})
+  def ref(%{"event" => %{"threadId" => thread_id, "runId" => run_id, "status" => status} = e})
       when is_binary(thread_id) and is_binary(run_id),
-      do: %{"threadId" => thread_id, "runId" => run_id, "status" => status}
+      do: %{
+        "threadId" => thread_id,
+        "runId" => run_id,
+        "status" => status,
+        "finishedAt" => e["finishedAt"]
+      }
 
   def ref(_outputs), do: nil
 
   # The turn as its thread has it now; a thread deleted or moved away has none to give.
+  # Its answer may be gone, or a later one under the same run id (a workspace preparation
+  # retried): the run checks what this reads against what the trigger fired with.
   @impl true
-  def reread(%{"threadId" => thread_id, "runId" => run_id, "status" => status}, config)
+  def reread(%{"threadId" => thread_id, "runId" => run_id, "status" => status} = ref, config)
       when is_binary(thread_id) and is_binary(run_id) do
     HalC2.Streams.read(thread_id, fn stream ->
       case HalC2.StreamState.get(stream, "thread")[thread_id] do
@@ -727,7 +736,11 @@ defmodule HalC2.Flows.Nodes.Turn do
           {:error, "The turn's thread is on another machine."}
 
         %{} ->
-          event = HalC2.Flows.turn_event(stream, thread_id, run_id, status)
+          event =
+            HalC2.Flows.turn_event(stream, thread_id, run_id, status,
+              finished_at: ref["finishedAt"]
+            )
+
           run(%{}, config, %{trigger: event})
 
         nil ->
