@@ -120,6 +120,9 @@ jobs:
 
       - run: cargo fmt --check
 
+      # A path dependency, so the check above does not reach it.
+      - run: cargo fmt --check --manifest-path ../../native/syntax/Cargo.toml
+
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
       - name: Fail fast

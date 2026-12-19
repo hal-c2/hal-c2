@@ -67,7 +67,8 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     return fake.byMachine.get(key)!;
   };
   // The MC tells its watchers after every change to its own tasks.
-  const broadcast = () => server.emitScheduledTasks([...tasksOf(undefined)]);
+  const broadcast = (environmentId?: string) =>
+    server.emitScheduledTasks([...tasksOf(environmentId)], environmentId);
   server.onScheduledTasksSubscribe = broadcast;
   server.on("scheduledTasks.list", (_payload, environmentId) => ({
     tasks: [...tasksOf(environmentId)],
@@ -87,7 +88,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     } as unknown as ScheduledTask;
     if (at < 0) tasks.push(task);
     else tasks[at] = task;
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { task };
   };
   server.on("scheduledTasks.upsert", (payload, environmentId) => {
@@ -126,7 +127,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
       throw new Error("This task's webhook URL changed since it was shown.");
     }
     fake.tokens.set(String(payload.id), `token-${++fake.next}`);
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return hookPath(payload, environmentId);
   });
   server.on("scheduledTasks.delete", (payload, environmentId) => {
@@ -134,7 +135,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const at = tasks.findIndex((task) => task.id === payload.id);
     if (at < 0) throw new Error("Schedule task not found.");
     tasks.splice(at, 1);
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { id: payload.id };
   });
   server.on("scheduledTasks.setEnabled", (payload, environmentId) => {
@@ -144,7 +145,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const { triggerError: _triggerError, ...task } = tasks[at]!;
     const why = payload.enabled ? fake.cannotStart.get(String(payload.id)) : undefined;
     tasks[at] = { ...task, enabled: payload.enabled, ...(why ? { triggerError: why } : {}) };
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { task: tasks[at] };
   });
   return fake;
@@ -838,6 +839,67 @@ step(
     const skipped = `Skipped · Busy · ${localDateTime(new Date(SKIPPED_AT))} ${why}`;
     expect(runs).toContain(skipped);
     expect(runs.indexOf(skipped)).toBeLessThan(runs.indexOf(localDateTime(new Date(LAST_RUN_AT))));
+  },
+);
+
+// HAL-C2 #2865: the same on a task of another machine of the cluster.
+step(
+  "the task {string} on the machine {string} ran on its schedule and its prompt still waits in its thread's queue",
+  (ctx: TasksWorld, title: string, label: string) => {
+    seed(ctx, task("task-sentry", title, "api"), linkMachine(ctx, label).id);
+    fakeTasks(ctx).logs.set("task-sentry", [
+      {
+        id: "last",
+        receivedAt: LAST_RUN_AT,
+        outcome: "accepted",
+        trigger: "scheduled",
+        detail: null,
+        status: "succeeded",
+        error: null,
+      },
+    ] as ScheduledTaskWebhookDelivery[]);
+  },
+);
+
+step(
+  "the user edits the task {string} on {string}",
+  async (ctx: TasksWorld, title: string, label: string) => {
+    await openTasks(ctx);
+    await chooseRow(ctx, "Machine");
+    expect(words(pageText(ctx))).toContain(`Machine ${label}`);
+    await chooseRow(ctx, title);
+    expect(sectionState(ctx).title).toBe(`scheduled tasks · ${title}`);
+  },
+);
+
+step("its next run on its schedule comes on {string}", async (ctx: TasksWorld, label: string) => {
+  expect(await recentRuns(ctx)).not.toContain("Skipped");
+  fakeTasks(ctx).logs.set("task-sentry", [
+    {
+      id: "skip",
+      receivedAt: SKIPPED_AT,
+      outcome: "busy",
+      detail: QUEUED,
+      status: null,
+      error: null,
+    },
+    ...(fakeTasks(ctx).logs.get("task-sentry") ?? []),
+  ] as ScheduledTaskWebhookDelivery[]);
+  // The machine's MC tells its watchers the tasks changed; nothing reopens the editor.
+  const environmentId = linkMachine(ctx, label).id;
+  mc(ctx).emitScheduledTasks([...stored(ctx, environmentId)], environmentId);
+});
+
+step(
+  /^only the tasks of "([^"]*)" are followed, until the user leaves the page$/,
+  async (ctx: TasksWorld, label: string) => {
+    const laptop = linkMachine(ctx, label).id;
+    expect(mc(ctx).scheduledTaskWatchers(laptop)).toBe(1);
+    expect(mc(ctx).scheduledTaskWatchers()).toBe(0);
+    await pressKey(ctx, "Esc");
+    await pressKey(ctx, "Esc");
+    expect(sectionState(ctx).id).not.toBe("scheduledTasks");
+    expect(mc(ctx).scheduledTaskWatchers(laptop)).toBe(0);
   },
 );
 

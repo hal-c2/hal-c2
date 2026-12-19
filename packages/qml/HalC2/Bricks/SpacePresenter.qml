@@ -97,6 +97,8 @@ Item {
             }
 
             MouseArea {
+                // Pointer shortcut: the Previous and Next buttons and the keys do the same.
+                Accessible.ignored: true
                 objectName: "spacePresenterTap"
                 anchors.fill: parent
                 onClicked: mouse => presenter.step(mouse.x < width / 3 ? -1 : 1)

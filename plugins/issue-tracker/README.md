@@ -20,11 +20,17 @@ plugin API: copy the folder into an MC's `plugins` folder to install it.
 
 - `plugin.json`: the name, description, the permissions it asks for and why,
   its settings (the four agents and their prompts among them) and what it adds
-  to the clients.
+  to the clients and flows (`contributes.flows`, `contributes.nodeTypes`).
+- `flows/triage.json`: the shipped **Triage opened issues** flow
+  (`plugin:issue-tracker:triage`), turned off by default. It wires
+  `trigger.github` (opened events) → `filter` (issues only) →
+  `issue-tracker.triage` → `filter` (has changes) → `proposal` →
+  `issue-tracker.apply`.
 - `mc/`: the MC part. `issue_tracker.ex` looks at GitHub, runs triage actions
   and implementing work as threads, applies proposals and publishes;
-  `triage.ex` holds what shape a report must have and what applying one asks
-  GitHub for, as plain functions.
+  `flow_nodes.ex` defines the `issue-tracker.triage` and `issue-tracker.apply`
+  flow nodes; `triage.ex` holds what shape a report must have and what applying
+  one asks GitHub for, as plain functions.
 - `ui/`: one QML file per part, each self-contained. `IssuesPage.qml` is the
   **Issues** tab (queue, issue, proposals) and `IssueTrackerSettings.qml`
   replaces the generated settings page.
@@ -44,6 +50,15 @@ Agents use two tools, offered only to threads this plugin started:
 four actions — prioritising, following up, summarising, implementing — has
 its own agent, model, the model's options, access and prompt in the settings,
 so a cheap model can triage while a stronger one writes the code.
+
+## Shipped flow and flow nodes
+
+When enabled, the plugin ships `Triage opened issues` turned off so existing
+manual triage on the **Issues** page is unchanged until you configure a
+repository on the GitHub trigger and turn the flow on. Its two flow nodes
+(`issue-tracker.triage` and `issue-tracker.apply`) are also available in the
+flow editor and reuse the plugin's structured report validation, per-operation
+apply persistence, and hidden comment retry markers.
 
 ## Tests
 

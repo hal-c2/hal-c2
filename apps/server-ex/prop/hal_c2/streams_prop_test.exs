@@ -664,8 +664,13 @@ defmodule HalC2.StreamsPropTest do
   def next_state(state, result, {:call, _, :shell_row, [id]}),
     do: put_in(state.shell[id], result)
 
-  def next_state(state, result, {:call, _, :stream_reply, [id, changes]}),
-    do: state |> append(id, changes) |> put_in([:shell, id], result)
+  # Each delta is a commit of its own, as the turn writer flushes them, so a watcher
+  # is told of each one.
+  def next_state(state, result, {:call, _, :stream_reply, [id, changes]}) do
+    changes
+    |> Enum.reduce(state, &append(&2, id, [&1]))
+    |> put_in([:shell, id], result)
+  end
 
   def next_state(state, _result, _call), do: state
 
