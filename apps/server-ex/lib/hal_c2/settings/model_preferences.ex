@@ -15,6 +15,7 @@ defmodule HalC2.Settings.ModelPreferences do
 
   @favorites "favorites"
   @preferences "providerModelPreferences"
+  @lists ~w(hiddenModels modelOrder)
 
   @typedoc "One change, as `parse/1` gives it."
   @type change ::
@@ -89,10 +90,12 @@ defmodule HalC2.Settings.ModelPreferences do
       )
   end
 
+  # A provider's list may be left out, but one that is there is a list of slugs: a `null`
+  # taken in here would be stored as the environment's.
   defp preferences?(%{} = map) do
     Enum.all?(map, fn
       {provider, %{} = entry} when is_binary(provider) ->
-        slugs?(entry["hiddenModels"] || []) and slugs?(entry["modelOrder"] || [])
+        Enum.all?(@lists, &(not Map.has_key?(entry, &1) or slugs?(entry[&1])))
 
       _ ->
         false
@@ -148,16 +151,25 @@ defmodule HalC2.Settings.ModelPreferences do
 
   defp same?(a, b), do: a["provider"] == b["provider"] and a["model"] == b["model"]
 
+  # Only favourites settings.json holds as objects: anything else heals away.
   defp favorites(settings) do
     case settings[@favorites] do
-      list when is_list(list) -> list
+      list when is_list(list) -> Enum.filter(list, &is_map/1)
       _ -> []
     end
   end
 
+  # A list settings.json holds that is not one (a hand edit, or a `null` an older MC took
+  # in) reads as empty, so the change heals it.
   defp update_provider(settings, provider, fun) do
     all = preferences(settings)
-    entry = Map.merge(%{"hiddenModels" => [], "modelOrder" => []}, all[provider] || %{})
+    kept = if is_map(all[provider]), do: all[provider], else: %{}
+
+    entry =
+      Enum.reduce(@lists, kept, fn key, entry ->
+        if is_list(entry[key]), do: entry, else: Map.put(entry, key, [])
+      end)
+
     Map.put(settings, @preferences, Map.put(all, provider, fun.(entry)))
   end
 
