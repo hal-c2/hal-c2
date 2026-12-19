@@ -354,7 +354,7 @@ Feature: Acting on a pull request
       | "acme/shop"         | the branch was already removed                            | is not offered to be deleted     |
       | "acme/shop"         | the branch has moved past the merge request's last commit | is kept and the user is told why |
 
-  @mc
+  @mc @tui
   Scenario: Asking people for a review
     When the user asks "hubot" and the team "acme/core" to review pull request 42
     Then both are listed as requested reviewers
@@ -398,19 +398,19 @@ Feature: Acting on a pull request
     Then "zed" is listed first, marked as requested
     And the user can take back the request
 
-  @mc
+  @mc @tui
   Scenario: Asking for a review without write access
     Given the user has only read access to "acme/shop"
     When the user asks "hubot" to review pull request 42
     Then the user is told "You need write access on this repository to ask for a review."
 
-  @mc
+  @mc @tui
   Scenario: Adding and removing labels
     Given pull request 42 has the label "bug"
     When the user adds "tax" and removes "bug"
     Then pull request 42 has only the label "tax"
 
-  @mc
+  @mc @tui
   Scenario: Changing labels without triage access
     Given the user has only read access to "acme/shop"
     When the user adds the label "tax" to pull request 42

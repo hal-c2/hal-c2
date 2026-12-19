@@ -2,6 +2,8 @@ import type {
   ProjectId,
   PullRequestAction,
   PullRequestDetail,
+  PullRequestLabelChangeInput,
+  PullRequestReviewerRequestInput,
   PullRequestListEntry,
   PullRequestMergeMethod,
   PullRequestUpdateMethod,
@@ -334,6 +336,137 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     );
   };
 
+  const refOf = (entry: PullRequestListEntry) => ({
+    projectId: entry.projectId,
+    host: entry.host,
+    repository: entry.repository,
+    number: entry.number,
+  });
+
+  /**
+   * One candidate per press, the menu read again and opened again after each so several are
+   * chosen in turn and the marks always show what the host holds. Escape leaves it. A refusal
+   * is shown as the host words it, and the menu is not reopened over it.
+   */
+  const reviewerMenu = (entry: PullRequestListEntry, index = 0, told?: string) => {
+    kit.status("Reading who may review…", "busy");
+    void kit.track(
+      client.reviewerCandidates(refOf(entry)).then(
+        ({ candidates, truncated }) => {
+          if (candidates.length === 0) {
+            kit.status("Nobody else has access to this repository.", "info");
+            return;
+          }
+          kit.status(
+            told ??
+              (truncated
+                ? "This repository has more people with access than are listed here. Ask for the rest on the host."
+                : `Reviewers of #${entry.number}: choose one to ask, or again to take the request back.`),
+            told ? "success" : "info",
+          );
+          kit.menu({
+            title: `#${entry.number} reviewers`,
+            searchable: true,
+            index,
+            options: candidates.map((candidate) => ({
+              label: `${candidate.isRequested ? "[x]" : "[ ]"} ${candidate.login}`,
+              description: [candidate.kind === "team" ? "team" : "", candidate.name ?? ""]
+                .filter(Boolean)
+                .join(" · "),
+              value: candidate.id,
+            })),
+            noMatchText: "Nobody with access matches that.",
+            onChoose: (value) => {
+              const at = candidates.findIndex((candidate) => candidate.id === value);
+              const candidate = candidates[at];
+              if (!candidate) return;
+              const requested = !candidate.isRequested;
+              kit.status("Asking the host…", "busy");
+              void kit.track(
+                client
+                  .requestReviewers({
+                    ...refOf(entry),
+                    reviewers: [{ id: candidate.id, kind: candidate.kind }],
+                    requested,
+                  } as PullRequestReviewerRequestInput)
+                  .then(
+                    () =>
+                      reviewerMenu(
+                        entry,
+                        at,
+                        `${requested ? "Asked" : "Took back the request to"} ${candidate.login} for #${entry.number}.`,
+                      ),
+                    (error: unknown) => kit.status(reasonText(error), "error"),
+                  ),
+              );
+            },
+          });
+        },
+        (error: unknown) =>
+          kit.status(`The people with access could not be read: ${reasonText(error)}`, "error"),
+      ),
+    );
+  };
+
+  /** The reviewer menu's twin for labels: unselecting a label that is on takes it off. */
+  const labelMenu = (entry: PullRequestListEntry, index = 0, told?: string) => {
+    kit.status("Reading the labels…", "busy");
+    void kit.track(
+      client.labelCandidates(refOf(entry)).then(
+        ({ candidates, truncated }) => {
+          if (candidates.length === 0) {
+            kit.status("This repository has no labels.", "info");
+            return;
+          }
+          kit.status(
+            told ??
+              (truncated
+                ? "This repository has more labels than are listed here. Apply the rest on the host."
+                : `Labels of #${entry.number}: choose one to put on, or again to take it off.`),
+            told ? "success" : "info",
+          );
+          kit.menu({
+            title: `#${entry.number} labels`,
+            searchable: true,
+            index,
+            options: candidates.map((candidate) => ({
+              label: `${candidate.isApplied ? "[x]" : "[ ]"} ${candidate.name}`,
+              description: candidate.description ?? "",
+              value: candidate.name,
+            })),
+            noMatchText: "No label matches that.",
+            onChoose: (value) => {
+              const at = candidates.findIndex((candidate) => candidate.name === value);
+              const candidate = candidates[at];
+              if (!candidate) return;
+              const applied = !candidate.isApplied;
+              kit.status("Asking the host…", "busy");
+              void kit.track(
+                client
+                  .setLabels({
+                    ...refOf(entry),
+                    labels: [candidate.name],
+                    applied,
+                  } as PullRequestLabelChangeInput)
+                  .then(
+                    () =>
+                      labelMenu(
+                        entry,
+                        at,
+                        `${applied ? "Put the label" : "Took the label"} ${candidate.name} ${applied ? "on" : "off"} #${entry.number}.`,
+                      ),
+                    (error: unknown) => kit.status(reasonText(error), "error"),
+                  ),
+              );
+            },
+          });
+        },
+        (error: unknown) =>
+          kit.status(`The labels could not be read: ${reasonText(error)}`, "error"),
+      ),
+    );
+  };
+
   /**
    * The actions the host and this viewer both allow, as menu entries for the state the
    * pull request is in now. Nothing is remembered: each open reads the pull request again,
@@ -382,6 +515,21 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     if (open && edits && !edits.allowed && can("allow-maintainer-edits")) {
       offer("allow-maintainer-edits", "Let maintainers edit this branch", edits.notice);
     }
+    // Whether the viewer may is the host's to say when asked: its refusal is shown as it words it.
+    if (open && detail.capabilities.reviewers?.request) {
+      options.push({
+        label: "Ask for reviewers…",
+        description: "Choose who is asked, or take a request back.",
+        value: "reviewers",
+      });
+    }
+    if (detail.capabilities.labels) {
+      options.push({
+        label: "Set labels…",
+        description: "Put labels on, or take them off.",
+        value: "labels",
+      });
+    }
     if (options.length === 0) {
       kit.status(`Nothing to do with #${entry.number} here.`, "info");
       return;
@@ -390,6 +538,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       title: `#${entry.number} ${detail.title}`,
       options,
       onChoose: (value) => {
+        if (value === "reviewers") return reviewerMenu(entry);
+        if (value === "labels") return labelMenu(entry);
         const action = value as PullRequestAction;
         // A host that names no method for an action it offers uses its own default.
         if (action === "merge" || action === "enable-auto-merge") {
