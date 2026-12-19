@@ -758,6 +758,63 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # --- advisor calls ----------------------------------------------------------------------------
+
+  step "a Claude turn whose executor consulted an advisor on another model", context do
+    advisor = %{
+      "type" => "advisor_message",
+      "model" => "claude-sonnet",
+      "input_tokens" => 3000,
+      "output_tokens" => 600
+    }
+
+    line =
+      claude_line("advised", now() - 60_000, input: 20, output: 70)
+      |> put_in(["message", "usage", "iterations"], [
+        %{"type" => "message", "input_tokens" => 20, "output_tokens" => 70},
+        advisor
+      ])
+
+    # Every content block of a message repeats its usage, iterations included.
+    tool_use = put_in(line, ["message", "content"], [%{"type" => "tool_use"}])
+    claude(context.usage_dirs.claude, "advised", [line, tool_use])
+    context
+  end
+
+  step "the advisor's tokens are counted and priced under the advisor's model", context do
+    assert_advisor_counted(context.usage)
+    context
+  end
+
+  step "the executor's request is counted once, as before", context do
+    # The Background's turn (500) and the advised executor's (70), each once.
+    assert %{"records" => 2, "totals" => %{"outputTokens" => 570}} =
+             bucket(context.usage, "claude", "claude-fable-5")
+
+    context
+  end
+
+  step "transcripts counted before this are read again to pick up their advisor calls",
+       context do
+    # The scan as an MC from before advisor calls saved it: the executor's records only.
+    ExUnit.Callbacks.stop_supervised!(HalC2.Usage)
+    cache = HalC2.Usage.cache_path()
+    saved = cache |> File.read!() |> :erlang.binary_to_term()
+
+    files =
+      Map.new(saved.files, fn {path, entry} ->
+        {path, %{entry | records: Enum.reject(entry.records, &(elem(&1, 1) == "claude-sonnet"))}}
+      end)
+
+    File.write!(cache, :erlang.term_to_binary(%{saved | version: 2, files: files}))
+    Mc.ensure(HalC2.Usage)
+    context = summary(context)
+
+    assert_advisor_counted(context.usage)
+    assert %{"records" => 2} = bucket(context.usage, "claude", "claude-fable-5")
+    context
+  end
+
   step "the user refreshed Usage and prices were fetched ten seconds ago", context do
     context = snapshot(context, @rates, 10_000)
     {{:ok, pricing}, context} = World.call(context, "server.refreshUsageRates")
@@ -1392,6 +1449,14 @@ defmodule HalC2.Steps.Providers.Usage do
   end
 
   # --- helpers ----------------------------------------------------------------------------------
+
+  defp assert_advisor_counted(usage) do
+    assert %{"records" => 1, "costSource" => "modelPriced", "costUsd" => cost} =
+             advisor = bucket(usage, "claude", "claude-sonnet")
+
+    assert %{"uncachedInputTokens" => 3000, "outputTokens" => 600} = advisor["totals"]
+    assert_in_delta cost, 3000 * 1.0e-6 + 600 * 2.0e-6, 1.0e-12
+  end
 
   defp summary(context, input \\ nil) do
     input = input || default_input()
