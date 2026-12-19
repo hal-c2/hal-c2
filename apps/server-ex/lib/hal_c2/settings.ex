@@ -379,8 +379,9 @@ defmodule HalC2.Settings do
 
   @doc """
   What makes `settings` unusable, as a `ServerSettingsError`, or `:ok`. The MC keeps
-  the document as clients write it, except for a provider variable no process could
-  be given: its name has to be one a shell accepts
+  the document as clients write it, except for an instance id it adds that breaks the
+  id rules (`HalC2.ProviderInstanceIds.invalid/1`) and a provider variable no process
+  could be given: its name has to be one a shell accepts
   (`ProviderInstanceEnvironmentVariableName`), and a provider instance's
   settings it changes have to fit the fields its driver's plugin declares in its
   manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
@@ -392,12 +393,13 @@ defmodule HalC2.Settings do
             Enum.sort(settings["providerInstances"] || %{}),
           %{"name" => name} when is_binary(name) <- variables,
           String.trim(name) != "",
-          not (name =~ ~r/^[a-zA-Z_][a-zA-Z0-9_]*$/) or String.length(name) > 128,
+          not (name =~ ~r/\A[a-zA-Z_][a-zA-Z0-9_]*\z/) or String.length(name) > 128,
           do: {id, name}
 
     case invalid do
       [] ->
-        with :ok <- validate_provider_settings(settings),
+        with :ok <- validate_instance_ids(settings),
+             :ok <- validate_provider_settings(settings),
              :ok <- validate_secret_providers(settings),
              :ok <- validate_allowed_hosts(settings),
              do: validate_temporary_files_folder(settings)
@@ -415,6 +417,31 @@ defmodule HalC2.Settings do
                "underscores, not starting with a digit."
          }}
     end
+  end
+
+  # An instance id a write adds has to be one an add would accept
+  # (`HalC2.ProviderInstanceIds.invalid/1`); one the MC already holds is the user's to
+  # fix, not held against other changes.
+  defp validate_instance_ids(settings) do
+    held = map(settings()["providerInstances"])
+
+    settings["providerInstances"]
+    |> map()
+    |> Map.keys()
+    |> Enum.sort()
+    |> Enum.find_value(:ok, fn id ->
+      message = not is_map_key(held, id) and HalC2.ProviderInstanceIds.invalid(id)
+
+      message &&
+        {:error,
+         %{
+           "_tag" => "ServerSettingsError",
+           "settingsPath" => path(),
+           "operation" => "normalize",
+           "providerInstanceId" => id,
+           "message" => message
+         }}
+    end)
   end
 
   # The secret providers a write adds or edits, and the references it adds
