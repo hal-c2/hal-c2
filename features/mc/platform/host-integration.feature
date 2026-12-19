@@ -830,7 +830,7 @@ Feature: The MC working with its host machine
       | ACP      | the session ends while a helper still holds its pipe |
       | Claude   | the user stops the session of the thread             |
       | Claude   | the user deletes the thread                          |
-      | Claude   | a model change restarts the agent                    |
+      | Claude   | a change that needs a new session restarts the agent |
       | Muse     | the agent is released after 30 minutes idle          |
 
     # Force stop has no MC orchestration command yet (orchestration/runs.feature force-stop

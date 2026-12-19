@@ -83,6 +83,17 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
   defp token(url),
     do: url |> String.replace_prefix("/api/assets/", "") |> String.split("/") |> hd()
 
+  # Serves a signed URL as the router does: its token, under the name it carries.
+  defp serve_url(url, headers \\ %{}) do
+    {token, name} =
+      case url |> String.replace_prefix("/api/assets/", "") |> String.split("/", parts: 2) do
+        [token, name] -> {token, URI.decode(name)}
+        [token] -> {token, nil}
+      end
+
+    HalC2.Attachments.serve(token, headers, name)
+  end
+
   # A file on the host, outside the MC's directories, whose files are never served.
   defp host_dir(context) do
     dir = Mc.Host.path(context, "/tmp/host-#{System.unique_integer([:positive])}")
@@ -444,7 +455,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     assert {"content-length", Integer.to_string(byte_size(body))} in headers
 
     assert {:ok, 200, _headers, {:stream, pid, ref}} =
-             HalC2.Attachments.serve(token(asset_url!(context)))
+             serve_url(asset_url!(context))
 
     send(pid, {ref, :start, self()})
     pieces = stream_pieces(pid, ref, [])
@@ -2058,7 +2069,7 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
         headers = if range == "asking for bytes 2-5", do: %{"range" => "bytes=2-5"}, else: %{}
 
         {:ok, status, resp_headers, {:stream, pid, ref}} =
-          HalC2.Attachments.serve(token(url), headers)
+          serve_url(url, headers)
 
         File.rm!(context.swap_video)
         File.ln_s!(context.swap_secret, context.swap_video)
