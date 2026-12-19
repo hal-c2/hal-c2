@@ -9,13 +9,14 @@ import {
   chooseRow,
   connected,
   fillField,
+  linkMachine,
   mc,
   pageText,
   selectRow,
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { pressKey, settle } from "../world.ts";
+import { pressKey, settle, type World } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 
 interface FlowsWorld extends SettingsWorld {
@@ -885,4 +886,100 @@ step(
 step("the user picks the selected choice", async (ctx: FlowsWorld) => {
   await pressKey(ctx, "Enter");
   await settle(ctx);
+});
+
+// --- Flows across a cluster (flows/cluster.feature) ------------------------------------------
+
+/** The machine's environment, as the scenario's cluster lists it. */
+const machineId = (ctx: FlowsWorld, label: string) => {
+  const link = ctx.settingsFixture?.links.find((known) => known.label === label);
+  expect(link, `no machine "${label}" in the cluster`).toBeDefined();
+  return link!.id;
+};
+
+/** Take a machine off or back: the MC drops or serves its streams, and says the cluster changed. */
+async function setOnline(ctx: FlowsWorld, label: string, online: boolean): Promise<void> {
+  const id = machineId(ctx, label);
+  if (online) flows(ctx).comeBack(id);
+  else flows(ctx).goOffline(id);
+  linkMachine(ctx, label, online);
+  (ctx as World).fake!.emitCluster();
+  await settle(ctx);
+}
+
+async function showList(ctx: FlowsWorld): Promise<void> {
+  await settle(ctx);
+  if (sectionState(ctx).title !== "Flows") await runPaletteCommand(ctx, "Open flows");
+  expect(sectionState(ctx).title).toBe("Flows");
+}
+
+step("the machine {string} is in this machine's cluster", (ctx: FlowsWorld, label: string) => {
+  ctx.flows ??= fakeFlows(mc(ctx));
+  linkMachine(ctx, label);
+});
+
+step("the flow {string} on {string}", (ctx: FlowsWorld, name: string, label: string) => {
+  flows(ctx).add(name, {}, machineId(ctx, label));
+});
+
+step("the user opens the Flows section", async (ctx: FlowsWorld) => {
+  await connected(ctx);
+  await runPaletteCommand(ctx, "Open flows");
+  await settle(ctx);
+});
+
+step(
+  /^the flow "([^"]+)" is listed on "([^"]+)"(?: as (available|unavailable))?$/,
+  async (ctx: FlowsWorld, name: string, label: string, availability?: string) => {
+    await showList(ctx);
+    const row = lines(ctx).find((line) => line.startsWith(`${name} `));
+    expect(row, `the list has no flow "${name}":\n${pageText(ctx)}`).toBeDefined();
+    expect(row).toContain(label);
+    if (availability === "unavailable") expect(row).toContain("unavailable");
+    if (availability === "available") expect(row).not.toContain("unavailable");
+    expect(flows(ctx).named(name).environmentId).toBe(machineId(ctx, label));
+  },
+);
+
+step(
+  "the user renames the flow {string} to {string}",
+  async (ctx: FlowsWorld, name: string, next: string) => {
+    await showList(ctx);
+    await chooseRow(ctx, name);
+    expect(sectionState(ctx).title).toBe(name);
+    await chooseRow(ctx, "Name");
+    await fillField(ctx, next);
+  },
+);
+
+step("the machine {string} was asked to rename the flow", (ctx: FlowsWorld, label: string) => {
+  const asked = mc(ctx).callsTo("flow.rename");
+  expect(asked.map((call) => call.environmentId)).toContain(machineId(ctx, label));
+});
+
+step("this machine was not asked to rename it", (ctx: FlowsWorld) => {
+  const asked = mc(ctx).callsTo("flow.rename");
+  expect(asked.filter((call) => call.environmentId === undefined)).toEqual([]);
+});
+
+step(
+  "the user creates a flow {string} on {string}",
+  async (ctx: FlowsWorld, name: string, label: string) => {
+    await showList(ctx);
+    await chooseRow(ctx, "New flow on…");
+    await chooseRow(ctx, label);
+    await fillField(ctx, name);
+    expect(lastCall(ctx, "flow.create")).toMatchObject({ name });
+    expect(mc(ctx).callsTo("flow.create").at(-1)!.environmentId).toBe(machineId(ctx, label));
+  },
+);
+
+step("the machine {string} goes offline", async (ctx: FlowsWorld, label: string) => {
+  await setOnline(ctx, label, false);
+});
+
+step("the machine {string} comes back", async (ctx: FlowsWorld, label: string) => {
+  await setOnline(ctx, label, true);
+  // Followed again once it is back.
+  expect(flows(ctx).followers(machineId(ctx, label), "flows")).toBe(1);
 });
