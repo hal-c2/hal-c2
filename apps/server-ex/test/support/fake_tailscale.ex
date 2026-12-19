@@ -21,20 +21,45 @@ defmodule HalC2.Test.FakeTailscale do
   only when the call is gone, so its exit status is the receipt that nothing is left
   running. One call per watch: a second would wait for a reader that has gone.
   """
-  def hung(dir) do
+  def hung(dir, hang_on \\ :all) do
     fifo = Path.join(dir, "alive")
     script = Path.join(dir, "tailscale")
     {_, 0} = System.cmd("mkfifo", [fifo])
 
     # `exec` keeps one process, and an ignored signal stays ignored across it.
-    File.write!(script, """
-    #!/bin/sh
-    dir=$(dirname "$0")
+    hang = """
     echo $$ >>"$dir/pids"
     exec 3>"$dir/alive"
     trap '' TERM
     exec sleep 600
-    """)
+    """
+
+    body =
+      case hang_on do
+        :all ->
+          hang
+
+        # Only `serve status` hangs; `status` names this machine, and any other call
+        # (`serve --bg`) is written to `dir/other` and succeeds.
+        :serve_status ->
+          """
+          case "$*" in
+            "serve status --json")
+          #{hang}
+              ;;
+            "status --json")
+              echo '{"Self":{"DNSName":"box.tail.ts.net."}}'
+              exit 0
+              ;;
+            *)
+              echo "$*" >>"$dir/other"
+              exit 0
+              ;;
+          esac
+          """
+      end
+
+    File.write!(script, "#!/bin/sh\ndir=$(dirname \"$0\")\n" <> body)
 
     File.chmod!(script, 0o755)
 
@@ -64,6 +89,14 @@ defmodule HalC2.Test.FakeTailscale do
         ExUnit.Assertions.flunk(
           "a Tailscale call is still running #{bound} ms on, or never started: #{inspect(calls(watch))}"
         )
+    end
+  end
+
+  @doc "The arguments of the calls to `hung(dir, :serve_status)` that did not hang."
+  def other_calls(%{dir: dir}) do
+    case File.read(Path.join(dir, "other")) do
+      {:ok, text} -> String.split(text, "\n", trim: true)
+      {:error, _} -> []
     end
   end
 

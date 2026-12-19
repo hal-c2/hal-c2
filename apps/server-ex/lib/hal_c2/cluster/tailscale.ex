@@ -21,6 +21,10 @@ defmodule HalC2.Cluster.Tailscale do
         Logger.warning("The Tailscale check timed out: `tailscale status` did not answer in time")
         []
 
+      {:error, :too_large} ->
+        Logger.warning("The output of `tailscale status` was too large to read")
+        []
+
       :error ->
         []
     end
