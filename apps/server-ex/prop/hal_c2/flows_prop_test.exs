@@ -2695,6 +2695,7 @@ defmodule HalC2.FlowsPropTest do
 
     if appends? do
       [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+      :ok = await_run_handled(live)
       [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
       [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
       tasks = Process.whereis(HalC2.Flows.Tasks)
@@ -2733,6 +2734,39 @@ defmodule HalC2.FlowsPropTest do
       {:ok, _} = Flows.set_enabled(flow_id, true)
       :ok = Flows.turn_event(event, armed: others)
       []
+    end
+  end
+
+  # Waits until `live` has handled the end of the run it has going, if any. A run's
+  # status commits before its task answers the Live, so the run looks settled while
+  # the Live has yet to take its answer and read the flow again (`idle/1`); a step
+  # that holds the index for the next delivery's read would answer that read
+  # instead (hal-c2/hal-c2#3016).
+  defp await_run_handled(live) do
+    :erlang.trace(live, true, [:receive])
+
+    try do
+      case :sys.get_state(live) do
+        %{running: %{ref: ref}} ->
+          receive do
+            {:trace, ^live, :receive, {^ref, {_, _}}} -> :ok
+            {:trace, ^live, :receive, {:DOWN, ^ref, :process, _, _}} -> :ok
+          after
+            10_000 -> flunk("the Live's run never ended")
+          end
+
+          # Handled once the Live answers a call queued behind that end.
+          _ = :sys.get_state(live)
+          :erlang.trace(live, false, [:receive])
+          flush_traces(live)
+          await_run_handled(live)
+
+        _ ->
+          :ok
+      end
+    after
+      :erlang.trace(live, false, [:receive])
+      flush_traces(live)
     end
   end
 
@@ -2839,7 +2873,8 @@ defmodule HalC2.FlowsPropTest do
             model
           end
 
-        expected_count = MapSet.size(model.seen[flow.tag])
+        # Each run it heard, and each it refused (`:off_turn`), which left a record.
+        expected_count = MapSet.size(model.seen[flow.tag]) + model.refused[flow.tag]
         settled? = await_flow_runs_settled(flow.id, expected_count)
 
         more =
