@@ -792,6 +792,68 @@ defmodule HalC2.Flows.LiveTest do
     assert {:ok, _} = Task.await(third, @wait)
   end
 
+  # Regression (PR #3026 review): a tool call refused as `:rearmed` looked its name up
+  # again anywhere, so another flow offering the same name took its arguments. The
+  # retry stays with the flow the call matched.
+  test "a tool call refused as re-armed never reaches another flow offering its name" do
+    [{first, first_tool}, {other, _}] =
+      for name <- ["One", "Two"] do
+        {:ok, %{"id" => flow_id}} = Flows.create(name)
+        tool = node(flow_id, "trigger.mcpTool", 0)
+        hold = node(flow_id, "test.hold", 300)
+
+        {:ok, _} =
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => tool,
+            "config" => %{"name" => "digest"}
+          })
+
+        wire(flow_id, tool, "arguments", hold, "value")
+        {:ok, _} = Flows.set_enabled(flow_id, true)
+        {flow_id, tool}
+      end
+      |> Enum.sort()
+
+    live = live(first)
+    1 = :erlang.trace(live, true, [:receive])
+    :ok = :sys.suspend(live)
+
+    try do
+      # Matched to the first flow's `digest`, then its rename commits.
+      call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+
+      rename =
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => first,
+            "nodeId" => first_tool,
+            "config" => %{"name" => "summarize"}
+          })
+        end)
+
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :ok = :sys.resume(live)
+
+      assert Task.await(call, @wait) == nil
+      assert {:ok, _} = Task.await(rename, @wait)
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    refute_received {:flow_held, _, _}
+    assert runs(first) == []
+    assert runs(other) == []
+
+    # A fresh call by that name now reaches the other flow.
+    call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+    assert_receive {:flow_held, run_id, pid}, @wait
+    send(pid, :let_go)
+    assert {:ok, _} = Task.await(call, @wait)
+    assert run(other, run_id)
+  end
+
   # Regression: a Live upgraded from before diffed trigger registrations has no
   # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`;
   # one from before activations holds its turn and page triggers without them.

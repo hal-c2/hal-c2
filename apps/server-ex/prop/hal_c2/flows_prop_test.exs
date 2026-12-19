@@ -80,6 +80,12 @@ defmodule HalC2.FlowsPropTest do
   stopped first, and then it ends with the run's reason and nothing around it goes on
   (hal-c2/hal-c2#2885).
 
+  Beside it, an agent's tools on two flows, called, renamed and let go in any order: a
+  call reaches the first flow by id offering its name, or answers nothing when none
+  does; it runs at once on a flow with nothing going and otherwise waits behind what is;
+  and a call that waited runs only while its flow's tool still has the name it was
+  called by, failing without running anything once it was renamed.
+
   The tenth and eleventh are the turn and page triggers (`HalC2.Flows.Nodes.Turn` and
   `HalC2.Flows.Nodes.Page`), over random streams of events and restarts of the flows'
   processes: project/status and space/page/event filters match an independent model,
@@ -2121,6 +2127,225 @@ defmodule HalC2.FlowsPropTest do
           do: {:too_soon, run, t - prev}
 
     over ++ soon
+  end
+
+  # --- an agent's tools under renames -------------------------------------------------
+
+  @tools ~w(digest summarize)
+
+  property "an agent's tool call runs on the flow it matched, as the tool it was called",
+    numtests: HalC2.Prop.numtests(30) do
+    forall {names, steps} <-
+             {{oneof(@tools), oneof(@tools)},
+              resize(
+                14,
+                list(
+                  frequency([
+                    {4, {:call, oneof(@tools)}},
+                    {2, {:rename, oneof([0, 1]), oneof(@tools)}},
+                    {3, {:let_go, oneof([0, 1])}}
+                  ])
+                )
+              )} do
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
+        HalC2.Prop.put_env(:flow_test_hold, self())
+
+        try do
+          model = %{flows: tool_flows(names), running: %{}, queue: %{0 => [], 1 => []}}
+
+          {model, failures} =
+            Enum.reduce(steps, {model, []}, fn step, {model, failures} ->
+              {model, broke} = tool_step(step, model)
+              {model, failures ++ Enum.map(broke, &{step, &1})}
+            end)
+
+          # Every call answers once what it waits behind is let go.
+          {_model, broke} =
+            Enum.reduce([0, 1], {model, []}, fn i, {model, broke} ->
+              {model, more} = tool_drain(model, i)
+              {model, broke ++ more}
+            end)
+
+          stray =
+            receive do
+              {:flow_held, run_id, _pid} -> [{:stray_run, run_id}]
+            after
+              0 -> []
+            end
+
+          failures = failures ++ Enum.map(broke ++ stray, &{:drain, &1})
+
+          (failures == [])
+          |> when_fail(IO.inspect(%{names: names, steps: steps, failures: failures}))
+          |> aggregate(Enum.map(steps, &elem(&1, 0)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # Two flows that are on, each an agent's tool named as `names` says feeding a step
+  # that holds until let go; in the order a call looks them up (by id).
+  defp tool_flows({first, second}) do
+    for name <- [first, second] do
+      {:ok, %{"id" => flow_id}} = Flows.create("Tool #{name}")
+
+      [tool, hold] =
+        for {type, y} <- [{"trigger.mcpTool", 0}, {"test.hold", 100}] do
+          {:ok, node} =
+            Flows.add_node(%{
+              "flowId" => flow_id,
+              "type" => type,
+              "position" => %{"x" => 0, "y" => y}
+            })
+
+          node["id"]
+        end
+
+      {:ok, _} =
+        Flows.update_node(%{"flowId" => flow_id, "nodeId" => tool, "config" => %{"name" => name}})
+
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => tool, "port" => "arguments"},
+          "to" => %{"nodeId" => hold, "port" => "value"}
+        })
+
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+      %{id: flow_id, tool: tool, name: name}
+    end
+    |> Enum.sort_by(& &1.id)
+  end
+
+  # One step against the flows: the model after it, and what broke while it ran. A call
+  # reaches the first flow offering its name, runs at once on a flow with nothing going,
+  # and otherwise waits behind what is.
+  defp tool_step({:call, name}, model) do
+    target = Enum.find_index(model.flows, &(&1.name == name))
+    lives = for flow <- model.flows, pid = live(flow.id), do: {pid, flow}
+    for {pid, _} <- lives, do: :erlang.trace(pid, true, [:receive])
+    task = Task.async(fn -> Flows.call_tool(name, %{}) end)
+
+    try do
+      case target do
+        nil ->
+          case Task.yield(task, @wait) do
+            {:ok, nil} -> {model, []}
+            other -> {model, [{:unoffered_answered, other}]}
+          end
+
+        i ->
+          receive do
+            {:trace, pid, :receive, {:"$gen_call", _, {:fire, _, true}}} ->
+              {_, flow} = List.keyfind(lives, pid, 0)
+              # Handled once the Live answers a call behind it.
+              _ = :sys.get_state(pid)
+
+              cond do
+                flow.id != Enum.at(model.flows, i).id ->
+                  {model, [{:wrong_flow, flow.id}]}
+
+                Map.has_key?(model.running, i) ->
+                  {update_in(model.queue[i], &(&1 ++ [{task, name}])), []}
+
+                true ->
+                  tool_started(model, i, task, name)
+              end
+          after
+            @wait -> {model, [:never_fired]}
+          end
+      end
+    after
+      for {pid, _} <- lives, do: :erlang.trace(pid, false, [:receive])
+      for {pid, _} <- lives, do: flush_traces(pid)
+    end
+  end
+
+  defp tool_step({:rename, i, name}, model) do
+    flow = Enum.at(model.flows, i)
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow.id,
+        "nodeId" => flow.tool,
+        "config" => %{"name" => name}
+      })
+
+    {%{model | flows: List.replace_at(model.flows, i, %{flow | name: name})}, []}
+  end
+
+  defp tool_step({:let_go, i}, model) do
+    case model.running[i] do
+      nil -> {model, []}
+      going -> tool_finish(model, i, going)
+    end
+  end
+
+  # Lets the run going on flow `i` finish, and starts what waits behind it.
+  defp tool_finish(model, i, {task, pid}) do
+    send(pid, :let_go)
+
+    broke =
+      case Task.yield(task, @wait) do
+        {:ok, {:ok, _}} -> []
+        other -> [{:held_call_answered, other}]
+      end
+
+    {model, more} = tool_next(%{model | running: Map.delete(model.running, i)}, i)
+    {model, broke ++ more}
+  end
+
+  # The next call waiting on flow `i` runs when its flow's tool still has the name it
+  # was called by, and fails without running anything otherwise.
+  defp tool_next(model, i) do
+    case model.queue[i] do
+      [] ->
+        {model, []}
+
+      [{task, called} | rest] ->
+        model = put_in(model.queue[i], rest)
+
+        if Enum.at(model.flows, i).name == called do
+          tool_started(model, i, task, called)
+        else
+          case Task.yield(task, @wait) do
+            {:ok, {:error, "flow_failed", "The tool it was called as changed before it ran."}} ->
+              tool_next(model, i)
+
+            other ->
+              {model, [{:renamed_ran, called, other}]}
+          end
+        end
+    end
+  end
+
+  defp tool_started(model, i, task, _name) do
+    flow = Enum.at(model.flows, i)
+
+    receive do
+      {:flow_held, run_id, pid} ->
+        runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+        broke = if Map.has_key?(runs, run_id), do: [], else: [{:held_elsewhere, run_id}]
+        {put_in(model.running[i], {task, pid}), broke}
+    after
+      @wait -> {model, [{:never_ran, flow.id}]}
+    end
+  end
+
+  defp tool_drain(model, i) do
+    case model.running[i] do
+      nil ->
+        {model, []}
+
+      going ->
+        {model, broke} = tool_finish(model, i, going)
+        {model, more} = tool_drain(model, i)
+        {model, broke ++ more}
+    end
   end
 
   defmodule AgentEffectsStub do

@@ -1500,22 +1500,30 @@ defmodule HalC2.Flows do
   Runs the flow that offers the tool `name` with `arguments` and answers what its
   tool answer took, or nil when no flow that is on offers it.
   """
-  def call_tool(name, arguments, tries \\ @tool_tries) do
-    case find_tool(name) do
+  def call_tool(name, arguments, tries \\ @tool_tries),
+    do: call_tool_on(name, arguments, tries, nil)
+
+  # A call refused as `:rearmed` looks its name up again on the flow it matched
+  # (`flow`) alone: another flow offering the same name never takes its arguments.
+  defp call_tool_on(name, arguments, tries, flow) do
+    case find_tool(name, flow) do
       nil ->
         nil
 
       {flow_id, _node_id, _config} = registration ->
         case Live.call(flow_id, tool_trigger(registration, name, arguments)) do
-          {:error, :rearmed} when tries > 1 -> call_tool(name, arguments, tries - 1)
+          {:error, :rearmed} when tries > 1 -> call_tool_on(name, arguments, tries - 1, flow_id)
           answer -> format_tool_answer(answer)
         end
     end
   end
 
   @doc false
-  def begin_call_tool(name, arguments, tries \\ @tool_tries) do
-    case find_tool(name) do
+  def begin_call_tool(name, arguments, tries \\ @tool_tries),
+    do: begin_call_tool_on(name, arguments, tries, nil)
+
+  defp begin_call_tool_on(name, arguments, tries, flow) do
+    case find_tool(name, flow) do
       nil ->
         nil
 
@@ -1529,7 +1537,7 @@ defmodule HalC2.Flows do
             {:receive, @flow_call_tags, :infinity, %{ref: ref, mon: mon}}
 
           {:error, :rearmed} when tries > 1 ->
-            begin_call_tool(name, arguments, tries - 1)
+            begin_call_tool_on(name, arguments, tries - 1, flow_id)
 
           {:error, _} = err ->
             {:done, format_tool_answer(err)}
@@ -1556,15 +1564,19 @@ defmodule HalC2.Flows do
   def step_call_tool(%{ref: _, mon: _} = state, {:message, _other}),
     do: {:receive, @flow_call_tags, :infinity, state}
 
-  # The registration that offers the tool `name`, `{flowId, nodeId, config}`, or nil.
-  defp find_tool(name),
-    do:
-      Enum.find(offered(), fn {_, _, config} -> HalC2.Flows.Nodes.McpTool.name(config) == name end)
+  # The registration that offers the tool `name`, `{flowId, nodeId, config}`, or nil;
+  # with `flow`, only when that flow's is the one offered.
+  defp find_tool(name, flow) do
+    Enum.find(offered(), fn {flow_id, _, config} ->
+      HalC2.Flows.Nodes.McpTool.name(config) == name and flow in [nil, flow_id]
+    end)
+  end
 
   # A call carries the registration it matched (`:mcp`): one its flow's Live has since
   # armed again without, as a tool renamed while the Live rebuilt, is refused as
-  # `:rearmed`, and the call looks its name up again, so it reaches the tool now
-  # offered by that name or none.
+  # `:rearmed`, and the call looks its name up again on that flow, so it reaches the
+  # tool that flow now offers by that name or none. One its Live queued behind another
+  # run is held to that registration until it starts (`HalC2.Flows.Run.execute/5`).
   defp tool_trigger({_flow_id, node_id, _config} = registration, name, arguments) do
     %{
       node_id: node_id,
