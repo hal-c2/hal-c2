@@ -676,7 +676,12 @@ defmodule HalC2.Space.Files do
     {:noreply, state}
   end
 
+  # An open sent before an in-place upgrade (OTP release_handler), still queued when
+  # this server resumes on the new code, names no author: the file's, as it was.
   @impl true
+  def handle_call({:open, project_id, relative}, from, state),
+    do: handle_call({:open, project_id, relative, nil}, from, state)
+
   def handle_call({:open, project_id, relative, author}, _from, state) do
     case opened(state, project_id, relative, author) do
       {:ok, %{"spaceId" => s, "page" => page}} = reply ->
