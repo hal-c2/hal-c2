@@ -632,7 +632,17 @@ defmodule HalC2.Mcp.Tools.Threads do
     Map.merge(strategy, %{"baseRef" => base, "startFromOrigin" => from_origin})
   end
 
-  defp worktree_strategy(_project, strategy), do: strategy || %{"type" => "root"}
+  # A launch in the project folder records the branch checked out there, unless it names one.
+  defp worktree_strategy(project, strategy) when strategy in [nil, %{}],
+    do: worktree_strategy(project, %{"type" => "root"})
+
+  defp worktree_strategy(project, %{"type" => "root"} = strategy) do
+    if strategy["branch"] in [nil, ""],
+      do: Map.put(strategy, "branch", HalC2.Git.current_branch(project["workspaceRoot"])),
+      else: strategy
+  end
+
+  defp worktree_strategy(_project, strategy), do: strategy
 
   # The branch the project's remote names as its default, else main or master, else
   # the branch its checkout is on.

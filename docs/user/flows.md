@@ -14,6 +14,13 @@ Open **Flows** from the sidebar, run **Open flows** from the command palette, or
 `Ctrl+Alt+N` (`Cmd+Alt+N` on a Mac). The page lists every flow on the environment; pick one to
 open it in the editor, or make a new one.
 
+When your MCs form a cluster, the page lists the flows of every machine in it, each under the
+name of the machine it lives on, and whatever you do to a flow happens on that machine. A new
+flow is made on this machine unless you pick another when you name it. While a machine is
+offline its flows stay listed but greyed out, and come back when it does. The phone's Flows
+screen works the same way; the terminal client still shows only the flows of the MC it is
+paired with.
+
 ### Editing
 
 - **Add a node** with `Shift+A`, the **+** button above the canvas, or a right-click on an empty part of the

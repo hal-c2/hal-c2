@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Outcome, text};
 use crate::steps::fake_files::fake_files;
-use crate::steps::stream::{Change, FakeStreams, deliver, iso, now};
+use crate::steps::stream::{Change, FakeStreams, deliver, iso, now, shape_key};
 
 pub const INDEX: &str = "spaces";
 pub const SUMMARY_TITLE: &str = "Release plan";
@@ -226,7 +226,8 @@ pub fn put(mc: &mut FakeMc, stream: &str, kind: &str, id: &str, patch: Value) {
         seq
     };
     for follower in mc.subscribers("stream") {
-        if text(&mc.shape_of(follower)["stream"]) != stream {
+        let shape = mc.shape_of(follower);
+        if shape_key(mc, &shape) != stream {
             continue;
         }
         deliver(

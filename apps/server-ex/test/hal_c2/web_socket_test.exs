@@ -498,6 +498,42 @@ defmodule HalC2.Web.SocketTest do
     assert for(["turn-item", id, _] <- rows, do: id) == ~w(item-1 item-2 item-3 item-4)
   end
 
+  # Members name their own streams: every one has a `flows`, and a client showing the
+  # cluster's flows follows it on each over one socket. Each subscription hears its own
+  # member's, and ending one leaves the other.
+  test "the same stream id followed on two members is two subscriptions" do
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    other = :"other-member@127.0.0.1"
+    here = {node(), make_ref()}
+    there = {other, make_ref()}
+
+    state = %{
+      state
+      | subs: %{2 => {:stream, node(), "flows"}, 3 => {:stream, other, "flows"}},
+        by_stream: %{{node(), "flows"} => {2, here}, {other, "flows"} => {3, there}},
+        buffers: %{
+          2 => %{events: [], bytes: 0, replay: true},
+          3 => %{events: [], bytes: 0, replay: true}
+        }
+    }
+
+    live = fn tag, state ->
+      {:push, [{:text, frame}], state} =
+        HalC2.Web.Socket.handle_info({:hal_c2_stream, {"flows", tag}, {:live, 1, "h"}}, state)
+
+      {frame |> IO.iodata_to_binary() |> JSON.decode!(), state}
+    end
+
+    assert {%{"t" => "live", "id" => 3}, state} = live.(there, state)
+    assert {%{"t" => "live", "id" => 2}, state} = live.(here, state)
+
+    {:ok, state} =
+      HalC2.Web.Socket.handle_in({~s({"t":"unsub","id":2}), [opcode: :text]}, state)
+
+    assert state.by_stream == %{{other, "flows"} => {3, there}}
+    assert {%{"t" => "live", "id" => 3}, _} = live.(there, state)
+  end
+
   # A page can only answer a `more` sent once live: while a subscription is still
   # replaying what it starts from, a page is the one before it's and is dropped.
   test "a page arriving before live is dropped, and one after it is sent" do
@@ -507,7 +543,7 @@ defmodule HalC2.Web.SocketTest do
     state = %{
       state
       | subs: %{2 => {:stream, node(), "th-x"}},
-        by_stream: %{"th-x" => {2, tag}},
+        by_stream: %{{node(), "th-x"} => {2, tag}},
         buffers: %{2 => %{events: [], bytes: 0, replay: true}}
     }
 
@@ -538,7 +574,7 @@ defmodule HalC2.Web.SocketTest do
     state = %{
       state
       | subs: %{2 => {:stream, node(), "th-x"}},
-        by_stream: %{"th-x" => {2, tag}},
+        by_stream: %{{node(), "th-x"} => {2, tag}},
         monitors: %{make_ref() => {2, self()}},
         buffers: %{2 => %{events: [], bytes: 0, replay: true}}
     }

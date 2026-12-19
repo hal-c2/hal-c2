@@ -1,6 +1,8 @@
 // The MC's flows, faked: the `flows` and `flow:<id>` streams and the `flow.*`
 // methods as the MC answers them, plus drawing a flow as text. A change sends
-// its watchers a fresh snapshot.
+// its watchers a fresh snapshot. Each machine of the cluster ("" is this one)
+// keeps its own flows, and one that goes offline drops its streams as the MC
+// does and refuses what it is asked.
 import type { EntityStreamFrame, StreamEntity } from "@hal-c2/client-runtime/state/stream-entities";
 import {
   type Flow,
@@ -23,6 +25,8 @@ import type { FakeSettingsMc } from "./fakeSettingsMc.ts";
 type Row = readonly [string, string, StreamEntity];
 
 export interface FakeFlow {
+  /** The machine that keeps it; "" is the MC the terminal is connected to. */
+  readonly environmentId: string;
   flow: Flow;
   nodes: FlowNode[];
   edges: FlowEdge[];
@@ -120,7 +124,8 @@ export interface FakeFlows {
   readonly flows: Map<string, FakeFlow>;
   /** The flow named `name`; throws when there is none. */
   readonly named: (name: string) => FakeFlow;
-  readonly add: (name: string, patch?: Partial<Flow>) => FakeFlow;
+  /** A new flow on a machine ("" or nothing: this one). */
+  readonly add: (name: string, patch?: Partial<Flow>, environmentId?: string) => FakeFlow;
   /** Say what a node needs; the flow is held until it is granted, as the MC holds it. */
   readonly need: (flow: FakeFlow, need: FlowGrantNeed) => void;
   readonly addNode: (flow: FakeFlow, typeLabel: string, label?: string) => FlowNodeId;
@@ -131,9 +136,18 @@ export interface FakeFlows {
   readonly changed: () => void;
   /** Refuse new connections, with this reason. */
   refuseEdges: string | null;
+  /** The machine goes offline: its streams end as the MC's do, and it is asked nothing. */
+  readonly goOffline: (environmentId: string) => void;
+  /** The machine is reachable again; nothing follows it until asked. */
+  readonly comeBack: (environmentId: string) => void;
+  /** How many follow a machine's stream right now. */
+  readonly followers: (environmentId: string, stream: string) => number;
   /** Keep a stream's first snapshot from its next followers until the returned call. */
   readonly holdStream: (stream: string) => () => void;
 }
+
+/** What the MC answers about a member it lost. */
+export const UNREACHABLE = "MC unavailable: noconnection";
 
 /** The MC's refusal, as the client receives it. */
 const refuse = (detail: Record<string, unknown>) =>
@@ -141,20 +155,32 @@ const refuse = (detail: Record<string, unknown>) =>
 
 export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   const flows = new Map<string, FakeFlow>();
-  const watchers = new Map<string, Set<(frame: EntityStreamFrame) => void>>();
+  interface Watcher {
+    readonly onFrame: (frame: EntityStreamFrame) => void;
+    readonly onError?: ((message: string) => void) | undefined;
+  }
+  /** Followers by machine and stream. */
+  const watchers = new Map<string, Set<Watcher>>();
+  const keyOf = (environmentId: string, stream: string) => `${environmentId}\u0000${stream}`;
+  const offline = new Set<string>();
   const heldStreams = new Map<string, Array<() => void>>();
   let next = 0;
   let offset = 0;
 
-  const rows = (stream: string): Row[] => {
+  const rows = (key: string): Row[] => {
+    const [environmentId, stream] = key.split("\u0000") as [string, string];
     const row = <T extends { readonly id: string }>(kind: string, entity: T): Row => [
       kind,
       entity.id,
       entity as unknown as StreamEntity,
     ];
-    if (stream === "flows") return [...flows.values()].map((each) => row("flow", each.flow));
+    if (stream === "flows") {
+      return [...flows.values()]
+        .filter((each) => each.environmentId === environmentId)
+        .map((each) => row("flow", each.flow));
+    }
     const held = flows.get(stream.replace(/^flow:/, ""));
-    return held
+    return held?.environmentId === environmentId
       ? [
           ...held.nodes.map((node) => row("flowNode", node)),
           ...held.edges.map((edge) => row("flowEdge", edge)),
@@ -163,41 +189,48 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
         ]
       : [];
   };
-  const snapshot = (stream: string): EntityStreamFrame => ({
+  const snapshot = (key: string): EntityStreamFrame => ({
     type: "snapshot",
     part: 0,
     done: true,
     offset: ++offset,
-    rows: rows(stream),
+    rows: rows(key),
   });
   const changed = () => {
-    for (const [stream, followers] of watchers) {
-      for (const send of followers) send(snapshot(stream));
+    for (const [key, followers] of watchers) {
+      for (const watcher of followers) watcher.onFrame(snapshot(key));
     }
   };
-  server.streams = (stream, onFrame) => {
-    const followers = watchers.get(stream) ?? new Set();
-    watchers.set(stream, followers);
+  server.streams = (stream, onFrame, onError, environmentId) => {
+    const key = keyOf(environmentId ?? "", stream);
+    if (offline.has(environmentId ?? "")) {
+      onError?.(UNREACHABLE);
+      return () => {};
+    }
+    const followers = watchers.get(key) ?? new Set();
+    watchers.set(key, followers);
+    const watcher: Watcher = { onFrame, onError };
     let stopped = false;
     const start = () => {
       if (stopped) return;
-      followers.add(onFrame);
-      onFrame(snapshot(stream));
+      followers.add(watcher);
+      onFrame(snapshot(key));
     };
     const waiting = heldStreams.get(stream);
     if (waiting) waiting.push(start);
     else start();
     return () => {
       stopped = true;
-      followers.delete(onFrame);
+      followers.delete(watcher);
     };
   };
 
   const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}Z`;
 
-  const add = (name: string, patch: Partial<Flow> = {}): FakeFlow => {
+  const add = (name: string, patch: Partial<Flow> = {}, environmentId = ""): FakeFlow => {
     const id = FlowId.make(`flow-${++next}`);
     const created: FakeFlow = {
+      environmentId,
       flow: {
         id,
         name,
@@ -268,11 +301,20 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     changed();
   };
 
-  const held = (flowId: string): FakeFlow => {
+  /** The flow, as the machine asked holds it: another machine's is not there. */
+  const held = (flowId: string, environmentId: string): FakeFlow => {
     const found = flows.get(flowId);
-    if (!found) throw refuse({ _tag: "FlowNotFound", message: "No such flow." });
+    if (found?.environmentId !== environmentId) {
+      throw refuse({ _tag: "FlowNotFound", message: "No such flow." });
+    }
     return found;
   };
+  // A method answered by the machine asked ("" this one); one offline is out of reach.
+  const on = (method: string, handler: (payload: any, environmentId: string) => unknown) =>
+    server.on(method, (payload, environmentId) => {
+      if (offline.has(environmentId ?? "")) throw new ClusterRpcError(UNREACHABLE, undefined);
+      return handler(payload, environmentId ?? "");
+    });
 
   // As the MC: a flow is held for each need no grant covers, and runs once none is left.
   const rehold = (flow: FakeFlow) => {
@@ -291,8 +333,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     };
     changed();
   };
-  server.on("flow.grant", ({ flowId, nodeId, permission, scope }) => {
-    const flow = held(flowId);
+  on("flow.grant", ({ flowId, nodeId, permission, scope }, environmentId) => {
+    const flow = held(flowId, environmentId);
     flow.grants = [
       ...flow.grants.filter((g) => !(g.nodeId === nodeId && g.permission === permission)),
       {
@@ -307,34 +349,38 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     rehold(flow);
     return {};
   });
-  server.on("flow.revoke", ({ flowId, nodeId, permission }) => {
-    const flow = held(flowId);
+  on("flow.revoke", ({ flowId, nodeId, permission }, environmentId) => {
+    const flow = held(flowId, environmentId);
     flow.grants = flow.grants.filter((g) => !(g.nodeId === nodeId && g.permission === permission));
     rehold(flow);
     return {};
   });
-  server.on("flow.nodeTypes", () => ({ nodeTypes: NODE_TYPES }));
-  server.on("flow.create", ({ name }) => ({ flowId: add(name).flow.id }));
-  const change = (flowId: string, patch: Partial<Flow>) => {
-    held(flowId).flow = { ...held(flowId).flow, ...patch };
+  on("flow.nodeTypes", () => ({ nodeTypes: NODE_TYPES }));
+  on("flow.create", ({ name }, environmentId) => ({
+    flowId: add(name, {}, environmentId).flow.id,
+  }));
+  const change = (flowId: string, environmentId: string, patch: Partial<Flow>) => {
+    held(flowId, environmentId).flow = { ...held(flowId, environmentId).flow, ...patch };
     changed();
     return { flowId };
   };
-  server.on("flow.rename", ({ flowId, name }) => change(flowId, { name }));
-  server.on("flow.setEnabled", ({ flowId, enabled }) => change(flowId, { enabled }));
-  server.on("flow.setKeepTriggerValues", ({ flowId, keepTriggerValues }) =>
-    change(flowId, { keepTriggerValues }),
+  on("flow.rename", ({ flowId, name }, environmentId) => change(flowId, environmentId, { name }));
+  on("flow.setEnabled", ({ flowId, enabled }, environmentId) =>
+    change(flowId, environmentId, { enabled }),
   );
-  server.on("flow.delete", ({ flowId }) => {
-    flows.delete(flowId);
+  on("flow.setKeepTriggerValues", ({ flowId, keepTriggerValues }, environmentId) =>
+    change(flowId, environmentId, { keepTriggerValues }),
+  );
+  on("flow.delete", ({ flowId }, environmentId) => {
+    flows.delete(held(flowId, environmentId).flow.id);
     changed();
     return { flowId };
   });
-  server.on("flow.node.add", ({ flowId, type, position }) => ({
-    nodeId: newNode(held(flowId), { type, label: null, position }),
+  on("flow.node.add", ({ flowId, type, position }, environmentId) => ({
+    nodeId: newNode(held(flowId, environmentId), { type, label: null, position }),
   }));
-  server.on("flow.node.update", ({ flowId, nodeId, config, label }) => {
-    const flow = held(flowId);
+  on("flow.node.update", ({ flowId, nodeId, config, label }, environmentId) => {
+    const flow = held(flowId, environmentId);
     flow.nodes = flow.nodes.map((node) =>
       node.id === nodeId
         ? {
@@ -347,8 +393,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     changed();
     return {};
   });
-  server.on("flow.node.remove", ({ flowId, nodeIds }) => {
-    const flow = held(flowId);
+  on("flow.node.remove", ({ flowId, nodeIds }, environmentId) => {
+    const flow = held(flowId, environmentId);
     const gone = new Set<string>(nodeIds);
     flow.nodes = flow.nodes.filter((node) => !gone.has(node.id));
     flow.edges = flow.edges.filter(
@@ -370,6 +416,18 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     },
     changed,
     add,
+    goOffline: (environmentId) => {
+      offline.add(environmentId);
+      for (const [key, followers] of watchers) {
+        if (!key.startsWith(`${environmentId}\u0000`)) continue;
+        watchers.delete(key);
+        for (const watcher of followers) watcher.onError?.(UNREACHABLE);
+      }
+    },
+    comeBack: (environmentId) => {
+      offline.delete(environmentId);
+    },
+    followers: (environmentId, stream) => watchers.get(keyOf(environmentId, stream))?.size ?? 0,
     need: (flow, need) => {
       flow.needs.push(need);
       rehold(flow);
@@ -397,7 +455,7 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
       newEdge(flow, { from: end(from, "outputs"), to: end(to, "inputs") });
     },
   };
-  server.on("flow.edge.connect", ({ flowId, from, to }) => {
+  on("flow.edge.connect", ({ flowId, from, to }, environmentId) => {
     if (fake.refuseEdges !== null) {
       throw refuse({
         _tag: "FlowEdgeRefused",
@@ -406,20 +464,20 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
       });
     }
     // As the MC: connecting the same two ports again keeps the one edge.
-    const flow = held(flowId);
+    const flow = held(flowId, environmentId);
     const same = (a: FlowEdge["from"], b: FlowEdge["from"]) =>
       a.nodeId === b.nodeId && a.port === b.port;
     const kept = flow.edges.find((edge) => same(edge.from, from) && same(edge.to, to));
     return { edgeId: kept?.id ?? newEdge(flow, { from, to }) };
   });
-  server.on("flow.edge.disconnect", ({ flowId, edgeIds }) => {
-    const flow = held(flowId);
+  on("flow.edge.disconnect", ({ flowId, edgeIds }, environmentId) => {
+    const flow = held(flowId, environmentId);
     flow.edges = flow.edges.filter((edge) => !(edgeIds as string[]).includes(edge.id));
     changed();
     return {};
   });
-  server.on("flow.runNow", ({ flowId }) => {
-    const flow = held(flowId);
+  on("flow.runNow", ({ flowId }, environmentId) => {
+    const flow = held(flowId, environmentId);
     const hold = flow.flow.held;
     if (hold) throw refuse({ _tag: "FlowHeld", message: hold.reason, hold });
     const id = `run-${++next}`;
@@ -428,8 +486,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     run(flow, { id, summary: "Run by hand", status: busy ? "queued" : "running", nodes: {} });
     return { runId: id };
   });
-  server.on("flow.run.cancel", ({ flowId, runId }) => {
-    const flow = held(flowId);
+  on("flow.run.cancel", ({ flowId, runId }, environmentId) => {
+    const flow = held(flowId, environmentId);
     flow.runs = flow.runs.map((each) =>
       each.id === runId ? { ...each, status: "cancelled" } : each,
     );
@@ -437,8 +495,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     return {};
   });
   // As the MC: a proposal is decided once, while its run waits on it.
-  server.on("flow.run.decide", ({ flowId, runId, nodeId, decision }) => {
-    const flow = held(flowId);
+  on("flow.run.decide", ({ flowId, runId, nodeId, decision }, environmentId) => {
+    const flow = held(flowId, environmentId);
     const run = flow.runs.find((each) => each.id === runId);
     const entry = run?.status === "waiting" ? run.nodes[nodeId] : undefined;
     if (!run || entry?.status !== "waiting" || entry.proposal === undefined) {
@@ -459,8 +517,8 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
     return {};
   });
   // The picture's source names the nodes, so a drawing shows which graph it was asked for.
-  server.on("flow.mermaid", ({ flowId }) => {
-    const flow = held(flowId);
+  on("flow.mermaid", ({ flowId }, environmentId) => {
+    const flow = held(flowId, environmentId);
     const name = (nodeId: string) => {
       const node = flow.nodes.find((each) => each.id === nodeId)!;
       return node.label ?? NODE_TYPES.find((each) => each.type === node.type)!.label;

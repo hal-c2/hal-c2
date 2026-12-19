@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::fake_mc::FakeMc;
 use crate::harness::text;
 use crate::steps::space_fake::{all, put};
-use crate::steps::stream::{iso, now};
+use crate::steps::stream::{iso, keyed, now};
 
 pub const INDEX: &str = "flows";
 
@@ -256,12 +256,45 @@ fn next_id(mc: &mut FakeMc, prefix: &str) -> String {
     format!("{prefix}-{}", flows.ids)
 }
 
+/// This MC's flows.
 pub fn flows(mc: &mut FakeMc) -> Vec<Value> {
     all(mc, INDEX, "flow")
 }
 
+/// The flows of the machine `environment` ("" for this one).
+pub fn flows_on(mc: &mut FakeMc, environment: &str) -> Vec<Value> {
+    let index = keyed(mc, environment, INDEX);
+    all(mc, &index, "flow")
+}
+
+/// Every machine's flows: this one's, then each member's.
+pub fn every_flow(mc: &mut FakeMc) -> Vec<Value> {
+    let members = mc.members.clone();
+    let mut every = flows(mc);
+    for member in members {
+        every.extend(flows_on(mc, &member));
+    }
+    every
+}
+
+/// The machine whose index lists `flow_id` ("" for this one).
+pub fn environment_of(mc: &mut FakeMc, flow_id: &str) -> String {
+    let members = mc.members.clone();
+    members
+        .into_iter()
+        .find(|member| {
+            flows_on(mc, member)
+                .iter()
+                .any(|f| text(&f["id"]) == flow_id)
+        })
+        .unwrap_or_default()
+}
+
+/// The entities of `kind` in the flow `flow_id`, wherever it is.
 pub fn of(mc: &mut FakeMc, flow_id: &str, kind: &str) -> Vec<Value> {
-    all(mc, &stream_of(flow_id), kind)
+    let environment = environment_of(mc, flow_id);
+    let stream = keyed(mc, &environment, &stream_of(flow_id));
+    all(mc, &stream, kind)
 }
 
 pub enum Answer {
@@ -269,10 +302,12 @@ pub enum Answer {
     Refused(String, Value),
 }
 
-/// What the MC does with `method` (`flow.` dropped) and its input.
-pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
+/// What the MC of `environment` ("" for this one) does with `method`
+/// (`flow.` dropped) and its input.
+pub fn call(mc: &mut FakeMc, environment: &str, method: &str, input: &Value) -> Answer {
     let flow_id = text(&input["flowId"]);
-    let stream = stream_of(&flow_id);
+    let stream = keyed(mc, environment, &stream_of(&flow_id));
+    let index = keyed(mc, environment, INDEX);
     let at = iso(now());
     match method {
         "nodeTypes" => Answer::Ok(json!({"nodeTypes": node_types()})),
@@ -280,7 +315,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             let id = next_id(mc, "flow");
             put(
                 mc,
-                INDEX,
+                &index,
                 "flow",
                 &id,
                 json!({"s": {
@@ -294,7 +329,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
         "rename" => {
             put(
                 mc,
-                INDEX,
+                &index,
                 "flow",
                 &flow_id,
                 json!({"s": {"name": input["name"], "updatedAt": at}}),
@@ -304,7 +339,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
         "setEnabled" => {
             put(
                 mc,
-                INDEX,
+                &index,
                 "flow",
                 &flow_id,
                 json!({"s": {"enabled": input["enabled"], "updatedAt": at}}),
@@ -314,7 +349,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
         "setKeepTriggerValues" => {
             put(
                 mc,
-                INDEX,
+                &index,
                 "flow",
                 &flow_id,
                 json!({"s": {"keepTriggerValues": input["keepTriggerValues"], "updatedAt": at}}),
@@ -322,7 +357,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             Answer::Ok(json!({}))
         }
         "delete" => {
-            put(mc, INDEX, "flow", &flow_id, json!({"d": true}));
+            put(mc, &index, "flow", &flow_id, json!({"d": true}));
             Answer::Ok(json!({}))
         }
         "node.add" => {
@@ -449,7 +484,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
             let id = next_id(mc, "flow");
             put(
                 mc,
-                INDEX,
+                &index,
                 "flow",
                 &id,
                 json!({"s": {
@@ -458,7 +493,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
                     "createdAt": at, "updatedAt": at,
                 }}),
             );
-            let copy = stream_of(&id);
+            let copy = keyed(mc, environment, &stream_of(&id));
             for mut node in of(mc, &flow_id, "flowNode") {
                 node["flowId"] = json!(id);
                 node["origin"] = json!("user");
@@ -619,7 +654,7 @@ pub fn call(mc: &mut FakeMc, method: &str, input: &Value) -> Answer {
 pub fn extension(mc: &mut FakeMc) {
     mc.on_rpc("flow.", |mc, rpc| {
         let method = rpc.method.trim_start_matches("flow.").to_owned();
-        match call(mc, &method, &rpc.payload) {
+        match call(mc, &rpc.environment.clone(), &method, &rpc.payload) {
             Answer::Ok(result) => mc.reply(rpc, result),
             Answer::Refused(message, detail) => mc.refuse_with(rpc, &message, detail),
         }
