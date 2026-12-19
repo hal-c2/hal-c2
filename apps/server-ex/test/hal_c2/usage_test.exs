@@ -231,6 +231,32 @@ defmodule HalC2.UsageTest do
     assert Map.keys(buckets) |> Enum.sort() == ["claude-fable-5", "claude-opus-5"]
   end
 
+  test "a Claude call is fast when its own usage says so, advisor calls included" do
+    line = fn speed, advisor_speed ->
+      %{
+        "type" => "assistant",
+        "timestamp" => "2026-08-01T10:00:00Z",
+        "requestId" => "req_1",
+        "message" => %{
+          "id" => "msg_1",
+          "model" => "claude-opus-5-5",
+          "usage" =>
+            Map.merge(%{"output_tokens" => 5, "speed" => speed}, %{
+              "iterations" => [Map.put(advisor("claude-opus-5", 40), "speed", advisor_speed)]
+            })
+        }
+      }
+    end
+
+    speeds = fn line ->
+      for record <- HalC2.Usage.Transcripts.claude(line), do: elem(record, 6)
+    end
+
+    assert speeds.(line.("fast", "fast")) == ["fast", "fast"]
+    assert speeds.(line.("fast", nil)) == ["fast", nil]
+    assert speeds.(line.("standard", "fast")) == [nil, "fast"]
+  end
+
   test "a scan cache from before advisor calls reads Claude transcripts again", ctx do
     File.write!(
       Path.join(ctx.claude, "a.jsonl"),

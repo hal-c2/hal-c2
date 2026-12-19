@@ -374,11 +374,11 @@ defmodule HalC2.Usage.Transcripts do
             is_binary(advisor) and advisor != "" and advisor != "<synthetic>",
             do:
               {ts, :binary.copy(advisor), session, claude_tokens(call), nil,
-               if(key, do: "#{key}:advisor:#{index}"), nil}
+               if(key, do: "#{key}:advisor:#{index}"), claude_speed(call)}
 
       [
         {ts, :binary.copy(model), session, claude_tokens(usage), if(is_number(cost), do: cost),
-         key, if(usage["speed"] == "fast", do: "fast")}
+         key, claude_speed(usage)}
         | advisors
       ]
     else
@@ -387,6 +387,10 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   def claude(_), do: []
+
+  # Each call's own usage says the speed that served it: an advisor runs on its own
+  # model, so it is fast only when its iteration says so, not because the executor was.
+  defp claude_speed(usage), do: if(usage["speed"] == "fast", do: "fast")
 
   defp claude_tokens(usage),
     do:
