@@ -2265,7 +2265,7 @@ defmodule HalC2.Orchestration do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
         # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox),
+        unless Map.get(turn, :sandbox) or Map.get(turn, :review_sandbox),
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,

@@ -2036,6 +2036,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   # folder, which is a pull request's checkout whose `.gitattributes` would have git
   # here run this machine's filters on what the pull request holds.
   defp capture_checkpoint(%{sandbox: true}, _at), do: nil
+  defp capture_checkpoint(%{review_sandbox: true}, _at), do: nil
 
   defp capture_checkpoint(%{scope_id: scope_id} = turn, at) do
     # Its own lane: a finish can run inside the turn's own start (a wake

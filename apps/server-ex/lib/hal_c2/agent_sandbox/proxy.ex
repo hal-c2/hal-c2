@@ -39,6 +39,7 @@ defmodule HalC2.AgentSandbox.Proxy do
   @type endpoint :: %{socket: String.t()} | %{port: pos_integer}
 
   @sessions :hal_c2_agent_sandbox_sessions
+  @workers :hal_c2_agent_sandbox_proxy_workers
   @head_limit 8_192
   @head_timeout 10_000
   @connect_timeout 10_000
@@ -202,6 +203,9 @@ defmodule HalC2.AgentSandbox.Proxy do
     if :ets.whereis(@sessions) == :undefined,
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
 
+    if :ets.whereis(@workers) == :undefined,
+      do: :ets.new(@workers, [:named_table, :public, :bag, read_concurrency: true])
+
     # The sessions that outlived the MC (or this proxy) keep the sandbox they started in.
     for {thread_id, key} <- HalC2.Subprocess.Durable.sandboxes(),
         do: put_session(thread_id, if(key == "off", do: :off, else: key))
@@ -354,6 +358,7 @@ defmodule HalC2.AgentSandbox.Proxy do
       {%{acceptor: acceptor, socket: socket}, listeners} ->
         Process.unlink(acceptor)
         Process.exit(acceptor, :kill)
+        kill_workers(key)
         :gen_tcp.close(socket)
         _ = File.rm_rf(Path.join(state.base, key))
 
@@ -385,8 +390,9 @@ defmodule HalC2.AgentSandbox.Proxy do
              :ok <- File.write(Path.join(dir, "hosts"), Enum.join(hosts, "\n") <> "\n"),
              :ok <- if(thread_id, do: File.write(Path.join(dir, "thread"), thread_id), else: :ok),
              {:ok, socket, endpoint} <- bind(dir) do
-          # A thread's listener refuses on its behalf (`through/4`).
-          policy = if thread_id, do: %{hosts: hosts, thread: thread_id}, else: hosts
+          # A thread's listener refuses on its behalf (`through/4`), and tracks
+          # its tunnel workers under `key` so `close_listener/2` kills active tunnels.
+          policy = %{hosts: hosts, thread: thread_id, key: key}
           acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, policy})
           :ok = :gen_tcp.controlling_process(socket, acceptor)
 
@@ -484,10 +490,16 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   def step({:accept, listener, hosts} = state, {:called, {:ok, client}}) do
     pid = HalC2.Pump.spawn(__MODULE__, {:serve, hosts})
+    register_worker(hosts, pid)
 
     case :gen_tcp.controlling_process(client, pid) do
-      :ok -> send(pid, {:client, client})
-      _ -> :gen_tcp.close(client)
+      :ok ->
+        send(pid, {:client, client})
+
+      _ ->
+        unregister_worker(hosts, pid)
+        Process.exit(pid, :kill)
+        :gen_tcp.close(client)
     end
 
     {:call, {:gen_tcp, :accept, [listener]}, state}
@@ -507,9 +519,19 @@ defmodule HalC2.AgentSandbox.Proxy do
   def step({:backoff, listener, hosts}, :timeout),
     do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
 
-  def step({:serve, _hosts} = state, :start), do: {:receive, %{client: true}, 5_000, state}
+  def step({:serve, policy} = state, :start) do
+    if is_map(policy) and Map.has_key?(policy, :key),
+      do: Process.put(:proxy_listener_key, policy.key)
+
+    {:receive, %{client: true}, 5_000, state}
+  end
+
   def step({:serve, hosts}, {:message, {:client, client}}), do: head(client, hosts, "")
-  def step({:serve, _hosts}, :timeout), do: {:done, :ok}
+
+  def step({:serve, _hosts}, :timeout) do
+    unregister_self()
+    {:done, :ok}
+  end
 
   def step({:head, client, hosts, acc}, {:called, {:ok, data}}),
     do: head(client, hosts, acc <> data)
@@ -616,8 +638,43 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   defp close(sockets) do
+    unregister_self()
     Enum.each(sockets, &:gen_tcp.close/1)
     {:done, :ok}
+  end
+
+  defp register_worker(%{key: key}, pid) when is_binary(key) and is_pid(pid) do
+    if :ets.whereis(@workers) != :undefined, do: :ets.insert(@workers, {key, pid})
+    :ok
+  end
+
+  defp register_worker(_policy, _pid), do: :ok
+
+  defp unregister_worker(%{key: key}, pid) when is_binary(key) and is_pid(pid) do
+    if :ets.whereis(@workers) != :undefined, do: :ets.delete_object(@workers, {key, pid})
+    :ok
+  end
+
+  defp unregister_worker(_policy, _pid), do: :ok
+
+  defp unregister_self do
+    case Process.get(:proxy_listener_key) do
+      key when is_binary(key) ->
+        if :ets.whereis(@workers) != :undefined, do: :ets.delete_object(@workers, {key, self()})
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp kill_workers(key) do
+    if :ets.whereis(@workers) != :undefined do
+      for {^key, pid} <- :ets.take(@workers, key) do
+        Process.exit(pid, :kill)
+      end
+    end
+
+    :ok
   end
 
   @doc false

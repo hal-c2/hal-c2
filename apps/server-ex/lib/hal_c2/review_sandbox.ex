@@ -1,30 +1,39 @@
 defmodule HalC2.ReviewSandbox do
   @moduledoc """
   Code-review sandboxes backed by HAL-C2's built-in `HalC2.AgentSandbox` (`"os"`
-  Bubblewrap/Seatbelt or Linux KVM `"microvm"`).
+  Bubblewrap/Seatbelt or Linux KVM `"microvm"`), with ALL model inference
+  abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`.
 
-  Unlike `HalC2.OpenShell.Review` (which runs Claude or Codex inside an OpenShell
-  container over an exec stream), every built-in agent whose runtime supports
-  `:contain` (`codex`, `claudeAgent`, `antigravity`, `opencode`, `cursor`, `grok`,
-  `pi`, `muse`, `acpRegistry`) can review inside an `AgentSandbox` using its normal
-  sign-in, API key, or local proxy route (such as CLIProxyAPI on the OS tier).
+  Every built-in agent whose runtime supports `:contain` (`codex`, `claudeAgent`,
+  `antigravity`, `opencode`, `cursor`, `grok`, `pi`, `muse`, `acpRegistry`) can
+  review inside an `AgentSandbox` — on BOTH `"os"` AND `"microvm"` tiers —
+  without ever receiving host credentials:
 
-  Isolation is hardened specifically for untrusted pull requests
-  (`HalC2.AgentSandbox.review_spec/1`):
-  - Egress allows ONLY the provider's model hosts and allowed loopback ports (the
-    MC's MCP port for `code_review_report` plus any loopback provider route); git
-    forges are excluded.
+  - On `open/1`, HAL-C2 resolves the running CLIProxyAPI upstream (from the
+    CLIProxyAPI plugin's registered proxy endpoint, an active `ProviderRoutes`
+    route, or a CLIProxyAPI provider instance), mints a 256-bit per-review
+    ephemeral gateway token, and creates an isolated ephemeral `review_home`.
+  - Inside the sandbox, every provider is configured via `review_env` (and
+    `review_args` for Codex) to talk ONLY to the host-side gateway at
+    `http://127.0.0.1:<mc_port>/review-proxy/<token>` using the ephemeral token.
+    The host gateway injects the real CLIProxyAPI key on the host side and blocks
+    CLIProxyAPI's management API.
+  - Egress allows ONLY loopback `<mc_port>` (which serves both `code_review_report`
+    MCP and `/review-proxy/<token>`); no direct upstream provider hosts and no git
+    forges.
+  - Host provider credential directories (`~/.claude`, `~/.codex`, `~/.gemini`,
+    `~/.config/opencode`, `~/.pi`, `~/.grok`, `~/.cursor`, `~/.muse`,
+    `<data_dir>/providers`) are NEVER mounted into the sandbox.
   - No SSH agent socket, `known_hosts`, `GIT_SSH_COMMAND`, `.gitconfig`,
-    `.config/git`, `<data_dir>/providers`, or `Attachments.dir()`.
-  - Forge/SSH env vars (`GH_TOKEN`, `GITHUB_TOKEN`, `FORGEJO_TOKEN`, `GITLAB_TOKEN`,
-    `SSH_AUTH_SOCK`, `SSH_AGENT_PID`) are stripped and host git config disabled.
+    `.config/git`, or `Attachments.dir()`.
   - The shared bare git clone is mounted read-only while the detached worktree is
-    writable so `git diff` / `git show` / `git status` work without allowing PR code
-    to tamper with shared refs, objects, config, or hooks.
+    writable so `git diff` / `git show` / `git status` work without allowing PR
+    code to tamper with shared refs, objects, config, or hooks.
 
-  Bindings live strictly in memory (ETS): after an MC restart, a closed sandbox, an
-  expired deadline, or an exceeded token budget, `for_turn/1` refuses fail-closed and
-  never falls back to running bare.
+  Bindings and gateway tokens live strictly in memory (ETS): after an MC restart,
+  a closed sandbox, an expired deadline, or an exceeded token budget, the gateway
+  token is revoked immediately, active egress tunnels and subprocesses are killed,
+  and `for_turn/1` refuses fail-closed without ever falling back to running bare.
   """
 
   use GenServer
@@ -34,18 +43,12 @@ defmodule HalC2.ReviewSandbox do
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.Proxy
 
-  require Logger
-
   @table __MODULE__
   @forget_ms :timer.hours(1)
 
   # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`).
   @drivers ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry)
   @tiers ~w(os microvm)
-
-  # Environment variables that may carry a loopback model proxy URL (e.g. CLIProxyAPI).
-  @route_url_vars ~w(ANTHROPIC_BASE_URL OPENAI_BASE_URL OPENAI_API_BASE GEMINI_BASE_URL
-                     GOOGLE_GEMINI_BASE_URL XAI_BASE_URL)
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -75,15 +78,18 @@ defmodule HalC2.ReviewSandbox do
   @doc "Readiness map for UI settings: `%{\"ready\" => boolean, \"driver\" | \"reason\" => string}`."
   @spec machine_status(String.t()) :: map
   def machine_status(tier) when tier in @tiers do
+    proxy_ready = match?({:ok, _}, resolve_proxy(nil))
+
     case check(tier) do
       {:ok, driver} ->
         %{
           "ready" => true,
-          "driver" => driver |> Module.split() |> List.last() |> String.downcase()
+          "driver" => driver |> Module.split() |> List.last() |> String.downcase(),
+          "proxyReady" => proxy_ready
         }
 
       {:error, reason} ->
-        %{"ready" => false, "reason" => reason}
+        %{"ready" => false, "reason" => reason, "proxyReady" => proxy_ready}
     end
   end
 
@@ -97,6 +103,28 @@ defmodule HalC2.ReviewSandbox do
       _ -> nil
     end
   end
+
+  @doc """
+  Looks up an active per-review CLIProxyAPI gateway token. Returns
+  `{:ok, %{thread_id, base, key, deadline}}` only while the review sandbox is
+  still open and within its deadline; `:error` otherwise.
+  """
+  @spec lookup_gateway(String.t()) :: {:ok, map()} | :error
+  def lookup_gateway(token) when is_binary(token) and token != "" do
+    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:gateway, token}) do
+      [{_, %{deadline: deadline} = entry}] ->
+        if now() < deadline, do: {:ok, entry}, else: :error
+
+      _ ->
+        :error
+    end
+  end
+
+  def lookup_gateway(_token), do: :error
+
+  @doc "Whether `token` currently belongs to an active, unexpired review sandbox."
+  @spec gateway_active?(String.t()) :: boolean()
+  def gateway_active?(token), do: match?({:ok, _}, lookup_gateway(token))
 
   @doc """
   The plugin that opened or closed the AgentSandbox review of `thread_id` first,
@@ -150,7 +178,17 @@ defmodule HalC2.ReviewSandbox do
   def ended_text(_other), do: "The review's sandbox is gone."
 
   @doc """
-  Opens a hardened `HalC2.AgentSandbox` for `thread_id`.
+  Extra launch arguments injected by a review sandbox for `turn` (for example,
+  Codex `-c model_provider=cliproxyapi ...` pointing at the per-review gateway).
+  """
+  @spec launch_args(map) :: [String.t()]
+  def launch_args(%{contain: %{review: true, review_args: args}}) when is_list(args), do: args
+  def launch_args(_turn), do: []
+
+  @doc """
+  Opens a hardened `HalC2.AgentSandbox` for `thread_id`, abstracting all model
+  traffic through CLIProxyAPI via a per-review gateway token on the MC loopback
+  port.
 
   Expected keys in `spec`:
   - `:thread_id` (required): thread id
@@ -165,8 +203,9 @@ defmodule HalC2.ReviewSandbox do
   @spec open(map) :: {:ok, %{sandbox: String.t(), deadline: integer}} | {:error, String.t()}
   def open(%{thread_id: thread_id, owner: owner} = args)
       when is_binary(thread_id) and is_binary(owner) do
-    instance = Map.get(args, :instance) || Map.get(args, :driver)
-    driver = Map.get(args, :driver) || resolve_driver(instance)
+    raw_driver = Map.get(args, :driver)
+    instance = Map.get(args, :instance) || raw_driver
+    driver = resolve_driver(raw_driver || instance)
     tier = Map.get(args, :tier, "os")
     workspace = Map.get(args, :workspace) || Map.get(args, :checkout)
     clone = Map.get(args, :clone)
@@ -188,37 +227,55 @@ defmodule HalC2.ReviewSandbox do
 
       true ->
         with :ok <- GenServer.call(__MODULE__, {:prepare, thread_id, owner}),
-             loopback = route_loopback_ports(instance),
-             {:ok, sandbox_spec} <-
-               AgentSandbox.review_spec(%{
+             {:ok, upstream} <- resolve_proxy(instance),
+             {:ok, review_home} <- prepare_review_home(driver) do
+          gateway_token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+          mc_port = HalC2.Web.port()
+          gateway_url = "http://127.0.0.1:#{mc_port}/review-proxy/#{gateway_token}"
+          review_env = proxy_env(driver, gateway_url, gateway_token, review_home)
+          review_args = proxy_args(driver, gateway_url)
+
+          case AgentSandbox.review_spec(%{
                  provider: driver,
                  workspace: workspace,
                  clone: clone,
                  thread_id: thread_id,
                  tier: tier,
-                 loopback_ports: loopback
+                 review_home: review_home,
+                 review_env: review_env,
+                 review_args: review_args
                }) do
-          deadline = now() + max(round(minutes * 60), 1)
-          timeout_ms = max(round(minutes * 60_000), 1_000)
+            {:ok, sandbox_spec} ->
+              deadline = now() + max(round(minutes * 60), 1)
+              timeout_ms = max(round(minutes * 60_000), 1_000)
 
-          binding = %{
-            thread_id: thread_id,
-            owner: owner,
-            driver: driver,
-            instance: instance,
-            tier: tier,
-            spec: sandbox_spec,
-            deadline: deadline,
-            tokens: if(is_number(tokens) and tokens > 0, do: trunc(tokens), else: 0),
-            spent: %{}
-          }
+              binding = %{
+                thread_id: thread_id,
+                owner: owner,
+                driver: driver,
+                instance: instance,
+                tier: tier,
+                spec: sandbox_spec,
+                review_home: review_home,
+                gateway_token: gateway_token,
+                upstream: upstream,
+                deadline: deadline,
+                tokens: if(is_number(tokens) and tokens > 0, do: trunc(tokens), else: 0),
+                spent: %{}
+              }
 
-          case GenServer.call(__MODULE__, {:commit, thread_id, owner, binding, timeout_ms}) do
-            :ok ->
-              {:ok, %{sandbox: "agent:#{tier}:#{thread_id}", deadline: deadline}}
+              case GenServer.call(__MODULE__, {:commit, thread_id, owner, binding, timeout_ms}) do
+                :ok ->
+                  {:ok, %{sandbox: "agent:#{tier}:#{thread_id}", deadline: deadline}}
+
+                {:error, reason} ->
+                  Proxy.close_thread(thread_id)
+                  cleanup_review_home(review_home)
+                  {:error, reason}
+              end
 
             {:error, reason} ->
-              Proxy.close_thread(thread_id)
+              cleanup_review_home(review_home)
               {:error, reason}
           end
         end
@@ -232,8 +289,10 @@ defmodule HalC2.ReviewSandbox do
   (fail-closed: never falls back to running bare).
   """
   @spec for_turn(map) :: {:ok, AgentSandbox.spec()} | {:error, String.t()}
-  def for_turn(%{ids: %{thread: thread_id, driver: driver} = ids}) do
+  def for_turn(%{ids: %{thread: thread_id} = ids}) do
+    raw_driver = Map.get(ids, :driver)
     instance = Map.get(ids, :instance)
+    driver = resolve_driver(instance || raw_driver)
 
     cond do
       not supported?(driver) ->
@@ -294,9 +353,10 @@ defmodule HalC2.ReviewSandbox do
   def spent(_thread_id, _key, _count), do: :ok
 
   @doc """
-  Closes the review sandbox of `thread_id`, immediately tearing down its egress proxy
-  listener and stopping any running agent process. Safe to call before `open/1` (prevents
-  a concurrent `open/1` from succeeding).
+  Closes the review sandbox of `thread_id`, immediately revoking its gateway
+  token, tearing down its egress proxy listener and active tunnels, stopping any
+  running agent process, and deleting its ephemeral review home. Safe to call
+  before `open/1` (prevents a concurrent `open/1` from succeeding).
   """
   @spec close(String.t(), String.t() | nil, String.t() | nil) :: :ok | {:error, String.t()}
   def close(thread_id, reason \\ nil, owner \\ nil) when is_binary(thread_id) do
@@ -309,90 +369,394 @@ defmodule HalC2.ReviewSandbox do
   end
 
   @doc """
-  Loopback ports (e.g. CLIProxyAPI on `127.0.0.1:8317`) configured for `instance` via
-  `HalC2.Plugins.ProviderRoutes` or `providerInstances[instance]` settings.
+  Resolves the CLIProxyAPI upstream `%{base: url, key: api_key}` for sandboxed
+  reviews. Checks:
+  1. Explicit `:review_sandbox_proxy` application env (test seam).
+  2. Active CLIProxyAPI `ProviderRoutes` entry for `instance` (if provided).
+  3. Ephemeral proxy endpoint published by the running `"cliproxyapi"` plugin
+     (`HalC2.Plugins.ProviderRoutes.proxy("cliproxyapi")`).
+  4. Any active `"cliproxyapi"` route in `ProviderRoutes.all/0`.
+  5. Standalone CLIProxyAPI provider instance (`plugin_cliproxyapi_*`) in
+     `settings.json` (preferring `instance` if it is one).
   """
-  @spec route_loopback_ports(String.t()) :: [pos_integer]
-  def route_loopback_ports(instance) when is_binary(instance) do
-    route_urls =
-      case HalC2.Plugins.ProviderRoutes.get(instance) do
-        %{route: route} -> urls_from_route(route)
-        _ -> []
-      end
+  @spec resolve_proxy(String.t() | nil) ::
+          {:ok, %{base: String.t(), key: String.t()}} | {:error, String.t()}
+  def resolve_proxy(instance \\ nil) do
+    candidates =
+      [
+        app_env_proxy(),
+        route_proxy(instance),
+        plugin_proxy(),
+        any_cliproxyapi_route(),
+        settings_instance_proxy(instance),
+        any_settings_cliproxyapi_proxy()
+      ]
+      |> Enum.reject(&is_nil/1)
 
-    instance_urls =
-      case get_in(HalC2.Settings.settings(), ["providerInstances", instance]) do
-        %{} = config -> urls_from_instance(config)
-        _ -> []
-      end
+    case Enum.find_value(candidates, &normalize_proxy/1) do
+      %{base: _, key: _} = proxy ->
+        {:ok, proxy}
 
-    (route_urls ++ instance_urls)
-    |> Enum.flat_map(&loopback_port/1)
-    |> Enum.uniq()
-    |> Enum.sort()
-  end
-
-  def route_loopback_ports(_instance), do: []
-
-  defp urls_from_route(route) when is_map(route) do
-    env = Map.get(route, "env") || Map.get(route, :env) || %{}
-
-    env_urls =
-      if is_map(env) do
-        for {k, v} <- env,
-            to_string(k) in @route_url_vars or String.ends_with?(to_string(k), "_BASE_URL"),
-            is_binary(v),
-            do: v
-      else
-        []
-      end
-
-    base =
-      for key <- ["baseUrl", "base_url", :baseUrl, :base_url],
-          val = Map.get(route, key),
-          is_binary(val),
-          do: val
-
-    env_urls ++ base
-  end
-
-  defp urls_from_route(_), do: []
-
-  defp urls_from_instance(config) do
-    env = Map.get(config, "env") || %{}
-
-    env_urls =
-      if is_map(env) do
-        for {k, v} <- env,
-            is_binary(k) and (k in @route_url_vars or String.ends_with?(k, "_BASE_URL")),
-            is_binary(v),
-            do: v
-      else
-        []
-      end
-
-    base =
-      for key <- ~w(baseUrl apiBaseUrl),
-          val = Map.get(config, key),
-          is_binary(val),
-          do: val
-
-    env_urls ++ base
-  end
-
-  defp loopback_port(url) when is_binary(url) do
-    case URI.parse(String.trim(url)) do
-      %URI{scheme: scheme, host: host, port: port}
-      when scheme in ["http", "https"] and host in ["127.0.0.1", "localhost", "::1"] and
-             is_integer(port) and port in 1..65_535 ->
-        [port]
-
-      _ ->
-        []
+      nil ->
+        {:error,
+         "Sandboxed code review requires CLIProxyAPI to be running. " <>
+           "Enable and start the CLIProxyAPI plugin in Settings → Plugins (or connect it to a remote CLIProxyAPI server) " <>
+           "so review agents route through it without host credentials."}
     end
   end
 
-  defp loopback_port(_), do: []
+  @doc """
+  Per-provider environment variables injected into a review sandbox so the agent
+  talks exclusively to the per-review CLIProxyAPI gateway using `token` and keeps
+  all config/state inside the ephemeral `review_home`.
+  """
+  @spec proxy_env(String.t(), String.t(), String.t(), String.t()) :: [{String.t(), String.t()}]
+  def proxy_env(driver, gateway_url, token, review_home) do
+    v1 = gateway_url <> "/v1"
+
+    xdg = [
+      {"XDG_CONFIG_HOME", Path.join(review_home, ".config")},
+      {"XDG_DATA_HOME", Path.join(review_home, ".local/share")},
+      {"XDG_CACHE_HOME", Path.join(review_home, ".cache")},
+      {"XDG_STATE_HOME", Path.join(review_home, ".local/state")}
+    ]
+
+    provider_vars =
+      case driver do
+        "claudeAgent" ->
+          [
+            {"ANTHROPIC_BASE_URL", gateway_url},
+            {"ANTHROPIC_AUTH_TOKEN", token},
+            {"ANTHROPIC_API_KEY", ""},
+            {"CLAUDE_CONFIG_DIR", Path.join(review_home, ".claude")},
+            {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"}
+          ]
+
+        "codex" ->
+          [
+            {"CLIPROXYAPI_API_KEY", token},
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"CODEX_HOME", Path.join(review_home, ".codex")}
+          ]
+
+        "antigravity" ->
+          [
+            {"GOOGLE_GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_API_KEY", token},
+            {"GEMINI_HOME", Path.join(review_home, ".gemini")},
+            {"GEMINI_CLI_HOME", review_home},
+            {"AGY_ACP_FORCE_FILE_STORAGE", "1"}
+          ]
+
+        "opencode" ->
+          [
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"ANTHROPIC_BASE_URL", gateway_url},
+            {"ANTHROPIC_AUTH_TOKEN", token},
+            {"ANTHROPIC_API_KEY", ""},
+            {"GOOGLE_GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_API_KEY", token}
+          ]
+
+        "pi" ->
+          [
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"ANTHROPIC_BASE_URL", gateway_url},
+            {"ANTHROPIC_AUTH_TOKEN", token},
+            {"ANTHROPIC_API_KEY", ""},
+            {"GOOGLE_GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_API_KEY", token},
+            {"PI_CODING_AGENT_DIR", Path.join(review_home, ".pi")}
+          ]
+
+        "grok" ->
+          [
+            {"XAI_BASE_URL", v1},
+            {"XAI_API_KEY", token},
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"GROK_CLI_CHAT_PROXY_BASE_URL", v1},
+            {"GROK_MODELS_BASE_URL", v1},
+            {"GROK_HOME", Path.join(review_home, ".grok")}
+          ]
+
+        "acpRegistry" ->
+          [
+            {"GOOGLE_GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_BASE_URL", gateway_url},
+            {"GEMINI_API_KEY", token},
+            {"GEMINI_HOME", Path.join(review_home, ".gemini")},
+            {"GEMINI_CLI_HOME", review_home},
+            {"KIMI_BASE_URL", v1},
+            {"KIMI_API_KEY", token},
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"ANTHROPIC_BASE_URL", gateway_url},
+            {"ANTHROPIC_AUTH_TOKEN", token},
+            {"ANTHROPIC_API_KEY", ""}
+          ]
+
+        _ ->
+          # cursor, muse, and any future AgentSandbox-capable driver
+          [
+            {"OPENAI_BASE_URL", v1},
+            {"OPENAI_API_KEY", token},
+            {"ANTHROPIC_BASE_URL", gateway_url},
+            {"ANTHROPIC_AUTH_TOKEN", token},
+            {"ANTHROPIC_API_KEY", ""}
+          ]
+      end
+
+    xdg ++ provider_vars
+  end
+
+  @doc "Extra launch arguments for `driver` to target the per-review CLIProxyAPI gateway."
+  @spec proxy_args(String.t(), String.t()) :: [String.t()]
+  def proxy_args("codex", gateway_url) do
+    v1 = gateway_url <> "/v1"
+
+    [
+      "-c",
+      "model_provider=cliproxyapi",
+      "-c",
+      "model_providers.cliproxyapi.name=CLIProxyAPI",
+      "-c",
+      "model_providers.cliproxyapi.base_url=#{v1}",
+      "-c",
+      "model_providers.cliproxyapi.env_key=CLIPROXYAPI_API_KEY",
+      "-c",
+      "model_providers.cliproxyapi.wire_api=responses"
+    ]
+  end
+
+  def proxy_args(_driver, _gateway_url), do: []
+
+  # --- Proxy resolution helpers ----------------------------------------------------------
+
+  defp app_env_proxy do
+    case Application.get_env(:hal_c2, :review_sandbox_proxy) do
+      %{base: _, key: _} = map -> map
+      %{"base" => _, "key" => _} = map -> map
+      _ -> nil
+    end
+  end
+
+  defp plugin_proxy, do: HalC2.Plugins.ProviderRoutes.proxy("cliproxyapi")
+
+  defp route_proxy(instance) when is_binary(instance) do
+    case HalC2.Plugins.ProviderRoutes.get(instance) do
+      %{plugin_id: "cliproxyapi", route: route} -> extract_proxy_from_route(route)
+      _ -> nil
+    end
+  end
+
+  defp route_proxy(_), do: nil
+
+  defp any_cliproxyapi_route do
+    HalC2.Plugins.ProviderRoutes.all()
+    |> Enum.find_value(fn
+      {_id, %{plugin_id: "cliproxyapi", route: route}} -> extract_proxy_from_route(route)
+      _ -> nil
+    end)
+  end
+
+  defp extract_proxy_from_route(route) when is_map(route) do
+    env = Map.get(route, "env") || %{}
+
+    args =
+      List.wrap(Map.get(route, "prependLaunchArgs")) ++
+        List.wrap(Map.get(route, "appendLaunchArgs"))
+
+    base =
+      Map.get(route, "proxyBase") ||
+        base_from_env(env) ||
+        base_from_launch_args(args)
+
+    key = key_from_env(env)
+    if is_binary(base) and is_binary(key), do: %{base: base, key: key}, else: nil
+  end
+
+  defp extract_proxy_from_route(_), do: nil
+
+  defp settings_instance_proxy(instance) when is_binary(instance) do
+    case get_in(HalC2.Settings.settings(), ["providerInstances", instance]) do
+      %{} = config ->
+        if String.starts_with?(instance, "plugin_cliproxyapi_") do
+          extract_proxy_from_instance(config)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp settings_instance_proxy(_), do: nil
+
+  defp any_settings_cliproxyapi_proxy do
+    instances = get_in(HalC2.Settings.settings(), ["providerInstances"]) || %{}
+
+    Enum.find_value(instances, fn
+      {"plugin_cliproxyapi_" <> _, %{} = config} ->
+        if Map.get(config, "enabled", true) != false,
+          do: extract_proxy_from_instance(config),
+          else: nil
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp extract_proxy_from_instance(config) when is_map(config) do
+    env = Map.get(config, "env") || %{}
+    args = List.wrap(Map.get(config, "launchArgs"))
+    base = base_from_env(env) || base_from_launch_args(args)
+    key = key_from_env(env)
+    if is_binary(base) and is_binary(key), do: %{base: base, key: key}, else: nil
+  end
+
+  defp base_from_env(env) when is_map(env) do
+    ~w(ANTHROPIC_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_BASE_URL OPENAI_BASE_URL KIMI_BASE_URL XAI_BASE_URL)
+    |> Enum.find_value(fn var ->
+      case Map.get(env, var) do
+        val when is_binary(val) and val != "" -> strip_v1_suffix(val)
+        _ -> nil
+      end
+    end)
+  end
+
+  defp base_from_env(_), do: nil
+
+  defp base_from_launch_args(args) when is_list(args) do
+    Enum.find_value(args, fn
+      "model_providers.cliproxyapi.base_url=" <> url -> strip_v1_suffix(url)
+      _ -> nil
+    end)
+  end
+
+  defp key_from_env(env) when is_map(env) do
+    ~w(CLIPROXYAPI_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY KIMI_API_KEY XAI_API_KEY ANTHROPIC_API_KEY)
+    |> Enum.find_value(fn var ->
+      case Map.get(env, var) do
+        val when is_binary(val) and val != "" -> val
+        _ -> nil
+      end
+    end)
+  end
+
+  defp key_from_env(_), do: nil
+
+  defp strip_v1_suffix(url) do
+    trimmed = url |> String.trim() |> String.trim_trailing("/")
+
+    if String.ends_with?(trimmed, "/v1"),
+      do: String.replace_suffix(trimmed, "/v1", ""),
+      else: trimmed
+  end
+
+  defp normalize_proxy(%{base: base, key: key}), do: validate_proxy_pair(base, key)
+  defp normalize_proxy(%{"base" => base, "key" => key}), do: validate_proxy_pair(base, key)
+  defp normalize_proxy(_), do: nil
+
+  defp validate_proxy_pair(base, key) when is_binary(base) and is_binary(key) do
+    trimmed_base = base |> String.trim() |> String.trim_trailing("/")
+    trimmed_key = String.trim(key)
+
+    with true <- trimmed_key != "" and not String.contains?(key, <<0>>),
+         %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}
+         when scheme in ["http", "https"] and is_binary(host) and host != "" <-
+           URI.parse(trimmed_base) do
+      %{base: trimmed_base, key: key}
+    else
+      _ -> nil
+    end
+  end
+
+  defp validate_proxy_pair(_, _), do: nil
+
+  # --- Ephemeral review home -------------------------------------------------------------
+
+  # Only creates private directories inside `HalC2.Paths.cache_dir()/review-sandboxes`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp prepare_review_home(driver) do
+    id = Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
+    dir = Path.join([HalC2.Paths.cache_dir(), "review-sandboxes", id])
+
+    subdirs = [
+      ".claude",
+      ".codex",
+      ".gemini",
+      ".pi",
+      ".grok",
+      ".config",
+      ".local/share",
+      ".cache",
+      ".local/state"
+    ]
+
+    with :ok <- mkdir_private(dir),
+         :ok <- Enum.reduce_while(subdirs, :ok, &mkdir_child(dir, &1, &2)),
+         :ok <- seed_driver_config(driver, dir) do
+      {:ok, dir}
+    else
+      {:error, reason} ->
+        cleanup_review_home(dir)
+        {:error, "Could not prepare isolated review home: #{reason}"}
+    end
+  end
+
+  # Antigravity defaults to Google OAuth unless its settings.json selects
+  # `gemini-api-key`. Pre-seeding inside the ephemeral review home routes it
+  # cleanly through our CLIProxyAPI gateway without touching host profiles.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp seed_driver_config("antigravity", review_home) do
+    agy_dir = Path.join([review_home, ".gemini", "antigravity-acp"])
+    settings = Path.join(agy_dir, "settings.json")
+
+    with :ok <- mkdir_private(agy_dir),
+         :ok <- File.write(settings, JSON.encode!(%{"auth" => %{"type" => "gemini-api-key"}})) do
+      _ = File.chmod(settings, 0o600)
+      :ok
+    else
+      {:error, reason} -> {:error, inspect(reason)}
+    end
+  end
+
+  defp seed_driver_config(_driver, _review_home), do: :ok
+
+  defp mkdir_child(base, sub, :ok),
+    do:
+      case(mkdir_private(Path.join(base, sub)),
+        do: (
+          :ok -> {:cont, :ok}
+          err -> {:halt, err}
+        )
+      )
+
+  defp mkdir_private(path) do
+    HalC2.Paths.mkdir_private!(path)
+    :ok
+  rescue
+    error in File.Error -> {:error, Exception.message(error)}
+  end
+
+  # Only removes an ephemeral review home created under `cache_dir()/review-sandboxes`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp cleanup_review_home(path) when is_binary(path) and path != "" do
+    root = Path.expand(Path.join(HalC2.Paths.cache_dir(), "review-sandboxes"))
+    expanded = Path.expand(path)
+
+    if expanded != root and String.starts_with?(expanded, root <> "/") do
+      _ = File.rm_rf(expanded)
+    end
+
+    :ok
+  end
+
+  defp cleanup_review_home(_), do: :ok
 
   # --- GenServer ------------------------------------------------------------------------
 
@@ -424,31 +788,53 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def handle_call({:commit, thread_id, owner, binding, timeout_ms}, _from, state) do
-    cond do
-      check_owner(thread_id, owner) != :ok ->
-        {:reply, {:error, "Thread #{thread_id}'s sandbox belongs to another plugin."}, state}
+    case check_owner(thread_id, owner) do
+      :ok ->
+        if closed?(thread_id) do
+          {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
+        else
+          # If re-opening a previously open sandbox on the same thread, revoke its old token/home.
+          case binding(thread_id) do
+            %{gateway_token: old_token, review_home: old_home} ->
+              :ets.delete(@table, {:gateway, old_token})
+              cleanup_review_home(old_home)
 
-      closed?(thread_id) ->
-        {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
+            _ ->
+              :ok
+          end
 
-      true ->
-        state = cancel_timer(state, thread_id)
-        timer = Process.send_after(self(), {:deadline, thread_id}, timeout_ms)
-        :ets.insert(@table, {{:binding, thread_id}, binding})
-        :ets.insert_new(@table, {{:opener, thread_id}, owner})
-        {:reply, :ok, %{state | timers: Map.put(state.timers, thread_id, timer)}}
+          :ets.insert(@table, {{:opener, thread_id}, owner})
+          :ets.insert(@table, {{:binding, thread_id}, binding})
+
+          :ets.insert(
+            @table,
+            {{:gateway, binding.gateway_token},
+             %{
+               thread_id: thread_id,
+               base: binding.upstream.base,
+               key: binding.upstream.key,
+               deadline: binding.deadline
+             }}
+          )
+
+          state = cancel_timer(state, thread_id)
+          ref = Process.send_after(self(), {:expire, thread_id}, timeout_ms)
+          state = %{state | timers: Map.put(state.timers, thread_id, ref)}
+          {:reply, :ok, state}
+        end
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
   def handle_call({:close, thread_id, reason, owner}, _from, state) do
     case check_owner(thread_id, owner) do
       :ok ->
-        if owner, do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
-        state = do_close(state, thread_id, reason, owner)
-        {:reply, :ok, state}
+        {:reply, :ok, do_close(state, thread_id, reason, owner)}
 
-      {:error, msg} ->
-        {:reply, {:error, msg}, state}
+      {:error, message} ->
+        {:reply, {:error, message}, state}
     end
   end
 
@@ -456,16 +842,12 @@ defmodule HalC2.ReviewSandbox do
   def handle_cast({:spent, thread_id, key, count}, state) do
     case binding(thread_id) do
       %{tokens: limit, owner: owner} when limit > 0 ->
-        per_thread = Map.get(state.spent, thread_id, %{})
-        updated = Map.update(per_thread, key, count, &max(&1, count))
-        total = updated |> Map.values() |> Enum.sum()
-        state = %{state | spent: Map.put(state.spent, thread_id, updated)}
+        prev = Map.get(state.spent, thread_id, %{})
+        next = Map.update(prev, key, count, &max(&1, count))
+        total = next |> Map.values() |> Enum.sum()
+        state = %{state | spent: Map.put(state.spent, thread_id, next)}
 
-        if total > limit do
-          Logger.info(
-            "review sandbox: closing #{thread_id} after #{total} tokens (limit #{limit})"
-          )
-
+        if total >= limit do
           {:noreply, do_close(state, thread_id, "tokens", owner)}
         else
           {:noreply, state}
@@ -477,65 +859,71 @@ defmodule HalC2.ReviewSandbox do
   end
 
   @impl true
-  def handle_info({:deadline, thread_id}, state) do
+  def handle_info({:expire, thread_id}, state) do
     case binding(thread_id) do
-      %{owner: owner} ->
-        Logger.info("review sandbox: closing #{thread_id} at deadline")
-        {:noreply, do_close(state, thread_id, "time", owner)}
-
-      nil ->
-        {:noreply, %{state | timers: Map.delete(state.timers, thread_id)}}
+      %{owner: owner} -> {:noreply, do_close(state, thread_id, "time", owner)}
+      nil -> {:noreply, %{state | timers: Map.delete(state.timers, thread_id)}}
     end
   end
 
   def handle_info({:forget, thread_id}, state) do
     if binding(thread_id) == nil do
       :ets.delete(@table, {:ended, thread_id})
-      :ets.delete(@table, {:opener, thread_id})
       :ets.delete(@table, {:closed, thread_id})
+      :ets.delete(@table, {:opener, thread_id})
     end
 
     {:noreply, state}
   end
 
-  def handle_info(_msg, state), do: {:noreply, state}
+  def handle_info(_message, state), do: {:noreply, state}
 
   defp do_close(state, thread_id, reason, owner) do
-    had_binding = binding(thread_id)
-    effective_owner = owner || (had_binding && had_binding.owner) || opener(thread_id)
-    state = cancel_timer(state, thread_id)
-    state = %{state | spent: Map.delete(state.spent, thread_id)}
-
-    :ets.delete(@table, {:binding, thread_id})
+    if is_binary(owner), do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
     :ets.insert(@table, {{:closed, thread_id}, true})
 
     if is_binary(reason) and reason != "" do
       :ets.insert_new(@table, {{:ended, thread_id}, reason})
     end
 
-    Process.send_after(self(), {:forget, thread_id}, @forget_ms)
+    prev = binding(thread_id)
+    :ets.delete(@table, {:binding, thread_id})
 
-    # Immediately sever outbound network access for this thread.
-    Proxy.close_thread(thread_id)
+    if match?(%{gateway_token: _}, prev) do
+      :ets.delete(@table, {:gateway, prev.gateway_token})
+    end
 
-    # Stop active turns / durable subprocesses asynchronously so ReviewSandbox never
-    # deadlocks against Orchestration.
-    if had_binding != nil do
+    state = cancel_timer(state, thread_id)
+    state = %{state | spent: Map.delete(state.spent, thread_id)}
+
+    # Tear down the thread's egress proxy listener AND active tunnels immediately so
+    # an over-budget or timed-out review cannot make another network connection.
+    _ = Proxy.close_thread(thread_id)
+
+    effective_owner = owner || (is_map(prev) && prev.owner) || opener(thread_id)
+    review_home = if is_map(prev), do: Map.get(prev, :review_home), else: nil
+
+    # Stop active turns and ALL subprocesses (durable + non-durable) asynchronously
+    # so ReviewSandbox never deadlocks with Orchestration, then wipe review_home.
+    if prev != nil do
       Task.start(fn ->
         try do
           if is_binary(effective_owner) and reason in ~w(time tokens) do
             _ = HalC2.Orchestration.stop_plugin_thread(thread_id, effective_owner)
           end
 
-          _ = HalC2.Subprocess.Durable.kill_thread(thread_id)
+          _ = HalC2.Subprocess.kill_thread(thread_id)
         rescue
           _ -> :ok
         catch
           _, _ -> :ok
+        after
+          cleanup_review_home(review_home)
         end
       end)
     end
 
+    Process.send_after(self(), {:forget, thread_id}, @forget_ms)
     state
   end
 
@@ -543,14 +931,19 @@ defmodule HalC2.ReviewSandbox do
 
   defp check_owner(thread_id, owner) do
     case opener(thread_id) do
-      nil -> :ok
-      ^owner -> :ok
-      _other -> {:error, "Thread #{thread_id}'s sandbox belongs to another plugin."}
+      nil ->
+        :ok
+
+      ^owner ->
+        :ok
+
+      other ->
+        {:error, "Thread #{thread_id}'s review sandbox is owned by #{other}, not #{owner}."}
     end
   end
 
   defp closed?(thread_id) do
-    case :ets.lookup(@table, {:closed, thread_id}) do
+    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:closed, thread_id}) do
       [{_, true}] -> true
       _ -> false
     end
@@ -558,8 +951,8 @@ defmodule HalC2.ReviewSandbox do
 
   defp cancel_timer(state, thread_id) do
     case Map.pop(state.timers, thread_id) do
-      {nil, _} ->
-        state
+      {nil, timers} ->
+        %{state | timers: timers}
 
       {ref, timers} ->
         Process.cancel_timer(ref)
@@ -567,29 +960,28 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
-  defp resolve_driver(instance) when is_binary(instance) do
+  defp resolve_driver(id) when is_binary(id) do
     cond do
-      supported?(instance) ->
-        instance
+      id in @drivers ->
+        id
+
+      HalC2.Acp.agent?(id) ->
+        driver = HalC2.Acp.driver(id)
+        if driver in @drivers, do: driver, else: "acpRegistry"
 
       true ->
-        case HalC2.Plugins.ProviderRoutes.get(instance) do
-          %{route: %{"driver" => driver}} when is_binary(driver) ->
-            driver
-
-          %{route: %{driver: driver}} when is_binary(driver) ->
-            driver
-
-          _ ->
-            case get_in(HalC2.Settings.settings(), ["providerInstances", instance]) do
-              %{"driver" => driver} when is_binary(driver) -> driver
-              _ -> instance
-            end
-        end
+        driver = HalC2.Orchestration.driver_for(id)
+        if driver in @drivers, do: driver, else: resolve_secondary_driver(driver)
     end
   end
 
-  defp resolve_driver(_instance), do: nil
+  defp resolve_driver(_), do: nil
+
+  defp resolve_secondary_driver(driver) when is_binary(driver) do
+    if HalC2.Acp.agent?(driver), do: "acpRegistry", else: driver
+  end
+
+  defp resolve_secondary_driver(other), do: other
 
   defp driver_name("claudeAgent"), do: "Claude"
   defp driver_name("codex"), do: "Codex"
@@ -599,7 +991,7 @@ defmodule HalC2.ReviewSandbox do
   defp driver_name("grok"), do: "Grok"
   defp driver_name("pi"), do: "Pi"
   defp driver_name("muse"), do: "Muse"
-  defp driver_name("acpRegistry"), do: "ACP"
+  defp driver_name("acpRegistry"), do: "this ACP agent"
   defp driver_name(other), do: to_string(other)
 
   defp now, do: System.system_time(:second)

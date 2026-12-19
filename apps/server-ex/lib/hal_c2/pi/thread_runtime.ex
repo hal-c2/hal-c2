@@ -2267,6 +2267,20 @@ defmodule HalC2.Pi.ThreadRuntime do
       |> Map.new()
       |> Map.put("updatedAt", Entities.now())
 
+    spent =
+      max(
+        usage["usedTokens"] || 0,
+        Enum.sum([
+          usage["inputTokens"] || 0,
+          usage["cachedInputTokens"] || 0,
+          usage["outputTokens"] || 0
+        ])
+      )
+
+    if spent > 0 and is_map(state.turn) do
+      HalC2.ReviewSandbox.spent(state.thread_id, state.turn.ids.provider_turn || "main", spent)
+    end
+
     commit(state, fn stream ->
       [
         Orchestration.upsert(

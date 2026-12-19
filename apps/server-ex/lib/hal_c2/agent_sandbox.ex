@@ -80,15 +80,45 @@ defmodule HalC2.AgentSandbox do
     "antigravity" => ~w(*.googleapis.com accounts.google.com oauth2.googleapis.com),
     "opencode" => ~w(opencode.ai *.opencode.ai models.dev) ++ @common_apis,
     "pi" => @common_apis,
-    "muse" => ~w(meta.ai *.meta.ai *.facebook.com graph.facebook.com)
+    "muse" => ~w(meta.ai *.meta.ai *.facebook.com graph.facebook.com),
+    "acpRegistry" => @common_apis
   }
 
-  # Host-side forge/SSH credentials stripped from untrusted code-review sandboxes.
-  @review_unset_env ~w(SSH_AUTH_SOCK SSH_AGENT_PID GH_TOKEN GITHUB_TOKEN FORGEJO_TOKEN GITLAB_TOKEN)
+  # Host-side forge/SSH/provider credentials and base URLs stripped from untrusted
+  # code-review sandboxes so only the ephemeral per-review CLIProxyAPI gateway token
+  # and isolated review home enter the sandbox.
+  @review_unset_env ~w(
+    SSH_AUTH_SOCK SSH_AGENT_PID
+    GH_TOKEN GITHUB_TOKEN FORGEJO_TOKEN GITLAB_TOKEN
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
+    OPENAI_API_KEY OPENAI_BASE_URL OPENAI_API_BASE
+    CLIPROXYAPI_API_KEY
+    GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL GEMINI_BASE_URL
+    GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT GOOGLE_CLOUD_LOCATION GOOGLE_CLOUD_QUOTA_PROJECT
+    KIMI_API_KEY KIMI_BASE_URL
+    XAI_API_KEY XAI_BASE_URL GROK_CLI_CHAT_PROXY_BASE_URL GROK_MODELS_BASE_URL
+    META_API_KEY
+    HAL_C2_CURSOR_CREDENTIALS
+    CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_HOME GEMINI_CLI_HOME PI_CODING_AGENT_DIR GROK_HOME
+  )
 
   @doc "Environment variables cleared/unset inside untrusted code-review sandboxes."
   @spec review_unset_env() :: [String.t()]
   def review_unset_env, do: @review_unset_env
+
+  @doc """
+  Environment variables to unset in `spec`'s sandbox: every stripped host
+  credential variable except those explicitly populated by `spec.review_env`.
+  """
+  @spec review_unset_env(spec) :: [String.t()]
+  def review_unset_env(spec) do
+    kept =
+      spec
+      |> Map.get(:review_env, [])
+      |> MapSet.new(fn {name, _value} -> to_string(name) end)
+
+    Enum.reject(@review_unset_env, &MapSet.member?(kept, &1))
+  end
 
   @doc """
   The sandbox `turn` runs in: nil when its project does not ask for one (or its agent
@@ -192,8 +222,13 @@ defmodule HalC2.AgentSandbox do
 
   @doc """
   A hardened containment spec for an untrusted code-review thread:
-  - Egress allows ONLY the provider's model hosts and allowed loopback ports (the MC's
-    MCP port plus any loopback provider route such as CLIProxyAPI). No git forges.
+  - Model inference is abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`
+    on the MC loopback port (`mc_port`), which is bridged into OS sandboxes (bubblewrap,
+    Seatbelt) and KVM microVMs alike. Egress allows ONLY loopback `mc_port` (plus any
+    explicit `extra_hosts`); no direct upstream model hosts and no git forges.
+  - No host provider credential directories (`~/.claude`, `~/.codex`, `~/.gemini`,
+    `~/.config/opencode`, etc.) are mounted; only an ephemeral per-review `review_home`
+    directory is writable.
   - No SSH agent socket, no `known_hosts`, no `GIT_SSH_COMMAND`.
   - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
     `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
@@ -215,7 +250,6 @@ defmodule HalC2.AgentSandbox do
     loopback = Enum.uniq([mc_port | extra_loopback])
 
     with {:ok, driver} <- driver(tier),
-         :ok <- check_review_loopback(tier, extra_loopback),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = review_hosts(provider, loopback, Map.get(args, :extra_hosts, [])),
@@ -228,12 +262,25 @@ defmodule HalC2.AgentSandbox do
           _ -> []
         end
 
+      review_home =
+        case Map.get(args, :review_home) do
+          path when is_binary(path) and path != "" -> Path.expand(path)
+          _ -> nil
+        end
+
+      review_env =
+        args
+        |> Map.get(:review_env, [])
+        |> Enum.map(fn {k, v} -> {to_string(k), to_string(v)} end)
+
+      review_args = List.wrap(Map.get(args, :review_args, []))
+
       spec = %{
         driver: driver,
         tier: tier,
         provider: provider,
         workspace: Path.expand(workspace),
-        writable: Enum.reject([thread_dir(args[:thread_id])], &is_nil/1),
+        writable: Enum.reject([thread_dir(args[:thread_id]), review_home], &is_nil/1),
         readable:
           Enum.uniq(
             HalC2.AgentSandbox.Paths.readable_for_review() ++ git.writable ++ clone_readable
@@ -246,20 +293,15 @@ defmodule HalC2.AgentSandbox do
         mc_port: mc_port,
         loopback_ports: loopback,
         review: true,
+        review_home: review_home,
+        review_env: review_env,
+        review_args: review_args,
         ssh: false
       }
 
       {:ok, Map.put(spec, :key, key(spec))}
     end
   end
-
-  defp check_review_loopback("microvm", [_ | _]) do
-    {:error,
-     "The MicroVM review sandbox cannot reach a local proxy route such as CLIProxyAPI yet. " <>
-       "Pick OS sandbox (or OpenShell) in Settings → Code review, or use the agent's direct sign-in."}
-  end
-
-  defp check_review_loopback(_tier, _extra), do: :ok
 
   @doc "The loopback ports `spec` bridges into the sandbox (at least `spec.mc_port`)."
   @spec loopback_ports(spec) :: [pos_integer]
@@ -295,12 +337,22 @@ defmodule HalC2.AgentSandbox do
 
     review_env =
       if Map.get(spec, :review, false) do
-        Enum.map(@review_unset_env, &{&1, ""}) ++
+        override =
+          spec
+          |> Map.get(:review_env, [])
+          |> Enum.map(fn {name, value} -> {to_string(name), to_string(value)} end)
+
+        override_names = MapSet.new(override, &elem(&1, 0))
+
+        cleared =
+          for name <- @review_unset_env, not MapSet.member?(override_names, name), do: {name, ""}
+
+        cleared ++
           [
             {"GIT_CONFIG_NOSYSTEM", "1"},
             {"GIT_CONFIG_GLOBAL", "/dev/null"},
             {"GIT_TERMINAL_PROMPT", "0"}
-          ]
+          ] ++ override
       else
         []
       end
@@ -401,7 +453,7 @@ defmodule HalC2.AgentSandbox do
   # agent nowhere to write: the private /tmp takes its place.
   defp private_tmp(env, spec) do
     lookup = lookup(env)
-    writable = [spec.workspace | spec.writable] ++ provider_dirs(spec.provider, lookup)
+    writable = [spec.workspace | spec.writable] ++ provider_dirs_for(spec, lookup)
 
     Enum.reduce(~w(TMPDIR TMP TEMP CLAUDE_CODE_TMPDIR), env, fn name, env ->
       case lookup.(name) do
@@ -415,6 +467,22 @@ defmodule HalC2.AgentSandbox do
       end
     end)
   end
+
+  @doc """
+  The writable provider folders for `spec`. Untrusted code-review sandboxes
+  (`review: true`) NEVER mount the host user's provider directories (`~/.claude`,
+  `~/.codex`, `~/.gemini`, `~/.config/opencode`, etc.) — only their isolated
+  ephemeral `review_home` directory, if set.
+  """
+  @spec provider_dirs_for(spec, (String.t() -> String.t() | nil)) :: [String.t()]
+  def provider_dirs_for(%{review: true} = spec, _lookup) do
+    case Map.get(spec, :review_home) do
+      path when is_binary(path) and path != "" -> [Path.expand(path)]
+      _ -> []
+    end
+  end
+
+  def provider_dirs_for(spec, lookup), do: provider_dirs(spec.provider, lookup)
 
   @doc """
   The folders `provider` keeps its sign-in, settings and sessions in, which it must be
@@ -492,12 +560,13 @@ defmodule HalC2.AgentSandbox do
   end
 
   @doc """
-  The hosts an untrusted code-review sandbox for `provider` may reach: only the
-  provider's model hosts, allowed loopback ports (MC MCP + any loopback provider route),
-  and explicit `extra` hosts. Never git forges.
+  The hosts an untrusted code-review sandbox may reach: only the allowed loopback
+  ports (the MC port serving both `code_review_report` MCP and the per-review
+  CLIProxyAPI gateway) and explicit `extra` hosts. Never git forges and never
+  direct upstream model hosts.
   """
   @spec review_hosts(String.t(), [pos_integer], [String.t()]) :: [String.t()]
-  def review_hosts(provider, loopback_ports, extra \\ []) do
+  def review_hosts(_provider, loopback_ports, extra \\ []) do
     loopback =
       Enum.flat_map(loopback_ports, fn port ->
         ["127.0.0.1:#{port}", "localhost:#{port}"]
@@ -505,7 +574,7 @@ defmodule HalC2.AgentSandbox do
 
     extra = for entry <- extra, {:ok, pattern} <- [host_pattern(entry)], do: pattern
 
-    (Map.get(@provider_hosts, provider, []) ++ loopback ++ extra)
+    (loopback ++ extra)
     |> Enum.uniq()
     |> Enum.sort()
   end

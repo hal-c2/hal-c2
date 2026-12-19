@@ -83,7 +83,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
     rw =
       Enum.uniq(
         [spec.workspace | spec.writable] ++
-          AgentSandbox.provider_dirs(spec.provider, lookup) ++ List.wrap(ssh.agent)
+          AgentSandbox.provider_dirs_for(spec, lookup) ++ List.wrap(ssh.agent)
       )
 
     # The rest of the system is already shown read-only, and binding over a path there
@@ -103,7 +103,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
 
     unset =
       if Map.get(spec, :review, false),
-        do: Enum.flat_map(AgentSandbox.review_unset_env(), &["--unsetenv", &1]),
+        do: Enum.flat_map(AgentSandbox.review_unset_env(spec), &["--unsetenv", &1]),
         else: []
 
     ~w(--die-with-parent --new-session) ++

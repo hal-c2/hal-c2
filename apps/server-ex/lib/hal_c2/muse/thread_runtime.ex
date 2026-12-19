@@ -1514,6 +1514,14 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp last_turn_usage(%{last_ids: nil} = state, _usage), do: state
 
   defp last_turn_usage(state, usage) do
+    if is_integer(usage["usedTokens"]) and usage["usedTokens"] > 0 do
+      HalC2.ReviewSandbox.spent(
+        state.thread_id,
+        state.last_ids.provider_turn || "main",
+        usage["usedTokens"]
+      )
+    end
+
     usage = Map.put(usage, "updatedAt", Entities.now())
     ids = state.last_ids
 
@@ -1545,6 +1553,7 @@ defmodule HalC2.Muse.ThreadRuntime do
     ids = if state.turn, do: state.turn.ids, else: state.last_ids
 
     if is_integer(usage["usedTokens"]) and ids do
+      HalC2.ReviewSandbox.spent(state.thread_id, ids.provider_turn || "main", usage["usedTokens"])
       usage = Map.put(usage, "updatedAt", Entities.now())
 
       commit(state, fn stream ->

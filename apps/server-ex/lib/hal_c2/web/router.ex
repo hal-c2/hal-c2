@@ -17,6 +17,7 @@ defmodule HalC2.Web.Router do
 
   plug :cors
   plug :webhook
+  plug :review_proxy
   plug :match
   plug Plug.Parsers, parsers: [:urlencoded], pass: ["*/*"]
   plug :dispatch
@@ -34,6 +35,13 @@ defmodule HalC2.Web.Router do
     do: conn |> HalC2.ScheduledTasks.WebhookEndpoint.call(id, token) |> halt()
 
   defp webhook(conn, _opts), do: conn
+
+  # Per-review CLIProxyAPI gateway (`HalC2.ReviewSandbox.Gateway`), ahead of the
+  # body parser so inference requests and SSE responses stream untouched.
+  defp review_proxy(%{path_info: ["review-proxy", token | rest]} = conn, _opts),
+    do: conn |> HalC2.ReviewSandbox.Gateway.call(token, rest) |> halt()
+
+  defp review_proxy(conn, _opts), do: conn
 
   @doc false
   # For the device hub's responses, which `HalC2.Web.Entry` serves before this router.

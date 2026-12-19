@@ -6014,6 +6014,12 @@ defmodule HalC2.CodeReviewTest do
     test "untrusted pull requests run in HAL-C2's built-in OS sandbox without OpenShell",
          context do
       if HalC2.ReviewSandbox.ready?("os") do
+        Application.put_env(:hal_c2, :review_sandbox_proxy, %{
+          base: "http://127.0.0.1:8317",
+          key: "cliproxyapi-key"
+        })
+
+        on_exit(fn -> Application.delete_env(:hal_c2, :review_sandbox_proxy) end)
         rules!(context, head: 1, association: "NONE")
         save_settings(%{"sandbox" => "os"})
 

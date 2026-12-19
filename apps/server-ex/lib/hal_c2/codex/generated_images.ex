@@ -126,7 +126,10 @@ defmodule HalC2.Codex.GeneratedImages do
   end
 
   defp sandboxed?(state),
-    do: Map.get(state, :sandboxed) == true or match?(%{sandbox: true}, state.turn)
+    do:
+      Map.get(state, :sandboxed) == true or
+        match?(%{sandbox: true}, state.turn) or
+        match?(%{review_sandbox: true}, state.turn)
 
   # An ended turn's entry goes once nothing is left to arrive for it, and an
   # open one is kept only while it holds an image or a reply to show them under.

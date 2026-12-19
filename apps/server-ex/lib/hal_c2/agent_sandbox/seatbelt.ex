@@ -42,9 +42,7 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     home = HalC2.Paths.user_home()
 
     rw =
-      Enum.uniq(
-        [spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs(spec.provider, lookup)
-      )
+      Enum.uniq([spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs_for(spec, lookup))
 
     ssh =
       if Map.get(spec, :ssh, true),

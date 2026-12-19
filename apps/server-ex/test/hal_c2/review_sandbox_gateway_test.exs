@@ -1,0 +1,153 @@
+defmodule HalC2.ReviewSandbox.GatewayTest do
+  use ExUnit.Case, async: false
+
+  import Plug.Test
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias HalC2.ReviewSandbox
+  alias HalC2.ReviewSandbox.Gateway
+
+  # A stand-in CLIProxyAPI: reports what it received to the test and answers in two chunks.
+  defmodule Upstream do
+    @behaviour Plug
+    import Plug.Conn
+
+    def init(test), do: test
+
+    def call(conn, test) do
+      {:ok, body, conn} = read_body(conn)
+
+      send(
+        test,
+        {:upstream, conn.method, conn.request_path, conn.query_string, conn.req_headers, body}
+      )
+
+      {:ok, conn} =
+        conn
+        |> put_resp_header("x-upstream", "yes")
+        |> send_chunked(201)
+        |> chunk("data: one\n\n")
+
+      {:ok, conn} = chunk(conn, "data: two\n\n")
+      conn
+    end
+  end
+
+  @key "real-cliproxyapi-key"
+
+  setup do
+    if Process.whereis(ReviewSandbox) == nil, do: start_supervised!(ReviewSandbox)
+
+    server = start_supervised!({Bandit, plug: {Upstream, self()}, port: 0, ip: :loopback})
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+    token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    entry = %{thread_id: "t", base: "http://127.0.0.1:#{port}", key: @key, deadline: now() + 600}
+    :ets.insert(ReviewSandbox, {{:gateway, token}, entry})
+
+    on_exit(fn ->
+      :ets.whereis(ReviewSandbox) != :undefined && :ets.delete(ReviewSandbox, {:gateway, token})
+    end)
+
+    {:ok, token: token}
+  end
+
+  test "forwards inference with the real key in place of the sandbox's token", %{token: token} do
+    conn =
+      conn(:post, "/review-proxy/#{token}/v1/messages?beta=true", ~s({"model":"m"}))
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> put_req_header("x-api-key", token)
+      |> put_req_header("content-type", "application/json")
+      |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 201
+    assert conn.resp_body == "data: one\n\ndata: two\n\n"
+    assert Plug.Conn.get_resp_header(conn, "x-upstream") == ["yes"]
+
+    assert_received {:upstream, "POST", "/v1/messages", "beta=true", headers, ~s({"model":"m"})}
+    assert {"authorization", "Bearer #{@key}"} in headers
+    assert {"x-api-key", @key} in headers
+    refute Enum.any?(headers, fn {_, value} -> value =~ token end)
+  end
+
+  test "swaps a Gemini ?key= for the real key", %{token: token} do
+    conn =
+      conn(
+        :post,
+        "/review-proxy/#{token}/v1beta/models/gemini:generateContent?key=#{token}&alt=sse",
+        "{}"
+      )
+      |> Gateway.call(token, ["v1beta", "models", "gemini:generateContent"])
+
+    assert conn.status == 201
+    assert_received {:upstream, "POST", _path, query, headers, _body}
+    assert URI.decode_query(query) == %{"key" => @key, "alt" => "sse"}
+    assert {"x-goog-api-key", @key} in headers
+  end
+
+  test "refuses unknown or expired tokens without reaching CLIProxyAPI", %{token: token} do
+    conn =
+      conn(:post, "/review-proxy/nope/v1/messages", "{}")
+      |> Gateway.call("nope", ["v1", "messages"])
+
+    assert conn.status == 403
+
+    [{key, entry}] = :ets.lookup(ReviewSandbox, {:gateway, token})
+    :ets.insert(ReviewSandbox, {key, %{entry | deadline: now() - 1}})
+
+    conn =
+      conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+      |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "refuses requests that do not come from loopback", %{token: token} do
+    conn =
+      conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+      |> Map.put(:remote_ip, {192, 168, 1, 20})
+      |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "refuses CLIProxyAPI's management API and path tricks", %{token: token} do
+    for rest <- [
+          ["v0", "management", "config"],
+          ["v8", "management", "api-keys"],
+          ["management", "usage"],
+          ["v1", "management", "x"],
+          ["v1", "..", "v8", "management"],
+          ["v1", "%2e%2e", "management"],
+          []
+        ] do
+      conn = conn(:get, "/review-proxy/#{token}") |> Gateway.call(token, rest)
+      assert conn.status == 403, "expected #{inspect(rest)} to be refused"
+    end
+
+    conn =
+      conn(:delete, "/review-proxy/#{token}/v1/models") |> Gateway.call(token, ["v1", "models"])
+
+    assert conn.status == 405
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "allowed_path?/1 admits the inference endpoints each agent uses" do
+    for path <- [
+          ~w(v1 messages),
+          ~w(v1 messages count_tokens),
+          ~w(v1 chat completions),
+          ~w(v1 responses),
+          ~w(v1 models),
+          ~w(v1beta models gemini-2.5-pro:streamGenerateContent),
+          ~w(responses),
+          ~w(messages)
+        ] do
+      assert Gateway.allowed_path?(path), "expected #{inspect(path)} to be allowed"
+    end
+  end
+
+  defp now, do: System.system_time(:second)
+end

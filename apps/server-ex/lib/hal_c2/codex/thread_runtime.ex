@@ -1502,6 +1502,47 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Hardened AgentSandbox review: Codex routes strictly through the per-review
+  # CLIProxyAPI gateway (`ReviewSandbox.launch_args/1` + `AgentSandbox.env/2`)
+  # with an isolated `CODEX_HOME`, no host `launch_args`/`instance_env`, and
+  # `sandboxed: true` so quota updates, generated images, and late token usage
+  # notifications all respect the review sandbox boundary.
+  defp connect(%{conn: nil} = state, %{ids: ids, review_sandbox: true} = turn) do
+    instance = Entities.instance(ids)
+    cmd = HalC2.Codex.Installation.command(instance)
+    args = HalC2.ReviewSandbox.launch_args(turn)
+    env = HalC2.Codex.Provider.app_server_env([])
+
+    with {:ok, conn} <-
+           Connection.start_link(
+             cmd: cmd ++ args,
+             handler: self(),
+             cd: turn.cwd,
+             env: env,
+             log: turn.ids.thread,
+             durable: turn.ids.thread,
+             contain: Map.get(turn, :contain),
+             program: "Codex App Server",
+             stderr_tail: true,
+             eof_grace: 250
+           ),
+         {:ok, _} <- initialize(conn) do
+      Connection.notify(conn, "initialized", nil)
+
+      {:ok,
+       state
+       |> Map.put(:last_turn, nil)
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: instance,
+         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         sandboxed: true
+       })}
+    else
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
   defp connect(%{conn: nil} = state, %{ids: ids} = turn) do
     instance = Entities.instance(ids)
 
@@ -2223,12 +2264,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = with_instance(state)
 
     # A sandboxed review's quota is its sandbox key's (#1412), not this machine's account.
-    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn)),
-      do:
-        HalC2.ProviderUsageLimits.update(
-          state.instance,
-          HalC2.ProviderUsageLimits.Codex.windows(snapshot)
-        )
+    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn) ||
+              match?(%{review_sandbox: true}, state.turn)),
+       do:
+         HalC2.ProviderUsageLimits.update(
+           state.instance,
+           HalC2.ProviderUsageLimits.Codex.windows(snapshot)
+         )
 
     state =
       if snapshot["limitId"] in [nil, "codex"],

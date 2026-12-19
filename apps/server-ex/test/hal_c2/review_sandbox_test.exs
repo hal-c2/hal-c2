@@ -91,8 +91,10 @@ defmodule HalC2.ReviewSandboxTest do
         refute forge in spec.hosts, "forge host #{forge} must not be allowed in review sandbox"
       end
 
-      # Antigravity model hosts and extra loopback port are present.
-      assert "*.googleapis.com" in spec.hosts
+      # Models are reached only through the MC's loopback gateway: no upstream model hosts.
+      refute "*.googleapis.com" in spec.hosts
+      refute Enum.any?(spec.hosts, &(&1 =~ "anthropic" or &1 =~ "openai"))
+      assert "127.0.0.1:#{spec.mc_port}" in spec.hosts
       assert "127.0.0.1:8317" in spec.hosts
 
       # Environment strips forge tokens and SSH vars and disables host git config.
@@ -142,24 +144,67 @@ defmodule HalC2.ReviewSandboxTest do
       assert profile =~ ~s[(remote ip "localhost:49123")]
     end
 
-    test "refuses loopback provider routes under microvm tier", %{
+    test "microvm reviews bridge loopback ports like the OS tier", %{
       checkout: checkout,
       clone: clone
     } do
       thread_id = "review-microvm-loopback-#{System.unique_integer([:positive])}"
+      on_exit(fn -> Proxy.close_thread(thread_id) end)
 
-      assert {:error, message} =
+      case AgentSandbox.review_spec(%{
+             thread_id: thread_id,
+             tier: "microvm",
+             provider: "antigravity",
+             workspace: checkout,
+             clone: clone,
+             loopback_ports: [8317]
+           }) do
+        {:ok, spec} ->
+          assert 8317 in spec.loopback_ports
+          assert spec.mc_port in spec.loopback_ports
+
+        # A machine without KVM or the image refuses for that reason, never for the route.
+        {:error, message} ->
+          refute message =~ "proxy route"
+          assert message == elem(ReviewSandbox.check("microvm"), 1)
+      end
+    end
+
+    test "review env reaches the sandbox and survives the credential strip", %{
+      checkout: checkout,
+      tmp: tmp
+    } do
+      thread_id = "review-env-#{System.unique_integer([:positive])}"
+      on_exit(fn -> Proxy.close_thread(thread_id) end)
+      review_home = Path.join(tmp, "home")
+      File.mkdir_p!(review_home)
+
+      gateway = "http://127.0.0.1:3780/review-proxy/tok"
+      review_env = ReviewSandbox.proxy_env("claudeAgent", gateway, "tok", review_home)
+
+      assert {:ok, spec} =
                AgentSandbox.review_spec(%{
                  thread_id: thread_id,
-                 tier: "microvm",
-                 provider: "antigravity",
+                 tier: "os",
+                 provider: "claudeAgent",
                  workspace: checkout,
-                 clone: clone,
-                 loopback_ports: [8317]
+                 review_home: review_home,
+                 review_env: review_env
                })
 
-      assert message =~ "MicroVM"
-      assert message =~ "OS sandbox"
+      env =
+        [{"ANTHROPIC_BASE_URL", "https://api.anthropic.com"}, {"OPENAI_API_KEY", "sk-host"}]
+        |> AgentSandbox.env(spec)
+        |> Map.new()
+
+      assert env["ANTHROPIC_BASE_URL"] == gateway
+      assert env["ANTHROPIC_AUTH_TOKEN"] == "tok"
+      assert env["OPENAI_API_KEY"] in [nil, ""]
+      assert env["CLAUDE_CONFIG_DIR"] == Path.join(review_home, ".claude")
+
+      # Only the review home is writable, never the host's provider folders.
+      assert AgentSandbox.provider_dirs_for(spec, fn _ -> nil end) == [Path.expand(review_home)]
+      assert Path.expand(review_home) in spec.writable
     end
 
     test "AgentSandbox.for_turn/1 returns nil for review_sandbox turns", %{checkout: checkout} do
@@ -183,6 +228,32 @@ defmodule HalC2.ReviewSandboxTest do
   end
 
   describe "ReviewSandbox lease lifecycle and fail-closed guarantees" do
+    setup do
+      Application.put_env(:hal_c2, :review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      on_exit(fn -> Application.delete_env(:hal_c2, :review_sandbox_proxy) end)
+    end
+
+    test "open/1 refuses when no CLIProxyAPI is running", %{checkout: checkout} do
+      Application.delete_env(:hal_c2, :review_sandbox_proxy)
+      thread_id = "review-noproxy-#{System.unique_integer([:positive])}"
+      on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+      assert {:error, message} =
+               ReviewSandbox.open(%{
+                 thread_id: thread_id,
+                 owner: "code-review",
+                 driver: "claudeAgent",
+                 checkout: checkout
+               })
+
+      assert message =~ "CLIProxyAPI"
+      assert ReviewSandbox.binding(thread_id) == nil
+    end
+
     test "for_turn/1 fails closed when no lease exists or provider mismatches", %{
       checkout: checkout,
       clone: clone

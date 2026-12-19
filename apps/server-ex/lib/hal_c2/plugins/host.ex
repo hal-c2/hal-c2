@@ -425,6 +425,21 @@ defmodule HalC2.Plugins.Host do
     end
   end
 
+  def provider_routes(id, "putProxy", %{"base" => base, "key" => key}) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.ensure_active(id),
+         :ok <- HalC2.Plugins.ProviderRoutes.put_proxy(id, %{base: base, key: key}) do
+      {:ok, %{"registered" => true}}
+    end
+  end
+
+  def provider_routes(id, "clearProxy", _input) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.clear_proxy(id) do
+      {:ok, %{"registered" => false}}
+    end
+  end
+
   def provider_routes(_id, method, _input),
     do: {:error, "providerRoutes has no method #{inspect(method)} taking that input."}
 
