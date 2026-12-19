@@ -4395,19 +4395,48 @@ Red"} <- StreamState.get(state, "message")[message],
   # --- compaction that never finishes -----------------------------------------------------------
 
   # The turn's endings are the existing global steps ("the turn is stopped by
-  # the user", "the turn fails"); `:codex_compaction` tells them this turn is
+  # the user", "the turn fails"); `:codex_held` tells them this turn is
   # Codex's, on this thread.
   step "Codex started compacting the thread and never reported the compaction finished",
        context do
     context = start_waiting(context)
     notify_item(context, "started", %{"type" => "contextCompaction", "id" => "compaction-1"})
     await_item(context, &(&1["type"] == "compaction" and &1["status"] == "running"))
-    Map.put(context, :codex_compaction, @thread)
+    Map.put(context, :codex_held, @thread)
   end
 
   step "the compaction no longer reads as running", context do
     item = await_item(context, &(&1["type"] == "compaction" and &1["status"] != "running"))
     Map.put(context, :compaction_status, item["status"])
+  end
+
+  # --- a search that never finishes ---------------------------------------------------------
+
+  # The turn's endings are the shared steps the compaction's are ("the turn completes"
+  # too), through `:codex_held`.
+  step "Codex started a web search but never reported its outcome", context do
+    context = start_waiting(context)
+
+    notify_item(context, "started", %{
+      "type" => "webSearch",
+      "id" => "web-unfinished",
+      "action" => %{"type" => "search", "queries" => ["hal c2"]}
+    })
+
+    await_item(context, &(&1["type"] == "web_search" and &1["status"] == "running"))
+    Map.put(context, :codex_held, @thread)
+  end
+
+  step ~r/^the search ends (?<status>cancelled|failed|interrupted)$/,
+       %{args: [status]} = context do
+    item = await_item(context, &(&1["type"] == "web_search"))
+    assert item["status"] == status
+    assert item["patterns"] == ["hal c2"]
+    assert is_binary(item["completedAt"])
+
+    node = StreamState.get(World.stream(context, @thread), "node")[item["nodeId"]]
+    assert node["status"] == status
+    context
   end
 
   # Narrowed to this outline's labels: other providers have their own
