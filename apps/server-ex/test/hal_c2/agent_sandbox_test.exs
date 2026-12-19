@@ -160,6 +160,34 @@ defmodule HalC2.AgentSandboxTest do
       assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
     end
 
+    # A close waits for a busy proxy, however long it stays busy: it has no timeout to
+    # run out, so it never returns while the tunnel still relays. The trace shows the
+    # close reached the proxy, with no sleep.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "wait for a busy proxy, and are gone when it answers",
+         %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-busy", upstream, port)
+
+      [{_key, worker, "t-busy"}] =
+        :ets.match_object(:hal_c2_agent_sandbox_proxy_workers, {:_, :_, "t-busy"})
+
+      proxy = Process.whereis(Proxy)
+      :ok = :sys.suspend(proxy)
+      1 = :erlang.trace(proxy, true, [:receive])
+      closing = Task.async(fn -> Proxy.close_thread("t-busy") end)
+      assert_receive {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, "t-busy"}}}
+      :erlang.trace(proxy, false, [:receive])
+
+      assert Task.yield(closing, 0) == nil
+      assert Process.alive?(worker)
+
+      :ok = :sys.resume(proxy)
+      assert Task.await(closing) == :ok
+      refute Process.alive?(worker)
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
     # A close the proxy never answers, because it was busy and then went down, still
     # returns only once the thread's connections are gone.
     @tag skip: :os.type() != {:unix, :linux}
