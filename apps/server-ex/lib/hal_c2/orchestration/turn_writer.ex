@@ -1911,8 +1911,13 @@ defmodule HalC2.Orchestration.TurnWriter do
           into: %{},
           do: {key, changes[kind]}
 
+    # A retry entry left open reads as the run ended, as at a turn's own end (#2935).
     for {{kind, id}, changes} <- Map.merge(open, ended),
-        change = Orchestration.upsert(stream, kind, id, &Map.merge(&1, changes)),
+        change =
+          Orchestration.upsert(stream, kind, id, fn entity ->
+            merged = Map.merge(entity, changes)
+            if kind == "turn-item", do: retry_title(merged, status), else: merged
+          end),
         do: change
   end
 
