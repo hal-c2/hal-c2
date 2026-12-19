@@ -2303,6 +2303,95 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- a restore stopped part way ---------------------------------------------------------
+
+  # The rewind's restore is held at its clean, after git has put the checkpoint's
+  # files back but before the files run 1 lacks are removed. The held git says
+  # where it is (`held`) and never goes on: what the stopped worker left running
+  # is not git's to finish.
+  step "restoring files from a checkpoint has begun changing the worktree", context do
+    # Run 2 changes the file run 1 wrote, so putting run 1 back changes the worktree
+    # before the clean.
+    context =
+      context
+      |> complete("t1", "write run-1.txt")
+      |> complete("t1", "indent run-1.txt")
+
+    cwd = cwd(context, "t1")
+    head = git(cwd, ~w(rev-parse HEAD))
+    before = tree(cwd)
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "restore-stop")
+    gate = Path.join(dir, "gate")
+    {_, 0} = System.cmd("mkfifo", [gate])
+    script = Path.join(dir, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in *" clean "*) mkdir #{sh(dir <> "/held")} 2>/dev/null; read _ < #{sh(gate)}; exit 1;; esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    id = World.thread_id(context, "t1")
+    scope = Checkpoint.scope_id(id)
+
+    command = %{
+      "type" => "checkpoint.rollback",
+      "threadId" => id,
+      "scopeId" => scope,
+      "checkpointId" => Checkpoint.checkpoint_id(scope, 1),
+      "restoreFiles" => true
+    }
+
+    task = Task.async(fn -> HalC2.Orchestration.dispatch(command) end)
+    await_file(Path.join(dir, "held"))
+    refute tree(cwd) == before
+
+    Map.merge(context, %{run_title: "t1", rewind_task: task, head_before: head})
+  end
+
+  # Stopping the rewind's effect kills the process running the restore where it
+  # stands, the way an MC that stops does.
+  step "the worker is stopped during the restore", context do
+    id = World.thread_id(context, "t1")
+
+    [effect] =
+      for effect <- HalC2.Orchestration.Effects.effects(id),
+          effect["type"] == "provider-thread.rollback" and effect["status"] == "running",
+          do: effect
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :restore_stopped],
+        fn _event, _measurements, %{index: index}, _ -> send(test, {:restore_stopped, index}) end,
+        nil
+      )
+
+    :ok = HalC2.Orchestration.Effects.cancel(effect["id"])
+    assert {:error, _} = Task.await(context.rewind_task, 15_000)
+    Map.put(context, :restore_stop_handler, handler)
+  end
+
+  step "temporary staging is cleared and HEAD remains unchanged", context do
+    cwd = cwd(context, "t1")
+    assert git(cwd, ~w(diff --cached --name-only)) == ""
+    assert git(cwd, ~w(rev-parse HEAD)) == context.head_before
+
+    # The stopped restore's own index goes with it.
+    assert_receive {:restore_stopped, index}, 15_000
+    :telemetry.detach(context.restore_stop_handler)
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+    git_dir = Path.dirname(index)
+    assert Path.wildcard(Path.join(git_dir, "hal-c2-restore-index-*")) == []
+    context
+  end
+
   # --- a message sent while a rewind runs ---------------------------------------------
 
   # The restore gate is installed with the runs, so the rewind a later step
