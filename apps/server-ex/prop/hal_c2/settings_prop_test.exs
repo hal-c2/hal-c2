@@ -23,7 +23,11 @@ defmodule HalC2.SettingsPropTest do
   adding provider instances through the MC's add (`HalC2.ProviderInstanceIds.add/2`):
   an add never writes over an instance, so of two adding one id only one is told it
   was added (#2272), and of two adding by the same label each gets an id of its own,
-  numbered past the taken ones.
+  numbered past the taken ones. Clients change model preferences one model at a time
+  (`hal-c2.updateModelPreferences`): two changing different models at once both keep
+  theirs, a device's lists move in only while the environment has none and are refused
+  when one is not a list, and lists settings.json holds that are not lists heal on the
+  next change to them.
   """
 
   use ExUnit.Case, async: false
@@ -145,7 +149,8 @@ defmodule HalC2.SettingsPropTest do
         {3, {:call, __MODULE__, :merge, [doc()]}},
         {2, {:call, __MODULE__, :drop, [resize(3, list(field()))]}},
         {2, {:call, __MODULE__, :update_raises, []}},
-        {4, {:call, __MODULE__, :read, []}}
+        {4, {:call, __MODULE__, :read, []}},
+        {5, {:call, __MODULE__, :model_change, [model_change()]}}
       ] ++
         if state.parallel do
           []
@@ -154,6 +159,7 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :external_edit, [doc(), boolean()]}},
             {3, {:call, __MODULE__, :put_over_hand_edit, [edits(), edits()]}},
             {1, {:call, __MODULE__, :merge, [@legacy_provider]}},
+            {1, {:call, __MODULE__, :merge, [poisoned_preferences()]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {1, {:call, __MODULE__, :external_garbage, [oneof(["{not json", "[]", "7", ""])]}},
@@ -199,6 +205,59 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp shared_value, do: oneof(["x", "y", true])
+
+  # One change a client's model picker sends, over two providers and two models.
+  defp model_change do
+    provider = oneof(["claudeAgent", "codex"])
+    model = oneof(["opus", "haiku"])
+
+    oneof([
+      let {p, m, on} <- {provider, model, boolean()} do
+        %{"type" => "favorite", "provider" => p, "model" => m, "favorite" => on}
+      end,
+      let {p, m, on} <- {provider, model, boolean()} do
+        %{"type" => "hidden", "provider" => p, "model" => m, "hidden" => on}
+      end,
+      let {p, order} <- {provider, resize(2, list(model))} do
+        %{"type" => "order", "provider" => p, "modelOrder" => order}
+      end,
+      # Some devices send a list that is not one (r4989114095), which is refused.
+      let {favorites, preferences} <- {
+            oneof([nil, [], [%{"provider" => "claudeAgent", "model" => "opus"}], "opus"]),
+            oneof([
+              nil,
+              %{},
+              %{"codex" => %{"hiddenModels" => ["haiku"], "modelOrder" => []}},
+              let {hidden, order} <- {not_a_list(), oneof([[], not_a_list()])} do
+                %{"codex" => %{"hiddenModels" => hidden, "modelOrder" => order}}
+              end
+            ])
+          } do
+        %{
+          "type" => "migrate",
+          "favorites" => favorites,
+          "providerModelPreferences" => preferences
+        }
+      end
+    ])
+  end
+
+  defp not_a_list, do: oneof([nil, "haiku", 7])
+
+  # Model preferences settings.json holds that are not lists, from a hand edit or an MC
+  # that took a device's `null` in: the next change to them heals them.
+  defp poisoned_preferences do
+    let {provider, hidden, order, favorites} <-
+          {oneof(["claudeAgent", "codex"]), not_a_list(), oneof([[], not_a_list()]),
+           oneof([[], ["opus", nil]])} do
+      %{
+        "favorites" => favorites,
+        "providerModelPreferences" => %{
+          provider => %{"hiddenModels" => hidden, "modelOrder" => order}
+        }
+      }
+    end
+  end
 
   # Settings set or removed, at the top or inside `nest`'s objects, as a hand edit or a
   # client changes them.
@@ -300,8 +359,12 @@ defmodule HalC2.SettingsPropTest do
   # A file the user left unreadable is not written over: every save is refused until
   # they repair it.
   defp advance(%{file: :garbage} = state, _result, {:call, _, op, _})
-       when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop],
+       when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop, :model_change],
        do: state
+
+  defp advance(state, _result, {:call, _, :model_change, [change]}) do
+    if refused?(change), do: state, else: accepted(state, preferred(state.doc, change))
+  end
 
   defp advance(state, _result, {:call, _, op, [doc]})
        when op in [:put_retry, :put_queued_before_upgrade],
@@ -507,6 +570,71 @@ defmodule HalC2.SettingsPropTest do
     %{state | rules: rules, bound: true, records: stamp(state.records, values, ["keybindings"])}
   end
 
+  # The environment's model preferences after one change: a favourite is in the list
+  # once, where it was first added; a hidden model is in its provider's list once; a
+  # device's list is taken only where the document has none, and only if it has items.
+  defp preferred(doc, %{"type" => "favorite", "favorite" => on} = change) do
+    entry = Map.take(change, ["provider", "model"])
+    list = if is_list(doc["favorites"]), do: Enum.filter(doc["favorites"], &is_map/1), else: []
+
+    Map.put(
+      doc,
+      "favorites",
+      if(on and entry not in list,
+        do: list ++ [entry],
+        else: if(on, do: list, else: list -- [entry])
+      )
+    )
+  end
+
+  defp preferred(doc, %{"type" => "hidden", "provider" => p, "model" => m, "hidden" => on}) do
+    provider(doc, p, fn entry ->
+      hidden = entry["hiddenModels"] -- [m]
+      %{entry | "hiddenModels" => if(on, do: hidden ++ [m], else: hidden)}
+    end)
+  end
+
+  defp preferred(doc, %{"type" => "order", "provider" => p, "modelOrder" => order}),
+    do: provider(doc, p, &%{&1 | "modelOrder" => order})
+
+  defp preferred(doc, %{"type" => "migrate"} = change) do
+    for {key, unset?, empty} <- [
+          {"favorites", &(not is_list(&1)), []},
+          {"providerModelPreferences", &(not is_map(&1)), %{}}
+        ],
+        unset?.(doc[key]) and change[key] not in [nil, empty],
+        reduce: doc,
+        do: (doc -> Map.put(doc, key, change[key]))
+  end
+
+  defp provider(doc, p, fun) do
+    all =
+      if is_map(doc["providerModelPreferences"]), do: doc["providerModelPreferences"], else: %{}
+
+    entry =
+      for key <- ["hiddenModels", "modelOrder"],
+          not is_list(all[p][key]),
+          reduce: all[p] || %{},
+          do: (entry -> Map.put(entry, key, []))
+
+    Map.put(doc, "providerModelPreferences", Map.put(all, p, fun.(entry)))
+  end
+
+  # A device's list that is there but is not a list is refused, and nothing changes.
+  defp refused?(%{"type" => "migrate"} = change) do
+    preferences =
+      if is_map(change["providerModelPreferences"]),
+        do: change["providerModelPreferences"],
+        else: %{}
+
+    not (is_nil(change["favorites"]) or is_list(change["favorites"])) or
+      Enum.any?(preferences, fn {_p, entry} ->
+        Enum.any?(entry, fn {_key, list} -> not is_list(list) end)
+      end)
+  end
+
+  defp refused?(_change), do: false
+
   # A change that was accepted: the document, the file, the version, the watcher's mail,
   # and a stamp on every shared key whose value is not the one its record holds.
   defp accepted(state, doc) do
@@ -572,7 +700,7 @@ defmodule HalC2.SettingsPropTest do
   defp order(%{"at" => at} = record), do: {0, at, record["by"], record}
 
   def postcondition(%{file: :garbage}, {:call, _, op, _}, result)
-      when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop],
+      when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop, :model_change],
       do: match?({:error, _}, result)
 
   def postcondition(state, {:call, _, op, _}, result)
@@ -592,8 +720,15 @@ defmodule HalC2.SettingsPropTest do
   def postcondition(state, {:call, _, :put_over_hand_edit, _}, result),
     do: result == {:ok, state.version + 2}
 
-  def postcondition(state, {:call, _, op, _}, result) when op in [:merge, :drop, :put_on_read],
-    do: result == {:ok, state.version + 1}
+  def postcondition(state, {:call, _, op, _}, result)
+      when op in [:merge, :drop, :put_on_read],
+      do: result == {:ok, state.version + 1}
+
+  def postcondition(state, {:call, _, :model_change, [change]}, result) do
+    if refused?(change),
+      do: match?({:error, _}, result),
+      else: result == {:ok, state.version + 1}
+  end
 
   def postcondition(_state, {:call, _, :put_provider_changed, _}, result),
     do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
@@ -775,6 +910,28 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def merge(patch), do: Settings.update(&Map.merge(&1, patch))
+
+  # A client's model picker: one change, applied by the MC on the document it holds.
+  # What it changed is lists in the document after it (racing changes only heal them).
+  def model_change(change) do
+    case HalC2.Rpc.handle("hal-c2.updateModelPreferences", %{"changes" => [change]}) do
+      {:ok, %{"version" => version}} ->
+        {doc, _version} = Settings.get()
+        if lists?(doc, change), do: {:ok, version}, else: {:not_lists, doc}
+
+      other ->
+        other
+    end
+  end
+
+  defp lists?(doc, %{"type" => "favorite"}), do: is_list(doc["favorites"])
+
+  defp lists?(doc, %{"type" => type, "provider" => p}) when type in ["hidden", "order"] do
+    entry = doc["providerModelPreferences"][p]
+    is_list(entry["hiddenModels"]) and is_list(entry["modelOrder"])
+  end
+
+  defp lists?(_doc, _migrate), do: true
 
   # A client's save of the document it read with `patch` over it: a provider
   # value held from before its manifest's pattern (`@legacy_provider`) is

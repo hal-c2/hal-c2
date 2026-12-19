@@ -586,6 +586,100 @@ defmodule HalC2.Steps.Settings.SecretProviders do
     context
   end
 
+  # The idle session server holds the marks of sessions to stop once their turn ends.
+  step "the Claude thread is in the middle of a turn", context do
+    context = World.post_message(context, "Claude work", "wait for it")
+    run = World.await_running(context, "Claude work")
+    Map.put(context, :mid_turn, run["id"])
+  end
+
+  step "the thread's turn goes on in the session it started in", context do
+    claude = context.runtimes["Claude work"]
+    assert runtimes(context, "Claude work") == [claude]
+    refute_received {:DOWN, _, :process, ^claude, _}
+
+    assert %{"status" => "running"} =
+             Enum.find(
+               World.entities(context, "Claude work", "run"),
+               &(&1["id"] == context.mid_turn)
+             )
+
+    assert [%{"status" => status}] = World.entities(context, "Claude work", "provider-session")
+    refute status == "stopped"
+    context
+  end
+
+  step "once that turn ends, its session stops so the thread's next turn starts with the new value",
+       context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Claude work"),
+        "runId" => context.mid_turn
+      })
+
+    assert_only_claude_restarted(context)
+
+    assert [%{"stopReason" => "Its secrets changed."}] =
+             World.entities(context, "Claude work", "provider-session")
+
+    # The next message starts Claude again, with what Settings now holds.
+    context = World.post_message(context, "Claude work", "hello")
+    World.await_idle(context, "Claude work")
+    assert [runtime] = runtimes(context, "Claude work")
+    refute runtime == context.runtimes["Claude work"]
+    context
+  end
+
+  # The fake Claude holds "hold the turn" open until the test lets it complete; a stop
+  # would hold the queue behind it for the user instead.
+  step "the Claude thread is in the middle of a turn with another message queued behind it",
+       context do
+    context = World.post_message(context, "Claude work", "hold the turn")
+    run = World.await_running(context, "Claude work")
+
+    context
+    |> Map.put(:mid_turn, run["id"])
+    |> World.queue_message("Claude work", "wait for the next one")
+  end
+
+  step "once that turn completes, the queued message starts Claude again with the new value",
+       context do
+    thread_id = World.thread_id(context, "Claude work")
+    [queued] = context.queued
+    claude = context.runtimes["Claude work"]
+
+    World.open_gate(context, "turn-released")
+
+    World.await_value(
+      context,
+      "Claude work",
+      &match?(%{"status" => "running"}, HalC2.StreamState.get(&1, "run")[queued]),
+      15_000
+    )
+
+    # The old session stopped before the queued turn started, not one turn late: that
+    # turn runs in a new Claude, started with what Settings now holds.
+    assert_receive {:DOWN, _, :process, ^claude, _}, 10_000
+    assert [runtime] = runtimes(context, "Claude work")
+    refute runtime == claude
+    assert HalC2.Settings.instance_env(@claude)["ANTHROPIC_API_KEY"] == "sk-after"
+    assert [context.runtimes["Codex work"]] == runtimes(context, "Codex work")
+
+    assert %{"status" => "completed"} =
+             HalC2.StreamState.get(World.stream(context, "Claude work"), "run")[context.mid_turn]
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => thread_id,
+        "runId" => queued
+      })
+
+    World.await_idle(context, "Claude work")
+    context
+  end
+
   step "the user has saved a secret reference for a provider in Settings", context do
     rotated(context, "ANTHROPIC_API_KEY")
   end

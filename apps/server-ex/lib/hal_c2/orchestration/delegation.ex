@@ -1467,7 +1467,10 @@ defmodule HalC2.Orchestration.Delegation do
              Orchestration.upsert(state, "node", task["id"], finish),
              StreamState.fetch(state, "turn-item", item_id) &&
                Orchestration.upsert(state, "turn-item", item_id, fn item ->
-                 Map.merge(item, %{
+                 # An ended task waits on nothing (`HalC2.Orchestration.SubagentWaits`).
+                 item
+                 |> Map.delete("waitingOn")
+                 |> Map.merge(%{
                    "status" => status,
                    "result" => result,
                    "completedAt" => at,

@@ -56,6 +56,19 @@ defmodule HalC2.Rpc do
   # given, numbered past a clash, and refused if another write took it first.
   def handle("hal-c2.addProviderInstance", %{} = input), do: HalC2.ProviderInstanceIds.add(input)
 
+  # Favourite, hidden and ordered models, one model at a time, so two clients changing
+  # different models at once both keep theirs (`HalC2.Settings.ModelPreferences`).
+  # Subscribers see the result in the next `config.settings` push.
+  def handle("hal-c2.updateModelPreferences", %{"changes" => changes}) do
+    alias HalC2.Settings.ModelPreferences
+
+    with {:ok, changes} <- ModelPreferences.parse(changes),
+         {:ok, version} <-
+           HalC2.Settings.update(&ModelPreferences.apply_changes(&1, changes)) do
+      {:ok, %{"version" => version}}
+    end
+  end
+
   # One thread's entities, for a client that needs its projection without subscribing
   # (a socket holds one subscription per stream): a page of at most `limit` at a time,
   # each as of its `offset`. `next` is the `after` to ask for the next page, nil after

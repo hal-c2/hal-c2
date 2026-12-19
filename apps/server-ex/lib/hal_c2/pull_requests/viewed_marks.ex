@@ -14,7 +14,7 @@ defmodule HalC2.PullRequests.ViewedMarks do
   or a file the host gives no version for now, reads as viewed: a host that cannot answer
   costs the marks their staleness, not the marks. Unmarking deletes the row, and a batch
   of marks is written in one transaction, so all of it lands or none does. A merge
-  request's marks go once a listing or a preview shows it closed or merged.
+  request's marks go once a listing, a preview or its detail shows it closed or merged.
   """
 
   alias HalC2.PullRequests.{Hosts, Identities}
@@ -93,8 +93,8 @@ defmodule HalC2.PullRequests.ViewedMarks do
 
   @doc """
   Forgets every reader's marks in those of `items` (change requests of `project`, as a
-  listing or a preview gives them) that closed or merged: nobody reviews them again.
-  A record that cannot be reached keeps them for the next read that sees them.
+  listing, a preview or a detail gives them) that closed or merged: nobody reviews them
+  again. A record that cannot be reached keeps them for the next read that sees them.
   """
   def forget_finished(project, items) do
     finished =

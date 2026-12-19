@@ -2152,7 +2152,6 @@ defmodule HalC2.Steps.Providers.Grok do
   step "the MC keeps Grok's session of {string} while they run", %{args: [thread]} = context do
     id = World.thread_id(context, thread)
     idle_now()
-    HalC2.Test.Mc.ensure(HalC2.Orchestration.IdleSessions)
     refute id in HalC2.Orchestration.IdleSessions.check()
     assert [_] = Registry.lookup(HalC2.Acp.Registry, id)
     context
@@ -2186,7 +2185,6 @@ defmodule HalC2.Steps.Providers.Grok do
     id = World.thread_id(context, thread)
     World.await_row(id, &(&1["runningBackgroundTasks"] == []))
     idle_now()
-    HalC2.Test.Mc.ensure(HalC2.Orchestration.IdleSessions)
     assert id in HalC2.Orchestration.IdleSessions.check()
     context
   end

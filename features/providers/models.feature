@@ -13,6 +13,8 @@
 #   apps/server-ex/lib/hal_c2/model_refresh.ex (model lists read again while the MC runs)
 #   apps/server-ex/lib/hal_c2/acp.ex (models from the model config option, subProvider)
 #   apps/server-ex/lib/hal_c2/settings.ex (textGenerationModelSelection, defaultModelSelection dropped for disabled providers)
+#   apps/server-ex/lib/hal_c2/settings/model_preferences.ex (the environment's favourite, hidden and ordered models; hal-c2.updateModelPreferences)
+#   apps/server-ex/lib/hal_c2/mcp/tools/threads.ex (orchestrator_capabilities leaves hidden models out)
 #   apps/server-ex/lib/hal_c2/text_generation.ex (defaults and fallback)
 #   apps/tui/src/models.ts (flat model picker, effort choices)
 #   apps/server/src/provider/ModelManifest.ts, apps/server-ex/priv/model-manifest.json
@@ -317,8 +319,8 @@ Feature: Models
     Then "Haiku" is offered in the model picker
 
   # Upstream #16816 moves favourites and hidden models from each device onto the environment;
-  # the per-device scenario above stays true for the desktop until the MC keeps them.
-  @backlog @mc @shared
+  # the per-device scenario above stays true for the desktop until it reads the environment's.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Favourite and hidden models follow the environment to every client
     Given the desktop and the phone are connected to the same environment
     When the user favourites "Opus" and hides "Haiku" on the desktop
@@ -326,7 +328,7 @@ Feature: Models
     When the user shows "Haiku" again on the phone
     Then the desktop offers "Haiku" again
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Model preferences saved on a device move to the environment once
     Given a client kept favourite and hidden models on its device before the environment kept them
     When it connects to an environment that keeps none yet
@@ -342,7 +344,7 @@ Feature: Models
     Then the client offers its device's preferences only once
     And it offers them again only after it reconnects
 
-  @backlog @mc
+  @mc
   Scenario: Changes to model preferences from two clients do not undo each other
     Given the desktop favourites "Opus" while the phone hides "Haiku" at the same time
     Then the environment keeps "Opus" as a favourite and "Haiku" hidden
@@ -352,11 +354,23 @@ Feature: Models
     When the user opens "Manage hidden models" from the phone's model picker
     Then the user can hide a model and restore a hidden one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Hidden models are left out of the models agents delegate to
     Given the user hid "Haiku" and added the custom model "my-model"
     When an agent asks the MC for its orchestrator capabilities
     Then "Haiku" is not listed and "my-model" is
+
+  @mc @priority-low
+  Scenario: A custom model the user hid is still offered to agents
+    Given the user added the custom model "my-model" and hid it
+    When an agent asks the MC for its orchestrator capabilities
+    Then "my-model" is still offered to agents
+
+  @mc @priority-low
+  Scenario: The model an agent runs on stays in its list when the user hides it
+    Given an agent running on "Haiku" while the user hides "Haiku"
+    When that agent asks the MC for its orchestrator capabilities
+    Then "Haiku" is still offered to agents
 
   Scenario: A project can have its own default model
     Given the project "shop" defaults to "Opus"

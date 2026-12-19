@@ -701,6 +701,176 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     context
   end
 
+  # --- the files a fork shows (upstream #34879) --------------------------------------
+
+  # Run 3 of "t1" shows every kind of file a thread can: a message's image, HTML page
+  # and screen recording (uploads the message claims), an MCP app's document and the
+  # images its tool call returned (stored as the MC stores them), and a file attached
+  # to an answer. `context.source_files` is the bytes of each, as "t1" shows them.
+  step "a thread has attachments, inline HTML pages, MCP App outputs, recordings or answer files",
+       context do
+    uploads = [
+      upload("image", "shot.png", "image/png", "png!"),
+      upload("file", "report.html", "text/html", "<h1>report</h1>"),
+      upload("file", "demo.webm", "video/webm", "webm!")
+    ]
+
+    context = World.send_turn(context, "t1", "look at these", %{"attachments" => uploads})
+    run = run(finished(context, "t1"), 3)
+    thread_id = World.thread_id(context, "t1")
+
+    app =
+      HalC2.McpApps.snapshot(thread_id, "charts", "plot", "ui://charts/plot", [
+        %{"mimeType" => "text/html;profile=mcp-app", "text" => "<p>chart</p>"}
+      ])
+
+    tool =
+      HalC2.Codex.ToolImages.store(
+        %{
+          "output" => [
+            %{"type" => "image", "data" => Base.encode64("plot!"), "mimeType" => "image/png"}
+          ]
+        },
+        thread_id
+      )
+
+    {:ok, [answer]} =
+      HalC2.Attachments.claim(thread_id, [upload("file", "notes.txt", "text/plain", "answer!")])
+
+    item = %{"threadId" => thread_id, "runId" => run["id"], "status" => "completed"}
+
+    context =
+      context
+      |> World.put_entity("t1", "turn-item", "app-item", %{
+        "s" =>
+          Map.merge(item, %{"id" => "app-item", "type" => "dynamic_tool", "mcpApp" => app})
+          |> Map.merge(tool)
+      })
+      |> World.put_entity("t1", "turn-item", "answer-item", %{
+        "s" =>
+          Map.merge(item, %{
+            "id" => "answer-item",
+            "type" => "user_input_request",
+            "questionAnswer" => %{
+              "answers" => %{"q1" => "attached"},
+              "attachmentsByQuestionId" => %{"q1" => [answer]}
+            }
+          })
+      })
+
+    shown = shown(context, "t1")
+
+    # The MC stores an app's document with its policy ahead of the app's own HTML.
+    bytes = Enum.map(Map.values(shown), &String.replace(&1, ~r/^<!doctype html><meta [^>]*>/, ""))
+
+    assert Enum.sort(bytes) ==
+             Enum.sort(~w(png! <h1>report</h1> webm! <p>chart</p> plot! answer!))
+
+    Map.put(context, :source_files, shown)
+  end
+
+  # "f1" forks "t1" after run 3, and "f2" forks "f1": both live, both showing the files.
+  step "a live run fork of that thread references those artifacts", context do
+    context = context |> fork!("t1", "f1", :latest) |> fork!("f1", "f2", :latest)
+    for fork <- ~w(f1 f2), do: shows_the_files(context, fork)
+    context
+  end
+
+  step "the user deletes the source thread", context do
+    delete_thread(context, "t1")
+  end
+
+  step "the referenced files remain intact so the live fork can still render them", context do
+    assert World.thread(context, "t1")["deletedAt"]
+    assert owned_files(context, "t1") == []
+    for fork <- ~w(f1 f2), do: shows_the_files(context, fork)
+    context
+  end
+
+  step "once the last live fork referencing them is also deleted, the files are cleaned up",
+       context do
+    context = delete_thread(context, "f1")
+    assert owned_files(context, "f1") == []
+    shows_the_files(context, "f2")
+
+    context = delete_thread(context, "f2")
+    for thread <- ~w(t1 f1 f2), do: assert(owned_files(context, thread) == [])
+    context
+  end
+
+  # The bytes of each file `thread` shows, by its id: what its messages carry and what
+  # its turn items reference (`HalC2.ThreadArchive.item_attachment_refs/1`). A file
+  # that is not on the MC has no bytes.
+  defp shown(context, thread) do
+    state = World.state(context, thread)
+
+    refs =
+      for(
+        m <- StreamState.list(state, "message"),
+        %{"id" => _} = a <- m["attachments"] || [],
+        do: a
+      ) ++
+        Enum.flat_map(
+          StreamState.list(state, "turn-item"),
+          &HalC2.ThreadArchive.item_attachment_refs/1
+        )
+
+    for %{"id" => id} <- refs, into: %{} do
+      path = HalC2.Attachments.path(%{"id" => id})
+      {id, path && File.read!(path)}
+    end
+  end
+
+  # `fork` shows each of the source's files from a copy of its own.
+  defp shows_the_files(context, fork) do
+    shown = shown(context, fork)
+    own = HalC2.Attachments.thread_segment(World.thread_id(context, fork)) <> "-"
+
+    assert Enum.sort(Map.values(shown)) == Enum.sort(Map.values(context.source_files))
+    for id <- Map.keys(shown), do: assert(String.starts_with?(id, own))
+  end
+
+  # The files in the attachments folder named for `thread`.
+  defp owned_files(context, thread) do
+    own = HalC2.Attachments.thread_segment(World.thread_id(context, thread)) <> "-"
+
+    case File.ls(HalC2.Attachments.dir()) do
+      {:ok, names} -> Enum.filter(names, &String.starts_with?(&1, own))
+      {:error, :enoent} -> []
+    end
+  end
+
+  # A client deletes `thread`; the clean-up the delete records has run once this returns.
+  defp delete_thread(context, thread) do
+    id = World.thread_id(context, thread)
+    {reply, context} = World.dispatch(context, %{"type" => "thread.delete", "threadId" => id})
+    assert {:ok, _} = reply
+    World.await_row(id, &(&1["deletedAt"] != nil))
+    :ok = HalC2.Orchestration.Effects.drain(id)
+    context
+  end
+
+  # An upload a message (or an answer) can claim.
+  defp upload(type, name, mime, bytes) do
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => type,
+        "name" => name,
+        "mimeType" => mime,
+        "sizeBytes" => byte_size(bytes)
+      })
+
+    :ok = HalC2.Attachments.store(token, bytes)
+
+    %{
+      "type" => type,
+      "id" => id,
+      "name" => name,
+      "mimeType" => mime,
+      "sizeBytes" => byte_size(bytes)
+    }
+  end
+
   step "the provider forks its own thread at the turn of run {int}", %{args: [n]} = context do
     fork = context.run_title
     finished(context, fork)
