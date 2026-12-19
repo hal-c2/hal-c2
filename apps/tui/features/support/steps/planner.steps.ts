@@ -7,7 +7,9 @@ import { expect } from "bun:test";
 import { step } from "../../steps.ts";
 import { scm } from "../gitWorld.ts";
 import { connected, fillField, linkMachine, mc, pageText, sectionState } from "../settingsWorld.ts";
-import { pressKey, settle, type World } from "../world.ts";
+import { shell } from "../fakeClient.ts";
+import { selectThread } from "../threadUi.ts";
+import { findObject, pressKey, settle, snapshot, type World } from "../world.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
 interface Item {
@@ -66,6 +68,8 @@ interface Run {
   error: string | null;
   changes: Change[];
   queuedAt: string;
+  /** The thread the run works in, once the shell lists it. */
+  threadId?: string;
 }
 
 interface Planner {
@@ -85,6 +89,12 @@ interface Planner {
   dateFields: Record<string, string[]>;
   /** Whether the MC's Slack bot is connected, and the channels it is in. */
   slack: boolean;
+  /** The runs' threads are in the thread list. */
+  listThreads: boolean;
+  /** Runs that were discarded: their threads stay in the list. */
+  gone: Run[];
+  /** Answers the next `apply` with a refusal once released. */
+  refuseApply: { release: () => void; promise: Promise<void> } | null;
   /** The calls the page made, as `method` and its input. */
   calls: Array<{ method: string; input: any; environment: string }>;
   publish: () => void;
@@ -171,6 +181,9 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
     boards: [],
     dateFields: {},
     slack: false,
+    listThreads: false,
+    gone: [],
+    refuseApply: null,
     calls: [],
     // The views a new plan starts with (`Plan.default_views/0`).
     views: [
@@ -187,6 +200,7 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
         today: "2026-10-20",
       });
       mc(ctx).emitPluginTopic("", "planner", "runs", { runs: structuredClone(state.runs) });
+      publishThreads(ctx, state);
     },
   };
   ctx.planner = state;
@@ -203,8 +217,23 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
       return {};
     },
   );
-  mc(ctx).pluginsOf = () => [{ id: "planner", enabled: true, status: "running" }];
-  mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
+  mc(ctx).pluginsOf = () => [
+    {
+      id: "planner",
+      enabled: true,
+      status: "running",
+      revision: "1",
+      contributes: {
+        threadKinds: ["action", "work"].map((kind) => ({
+          kind,
+          label: kind === "work" ? "Task" : "Planner",
+          rowMark: "ui/PlannerRowMark.ljos",
+          header: "ui/PlannerHeader.ljos",
+        })),
+      },
+    },
+  ];
+  mc(ctx).on("plugins.call", async (payload: { id: string; method: string; input: any }) => {
     expect(payload.id).toBe("planner");
     const { method, input } = payload;
     state.calls.push({ method, input, environment: "" });
@@ -242,6 +271,7 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
           error: null,
           changes: [],
           queuedAt: `2026-10-20T10:00:0${state.runs.length}Z`,
+          threadId: `t-run-r${state.runs.length + 1}`,
         };
         state.runs.unshift(run);
         state.publish();
@@ -282,8 +312,14 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
       case "discard": {
         const run = state.runs.find((each) => each.id === input.runId);
         if (!run) throw new Error(`There is no run ${input.runId}.`);
-        if (method === "discard") state.runs = state.runs.filter((each) => each !== run);
-        else {
+        if (method === "apply" && state.refuseApply) {
+          await state.refuseApply.promise;
+          throw new Error(`The run of ${run.label} cannot be applied.`);
+        }
+        if (method === "discard") {
+          state.runs = state.runs.filter((each) => each !== run);
+          state.gone.push(run);
+        } else {
           if (run.status !== "proposed")
             throw new Error(`The run of ${run.label} is ${run.status}; it proposes nothing.`);
           for (const change of run.changes) {
@@ -1013,3 +1049,318 @@ step(
     expect(text).toContain("None");
   },
 );
+
+// --- a run's thread: the row mark and the header (planning/planner.feature, "Agents act ...") ---
+
+const PROJECT_THREAD = "p1";
+
+/** What the `threads` topic says of each run's thread, and the thread list when it shows them. */
+function publishThreads(ctx: PlannerWorld, state: Planner) {
+  const titles = (run: Run) =>
+    run.itemIds.map((id) => state.items.find((each) => each.id === id)?.title ?? id);
+  const withThread = state.runs.filter((run) => run.threadId);
+  const topic: Record<string, unknown> = {};
+  for (const run of withThread) {
+    topic[run.threadId!] = {
+      runId: run.id,
+      kind: run.kind,
+      label: run.label,
+      status: run.status,
+      items: titles(run),
+      changes: run.changes.length,
+      health: run.health,
+      itemId: run.kind === "work" ? (run.itemIds[0] ?? null) : null,
+    };
+  }
+  mc(ctx).emitPluginTopic("", "planner", "threads", topic);
+  if (!state.listThreads || !ctx.app) return;
+  const listed = [...withThread, ...state.gone].map((run) => ({
+    id: run.threadId!,
+    projectId: PROJECT_THREAD,
+    title: run.label,
+    updatedAt: "2026-10-20T09:00:00.000Z",
+    session: { status: "idle" },
+    latestTurn: null,
+    plugin: { id: "planner", kind: run.kind, listed: true },
+  }));
+  ctx.fake!.emitShell(shell(listed as never));
+}
+
+/** A run of `label` on `titles` with its thread, as the plugin keeps one. */
+function addRun(ctx: PlannerWorld, label: string, titles: string[], status: string): Run {
+  const state = planner(ctx);
+  for (const title of titles)
+    if (!state.items.some((each) => each.title === title)) add(ctx, title);
+  const action = state.actions.find((each) => each.label === label);
+  expect(action, `no action "${label}"`).toBeDefined();
+  const id = `r${state.runs.length + 1}`;
+  const run: Run = {
+    id,
+    action: action!.id,
+    label,
+    kind: action!.kind,
+    status,
+    itemIds: titles.map((title) => itemNamed(ctx, title).id),
+    summary: null,
+    health: null,
+    error: null,
+    changes: [],
+    queuedAt: `2026-10-20T10:00:0${state.runs.length}Z`,
+    threadId: `t-run-${id}`,
+  };
+  state.runs.push(run);
+  return run;
+}
+
+const proposeMoving = (ctx: PlannerWorld, label: string, title: string) => {
+  const run = addRun(ctx, label, [title], "proposed");
+  run.changes = [
+    { id: "c1", op: "update", itemId: itemNamed(ctx, title).id, fields: { due: "2026-11-06" } },
+  ];
+};
+
+/** The shell is up with the threads the planner started. */
+async function showThreads(ctx: PlannerWorld) {
+  const state = planner(ctx);
+  state.listThreads = true;
+  await connected(ctx);
+  state.publish();
+  await settle(ctx);
+}
+
+const lastRun = (ctx: PlannerWorld) => {
+  const run = planner(ctx).runs.at(-1);
+  expect(run, "the plan has no run").toBeDefined();
+  return run!;
+};
+
+const headerOf = (ctx: PlannerWorld) => ({
+  title: String(findObject(ctx, "plannerHeaderTitle").get("text")),
+  status: String(findObject(ctx, "plannerHeaderStatus").get("text")),
+  apply: findObject(ctx, "plannerHeaderApply"),
+  problem: findObject(ctx, "plannerHeaderProblem"),
+});
+
+async function openRunThread(ctx: PlannerWorld, run: Run) {
+  await showThreads(ctx);
+  await selectThread(ctx, run.label);
+  await settle(ctx);
+}
+
+step(
+  "the run of {string} proposes moving {string}",
+  async (ctx: PlannerWorld, label: string, title: string) => {
+    proposeMoving(ctx, label, title);
+    await showThreads(ctx);
+  },
+);
+
+step("the user opens the run's thread", (ctx: PlannerWorld) => openRunThread(ctx, lastRun(ctx)));
+
+step(
+  "the action, the state of its run and the apply action are shown above the conversation",
+  async (ctx: PlannerWorld) => {
+    const run = lastRun(ctx);
+    const header = headerOf(ctx);
+    expect(header.title).toBe(run.label);
+    expect(header.status).toBe("API · Proposes 1 change");
+    expect(header.apply.get("visible")).toBe(true);
+    expect(header.apply.get("text")).toContain("Apply");
+    const screen = await snapshot(ctx);
+    expect(screen).toContain("Reschedule");
+    expect(screen).toContain("Proposes 1 change");
+  },
+);
+
+step(
+  "the run of {string} proposes only that the plan is {string}",
+  async (ctx: PlannerWorld, label: string, health: string) => {
+    const run = addRun(ctx, label, [], "proposed");
+    run.summary = "Schema slipped three days.";
+    run.health = health;
+    await showThreads(ctx);
+  },
+);
+
+step(
+  "the run can be applied from its thread and from the {string} tab",
+  async (ctx: PlannerWorld, tab: string) => {
+    expect(tab).toBe("Planner");
+    const header = headerOf(ctx);
+    expect(header.status).toBe("Proposes a status update");
+    expect(header.apply.get("visible")).toBe(true);
+    // The Planner page lists the run, where Enter opens it and offers to apply it.
+    const run = lastRun(ctx);
+    await command(ctx, "Planner…");
+    await choose(ctx, "Runs…");
+    await walkTo(ctx, (row) => row.id === `run:${run.id}`, `run "${run.label}"`);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(pageText(ctx)).toContain("Apply");
+  },
+);
+
+step("the run list says it proposes a status update", async (ctx: PlannerWorld) => {
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  const row = sectionState(ctx).rows.find((each) => each.id === `run:${lastRun(ctx).id}`);
+  expect(row?.text).toContain("Status update");
+});
+
+step(
+  "the user applies {string} from its thread and opens the thread of {string} before the MC answers",
+  async (ctx: PlannerWorld, first: string, second: string) => {
+    const state = planner(ctx);
+    let release = () => {};
+    const promise = new Promise<void>((done) => (release = done));
+    state.refuseApply = { release: () => release(), promise };
+    const run = state.runs.find((each) => each.label === first)!;
+    await openRunThread(ctx, run);
+    // As `settle` has it: a request left unanswered is not waited for.
+    ctx.held = (ctx.held ?? 0) + 1;
+    await command(ctx, "Apply the planner's run");
+    expect(headerOf(ctx).apply.get("text")).toContain("Applying");
+    await selectThread(ctx, second);
+    await settle(ctx);
+    expect(headerOf(ctx).title).toBe(second);
+  },
+);
+
+step("the MC refuses to apply {string}", async (ctx: PlannerWorld, label: string) => {
+  expect(planner(ctx).calls.filter((call) => call.method === "apply")).toHaveLength(1);
+  expect(label).toBe("Reschedule");
+  planner(ctx).refuseApply!.release();
+  ctx.held = (ctx.held ?? 1) - 1;
+  await settle(ctx);
+});
+
+step(
+  "the thread of {string} can be applied and shows no problem",
+  async (ctx: PlannerWorld, label: string) => {
+    const header = headerOf(ctx);
+    expect(header.title).toBe(label);
+    expect(header.apply.get("visible")).toBe(true);
+    expect(header.apply.get("text")).toContain("Apply");
+    expect(header.problem.get("visible")).toBe(false);
+    // The refusal is still the first run's.
+    await selectThread(ctx, "Reschedule");
+    await settle(ctx);
+    expect(headerOf(ctx).problem.get("text")).toContain("cannot be applied");
+  },
+);
+
+step("{string} shows its threads in the thread list", async (ctx: PlannerWorld, id: string) => {
+  expect(id).toBe("planner");
+  await showThreads(ctx);
+  // "the user runs" an action of the plan from the page's list of actions.
+  (ctx as { runNamed?: (label: string) => Promise<boolean> }).runNamed = async (label) => {
+    const action = planner(ctx).actions.find((each) => each.label === label);
+    if (!action) return false;
+    await openPlanner(ctx);
+    await choose(ctx, "Actions on the plan…");
+    await choose(ctx, label);
+    // The agent started on it.
+    const run = planner(ctx).runs[0]!;
+    run.status = "running";
+    planner(ctx).publish();
+    await settle(ctx);
+    return true;
+  };
+});
+
+/** The mark of the row of the thread at the top of the list. */
+async function markIs(ctx: PlannerWorld, wanted: string, title?: string) {
+  await settle(ctx);
+  const screen = await snapshot(ctx);
+  const line = screen.split("\n").find((each) => each.includes(`[${wanted}]`));
+  expect(line, `no row marked [${wanted}]:\n${screen}`).toBeDefined();
+  // Long marks truncate the title in a narrow list: the start of it is enough.
+  if (title) expect(line).toContain(title.slice(0, 4));
+}
+
+step(
+  "its thread is listed with the planner mark and the state of its run",
+  async (ctx: PlannerWorld) => {
+    await markIs(ctx, "Running", "Reschedule");
+    // The mark follows the run.
+    const run = lastRun(ctx);
+    run.status = "proposed";
+    run.changes = [
+      { id: "c1", op: "update", itemId: run.itemIds[0]!, fields: { due: "2026-11-06" } },
+    ];
+    planner(ctx).publish();
+    await markIs(ctx, "1 change", "Reschedule");
+  },
+);
+
+step("its mark says so when the run proposes only a status update", async (ctx: PlannerWorld) => {
+  const run = lastRun(ctx);
+  run.status = "proposed";
+  run.changes = [];
+  run.health = "on-track";
+  planner(ctx).publish();
+  await markIs(ctx, "Status update", "Reschedule");
+});
+
+step("the work on {string} is done", async (ctx: PlannerWorld, title: string) => {
+  const run = addRun(ctx, "Start work", [title], "done");
+  run.kind = "work";
+  planner(ctx).publish();
+  await markIs(ctx, "Done");
+});
+
+step("its run is discarded", async (ctx: PlannerWorld) => {
+  const state = planner(ctx);
+  // The thread stays in the list once its run is gone.
+  state.gone.push(...state.runs.splice(-1));
+  state.publish();
+  await settle(ctx);
+});
+
+step("its thread is listed with the mark {string}", (ctx: PlannerWorld, mark: string) =>
+  markIs(ctx, mark),
+);
+
+// A work thread follows its task in the plan, and stops when it no longer shows one.
+
+const planWatches = (ctx: PlannerWorld) =>
+  mc(ctx)
+    .topicWatchers()
+    .filter((key) => key === "/planner/plan").length;
+
+step(
+  "the agent works on {string} in its thread, which shows the task above the conversation",
+  async (ctx: PlannerWorld, title: string) => {
+    const run = addRun(ctx, "Start work", [title], "running");
+    run.kind = "work";
+    await openRunThread(ctx, run);
+    expect(String(findObject(ctx, "plannerHeaderTask").get("text"))).toContain("To do");
+    expect(headerOf(ctx).title).toBe(title);
+    expect(planWatches(ctx)).toBe(1);
+  },
+);
+
+step("the user opens the thread of a run of {string}", async (ctx: PlannerWorld, label: string) => {
+  const run = addRun(ctx, label, [], "running");
+  await openRunThread(ctx, run);
+});
+
+step("the work on {string} is discarded", async (ctx: PlannerWorld, title: string) => {
+  const state = planner(ctx);
+  const id = itemNamed(ctx, title).id;
+  const work = state.runs.filter((run) => run.kind === "work" && run.itemIds.includes(id));
+  expect(work).toHaveLength(1);
+  state.runs = state.runs.filter((run) => !work.includes(run));
+  state.gone.push(...work);
+  state.publish();
+  await settle(ctx);
+});
+
+step("the header no longer follows the plan", async (ctx: PlannerWorld) => {
+  await settle(ctx);
+  expect(planWatches(ctx)).toBe(0);
+  // What the plan publishes next draws no new watch of it.
+  planner(ctx).publish();
+  await settle(ctx);
+  expect(planWatches(ctx)).toBe(0);
+});
