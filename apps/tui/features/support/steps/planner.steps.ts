@@ -6,9 +6,9 @@ import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import { scm } from "../gitWorld.ts";
-import { fillField, mc, pageText, sectionState } from "../settingsWorld.ts";
+import { connected, fillField, linkMachine, mc, pageText, sectionState } from "../settingsWorld.ts";
 import { pressKey, settle, type World } from "../world.ts";
-import { command } from "./slice-repository.steps.ts";
+import { command, pick } from "./slice-repository.steps.ts";
 
 interface Item {
   id: string;
@@ -37,13 +37,55 @@ interface View {
   showBaseline: boolean;
 }
 
+interface Action {
+  id: string;
+  label: string;
+  scope: "item" | "plan";
+  kind: string;
+  apply: string;
+  problem?: string;
+}
+
+interface Change {
+  id: string;
+  op: string;
+  itemId?: string;
+  fields?: Record<string, unknown>;
+}
+
+interface Run {
+  id: string;
+  action: string;
+  label: string;
+  kind: string;
+  status: string;
+  itemIds: string[];
+  summary: string | null;
+  health: string | null;
+  error: string | null;
+  changes: Change[];
+  queuedAt: string;
+}
+
 interface Planner {
   items: Item[];
   views: View[];
+  /** The actions as the plugin ships them (`flows/actions.json`). */
+  actions: Action[];
+  runs: Run[];
+  /** The calls the page made, as `method` and its input. */
+  calls: Array<{ method: string; input: any; environment: string }>;
   publish: () => void;
 }
 
-type PlannerWorld = World & { planner?: Planner };
+/** A machine besides this one that also runs the plugin: its tasks and runs. */
+interface OtherPlan {
+  environment: string;
+  items: Item[];
+  runs: Run[];
+}
+
+type PlannerWorld = World & { planner?: Planner; others?: OtherPlan[] };
 
 const FILTER = { text: "", statuses: [], labels: [], projects: [], owners: [], hideDone: false };
 const view = (id: string, name: string, layout: string, extra: Partial<View> = {}): View => ({
@@ -59,6 +101,15 @@ const view = (id: string, name: string, layout: string, extra: Partial<View> = {
   showBaseline: false,
   ...extra,
 });
+
+const ACTIONS: Action[] = [
+  { id: "validate", label: "Validate progress", scope: "item", kind: "action", apply: "propose" },
+  { id: "reschedule", label: "Reschedule", scope: "plan", kind: "action", apply: "propose" },
+  { id: "feedback", label: "Give feedback", scope: "plan", kind: "action", apply: "propose" },
+  { id: "breakdown", label: "Break down", scope: "item", kind: "action", apply: "propose" },
+  { id: "status", label: "Write status update", scope: "plan", kind: "action", apply: "propose" },
+  { id: "work", label: "Start work", scope: "item", kind: "work", apply: "apply" },
+];
 
 const planner = (ctx: PlannerWorld) => {
   expect(ctx.planner, 'an MC running the plugin "planner"').toBeDefined();
@@ -100,19 +151,25 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
   scm(ctx);
   const state: Planner = {
     items: [],
+    actions: structuredClone(ACTIONS),
+    runs: [],
+    calls: [],
     // The views a new plan starts with (`Plan.default_views/0`).
     views: [
       view("timeline", "Timeline", "gantt"),
       view("board", "Board", "board", { groupBy: "status" }),
       view("list", "All tasks", "list"),
     ],
-    publish: () =>
+    publish: () => {
       mc(ctx).emitPluginTopic("", "planner", "plan", {
         items: structuredClone(state.items),
         views: structuredClone(state.views),
+        actions: structuredClone(state.actions),
         projects: [{ id: "api", title: "api", repository: "acme/api" }],
         today: "2026-10-20",
-      }),
+      });
+      mc(ctx).emitPluginTopic("", "planner", "runs", { runs: structuredClone(state.runs) });
+    },
   };
   ctx.planner = state;
   state.publish();
@@ -120,6 +177,7 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
   mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
     expect(payload.id).toBe("planner");
     const { method, input } = payload;
+    state.calls.push({ method, input, environment: "" });
     const item = state.items.find((each) => each.id === input.id);
     switch (method) {
       case "updateItem":
@@ -139,6 +197,43 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
         state.views = state.views.map((each) => (each.id === input.view.id ? input.view : each));
         state.publish();
         return { view: input.view };
+      case "run": {
+        const action = state.actions.find((each) => each.id === input.action)!;
+        if (action.problem) throw new Error(action.problem);
+        const run: Run = {
+          id: `r${state.runs.length + 1}`,
+          action: action.id,
+          label: action.label,
+          kind: action.kind,
+          status: "queued",
+          itemIds: input.itemIds,
+          summary: null,
+          health: null,
+          error: null,
+          changes: [],
+          queuedAt: `2026-10-20T10:00:0${state.runs.length}Z`,
+        };
+        state.runs.unshift(run);
+        state.publish();
+        return { run: structuredClone(run) };
+      }
+      case "apply":
+      case "discard": {
+        const run = state.runs.find((each) => each.id === input.runId);
+        if (!run) throw new Error(`There is no run ${input.runId}.`);
+        if (method === "discard") state.runs = state.runs.filter((each) => each !== run);
+        else {
+          if (run.status !== "proposed")
+            throw new Error(`The run of ${run.label} is ${run.status}; it proposes nothing.`);
+          for (const change of run.changes) {
+            const target = state.items.find((each) => each.id === change.itemId);
+            if (target) Object.assign(target, change.fields);
+          }
+          run.status = "applied";
+        }
+        state.publish();
+        return { run: structuredClone(run) };
+      }
       default:
         throw new Error(`the planner fake has no ${method}`);
     }
@@ -468,3 +563,115 @@ step(
     expect(pageText(ctx)).toContain(due);
   },
 );
+
+// --- actions and runs (planning/planner.feature, "Agents act on the plan through actions") ---
+
+/** The planner page of this machine, opened from the palette when it is not already. */
+async function openPlanner(ctx: PlannerWorld) {
+  planner(ctx);
+  if (!ctx.host || sectionState(ctx)?.id !== "planner") await command(ctx, "Planner…");
+  expect(sectionState(ctx).id).toBe("planner");
+}
+
+const callsTo = (ctx: PlannerWorld, method: string) =>
+  planner(ctx).calls.filter((call) => call.method === method);
+
+step("the canvas left {string} without a prompt", (ctx: PlannerWorld, label: string) => {
+  const action = planner(ctx).actions.find((each) => each.label === label);
+  expect(action, `no action "${label}"`).toBeDefined();
+  action!.problem = `${label} has no prompt; give it one in the planner's settings or on its Actions flow.`;
+  planner(ctx).publish();
+});
+
+step("the user opens the actions of the plan", async (ctx: PlannerWorld) => {
+  await openPlanner(ctx);
+  await choose(ctx, "Actions on the plan…");
+  expect(sectionState(ctx).title).toBe("Actions · the plan");
+});
+
+step(
+  "{string} is shown but cannot be picked, saying it has no prompt",
+  async (ctx: PlannerWorld, label: string) => {
+    expect(pageText(ctx)).toContain(`${label} has no prompt`);
+    // Enter on it starts nothing: the plugin would refuse, and the page never asks.
+    await walkTo(ctx, isLabelled(label), `action "${label}"`);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(callsTo(ctx, "run")).toEqual([]);
+    expect(sectionState(ctx).title).toBe("Actions · the plan");
+    // The others still start.
+    await walkTo(ctx, isLabelled("Give feedback"), 'action "Give feedback"');
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(callsTo(ctx, "run").map((call) => call.input.action)).toEqual(["feedback"]);
+  },
+);
+
+step(
+  "a second MC also runs {string}, whose run of {string} proposes moving its own {string}",
+  (ctx: PlannerWorld, plugin: string, label: string, title: string) => {
+    expect(plugin).toBe("planner");
+    planner(ctx);
+    const link = linkMachine(ctx, "Studio");
+    const item: Item = {
+      id: title.toLowerCase(),
+      title,
+      kind: "task",
+      status: "todo",
+      parent: null,
+      after: [],
+      labels: [],
+      owner: null,
+      start: "2026-10-20",
+      due: "2026-10-30",
+      order: 0,
+    };
+    const run: Run = {
+      id: "r-studio",
+      action: "validate",
+      label,
+      kind: "action",
+      status: "proposed",
+      itemIds: [item.id],
+      summary: "It slips a week.",
+      health: null,
+      error: null,
+      changes: [{ id: "c1", op: "update", itemId: item.id, fields: { due: "2026-11-06" } }],
+      queuedAt: "2026-10-20T10:00:00Z",
+    };
+    (ctx.others ??= []).push({ environment: link.id, items: [item], runs: [run] });
+    mc(ctx).emitPluginTopic(link.id, "planner", "plan", {
+      items: [item],
+      views: planner(ctx).views,
+      actions: ACTIONS,
+      projects: [],
+      today: "2026-10-20",
+    });
+    mc(ctx).emitPluginTopic(link.id, "planner", "runs", { runs: [run] });
+  },
+);
+
+step("the user opens that MC's run on the {string} tab", async (ctx: PlannerWorld, tab: string) => {
+  expect(tab).toBe("Planner");
+  await connected(ctx);
+  await command(ctx, "Planner…");
+  // Two machines run the plugin: the palette asks which one's plan.
+  await pick(ctx, "Studio");
+  expect(sectionState(ctx).id).toBe("planner");
+  await choose(ctx, "Runs…");
+});
+
+step("the run is listed with that MC's name and {string}", (ctx: PlannerWorld, title: string) => {
+  expect(sectionState(ctx).title).toBe("Planner runs · Studio");
+  const row = sectionState(ctx).rows.find((each) => each.id === "run:r-studio");
+  expect(row, `no run on the page:\n${pageText(ctx)}`).toBeDefined();
+  expect(row!.text).toContain("Validate progress");
+  expect(row!.text).toContain(title);
+});
+
+step("its change names {string}", async (ctx: PlannerWorld, title: string) => {
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe("Run · Validate progress");
+  expect(pageText(ctx)).toContain(`${title}: due 2026-10-30 → 2026-11-06`);
+});

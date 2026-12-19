@@ -7,6 +7,18 @@ import type {
 } from "../settingsSections.ts";
 import { errorText } from "./shared.ts";
 import {
+  actionsFor,
+  applyTracker,
+  canApply,
+  changedRuns,
+  changeText,
+  HEALTHS,
+  keptChanges,
+  type Run,
+  runLabel,
+  runTasks,
+} from "./plannerRuns.ts";
+import {
   columns,
   fieldLabel,
   fieldText,
@@ -68,8 +80,10 @@ interface Choice {
  * settings (edited, then saved or reverted), and its tasks as a board of columns or a
  * list of the fields it picks. A column or group folds with Enter or Space; a task opens
  * a panel that edits it and, on a board, moves it to another column as a dragged card
- * would. A Gantt view is listed: the terminal draws no chart. Follows the plugin's `plan`
- * topic, so the page redraws when the plan changes and only then.
+ * would. A Gantt view is listed: the terminal draws no chart. Actions start from the page
+ * (on the plan) or a task's panel (on the task), and the runs page lists each run of the
+ * machine with what it proposes, to apply or discard. Follows the plugin's `plan` and
+ * `runs` topics, so the page redraws when either changes and only then.
  */
 export function plannerSection(host: SectionHost): SettingsSection {
   let environment: string | undefined;
@@ -85,7 +99,18 @@ export function plannerSection(host: SectionHost): SettingsSection {
   let editing = false;
   let choice: Choice | null = null;
   let unwatch: (() => void) | null = null;
+  let unwatchRuns: (() => void) | null = null;
   let generation = 0;
+  // The runs of this machine, and the page of actions or runs the user has open.
+  let runs: ReadonlyArray<Run> = [];
+  let pane:
+    | { kind: "actions"; itemId: string | null }
+    | { kind: "runs" }
+    | { kind: "run"; id: string }
+    | null = null;
+  // A run just started, which the `runs` topic has not published yet.
+  let starting: string | null = null;
+  const applies = applyTracker();
 
   const changed = () => working !== null && !sameView(working, base);
 
@@ -310,6 +335,25 @@ export function plannerSection(host: SectionHost): SettingsSection {
         },
       },
       ...saveRows(),
+      {
+        kind: "row",
+        id: "actions",
+        label: "Actions on the plan…",
+        run: () => {
+          pane = { kind: "actions", itemId: null };
+          host.select(`action:${actionsFor(current.actions, "plan")[0]?.id ?? ""}`);
+        },
+      },
+      {
+        kind: "row",
+        id: "runs",
+        label: "Runs…",
+        value: runs.length === 0 ? "none" : String(runs.length),
+        run: () => {
+          pane = { kind: "runs" };
+          host.select(runs[0] ? `run:${runs[0].id}` : "runs");
+        },
+      },
       { kind: "blank" },
     );
     if (view.layout === "board") items.push(...boardItems(current, view));
@@ -442,6 +486,15 @@ export function plannerSection(host: SectionHost): SettingsSection {
           ),
       },
     ];
+    items.push({
+      kind: "row",
+      id: "actions",
+      label: "Actions…",
+      run: () => {
+        pane = { kind: "actions", itemId: item.id };
+        host.select(`action:${actionsFor(current.actions, "item")[0]?.id ?? ""}`);
+      },
+    });
     if (item.notes) items.push({ kind: "blank" }, { kind: "note", text: item.notes });
     // The board's columns this task can move to, as a card dragged there.
     const targets =
@@ -472,10 +525,141 @@ export function plannerSection(host: SectionHost): SettingsSection {
     return { title: `Planner · ${item.title}`, items };
   };
 
+  const runOf = (id: string) => runs.find((run) => run.id === id) ?? null;
+
+  const start = (actionId: string, itemIds: string[]) =>
+    void call("run", { action: actionId, itemIds }).then((result) => {
+      const run = (result as { run?: { id?: string } } | undefined)?.run;
+      if (!run?.id) return;
+      pane = { kind: "run", id: run.id };
+      const known = runOf(run.id);
+      // The reply may beat the `runs` topic: the page waits for the run, and the topic opens it.
+      if (known) host.select(canApply(known) ? "apply" : "discard");
+      else starting = run.id;
+    });
+
+  const actionsPage = (itemId: string | null): SectionPage => {
+    const item = itemId === null ? null : itemOf(itemId);
+    const items: SectionItem[] = [];
+    for (const action of actionsFor(plan?.actions, item ? "item" : "plan")) {
+      items.push({
+        kind: "row",
+        id: `action:${action.id}`,
+        label: action.label,
+        // One that cannot run is shown, not offered.
+        ...(action.problem
+          ? { tone: "dim" as const, value: "no prompt" }
+          : { run: () => start(action.id, item ? [item.id] : []) }),
+      });
+      if (action.problem) items.push({ kind: "note", text: action.problem, tone: "warning" });
+    }
+    if (items.length === 0) items.push({ kind: "note", text: "No action acts on this." });
+    return { title: item ? `Actions · ${item.title}` : "Actions · the plan", items };
+  };
+
+  const runRow = (run: Run): SectionItem => ({
+    kind: "row",
+    id: `run:${run.id}`,
+    label: run.label,
+    value: [runLabel(run), ...runTasks(run, plan?.items)].join(" · "),
+    clip: true,
+    tone: run.status === "failed" ? "error" : run.status === "proposed" ? "warning" : "text",
+    run: () => {
+      pane = { kind: "run", id: run.id };
+      host.select(canApply(run) ? "apply" : "discard");
+    },
+  });
+
+  const runsPage = (): SectionPage => ({
+    title: machine === "" ? "Planner runs" : `Planner runs · ${machine}`,
+    items: runs.length === 0 ? [{ kind: "note", text: "No action has run." }] : runs.map(runRow),
+  });
+
+  const runPage = (run: Run): SectionPage => {
+    const key = run.id;
+    const refusal = applies.refusal(key);
+    const items: SectionItem[] = [
+      { kind: "row", id: "state", label: "State", value: runLabel(run) },
+      {
+        kind: "row",
+        id: "on",
+        label: "On",
+        value: runTasks(run, plan?.items).join(", ") || "the plan",
+      },
+    ];
+    if (run.health)
+      items.push({
+        kind: "row",
+        id: "health",
+        label: "Health",
+        value: HEALTHS[run.health] ?? run.health,
+      });
+    if (run.summary) items.push({ kind: "blank" }, { kind: "note", text: run.summary });
+    if (run.error) items.push({ kind: "note", text: run.error, tone: "error" });
+    const kept = keptChanges(run);
+    if (kept.length > 0) {
+      items.push({ kind: "blank" }, { kind: "heading", text: "Proposes" });
+      for (const change of kept)
+        items.push({ kind: "note", text: changeText(change, plan?.items), indent: 2 });
+    } else if (run.status === "proposed" && run.health)
+      items.push({ kind: "note", text: "It proposes a status update." });
+    if (refusal) items.push({ kind: "note", text: refusal, tone: "error" });
+    items.push({ kind: "blank" });
+    if (canApply(run))
+      items.push({
+        kind: "row",
+        id: "apply",
+        label: applies.applying(key) ? "Applying…" : "Apply",
+        tone: "accent",
+        run: () => {
+          if (applies.applying(key)) return;
+          applies.start(key);
+          host.refresh();
+          // The answer lands on the run it applied, whichever page is open by then.
+          void host.track(
+            host.client
+              .mcCall<unknown>(
+                "plugins.call",
+                { id: PLUGIN, method: "apply", input: { runId: run.id } },
+                environment,
+              )
+              .then(
+                () => applies.answer(key, null),
+                (error: unknown) => applies.answer(key, errorText(error)),
+              )
+              .then(() => host.refresh()),
+          );
+        },
+      });
+    if (run.status === "failed")
+      items.push({
+        kind: "row",
+        id: "retry",
+        label: "Retry",
+        run: () => void call("retry", { runId: run.id }),
+      });
+    if (run.status !== "running")
+      items.push({
+        kind: "row",
+        id: "discard",
+        label: "Discard",
+        run: () => {
+          void call("discard", { runId: run.id }).then((result) => {
+            if (result === undefined || pane?.kind !== "run" || pane.id !== run.id) return;
+            pane = { kind: "runs" };
+            host.select("runs");
+          });
+        },
+      });
+    return { title: `Run · ${run.label}`, items };
+  };
+
   const stop = () => {
     generation += 1;
     unwatch?.();
     unwatch = null;
+    unwatchRuns?.();
+    unwatchRuns = null;
   };
 
   return {
@@ -495,7 +679,30 @@ export function plannerSection(host: SectionHost): SettingsSection {
       task = null;
       editing = false;
       choice = null;
+      runs = [];
+      pane = null;
+      starting = null;
       const asked = generation;
+      unwatchRuns = host.client.subscribePluginTopic(
+        PLUGIN,
+        "runs",
+        (value) => {
+          if (asked !== generation) return;
+          const next = (value as { runs?: ReadonlyArray<Run> } | null)?.runs;
+          // Nothing published yet: no run has been asked for.
+          const before = runs;
+          runs = next ?? [];
+          for (const id of changedRuns(before, runs)) applies.forget(id);
+          if (pane?.kind === "run" && pane.id === starting && runOf(pane.id)) {
+            // The run just started has arrived: open it the way its row would.
+            starting = null;
+            host.select(canApply(runOf(pane.id)!) ? "apply" : "discard");
+          } else if (pane?.kind === "run" && pane.id !== starting && !runOf(pane.id))
+            pane = { kind: "runs" };
+          host.refresh();
+        },
+        environment,
+      );
       unwatch = host.client.subscribePluginTopic(
         PLUGIN,
         "plan",
@@ -530,6 +737,17 @@ export function plannerSection(host: SectionHost): SettingsSection {
     },
     close: stop,
     back: () => {
+      if (pane) {
+        const from = pane;
+        if (from.kind === "run") {
+          pane = { kind: "runs" };
+          host.select(`run:${from.id}`);
+        } else {
+          pane = null;
+          host.select(from.kind === "runs" ? "runs" : "actions");
+        }
+        return true;
+      }
       if (choice) {
         const from = choice.from;
         choice = null;
@@ -572,6 +790,18 @@ export function plannerSection(host: SectionHost): SettingsSection {
             },
           })),
         };
+      }
+      if (pane?.kind === "actions") return actionsPage(pane.itemId);
+      if (pane?.kind === "runs") return runsPage();
+      if (pane?.kind === "run") {
+        const run = runOf(pane.id);
+        if (run) return runPage(run);
+        if (pane.id === starting)
+          return {
+            title: "Run",
+            items: [{ kind: "note", text: "Waiting for the run…" }],
+          };
+        pane = null;
       }
       const item = task ? itemOf(task.id) : null;
       if (task && item && working) return taskPage(item, task.from, working);
