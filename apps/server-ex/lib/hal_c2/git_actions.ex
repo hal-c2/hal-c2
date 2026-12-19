@@ -267,7 +267,7 @@ defmodule HalC2.GitActions do
   # the trace}`.
   defp traced_commit(cwd, args, emit) do
     {status, trace} =
-      ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args]
+      (HalC2.Git.env_prefix() ++ ["sh", "-c", ~s(exec git "$@" 3>&2), "git" | args])
       |> Exile.stream(
         cd: cwd,
         env: HalC2.Subprocess.Env.overlay([{"GIT_TRACE2_EVENT", "3"}]),
