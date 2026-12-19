@@ -766,10 +766,17 @@ Rectangle {
                 }
             }
 
-            // Drags to share the page with DevTools.
-            Rectangle {
+            // Drags to share the page with DevTools; its arrows move it a
+            // twentieth of the stage, Home and End to the page's or DevTools' limit.
+            KeyGrip {
                 id: divider
 
+                name: qsTr("Resize developer tools")
+                activeFocusOnTab: true
+                alongX: stage.dockRight
+                alongY: !stage.dockRight
+                onMoved: (dx, dy) => Browser.devToolsShare = Math.max(0.2, Math.min(0.8, Browser.devToolsShare - (stage.dockRight ? dx : dy) * 0.05))
+                onJumped: toEnd => Browser.devToolsShare = toEnd ? 0.2 : 0.8
                 visible: stage.docked
                 x: stage.dockRight ? pageArea.width : 0
                 y: stage.dockRight ? 0 : pageArea.height
@@ -778,8 +785,7 @@ Rectangle {
                 color: root.edge
 
                 MouseArea {
-                    Accessible.role: Accessible.Grip
-                    Accessible.name: qsTr("Resize developer tools")
+                    Accessible.ignored: true
                     anchors.centerIn: parent
                     width: stage.dockRight ? 8 : parent.width
                     height: stage.dockRight ? parent.height : 8

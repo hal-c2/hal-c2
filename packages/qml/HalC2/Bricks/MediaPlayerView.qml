@@ -35,8 +35,13 @@ FocusScope {
         return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     }
 
-    Keys.onLeftPressed: player.position = Math.max(0, player.position - seekStep)
-    Keys.onRightPressed: player.position = Math.min(player.duration, player.position + seekStep)
+    // Moves the playhead by `by` steps, kept inside the media.
+    function seek(by) {
+        player.position = Math.max(0, Math.min(player.duration, player.position + by * seekStep));
+    }
+
+    Keys.onLeftPressed: seek(-1)
+    Keys.onRightPressed: seek(1)
     Keys.onSpacePressed: toggle()
 
     MediaPlayer {
@@ -95,12 +100,32 @@ FocusScope {
             Rectangle {
                 id: track
 
-                // Pointer-only seek bar; the keyboard seeks through the focused player's keys.
-                Accessible.ignored: true
+                // Tab reaches it; the arrows seek as they do on the player, Home and End jump.
+                objectName: "mediaPlayerSeek"
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Slider
+                Accessible.name: qsTr("Seek")
+                Accessible.description: root.clock(player.position) + " / " + root.clock(player.duration)
+                Accessible.onIncreaseAction: root.seek(1)
+                Accessible.onDecreaseAction: root.seek(-1)
+                Keys.onPressed: event => {
+                    const by = event.key === Qt.Key_Right ? 1 : event.key === Qt.Key_Left ? -1 : 0;
+                    if (by !== 0)
+                        root.seek(by);
+                    else if (event.key === Qt.Key_Home)
+                        player.position = 0;
+                    else if (event.key === Qt.Key_End)
+                        player.position = player.duration;
+                    else
+                        return;
+                    event.accepted = true;
+                }
                 Layout.fillWidth: true
                 implicitHeight: 4
                 radius: Theme.radiusPill
                 color: Theme.palette.color("border", "#3f3f46")
+                border.width: track.activeFocus ? 1 : 0
+                border.color: Theme.palette.color("focus", "#3b82f6")
 
                 Rectangle {
                     width: player.duration > 0 ? parent.width * player.position / player.duration : 0
