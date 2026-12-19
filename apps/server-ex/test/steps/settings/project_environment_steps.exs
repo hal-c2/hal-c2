@@ -132,8 +132,7 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
 
     Path.join(dir, "log.jsonl")
     |> File.read!()
-    |> String.split("\n", trim: true)
-    |> Enum.map(&JSON.decode!/1)
+    |> HalC2.Test.Jsonl.decode()
     |> Enum.any?(&(get_in(&1, ["start", "env", "FAKE_PROJECT_ENV"]) == "shop"))
   end
 

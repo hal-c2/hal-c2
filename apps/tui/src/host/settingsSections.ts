@@ -22,7 +22,12 @@ export type SectionTone = "text" | "dim" | "accent" | "error" | "warning" | "suc
 
 /** One line of a page, as a section describes it. */
 export type SectionItem =
-  | { readonly kind: "heading"; readonly text: string }
+  | {
+      readonly kind: "heading";
+      readonly text: string;
+      /** A line wider than the pane: shown through the page's sideways window. */
+      readonly scroll?: boolean;
+    }
   /** Words for the user: wrapped to the pane, never selected. */
   | {
       readonly kind: "note";
@@ -43,6 +48,8 @@ export type SectionItem =
       readonly clip?: boolean;
       /** What Enter does; a row without it is selectable but inert (a listing). */
       readonly run?: () => void;
+      /** The label is a line wider than the pane: shown through the page's sideways window. */
+      readonly scroll?: boolean;
     };
 
 export interface SectionPage {
@@ -147,6 +154,22 @@ export const NO_SETTINGS_SECTION: TuiSettingsSectionState = {
 };
 
 const HINT = "↑/↓ move · Enter choose · Esc back";
+const HINT_SIDEWAYS = " · ←/→ sideways";
+/** Cells one ←/→ press moves a page's wide lines. */
+const SIDEWAYS_STEP = 16;
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** `text` from display column `from` on, never splitting a character. */
+export function dropCells(text: string, from: number): string {
+  let used = 0;
+  let rest = "";
+  for (const { segment } of graphemes.segment(text)) {
+    if (used >= from) rest += segment;
+    used += Bun.stringWidth(segment);
+  }
+  return rest;
+}
 const LABEL_COLUMN = 20;
 
 const toneColor = (tone: SectionTone | undefined) =>
@@ -188,8 +211,35 @@ interface Painted {
   readonly run?: (() => void) | undefined;
 }
 
-function paint(items: ReadonlyArray<SectionItem>, width: number): Painted[] {
+/**
+ * The page's lines painted to `width`. Lines marked `scroll` that do not fit are shown
+ * `offset` cells in, with ‹ / › at the edges where more lies beyond; `farthest` is how
+ * far they can go (0: everything fits).
+ */
+function paint(
+  items: ReadonlyArray<SectionItem>,
+  width: number,
+  offset = 0,
+): { painted: Painted[]; farthest: number; offset: number } {
   const painted: Painted[] = [];
+  const wide = items.flatMap((item) =>
+    (item.kind === "heading" || item.kind === "row") && item.scroll === true
+      ? [Bun.stringWidth(item.kind === "row" ? item.label : item.text)]
+      : [],
+  );
+  // The columns a wide line gets between the two edge markers.
+  const window = width - 4;
+  const widest = Math.max(0, ...wide);
+  const farthest = widest > width - 2 ? widest - window : 0;
+  const at = Math.max(0, Math.min(farthest, offset));
+  const slide = (text: string) => {
+    const shown = clipCells(dropCells(text, at), window);
+    return {
+      before: at > 0 ? "‹" : " ",
+      shown,
+      after: at < farthest ? "›" : "",
+    };
+  };
   // Values line up after the page's longest label (within reason).
   const column = Math.min(
     Math.max(LABEL_COLUMN, Math.floor(width / 2)),
@@ -204,12 +254,22 @@ function paint(items: ReadonlyArray<SectionItem>, width: number): Painted[] {
   items.forEach((item, index) => {
     if (item.kind === "blank") {
       painted.push({ id: `blank-${index}`, selectable: false, text: "", paint: () => styled() });
-    } else if (item.kind === "heading") {
-      const line = styled(chunk(clip(item.text, width), { fg: THEME.accent }));
+    } else if (item.kind === "heading" && item.scroll === true && farthest > 0) {
+      const { before, shown, after } = slide(item.text);
+      const line = styled(chunk(`  ${before}${shown}${after}`, { fg: THEME.accent }));
       painted.push({
         id: `heading-${index}`,
         selectable: false,
-        text: item.text,
+        text: `  ${before}${shown}${after}`,
+        paint: () => line,
+      });
+    } else if (item.kind === "heading") {
+      const text = item.scroll === true ? `  ${item.text}` : item.text;
+      const line = styled(chunk(clip(text, width), { fg: THEME.accent }));
+      painted.push({
+        id: `heading-${index}`,
+        selectable: false,
+        text,
         paint: () => line,
       });
     } else if (item.kind === "note") {
@@ -222,6 +282,21 @@ function paint(items: ReadonlyArray<SectionItem>, width: number): Painted[] {
           text: `${indent}${text}`,
           paint: () => line,
         });
+      });
+    } else if (item.scroll === true && farthest > 0) {
+      const { before, shown, after } = slide(item.label);
+      painted.push({
+        id: item.id,
+        selectable: true,
+        text: `  ${before}${shown}${after}`,
+        run: item.run,
+        paint: (selected) =>
+          styled(
+            chunk(selected ? "▸ " : "  ", { fg: THEME.accent }),
+            chunk(`${before}${shown}${after}`, {
+              fg: selected ? THEME.accent : toneColor(item.tone),
+            }),
+          ),
       });
     } else {
       const value = item.value ?? "";
@@ -260,7 +335,7 @@ function paint(items: ReadonlyArray<SectionItem>, width: number): Painted[] {
       });
     }
   });
-  return painted;
+  return { painted, farthest, offset: at };
 }
 
 export function createSettingsSections(ctx: {
@@ -294,6 +369,9 @@ export function createSettingsSections(ctx: {
   let question: { text: string; yes: () => void; no: (() => void) | undefined } | null = null;
   let inputSeq = 0;
   let painted: Painted[] = [];
+  /** How far the page's wide lines are slid left (the planner's list). */
+  let sideways = 0;
+  let farthest = 0;
 
   const track = <T>(promise: Promise<T>): Promise<T> => {
     pending.add(promise);
@@ -316,7 +394,10 @@ export function createSettingsSections(ctx: {
     // Inside the border and its padding.
     const width = Math.max(12, pane.width - 4);
     const page = current.page();
-    painted = paint(page.items, width);
+    const laid = paint(page.items, width, sideways);
+    painted = laid.painted;
+    sideways = laid.offset;
+    farthest = laid.farthest;
     const selectable = painted.filter((row) => row.selectable);
     if (!selectable.some((row) => row.id === selectedId)) {
       selectedId = selectable[0]?.id ?? null;
@@ -334,7 +415,7 @@ export function createSettingsSections(ctx: {
       open: true,
       id: current.id,
       title: page.title,
-      hint: HINT,
+      hint: farthest > 0 ? `${HINT}${HINT_SIDEWAYS}` : HINT,
       rows: painted.slice(start, start + capacity).map((row) => ({
         id: row.id,
         selectable: row.selectable,
@@ -425,7 +506,10 @@ export function createSettingsSections(ctx: {
     current = section;
     field = null;
     question = null;
-    if (opening) selectedId = null;
+    if (opening) {
+      selectedId = null;
+      sideways = 0;
+    }
     section.open(payload);
     publish();
     if (opening) ctx.openChanged();
@@ -482,6 +566,11 @@ export function createSettingsSections(ctx: {
         case "section.back":
           if (current && current.back?.() !== true) close();
           else if (current) publish();
+          return true;
+        case "section.scrollLeft":
+        case "section.scrollRight":
+          sideways += action === "section.scrollLeft" ? -SIDEWAYS_STEP : SIDEWAYS_STEP;
+          publish();
           return true;
         case "section.previous":
           move(-1);

@@ -287,11 +287,22 @@ function subagentRow(ctx: TurnWorld) {
   return row;
 }
 
+// What a waiting subagent's item says it waits on; "waiting on a request" says nothing.
+const SUBAGENT_WAITING_ON: Record<string, string> = {
+  "waiting on an approval": "approval",
+  "waiting on a question": "question",
+};
+
 step(/^the agent has a subagent that is (.+)$/, async (ctx: PlanWorld, status: string) => {
-  const itemStatus = SUBAGENT_STATUS[status];
+  const waitingOn = SUBAGENT_WAITING_ON[status];
+  const itemStatus = waitingOn ? "waiting" : SUBAGENT_STATUS[status];
   if (!itemStatus) throw new Error(`unknown subagent status: ${status}`);
   await startRun(ctx);
-  await addItem(ctx, "subagent", { ...SUBAGENT, status: itemStatus });
+  await addItem(ctx, "subagent", {
+    ...SUBAGENT,
+    status: itemStatus,
+    ...(waitingOn ? { waitingOn } : {}),
+  });
 });
 
 step("the subagent is shown as {string}", async (ctx: PlanWorld, label: string) => {
@@ -300,6 +311,11 @@ step("the subagent is shown as {string}", async (ctx: PlanWorld, label: string) 
   expect(title!.text).toBe(SUBAGENT.title);
   expect(mark!.text.trim().split(" ").slice(1).join(" ")).toBe(label);
   expect(await snapshot(ctx)).toContain(`${SUBAGENT.title}${mark!.text}`);
+});
+
+step("the subagent's row has no spinner", async (ctx: PlanWorld) => {
+  const [, , mark] = subagentRow(ctx).text.chunks;
+  expect(mark!.text.trim().split(" ")[0]).not.toBe("⟳");
 });
 
 step(

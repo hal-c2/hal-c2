@@ -793,7 +793,9 @@ defmodule HalC2Plugins.Maintenance do
         schedule_override: nil,
         custom_stamp: nil,
         last_node_config: nil,
+        last_node_revision: nil,
         synced_node_config: saved["syncedNodeConfig"],
+        synced_node_revision: saved["syncedNodeRevision"],
         saved_schedule: deferred_schedule,
         saved_slots: deferred_slots
       }
@@ -1252,7 +1254,7 @@ defmodule HalC2Plugins.Maintenance do
         broadcast(next)
         send(self(), :plan)
 
-      next.synced_node_config != previous.synced_node_config ->
+      synced(next) != synced(previous) ->
         write_state(next)
         if plan_deferred?, do: send(self(), :plan)
 
@@ -1265,7 +1267,7 @@ defmodule HalC2Plugins.Maintenance do
   end
 
   defp notify_unchanged_sync(previous, next, plan_deferred?) do
-    if next.synced_node_config != previous.synced_node_config, do: write_state(next)
+    if synced(next) != synced(previous), do: write_state(next)
     if plan_deferred?, do: send(self(), :plan)
   end
 
@@ -1302,26 +1304,42 @@ defmodule HalC2Plugins.Maintenance do
             schedule_override: nil,
             custom_stamp: nil,
             last_node_config: nil,
-            synced_node_config: nil
+            last_node_revision: nil,
+            synced_node_config: nil,
+            synced_node_revision: nil
         }
 
       {:ok, node} ->
         cond do
-          canvas_schedule?(node, state.synced_node_config) -> adopt_node_schedule(state, node)
+          canvas_schedule?(node, synced(state)) -> adopt_node_schedule(state, node)
           # The node this sync read, not a second read: a canvas edit landing after this
           # one is then told apart by its change notice.
           Schedule.to_node_config(state.settings) == :manual -> manual_synced(state, node)
-          true -> push_settings_to_flow(state, state.synced_node_config)
+          true -> push_settings_to_flow(state, synced(state))
         end
     end
   end
 
   # Whether the user gave the node a schedule on the canvas since the plugin last
   # pushed its settings there: one the start-up sync adopts rather than overwrites.
-  defp canvas_schedule?(node, synced_node_config) do
-    fp = node_fingerprint(node["config"])
-    schedule_overridden?(node) and (fp == nil or fp != synced_node_config)
+  defp canvas_schedule?(node, {config, revision}) do
+    schedule_overridden?(node) and
+      (node_fingerprint(node["config"]) == nil or not seen_node?(node, config, revision))
   end
+
+  # The node the plugin last left in step with its settings, as `seen_node?/3` takes it.
+  defp synced(state), do: {state.synced_node_config, state.synced_node_revision}
+
+  # Whether `node` is the one the plugin saw as `config` at `revision`. Every change
+  # of the node's config gets a new `revision` (`HalC2.Flows.Live.bind/2`), so a
+  # canvas edit undone before the plugin reads the node is still told apart. A nil
+  # `revision` is a node the plugin wrote itself and did not read back; its config
+  # alone is compared.
+  defp seen_node?(node, config, revision),
+    do: node_fingerprint(node["config"]) == config and revision in [nil, node_revision(node)]
+
+  # "" for a node whose config never changed since it was made.
+  defp node_revision(node), do: node["revision"] || ""
 
   # Writes the settings' schedule to the node. A saved settings change overwrites
   # what the canvas set; the start-up sync passes `synced`, and the push is refused
@@ -1341,7 +1359,9 @@ defmodule HalC2Plugins.Maintenance do
                 schedule_override: nil,
                 custom_stamp: nil,
                 last_node_config: nil,
-                synced_node_config: nil
+                last_node_revision: nil,
+                synced_node_config: nil,
+                synced_node_revision: nil
             }
 
           :not_found ->
@@ -1362,7 +1382,9 @@ defmodule HalC2Plugins.Maintenance do
                 schedule_override: nil,
                 custom_stamp: nil,
                 last_node_config: fp,
-                synced_node_config: fp
+                last_node_revision: nil,
+                synced_node_config: fp,
+                synced_node_revision: nil
             }
 
           {:error, _} ->
@@ -1374,6 +1396,7 @@ defmodule HalC2Plugins.Maintenance do
   # `manual` writes nothing: the node as read is the one the settings leave alone.
   defp manual_synced(state, node) do
     fp = node_fingerprint(node["config"])
+    revision = node_revision(node)
 
     %{
       state
@@ -1382,7 +1405,9 @@ defmodule HalC2Plugins.Maintenance do
         schedule_override: nil,
         custom_stamp: nil,
         last_node_config: fp,
-        synced_node_config: fp
+        last_node_revision: revision,
+        synced_node_config: fp,
+        synced_node_revision: revision
     }
   end
 
@@ -1440,7 +1465,9 @@ defmodule HalC2Plugins.Maintenance do
               schedule_override: nil,
               custom_stamp: nil,
               last_node_config: nil,
+              last_node_revision: nil,
               synced_node_config: nil,
+              synced_node_revision: nil,
               saved_schedule: nil,
               saved_slots: nil
           }
@@ -1456,16 +1483,14 @@ defmodule HalC2Plugins.Maintenance do
         if not state.flow_synced do
           sync_flow(state)
         else
-          fp = node_fingerprint(node["config"])
-
-          if fp == state.last_node_config do
+          if seen_node?(node, state.last_node_config, state.last_node_revision) do
             state
           else
             next = adopt_node_schedule(state, node)
             next = maybe_reset_schedule(state, next)
 
             if effective_schedule_key(state) == effective_schedule_key(next) and
-                 next.synced_node_config != state.synced_node_config do
+                 synced(next) != synced(state) do
               write_state(next)
             end
 
@@ -1492,7 +1517,8 @@ defmodule HalC2Plugins.Maintenance do
           :custom
       end
 
-    synced = if override == nil, do: fp, else: nil
+    revision = node_revision(node)
+    {synced, synced_revision} = if override == nil, do: {fp, revision}, else: {nil, nil}
 
     %{
       state
@@ -1500,7 +1526,9 @@ defmodule HalC2Plugins.Maintenance do
         pending_push: false,
         schedule_override: override,
         last_node_config: fp,
-        synced_node_config: synced
+        last_node_revision: revision,
+        synced_node_config: synced,
+        synced_node_revision: synced_revision
     }
   end
 
@@ -1782,7 +1810,8 @@ defmodule HalC2Plugins.Maintenance do
         "runs" => state.runs,
         "slots" => state.slots,
         "schedule" => effective_schedule_key(state),
-        "syncedNodeConfig" => state.synced_node_config
+        "syncedNodeConfig" => state.synced_node_config,
+        "syncedNodeRevision" => state.synced_node_revision
       })
     )
   end

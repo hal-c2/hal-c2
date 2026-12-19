@@ -19,7 +19,8 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   - a save racing a canvas edit may lose or win, but the plugin then shows the node
     it left, and keeps showing it across restarts and notices;
   - a restart or a notice changes nothing;
-  - a canvas edit that leaves the node's config as it is asks for nothing.
+  - a canvas edit that leaves the node's config as it is asks for nothing, but one
+    the canvas undoes before the plugin reads the node is still the user's (#3020).
 
   It finds three races. The start-up sync read the node untouched and wrote the
   settings over a canvas edit landing between its read and its write (#2938, a
@@ -153,8 +154,19 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
         {3, {:call, __MODULE__, :save, [elements(@schedules), at]}},
         {3, {:call, __MODULE__, :canvas, [elements(@canvas), at]}},
         {2, {:call, __MODULE__, :notice, [elements([:changed, :stream_stop]), at]}}
-      ] ++ if(s.restarts < 2, do: [{2, {:call, __MODULE__, :restart, [at]}}], else: [])
+      ] ++
+        if(s.restarts < 2, do: [{2, {:call, __MODULE__, :restart, [at]}}], else: []) ++
+        undone(s)
     )
+  end
+
+  # A canvas edit undone before the plugin first reads the node (#3020), which the
+  # generic `at` rarely makes.
+  defp undone(s) do
+    case node_now(s.node) do
+      nil -> []
+      config -> [{1, {:call, __MODULE__, :canvas, [elements(@canvas), {0, config}]}}]
+    end
   end
 
   def precondition(s, {:call, _, :restart, [_at]}), do: s.restarts < 2
@@ -162,11 +174,6 @@ defmodule HalC2.MaintenanceFlowSyncPropTest do
   # Saving `manual` writes nothing to the node, so which of it and a canvas edit at
   # once came last cannot be told from the node.
   def precondition(s, {:call, _, :save, [:manual, {_, _}]}), do: s.settings == :manual
-
-  # With `manual` saved, the plugin takes the node it last saw as not the user's, and
-  # one the canvas edits away and back before the plugin reads it looks the same.
-  def precondition(%{settings: :manual} = s, {:call, _, :canvas, [_config, {_, back}]}),
-    do: node_now(s.node) not in [nil, back]
 
   def precondition(_s, _call), do: true
 

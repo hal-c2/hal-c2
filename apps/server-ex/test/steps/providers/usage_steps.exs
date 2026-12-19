@@ -976,6 +976,65 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # A model whose priority rates are 2x and Ultrafast rates 6x its standard ones. The same
+  # 10,000 input and 1,000 output tokens run at each tier, on a day of its own.
+  @tier_model "gpt-tier-test"
+  @tier_days %{"standard" => 3, "fast" => 2, "ultrafast" => 1}
+
+  step "Codex usage at Fast or Ultrafast speed", context do
+    context =
+      rates(context, %{
+        "openai/#{@tier_model}" => %{
+          "input_cost_per_token" => 1.0e-6,
+          "output_cost_per_token" => 1.0e-5,
+          "input_cost_per_token_priority" => 2.0e-6,
+          "output_cost_per_token_priority" => 2.0e-5,
+          "input_cost_per_token_ultrafast" => 6.0e-6,
+          "output_cost_per_token_ultrafast" => 6.0e-5
+        }
+      })
+
+    # Each tier's day is kept from when its transcript was written, so a UTC midnight
+    # between writing and asserting cannot shift the lookup onto another tier's day.
+    days =
+      for {tier, days_ago} <- @tier_days, into: %{} do
+        at = noon(days_ago)
+
+        settings = %{
+          "type" => "event_msg",
+          "payload" => %{
+            "type" => "thread_settings_applied",
+            "thread_settings" => %{"model" => @tier_model, "service_tier" => tier}
+          }
+        }
+
+        count = codex_count(at, input: 10_000, output: 1_000)
+        codex(context.usage_dirs.codex, "tier-#{tier}", @tier_model, [settings, count])
+        {tier, day(at)}
+      end
+
+    Map.put(context, :tier_days, days)
+  end
+
+  step "the Usage tab prices it", context do
+    summary(context)
+  end
+
+  step "Fast counts at 2x and Ultrafast at 6x the standard rate for models that bill so",
+       context do
+    cost = fn tier ->
+      bucket = hd(buckets(context.usage, "codex", @tier_model, context.tier_days[tier]))
+      assert bucket["costSource"] == "modelPriced"
+      bucket["costUsd"]
+    end
+
+    # $0.02 at the standard rate.
+    assert_in_delta cost.("standard"), 0.02, 1.0e-9
+    assert_in_delta cost.("fast"), 0.04, 1.0e-9
+    assert_in_delta cost.("ultrafast"), 0.12, 1.0e-9
+    context
+  end
+
   step "the user refreshed Usage and prices were fetched ten seconds ago", context do
     context = snapshot(context, @rates, 10_000)
     {{:ok, pricing}, context} = World.call(context, "server.refreshUsageRates")
