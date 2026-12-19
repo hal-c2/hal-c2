@@ -104,6 +104,17 @@ export function changeText(change: RunChange, items: ReadonlyArray<PlanItem> | u
   }
 }
 
+/** The ids of runs in `before` that `after` no longer holds the same: gone, or proposing otherwise. */
+export function changedRuns(before: ReadonlyArray<Run>, after: ReadonlyArray<Run>): string[] {
+  const proposal = (run: Run) => JSON.stringify([run.changes ?? [], run.health ?? null]);
+  return before
+    .filter((old) => {
+      const now = after.find((run) => run.id === old.id);
+      return now === undefined || proposal(now) !== proposal(old);
+    })
+    .map((run) => run.id);
+}
+
 /**
  * Applies in flight, by run: an answer only lands on the run it applied, so a refusal of
  * one run never shows on another the user has opened since. Keyed by whatever names a
