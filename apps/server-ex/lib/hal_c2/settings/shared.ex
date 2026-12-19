@@ -22,7 +22,7 @@ defmodule HalC2.Settings.Shared do
   # `ServerSettings`, and the `plugins` key the MC adds, stays on its MC: providers,
   # providerInstances (binary paths, environments, sealed secrets), storage and
   # background activity, device and
-  # agent access to this machine, environmentIcon, addProjectBaseDirectory,
+  # agent access to this machine, environmentIcon, addProjectBaseDirectory, webhookBaseUrl,
   # defaultAutoPull and defaultProjectScripts, project overrides, the model selections
   # (they name provider instances, which are this MC's) and defaultTheme (it names
   # palettes this machine's desktop publishes).

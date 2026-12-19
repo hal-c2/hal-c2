@@ -33,7 +33,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   that says so takes the URL and the secret away. A task that becomes a webhook again
   gets a URL it never had before, and a signature with no secret is refused unless the
   webhook it stays keeps one. A task deleted and made again under the same id has a
-  new URL and starts with nothing counted, logged or seen.
+  new URL and starts with nothing counted, logged or seen. While the MC advertises a
+  valid address for its webhooks (`webhookBaseUrl`, set, changed and cleared as the
+  rest goes on) the URL it answers with after a save or a rotation is that address
+  before the path, and with none or an invalid one it answers with the path alone
+  (#2872).
 
   Runs go to a fake that reports each firing to the test and returns at once, and
   each command waits for a started run to be recorded, so no request finds the task
@@ -61,6 +65,19 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   @tokens {__MODULE__, :tokens}
   @told {__MODULE__, :told}
   @keys 2
+  # Webhook addresses a user may save (`webhookBaseUrl`), and the address before the
+  # path each gives, nil when none.
+  @addresses %{
+    :unset => nil,
+    "https://hooks.example.com/hal/" => "https://hooks.example.com/hal",
+    " http://10.0.0.5:3780 " => "http://10.0.0.5:3780",
+    "hooks.example.com" => nil,
+    "https://user:pass@hooks.example.com" => nil,
+    "https://hooks.example.com/?x=1" => nil,
+    "https://hooks.example.com:65536" => nil,
+    "https://hooks.example.com/a\nb" => nil,
+    "https://@hooks.example.com" => nil
+  }
 
   property "a webhook task lets through what it promises, across restarts",
     numtests: HalC2.Prop.numtests(60),
@@ -115,6 +132,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     end)
 
     HalC2.Prop.start_services([
+      HalC2.Heir,
+      HalC2.Settings,
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
       HalC2.Streams,
       ScheduledTasks,
@@ -145,8 +164,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # newest first (≤ 50).
   # ignored: the ignored log's outcomes, newest first (≤ 20).
   # running: whether a request's run is in flight (only within `busy`).
+  # base: the address the MC advertises for its webhooks, nil when none is valid.
   def initial_state do
     %{
+      base: nil,
       now: DateTime.to_unix(@start, :millisecond),
       task: nil,
       hits: [],
@@ -166,23 +187,30 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
        [oneof([false, true, :kept]), bool(), bool(), frequency([{4, true}, {1, false}])]}
 
     auto = {:call, __MODULE__, :auto, [frequency([{3, true}, {1, false}])]}
+    advertise = {:call, __MODULE__, :advertise, [oneof(Map.keys(@addresses))]}
 
     cond do
       state.task == nil ->
-        frequency([{5, save}, {1, {:call, __MODULE__, :advance, [advance()]}}, {1, auto}])
+        frequency([
+          {5, save},
+          {1, {:call, __MODULE__, :advance, [advance()]}},
+          {1, auto},
+          {1, advertise}
+        ])
 
       not state.task.webhook ->
-        frequency([{5, save}, {1, auto}, {1, {:call, __MODULE__, :delete, []}}])
+        frequency([{5, save}, {1, auto}, {1, advertise}, {1, {:call, __MODULE__, :delete, []}}])
 
       true ->
-        webhook_commands(save, auto)
+        webhook_commands(save, auto, advertise)
     end
   end
 
-  defp webhook_commands(save, auto) do
+  defp webhook_commands(save, auto, advertise) do
     frequency([
       {2, save},
       {1, auto},
+      {1, advertise},
       {2, {:call, __MODULE__, :edit, [oneof([:as_read, :omitted, :timed, :replace])]}},
       {10, {:call, __MODULE__, :deliver, [oneof([:match, :miss, :forged]), key()]}},
       {2, {:call, __MODULE__, :busy, [key(), key()]}},
@@ -203,6 +231,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def precondition(_state, {:call, _, :save, _}), do: true
   def precondition(_state, {:call, _, :advance, _}), do: true
   def precondition(_state, {:call, _, :auto, _}), do: true
+  def precondition(_state, {:call, _, :advertise, _}), do: true
   def precondition(%{task: task}, {:call, _, :delete, _}), do: task != nil
   def precondition(state, _call), do: webhook?(state)
 
@@ -228,6 +257,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
   def next_state(state, _result, {:call, _, :auto, [on]}), do: %{state | auto: on}
 
+  def next_state(state, _result, {:call, _, :advertise, [address]}),
+    do: %{state | base: @addresses[address]}
+
   def next_state(state, _result, {:call, _, :edit, [:replace]}),
     do: %{state | task: %{state.task | webhook: false}, secret: false}
 
@@ -252,7 +284,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :edit, _}), do: state
 
   def next_state(state, _result, {:call, _, :delete, []}),
-    do: %{initial_state() | now: state.now, auto: state.auto}
+    do: %{initial_state() | now: state.now, auto: state.auto, base: state.base}
 
   # Watchers are told when the request wrote an entry, and only then; no URL the task
   # had before gets in.
@@ -295,9 +327,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # task ever had. Asked against a URL the task no longer has: refused and the current URL
   # still works. (Whether it told anyone is not checked: a run an earlier command killed
   # may tell watchers at any moment.)
-  def postcondition(_state, {:call, _, :rotate, [:current, scheduler]}, result) do
-    match?({:rotated, :not_found, :not_found, :ok, _}, result) and
-      elem(result, 4) in if(scheduler == :up, do: [:clean], else: [:clean, :untold])
+  def postcondition(state, {:call, _, :rotate, [:current, scheduler]}, result) do
+    match?({:rotated, :not_found, :not_found, :ok, _, _}, result) and
+      elem(result, 4) in if(scheduler == :up, do: [:clean], else: [:clean, :untold]) and
+      elem(result, 5) == state.base
   end
 
   def postcondition(_state, {:call, _, :rotate, [:stale, _]}, result),
@@ -312,8 +345,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def postcondition(state, {:call, _, :save, [signed | _]}, result) do
     cond do
       refused_save?(state, signed) -> result == :refused
-      webhook?(state) -> result == {:ok, :same}
-      true -> result == {:ok, :fresh}
+      webhook?(state) -> result == {:ok, :same, state.base}
+      true -> result == {:ok, :fresh, state.base}
     end
   end
 
@@ -432,7 +465,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   # --- the service -------------------------------------------------------------
 
   # A save with no signature, one with its secret, or one leaving the secret as stored
-  # (`:kept`). `{:ok, :same | :fresh | :reused}` says whether the URL's token is the one
+  # (`:kept`). `{:ok, :same | :fresh | :reused, base}` says whether the URL's token is the one
   # before the save, one never seen, or an older one; `:refused` when it is not saved.
   def save(signed, filtered, replay, enabled) do
     flush()
@@ -467,7 +500,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       })
 
     with {:ok, _} <- result,
-         {:ok, %{"path" => path}} <- ScheduledTasks.webhook_url(%{"id" => @id}) do
+         {:ok, %{"path" => path} = answer} <- ScheduledTasks.webhook_url(%{"id" => @id}) do
       old = Process.get(@token)
       new = path |> String.split("/") |> List.last()
       seen = Process.get(@tokens)
@@ -475,9 +508,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       Process.put(@tokens, [new | seen])
 
       cond do
-        new == old -> {:ok, :same}
-        new in seen -> {:ok, :reused}
-        true -> {:ok, :fresh}
+        new == old -> {:ok, :same, shown_base(answer)}
+        new in seen -> {:ok, :reused, shown_base(answer)}
+        true -> {:ok, :fresh, shown_base(answer)}
       end
     else
       {:error, _} -> :refused
@@ -489,6 +522,18 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     Application.put_env(:hal_c2, :auto_actions, on)
     :ok
   end
+
+  # The MC's webhook address as a user saves it, or none.
+  def advertise(:unset), do: HalC2.Settings.update(&Map.delete(&1, "webhookBaseUrl"))
+  def advertise(address), do: HalC2.Settings.update(&Map.put(&1, "webhookBaseUrl", address))
+
+  # The address before the path in a URL answer, nil when it has none, or what it
+  # carries when that does not end in the path.
+  defp shown_base(%{"path" => path, "url" => url}) do
+    if String.ends_with?(url, path), do: String.replace_suffix(url, path, ""), else: {:url, url}
+  end
+
+  defp shown_base(_answer), do: nil
 
   # A client's edit of the task as it lists it: a new title, and the schedule as read,
   # none, the daily one a client without webhook forms would show, or a daily one that
@@ -624,7 +669,7 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     {:ok, _} = ScheduledTasks.list()
 
     case answer do
-      {:ok, %{"path" => path}} ->
+      {:ok, %{"path" => path} = rotated} ->
         new = path |> String.split("/") |> List.last()
         Process.put(@token, new)
         Process.put(@tokens, [new | Process.get(@tokens)])
@@ -632,7 +677,8 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
 
         {:rotated, ScheduledTasks.webhook(@id, old),
          ScheduledTasks.deliver(@id, old, signed_request()),
-         if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told}
+         if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told,
+         shown_base(rotated)}
 
       {:error, _} ->
         still = if match?({:ok, _}, ScheduledTasks.webhook(@id, old)), do: :ok, else: :error

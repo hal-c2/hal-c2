@@ -362,7 +362,8 @@ defmodule HalC2.Flows.Nodes.GitHub do
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
 
-  @events ~w(opened labelled commented)
+  @default_events ~w(opened labelled commented)
+  @events ~w(opened labelled commented pushed)
   @part ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
   @host ~r/^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9.-]+$/
 
@@ -372,7 +373,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
       "type" => "trigger.github",
       "label" => "GitHub",
       "description" =>
-        "Starts the flow when an issue or pull request in a GitHub repository is opened, gains a label, or gets a new comment.",
+        "Starts the flow when an issue or pull request in a GitHub repository is opened, pushed to, gains a label, or gets a new comment.",
       "category" => "trigger",
       "role" => "source",
       "outputs" => [
@@ -389,7 +390,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
         }),
         setting("events", "Events", "list", %{
           "description" =>
-            "Which of opened, labelled and commented start the flow. Empty is all three."
+            "Which of opened, pushed, labelled and commented start the flow. Empty is opened, labelled and commented."
         }),
         setting("label", "Label", "text", %{
           "description" => "Only issues and pull requests with this label. Empty is any."
@@ -448,9 +449,9 @@ defmodule HalC2.Flows.Nodes.GitHub do
   def hears?(_config, _event), do: false
 
   @doc """
-  Whether the node hears events of `kind` at all ("opened", "labelled" or
-  "commented"), before its label is looked at: the poller asks GitHub for a
-  comment's item only when some node would.
+  Whether the node hears events of `kind` at all ("opened", "pushed", "labelled"
+  or "commented"), before its label is looked at: the poller asks GitHub for a
+  comment's item, label events or pull request head only when some node would.
   """
   def hears_kind?(config, kind), do: kind in events(config)
 
@@ -458,12 +459,12 @@ defmodule HalC2.Flows.Nodes.GitHub do
     case config["events"] do
       list when is_list(list) ->
         case Enum.filter(list, &(&1 in @events)) do
-          [] -> @events
+          [] -> @default_events
           found -> found
         end
 
       _ ->
-        @events
+        @default_events
     end
   end
 
@@ -491,7 +492,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
 
       config["events"] != nil and
           not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
-        {:error, "The events are opened, labelled and commented."}
+        {:error, "The events are opened, pushed, labelled and commented."}
 
       is_number(config["everyMinutes"]) and config["everyMinutes"] < 1 ->
         {:error, "GitHub can be looked at at most every minute."}
@@ -514,6 +515,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
       case kind do
         "commented" -> event["comment"]["id"]
         "labelled" -> event["id"]
+        "pushed" -> event["headSha"] || event["at"]
         _ -> nil
       end
 
@@ -528,6 +530,9 @@ defmodule HalC2.Flows.Nodes.GitHub do
     case kind do
       "opened" ->
         "#{String.capitalize(what)} ##{item["number"]} opened in #{where}: #{item["title"]}"
+
+      "pushed" ->
+        "New commits pushed to #{what} ##{item["number"]} in #{where}: #{item["title"]}"
 
       "labelled" ->
         "#{String.capitalize(what)} ##{item["number"]} in #{where} gained the label #{event["label"]}: #{item["title"]}"
@@ -608,6 +613,9 @@ defmodule HalC2.Flows.Nodes.Turn do
   @impl true
   def validate(config) do
     cond do
+      config["projectId"] != nil and not is_binary(config["projectId"]) ->
+        {:error, "projectId must be text."}
+
       config["statuses"] != nil and
           not (is_list(config["statuses"]) and Enum.all?(config["statuses"], &(&1 in @statuses))) ->
         {:error, "The statuses are completed, failed, interrupted and cancelled."}
@@ -738,6 +746,12 @@ defmodule HalC2.Flows.Nodes.Page do
   @impl true
   def validate(config) do
     cond do
+      config["spaceId"] != nil and not is_binary(config["spaceId"]) ->
+        {:error, "spaceId must be text."}
+
+      config["pageId"] != nil and not is_binary(config["pageId"]) ->
+        {:error, "pageId must be text."}
+
       config["events"] != nil and
           not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
         {:error, "The events are created, updated and deleted."}
@@ -766,12 +780,34 @@ defmodule HalC2.Flows.Nodes.Page do
 
     not same_flow? and
       not (ignore_flow? and from_flow?) and
-      space_match?(config, sid) and
-      page_match?(config, pid) and
-      kind in events(config)
+      matches_scope?(config, sid, pid, kind)
   end
 
   def hears?(_config, _event, _flow_id), do: false
+
+  @doc """
+  Whether `config` listens to `space_id`. Used to skip Space work when no armed page
+  trigger watches that Space.
+  """
+  def matches_space?(config, space_id)
+      when is_map(config) and is_binary(space_id) and space_id != "",
+      do: space_match?(config, space_id)
+
+  def matches_space?(_config, _space_id), do: false
+
+  @doc """
+  Whether `config` matches `{space_id, page_id, kind}` before flow-origin checks.
+  Used by `HalC2.Space` to filter changed pages before exporting Markdown.
+  """
+  def matches_scope?(config, space_id, page_id, kind)
+      when is_map(config) and is_binary(space_id) and space_id != "" and
+             is_binary(page_id) and page_id != "" and kind in @events do
+    space_match?(config, space_id) and
+      page_match?(config, page_id) and
+      kind in events(config)
+  end
+
+  def matches_scope?(_config, _space_id, _page_id, _kind), do: false
 
   defp space_match?(config, space_id) do
     case text(config, "spaceId") do

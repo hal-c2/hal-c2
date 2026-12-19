@@ -333,10 +333,9 @@ defmodule HalC2.Claude.Provider do
           not Map.has_key?(own, key),
           do: key
 
-    # A command that is not there stays unwrapped, so the spawn itself reports
-    # it missing instead of `env` exiting 127 in its name.
-    if unset == [] or elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32 or
-         System.find_executable(List.first(command) || "") == nil do
+    # A missing command is still reported as one: the start check looks past `env`
+    # (`HalC2.Subprocess.Priority`).
+    if unset == [] or elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32 do
       command
     else
       ["env"] ++ Enum.flat_map(unset, &["-u", &1]) ++ command

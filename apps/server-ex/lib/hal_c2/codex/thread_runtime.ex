@@ -177,6 +177,25 @@ defmodule HalC2.Codex.ThreadRuntime do
   def rollback(thread_id, plan),
     do: thread_id |> ensure() |> GenServer.call({:rollback, plan}, 60_000)
 
+  @doc false
+  @spec mcp_origin_run_id(String.t(), String.t() | nil, map | nil) ::
+          {:ok, String.t()}
+          | {:candidates, [String.t()]}
+          | {:ambiguous, [String.t()]}
+          | :none
+  def mcp_origin_run_id(thread_id, tool_name, arguments) do
+    if Process.whereis(HalC2.Codex.Registry) do
+      case Registry.lookup(HalC2.Codex.Registry, thread_id) do
+        [{pid, _}] -> GenServer.call(pid, {:mcp_origin_run_id, tool_name, arguments}, 15_000)
+        [] -> :none
+      end
+    else
+      :none
+    end
+  catch
+    :exit, _ -> :none
+  end
+
   @doc """
   `provider.uploadFeedback`: sends Codex a bug report with its logs for this
   thread's provider thread. Needs the thread's session to be running.
@@ -273,6 +292,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        # The instance the latest turn runs as: a turn's quota belongs to it.
        instance: nil,
        items: %{},
+       mcp_calls: %{},
        buffer: %{},
        flush_timer: nil,
        failure: nil,
@@ -322,6 +342,10 @@ defmodule HalC2.Codex.ThreadRuntime do
        goal_thread: nil,
        goal_hold: nil,
        goal_stop: false,
+       # A run whose turn Codex ended as overloaded, retried in the same conversation
+       # (`hold_for_overload/2`), and the error code Codex last reported for the turn.
+       overload: nil,
+       failure_code: nil,
        # Images Codex generates, per native turn, until they join its reply
        # (`HalC2.Codex.GeneratedImages`); kept past the turn for late ones.
        images: %{}
@@ -363,6 +387,10 @@ defmodule HalC2.Codex.ThreadRuntime do
       if restored.goal_hold,
         do: Process.send_after(self(), {:goal_grace, restored.goal_hold}, goal_grace_ms())
 
+      # As does one waiting to retry a turn Codex ended as overloaded.
+      with %{overload: %{hold: hold, attempt: attempt}} when hold != nil <- restored,
+           do: Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
+
       {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -403,6 +431,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         # their reports still land, and a later finish can still wake this one.
         # Ended ones stay too, so a late report of one does not start it again.
         subagents: Map.get(state, :subagents, %{}),
+        mcp_calls: %{},
         file_changes: %{},
         sharing_limit: false,
         final_first: nil,
@@ -414,7 +443,9 @@ defmodule HalC2.Codex.ThreadRuntime do
         stopped: false,
         usage_failure: nil,
         goal_hold: nil,
-        goal_stop: false
+        goal_stop: false,
+        overload: nil,
+        failure_code: nil
       })
 
     # A turn an earlier stop left running is stopped first, and this one waits for it.
@@ -477,6 +508,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:reply, :ok, end_turn(state, "interrupted", nil)}
   end
 
+  # A run waiting to retry a turn Codex ended as overloaded stops at once: no retry starts.
+  def handle_call(:interrupt, _from, %{turn: %{}, overload: %{hold: hold}} = state)
+      when hold != nil do
+    state = state |> pause_goal() |> Map.put(:stopped, true)
+    {:reply, :ok, end_turn(state, "interrupted", nil)}
+  end
+
   # A turn held for a left-over one to end (`stop_leftover/1`) has not started: it ends.
   def handle_call(:interrupt, _from, %{turn: %{}, leftover: %{hold: _} = leftover} = state) do
     finish(state, "interrupted", nil)
@@ -522,6 +560,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   def handle_call(:interrupt, _from, state), do: {:reply, {:error, "no running turn"}, state}
+
+  # A steer while the run waits to retry an overloaded turn goes to the retried turn:
+  # it is that turn's input, in place of none.
+  def handle_call(
+        {:steer, run_id, message},
+        _from,
+        %{turn: %{ids: %{run: run_id}}, overload: %{hold: hold} = overload} = state
+      )
+      when hold != nil,
+      do: {:reply, :ok, %{state | overload: %{overload | steers: overload.steers ++ [message]}}}
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   def handle_call(
@@ -574,6 +622,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The live connection and native thread an MCP app's requests go through.
   def handle_call(:mcp_session, _from, state),
     do: {:reply, {state.conn, state.native_thread_id, state.conn_instance}, state}
+
+  def handle_call({:mcp_origin_run_id, tool_name, arguments}, _from, state) do
+    case claim_mcp_call(state, tool_name, arguments) do
+      {reply, state} -> {:reply, reply, state}
+      nil -> {:reply, mcp_origin_guess(state, tool_name, arguments), state}
+    end
+  end
 
   def handle_call({:upload_feedback, reason}, _from, state) do
     params =
@@ -922,6 +977,13 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_info({:goal_grace, _hold}, state), do: {:noreply, state}
 
+  # The wait before retrying an overloaded turn is over, unless the run ended (Stop) first.
+  def handle_info({:overload_retry, hold}, %{turn: %{}, overload: %{hold: hold}} = state)
+      when hold != nil,
+      do: {:noreply, retry_overloaded(state)}
+
+  def handle_info({:overload_retry, _hold}, state), do: {:noreply, state}
+
   # Output that is not a protocol message at all ends the session: the turn fails
   # rather than waits on a connection HAL-C2 can no longer read. A message that
   # decodes but is not one HAL-C2 knows is `{:invalid, decoded}` and is skipped.
@@ -1021,6 +1083,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:commentary, %{})
      |> Map.put_new(:persistent, %{})
      |> Map.put_new(:last_turn, nil)
+     |> Map.put_new(:mcp_calls, %{})
      |> Map.put_new(:file_changes, %{})
      |> Map.put_new(:interrupting, nil)
      |> Map.put_new(:stopped, false)
@@ -1030,6 +1093,8 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:goal_thread, nil)
      |> Map.put_new(:goal_hold, nil)
      |> Map.put_new(:goal_stop, false)
+     |> Map.put_new(:overload, nil)
+     |> Map.put_new(:failure_code, nil)
      |> Map.put_new(:images, %{})
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
@@ -2053,7 +2118,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp mcp_connectors(_state, %{sandbox: true}), do: []
   defp mcp_connectors(state, _turn), do: HalC2.Mcp.Connectors.for_thread(state.thread_id)
 
-  defp start_native_turn(state, turn) do
+  # `input` in place of the turn's message: a retry's (`retry_overloaded/1`).
+  defp start_native_turn(state, turn, input \\ nil) do
     {approval, reviewer, sandbox} =
       Map.get(@runtime_policies, turn.runtime_mode, @runtime_policies["full-access"])
 
@@ -2062,7 +2128,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     params = %{
       "threadId" => state.native_thread_id,
-      "input" => codex_input(turn),
+      "input" => input || codex_input(turn),
       "cwd" => turn.cwd,
       "model" => turn.model,
       "approvalPolicy" => approval,
@@ -2338,7 +2404,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     entry = subagents[thread]
 
     sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, "interrupted", entry[:final])
-    entry = %{entry | sub: sub, done: true}
+    entry = Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})
 
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
@@ -2378,7 +2444,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
           if text != "" and is_map(entity) and state.turn do
             sub = HalC2.Orchestration.NativeSubagent.resume(state.turn.ids, entity, text)
-            %{entry | sub: sub, done: false, final: nil}
+
+            Map.merge(entry, %{
+              sub: sub,
+              done: false,
+              final: nil,
+              origin_run_id: sub.run || state.turn.ids.run,
+              mcp_calls: %{}
+            })
           else
             entry
           end
@@ -2451,19 +2524,29 @@ defmodule HalC2.Codex.ThreadRuntime do
                 )
           }
 
+        {"item/started", %{"item" => %{"type" => type, "id" => native} = item}}
+        when type in ["mcpToolCall", "dynamicToolCall"] ->
+          mcp_calls =
+            entry
+            |> Map.get(:mcp_calls, %{})
+            |> Map.put(native, mcp_call(item))
+
+          Map.put(entry, :mcp_calls, mcp_calls)
+
         {"item/completed", %{"item" => %{"type" => type, "id" => native} = item}}
         when type in ["mcpToolCall", "dynamicToolCall"] ->
-          %{
-            entry
-            | sub:
-                HalC2.Orchestration.NativeSubagent.item(
-                  entry.sub,
-                  native,
-                  "dynamic_tool",
-                  if(item["status"] == "failed", do: "failed", else: "completed"),
-                  tool_fields(item)
-                )
-          }
+          entry
+          |> Map.put(:mcp_calls, Map.delete(Map.get(entry, :mcp_calls, %{}), native))
+          |> Map.put(
+            :sub,
+            HalC2.Orchestration.NativeSubagent.item(
+              entry.sub,
+              native,
+              "dynamic_tool",
+              if(item["status"] == "failed", do: "failed", else: "completed"),
+              tool_fields(item)
+            )
+          )
 
         # Its use of tools its child thread does not show, heard as the turn's are.
         {"item/completed", %{"item" => %{"type" => type} = item}}
@@ -2609,6 +2692,15 @@ defmodule HalC2.Codex.ThreadRuntime do
        when hold != nil,
        do: state
 
+  # Nor, while a run waits to retry an overloaded turn, are the failed turn's reports.
+  defp notification(
+         _method,
+         _params,
+         %{turn: %{native_turn_id: nil}, overload: %{hold: hold}} = state
+       )
+       when hold != nil,
+       do: state
+
   # Nor are the left-over turn's reports the turn held for it (`stop_leftover/1`), which
   # has not started: everything above (its end, background commands, subagents) lands.
   defp notification(_method, _params, %{turn: %{}, leftover: %{hold: _}} = state), do: state
@@ -2708,7 +2800,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp notification("item/started", %{"item" => %{"type" => type, "id" => native} = item}, state)
        when type in ["mcpToolCall", "dynamicToolCall"] do
-    state = ensure_item(state, native, :tool, tool_fields(item))
+    mcp_calls =
+      state
+      |> Map.get(:mcp_calls, %{})
+      |> Map.put(native, mcp_call(item))
+
+    state =
+      state
+      |> Map.put(:mcp_calls, mcp_calls)
+      |> ensure_item(native, :tool, tool_fields(item))
 
     if type == "dynamicToolCall" and get_in(item, ["arguments", "persistent"]) == true do
       Map.put(state, :persistent, Map.put(state.persistent, native, state.items[native]))
@@ -2823,6 +2923,13 @@ defmodule HalC2.Codex.ThreadRuntime do
        do: record_usage(state, params, Map.get(state.turn.ids, :provider_turn))
 
   defp notification("error", %{"error" => error} = params, state) do
+    # What a turn that ends failed with no error of its own failed with
+    # (`overloaded?/3`); Codex still retrying is not that.
+    state =
+      if params["willRetry"] == true,
+        do: state,
+        else: Map.put(state, :failure_code, error_code(error["codexErrorInfo"]))
+
     cond do
       params["willRetry"] == true ->
         retry_item(state, error)
@@ -2895,7 +3002,15 @@ defmodule HalC2.Codex.ThreadRuntime do
           {state, nil}
       end
 
-    turn_ended(state, status, failure)
+    code =
+      case turn["error"] do
+        %{"codexErrorInfo" => info} when info != nil -> error_code(info)
+        _ -> Map.get(state, :failure_code)
+      end
+
+    if overloaded?(state, status, code),
+      do: hold_for_overload(state, failure || "Codex's servers are overloaded"),
+      else: turn_ended(state, status, failure)
   end
 
   defp notification(_method, _params, state), do: state
@@ -2922,6 +3037,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp this_turn?(_params, %{turn: %{native_turn_id: nil}, goal_hold: hold}) when hold != nil,
     do: false
+
+  defp this_turn?(_params, %{turn: %{native_turn_id: nil}, overload: %{hold: hold}})
+       when hold != nil,
+       do: false
 
   defp this_turn?(
          %{"threadId" => thread, "turnId" => turn_id},
@@ -3037,8 +3156,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex retries a failed request itself and reports each attempt: one work-log item
   # per turn (`terminal-failure:<provider turn>`), updated by every attempt and closed
   # with the turn. The attempt comes from Codex's own "2/5" when the message has one.
+  # A turn the MC retried after Codex was overloaded goes on with the run's open retry
+  # entry (`hold_for_overload/2`), so one turn never shows two.
   defp retry_item(state, error) do
-    native = "terminal-failure:#{state.turn.ids.provider_turn}"
+    native =
+      case state.overload do
+        %{native: native} when is_map_key(state.items, native) -> native
+        _ -> "terminal-failure:#{state.turn.ids.provider_turn}"
+      end
+
     message = error["message"] || "Codex is retrying a failed request"
     code = error_code(error["codexErrorInfo"])
 
@@ -3079,11 +3205,10 @@ defmodule HalC2.Codex.ThreadRuntime do
                   "maxAttempts" => String.to_integer(max)
                 }
 
+              # Counted on, with no limit: an earlier notice's ("5/5") no longer
+              # holds once Codex retries past it, waiting for the network (upstream #29224).
               nil ->
-                %{
-                  "attempt" => (previous["attempt"] || 0) + 1,
-                  "maxAttempts" => previous["maxAttempts"]
-                }
+                %{"attempt" => (previous["attempt"] || 0) + 1, "maxAttempts" => nil}
             end
 
           Map.merge(item, %{
@@ -3258,9 +3383,20 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = close_open_items(state, status)
     finish(state, status, failure)
 
+    run_id = state.turn.ids.run
+
     state
-    |> Map.merge(%{turn: nil, items: %{}, requests: %{}, interrupting: nil, goal_hold: nil})
+    |> Map.merge(%{
+      turn: nil,
+      items: %{},
+      mcp_calls: %{},
+      requests: %{},
+      interrupting: nil,
+      goal_hold: nil,
+      overload: nil
+    })
     |> Map.put(:last_turn_status, status)
+    |> Map.put(:last_run, run_id)
   end
 
   # --- Codex goals ------------------------------------------------------------------
@@ -3557,16 +3693,28 @@ defmodule HalC2.Codex.ThreadRuntime do
     end)
 
     turn = %{turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil}
-    state = provider_turn_completed(%{state | turn: turn, items: %{}, requests: %{}}, ids.run)
+
+    state =
+      unrecorded_provider_turn(
+        Map.merge(state, %{turn: turn, items: %{}, mcp_calls: %{}, requests: %{}}),
+        ids.run,
+        "completed"
+      )
+
     wait_for_goal_turn(state)
   end
 
-  # A provider turn completed for a run the store failed (`HalC2.Orchestration.Unrecorded`)
-  # reads as completed, however the run ends after.
-  defp provider_turn_completed(%{unrecorded: %{run: run, provider_turn: :pending}} = state, run),
-    do: put_in(state.unrecorded.provider_turn, "completed")
+  # A provider turn that ended (a goal's turn completed, an overloaded one failed) for a
+  # run the store failed (`HalC2.Orchestration.Unrecorded`) reads as it ended, however
+  # the run ends after.
+  defp unrecorded_provider_turn(
+         %{unrecorded: %{run: run, provider_turn: :pending}} = state,
+         run,
+         status
+       ),
+       do: put_in(state.unrecorded.provider_turn, status)
 
-  defp provider_turn_completed(state, _run), do: state
+  defp unrecorded_provider_turn(state, _run, _status), do: state
 
   defp wait_for_goal_turn(state) do
     hold = System.unique_integer([:positive])
@@ -3576,6 +3724,17 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex's next turn for the goal: the run's next provider turn.
   defp adopt_goal_turn(state, native) do
+    case next_provider_turn(state, native) do
+      {:ok, state} -> %{state | goal_hold: nil}
+      # The run ended meanwhile (its thread was deleted): nothing watches the turn.
+      :ended -> stop_goal_turn(%{state | turn: nil, goal_hold: nil}, native)
+    end
+  end
+
+  # Codex's turn `native` goes on with the run that waits for it (a goal's, or one
+  # retried after Codex was overloaded): it is the run's next provider turn, and the
+  # turn's own state starts afresh. `:ended` when the run ended meanwhile.
+  defp next_provider_turn(state, native) do
     %{ids: ids} = turn = state.turn
     ids = Map.put(ids, :provider_turn, "provider-turn:codex:#{native}")
     at = Entities.now()
@@ -3603,23 +3762,23 @@ defmodule HalC2.Codex.ThreadRuntime do
     end)
     |> case do
       :ok ->
-        Map.merge(state, %{
-          turn: %{turn | ids: ids, native_turn_id: native},
-          goal_hold: nil,
-          last_turn: native,
-          failure: nil,
-          running: %{},
-          file_changes: %{},
-          final_first: nil,
-          finals: %{},
-          final_texts: %{},
-          suppressed: %{},
-          commentary: %{}
-        })
+        {:ok,
+         Map.merge(state, %{
+           turn: %{turn | ids: ids, native_turn_id: native},
+           last_turn: native,
+           failure: nil,
+           failure_code: nil,
+           running: %{},
+           file_changes: %{},
+           final_first: nil,
+           finals: %{},
+           final_texts: %{},
+           suppressed: %{},
+           commentary: %{}
+         })}
 
-      # The run ended meanwhile (its thread was deleted): nothing watches the turn.
       :ended ->
-        stop_goal_turn(%{state | turn: nil, goal_hold: nil}, native)
+        :ended
     end
   end
 
@@ -3647,6 +3806,188 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp interrupt_unwaited(_state, _thread, _turn_id), do: :ok
+
+  # --- Codex overloaded ---------------------------------------------------------------
+  #
+  # Codex ends a turn failed with `serverOverloaded`, without retrying it itself, when
+  # its servers are overloaded. The MC retries it (upstream #25611, CodexAdapterV2's
+  # retryCapacityFailure): after a wait it starts a turn in the same conversation with
+  # no input, so Codex goes on from its own history and the message is not sent twice.
+  # That turn is the run's next provider turn; the run stays Working through the wait,
+  # its retry entry (`terminal-failure:<a failed provider turn>`) showing the attempt.
+  # Attempts count over the run, as upstream's do: a sixth overloaded end fails it.
+
+  @overload_retries 5
+
+  # A turn the user stopped, or a `/compact`, is not retried.
+  defp overloaded?(state, "failed", "serverOverloaded") do
+    attempts =
+      case state.overload do
+        %{attempt: attempt} -> attempt
+        nil -> 0
+      end
+
+    attempts < @overload_retries and not state.stopped and state.interrupting == nil and
+      not compact_turn?(state.turn)
+  end
+
+  defp overloaded?(_state, _status, _code), do: false
+
+  defp compact_turn?(turn),
+    do:
+      Map.get(turn, :attachments, []) == [] and
+        String.downcase(String.trim(turn[:text] || "")) == "/compact"
+
+  # The wait before retry `attempt`: 2s, doubling, at most 30s (upstream's).
+  defp overload_delay(attempt), do: min(2_000 * Integer.pow(2, attempt - 1), 30_000)
+
+  # Tests fix the wait with `:codex_overload_retry_ms`; the entry still shows the real one.
+  defp overload_delay_ms(attempt),
+    do: Application.get_env(:hal_c2, :codex_overload_retry_ms) || overload_delay(attempt)
+
+  # Settles the overloaded turn as `end_turn/3` would a failed one, but for its retry
+  # entry, and leaves its run running for the retry (`retry_overloaded/1`).
+  defp hold_for_overload(state, failure) do
+    %{ids: ids} = state.turn
+
+    # The attempts count over the run. The entry an earlier attempt wrote (or Codex's
+    # own, `retry_item/2`) goes on, unless a retried turn since recovered and closed it
+    # (`TurnWriter`'s `recovered/3`): this attempt then starts a new one.
+    {attempt, native} =
+      case state.overload do
+        %{attempt: attempt, native: native} when is_map_key(state.items, native) ->
+          {attempt + 1, native}
+
+        %{attempt: attempt} ->
+          {attempt + 1, "terminal-failure:#{ids.provider_turn}"}
+
+        nil ->
+          {1, "terminal-failure:#{ids.provider_turn}"}
+      end
+
+    state = flush(state)
+
+    state =
+      Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
+
+    for {_native, process} <- state.running, do: terminate_terminal(state, process)
+
+    {entry, items} = Map.pop(state.items, native)
+
+    state =
+      %{
+        state
+        | items: items,
+          running: %{},
+          persistent: Map.drop(Map.get(state, :persistent, %{}), Map.keys(items))
+      }
+      |> close_open_items("failed")
+
+    message = if is_map(failure), do: failure["message"], else: failure
+
+    state =
+      %{state | items: if(entry, do: %{native => entry}, else: %{})}
+      |> ensure_item(native, :error, %{"title" => "Provider retry"})
+
+    %{id: item_id, node: node_id} = state.items[native]
+    at = Entities.now()
+
+    commit(state, fn stream ->
+      retrying = %{
+        "title" => "Provider retry",
+        "status" => "running",
+        "completedAt" => nil,
+        "updatedAt" => at,
+        "failure" => %{
+          "class" => "provider_error",
+          "message" => message,
+          "code" => "serverOverloaded",
+          "retryable" => true
+        },
+        "retry" => %{
+          "attempt" => attempt,
+          "maxAttempts" => @overload_retries,
+          "retryDelayMs" => overload_delay(attempt)
+        }
+      }
+
+      [
+        Orchestration.upsert(stream, "turn-item", item_id, &Map.merge(&1, retrying)),
+        Orchestration.upsert(
+          stream,
+          "node",
+          node_id,
+          &Map.merge(&1, %{"status" => "running", "completedAt" => nil})
+        ),
+        HalC2.StreamState.get(stream, "provider-turn")[ids.provider_turn] &&
+          Orchestration.upsert(
+            stream,
+            "provider-turn",
+            ids.provider_turn,
+            &Map.merge(&1, %{"status" => "failed", "completedAt" => at})
+          )
+      ]
+    end)
+
+    state = retrying(state, native)
+    hold = System.unique_integer([:positive])
+    Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
+
+    %{
+      state
+      | turn: %{state.turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil},
+        requests: %{},
+        overload: %{
+          attempt: attempt,
+          hold: hold,
+          native: native,
+          failure: failure,
+          steers: []
+        }
+    }
+    |> unrecorded_provider_turn(ids.run, "failed")
+  end
+
+  # The retry: a turn in the same conversation, its input only what the user steered
+  # with during the wait. A retry Codex does not start fails the run, as overloaded.
+  defp retry_overloaded(%{overload: overload} = state) do
+    input = Enum.flat_map(overload.steers, &codex_input/1)
+
+    case start_native_turn(state, state.turn, input) do
+      {:ok, native, state} ->
+        case adopt_retry(state, native) do
+          {:ok, state} ->
+            %{state | overload: %{overload | hold: nil, steers: []}}
+
+          # The run ended meanwhile (its thread was deleted): nothing watches the turn.
+          :ended ->
+            interrupt_unwaited(state, state.native_thread_id, native)
+            %{state | turn: nil, items: %{}, overload: nil}
+        end
+
+      {:error, reason, state} ->
+        Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
+        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
+    end
+  end
+
+  # Codex has started the retry when the store refuses to record it: replayed dry
+  # (`Unrecorded`), the retry would start another. The runtime stops instead, as
+  # `begin_held/2` does, Codex's turn with its app-server, and TurnWatch fails the run.
+  defp adopt_retry(state, native) do
+    next_provider_turn(state, native)
+  rescue
+    error in HalC2.Streams.Unrecorded ->
+      Logger.error("the store refused run #{state.turn.ids.run}'s retry: #{error.message}")
+
+      TurnWatch.unrecorded(state.thread_id, state.turn.ids.run, %{
+        at: Entities.now(),
+        failure: UserFacingErrors.turn_failure(:database),
+        provider_turn: nil
+      })
+
+      exit({:unrecorded_start, error.message})
+  end
 
   # Pauses an active goal, so Codex starts no more turns for it; one it starts
   # before it hears of the pause is stopped (`goal_stop`).
@@ -3681,7 +4022,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           {thread, entry}
         else
           sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final])
-          {thread, %{entry | sub: sub, done: true}}
+          {thread, Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})}
         end
       end
 
@@ -3853,11 +4194,13 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The completed turn's commands still running move out of its items, so the turn's
   # end does not close them.
   defp to_background(state) do
+    origin_run_id = (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
+
     background =
       for {native, process} <- state.running,
           item = state.items[native],
           into: state.background,
-          do: {native, %{item: item, process: process}}
+          do: {native, %{item: item, process: process, origin_run_id: origin_run_id}}
 
     %{
       state
@@ -3868,16 +4211,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp background_done(state, native, item) do
-    {%{item: %{id: item_id, node: node_id}}, background} = Map.pop(state.background, native)
+    {%{item: %{id: item_id, node: node_id}} = entry, background} =
+      Map.pop(state.background, native)
+
     end_item(state, item_id, node_id, command_status(item), &command_result(&1, item))
     # Codex does not hear of it by itself: the thread tells it, after any running turn.
-    wake(state, item)
+    wake(state, item, entry[:origin_run_id])
     %{state | background: background}
   end
 
   # A turn telling Codex that a command it left in the background ended
   # (apps/server CodexAdapterV2.ts).
-  defp wake(state, item) do
+  defp wake(state, item, origin_run_id) do
     code = item["exitCode"]
 
     HalC2.Orchestration.Wake.deliver(
@@ -3900,7 +4245,9 @@ defmodule HalC2.Codex.ThreadRuntime do
           "detail" => item["command"] || ""
         }
       },
-      instance: state.conn_instance
+      instance: state.conn_instance,
+      origin_run_id:
+        origin_run_id || (state.turn && state.turn.ids.run) || Map.get(state, :last_run)
     )
   end
 
@@ -4083,6 +4430,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp complete_item(state, %{"type" => type, "id" => native} = item)
        when type in ["mcpToolCall", "dynamicToolCall"] do
+    state = Map.put(state, :mcp_calls, Map.delete(Map.get(state, :mcp_calls, %{}), native))
+
     fields =
       item
       |> tool_fields()
@@ -4265,7 +4614,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               if(item["reasoningEffort"] in [nil, ""], do: nil, else: item["reasoningEffort"])
           })
 
-        {thread, %{sub: sub, done: false}}
+        {thread, %{sub: sub, done: false, origin_run_id: state.turn.ids.run, mcp_calls: %{}}}
       end
 
     Map.put(state, :subagents, subagents)
@@ -4304,10 +4653,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
               finished =
                 if status == "completed",
-                  do: [agent["message"] || entry[:final] | finished],
+                  do: [
+                    {agent["message"] || entry[:final], subagent_origin_run_id(entry)} | finished
+                  ],
                   else: finished
 
-              {Map.put(subagents, thread, %{entry | sub: sub, done: true}), finished}
+              ended_entry =
+                entry
+                |> Map.merge(%{sub: sub, done: true, mcp_calls: %{}})
+
+              {Map.put(subagents, thread, ended_entry), finished}
             end
           else
             _ -> {subagents, finished}
@@ -4315,6 +4670,182 @@ defmodule HalC2.Codex.ThreadRuntime do
       end
 
     %{state | subagents: subagents} |> wake_finished_subagents(finished)
+  end
+
+  # A tool call Codex started, as `claim_mcp_call/3` matches requests to it.
+  defp mcp_call(item),
+    do: %{
+      tool: item["tool"],
+      arguments: item["arguments"],
+      seq: System.unique_integer([:monotonic])
+    }
+
+  defp subagent_origin_run_id(entry) do
+    get_in(entry, [:sub, :run]) || entry[:origin_run_id]
+  end
+
+  # With no started call left to claim (`claim_mcp_call/3`), the runs the request may
+  # be for, from the calls running now.
+  defp mcp_origin_guess(state, tool_name, arguments) do
+    active_subagents =
+      state
+      |> Map.get(:subagents, %{})
+      |> Map.values()
+      |> Enum.reject(& &1[:done])
+
+    resolve_subagent_mcp_origin(
+      active_subagents,
+      state.turn,
+      Map.get(state, :mcp_calls, %{}),
+      tool_name,
+      arguments
+    )
+  end
+
+  # Codex names no call in its MCP requests, so a request is matched to a tool call
+  # Codex said it started with the same tool and arguments, of the parent's turn or a
+  # running subagent, that no request has claimed yet. When every such call is of one
+  # run, the request is that run's. When they are of different runs, the request could
+  # be any of theirs, since requests need not arrive in the order the calls started:
+  # it is `{:ambiguous, runs}` (in start order), and the page tools then take it for
+  # a run that is not a flow's, as missing a person's write would lose it silently,
+  # while a flow hearing its own write once is bounded by its trigger rules.
+  #
+  # Either way the earliest started call is marked claimed, so each call answers one
+  # request. That keeps the next request exact when requests do come in start order,
+  # the usual case: the call left is the one it made. An ambiguity holds for its whole
+  # group, though: the request may have been the one a later call made, so the calls
+  # still waiting with it keep its runs (`:ambiguous`) and the requests that take them
+  # are ambiguous too. Calls started after it are not of its group.
+  defp claim_mcp_call(_state, tool_name, _arguments) when not is_binary(tool_name), do: nil
+
+  defp claim_mcp_call(state, tool_name, arguments) do
+    parent_run = get_in(state, [:turn, :ids, :run])
+
+    parent =
+      for {native, call} <- Map.get(state, :mcp_calls, %{}),
+          is_binary(parent_run),
+          do: {call, parent_run, [:mcp_calls, native]}
+
+    subagents =
+      for {key, entry} <- Map.get(state, :subagents, %{}),
+          not entry[:done],
+          origin <- [subagent_origin_run_id(entry)],
+          is_binary(origin),
+          {native, call} <- Map.get(entry, :mcp_calls, %{}),
+          do: {call, origin, [:subagents, key, :mcp_calls, native]}
+
+    (parent ++ subagents)
+    |> Enum.filter(fn {call, _origin, _path} ->
+      call[:tool] == tool_name and call[:arguments] == arguments and call[:claimed] != true
+    end)
+    |> Enum.sort_by(fn {call, _origin, _path} -> call[:seq] || 0 end)
+    |> case do
+      [] ->
+        nil
+
+      [{call, origin, path} | rest] = matching ->
+        origins = Enum.uniq(Map.get(call, :ambiguous, []) ++ Enum.map(matching, &elem(&1, 1)))
+        state = put_in(state, mcp_call_path(path), Map.put(call, :claimed, true))
+
+        case origins do
+          [^origin] ->
+            {{:ok, origin}, state}
+
+          origins ->
+            {{:ambiguous, origins},
+             Enum.reduce(rest, state, fn {_call, _origin, path}, state ->
+               update_in(state, mcp_call_path(path), fn call ->
+                 Map.update(call, :ambiguous, origins, &Enum.uniq(&1 ++ origins))
+               end)
+             end)}
+        end
+    end
+  end
+
+  defp mcp_call_path(path), do: Enum.map(path, &Access.key(&1))
+
+  defp resolve_subagent_mcp_origin(
+         active_subagents,
+         turn,
+         parent_mcp_calls,
+         tool_name,
+         arguments
+       ) do
+    case find_subagent_mcp_origin(active_subagents, tool_name, arguments, true) do
+      :none when turn == nil ->
+        case find_subagent_mcp_origin(active_subagents, tool_name, arguments, false) do
+          :none -> active_subagent_candidates(active_subagents)
+          matched -> matched
+        end
+
+      :none ->
+        :none
+
+      matched ->
+        maybe_include_parent_origin(matched, turn, parent_mcp_calls, tool_name, arguments)
+    end
+  end
+
+  defp maybe_include_parent_origin(matched, nil, _parent_mcp_calls, _tool_name, _arguments),
+    do: matched
+
+  defp maybe_include_parent_origin(matched, turn, parent_mcp_calls, tool_name, arguments) do
+    parent_run = get_in(turn, [:ids, :run])
+
+    if is_binary(parent_run) and
+         subagent_has_mcp_call?(%{mcp_calls: parent_mcp_calls}, tool_name, arguments, true) do
+      origins =
+        case matched do
+          {:ok, origin} -> [origin]
+          {:candidates, list} -> list
+        end
+
+      case Enum.uniq([parent_run | origins]) do
+        [single] -> {:ok, single}
+        many -> {:candidates, many}
+      end
+    else
+      matched
+    end
+  end
+
+  defp active_subagent_candidates(active_subagents) do
+    origins =
+      active_subagents
+      |> Enum.map(&subagent_origin_run_id/1)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    if origins == [], do: :none, else: {:candidates, origins}
+  end
+
+  defp find_subagent_mcp_origin(_subagents, tool_name, _arguments, _match_args?)
+       when not is_binary(tool_name),
+       do: :none
+
+  defp find_subagent_mcp_origin(subagents, tool_name, arguments, match_args?) do
+    origins =
+      subagents
+      |> Enum.filter(&subagent_has_mcp_call?(&1, tool_name, arguments, match_args?))
+      |> Enum.map(&subagent_origin_run_id/1)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    case origins do
+      [] -> :none
+      [origin] -> {:ok, origin}
+      many -> {:candidates, many}
+    end
+  end
+
+  defp subagent_has_mcp_call?(entry, tool_name, arguments, match_args?) do
+    entry
+    |> Map.get(:mcp_calls, %{})
+    |> Map.values()
+    |> Enum.any?(fn call ->
+      call[:tool] == tool_name and (not match_args? or call[:arguments] == arguments)
+    end)
   end
 
   # A subagent finishing after its parent's turn completed wakes the parent
@@ -4327,14 +4858,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp wake_finished_subagents(state, finished) do
     if state.turn == nil and Map.get(state, :last_turn_status) == "completed" and
          not Map.get(state, :stopped) and not native_subagent_thread?(state) do
-      for result <- finished do
+      for {result, origin_run_id} <- finished do
         text =
           if result in [nil, ""],
             do: "A subagent finished.",
             else: "A subagent finished. Its result:\n\n#{result}"
 
         HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
-          instance: state.conn_instance
+          instance: state.conn_instance,
+          origin_run_id: origin_run_id || Map.get(state, :last_run)
         )
       end
     end

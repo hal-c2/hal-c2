@@ -29,6 +29,8 @@
 #   apps/server-ex/lib/hal_c2/usage/transcripts.ex (Claude, Codex and Grok Build transcripts)
 #   apps/server-ex/lib/hal_c2/usage/pricing.ex (rate table, daily TTL, snapshot fallback, usagePriceOverrides, cost sources)
 #   apps/server-ex/lib/hal_c2/usage/aggregator.ex
+#   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.UsageSource: plugin sources shown beside the totals)
+#   plugins/cliproxyapi/mc/cliproxyapi.ex (the CLIProxyAPI usage source)
 #   apps/web/src/routes/usage.tsx, apps/web/src/components/usage/ (environment filter, model prices dialog)
 #   packages/contracts/src/usage.ts (UsageSummary, UsageReadError, cost sources)
 #   apps/server/src/usage/usagePricing.ts (bare family names unpriced, bracket suffix stripped)
@@ -402,7 +404,7 @@ Feature: Usage
 
   # Upstream #24139: Claude's advisor calls appear only inside the executor's usage, so Usage
   # showed the executor's $0.13 and dropped the advisor's $0.75.
-  @mc @plugin-claude @backlog
+  @mc @plugin-claude
   Scenario: A Claude advisor call counts under the advisor's model
     Given a Claude turn whose executor consulted an advisor on another model
     When the user opens Usage
@@ -547,6 +549,15 @@ Feature: Usage
   Scenario: The TUI shows usage totals
     When the user opens Usage in the TUI
     Then tokens and estimated cost per provider are shown
+
+  # A usage-source plugin (HalC2.Plugins.UsageSource) whose usage the transcripts already
+  # count: the requests an agent sends through CLIProxyAPI are in its own transcript too.
+  # The MC side is in plugins/cliproxyapi.feature.
+  @desktop @backlog-desktop @tui @mobile @backlog-mobile @plugin-cliproxyapi
+  Scenario: What a proxy handed out shows beside the totals, not in them
+    Given a connected environment whose CLIProxyAPI handed out 4 requests
+    When the user opens Usage
+    Then the proxy's 4 requests show beside the totals, not in them
 
   # Per-turn totals of apps/server/src/provider/CodexTurnTokenUsage.ts and ClaudeTurnTokenUsage.ts,
   # recorded on each provider turn (they feed the usage analytics, not the Usage page).

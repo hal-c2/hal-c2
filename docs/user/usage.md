@@ -22,6 +22,12 @@ results appear as each one responds.
 If recent work is missing or a new model shows no cost, refresh to rescan session history and
 update model pricing.
 
+With the [CLIProxyAPI plugin](plugins.md#cliproxyapi) on, **Usage** also lists what the proxy
+handed out, as its own row marked as not in the total. Agents that go through the proxy are
+already counted from their own session history, and the proxy cannot say which agent sent a
+request, so its tokens and cost never add to the totals, models or chart. Traffic only the proxy
+sees, from a tool HAL-C2 does not read history for, shows in that row alone.
+
 ## Set custom model prices
 
 On desktop, open the environment dropdown on **Usage**, then choose **Model prices** to add,

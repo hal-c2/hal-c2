@@ -317,7 +317,7 @@ defmodule HalC2.Space.PageAgent do
   defp edited?(space_id, page_id, thread_id) do
     case History.versions(space_id, page_id, nil, 100) do
       {:ok, %{versions: versions}} ->
-        Enum.any?(versions, &(&1.author == Space.agent(thread_id)))
+        Enum.any?(versions, &match?(%{"type" => "agent", "threadId" => ^thread_id}, &1.author))
 
       _ ->
         false

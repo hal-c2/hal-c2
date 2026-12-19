@@ -6,6 +6,19 @@ import type {
   SettingsSection,
 } from "../settingsSections.ts";
 import { errorText } from "./shared.ts";
+import { COUNTS, countOf, plannerSettings, type SettingsAction } from "./plannerSettingsModel.ts";
+import {
+  actionsFor,
+  applyTracker,
+  canApply,
+  changedRuns,
+  changeText,
+  HEALTHS,
+  keptChanges,
+  type Run,
+  runLabel,
+  runTasks,
+} from "./plannerRuns.ts";
 import {
   columns,
   fieldLabel,
@@ -68,8 +81,10 @@ interface Choice {
  * settings (edited, then saved or reverted), and its tasks as a board of columns or a
  * list of the fields it picks. A column or group folds with Enter or Space; a task opens
  * a panel that edits it and, on a board, moves it to another column as a dragged card
- * would. A Gantt view is listed: the terminal draws no chart. Follows the plugin's `plan`
- * topic, so the page redraws when the plan changes and only then.
+ * would. A Gantt view is listed: the terminal draws no chart. Actions start from the page
+ * (on the plan) or a task's panel (on the task), and the runs page lists each run of the
+ * machine with what it proposes, to apply or discard. Follows the plugin's `plan` and
+ * `runs` topics, so the page redraws when either changes and only then.
  */
 export function plannerSection(host: SectionHost): SettingsSection {
   let environment: string | undefined;
@@ -85,7 +100,45 @@ export function plannerSection(host: SectionHost): SettingsSection {
   let editing = false;
   let choice: Choice | null = null;
   let unwatch: (() => void) | null = null;
+  let unwatchRuns: (() => void) | null = null;
   let generation = 0;
+  // The runs of this machine, and the page of actions or runs the user has open.
+  let runs: ReadonlyArray<Run> = [];
+  let pane:
+    | { kind: "actions"; itemId: string | null }
+    | { kind: "runs" }
+    | { kind: "run"; id: string }
+    | { kind: "settings" }
+    | { kind: "setting"; id: string }
+    | null = null;
+  // Rejects with the MC's own words, which the settings show beside what was refused.
+  const settingsCall = (method: string, input: Record<string, unknown>) =>
+    host.track(
+      host.client.mcCall<unknown>("plugins.call", { id: PLUGIN, method, input }, environment),
+    );
+  const newSettings = () =>
+    plannerSettings(
+      {
+        readSettings: () => settingsCall("settings", {}) as Promise<never>,
+        listBoards: () => settingsCall("boards", {}) as Promise<never>,
+        boardFields: (board) => settingsCall("boardFields", { board }) as Promise<never>,
+        saveActions: (input) => settingsCall("saveActions", input),
+        saveSettings: (values) =>
+          host.track(
+            host.client.mcCall<unknown>(
+              "plugins.saveSettings",
+              { id: PLUGIN, settings: values },
+              environment,
+            ),
+          ),
+      },
+      () => host.refresh(),
+    );
+  // Each machine's settings are read afresh when its page opens.
+  let settings = newSettings();
+  // A run just started, which the `runs` topic has not published yet.
+  let starting: string | null = null;
+  const applies = applyTracker();
 
   const changed = () => working !== null && !sameView(working, base);
 
@@ -310,6 +363,35 @@ export function plannerSection(host: SectionHost): SettingsSection {
         },
       },
       ...saveRows(),
+      {
+        kind: "row",
+        id: "actions",
+        label: "Actions on the plan…",
+        run: () => {
+          pane = { kind: "actions", itemId: null };
+          host.select(`action:${actionsFor(current.actions, "plan")[0]?.id ?? ""}`);
+        },
+      },
+      {
+        kind: "row",
+        id: "runs",
+        label: "Runs…",
+        value: runs.length === 0 ? "none" : String(runs.length),
+        run: () => {
+          pane = { kind: "runs" };
+          host.select(runs[0] ? `run:${runs[0].id}` : "runs");
+        },
+      },
+      {
+        kind: "row",
+        id: "settings",
+        label: "Settings…",
+        run: () => {
+          pane = { kind: "settings" };
+          void settings.load();
+          host.select("settings");
+        },
+      },
       { kind: "blank" },
     );
     if (view.layout === "board") items.push(...boardItems(current, view));
@@ -322,6 +404,217 @@ export function plannerSection(host: SectionHost): SettingsSection {
       items.push(...listItems(current, view));
     }
     return { title, items };
+  };
+
+  const scopeText = (action: SettingsAction) =>
+    action.kind === "work" || action.scope === "item" ? "on a task" : "on the plan";
+
+  const countRow = (key: keyof typeof COUNTS): SectionItem => ({
+    kind: "row",
+    id: `setting:${key}`,
+    label: COUNTS[key],
+    value: String(settings.values[key] ?? ""),
+    run: () =>
+      ask(
+        COUNTS[key].toLowerCase(),
+        String(settings.values[key] ?? ""),
+        "a whole number",
+        (text) => {
+          // Cleared, it reads what it cannot be and the save is refused; typed, only a count is taken.
+          if (text.trim() === "") settings.set(key, "");
+          else if (countOf(text) === null)
+            host.status(`${COUNTS[key]} must be a whole number of at least 1.`, "error");
+          else settings.set(key, countOf(text));
+        },
+      ),
+  });
+
+  const textRow = (key: string, label: string, placeholder: string): SectionItem => ({
+    kind: "row",
+    id: `setting:${key}`,
+    label,
+    value: String(settings.values[key] ?? "") || "default",
+    run: () =>
+      ask(label.toLowerCase(), String(settings.values[key] ?? ""), placeholder, (text) =>
+        settings.set(key, text.trim()),
+      ),
+  });
+
+  const NONE = { value: "", label: "None" };
+  const OTHER = "\u0000typed";
+
+  /**
+   * A setting picked from a list the MC served, with None for no mapping. Without a list
+   * (or for a value the list lacks) the user types it in; a value not offered still shows.
+   */
+  const pickRow = (
+    key: string,
+    label: string,
+    offered: ReadonlyArray<{ value: string; label: string }>,
+    placeholder: string,
+    shown: (value: string) => string = (value) => value,
+  ): SectionItem => {
+    const value = String(settings.values[key] ?? "");
+    const typeIn = () =>
+      ask(label.toLowerCase(), value, placeholder, (text) => settings.set(key, text.trim()));
+    const known = offered.find((option) => option.value.toLowerCase() === value.toLowerCase());
+    return {
+      kind: "row",
+      id: `setting:${key}`,
+      label,
+      value: value === "" ? "None" : (known?.label ?? shown(value)),
+      run: () => {
+        if (offered.length === 0) return typeIn();
+        choose({
+          title: label,
+          options: [NONE, ...offered, { value: OTHER, label: "Type it in…" }],
+          chosen: (each) => (known ? each === known.value : each === value),
+          pick: (each) => (each === OTHER ? typeIn() : settings.set(key, each)),
+          from: `setting:${key}`,
+        });
+      },
+    };
+  };
+
+  const settingsPage = (): SectionPage => {
+    const title = machine === "" ? "Planner settings" : `Planner settings · ${machine}`;
+    const items: SectionItem[] = [];
+    if (settings.problem) items.push({ kind: "note", text: settings.problem, tone: "error" });
+    if (!settings.loaded) {
+      if (!settings.problem) items.push({ kind: "note", text: "Reading the settings…" });
+      return { title, items };
+    }
+    items.push({ kind: "heading", text: "Actions" });
+    for (const [id, action] of Object.entries(settings.values.actions ?? {}))
+      items.push({
+        kind: "row",
+        id: `setting:action:${id}`,
+        label: action.label ?? id,
+        value: scopeText(action),
+        run: () => {
+          pane = { kind: "setting", id };
+          host.select("label");
+        },
+      });
+    items.push(
+      { kind: "blank" },
+      { kind: "heading", text: "Running" },
+      textRow("model", "Model", "a model's slug, empty for the agent's default"),
+      textRow("defaultProject", "Default project", "a project's id, empty for none"),
+      countRow("concurrency"),
+      countRow("pollMinutes"),
+      { kind: "blank" },
+      { kind: "heading", text: "GitHub" },
+      pickRow(
+        "board",
+        "GitHub Project",
+        settings.boards.map((board) => ({
+          value: board.id,
+          label: `${board.title ?? board.id} (${board.id})`,
+        })),
+        "owner/number",
+      ),
+    );
+    if (settings.boardProblem)
+      items.push({ kind: "note", text: settings.boardProblem, tone: "error" });
+    const dates = settings.dateFields.map((name) => ({ value: name, label: name }));
+    items.push(
+      pickRow("startField", "Start date field", dates, "a date field's name"),
+      pickRow("targetField", "Target date field", dates, "a date field's name"),
+    );
+    if (settings.dateFieldsProblem)
+      items.push({
+        kind: "note",
+        text: `The board's date fields could not be read: ${settings.dateFieldsProblem}`,
+        tone: "error",
+      });
+    items.push({ kind: "blank" }, { kind: "heading", text: "Slack" });
+    if (!settings.read.slackConnected)
+      items.push({
+        kind: "note",
+        text: "Slack is not connected on this MC. Connect it in Settings → Integrations.",
+        tone: "error",
+      });
+    items.push(
+      pickRow(
+        "slackChannel",
+        "Post to Slack channel",
+        (settings.read.slackChannels ?? []).map((channel) => {
+          const name = `#${(channel as { name?: string }).name ?? ""}`;
+          return { value: name, label: name };
+        }),
+        "#channel or id",
+      ),
+    );
+    if (settings.refusal) items.push({ kind: "note", text: settings.refusal, tone: "error" });
+    if (settings.dirty || settings.saving)
+      items.push({
+        kind: "row",
+        id: "save",
+        label: settings.saving ? "Saving…" : "Save settings",
+        ...(settings.saving ? { tone: "dim" as const } : { run: () => void settings.save() }),
+      });
+    return { title, items };
+  };
+
+  const settingPage = (id: string): SectionPage => {
+    const action = settings.values.actions?.[id];
+    if (!action) return { title: "Action", items: [{ kind: "note", text: "No such action." }] };
+    const items: SectionItem[] = [
+      {
+        kind: "row",
+        id: "label",
+        label: "Label",
+        value: action.label ?? id,
+        run: () =>
+          ask("label", action.label ?? "", "what the action is called", (text) =>
+            settings.setAction(id, "label", text),
+          ),
+      },
+      {
+        kind: "row",
+        id: "prompt",
+        label: "Prompt",
+        value: (action.prompt ?? "").split("\n")[0] || "none",
+        clip: true,
+        run: () =>
+          ask("prompt", action.prompt ?? "", "what the agent is told", (text) =>
+            settings.setAction(id, "prompt", text),
+          ),
+      },
+    ];
+    // Work is always on one task.
+    if (action.kind === "work")
+      items.push({ kind: "row", id: "scope", label: "Acts", value: "on a task" });
+    else
+      items.push({
+        kind: "row",
+        id: "scope",
+        label: "Acts",
+        value: scopeText(action),
+        run: () =>
+          choose({
+            title: "What it acts on",
+            options: [
+              { value: "item", label: "On a task" },
+              { value: "plan", label: "On the plan" },
+            ],
+            chosen: (value) => action.scope === value,
+            pick: (value) => settings.setAction(id, "scope", value),
+            from: "scope",
+          }),
+      });
+    if (settings.read.defaultActions?.[id] !== undefined)
+      items.push({
+        kind: "row",
+        id: "reset",
+        label: "Reset to the plugin's",
+        run: () => {
+          settings.resetPrompt(id);
+          host.refresh();
+        },
+      });
+    return { title: `Action · ${action.label ?? id}`, items };
   };
 
   const editPage = (view: PlanView): SectionPage => {
@@ -420,6 +713,17 @@ export function plannerSection(host: SectionHost): SettingsSection {
       },
       date("start", "Start"),
       date("due", "Due"),
+      // The project as the plan names it; one the MC no longer offers reads by its id.
+      ...(item.projectId
+        ? [
+            {
+              kind: "row" as const,
+              id: "project",
+              label: "Project",
+              value: fieldText(current, item, "project"),
+            },
+          ]
+        : []),
       {
         kind: "row",
         id: "progress",
@@ -442,6 +746,15 @@ export function plannerSection(host: SectionHost): SettingsSection {
           ),
       },
     ];
+    items.push({
+      kind: "row",
+      id: "actions",
+      label: "Actions…",
+      run: () => {
+        pane = { kind: "actions", itemId: item.id };
+        host.select(`action:${actionsFor(current.actions, "item")[0]?.id ?? ""}`);
+      },
+    });
     if (item.notes) items.push({ kind: "blank" }, { kind: "note", text: item.notes });
     // The board's columns this task can move to, as a card dragged there.
     const targets =
@@ -472,10 +785,141 @@ export function plannerSection(host: SectionHost): SettingsSection {
     return { title: `Planner · ${item.title}`, items };
   };
 
+  const runOf = (id: string) => runs.find((run) => run.id === id) ?? null;
+
+  const start = (actionId: string, itemIds: string[]) =>
+    void call("run", { action: actionId, itemIds }).then((result) => {
+      const run = (result as { run?: { id?: string } } | undefined)?.run;
+      if (!run?.id) return;
+      pane = { kind: "run", id: run.id };
+      const known = runOf(run.id);
+      // The reply may beat the `runs` topic: the page waits for the run, and the topic opens it.
+      if (known) host.select(canApply(known) ? "apply" : "discard");
+      else starting = run.id;
+    });
+
+  const actionsPage = (itemId: string | null): SectionPage => {
+    const item = itemId === null ? null : itemOf(itemId);
+    const items: SectionItem[] = [];
+    for (const action of actionsFor(plan?.actions, item ? "item" : "plan")) {
+      items.push({
+        kind: "row",
+        id: `action:${action.id}`,
+        label: action.label,
+        // One that cannot run is shown, not offered.
+        ...(action.problem
+          ? { tone: "dim" as const, value: "no prompt" }
+          : { run: () => start(action.id, item ? [item.id] : []) }),
+      });
+      if (action.problem) items.push({ kind: "note", text: action.problem, tone: "warning" });
+    }
+    if (items.length === 0) items.push({ kind: "note", text: "No action acts on this." });
+    return { title: item ? `Actions · ${item.title}` : "Actions · the plan", items };
+  };
+
+  const runRow = (run: Run): SectionItem => ({
+    kind: "row",
+    id: `run:${run.id}`,
+    label: run.label,
+    value: [runLabel(run), ...runTasks(run, plan?.items)].join(" · "),
+    clip: true,
+    tone: run.status === "failed" ? "error" : run.status === "proposed" ? "warning" : "text",
+    run: () => {
+      pane = { kind: "run", id: run.id };
+      host.select(canApply(run) ? "apply" : "discard");
+    },
+  });
+
+  const runsPage = (): SectionPage => ({
+    title: machine === "" ? "Planner runs" : `Planner runs · ${machine}`,
+    items: runs.length === 0 ? [{ kind: "note", text: "No action has run." }] : runs.map(runRow),
+  });
+
+  const runPage = (run: Run): SectionPage => {
+    const key = run.id;
+    const refusal = applies.refusal(key);
+    const items: SectionItem[] = [
+      { kind: "row", id: "state", label: "State", value: runLabel(run) },
+      {
+        kind: "row",
+        id: "on",
+        label: "On",
+        value: runTasks(run, plan?.items).join(", ") || "the plan",
+      },
+    ];
+    if (run.health)
+      items.push({
+        kind: "row",
+        id: "health",
+        label: "Health",
+        value: HEALTHS[run.health] ?? run.health,
+      });
+    if (run.summary) items.push({ kind: "blank" }, { kind: "note", text: run.summary });
+    if (run.error) items.push({ kind: "note", text: run.error, tone: "error" });
+    const kept = keptChanges(run);
+    if (kept.length > 0) {
+      items.push({ kind: "blank" }, { kind: "heading", text: "Proposes" });
+      for (const change of kept)
+        items.push({ kind: "note", text: changeText(change, plan?.items), indent: 2 });
+    } else if (run.status === "proposed" && run.health)
+      items.push({ kind: "note", text: "It proposes a status update." });
+    if (refusal) items.push({ kind: "note", text: refusal, tone: "error" });
+    items.push({ kind: "blank" });
+    if (canApply(run))
+      items.push({
+        kind: "row",
+        id: "apply",
+        label: applies.applying(key) ? "Applying…" : "Apply",
+        tone: "accent",
+        run: () => {
+          if (applies.applying(key)) return;
+          applies.start(key);
+          host.refresh();
+          // The answer lands on the run it applied, whichever page is open by then.
+          void host.track(
+            host.client
+              .mcCall<unknown>(
+                "plugins.call",
+                { id: PLUGIN, method: "apply", input: { runId: run.id } },
+                environment,
+              )
+              .then(
+                () => applies.answer(key, null),
+                (error: unknown) => applies.answer(key, errorText(error)),
+              )
+              .then(() => host.refresh()),
+          );
+        },
+      });
+    if (run.status === "failed")
+      items.push({
+        kind: "row",
+        id: "retry",
+        label: "Retry",
+        run: () => void call("retry", { runId: run.id }),
+      });
+    if (run.status !== "running")
+      items.push({
+        kind: "row",
+        id: "discard",
+        label: "Discard",
+        run: () => {
+          void call("discard", { runId: run.id }).then((result) => {
+            if (result === undefined || pane?.kind !== "run" || pane.id !== run.id) return;
+            pane = { kind: "runs" };
+            host.select("runs");
+          });
+        },
+      });
+    return { title: `Run · ${run.label}`, items };
+  };
+
   const stop = () => {
     generation += 1;
     unwatch?.();
     unwatch = null;
+    unwatchRuns?.();
+    unwatchRuns = null;
   };
 
   return {
@@ -495,7 +939,31 @@ export function plannerSection(host: SectionHost): SettingsSection {
       task = null;
       editing = false;
       choice = null;
+      runs = [];
+      pane = null;
+      settings = newSettings();
+      starting = null;
       const asked = generation;
+      unwatchRuns = host.client.subscribePluginTopic(
+        PLUGIN,
+        "runs",
+        (value) => {
+          if (asked !== generation) return;
+          const next = (value as { runs?: ReadonlyArray<Run> } | null)?.runs;
+          // Nothing published yet: no run has been asked for.
+          const before = runs;
+          runs = next ?? [];
+          for (const id of changedRuns(before, runs)) applies.forget(id);
+          if (pane?.kind === "run" && pane.id === starting && runOf(pane.id)) {
+            // The run just started has arrived: open it the way its row would.
+            starting = null;
+            host.select(canApply(runOf(pane.id)!) ? "apply" : "discard");
+          } else if (pane?.kind === "run" && pane.id !== starting && !runOf(pane.id))
+            pane = { kind: "runs" };
+          host.refresh();
+        },
+        environment,
+      );
       unwatch = host.client.subscribePluginTopic(
         PLUGIN,
         "plan",
@@ -530,6 +998,20 @@ export function plannerSection(host: SectionHost): SettingsSection {
     },
     close: stop,
     back: () => {
+      if (pane) {
+        const from = pane;
+        if (from.kind === "setting") {
+          pane = { kind: "settings" };
+          host.select(`setting:action:${from.id}`);
+        } else if (from.kind === "run") {
+          pane = { kind: "runs" };
+          host.select(`run:${from.id}`);
+        } else {
+          pane = null;
+          host.select(from.kind === "actions" ? "actions" : from.kind);
+        }
+        return true;
+      }
       if (choice) {
         const from = choice.from;
         choice = null;
@@ -572,6 +1054,20 @@ export function plannerSection(host: SectionHost): SettingsSection {
             },
           })),
         };
+      }
+      if (pane?.kind === "settings") return settingsPage();
+      if (pane?.kind === "setting") return settingPage(pane.id);
+      if (pane?.kind === "actions") return actionsPage(pane.itemId);
+      if (pane?.kind === "runs") return runsPage();
+      if (pane?.kind === "run") {
+        const run = runOf(pane.id);
+        if (run) return runPage(run);
+        if (pane.id === starting)
+          return {
+            title: "Run",
+            items: [{ kind: "note", text: "Waiting for the run…" }],
+          };
+        pane = null;
       }
       const item = task ? itemOf(task.id) : null;
       if (task && item && working) return taskPage(item, task.from, working);

@@ -864,6 +864,8 @@ Rectangle {
                                         const name = page.signIn.label || page.providerLabel(page.signIn.provider);
                                         if (page.signIn.flow === "device")
                                             return qsTr("Open the verification page below and enter the code to sign in to %1.").arg(name);
+                                        if (page.signIn.callbackListening)
+                                            return qsTr("Open this address in a browser on any machine in your cluster and sign in to %1. Sign-in finishes automatically when the browser redirects back; if you sign in from another device, paste the localhost address below as a backup.").arg(name);
                                         return qsTr("Open this address in a browser on any device and sign in to %1. The browser then ends on a localhost page that does not load: copy that page's whole address and paste it below.").arg(name);
                                     }
                                 }

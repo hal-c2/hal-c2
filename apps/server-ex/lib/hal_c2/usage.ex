@@ -12,6 +12,9 @@ defmodule HalC2.Usage do
   and a file that only grew parses only its new lines. Cached files count for 90
   days even after the CLI cleans the transcript up.
 
+  Usage-source plugins (`HalC2.Plugins.UsageSource`) add sources of their own, read
+  on every scan: a proxy's requests, say, under the plugin's id as the provider.
+
   Scans run one at a time in this process; identical requests that arrived during a
   scan share its reply, and any other request that waited finds the cache warm.
   """
@@ -20,13 +23,14 @@ defmodule HalC2.Usage do
 
   alias HalC2.Usage.{Aggregator, Pricing, Transcripts}
 
-  @contract_version 5
+  @contract_version 6
   # Files are filtered by mtime; a session whose last write lands just before local
   # midnight on the first day still counts.
   @mtime_slack_ms 36 * 60 * 60 * 1000
   @max_hourly_window_ms 24 * 60 * 60 * 1000
   @retention_ms 90 * 24 * 60 * 60 * 1000
-  @cache_version 2
+  # 3: Claude advisor calls are records of their own, which no older Claude entry holds.
+  @cache_version 3
   # A price table not fetched by the time transcripts are read counts as failed.
   @rates_timeout_ms 10_000
 
@@ -203,6 +207,9 @@ defmodule HalC2.Usage do
     {sources, aggregator} =
       Enum.map_reduce(dirs, aggregator, &aggregate(&1, &2, state.files, cutoff, host))
 
+    {plugin_sources, aggregator} =
+      Enum.map_reduce(HalC2.Plugins.usage_sources(), aggregator, &aggregate_plugin(&1, &2, host))
+
     state = state |> prune(cutoff) |> persist()
     finished = System.system_time(:millisecond)
 
@@ -213,7 +220,7 @@ defmodule HalC2.Usage do
       "sinceDay" => window.since,
       "untilDay" => window.until,
       "buckets" => Aggregator.finish(aggregator),
-      "sources" => sources,
+      "sources" => sources ++ plugin_sources,
       "pricing" => Pricing.describe(state.rates),
       "scanDurationMs" => max(0, finished - started)
     }
@@ -469,6 +476,75 @@ defmodule HalC2.Usage do
      }, aggregator}
   end
 
+  # A usage-source plugin's source (`HalC2.Plugins.UsageSource`): its records bucket
+  # under the plugin's id, and the source is fingerprinted by what the plugin read.
+  defp aggregate_plugin({plugin, source}, aggregator, host) do
+    {aggregator, malformed} =
+      Enum.reduce(source["records"], {aggregator, 0}, fn record, {aggregator, malformed} ->
+        case plugin_record(record) do
+          {record, count} ->
+            {elem(Aggregator.add(aggregator, plugin, record, count), 1), malformed}
+
+          nil ->
+            {aggregator, malformed + 1}
+        end
+      end)
+
+    error = if is_binary(source["error"]), do: String.trim(source["error"]), else: ""
+
+    message =
+      [
+        error != "" && error,
+        malformed > 0 &&
+          "#{count(malformed, "record")} could not be understood; usage is incomplete."
+      ]
+      |> Enum.filter(& &1)
+      |> Enum.join(" ")
+
+    label = if is_binary(source["label"]), do: String.trim(source["label"]), else: ""
+
+    {%{
+       "fingerprint" => %{
+         "hostId" => host,
+         "provider" => plugin,
+         "resolvedHomePath" => source["id"],
+         "volumeId" => ""
+       },
+       "status" => if(message == "", do: "ok", else: "partial"),
+       "scannedFiles" => 0,
+       "skippedFiles" => 0,
+       "malformedRecords" => malformed,
+       "distinctSessions" => 0,
+       "message" => if(message != "", do: message),
+       "label" => if(label == "", do: plugin, else: label),
+       "countsInTotals" => source["countsInTotals"] != false
+     }, aggregator}
+  end
+
+  defp plugin_record(%{"at" => at, "model" => model} = record)
+       when is_binary(at) and is_binary(model) do
+    with {:ok, time, _} <- DateTime.from_iso8601(at),
+         model when model != "" <- String.trim(model) do
+      totals =
+        {tokens(record["inputTokens"]), tokens(record["cachedInputTokens"]),
+         tokens(record["cacheCreationTokens"]), tokens(record["outputTokens"]),
+         tokens(record["reasoningTokens"])}
+
+      cost = record["costUsd"]
+      cost = if is_number(cost) and cost >= 0, do: cost
+
+      {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil},
+       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp plugin_record(_record), do: nil
+
+  defp tokens(n) when is_integer(n) and n > 0, do: n
+  defp tokens(_n), do: 0
+
   defp count(1, noun), do: "1 #{noun}"
   defp count(n, noun), do: "#{n} #{noun}s"
 
@@ -560,11 +636,15 @@ defmodule HalC2.Usage do
     case File.read(cache_path()) do
       {:ok, binary} ->
         case :erlang.binary_to_term(binary, [:safe]) do
-          %{version: @cache_version, files: %{} = files, sources: %{} = sources} ->
+          %{version: version, files: %{} = files, sources: %{} = sources}
+          when version in 2..@cache_version ->
             # An entry that is not a parsed transcript is dropped, so that one
             # transcript is read from the start while the rest stay cached.
             files =
-              for {path, entry} <- files, valid_entry?(path, entry), into: %{}, do: {path, entry}
+              for {path, entry} <- files,
+                  valid_entry?(path, entry),
+                  into: %{},
+                  do: {path, upgrade_entry(entry, version)}
 
             %{state | files: files, sources: sources, loaded: true}
 
@@ -594,6 +674,13 @@ defmodule HalC2.Usage do
        do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) == 6))
 
   defp valid_entry?(_path, _entry), do: false
+
+  # A Claude entry from before advisor calls is read again from the start while its
+  # transcript is there; one the CLI deleted keeps counting what it held.
+  defp upgrade_entry(%{provider: "claude"} = entry, version) when version < 3,
+    do: %{entry | size: -1, position: nil}
+
+  defp upgrade_entry(entry, _version), do: entry
 
   # Cleared only once the write lands, so a failed write is retried next scan.
   defp persist(%{dirty: false} = state), do: state

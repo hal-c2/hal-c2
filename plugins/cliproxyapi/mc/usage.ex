@@ -1,17 +1,20 @@
 defmodule HalC2Plugins.CliProxyApi.Usage do
   @moduledoc """
-  What the proxy's accounts used, summed per day × account × model from the records
-  its usage queue hands out (`GET /v8/management/observability/usage/queue`), as
-  plain functions over a map `%{{day, account, model} => totals}`.
+  What the proxy's accounts used, summed per UTC hour × account × model from the
+  records its usage queue hands out (`GET /v8/management/observability/usage/queue`),
+  as plain functions over a map `%{{hour, account, model} => totals}`, `hour` as
+  `"2026-12-17T10"`. The plugin's page reads it per day (`rows/4`); HAL-C2's usage
+  page reads it per hour (`records/1`), so its 24-hour view and the user's time zone
+  have hours to work with.
 
-  It stays bounded: only the last `@days` days are kept, so it holds at most days ×
+  It stays bounded: only the last `@days` days are kept, so it holds at most hours ×
   accounts × models rows however many requests there were. A record names its account
   by `auth_id`, or failing that `source` (an API key's group), and its model by
   `alias` or else `model`.
   """
 
   @days 30
-  @fields ~w(requests failed inputTokens outputTokens cachedTokens reasoningTokens totalTokens latencyMs latencySamples estimatedCostUsd)
+  @fields ~w(requests failed inputTokens outputTokens cachedTokens reasoningTokens totalTokens latencyMs latencySamples estimatedCostUsd costedRequests)
 
   @doc "Days of usage kept, today included."
   def days, do: @days
@@ -40,7 +43,7 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
   @doc "`usage` without the days older than `@days` days before `today`."
   def prune(usage, today) do
     oldest = today |> Date.add(1 - @days) |> Date.to_iso8601()
-    Map.filter(usage, fn {{day, _, _}, _} -> day >= oldest end)
+    Map.filter(usage, fn {{hour, _, _}, _} -> hour >= oldest end)
   end
 
   @doc """
@@ -52,7 +55,12 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     oldest = today |> Date.add(1 - days) |> Date.to_iso8601()
 
     usage
-    |> Enum.filter(fn {{day, _, _}, _} -> day >= oldest end)
+    |> Enum.filter(fn {{hour, _, _}, _} -> hour >= oldest end)
+    |> Enum.group_by(
+      fn {{hour, account, model}, _} -> {day(hour), account, model} end,
+      &elem(&1, 1)
+    )
+    |> Enum.map(fn {key, totals} -> {key, Enum.reduce(totals, &sum/2)} end)
     |> Enum.sort_by(fn {{day, account, model}, totals} ->
       {day, -totals["totalTokens"], -totals["requests"], account, model}
     end)
@@ -69,23 +77,52 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
         "avgLatencyMs" => if(samples == 0, do: 0.0, else: totals["latencyMs"] / samples),
         "estimatedCostUsd" => Float.round(totals["estimatedCostUsd"] * 1.0, 6)
       })
-      |> Map.delete("latencyMs")
-      |> Map.delete("latencySamples")
+      |> Map.drop(["latencyMs", "latencySamples", "costedRequests"])
+    end)
+  end
+
+  @doc """
+  The hours as `HalC2.Plugins.UsageSource` records, accounts summed: one per hour
+  and model, `at` the hour's start. The proxy counts cached tokens within its input,
+  so `inputTokens` is what was left uncached. A cost goes along only when every
+  request of the hour reported one, so a partial sum is never taken as the whole.
+  """
+  def records(usage) do
+    usage
+    |> Enum.group_by(fn {{hour, _, model}, _} -> {hour, model} end, &elem(&1, 1))
+    |> Enum.sort()
+    |> Enum.map(fn {{hour, model}, totals} ->
+      t = Enum.reduce(totals, &sum/2)
+
+      %{
+        "at" => hour <> ":00:00Z",
+        "model" => model,
+        "requests" => t["requests"],
+        "inputTokens" => max(t["inputTokens"] - t["cachedTokens"], 0),
+        "cachedInputTokens" => t["cachedTokens"],
+        "outputTokens" => t["outputTokens"],
+        "reasoningTokens" => t["reasoningTokens"],
+        "costUsd" => if(t["costedRequests"] == t["requests"], do: t["estimatedCostUsd"])
+      }
     end)
   end
 
   @doc "The map kept on disk: a list of rows, as JSON holds them."
   def dump(usage) do
-    for {{day, account, model}, totals} <- Enum.sort(usage),
-        do: Map.merge(totals, %{"day" => day, "account" => account, "model" => model})
+    for {{hour, account, model}, totals} <- Enum.sort(usage),
+        do: Map.merge(totals, %{"hour" => hour, "account" => account, "model" => model})
   end
 
-  @doc "`dump/1` read back; anything that is not such a row is left out."
+  @doc """
+  `dump/1` read back; anything that is not such a row is left out. A row kept per
+  day, before usage was kept per hour, counts at that day's first hour.
+  """
   def load(rows) when is_list(rows) do
-    for %{"day" => day, "account" => account, "model" => model} = row <- rows,
-        is_binary(day) and is_binary(account) and is_binary(model),
+    for %{"account" => account, "model" => model} = row <- rows,
+        hour = row["hour"] || (is_binary(row["day"]) && row["day"] <> "T00"),
+        is_binary(hour) and is_binary(account) and is_binary(model),
         into: %{},
-        do: {{day, account, model}, load_row(row)}
+        do: {{hour, account, model}, load_row(row)}
   end
 
   def load(_other), do: %{}
@@ -108,7 +145,7 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     with {:ok, time, _} <- DateTime.from_iso8601(at) do
       account = text(record["auth_id"]) || text(record["source"]) || "unknown"
       model = text(record["alias"]) || text(record["model"]) || "unknown"
-      {time |> DateTime.to_date() |> Date.to_iso8601(), account, model}
+      {time |> DateTime.to_iso8601() |> String.slice(0, 13), account, model}
     else
       _ -> nil
     end
@@ -121,6 +158,7 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     input = count(tokens["input_tokens"] || tokens["inputTokens"])
     output = count(tokens["output_tokens"] || tokens["outputTokens"])
     latency = number_or_nil(record["latency_ms"] || record["latencyMs"])
+    cost = cost_usd(record)
 
     %{
       "requests" => 1,
@@ -137,7 +175,8 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
         end,
       "latencyMs" => latency || 0,
       "latencySamples" => if(latency != nil, do: 1, else: 0),
-      "estimatedCostUsd" => cost_usd(record) || 0
+      "estimatedCostUsd" => cost || 0,
+      "costedRequests" => if(cost != nil, do: 1, else: 0)
     }
   end
 
@@ -189,6 +228,8 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     do: Float.round((prompt || 0) + (completions || 0) * 1.0, 6)
 
   defp sum(a, b), do: Map.new(@fields, &{&1, a[&1] + b[&1]})
+
+  defp day(hour), do: String.slice(hour, 0, 10)
 
   defp count(n), do: trunc(number(n))
 

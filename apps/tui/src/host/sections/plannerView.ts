@@ -51,6 +51,8 @@ export interface Plan {
   readonly items?: ReadonlyArray<PlanItem>;
   readonly views?: ReadonlyArray<Partial<PlanView> & { readonly id: string }>;
   readonly projects?: ReadonlyArray<{ readonly id: string; readonly title?: string }>;
+  /** What the plan's actions offer; one with a `problem` cannot run. */
+  readonly actions?: ReadonlyArray<import("./plannerRuns.ts").PlanAction>;
 }
 
 export const STATUSES = ["todo", "doing", "blocked", "done", "dropped"] as const;

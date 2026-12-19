@@ -3,7 +3,7 @@
   "name": "CLIProxyAPI",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs CLIProxyAPI on this machine and routes coding agents through it, so they use the accounts you sign in to there: several subscriptions taking turns, or API keys of your own. Adds standalone providers, or routes the local providers you already use without duplicating them. Its page signs accounts in, shows credential health, request and usage observability, the proxy's log, and upstream API keys. CLIProxyAPI hubs added on its page pool their accounts' subscription limits into Limits.",
+  "description": "Runs CLIProxyAPI on this machine and routes coding agents through it, so they use the accounts you sign in to there: several subscriptions taking turns, or API keys of your own. Adds standalone providers, or routes the local providers you already use without duplicating them. Its page signs accounts in, shows credential health, request and usage observability, the proxy's log, and upstream API keys. What the proxy's accounts used also shows in Usage, beside the totals. CLIProxyAPI hubs added on its page pool their accounts' subscription limits into Limits.",
   "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/cliproxyapi",
   "license": "MIT",
@@ -51,7 +51,7 @@
       "label": "cli-proxy-api binary",
       "type": "text",
       "default": "",
-      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI 8.0.79 for this machine from its GitHub release, checked against the release's checksums."
+      "description": "Left empty, the plugin uses cli-proxy-api from PATH, or else downloads CLIProxyAPI 8.1.29 for this machine from its GitHub release, checked against the release's checksums."
     },
     {
       "key": "port",

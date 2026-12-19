@@ -2,6 +2,10 @@ import { describe, expect, it } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
+import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { createHost } from "../host.ts";
+import type { TuiSettingsSectionState } from "../settingsSections.ts";
+
 import { draftToUpsert, localDateTime, parseLocalDateTime, taskToDraft } from "./scheduledTasks.ts";
 
 describe("one-time run dates", () => {
@@ -68,5 +72,184 @@ describe("saving a task whose trigger has no form here", () => {
     const input = "input" in saved ? saved.input : {};
     expect(input.title).toBe("Triage pull requests");
     expect("schedule" in input).toBe(false);
+  });
+});
+
+describe("the webhook address row", () => {
+  /** A host on a fake MC whose settings document is `document`; `fail` makes a write refuse. */
+  function addressHost(document: { settings: Record<string, unknown>; version: number }) {
+    const fake = fakeClient();
+    const state = { fail: false };
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
+    fake.settings.on("hal-c2.readSettings", () => ({ ...document }));
+    fake.settings.on("hal-c2.writeSettings", (payload) => {
+      if (state.fail) throw new Error("disk full");
+      document.settings = payload.settings;
+      document.version += 1;
+      return { version: document.version };
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const page = () =>
+      (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+    const status = () => host.state.get("status") as { kind: string; text: string };
+    const open = async () => {
+      host.dispatch("section.open", { id: "scheduledTasks" });
+      await host.settled();
+    };
+    const save = async (text: string) => {
+      host.dispatch("section.activate", { id: "webhook-address" });
+      await host.settled();
+      host.dispatch("section.input.submit", { text });
+      await host.settled();
+    };
+    return { host, page, status, open, save, state };
+  }
+
+  it("shows Not set, then the saved address, then Not set once cleared", async () => {
+    const document = { settings: {} as Record<string, unknown>, version: 1 };
+    const { host, page, status, open, save } = addressHost(document);
+    await open();
+    expect(page()).toMatch(/Webhook address\s+Not set/);
+
+    await save("https://hooks.example.com");
+    expect(document.settings.webhookBaseUrl).toBe("https://hooks.example.com");
+    expect(page()).toContain("https://hooks.example.com");
+    expect(status()).toEqual({ kind: "success", text: "Webhook address saved." });
+
+    await save("");
+    expect(document.settings.webhookBaseUrl).toBe("");
+    expect(page()).toMatch(/Webhook address\s+Not set/);
+    expect(status()).toEqual({ kind: "success", text: "Webhook address cleared." });
+    host.destroy();
+  });
+
+  it("shows the address the machine already has when the section opens", async () => {
+    const { host, page, open } = addressHost({
+      settings: { webhookBaseUrl: "https://hooks.example.com/hal" },
+      version: 1,
+    });
+    await open();
+    expect(page()).toContain("https://hooks.example.com/hal");
+    host.destroy();
+  });
+
+  it("says why a save failed and keeps the address it had", async () => {
+    const { host, page, status, open, save, state } = addressHost({
+      settings: { webhookBaseUrl: "https://old.example.com" },
+      version: 1,
+    });
+    await open();
+    state.fail = true;
+    await save("https://new.example.com");
+    expect(status().kind).toBe("error");
+    expect(status().text).toContain("Could not save the webhook address: disk full");
+    expect(page()).toContain("https://old.example.com");
+    expect(page()).not.toContain("https://new.example.com");
+    host.destroy();
+  });
+
+  it("keeps a save when the read that began before it answers late", async () => {
+    const document = { settings: {} as Record<string, unknown>, version: 1 };
+    const fake = fakeClient();
+    let release = null as (() => void) | null;
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
+    // The first read is held until after the save; it carries the old (empty) address.
+    let reads = 0;
+    fake.settings.on("hal-c2.readSettings", () => {
+      const snapshot = { settings: { ...document.settings }, version: document.version };
+      reads += 1;
+      return reads === 1
+        ? new Promise((resolve) => {
+            release = () => resolve(snapshot);
+          })
+        : snapshot;
+    });
+    fake.settings.on("hal-c2.writeSettings", (payload) => {
+      document.settings = payload.settings;
+      document.version += 1;
+      return { version: document.version };
+    });
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    const page = () =>
+      (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    host.dispatch("section.activate", { id: "webhook-address" });
+    host.dispatch("section.input.submit", { text: "https://hooks.example.com" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release?.();
+    await host.settled();
+    expect(page()).toContain("https://hooks.example.com");
+    host.destroy();
+  });
+});
+
+describe("following the tasks of a machine of the cluster", () => {
+  const member = (connected: boolean) => ({
+    id: "env-laptop",
+    label: "Laptop",
+    addresses: ["env-laptop.example:47730"],
+    version: "1.4.0",
+    connected,
+  });
+
+  // An MC clustered with a laptop; `connected` says whether the laptop is reachable.
+  function boot(connected: boolean) {
+    const fake = fakeClient();
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
+    fake.cluster.members = [member(connected)];
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    const laptop = () => fake.settings.scheduledTaskWatchers("env-laptop");
+    return { fake, host, laptop, all: () => fake.settings.scheduledTaskWatchers() };
+  }
+
+  it("does not follow a machine that is offline, and follows it once a read finds it back", async () => {
+    const { fake, host, laptop, all } = boot(false);
+    fake.connect();
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(laptop()).toBe(0);
+    expect(all()).toBe(0);
+
+    fake.cluster.members = [member(true)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(1);
+  });
+
+  it("drops the watcher of a followed machine that goes offline, and takes it up again when it returns", async () => {
+    const { fake, host, laptop } = boot(true);
+    fake.connect();
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(laptop()).toBe(1);
+
+    fake.cluster.members = [member(false)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(0);
+
+    fake.cluster.members = [member(true)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(1);
   });
 });

@@ -1,0 +1,86 @@
+{
+  "nodes": [
+    {
+      "id": "opened",
+      "type": "trigger.github",
+      "label": "Issue opened",
+      "config": {
+        "repository": "",
+        "events": ["opened"]
+      },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "onlyIssues",
+      "type": "filter",
+      "label": "Issues only",
+      "config": {
+        "field": "number"
+      },
+      "position": { "x": 280, "y": 0 }
+    },
+    {
+      "id": "triage",
+      "type": "issue-tracker.triage",
+      "label": "Triage issue",
+      "config": {
+        "action": "followUp"
+      },
+      "position": { "x": 560, "y": 0 }
+    },
+    {
+      "id": "hasChanges",
+      "type": "filter",
+      "label": "Has changes",
+      "config": {
+        "field": "applicable",
+        "equals": "true"
+      },
+      "position": { "x": 840, "y": 0 }
+    },
+    {
+      "id": "propose",
+      "type": "proposal",
+      "label": "Review triage proposal",
+      "config": {
+        "text": "{{proposalText}}",
+        "apply": false
+      },
+      "position": { "x": 1120, "y": 0 }
+    },
+    {
+      "id": "apply",
+      "type": "issue-tracker.apply",
+      "label": "Apply to GitHub",
+      "config": {},
+      "position": { "x": 1400, "y": 0 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "opened-onlyIssues",
+      "from": { "nodeId": "opened", "port": "issue" },
+      "to": { "nodeId": "onlyIssues", "port": "value" }
+    },
+    {
+      "id": "onlyIssues-triage",
+      "from": { "nodeId": "onlyIssues", "port": "kept" },
+      "to": { "nodeId": "triage", "port": "issue" }
+    },
+    {
+      "id": "triage-hasChanges",
+      "from": { "nodeId": "triage", "port": "proposal" },
+      "to": { "nodeId": "hasChanges", "port": "value" }
+    },
+    {
+      "id": "hasChanges-propose",
+      "from": { "nodeId": "hasChanges", "port": "kept" },
+      "to": { "nodeId": "propose", "port": "value" }
+    },
+    {
+      "id": "propose-apply",
+      "from": { "nodeId": "propose", "port": "approved" },
+      "to": { "nodeId": "apply", "port": "proposal" }
+    }
+  ]
+}

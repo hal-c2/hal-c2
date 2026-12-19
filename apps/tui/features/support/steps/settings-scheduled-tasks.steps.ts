@@ -36,6 +36,8 @@ interface FakeTasks {
   readonly logs: Map<string, ScheduledTaskWebhookDelivery[]>;
   /** Each webhook task's URL token, by task id; a rotation makes a new one. */
   readonly tokens: Map<string, string>;
+  /** Where senders reach each environment's webhooks (`webhookBaseUrl`); "" is this MC. */
+  readonly advertised: Map<string, string>;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -55,6 +57,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     cannotStart: new Map(),
     logs: new Map(),
     tokens: new Map(),
+    advertised: new Map(),
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -64,7 +67,8 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     return fake.byMachine.get(key)!;
   };
   // The MC tells its watchers after every change to its own tasks.
-  const broadcast = () => server.emitScheduledTasks([...tasksOf(undefined)]);
+  const broadcast = (environmentId?: string) =>
+    server.emitScheduledTasks([...tasksOf(environmentId)], environmentId);
   server.onScheduledTasksSubscribe = broadcast;
   server.on("scheduledTasks.list", (_payload, environmentId) => ({
     tasks: [...tasksOf(environmentId)],
@@ -84,7 +88,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     } as unknown as ScheduledTask;
     if (at < 0) tasks.push(task);
     else tasks[at] = task;
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { task };
   };
   server.on("scheduledTasks.upsert", (payload, environmentId) => {
@@ -112,7 +116,9 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const hooked = tasksOf(environmentId).find((task) => task.id === id);
     if (hooked?.schedule.type !== "webhook") throw new Error("Schedule task not found.");
     if (!fake.tokens.has(id)) fake.tokens.set(id, `token-${++fake.next}`);
-    return { path: `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}` };
+    const path = `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}`;
+    const base = fake.advertised.get(environmentId ?? "");
+    return base === undefined ? { path } : { path, url: `${base}${path}` };
   };
   server.on("scheduledTasks.webhookUrl", hookPath);
   // A rotation names the URL the client showed; one the task no longer has is refused.
@@ -121,7 +127,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
       throw new Error("This task's webhook URL changed since it was shown.");
     }
     fake.tokens.set(String(payload.id), `token-${++fake.next}`);
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return hookPath(payload, environmentId);
   });
   server.on("scheduledTasks.delete", (payload, environmentId) => {
@@ -129,7 +135,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const at = tasks.findIndex((task) => task.id === payload.id);
     if (at < 0) throw new Error("Schedule task not found.");
     tasks.splice(at, 1);
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { id: payload.id };
   });
   server.on("scheduledTasks.setEnabled", (payload, environmentId) => {
@@ -139,7 +145,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const { triggerError: _triggerError, ...task } = tasks[at]!;
     const why = payload.enabled ? fake.cannotStart.get(String(payload.id)) : undefined;
     tasks[at] = { ...task, enabled: payload.enabled, ...(why ? { triggerError: why } : {}) };
-    if (environmentId === undefined) broadcast();
+    broadcast(environmentId);
     return { task: tasks[at] };
   });
   return fake;
@@ -836,6 +842,67 @@ step(
   },
 );
 
+// HAL-C2 #2865: the same on a task of another machine of the cluster.
+step(
+  "the task {string} on the machine {string} ran on its schedule and its prompt still waits in its thread's queue",
+  (ctx: TasksWorld, title: string, label: string) => {
+    seed(ctx, task("task-sentry", title, "api"), linkMachine(ctx, label).id);
+    fakeTasks(ctx).logs.set("task-sentry", [
+      {
+        id: "last",
+        receivedAt: LAST_RUN_AT,
+        outcome: "accepted",
+        trigger: "scheduled",
+        detail: null,
+        status: "succeeded",
+        error: null,
+      },
+    ] as ScheduledTaskWebhookDelivery[]);
+  },
+);
+
+step(
+  "the user edits the task {string} on {string}",
+  async (ctx: TasksWorld, title: string, label: string) => {
+    await openTasks(ctx);
+    await chooseRow(ctx, "Machine");
+    expect(words(pageText(ctx))).toContain(`Machine ${label}`);
+    await chooseRow(ctx, title);
+    expect(sectionState(ctx).title).toBe(`scheduled tasks · ${title}`);
+  },
+);
+
+step("its next run on its schedule comes on {string}", async (ctx: TasksWorld, label: string) => {
+  expect(await recentRuns(ctx)).not.toContain("Skipped");
+  fakeTasks(ctx).logs.set("task-sentry", [
+    {
+      id: "skip",
+      receivedAt: SKIPPED_AT,
+      outcome: "busy",
+      detail: QUEUED,
+      status: null,
+      error: null,
+    },
+    ...(fakeTasks(ctx).logs.get("task-sentry") ?? []),
+  ] as ScheduledTaskWebhookDelivery[]);
+  // The machine's MC tells its watchers the tasks changed; nothing reopens the editor.
+  const environmentId = linkMachine(ctx, label).id;
+  mc(ctx).emitScheduledTasks([...stored(ctx, environmentId)], environmentId);
+});
+
+step(
+  /^only the tasks of "([^"]*)" are followed, until the user leaves the page$/,
+  async (ctx: TasksWorld, label: string) => {
+    const laptop = linkMachine(ctx, label).id;
+    expect(mc(ctx).scheduledTaskWatchers(laptop)).toBe(1);
+    expect(mc(ctx).scheduledTaskWatchers()).toBe(0);
+    await pressKey(ctx, "Esc");
+    await pressKey(ctx, "Esc");
+    expect(sectionState(ctx).id).not.toBe("scheduledTasks");
+    expect(mc(ctx).scheduledTaskWatchers(laptop)).toBe(0);
+  },
+);
+
 // HAL-C2 #2637: the editor has no webhook form; it carries the trigger through.
 const WEBHOOK = {
   type: "webhook",
@@ -955,6 +1022,61 @@ step("the user can copy the URL", async (ctx: TasksWorld) => {
   expect(ctx.clipboard?.at(-1)).toBe(hookUrl(ctx));
   expect(statusLine(ctx)).toEqual({ kind: "success", text: "Webhook URL copied." });
 });
+
+// HAL-C2 #2872: a webhook task on another machine, with that machine's webhook address or none.
+const remoteHook = (ctx: TasksWorld, base: string | null) => {
+  ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
+  const laptop = linkMachine(ctx, "Laptop");
+  seed(ctx, task("task-hook", "Triage", "api", { schedule: WEBHOOK, nextRunAt: null }), laptop.id);
+  if (base !== null) fakeTasks(ctx).advertised.set(laptop.id, base);
+};
+
+const remotePath = (ctx: TasksWorld) =>
+  `/hooks/scheduled-tasks/task-hook/${fakeTasks(ctx).tokens.get("task-hook")}`;
+
+step(
+  /^a webhook task on another machine whose webhook address is "([^"]+)"$/,
+  (ctx: TasksWorld, base: string) => remoteHook(ctx, base),
+);
+
+step("a webhook task on another machine with no webhook address", (ctx: TasksWorld) =>
+  remoteHook(ctx, null),
+);
+
+step("the user opens that task for editing", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  await chooseRow(ctx, "Machine");
+  expect(words(pageText(ctx))).toContain("Machine Laptop");
+  await chooseRow(ctx, "Triage");
+  expect(sectionState(ctx).title).toBe("scheduled tasks · Triage");
+  await settle(ctx);
+});
+
+step(/^the editor shows the task's URL at "([^"]+)"$/, async (ctx: TasksWorld, base: string) => {
+  await settle(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${base}${remotePath(ctx)}`);
+  expect(pageText(ctx)).not.toContain("Send requests to this path");
+});
+
+step("the user can copy that URL", async (ctx: TasksWorld) => {
+  const base = [...fakeTasks(ctx).advertised.values()][0];
+  await chooseRow(ctx, "Copy URL");
+  expect(ctx.clipboard?.at(-1)).toBe(`${base}${remotePath(ctx)}`);
+  expect(statusLine(ctx)).toEqual({ kind: "success", text: "Webhook URL copied." });
+});
+
+step("the editor shows the task's URL path", async (ctx: TasksWorld) => {
+  await settle(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${remotePath(ctx)}`);
+  expect(unwrapped(ctx)).not.toContain(`${ORIGIN}${remotePath(ctx)}`);
+});
+
+step(
+  "the editor says to send requests to that path at the other machine's address",
+  (ctx: TasksWorld) => {
+    expect(words(pageText(ctx))).toContain("Send requests to this path at Laptop's address.");
+  },
+);
 
 step("the user rotates the task's URL and confirms", async (ctx: TasksWorld) => {
   await settle(ctx);

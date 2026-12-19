@@ -182,6 +182,8 @@ Item {
         color: Theme.palette.color("border", "#27272a")
 
         MouseArea {
+            Accessible.role: Accessible.Grip
+            Accessible.name: qsTr("Resize the side panel")
             property real pressX: 0
             property int pressWidth: 0
 

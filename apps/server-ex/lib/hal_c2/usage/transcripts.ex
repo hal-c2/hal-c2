@@ -301,7 +301,7 @@ defmodule HalC2.Usage.Transcripts do
     if String.contains?(line, ~s("usage")) do
       case decode(line) do
         nil -> {acc, codex, 1}
-        value -> {prepend(claude(value), acc), codex, 0}
+        value -> {Enum.reverse(claude(value), acc), codex, 0}
       end
     else
       {acc, codex, 0}
@@ -339,9 +339,6 @@ defmodule HalC2.Usage.Transcripts do
     end
   end
 
-  defp prepend(nil, acc), do: acc
-  defp prepend(record, acc), do: [record | acc]
-
   defp decode(line) do
     case JSON.decode(line) do
       {:ok, %{} = value} -> value
@@ -350,8 +347,12 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   @doc """
-  One Claude Code transcript line. Every content block of a message repeats the
-  message's full usage, so records share a `message:request` dedupe key.
+  The records of one Claude Code transcript line. Every content block of a message
+  repeats the message's full usage, so records share a `message:request` dedupe key.
+
+  The top-level usage is the executor's alone: an advisor the executor consulted runs
+  on another model and appears only in `usage.iterations`, so each advisor call is a
+  record of its own under that model (key `message:request:advisor:<index>`).
   """
   def claude(%{"type" => "assistant", "message" => %{"usage" => %{} = usage} = message} = line) do
     with ts when is_integer(ts) <- timestamp(line["timestamp"]),
@@ -361,17 +362,33 @@ defmodule HalC2.Usage.Transcripts do
       id = string(message["id"])
       request = string(line["requestId"])
       cost = line["costUSD"]
+      session = copy(line["sessionId"])
+      key = if(id || request, do: "#{id}:#{request}")
 
-      {ts, :binary.copy(model), copy(line["sessionId"]),
-       {int(usage["input_tokens"]), int(usage["cache_read_input_tokens"]),
-        int(usage["cache_creation_input_tokens"]), int(usage["output_tokens"]), 0},
-       if(is_number(cost), do: cost), if(id || request, do: "#{id}:#{request}")}
+      advisors =
+        for {%{"type" => "advisor_message", "model" => advisor} = call, index} <-
+              Enum.with_index(List.wrap(usage["iterations"])),
+            is_binary(advisor) and advisor != "" and advisor != "<synthetic>",
+            do:
+              {ts, :binary.copy(advisor), session, claude_tokens(call), nil,
+               if(key, do: "#{key}:advisor:#{index}")}
+
+      [
+        {ts, :binary.copy(model), session, claude_tokens(usage), if(is_number(cost), do: cost),
+         key}
+        | advisors
+      ]
     else
-      _ -> nil
+      _ -> []
     end
   end
 
-  def claude(_), do: nil
+  def claude(_), do: []
+
+  defp claude_tokens(usage),
+    do:
+      {int(usage["input_tokens"]), int(usage["cache_read_input_tokens"]),
+       int(usage["cache_creation_input_tokens"]), int(usage["output_tokens"]), 0}
 
   @doc "A fresh Codex reducer state (`codex/2`)."
   def codex_state,

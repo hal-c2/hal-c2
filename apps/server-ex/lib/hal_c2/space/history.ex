@@ -349,11 +349,22 @@ defmodule HalC2.Space.History do
     do: %{acc | versions: [%{version | version: event.seq} | rest], at: iso(event.at)}
 
   defp edit(%{versions: [%{restored_from_at: nil} = version | rest]} = acc, event, author)
-       when version.author == author and event.at - version.at <= @gap do
-    %{acc | versions: [%{version | version: event.seq, at: event.at} | rest], at: iso(event.at)}
+       when event.at - version.at <= @gap do
+    if same_author?(version.author, author) do
+      %{acc | versions: [%{version | version: event.seq, at: event.at} | rest], at: iso(event.at)}
+    else
+      new_version(acc, event, author)
+    end
   end
 
-  defp edit(acc, event, author) do
+  defp edit(acc, event, author), do: new_version(acc, event, author)
+
+  defp same_author?(%{"type" => "agent", "threadId" => a}, %{"type" => "agent", "threadId" => b}),
+    do: a == b
+
+  defp same_author?(a, b), do: a == b
+
+  defp new_version(acc, event, author) do
     version = %{
       version: event.seq,
       at: event.at,

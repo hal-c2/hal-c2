@@ -502,6 +502,40 @@ Rectangle {
                         }
                     }
 
+                    // What a plugin saw that the rows above already count,
+                    // such as the requests CLIProxyAPI handed out: shown, not
+                    // added in.
+                    Repeater {
+                        model: page.summary ? (page.summary.beside ?? []) : []
+
+                        delegate: RowLayout {
+                            id: besideRow
+
+                            required property var modelData
+
+                            Layout.fillWidth: true
+                            spacing: Theme.space.sm
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: {
+                                    const count = Math.round(besideRow.modelData.requests);
+                                    const requests = count === 1 ? qsTr("1 request") : qsTr("%1 requests").arg(count);
+                                    return qsTr("%1  %2 · not in the total").arg(besideRow.modelData.label).arg(requests);
+                                }
+                                color: page.muted
+                                font.pixelSize: Theme.type.body.size
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: page.amount(besideRow.modelData)
+                                color: page.muted
+                                font.pixelSize: Theme.type.body.size
+                            }
+                        }
+                    }
+
                     Section {
                         visible: usageChart.visible
                         text: usageChart.description

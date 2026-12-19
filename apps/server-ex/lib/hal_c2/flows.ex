@@ -11,8 +11,22 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Grants, Live, Meter, NodeTypes, Overrides, Run, Shipped, State}
+  alias HalC2.Flows.{
+    Coordinator,
+    Graph,
+    Grants,
+    Live,
+    Meter,
+    NodeTypes,
+    Overrides,
+    Run,
+    Shipped,
+    State
+  }
+
   alias HalC2.Orchestration.Entities
+  require Logger
+
   alias HalC2.{Patch, StreamState, Streams}
 
   @index "flows"
@@ -840,13 +854,17 @@ defmodule HalC2.Flows do
   def slack_event(event) do
     for {flow_id, node_id, config} <- Live.armed(:slack),
         HalC2.Flows.Nodes.Slack.hears?(config, event) do
-      Live.fire(flow_id, %{
-        node_id: node_id,
-        payload: event,
-        key: "slack:#{event["channel"]}:#{event["ts"]}",
-        summary: "#{event["userName"] || event["user"] || "Someone"} in #{event["channel"]}",
-        coalesce: false
-      })
+      fire_claimed(
+        flow_id,
+        %{
+          node_id: node_id,
+          payload: event,
+          key: "slack:#{event["channel"]}:#{event["ts"]}",
+          summary: "#{event["userName"] || event["user"] || "Someone"} in #{event["channel"]}",
+          coalesce: false
+        },
+        :slack
+      )
     end
 
     :ok
@@ -863,13 +881,17 @@ defmodule HalC2.Flows do
     first = hd(due)
 
     for {flow_id, node_id, _config} <- Live.armed(:alert) do
-      Live.fire(flow_id, %{
-        node_id: node_id,
-        payload: event,
-        key: key,
-        summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
-        coalesce: false
-      })
+      fire_claimed(
+        flow_id,
+        %{
+          node_id: node_id,
+          payload: event,
+          key: key,
+          summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
+          coalesce: false
+        },
+        :alert
+      )
     end
 
     :ok
@@ -877,49 +899,125 @@ defmodule HalC2.Flows do
 
   def alert_event(_event), do: :ok
 
-  @doc """
-  Starts the flows whose turn triggers hear `run_id` of `thread_id` end with `status`
-  (`HalC2.Orchestration.TurnWriter`). Does nothing when no `trigger.turn` node is armed.
-  """
-  def turn_finished(thread_id, run_id, status)
-      when is_binary(thread_id) and is_binary(run_id) and is_binary(status) do
-    if Live.armed(:turn) == [] do
-      :ok
+  @doc false
+  def fire_claimed(flow_id, trigger, source, opts \\ []) do
+    peers = Keyword.get_lazy(opts, :peers, &Node.list/0)
+    fire_fn = Keyword.get(opts, :fire, &Live.fire/2)
+    claim_fn = Keyword.get(opts, :claim, &Coordinator.claim/2)
+    release_fn = Keyword.get(opts, :release, &Coordinator.release/1)
+
+    if peers == [] do
+      fire_fn.(flow_id, trigger)
     else
-      stream = Streams.state(thread_id)
-      thread = StreamState.get(stream, "thread")[thread_id] || %{}
-      run = StreamState.get(stream, "run")[run_id] || %{}
-      {origin_flow_id, from_flow?} = run_flow_origin(stream, run)
+      claim_key = "flow:#{flow_id}:#{trigger.key}"
 
-      event =
-        %{
-          "type" => "turn.finished",
-          "threadId" => thread_id,
-          "runId" => run_id,
-          "projectId" => thread["projectId"],
-          "threadTitle" => thread["title"],
-          "status" => status,
-          "text" => turn_answer(stream, run_id),
-          "finishedAt" => run["completedAt"] || Entities.now()
-        }
-        |> put_flow_origin(origin_flow_id, from_flow?)
+      case claim_fn.(claim_key, %{
+             source: source,
+             flow_id: flow_id,
+             node_id: trigger.node_id
+           }) do
+        :ok ->
+          fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn)
 
-      turn_event(event)
+        {:error, {:already_claimed, _}} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "Could not coordinate #{source} trigger for flow #{flow_id} (#{trigger.key}): #{inspect(reason)}"
+          )
+
+          {:error, reason}
+      end
     end
   end
 
-  def turn_finished(_thread_id, _run_id, _status), do: :ok
+  defp fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn) do
+    case fire_fn.(flow_id, trigger) do
+      {:ok, _} = ok ->
+        ok
 
-  @doc "Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`)."
-  def turn_event(%{"runId" => run_id, "threadId" => thread_id} = event)
-      when is_binary(run_id) and is_binary(thread_id) do
+      other ->
+        release_fn.(claim_key)
+        other
+    end
+  catch
+    :exit, reason ->
+      release_fn.(claim_key)
+
+      Logger.warning(
+        "Flow #{flow_id} exited before taking trigger #{trigger.key}: #{Exception.format_exit(reason)}"
+      )
+
+      {:error, {:exit, reason}}
+  end
+
+  @doc """
+  Starts the flows whose turn triggers hear `run_id` of `thread_id` end with `status`
+  (`HalC2.Orchestration.TurnWriter`). Does nothing when no `trigger.turn` node is armed.
+
+  Options: `:armed`, the `Live.activations(:turn)` read just after the end committed
+  (read now when absent), the only activations the end may start; `:answer`, the
+  turn's answer when its caller knows it (a run that never started has none), read
+  from the thread otherwise; `:finished_at`.
+  """
+  def turn_finished(thread_id, run_id, status, opts \\ [])
+
+  def turn_finished(thread_id, run_id, status, opts)
+      when is_binary(thread_id) and is_binary(run_id) and is_binary(status) and is_list(opts) do
+    case Keyword.get_lazy(opts, :armed, fn -> Live.activations(:turn) end) do
+      [] ->
+        :ok
+
+      armed ->
+        stream = Streams.state(thread_id)
+        thread = StreamState.get(stream, "thread")[thread_id] || %{}
+        run = StreamState.get(stream, "run")[run_id] || %{}
+        {origin_flow_id, from_flow?} = run_flow_origin(stream, run, thread_id)
+
+        event =
+          %{
+            "type" => "turn.finished",
+            "threadId" => thread_id,
+            "runId" => run_id,
+            "projectId" => thread["projectId"],
+            "threadTitle" => thread["title"],
+            "status" => status,
+            "text" => Keyword.get_lazy(opts, :answer, fn -> turn_answer(stream, run_id) end),
+            "finishedAt" => opts[:finished_at] || run["completedAt"] || Entities.now()
+          }
+          |> put_flow_origin(origin_flow_id, from_flow?)
+
+        dispatch_turn_event(armed, event, thread_id, run_id)
+    end
+  end
+
+  def turn_finished(_thread_id, _run_id, _status, _opts), do: :ok
+
+  @doc """
+  Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`), of
+  the activations in `:armed` (`turn_finished/4`).
+  """
+  def turn_event(event, opts \\ [])
+
+  def turn_event(%{"runId" => run_id, "threadId" => thread_id} = event, opts)
+      when is_binary(run_id) and is_binary(thread_id) and is_list(opts) do
+    opts
+    |> Keyword.get_lazy(:armed, fn -> Live.activations(:turn) end)
+    |> dispatch_turn_event(event, thread_id, run_id)
+  end
+
+  def turn_event(_event, _opts), do: :ok
+
+  defp dispatch_turn_event(armed, event, thread_id, run_id) do
     status = event["status"] || "ended"
     where = event["threadTitle"] || thread_id
 
-    for {flow_id, node_id, config} <- Live.armed(:turn),
+    for {flow_id, node_id, config, _id} = activation <- armed,
         HalC2.Flows.Nodes.Turn.hears?(config, event, flow_id) do
       fire_trigger(flow_id, %{
         node_id: node_id,
+        activation: {{:activation, :turn}, activation},
         payload: event,
         key: "turn:#{node_id}:#{run_id}",
         summary: "Turn #{status} in #{where}",
@@ -927,36 +1025,56 @@ defmodule HalC2.Flows do
       })
     end
 
+    :telemetry.execute([:hal_c2, :flows, :trigger_dispatched], %{}, %{
+      kind: :turn,
+      thread_id: thread_id,
+      run_id: run_id,
+      event: event
+    })
+
     :ok
   end
 
-  def turn_event(_event), do: :ok
+  @doc """
+  Starts the flows whose page triggers hear `event` (`HalC2.Flows.Nodes.Page`), of
+  the activations in `:armed`: the `Live.activations(:page)` read just after the
+  change committed (`HalC2.Space`), read now when absent.
+  """
+  def page_event(event, opts \\ [])
 
-  @doc "Starts the flows whose page triggers hear `event` (`HalC2.Flows.Nodes.Page`)."
-  def page_event(%{"pageId" => page_id, "spaceId" => space_id, "kind" => kind} = event)
-      when is_binary(page_id) and is_binary(space_id) and is_binary(kind) do
-    case Live.armed(:page) do
+  def page_event(%{"pageId" => page_id, "spaceId" => space_id, "kind" => kind} = event, opts)
+      when is_binary(page_id) and is_binary(space_id) and is_binary(kind) and is_list(opts) do
+    case Keyword.get_lazy(opts, :armed, fn -> Live.activations(:page) end) do
       [] -> :ok
       armed -> dispatch_page_event(armed, with_page_flow_origin(event), page_id, kind)
     end
   end
 
-  def page_event(_event), do: :ok
+  def page_event(_event, _opts), do: :ok
 
   defp dispatch_page_event(armed, event, page_id, kind) do
     revision = event["revision"] || event["changedAt"] || ""
     title = event["title"] || page_id
 
-    for {flow_id, node_id, config} <- armed,
+    for {flow_id, node_id, config, _id} = activation <- armed,
         HalC2.Flows.Nodes.Page.hears?(config, event, flow_id) do
       fire_trigger(flow_id, %{
         node_id: node_id,
+        activation: {{:activation, :page}, activation},
         payload: event,
         key: "page:#{node_id}:#{page_id}:#{revision}",
         summary: "Page #{kind}: #{title}",
         coalesce: false
       })
     end
+
+    :telemetry.execute([:hal_c2, :flows, :trigger_dispatched], %{}, %{
+      kind: :page,
+      space_id: event["spaceId"],
+      page_id: page_id,
+      event_kind: kind,
+      event: event
+    })
 
     :ok
   end
@@ -969,25 +1087,292 @@ defmodule HalC2.Flows do
 
   defp turn_answer(stream, run_id) do
     stream
-    |> StreamState.list("message")
-    |> Enum.filter(&(&1["runId"] == run_id and &1["role"] == "assistant"))
-    |> Enum.sort_by(&{&1["createdAt"], &1["id"]})
-    |> List.last()
+    |> StreamState.run_rows([run_id])
+    |> Enum.reduce(nil, fn
+      {"message", _id, %{"role" => "assistant"} = message}, _acc -> message
+      _, acc -> acc
+    end)
     |> case do
       nil -> ""
       message -> message["text"] || ""
     end
   end
 
-  defp run_flow_origin(stream, %{"userMessageId" => id}) when is_binary(id) do
-    message_flow_origin(StreamState.get(stream, "message")[id], id)
+  @max_origin_depth 16
+  @active_run_statuses ~w(preparing starting running waiting)
+
+  @doc false
+  def run_origin(stream, run, thread_id \\ nil), do: run_flow_origin(stream, run, thread_id)
+
+  defp run_flow_origin(stream, %{} = run, thread_id) do
+    tid = thread_id || run["threadId"]
+    visited = if is_binary(tid), do: MapSet.new([tid]), else: MapSet.new()
+    resolve_run_origin(stream, run, tid, visited, @max_origin_depth)
   end
 
-  defp run_flow_origin(_stream, _run), do: {nil, false}
+  defp run_flow_origin(_stream, _run, _thread_id), do: {nil, false}
+
+  defp resolve_run_origin(_stream, _run, _thread_id, _visited, depth) when depth <= 0,
+    do: {nil, false}
+
+  defp resolve_run_origin(stream, %{} = run, thread_id, visited, depth) do
+    case within_thread_run_origin(stream, run, MapSet.new(), @max_origin_depth) do
+      {_origin, true} = found -> found
+      {nil, false} -> ancestor_flow_origin(stream, thread_id, visited, depth)
+    end
+  end
+
+  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {nil, false}
+
+  defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {nil, false}
+
+  defp within_thread_run_origin(stream, %{} = run, seen, depth) do
+    run_id = run["id"]
+
+    if is_binary(run_id) and MapSet.member?(seen, run_id) do
+      {nil, false}
+    else
+      seen = if is_binary(run_id), do: MapSet.put(seen, run_id), else: seen
+      message = run_user_message(stream, run)
+
+      case direct_run_origin(run, message) do
+        {_origin, true} = found -> found
+        {nil, false} -> follow_continued_run(stream, run, message, seen, depth)
+      end
+    end
+  end
+
+  defp within_thread_run_origin(_stream, _run, _seen, _depth), do: {nil, false}
+
+  defp run_user_message(stream, %{"userMessageId" => id}) when is_binary(id),
+    do: StreamState.fetch(stream, "message", id)
+
+  defp run_user_message(_stream, _run), do: nil
+
+  defp direct_run_origin(%{"userMessageId" => id}, message) when is_binary(id),
+    do: message_flow_origin(message, id)
+
+  defp direct_run_origin(_run, _message), do: {nil, false}
+
+  # The runs a continuation turn continues. A delegated completion may deliver the
+  # results of tasks that different runs started, so it continues each of them, and
+  # it is a flow's if any of them is (the same tie-break as
+  # `HalC2.Mcp.Tools.Pages`): a flow never hears its own results as an ordinary turn.
+  defp follow_continued_run(stream, run, message, seen, depth) do
+    runs = StreamState.get(stream, "run")
+
+    stream
+    |> continued_run_ids(run, message)
+    |> Enum.uniq()
+    |> Enum.find_value({nil, false}, fn parent_run_id ->
+      with %{} = parent_run <- runs[parent_run_id],
+           {_origin, true} = found <-
+             within_thread_run_origin(stream, parent_run, seen, depth - 1),
+           do: found,
+           else: (_ -> nil)
+    end)
+  end
+
+  defp continued_run_ids(stream, run, message) do
+    message_map = if is_map(message), do: message, else: %{}
+    completion = message_map["delegatedCompletion"]
+
+    continued =
+      case completion do
+        %{"parentRunId" => parent_run_id} ->
+          [parent_run_id | task_run_ids(stream, completion["taskIds"])]
+
+        _ ->
+          [
+            run["usageLimitContinuationOfRunId"] ||
+              message_map["usageLimitContinuationOfRunId"] ||
+              message_map["resumedRunId"] ||
+              message_map["originRunId"] ||
+              restart_continuation_run_id(run)
+          ]
+      end
+
+    case Enum.filter(continued, &is_binary/1) do
+      [] -> delegated_notification_run_ids(stream, message_map)
+      ids -> ids
+    end
+  end
+
+  defp restart_continuation_run_id(%{"userMessageId" => "message:restart-continuation:" <> id})
+       when id != "",
+       do: id
+
+  defp restart_continuation_run_id(_run), do: nil
+
+  defp delegated_notification_run_ids(stream, %{
+         "notification" => %{"source" => %{"kind" => "delegated_task", "taskIds" => task_ids}}
+       }),
+       do: task_run_ids(stream, task_ids)
+
+  defp delegated_notification_run_ids(_stream, _message), do: []
+
+  defp task_run_ids(stream, task_ids) when is_list(task_ids) do
+    subagents = StreamState.get(stream, "subagent")
+    runs = StreamState.get(stream, "run")
+
+    task_ids
+    |> Enum.map(&subagent_run_id(subagents, runs, &1))
+    |> Enum.filter(&is_binary/1)
+  end
+
+  defp task_run_ids(_stream, _task_ids), do: []
+
+  defp subagent_run_id(subagents, runs, task_id) when is_binary(task_id) do
+    with %{} = sub <- subagents[task_id],
+         run_id when is_binary(run_id) <- sub["resumedRunId"] || sub["runId"],
+         %{} <- runs[run_id] do
+      run_id
+    else
+      _ -> nil
+    end
+  end
+
+  defp subagent_run_id(_subagents, _runs, _task_id), do: nil
+
+  defp ancestor_flow_origin(_stream, _thread_id, _visited, depth) when depth <= 1,
+    do: {nil, false}
+
+  defp ancestor_flow_origin(stream, thread_id, visited, depth) when is_binary(thread_id) do
+    case StreamState.get(stream, "thread")[thread_id] do
+      %{"lineage" => %{} = lineage} ->
+        if lineage["relationshipToParent"] in ["subagent", nil] do
+          follow_lineage(lineage, thread_id, visited, depth)
+        else
+          {nil, false}
+        end
+
+      _ ->
+        {nil, false}
+    end
+  end
+
+  defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {nil, false}
+
+  defp follow_lineage(lineage, child_id, visited, depth) do
+    parent_id = lineage["parentThreadId"]
+    root_id = lineage["rootThreadId"]
+
+    cond do
+      is_binary(parent_id) and not MapSet.member?(visited, parent_id) ->
+        parent_origin(parent_id, root_id, child_id, visited, depth)
+
+      is_binary(root_id) and not MapSet.member?(visited, root_id) ->
+        thread_flow_origin(root_id, visited, depth - 1)
+
+      true ->
+        {nil, false}
+    end
+  end
+
+  defp parent_origin(parent_id, root_id, child_id, visited, depth) do
+    parent_stream = safe_stream_state(parent_id)
+    visited = MapSet.put(visited, parent_id)
+
+    case spawning_subagent_run(parent_stream, child_id) do
+      {:ok, %{} = parent_run} ->
+        resolve_run_origin(parent_stream, parent_run, parent_id, visited, depth - 1)
+
+      :none ->
+        fallback_parent_origin(parent_stream, parent_id, root_id, visited, depth)
+    end
+  end
+
+  defp fallback_parent_origin(parent_stream, parent_id, root_id, visited, depth) do
+    case latest_run(parent_stream) do
+      %{} = parent_run ->
+        resolve_run_origin(parent_stream, parent_run, parent_id, visited, depth - 1)
+
+      _ ->
+        cond do
+          is_map(StreamState.get(parent_stream, "thread")[parent_id]) ->
+            ancestor_flow_origin(parent_stream, parent_id, visited, depth - 1)
+
+          is_binary(root_id) and not MapSet.member?(visited, root_id) ->
+            thread_flow_origin(root_id, visited, depth - 1)
+
+          true ->
+            {nil, false}
+        end
+    end
+  end
+
+  defp spawning_subagent_run(parent_stream, child_id) do
+    parent_stream
+    |> StreamState.list("subagent")
+    |> Enum.find(&(&1["childThreadId"] == child_id))
+    |> case do
+      %{} = sub ->
+        runs = StreamState.get(parent_stream, "run")
+        run_id = sub["resumedRunId"] || sub["runId"]
+
+        case is_binary(run_id) && runs[run_id] do
+          %{} = run -> {:ok, run}
+          _ -> :none
+        end
+
+      _ ->
+        :none
+    end
+  end
+
+  defp thread_flow_origin(thread_id, visited \\ MapSet.new(), depth \\ @max_origin_depth)
+
+  defp thread_flow_origin(_thread_id, _visited, depth) when depth <= 0, do: {nil, false}
+
+  defp thread_flow_origin(thread_id, visited, depth) when is_binary(thread_id) do
+    if MapSet.member?(visited, thread_id) do
+      {nil, false}
+    else
+      stream = safe_stream_state(thread_id)
+      visited = MapSet.put(visited, thread_id)
+
+      case latest_run(stream) do
+        %{} = run -> resolve_run_origin(stream, run, thread_id, visited, depth)
+        _ -> ancestor_flow_origin(stream, thread_id, visited, depth)
+      end
+    end
+  end
+
+  defp thread_flow_origin(_thread_id, _visited, _depth), do: {nil, false}
+
+  defp latest_run(stream) do
+    runs = StreamState.list(stream, "run")
+
+    newest_run(Enum.filter(runs, &(&1["status"] in @active_run_statuses))) ||
+      newest_run(
+        Enum.reject(
+          runs,
+          &(&1["status"] == "queued" or HalC2.Projection.Shell.held_never_started?(&1))
+        )
+      ) ||
+      HalC2.Projection.Shell.latest_run(runs) ||
+      newest_run(runs)
+  end
+
+  defp newest_run([]), do: nil
+
+  defp newest_run(runs) do
+    runs
+    |> Enum.reverse()
+    |> Enum.max_by(
+      &{&1["ordinal"] || 0, &1["requestedAt"] || &1["createdAt"] || "", &1["id"] || ""}
+    )
+  end
+
+  defp safe_stream_state(thread_id) do
+    Streams.state(thread_id)
+  catch
+    :exit, _ -> StreamState.new()
+  end
 
   defp message_flow_origin(%{} = message, id) do
     origin = message["flowId"] || message["scheduledTaskId"]
-    {origin, is_binary(origin) or flow_message_id?(id)}
+    {origin, is_binary(origin) or message["fromFlow"] == true or flow_message_id?(id)}
   end
 
   defp message_flow_origin(_message, id), do: {nil, flow_message_id?(id)}
@@ -995,30 +1380,30 @@ defmodule HalC2.Flows do
   defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
   defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
 
+  defp with_page_flow_origin(
+         %{"author" => %{"type" => "agent", "threadId" => thread_id, "runId" => run_id}} = event
+       )
+       when is_binary(thread_id) and is_binary(run_id) do
+    {origin, from_flow?} = run_id_flow_origin(thread_id, run_id)
+    put_flow_origin(event, origin, from_flow?)
+  end
+
   defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
        when is_binary(thread_id) do
-    stream = Streams.state(thread_id)
-    runs = StreamState.list(stream, "run")
-
-    latest =
-      Enum.find(runs, &(&1["status"] in ["starting", "running"])) ||
-        runs
-        |> Enum.sort_by(&{&1["createdAt"] || "", &1["id"] || ""})
-        |> List.last()
-
-    case latest do
-      %{} = run ->
-        {origin, from_flow?} = run_flow_origin(stream, run)
-        put_flow_origin(event, origin, from_flow?)
-
-      _ ->
-        event
-    end
-  catch
-    :exit, _ -> event
+    {origin, from_flow?} = thread_flow_origin(thread_id)
+    put_flow_origin(event, origin, from_flow?)
   end
 
   defp with_page_flow_origin(event), do: event
+
+  defp run_id_flow_origin(thread_id, run_id) do
+    stream = safe_stream_state(thread_id)
+
+    case StreamState.fetch(stream, "run", run_id) do
+      %{} = run -> run_flow_origin(stream, run, thread_id)
+      _ -> thread_flow_origin(thread_id)
+    end
+  end
 
   defp put_flow_origin(event, origin, true) do
     event = Map.put(event, "fromFlow", true)
@@ -1165,25 +1550,47 @@ defmodule HalC2.Flows do
           {%{"firedAt" => Entities.now()}, "On schedule"}
       end
 
+    by_hand = String.ends_with?(fire_key, ":manual")
+
+    claim_key =
+      if Node.list() != [] do
+        schedule_claim_key(flow_id, node_id, task, fire_key, by_hand)
+      end
+
+    trigger = %{
+      node_id: node_id,
+      payload: payload,
+      key: "schedule:" <> fire_key,
+      summary: summary,
+      coalesce: true,
+      by_hand: by_hand
+    }
+
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
-           Live.take(flow_id, %{
-             node_id: node_id,
-             payload: payload,
-             key: "schedule:" <> fire_key,
-             summary: summary,
-             coalesce: true,
-             by_hand: String.ends_with?(fire_key, ":manual")
-           }) do
+           take_claimed(claim_key, flow_id, node_id, trigger) do
       {:ok, flow_id}
     else
+      :already_claimed ->
+        {:ok, flow_id}
+
       # The key already started its run: a fire delivered twice answers that run.
-      {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
-      {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
-      {:error, :not_started} -> {:error, :not_started}
-      {:error, %{"message" => message}} -> {:error, message}
+      {:ok, run_id} when is_binary(run_id) ->
+        {:ok, flow_id}
+
+      {:ok, run, _answer} ->
+        {:error, node_error(run) || "The flow's run #{run["status"]}."}
+
+      {:error, :not_started} ->
+        {:error, :not_started}
+
+      {:error, %{"message" => message}} ->
+        {:error, message}
+
+      {:error, {:cluster_claim, reason}} ->
+        {:error, "Could not coordinate scheduled run across cluster: #{inspect(reason)}"}
     end
   catch
     # The flows' supervisor of Lives went away between the check and the start of the
@@ -1192,6 +1599,107 @@ defmodule HalC2.Flows do
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  @doc false
+  def schedule_claim_key(_flow_id, _node_id, _task, _fire_key, true), do: nil
+
+  def schedule_claim_key(flow_id, node_id, task, fire_key, false) do
+    webhook? =
+      is_binary(task["webhookPrompt"]) or
+        match?(%{"type" => "webhook"}, task["schedule"]) or
+        String.contains?(fire_key, ":webhook:")
+
+    if webhook? do
+      case task["webhookKey"] do
+        key when is_binary(key) and key != "" ->
+          "flow:#{flow_id}:webhook:#{node_id}:#{key}"
+
+        _ ->
+          nil
+      end
+    else
+      case schedule_slot(task) do
+        slot when is_binary(slot) -> "flow:#{flow_id}:schedule:#{node_id}:#{slot}"
+        nil -> nil
+      end
+    end
+  end
+
+  defp schedule_slot(task) do
+    raw =
+      task["nextRunAt"] ||
+        case task["schedule"] do
+          %{"type" => "once", "runAt" => run_at} -> run_at
+          _ -> nil
+        end
+
+    case parse_unix_ms(raw) do
+      nil -> nil
+      unix_ms -> format_schedule_slot(task["schedule"], unix_ms)
+    end
+  end
+
+  defp format_schedule_slot(schedule, unix_ms) do
+    case interval_schedule_ms(schedule) do
+      ms when is_integer(ms) and ms > 0 -> "interval:#{ms}:#{div(unix_ms, ms)}"
+      nil -> Integer.to_string(unix_ms)
+    end
+  end
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMs" => ms})
+       when is_integer(ms) and ms > 0,
+       do: ms
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMinutes" => mins})
+       when is_number(mins) and mins > 0 do
+    ms = round(mins * 60_000)
+    if ms > 0, do: ms
+  end
+
+  defp interval_schedule_ms(_), do: nil
+
+  defp parse_unix_ms(raw) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _offset} -> DateTime.to_unix(dt, :millisecond)
+      _ -> nil
+    end
+  end
+
+  defp parse_unix_ms(_), do: nil
+
+  @doc false
+  def take_claimed(nil, flow_id, _node_id, trigger), do: Live.take(flow_id, trigger)
+
+  def take_claimed(claim_key, flow_id, node_id, trigger) do
+    case Coordinator.claim(claim_key, %{source: :schedule, flow_id: flow_id, node_id: node_id}) do
+      :ok -> take_with_claim(claim_key, flow_id, trigger)
+      {:error, {:already_claimed, _}} -> :already_claimed
+      {:error, reason} -> {:error, {:cluster_claim, reason}}
+    end
+  end
+
+  defp take_with_claim(claim_key, flow_id, trigger) do
+    case Live.take(flow_id, trigger) do
+      {:error, :not_started} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      {:error, %{"message" => _}} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      other ->
+        other
+    end
+  catch
+    :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
+
+    :exit, {:not_started, _} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
+  end
 
   # A run's failed node's own message, without the label the run's error
   # carries: a scheduled task's history reads the error's message, as it
@@ -1252,7 +1760,6 @@ defmodule HalC2.Flows do
   start — and are aimed — as the flows they now are.
   """
   def boot do
-    require Logger
     migrate_scheduled_tasks()
 
     # The plugins' scan ran before flows started, so it pruned nothing. With no plugin

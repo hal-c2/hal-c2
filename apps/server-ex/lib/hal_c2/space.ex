@@ -59,6 +59,12 @@ defmodule HalC2.Space do
   @doc "The author of an edit the agent of `thread_id` makes."
   def agent(thread_id), do: %{"type" => "agent", "threadId" => thread_id}
 
+  @doc "The author of an edit the agent of `thread_id` makes during `run_id`."
+  def agent(thread_id, run_id) when is_binary(run_id) and run_id != "",
+    do: %{"type" => "agent", "threadId" => thread_id, "runId" => run_id}
+
+  def agent(thread_id, _run_id), do: agent(thread_id)
+
   # --- Spaces -------------------------------------------------------------------------
 
   @doc """
@@ -215,9 +221,12 @@ defmodule HalC2.Space do
         end
       end)
 
-    if events != [] do
+    # The page triggers armed as the change commits are the ones it may start, however
+    # long the flows take to hear it.
+    with [_ | _] <- events,
+         [_ | _] = armed <- HalC2.Flows.Live.activations(:page) do
       HalC2.Streams.Tasks.start(fn ->
-        Enum.each(events, &HalC2.Flows.page_event/1)
+        Enum.each(events, &HalC2.Flows.page_event(&1, armed: armed))
       end)
     end
 
@@ -231,7 +240,14 @@ defmodule HalC2.Space do
   defp page_events(_space_id, _state, [], _opts), do: []
 
   defp page_events(space_id, state, changes, opts) do
-    if HalC2.Flows.Live.armed(:page) == [] do
+    armed =
+      :page
+      |> HalC2.Flows.Live.armed()
+      |> Enum.filter(fn {_flow_id, _node_id, config} ->
+        HalC2.Flows.Nodes.Page.matches_space?(config, space_id)
+      end)
+
+    if armed == [] do
       []
     else
       real =
@@ -274,52 +290,86 @@ defmodule HalC2.Space do
             end
           end)
 
-        flow_id = opts[:flow_id]
-        at = Entities.now()
-        title_of = fn id -> get_in(after_pages, [id, "title"]) end
+        candidates =
+          for page_id <- Enum.sort(changed_pages),
+              kind =
+                page_change_kind(
+                  before_pages[page_id],
+                  after_pages[page_id],
+                  before_blocks,
+                  after_blocks,
+                  changed_block_ids,
+                  page_id
+                ),
+              kind != nil,
+              Enum.any?(armed, fn {_flow_id, _node_id, config} ->
+                HalC2.Flows.Nodes.Page.matches_scope?(config, space_id, page_id, kind)
+              end),
+              do: {page_id, kind}
 
-        for page_id <- Enum.sort(changed_pages),
-            kind =
-              page_change_kind(
-                before_pages[page_id],
-                after_pages[page_id],
-                before_blocks,
-                after_blocks,
-                changed_block_ids,
-                page_id
-              ),
-            kind != nil do
-          page = after_pages[page_id] || before_pages[page_id]
+        if candidates == [] do
+          []
+        else
+          blocks_by_page = page_blocks_for(next, candidates)
+          flow_id = opts[:flow_id]
+          at = Entities.now()
+          title_of = fn id -> get_in(after_pages, [id, "title"]) end
 
-          author =
-            page_change_author(page_id, real, before_blocks, after_blocks, changed_block_ids)
+          for {page_id, kind} <- candidates do
+            page = after_pages[page_id] || before_pages[page_id]
 
-          text =
-            if kind == "deleted" do
-              ""
-            else
-              Markdown.export(page, Blocks.of_page(next, page_id), title_of)
-            end
+            author =
+              page_change_author(page_id, real, before_blocks, after_blocks, changed_block_ids)
 
-          %{
-            "type" => "page.changed",
-            "kind" => kind,
-            "spaceId" => space_id,
-            "pageId" => page_id,
-            "title" => page["title"],
-            "revision" => revision,
-            "text" => text,
-            "changedAt" => at
-          }
-          |> then(&if(is_map(author), do: Map.put(&1, "author", author), else: &1))
-          |> then(
-            &if(is_binary(flow_id),
-              do: Map.merge(&1, %{"originFlowId" => flow_id, "fromFlow" => true}),
-              else: &1
+            text =
+              if kind == "deleted" do
+                ""
+              else
+                Markdown.export(page, Map.get(blocks_by_page, page_id, []), title_of)
+              end
+
+            %{
+              "type" => "page.changed",
+              "kind" => kind,
+              "spaceId" => space_id,
+              "pageId" => page_id,
+              "title" => page["title"],
+              "revision" => revision,
+              "text" => text,
+              "changedAt" => at
+            }
+            |> then(&if(is_map(author), do: Map.put(&1, "author", author), else: &1))
+            |> then(
+              &if(is_binary(flow_id),
+                do: Map.merge(&1, %{"originFlowId" => flow_id, "fromFlow" => true}),
+                else: &1
+              )
             )
-          )
+          end
         end
       end
+    end
+  end
+
+  defp page_blocks_for(state, candidates) do
+    needed =
+      for {page_id, kind} <- candidates, kind != "deleted", into: MapSet.new(), do: page_id
+
+    if MapSet.size(needed) == 0 do
+      %{}
+    else
+      state
+      |> StreamState.list("block")
+      |> Enum.reduce(%{}, fn block, acc ->
+        page_id = block["pageId"]
+
+        if MapSet.member?(needed, page_id),
+          do: Map.update(acc, page_id, [block], &[block | &1]),
+          else: acc
+      end)
+      |> Map.new(fn {page_id, blocks} ->
+        {page_id, Enum.sort_by(blocks, &{&1["order"], &1["id"]})}
+      end)
     end
   end
 
@@ -380,6 +430,12 @@ defmodule HalC2.Space do
 
         {"block", id, %{"s" => %{"updatedBy" => %{} = author}}, _} ->
           if (after_blocks[id] || before_blocks[id] || %{})["pageId"] == page_id, do: author
+
+        {"page", ^page_id, %{"s" => %{"restoring" => %{"by" => %{} = author}}}} ->
+          author
+
+        {"page", ^page_id, %{"s" => %{"restoring" => %{"by" => %{} = author}}}, _} ->
+          author
 
         _ ->
           nil

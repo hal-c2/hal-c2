@@ -1,0 +1,237 @@
+sload model-checker
+
+--- Cluster-wide temporary loopback HTTP callback listeners for OAuth sign-ins
+--- HalC2.OAuthCallback, HalC2.OAuthCallback.Coordinator, and
+--- HalC2.OAuthCallback.Listener.
+---
+--- The Coordinator on the originating MC fans out a Listener to the local MC and
+--- to a remote cluster peer over `:erpc`. Whichever machine's browser hits the
+--- callback port forwards the callback URL to the Coordinator, which delivers at
+--- most one callback to the owner, waits for the owner's reply (or reply timeout),
+--- answers the browser, and stops every listener. On TTL expiry or when the last
+--- listener disconnects before delivery, the Coordinator notifies the owner with
+--- `{:hal_c2_oauth_callback_closed, ref, reason}` and exits. Each Listener
+--- monitors its Coordinator so a cluster partition or coordinator exit always
+--- stops remote listeners and frees their loopback ports.
+---
+--- proof/hal_c2/oauth_callback_proof_test.exs maps this model to the Elixir code
+--- and checks safety, deadlock freedom, and liveness under fairness.
+
+mod OAUTH-CALLBACK is
+  protecting NAT .
+  protecting BOOL .
+
+  sorts CoordState WaiterState LinkState OwnerState Item Conf Sys .
+  subsort Item < Conf .
+
+  ops init up done : -> CoordState [ctor] .
+  ops none waiting answered : -> WaiterState [ctor] .
+  ops up down : -> LinkState [ctor] .
+  ops alive dead : -> OwnerState [ctor] .
+
+  op coord : CoordState -> Item [ctor] .
+  op owner : OwnerState -> Item [ctor] .
+  op waiter : WaiterState -> Item [ctor] .
+  op link : LinkState -> Item [ctor] .
+
+  --- Actual running listeners on local and remote MC, and whether Coordinator
+  --- still tracks each in its `listeners` map.
+  ops loc rem locReg remReg : Bool -> Item [ctor] .
+  --- Coordinator flags & timers.
+  ops delivered notified ttlTimer replyTimer : Bool -> Item [ctor] .
+  --- Counts observed by the owner: callback deliveries and unexpected-close events.
+  ops deliveries closedNotif : Nat -> Item [ctor] .
+  --- Finite environment budgets: browser requests, stops, partitions, crashes, bad reqs.
+  ops reqs stops parts crashes bads : Nat -> Item [ctor] .
+
+  op empty : -> Conf [ctor] .
+  op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
+  op {_} : Conf -> Sys [ctor] .
+
+  vars N D K R S P C1 B1 : Nat .
+  vars L M LR RR DEL NOTIF TTL RT : Bool .
+  var CS : CoordState .
+  var W : WaiterState .
+  var LK : LinkState .
+  var OW : OwnerState .
+  var C : Conf .
+
+  --- Answer any parked browser waiter.
+  op answer : WaiterState -> WaiterState .
+  eq answer(waiting) = answered .
+  eq answer(W) = W [owise] .
+
+  --- Coordinator shutdown helper: stops local listener immediately; stops remote
+  --- listener immediately when the cluster link is up (if partitioned, the remote
+  --- listener stops via its monitor of the coordinator in `rem-sees-coord-down`).
+  op shutdown : Conf -> Conf .
+  eq shutdown(coord(CS) waiter(W) link(LK) loc(L) rem(M) locReg(LR) remReg(RR)
+              ttlTimer(TTL) replyTimer(RT) C)
+   = coord(done) waiter(answer(W)) link(LK) loc(false)
+     rem(if LK == up then false else M fi)
+     locReg(false) remReg(false) ttlTimer(false) replyTimer(false) C .
+
+  --- Startup fan-out (`Coordinator.init/1` -> `OAuthCallback.listen_local/1`) --------
+  rl [start-both] :
+    coord(init) link(up) loc(false) rem(false) locReg(false) remReg(false) ttlTimer(false)
+    => coord(up) link(up) loc(true) rem(true) locReg(true) remReg(true) ttlTimer(true) .
+
+  rl [start-local-only] :
+    coord(init) loc(false) locReg(false) ttlTimer(false)
+    => coord(up) loc(true) locReg(true) ttlTimer(true) .
+
+  rl [start-remote-only] :
+    coord(init) link(up) rem(false) remReg(false) ttlTimer(false)
+    => coord(up) link(up) rem(true) remReg(true) ttlTimer(true) .
+
+  rl [start-none] :
+    coord(init)
+    => coord(done) .
+
+  --- Browser callback delivery (`Listener` -> `Coordinator.deliver/2`) ---------------
+  rl [deliver-local] :
+    coord(up) loc(true) delivered(false) waiter(none) replyTimer(false)
+    deliveries(D) reqs(s R)
+    => coord(up) loc(true) delivered(true) waiter(waiting) replyTimer(true)
+       deliveries(s D) reqs(R) .
+
+  rl [deliver-remote] :
+    coord(up) link(up) rem(true) delivered(false) waiter(none) replyTimer(false)
+    deliveries(D) reqs(s R)
+    => coord(up) link(up) rem(true) delivered(true) waiter(waiting) replyTimer(true)
+       deliveries(s D) reqs(R) .
+
+  --- Duplicate callback after first delivery is refused without re-notifying owner.
+  crl [deliver-dup] :
+    coord(up) delivered(true) loc(L) rem(M) reqs(s R)
+    => coord(up) delivered(true) loc(L) rem(M) reqs(R)
+    if L or M .
+
+  --- Bad HTTP request (wrong path / wrong state / non-GET) leaves listener running.
+  crl [bad-request] :
+    loc(L) rem(M) bads(s B1)
+    => loc(L) rem(M) bads(B1)
+    if L or M .
+
+  --- Owner reply (`OAuthCallback.reply/2` -> `Coordinator.handle_cast {:reply, _}`) --
+  rl [reply] :
+    { coord(up) owner(alive) delivered(true) waiter(waiting) notified(NOTIF) C }
+    => { notified(true) delivered(true) owner(alive)
+         shutdown(coord(up) waiter(waiting) C) } .
+
+  --- Reply timeout (`Coordinator.handle_info :reply_timeout`) ------------------------
+  rl [reply-timeout] :
+    { coord(up) replyTimer(true) notified(NOTIF) C }
+    => { notified(true) shutdown(coord(up) replyTimer(true) C) } .
+
+  --- Explicit stop (`OAuthCallback.stop/1` -> `Coordinator.handle_call :stop`) -------
+  rl [stop] :
+    { coord(up) owner(alive) stops(s S) notified(NOTIF) C }
+    => { stops(S) owner(alive) notified(true) shutdown(coord(up) C) } .
+
+  --- TTL expiry (`Coordinator.handle_info :ttl`) -------------------------------------
+  rl [ttl] :
+    { coord(up) ttlTimer(true) delivered(DEL) notified(NOTIF) closedNotif(K) C }
+    => { delivered(DEL) notified(true)
+         closedNotif(if not DEL and not NOTIF then s K else K fi)
+         shutdown(coord(up) ttlTimer(true) C) } .
+
+  --- Owner exit (`Coordinator.handle_info {:DOWN, owner_mon, ...}`) ------------------
+  rl [owner-down] :
+    { coord(up) owner(alive) crashes(s C1) notified(NOTIF) C }
+    => { owner(dead) crashes(C1) notified(true) shutdown(coord(up) C) } .
+
+  --- Listener exits (`Coordinator.handle_info {:DOWN, listener_mon, ...}`) -----------
+  rl [loc-down] :
+    { coord(up) loc(true) locReg(true) remReg(RR) delivered(DEL) notified(NOTIF)
+      closedNotif(K) crashes(s C1) C }
+    => if not RR and not DEL then
+         { delivered(DEL) notified(true)
+           closedNotif(if not NOTIF then s K else K fi)
+           crashes(C1) shutdown(coord(up) loc(false) locReg(false) remReg(false) C) }
+       else
+         { coord(up) loc(false) locReg(false) remReg(RR) delivered(DEL) notified(NOTIF)
+           closedNotif(K) crashes(C1) C }
+       fi .
+
+  rl [rem-down] :
+    { coord(up) rem(true) remReg(true) locReg(LR) delivered(DEL) notified(NOTIF)
+      closedNotif(K) crashes(s C1) C }
+    => if not LR and not DEL then
+         { delivered(DEL) notified(true)
+           closedNotif(if not NOTIF then s K else K fi)
+           crashes(C1) shutdown(coord(up) rem(false) remReg(false) locReg(false) C) }
+       else
+         { coord(up) rem(false) remReg(false) locReg(LR) delivered(DEL) notified(NOTIF)
+           closedNotif(K) crashes(C1) C }
+       fi .
+
+  --- Cluster partition & cross-node monitor cleanup ----------------------------------
+  rl [partition] :
+    link(up) parts(s P)
+    => link(down) parts(P) .
+
+  rl [coord-sees-rem-down] :
+    { coord(up) link(down) remReg(true) locReg(LR) delivered(DEL) notified(NOTIF)
+      closedNotif(K) C }
+    => if not LR and not DEL then
+         { delivered(DEL) notified(true)
+           closedNotif(if not NOTIF then s K else K fi)
+           shutdown(coord(up) link(down) remReg(false) locReg(false) C) }
+       else
+         { coord(up) link(down) remReg(false) locReg(LR) delivered(DEL) notified(NOTIF)
+           closedNotif(K) C }
+       fi .
+
+  --- Remote listener monitors Coordinator (`Listener.handle_info {:DOWN, coordinator_mon, ...}`)
+  crl [rem-sees-coord-down] :
+    coord(CS) link(LK) rem(true)
+    => coord(CS) link(LK) rem(false)
+    if CS == done or LK == down .
+
+  --- Initial state & predicates ------------------------------------------------------
+  op start : Nat Nat Nat Nat Nat -> Sys .
+  eq start(R, S, P, C1, B1) =
+    { coord(init) owner(alive) waiter(none) link(up)
+      loc(false) rem(false) locReg(false) remReg(false)
+      delivered(false) notified(false) ttlTimer(false) replyTimer(false)
+      deliveries(0) closedNotif(0)
+      reqs(R) stops(S) parts(P) crashes(C1) bads(B1) } .
+
+  --- Safety violation:
+  ---   * more than one callback delivered
+  ---   * both a delivery and a closed notification sent for the same session
+  ---   * more than one closed notification sent
+  ---   * coordinator exited while local listener still holds its port
+  ---   * coordinator exited while a browser waiter is still hanging unanswered
+  op unsafe : Sys -> Bool .
+  eq unsafe({ coord(CS) waiter(W) loc(L) deliveries(D) closedNotif(K) C })
+   = D > 1 or K > 1 or (D > 0 and K > 0)
+     or (CS == done and L)
+     or (CS == done and W == waiting) .
+
+  --- Remote listener still holding its port after coordinator exited (cleaned up by
+  --- `rem-sees-coord-down`).
+  op strayRemote : Sys -> Bool .
+  eq strayRemote({ coord(done) rem(true) C }) = true .
+  eq strayRemote(X:Sys) = false [owise] .
+
+  --- Settled terminal state: coordinator gone, no listeners left anywhere, no waiter hung.
+  op cleared : Sys -> Bool .
+  eq cleared({ coord(done) waiter(W) loc(false) rem(false) C }) = W =/= waiting .
+  eq cleared(X:Sys) = false [owise] .
+
+  op settled : Sys -> Bool .
+  eq settled(X:Sys) = cleared(X:Sys) .
+endm
+
+mod OAUTH-CALLBACK-PROPS is
+  including OAUTH-CALLBACK .
+  including SATISFACTION .
+  subsort Sys < State .
+
+  var X : Sys .
+
+  op gone : -> Prop [ctor] .
+  eq X |= gone = cleared(X) .
+endm

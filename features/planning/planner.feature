@@ -141,7 +141,7 @@ Feature: Planner
       When the user is on the view "Timeline"
       Then the chart reaches back to the baseline of "Launch"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A task names a project the MC no longer offers
       Given the plan has "API" in the project "gone"
       When the user opens the task "API"
@@ -345,7 +345,7 @@ Feature: Planner
       Then the Planner page offers "Validate progress" as unable to run until it has a prompt
       And running "Validate progress" on "API" is refused saying it has no prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: An action the canvas left without a prompt cannot be picked on the Planner page
       Given the canvas left "Reschedule" without a prompt
       When the user opens the actions of the plan
@@ -541,20 +541,20 @@ Feature: Planner
       And the run list counts only the changes the user keeps
       And the user can dismiss the change, apply the run or discard it
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An action's thread shows its run above the conversation
       Given the run of "Reschedule" proposes moving "API"
       When the user opens the run's thread
       Then the action, the state of its run and the apply action are shown above the conversation
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: A proposal of only a status update can be applied
       Given the run of "Write status update" proposes only that the plan is "at-risk"
       When the user opens the run's thread
       Then the run can be applied from its thread and from the "Planner" tab
       And the run list says it proposes a status update
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A late answer to an apply stays with the run it applied
       Given the run of "Reschedule" proposes moving "API"
       And the run of "Validate progress" proposes moving "API"
@@ -562,28 +562,28 @@ Feature: Planner
       And the MC refuses to apply "Reschedule"
       Then the thread of "Validate progress" can be applied and shows no problem
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A run on another MC names that MC's task
       Given a second MC also runs "planner", whose run of "Validate progress" proposes moving its own "Rollout"
       When the user opens that MC's run on the "Planner" tab
       Then the run is listed with that MC's name and "Rollout"
       And its change names "Rollout"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An action's thread is marked in the thread list
       Given "planner" shows its threads in the thread list
       When the user runs "Reschedule"
       Then its thread is listed with the planner mark and the state of its run
       And its mark says so when the run proposes only a status update
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A task's thread keeps the task mark once its run is discarded
       Given "planner" shows its threads in the thread list
       And the work on "API" is done
       When its run is discarded
       Then its thread is listed with the mark "Task"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario Outline: A task's thread stops following the plan once it no longer shows the task
       Given the agent works on "API" in its thread, which shows the task above the conversation
       When <change>
@@ -594,67 +594,67 @@ Feature: Planner
         | the user opens the thread of a run of "Reschedule" |
         | the work on "API" is discarded                     |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings edit each action's prompt and reset it
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and resets "Give feedback"
       Then the prompt of "Reschedule" is saved as changed and "Give feedback" as the plugin's
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Saving an action's label keeps the prompt the canvas changed since the settings were read
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
       Then "Reschedule" is labelled "Move it" with the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Changing an action's label again while its save is read back keeps the prompt the canvas changed
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label and saves, then changes it again before the settings are read back
       Then saving again labels it "Move it later" and keeps the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A reset made while the settings save is kept for the next save
       Given the user opens the settings of "planner"
       When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
       Then saving again resets "Reschedule"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back
       Then the prompt of "Reschedule" holds the second change, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings save again only once the last save is read back
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it and tries to save again before the settings are read back
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A save whose read-back fails is what the next save starts from
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it before a read-back that fails
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings name a model and project the MC no longer offers
       Given "planner" runs its actions on the model "claude-retired" in the project "gone"
       When the user opens the planner's settings
       Then the planner's model reads "claude-retired" and its default project "gone"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings take no count the MC refuses
       Given the user opens the planner's settings
       When the user types "0" as the actions at once and as the minutes between looks at GitHub
       Then neither setting is changed
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings do not save while a count reads what it cannot be
       Given the user opens the planner's settings
       When the user changes the prompt of "Reschedule", clears the actions at once and saves
       Then nothing is saved, and the settings say "Actions at once must be a whole number of at least 1."
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Starting work is always on one task
       When the user opens the planner's settings
       Then "Start work" can only be on a task, while "Reschedule" can be on a task or the plan
@@ -1222,14 +1222,14 @@ Feature: Planner
       When the settings of "planner" list the boards
       Then they say gh needs the "project" scope
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The user picks the board and its date fields from lists in the settings
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       When the user opens the planner's settings
       And the user picks the board "Roadmap" with "Begins" and "Ends" as its dates
       Then "planner" is saved following "acme/3" with "Begins" and "Ends" as its dates
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings unmap a date field of the board
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       And "planner" follows the board "acme/3" with "Begins" and "Ends" as its dates
@@ -1237,7 +1237,7 @@ Feature: Planner
       And the user picks None for the board's start date
       Then "planner" is saved with no field for its start date
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings say why the board's date fields could not be read
       Given "planner" follows the board "acme/9" with "Begins" and "Ends" as its dates
       When the user opens the planner's settings
@@ -2117,7 +2117,7 @@ Feature: Planner
       Then the plan has the update "Docs slip a week"
       And the plugin reports that Slack is not connected
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The user picks the planner's Slack channel in its settings
       Given the MC is connected to Slack
       When the user opens the planner's settings

@@ -80,6 +80,9 @@ defmodule HalC2.TurnsProofTest do
       # Codex not going on with a goal within the grace its run waits between the
       # goal's turns: the run ends as a completed turn ends it.
       "HalC2.Codex.ThreadRuntime handle_info {:goal_grace, _}" => "finish",
+      # The wait before retrying a turn Codex ended as overloaded: the retry goes on with
+      # the run, and a retry Codex does not start ends it as a failed turn's end does.
+      "HalC2.Codex.ThreadRuntime handle_info {:overload_retry, _}" => "finish",
       # A provider retry that never recovered within its budget: the runtime's own
       # interrupt, whose end finish/3 turns into the retry's failure.
       "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
@@ -223,6 +226,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>
+        "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       # A turn held for a left-over one is between turns for what Codex asks meanwhile.
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>
