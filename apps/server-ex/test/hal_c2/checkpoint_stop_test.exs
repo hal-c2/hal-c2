@@ -84,6 +84,33 @@ defmodule HalC2.CheckpointStopTest do
              System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/stopped), cd: dir)
   end
 
+  # A restore's guard started by the release before the guard was shared carries
+  # `restore_index`, and must still clean up after a hot upgrade.
+  test "a restore guard from before the upgrade still removes its index", %{tmp_dir: tmp} do
+    index = Path.join(tmp, "hal-c2-checkpoint-index-old")
+    File.write!(index, "index")
+    File.write!(index <> ".lock", "lock")
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :restore_stopped],
+        &__MODULE__.relay/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    caller = spawn(fn -> receive do: (:never -> :ok) end)
+    HalC2.Pump.spawn(Checkpoint, %{restore_index: index, caller: caller, ref: nil})
+    Process.exit(caller, :kill)
+
+    assert_receive {:stopped, %{operation: :restore, index: ^index}}, 15_000
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+  end
+
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir)
     out
