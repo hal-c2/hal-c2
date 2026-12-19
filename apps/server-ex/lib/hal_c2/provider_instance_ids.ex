@@ -92,7 +92,7 @@ defmodule HalC2.ProviderInstanceIds do
       byte_size(:unicode.characters_to_binary(id, :utf8, :utf16)) > @max * 2 ->
         "Instance ID must be #{@max} characters or fewer."
 
-      not (id =~ ~r/^[A-Za-z][A-Za-z0-9_-]*$/) ->
+      not (id =~ ~r/\A[A-Za-z][A-Za-z0-9_-]*\z/) ->
         "Instance ID must start with a letter and use only letters, digits, '-', or '_'."
 
       id in taken ->
@@ -169,7 +169,7 @@ defmodule HalC2.ProviderInstanceIds do
   defp instance(driver, label, input) do
     [
       {"displayName", String.trim(label)},
-      {"accentColor", String.trim(string(input["accentColor"]))},
+      {"accentColor", accent(string(input["accentColor"]))},
       {"config", input["config"]}
     ]
     |> Enum.reject(fn {_key, value} ->
@@ -184,6 +184,13 @@ defmodule HalC2.ProviderInstanceIds do
       if is_map(settings["providerInstances"]), do: settings["providerInstances"], else: %{}
 
     Map.put(settings, "providerInstances", Map.put(instances, id, instance))
+  end
+
+  # `#rrggbb` in lower case, or "" (dropped) for anything else, as the desktop's
+  # `instances::accent()` keeps it.
+  defp accent(color) do
+    color = String.trim(color)
+    if color =~ ~r/\A#[0-9A-Fa-f]{6}\z/, do: String.downcase(color), else: ""
   end
 
   defp string(value) when is_binary(value), do: value

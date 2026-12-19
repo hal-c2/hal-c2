@@ -49,6 +49,14 @@ defmodule HalC2.ProviderInstanceIdsTest do
     assert Ids.invalid("codex-work_2") == nil
   end
 
+  test "an id with a trailing newline is refused, as the desktop refuses it" do
+    for id <- ["codex_work\n", "codex\nwork", "\ncodex"] do
+      assert Ids.invalid(id) ==
+               "Instance ID must start with a letter and use only letters, digits, '-', or '_'.",
+             inspect(id)
+    end
+  end
+
   describe "with settings" do
     setup %{tmp_dir: dir} do
       Application.put_env(:hal_c2, :home, dir)
@@ -72,6 +80,21 @@ defmodule HalC2.ProviderInstanceIdsTest do
                "enabled" => true,
                "displayName" => "Work"
              }
+    end
+
+    test "an accent is kept as a lower-case #rrggbb, and anything else is dropped" do
+      add = fn label, accent ->
+        Ids.add(%{"driver" => "codex", "label" => label, "accentColor" => accent}, fn -> [] end)
+      end
+
+      assert {:ok, %{"instanceId" => "codex_one"}} = add.("One", " #A1B2C3 ")
+      assert {:ok, %{"instanceId" => "codex_two"}} = add.("Two", "red")
+      assert {:ok, %{"instanceId" => "codex_three"}} = add.("Three", "#abc")
+
+      assert {%{"providerInstances" => instances}, _version} = Settings.get()
+      assert instances["codex_one"]["accentColor"] == "#a1b2c3"
+      refute Map.has_key?(instances["codex_two"], "accentColor")
+      refute Map.has_key?(instances["codex_three"], "accentColor")
     end
 
     test "a listed provider's id is taken" do
