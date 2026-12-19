@@ -119,8 +119,11 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
     end
   end
 
-  defp turn_text(nil, thread_id, run_id) when is_binary(thread_id),
-    do: Memory.turn_answer(thread_id, run_id)
+  # A turn's text is its answer, read now unless the event carries it. Either way the
+  # thread is asked: one deleted or moved away since its turn ended is skipped.
+  defp turn_text(text, thread_id, run_id) when is_binary(thread_id) do
+    with {:ok, answer} <- Memory.turn_answer(thread_id, run_id), do: {:ok, text || answer}
+  end
 
   defp turn_text(text, _thread_id, _run_id), do: {:ok, text}
 

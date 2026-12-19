@@ -1010,6 +1010,37 @@ defmodule HalC2.PluginsTurnHooksTest do
              Extract.run(gone, %{}, %{})
   end
 
+  # Regression (review of #3023): a turn event that carried its text skipped the thread
+  # read, so a turn of a thread deleted or moved since was still extracted.
+  test "memory.extract skips a turn that carries its text once its thread moved away or was deleted",
+       %{thread_id: thread_id} do
+    grant(%{"memory" => ["turns:observe"]})
+    alias HalC2Plugins.Memory.Nodes.Extract
+
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    [run] = await_statuses(thread_id, ["completed"])
+
+    turn = %{
+      "event" => %{"runId" => run["id"], "text" => "remember: the build uses mise"},
+      "thread" => %{"threadId" => thread_id}
+    }
+
+    moved = %{"mc" => "elsewhere@host", "label" => "Elsewhere", "at" => "2026-11-09T00:00:00Z"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"movedTo" => moved}}}
+      ])
+
+    assert {:ok, %{"skipped" => %{"reason" => reason}}} = Extract.run(turn, %{}, %{})
+    assert reason == "#{thread_id} is on another machine."
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
+
+    assert {:ok, %{"skipped" => %{"reason" => reason}}} = Extract.run(turn, %{}, %{})
+    assert reason == "#{thread_id} was deleted."
+  end
+
   test "a plugin reads an older turn's calls after they went cold" do
     grant(%{"reader" => ["turns:observe"]})
     Application.put_env(:hal_c2, :stream_hot_items, 2)

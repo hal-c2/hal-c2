@@ -922,6 +922,26 @@ defmodule HalC2.MemoryServerTest do
   end
 
   describe "flow nodes" do
+    # memory.extract asks a turn's thread whether it is still here (`Host.turn_answer/3`):
+    # the threads these turns ran in exist, and the plugin may observe turns.
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :settings_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :settings_check_ms) end)
+      start_supervised!(HalC2.Settings)
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+
+      {settings, version} = HalC2.Settings.get()
+      plugins = %{"memory" => %{"enabled" => true, "granted" => ["turns:observe"]}}
+      {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+
+      for id <- ~w(t1 t-without-project) do
+        {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"id" => id}}}])
+      end
+
+      :ok
+    end
+
     test "memory.extract emits redacted candidates for clean turns and skips tainted, empty or non-completed turns" do
       start_supervised!({Memory, %{}})
 
