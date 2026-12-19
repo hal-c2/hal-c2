@@ -2185,10 +2185,7 @@ defmodule HalC2.PiSteerPropTest do
   defp fake_log do
     Path.join(Application.get_env(:hal_c2, :pi_prop_fake_dir), "log.jsonl")
     |> File.read!()
-    |> String.split("\n")
-    |> Enum.drop(-1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.map(&JSON.decode!/1)
+    |> HalC2.Test.Jsonl.decode()
     |> Enum.with_index()
   end
 
