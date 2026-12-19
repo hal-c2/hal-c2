@@ -222,6 +222,61 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     context
   end
 
+  # --- approval feedback that cannot be delivered ----------------------------------------------
+
+  # The approval is gone by the time the reply arrives: Claude withdrew it.
+  step "the user's feedback for the approval cannot be delivered", context do
+    context = claude_withdraws(context)
+
+    World.await_value(context, @thread, fn state ->
+      match?(
+        %{"status" => "cancelled"},
+        StreamState.get(state, "runtime-request")[context.request["id"]]
+      )
+    end)
+
+    refusal = respond_with_feedback(context, "run it in a safer manner")
+    Map.merge(context, %{feedback: "run it in a safer manner", refusal: refusal})
+  end
+
+  # The client keeps its draft when the MC refuses the reply, so the MC must refuse
+  # with a reason the client can show, and nothing of the reply may land anywhere.
+  step "the composer still holds the reply", context do
+    assert {:error, "This approval is no longer pending."} = context.refusal
+
+    request = StreamState.get(World.stream(context, @thread), "runtime-request")
+    refute Map.has_key?(request[context.request["id"]], "feedback")
+
+    refute Enum.any?(
+             World.entities(context, @thread, "turn-item"),
+             &(&1["requestId"] == context.request["id"] and Map.has_key?(&1, "feedback"))
+           )
+
+    refute Enum.any?(
+             World.provider_log(context, "claude"),
+             &(inspect(&1) =~ context.feedback)
+           )
+
+    context
+  end
+
+  # Feedback is text: a reply carrying the draft's attachments is refused, so they
+  # never leave the draft.
+  step "attachments in the draft stay there, since feedback is text only", context do
+    reply = %{"text" => context.feedback, "attachments" => [%{"type" => "image"}]}
+    assert {:error, "Feedback must be text."} = respond_with_feedback(context, reply)
+    context
+  end
+
+  defp respond_with_feedback(context, feedback) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "runtime-request.respond",
+      "threadId" => World.thread_id(context, @thread),
+      "requestId" => context.request["id"],
+      "feedback" => feedback
+    })
+  end
+
   step "the user allows it as Claude stops waiting for the answer", context do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
