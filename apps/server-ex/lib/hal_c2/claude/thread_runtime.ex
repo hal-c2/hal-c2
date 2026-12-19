@@ -261,6 +261,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   @doc """
+  The queue cancelled the run of `message_id` before it started. When that message is
+  the wake the runtime holds, its messages go back as a refused delivery's do: no run
+  will tell Claude, and a later wake must not join them (Upstream #30114).
+  """
+  @spec queued_run_cancelled(String.t(), String.t()) :: :ok
+  def queued_run_cancelled(thread_id, message_id) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] -> send(pid, {:wake_refused, message_id})
+      [] -> :ok
+    end
+
+    :ok
+  end
+
+  @doc """
   The thread's model selection changed. A running turn's session takes the model,
   effort and fast mode at once (`HalC2.Claude.LiveSettings`), so the turn goes on with
   them; a change that needs a new session waits for the next turn, which starts with
@@ -400,9 +415,10 @@ defmodule HalC2.Claude.ThreadRuntime do
        # against settings once when the turn starts (or its ids are recovered).
        usage_instance: nil,
        # A turn Claude runs by itself (`wake/2`) that no run follows yet:
-       # `%{open: bool, buffer: [message] | nil}`, `open` until its `result`, `buffer` its
-       # messages newest first, nil once the thread refused it a run; `refused: true`
-       # when that refusal came while a turn ran, to be handled when the turn ends.
+       # `%{open: bool, buffer: [message] | nil, message_id: id}`, `open` until its
+       # `result`, `buffer` its messages newest first, nil once the thread refused it a
+       # run, `message_id` its delivery's (`deliver_wake/2`); `refused: true` when that
+       # refusal came while a turn ran, to be handled when the turn ends.
        wake: nil,
        # Why the thread was last told Full access asks (`announce_bypass/2`), if it was.
        bypass_notice: nil,
@@ -442,6 +458,9 @@ defmodule HalC2.Claude.ThreadRuntime do
       # So does a hold on notices Claude has not answered yet.
       with [%{"task_id" => task_id} | _] <- Enum.reverse(restored.notices),
            do: hold_notices(task_id)
+
+      # And a wake waiting for its run, whose delivery went with the old MC (#3108).
+      owned_wake(restored)
 
       {:reply, :ok, Durable.restored(restored, :session, session, snapshot)}
     else
@@ -966,8 +985,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, receive_message(message, budget(state, message))}
   end
 
-  # The thread would not run the wake (`wake/2`): its messages go on as between turns.
-  def handle_info(:wake_refused, %{turn: nil, wake: %{buffer: [_ | _] = buffer} = wake} = state) do
+  # The thread will not run the wake (`wake/2`) whose message is `id`: every try of its
+  # delivery failed, or its queued run was cancelled before it started
+  # (`HalC2.Orchestration`'s `queued-run.cancel`). Its messages go on as between turns.
+  def handle_info(
+        {:wake_refused, id},
+        %{turn: nil, wake: %{message_id: id, buffer: [_ | _] = buffer} = wake} = state
+      ) do
     state = %{state | wake: if(wake.open, do: %{wake | buffer: nil})}
     {:noreply, replay(state, wake, Enum.reverse(buffer))}
   end
@@ -975,11 +999,21 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A wake Claude ended before a user's turn started waits through that turn for its
   # run (`take_wake/2`); refused meanwhile, it goes on as between turns once the turn
   # ends (`end_turn/4`). Dropped here, it would wait for good, every later wake joining it
-  # (Upstream #28173).
-  def handle_info(:wake_refused, %{wake: %{buffer: [_ | _]} = wake} = state),
-    do: {:noreply, %{state | wake: Map.put(wake, :refused, true)}}
+  # (Upstream #28173, #30114).
+  def handle_info(
+        {:wake_refused, id},
+        %{wake: %{message_id: id, buffer: [_ | _]} = wake} = state
+      ),
+      do: {:noreply, %{state | wake: Map.put(wake, :refused, true)}}
+
+  # From a delivery an earlier release of this module started, which named no wake.
+  def handle_info(:wake_refused, %{wake: %{message_id: id}} = state),
+    do: handle_info({:wake_refused, id}, state)
 
   def handle_info(:wake_refused, state), do: {:noreply, state}
+
+  # A refusal of a wake this runtime no longer holds is nobody's.
+  def handle_info({:wake_refused, _id}, state), do: {:noreply, state}
 
   def handle_info({:release_notices, task_id}, state) do
     if Enum.any?(state.notices, &(&1["task_id"] == task_id)),
@@ -1419,10 +1453,18 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
+       |> Map.update!(:wake, &upgrade_wake/1)
        |> upgrade_turn(Map.get(state, :v, 0))
        |> upgrade_mode_asks(Map.get(state, :v, 0))
        |> fingerprint_turn()
        |> Map.put(:v, @state_version)}
+
+  # A wake from before its delivery's message id was kept gets one: `adopt` delivers
+  # it again under that id, and a refusal names it (`{:wake_refused, id}`).
+  defp upgrade_wake(%{buffer: _} = wake),
+    do: Map.put_new_lazy(wake, :message_id, fn -> Entities.new_id("message") end)
+
+  defp upgrade_wake(wake), do: wake
 
   # A turn from before v13 did not record whether Claude answered in it, so it may
   # have: its run keeps room for an answer (`answerless?/1`).
@@ -2727,11 +2769,30 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Claude started a turn by itself: the thread gets a message for it, from the agent,
   # whose run (`handle_call({:start_turn, %{wake: true}})`) queues behind any other.
-  # Off this process, since starting the run calls back into it.
   defp wake(state, message) do
-    runtime = self()
     {origin_run_ids, state} = resolve_wake_origins(state)
-    origin_run_id = List.first(origin_run_ids)
+
+    wake = %{
+      open: not result?(message),
+      buffer: [message],
+      message_id: Entities.new_id("message"),
+      origin_run_id: List.first(origin_run_ids),
+      origin_run_ids: origin_run_ids
+    }
+
+    deliver_wake(state, wake)
+    %{state | wake: wake}
+  end
+
+  # Asks the thread for the wake's run, off this process, since starting the run calls
+  # back into it. A wake this runtime holds always has an owner that will run it or
+  # refuse it (`{:wake_refused, id}`): this delivery until it lands, then the run it
+  # queued, which the thread starts or cancels. A wake restored by `adopt` lost its
+  # delivery with the old MC and gets this one again, with the same message id, so a
+  # delivery that had landed is not sent twice (#3108).
+  defp deliver_wake(state, wake) do
+    runtime = self()
+    id = wake.message_id
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
@@ -2748,15 +2809,22 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
       },
       instance: state.last_ids && Entities.instance(state.last_ids),
-      origin_run_ids: origin_run_ids,
-      on_dropped: fn -> send(runtime, :wake_refused) end
+      message_id: id,
+      origin_run_ids: Map.get(wake, :origin_run_ids, [wake[:origin_run_id]]),
+      on_dropped: fn -> send(runtime, {:wake_refused, id}) end
     )
-
-    %{
-      state
-      | wake: %{open: not result?(message), buffer: [message], origin_run_id: origin_run_id}
-    }
   end
+
+  # A restored wake waiting for its run goes on as it would have: one the thread had
+  # refused waits for the turn that runs to end (`end_turn/4`), or is refused again
+  # now, between turns; any other is delivered again (`deliver_wake/2`), as a fresh wake
+  # is, so its run still shows what Claude did by itself.
+  defp owned_wake(%{wake: %{buffer: [_ | _], refused: true} = wake, turn: nil}),
+    do: send(self(), {:wake_refused, wake.message_id})
+
+  defp owned_wake(%{wake: %{buffer: [_ | _], refused: true}}), do: :ok
+  defp owned_wake(%{wake: %{buffer: [_ | _]} = wake} = state), do: deliver_wake(state, wake)
+  defp owned_wake(_state), do: :ok
 
   # The runs whose work a wake answers, oldest first: every held notice's (several
   # flows' tasks may end into one wake), else the next unanswered task's, else the one
@@ -5187,7 +5255,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # Only a wake waiting for its own run outlives the turn; one the thread refused it
     # meanwhile goes on as between turns next, before anything sees the run end.
     wake = if match?(%{buffer: [_ | _]}, state.wake), do: state.wake
-    if match?(%{refused: true}, wake), do: send(self(), :wake_refused)
+    if match?(%{refused: true}, wake), do: send(self(), {:wake_refused, wake.message_id})
     finish(state, status, failure)
     %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}, wake: wake}
   end
