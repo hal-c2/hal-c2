@@ -80,12 +80,15 @@ defmodule HalC2.ClaudeUnstartedTest do
     session = claude_session(context)
     release_claude(context)
 
-    # Every resume ends before `initialize`; a new session ends on its first message.
+    # Every resume ends before `initialize`, Claude finding no such conversation; a new
+    # session ends on its first message.
     claude = Path.join(dir, "claude-no-resume")
 
     File.write!(claude, """
     #!/bin/sh
-    for arg in "$@"; do [ "$arg" = --resume ] && exit 1; done
+    for arg in "$@"; do
+      [ "$arg" = --resume ] && { echo "No conversation found with session ID: x" >&2; exit 1; }
+    done
     FAKE_CLAUDE_EXIT_ON_PROMPT=1 exec #{Enum.map_join(command, " ", &"'#{&1}'")} "$@"
     """)
 
@@ -106,6 +109,44 @@ defmodule HalC2.ClaudeUnstartedTest do
 
     assert resume_of(context) == session
     assert resume_at_of(context) == head
+  end
+
+  # A resume Claude ends before `initialize` for another reason than the session being
+  # gone never reached the conversation: the turn fails, and the next one resumes the
+  # same session at the same message rather than a new one handed the thread
+  # (Upstream #34762).
+  test "a resume Claude rejects before the prompt keeps the session and its head", %{
+    context: context,
+    command: command
+  } do
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.post_message(context, @thread, "second question")
+    World.await_latest_run(context, @thread, "completed")
+    context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    head = await_head(context)
+    session = claude_session(context)
+    release_claude(context)
+
+    World.put_os_env("FAKE_CLAUDE_RESUME_FAILS", "API Error: 529 Overloaded")
+    World.post_message(context, @thread, "try once")
+    World.await_latest_run(context, @thread, "failed")
+    World.put_os_env("FAKE_CLAUDE_RESUME_FAILS", nil)
+
+    [failed] = Enum.filter(World.runs(context, @thread), &(&1["status"] == "failed"))
+    assert failed["failure"] =~ "API Error: 529 Overloaded"
+    assert resume_of(context) == session
+    thread = claude_thread(context)
+    assert get_in(thread, ["nativeThreadRef", "nativeId"]) == session
+    assert get_in(thread, ["nativeConversationHeadRef", "nativeId"]) == head
+    assert thread["unconfirmedRunId"] == nil
+
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+
+    assert resume_of(context) == session
+    assert resume_at_of(context) == head
+    assert claude_session(context) == session
   end
 
   defp claude_thread(context) do
