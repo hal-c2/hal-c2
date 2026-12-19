@@ -7583,6 +7583,52 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- a resume Claude rejects before the prompt (Upstream #34762) ----------------------------
+
+  @resume_refused "API Error: 529 Overloaded"
+
+  # A thread whose Claude answered, and whose process has been let go, so the next turn
+  # starts Claude again resuming the recorded session.
+  step "a Claude thread has an existing Claude session", context do
+    context = World.fake_providers(context)
+    context = World.launch_on(context, @thread, "claudeAgent", "first question")
+    World.await_runs(context, @thread, ["completed"])
+    release_claude(context)
+    session = claude_session(context)
+    assert is_binary(session)
+    Map.put(context, :claude_session, session)
+  end
+
+  # Claude ends at startup with a reason of its own, not that the session is gone.
+  step "resuming that session fails before the prompt reaches Claude", context do
+    World.put_os_env("FAKE_CLAUDE_RESUME_FAILS", @resume_refused)
+    context = World.post_message(context, @thread, "try once")
+    World.await_latest_run(context, @thread, "failed")
+    World.put_os_env("FAKE_CLAUDE_RESUME_FAILS", nil)
+    context
+  end
+
+  step "the turn fails without clearing the thread's Claude session", context do
+    assert turn_failure(context) =~ @resume_refused
+    argv = last_argv(context)
+    assert flag_value(argv, "--resume") == context.claude_session, inspect(argv)
+    assert claude_session(context) == context.claude_session
+    context
+  end
+
+  step "retrying resumes the native Claude session instead of replacing it with a summary",
+       context do
+    context = World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+    argv = last_argv(context)
+    assert flag_value(argv, "--resume") == context.claude_session, inspect(argv)
+    assert claude_session(context) == context.claude_session
+    prompt = last_prompt(context)
+    refute prompt =~ "first question", prompt
+    assert String.ends_with?(prompt, "where are we"), prompt
+    context
+  end
+
   step "Claude resumes its original session", context do
     argv = last_argv(context)
     assert flag_value(argv, "--resume") == context.claude_session, inspect(argv)

@@ -588,7 +588,6 @@ defmodule HalC2.Steps.Settings.SecretProviders do
 
   # The idle session server holds the marks of sessions to stop once their turn ends.
   step "the Claude thread is in the middle of a turn", context do
-    Mc.ensure(HalC2.Orchestration.IdleSessions)
     context = World.post_message(context, "Claude work", "wait for it")
     run = World.await_running(context, "Claude work")
     Map.put(context, :mid_turn, run["id"])
@@ -636,7 +635,6 @@ defmodule HalC2.Steps.Settings.SecretProviders do
   # would hold the queue behind it for the user instead.
   step "the Claude thread is in the middle of a turn with another message queued behind it",
        context do
-    Mc.ensure(HalC2.Orchestration.IdleSessions)
     context = World.post_message(context, "Claude work", "hold the turn")
     run = World.await_running(context, "Claude work")
 

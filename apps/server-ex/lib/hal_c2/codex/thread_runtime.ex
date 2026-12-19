@@ -1008,7 +1008,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   def handle_info({:retry_deadline, token}, state) do
     case retry_deadline(state, token) do
       {:stop, state} ->
-        {:reply, _, state} = handle_call(:interrupt, nil, state)
+        {:reply, _, state} = handle_call(:interrupt, nil, usage_limited_retry(state))
         {:noreply, state}
 
       state ->
@@ -3269,8 +3269,23 @@ defmodule HalC2.Codex.ThreadRuntime do
       ]
     end)
 
-    retrying(state, native)
+    # Whether the latest attempt was refused with 429 Too Many Requests
+    # (`usage_limited_retry/1`).
+    %{state | turn: Map.put(state.turn, :retry_429, http_429?(error))}
+    |> retrying(native)
   end
+
+  # Codex retrying on 429 Too Many Requests until the retry's deadline is out of usage,
+  # as Codex giving up after repeated 429s is (`usage_limit_error?/1`): the turn fails
+  # as a usage limit, with the reset when Codex has reported one (upstream #33130).
+  # Other retries, and other providers', fail as the provider error they were.
+  defp usage_limited_retry(%{turn: %{retry_429: true, retry_failure: failure} = turn} = state) do
+    reset = usage_limit_reset(Map.get(state, :rate_limits), DateTime.utc_now())
+    failure = Map.merge(failure, %{"class" => "usage_limit", "resetAt" => reset})
+    %{state | turn: %{turn | retry_failure: failure}}
+  end
+
+  defp usage_limited_retry(state), do: state
 
   # A turn an earlier stop left running (`state.leftover`) is stopped before the
   # next one starts, so Codex never runs two turns of the thread at once. Codex's

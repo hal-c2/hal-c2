@@ -1906,16 +1906,22 @@ defmodule HalC2.Orchestration do
   Releases the thread's session `release_instances/2` found mid-turn, now that the turn
   ended, so its next turn starts the provider with what settings hold. A session that
   stopped since (none of its runtimes is left) needs nothing; one that took another
-  turn first stays marked for that turn's end.
+  turn first stays marked for that turn's end. A turn that starts before this runs
+  releases it itself (`leave_marked/2`).
   """
-  def release_marked(thread_id) do
-    with {pids, reason} <- IdleSessions.take_mark(thread_id),
-         [_ | _] = live <- Enum.filter(pids, &Process.alive?/1),
-         :busy <- release_session(thread_id, reason) do
-      _ = IdleSessions.mark(thread_id, live, reason)
-      :busy
-    else
-      _ -> :ok
+  def release_marked(thread_id), do: release_mark(thread_id, &release_session/2)
+
+  # The mark stays until its session stopped: taken off first, a turn starting while
+  # the release ran would find no mark and go on in the old session.
+  defp release_mark(thread_id, release) do
+    case IdleSessions.marked(thread_id) do
+      nil ->
+        :ok
+
+      {_, _, pids, reason} = mark ->
+        if Enum.any?(pids, &Process.alive?/1) and release.(thread_id, reason) == :busy,
+          do: :busy,
+          else: IdleSessions.unmark(mark)
     end
   end
 
@@ -2464,6 +2470,7 @@ defmodule HalC2.Orchestration do
     }
 
   defp start_turn_now(thread_id, turn) do
+    leave_marked(thread_id, turn)
     turn = refresh_provider_thread(thread_id, turn)
     # What plugins add to a new conversation, or what the one it resumes was given.
     turn = HalC2.Orchestration.RunShape.apply(thread_id, turn)
@@ -2606,6 +2613,18 @@ defmodule HalC2.Orchestration do
   end
 
   defp leave_conversation(_thread_id, _turn), do: :ok
+
+  # A session whose secrets changed during its last turn (`release_instances/2`) stops
+  # before this turn can start in it, should the turn come before that turn's end
+  # released it (`release_marked/1`, run off the finishing runtime): a message sent
+  # straight to the thread, a queued one sent now, a delegated result. A provider's wake
+  # is that session's own turn, already under way in it; its end releases the session.
+  # Only its runtimes stop: the run taking the thread readied its session record as it
+  # was accepted (`new_run/5`). A thread with no mark costs one ETS lookup.
+  defp leave_marked(_thread_id, %{wake: true}), do: :ok
+
+  defp leave_marked(thread_id, _turn),
+    do: _ = release_mark(thread_id, fn thread_id, _reason -> stop_session(thread_id) end)
 
   # A run on another provider leaves the one the thread ran on: its idle runtime stops,
   # unless work it started still runs in the background, which it is left to finish.

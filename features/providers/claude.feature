@@ -3162,8 +3162,9 @@ Feature: Claude
     Then the wake turn runs normally instead of being dropped
 
   # Upstream #34762: a resume attempt that failed before Claude accepted the prompt cleared the
-  # thread's native session id and fell back to a context-handoff summary.
-  @backlog @priority-high
+  # thread's native session id and fell back to a context-handoff summary. Only Claude saying
+  # the conversation or its message is gone still starts a new one handed the thread.
+  @priority-high
   Scenario: A Claude resume rejected before the prompt keeps the native session
     Given a Claude thread has an existing Claude session
     When resuming that session fails before the prompt reaches Claude
