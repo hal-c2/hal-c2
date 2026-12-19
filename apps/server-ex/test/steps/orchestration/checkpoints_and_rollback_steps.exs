@@ -2303,6 +2303,49 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- files marked skip-worktree ---------------------------------------------------------
+
+  # `flagged.txt` is committed and marked skip-worktree in the user's index; the
+  # next run's checkpoint holds it as committed, then the user changes it and
+  # another run completes.
+  step "a tracked file marked skip-worktree changed after a checkpoint", context do
+    cwd = cwd(context, "t1")
+    File.write!(Path.join(cwd, "flagged.txt"), "baseline\n")
+    World.git!(cwd, ~w(add flagged.txt))
+    World.git!(cwd, ~w(commit -q -m flagged))
+    World.git!(cwd, ~w(update-index --skip-worktree flagged.txt))
+    ordinal = length(World.runs(context, "t1")) + 1
+    context = complete_through(context, "t1", ordinal)
+    File.write!(Path.join(cwd, "flagged.txt"), "later\n")
+    context = complete_through(context, "t1", ordinal + 1)
+    Map.put(context, :flagged_checkpoint, ordinal)
+  end
+
+  step "the user restores the checkpoint's files", context do
+    rewind(context, "t1", context.flagged_checkpoint, %{"restoreFiles" => true})
+  end
+
+  step "the file on disk matches the checkpoint", context do
+    assert {:ok, _} = context.reply
+    cwd = cwd(context, "t1")
+    ref = checkpoint(context, "t1", context.flagged_checkpoint)["ref"]
+    assert git(cwd, ["show", "#{ref}:flagged.txt"]) == "baseline\n"
+    assert File.read!(Path.join(cwd, "flagged.txt")) == "baseline\n"
+    context
+  end
+
+  step "the user's index still marks that file skip-worktree", context do
+    assert git(cwd(context, "t1"), ~w(ls-files -v flagged.txt)) == "S flagged.txt\n"
+    context
+  end
+
+  step "the files of {string} are still left out of the worktree", %{args: [folder]} = context do
+    cwd = cwd(context, "t1")
+    refute File.exists?(Path.join(cwd, folder))
+    assert git(cwd, ["ls-files", "-v", "#{folder}/guide.md"]) == "S #{folder}/guide.md\n"
+    context
+  end
+
   # --- a restore stopped part way ---------------------------------------------------------
 
   # The rewind's restore is held at its clean, after git has put the checkpoint's

@@ -333,6 +333,54 @@ defmodule HalC2.CheckpointTest do
     assert git!(dir, ~w(ls-files -v)) =~ "S c.txt"
   end
 
+  # Upstream #36308: `git restore` skips skip-worktree entries, so a revert left a
+  # file the user had flagged as the undone run wrote it.
+  test "restoring writes back a file marked skip-worktree and keeps its flag", %{dir: dir} do
+    File.write!(Path.join(dir, "flagged.txt"), "baseline\n")
+    git!(dir, ~w(add flagged.txt))
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m flagged))
+    git!(dir, ~w(update-index --skip-worktree flagged.txt))
+    :ok = Checkpoint.capture(dir, "refs/hal-c2/test/flagged")
+    File.write!(Path.join(dir, "flagged.txt"), "later\n")
+
+    assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/flagged")
+
+    assert File.read!(Path.join(dir, "flagged.txt")) == "baseline\n"
+    assert git!(dir, ~w(ls-files -v flagged.txt)) == "S flagged.txt\n"
+  end
+
+  # Git drops a present file's skip-worktree bit as it reads a sparse checkout's
+  # index unless `sparse.expectFilesOutsideOfPatterns` is set; the bits read here
+  # are the ones the user's index file holds.
+  @raw_bits ~w(-c sparse.expectFilesOutsideOfPatterns=true ls-files -v)
+
+  for {mode, rules} <- [cone: ~w(--cone src), "non-cone": ~w(--no-cone /* !/docs/)],
+      expect <- [false, true] do
+    test "a #{mode} sparse checkout's restore writes back flagged files and leaves its folders out " <>
+           "(expectFilesOutsideOfPatterns=#{expect})",
+         %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "src"))
+      File.mkdir_p!(Path.join(dir, "docs"))
+      File.write!(Path.join(dir, "src/a.ts"), "a\n")
+      File.write!(Path.join(dir, "docs/guide.md"), "guide\n")
+      git!(dir, ~w(add src docs))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m sparse))
+      git!(dir, ["sparse-checkout", "set" | unquote(rules)])
+      git!(dir, ~w(config sparse.expectFilesOutsideOfPatterns #{unquote(expect)}))
+      refute File.exists?(Path.join(dir, "docs"))
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/sparse")
+      # Flagged after the capture: a non-cone capture cannot reuse an index with one.
+      git!(dir, ~w(update-index --skip-worktree src/a.ts))
+      File.write!(Path.join(dir, "src/a.ts"), "later\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/sparse")
+
+      assert File.read!(Path.join(dir, "src/a.ts")) == "a\n"
+      refute File.exists?(Path.join(dir, "docs"))
+      assert git!(dir, @raw_bits ++ ~w(src/a.ts docs/guide.md)) == "S docs/guide.md\nS src/a.ts\n"
+    end
+  end
+
   test "a workspace folder its repository ignores gets missing checkpoints", %{dir: dir} do
     File.write!(Path.join(dir, ".gitignore"), "sub/\n")
     git!(dir, ~w(add .gitignore))

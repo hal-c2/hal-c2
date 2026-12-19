@@ -13,6 +13,8 @@ defmodule HalC2.CheckpointPropTest do
   alias HalC2.Checkpoint
 
   @paths ["a.txt", "b.txt", "src/c.txt", "src/d.txt", "docs/e.md"]
+  # The paths a cone sparse checkout of `src` keeps.
+  @inside @paths -- ["docs/e.md"]
   @readme {"README.md", "readme\n"}
 
   # Every case is a few git processes (a fraction of a second, more on a busy machine),
@@ -48,6 +50,55 @@ defmodule HalC2.CheckpointPropTest do
     numtests: HalC2.Prop.numtests(25) do
     forall [first, second] <- [snapshot(), snapshot()] do
       nested_round_trip(first, second)
+    end
+  end
+
+  # The same law with files the user marked skip-worktree (`git update-index
+  # --skip-worktree`), in a plain checkout or a cone sparse one that leaves out
+  # `docs/`: the flagged files come back as captured, the folder the sparse
+  # checkout leaves out stays out, and the user's index keeps every flag.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "restoring a checkpoint puts back files marked skip-worktree",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, flagged, sparse] <-
+             [snapshot(), snapshot(), flagged(), boolean()] do
+      skip_worktree_round_trip(first, second, flagged, sparse)
+    end
+  end
+
+  defp flagged,
+    do: let(flags <- vector(4, boolean()), do: for({p, true} <- Enum.zip(@inside, flags), do: p))
+
+  defp skip_worktree_round_trip(first, second, flagged, sparse) do
+    dir = scratch_dir()
+    {first, second} = if sparse, do: {inside(first), inside(second)}, else: {first, second}
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, Map.new(@paths ++ ["README.md"], &{&1, "base\n"}))
+      git!(dir, ~w(add -A))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      if sparse, do: git!(dir, ~w(sparse-checkout set --cone src))
+      for path <- flagged, do: git!(dir, ["update-index", "--skip-worktree", path])
+      # The bits the user's index file holds: a sparse checkout's git hides those
+      # of present files as it reads them.
+      flags = ~w(-c sparse.expectFilesOutsideOfPatterns=true ls-files -v)
+      flags_before = git!(dir, flags)
+
+      write_snapshot(dir, first)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/flag-first")
+      write_snapshot(dir, second)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/flag-second")
+
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/flag-first")
+      first_back = read_snapshot(dir) == first
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/flag-second")
+      second_back = read_snapshot(dir) == second
+
+      first_back and second_back and (not sparse or not File.exists?(Path.join(dir, "docs"))) and
+        git!(dir, flags) == flags_before
+    after
+      File.rm_rf!(dir)
     end
   end
 
@@ -367,6 +418,8 @@ defmodule HalC2.CheckpointPropTest do
       |> Map.put(elem(@readme, 0), elem(@readme, 1))
     end
   end
+
+  defp inside(snapshot), do: Map.delete(snapshot, "docs/e.md")
 
   defp content do
     oneof([exactly(nil), "", "x\n", "one\ntwo\n", "no newline", "ünïcode\n"])

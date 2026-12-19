@@ -322,9 +322,9 @@ defmodule HalC2.Checkpoint do
   end
 
   # The steps of `restore/2` against the private index `env` names. The copy keeps
-  # the user's sparse and skip-worktree flags, so git restores exactly what it
-  # would have against the real index; a repository with no commit or index yet
-  # starts from an empty one.
+  # the user's sparse and skip-worktree flags, so a sparse checkout's exclusions
+  # stay out of the worktree; a repository with no commit or index yet starts
+  # from an empty one.
   defp restore_through(cwd, commit, env, key) do
     opts = [env: env, stop_children: key]
 
@@ -335,22 +335,62 @@ defmodule HalC2.Checkpoint do
              opts
            ),
          # An empty index and checkpoint have nothing for the pathspec to match.
-         {:ok, _} <-
-           if(tracked == "",
-             do: {:ok, ""},
-             else:
-               git(
-                 cwd,
-                 @private_index ++ ~w(restore --source #{commit} --worktree --staged -- .),
-                 opts
-               )
-           ),
+         {:ok, _} <- if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, opts)),
          # Restoring away the last tracked file can remove a nested workspace directory.
          :ok <- File.mkdir_p(cwd),
          :ok <- clean(cwd, opts),
          # Cleaning an emptied workspace can take the folder itself with it.
          :ok <- File.mkdir_p(cwd) do
       :ok
+    end
+  end
+
+  # `git restore` leaves skip-worktree entries alone, but a capture records the
+  # file behind a flag the user set by hand (`git update-index --skip-worktree`),
+  # so putting the checkpoint back writes those too. Outside a sparse checkout
+  # every such flag is manual. In one, the flags on files its rules leave out are
+  # its exclusions and stay out of the worktree; only the flagged files the rules
+  # select are written, as a capture tells them apart (`reuse_index/4`).
+  defp restore_tracked(cwd, commit, opts) do
+    restore = @private_index ++ ~w(restore --source #{commit} --worktree --staged)
+
+    if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
+      with {:ok, _} = done <- git(cwd, restore ++ ~w(-- .), opts) do
+        case manually_skipped(cwd, opts) do
+          [] ->
+            done
+
+          names ->
+            git(
+              cwd,
+              restore ++
+                ~w(--ignore-skip-worktree-bits --pathspec-from-file=- --pathspec-file-nul),
+              [input: Enum.map_join(names, &":(top,literal)#{&1}\0")] ++ opts
+            )
+        end
+      end
+    else
+      git(cwd, restore ++ ~w(--ignore-skip-worktree-bits -- .), opts)
+    end
+  end
+
+  # The skip-worktree files under the workspace that a sparse checkout's rules
+  # select. A git that cannot list or check them keeps the plain restore's answer.
+  defp manually_skipped(cwd, opts) do
+    with {:ok, listing} <-
+           git(cwd, @private_index ++ ~w(ls-files --full-name --sparse -v -z -- .), opts),
+         skipped =
+           for(
+             <<tag, _space, name::binary>> <- String.split(listing, <<0>>, trim: true),
+             tag in [?S, ?s],
+             # A sparse index's folder entry is an exclusion.
+             not String.ends_with?(name, "/"),
+             do: name
+           ),
+         names when is_list(names) <- sparse_selected(cwd, opts, skipped) do
+      names
+    else
+      _ -> []
     end
   end
 
