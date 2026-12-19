@@ -58,6 +58,10 @@ defmodule Cucumber.Discovery do
     steps_patterns = get_patterns(:steps, opts)
     support_patterns = get_patterns(:support, opts)
 
+    # Compile every support and step file together (see `preload/1`), then read
+    # their modules back below.
+    preload([support_patterns, steps_patterns])
+
     # Load support files first (like Ruby cucumber); they define hooks and
     # custom parameter types
     {hook_modules, parameter_type_modules} = load_support_files(support_patterns)
@@ -97,6 +101,71 @@ defmodule Cucumber.Discovery do
     end
   end
 
+  # Support and step files call each other's helper modules, and in the order
+  # `Code.require_file/1` loads them one by one a call into a file not loaded yet is
+  # warned about as "undefined". Compiling them in one parallel batch lets the
+  # compiler wait for the module and check the call once all are defined. Support files
+  # come first in the batch: step files use them while compiling. `loaded_modules/1`
+  # then finds each file's modules in the cache filled here.
+  #
+  # Public so a harness can run it first and read the diagnostics (`%{compile_warnings:,
+  # runtime_warnings:}`) of the files it compiled; `discover/1` calls it too, a no-op
+  # for files already compiled.
+  @doc false
+  def preload(pattern_groups) do
+    paths =
+      pattern_groups
+      |> Enum.flat_map(&expand_patterns/1)
+      |> Enum.uniq()
+      |> Enum.map(&Path.expand/1)
+      |> Enum.filter(&is_nil(:persistent_term.get({__MODULE__, :modules, &1}, nil)))
+
+    if paths == [],
+      do: %{compile_warnings: [], runtime_warnings: []},
+      else: compile_batch(paths)
+  end
+
+  defp compile_batch(paths) do
+    {:ok, by_file} = Agent.start_link(fn -> %{} end)
+
+    each_module = fn file, module, _binary ->
+      Agent.update(
+        by_file,
+        &Map.update(&1, Path.expand(file), [module], fn m -> m ++ [module] end)
+      )
+    end
+
+    result =
+      Kernel.ParallelCompiler.require(paths, each_module: each_module, return_diagnostics: true)
+
+    by_file
+    |> Agent.get(& &1)
+    |> Enum.each(fn {file, modules} ->
+      :persistent_term.put({__MODULE__, :modules, file}, modules)
+    end)
+
+    Agent.stop(by_file)
+
+    case result do
+      {:ok, _modules, diagnostics} -> diagnostics
+      {:error, errors, _diagnostics} -> raise compile_error(errors)
+    end
+  end
+
+  # The first error says where it broke, as `Code.require_file/1`'s CompileError did.
+  defp compile_error([%{file: file, position: position, message: message} | rest]) do
+    line = if is_tuple(position), do: elem(position, 0), else: position
+    more = if rest == [], do: "", else: " (and #{length(rest)} more)"
+
+    %CompileError{
+      file: to_string(file),
+      line: line,
+      description: String.trim_trailing(message) <> more
+    }
+  end
+
+  defp compile_error(errors), do: "compile errors: #{inspect(errors, limit: 20)}"
+
   defp load_support_files(patterns) do
     modules =
       patterns
@@ -120,7 +189,7 @@ defmodule Cucumber.Discovery do
   defp loaded_modules(path) do
     cache_key = {__MODULE__, :modules, Path.expand(path)}
 
-    case Code.require_file(path) do
+    case cached_or_require(path, cache_key) do
       nil ->
         # nil with no cache entry means someone other than discovery loaded
         # the file, so its modules are unknowable here. (A concurrent
@@ -142,6 +211,14 @@ defmodule Cucumber.Discovery do
         module_names = Enum.map(modules, fn {module, _} -> module end)
         :persistent_term.put(cache_key, module_names)
         module_names
+    end
+  end
+
+  # A file `preload/1` compiled has its modules in the cache already.
+  defp cached_or_require(path, cache_key) do
+    case :persistent_term.get(cache_key, nil) do
+      nil -> Code.require_file(path)
+      modules -> Enum.map(modules, &{&1, nil})
     end
   end
 

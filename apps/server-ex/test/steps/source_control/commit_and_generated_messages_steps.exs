@@ -1,6 +1,7 @@
 defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
   @moduledoc "Steps for `features/source-control/commit-and-generated-messages.feature`."
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Steps.SourceControl.Shared
@@ -339,7 +340,7 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
        %{args: [path]} = context do
     log = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "textconv"), "calls.log")
     script = Path.join(Path.dirname(log), "shout.sh")
-    File.write!(script, "#!/bin/sh\necho ran >> #{log}\ntr 'a-z' 'A-Z' < \"$1\"\n")
+    File.write!(script, "#!/bin/sh\necho ran >> #{sh(log)}\ntr 'a-z' 'A-Z' < \"$1\"\n")
     File.chmod!(script, 0o755)
 
     World.commit!(

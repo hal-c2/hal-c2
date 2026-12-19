@@ -14,6 +14,10 @@ import {
   type GitPreparePullRequestThreadResult,
   type GitResolvePullRequestResult,
   type PullRequestActionInput,
+  type PullRequestLabelCandidateList,
+  type PullRequestLabelChangeInput,
+  type PullRequestReviewerCandidateList,
+  type PullRequestReviewerRequestInput,
   type PullRequestDetail,
   type PullRequestListEntry,
   type PullRequestListProjectError,
@@ -102,6 +106,14 @@ export interface TuiFeatureClient {
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
   /** Merge, close, mark ready, allow maintainer edits… (`pullRequests.runAction`). */
   readonly runPullRequestAction: (input: PullRequestActionInput) => Promise<void>;
+  /** Who may be asked to review, and who already was (`pullRequests.reviewerCandidates`). */
+  readonly reviewerCandidates: (ref: PullRequestRef) => Promise<PullRequestReviewerCandidateList>;
+  /** Ask for a review, or take the request back (`pullRequests.requestReviewers`). */
+  readonly requestReviewers: (input: PullRequestReviewerRequestInput) => Promise<void>;
+  /** The repository's labels and which this pull request wears (`pullRequests.labelCandidates`). */
+  readonly labelCandidates: (ref: PullRequestRef) => Promise<PullRequestLabelCandidateList>;
+  /** Put labels on, or take them off (`pullRequests.setLabels`). */
+  readonly setLabels: (input: PullRequestLabelChangeInput) => Promise<void>;
   /** Create the repository on a provider and make it the remote (`sourceControl.publishRepository`). */
   readonly publishRepository: (
     input: SourceControlPublishRepositoryInput,
@@ -237,6 +249,16 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
     runPullRequestAction: (input) =>
       runtime.runPromise(request(WS_METHODS.pullRequestsRunAction, input).pipe(Effect.asVoid)),
+    reviewerCandidates: (ref) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsReviewerCandidates, ref)),
+    requestReviewers: (input) =>
+      runtime.runPromise(
+        request(WS_METHODS.pullRequestsRequestReviewers, input).pipe(Effect.asVoid),
+      ),
+    labelCandidates: (ref) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsLabelCandidates, ref)),
+    setLabels: (input) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsSetLabels, input).pipe(Effect.asVoid)),
     publishRepository: (input) =>
       runtime.runPromise(request(WS_METHODS.sourceControlPublishRepository, input)),
     reviewDiff: (cwd, baseRef, ignoreWhitespace) =>

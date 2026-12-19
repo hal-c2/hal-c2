@@ -12,6 +12,7 @@ defmodule HalC2.Test.AcpFixtures do
   """
 
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.StreamState
 
@@ -167,7 +168,12 @@ defmodule HalC2.Test.AcpFixtures do
   # command drops main.ts and runs the fake SDK's agent instead.
   defp cursor_node(dir) do
     path = Path.join(dir, "cursor-node")
-    File.write!(path, "#!/bin/sh\nshift\nexec node #{@fake_cursor} --control #{dir} \"$@\"\n")
+
+    File.write!(
+      path,
+      "#!/bin/sh\nshift\nexec node #{sh(@fake_cursor)} --control #{sh(dir)} \"$@\"\n"
+    )
+
     File.chmod!(path, 0o755)
     System.put_env("HAL_C2_NODE_COMMAND", path)
   end
@@ -193,7 +199,7 @@ defmodule HalC2.Test.AcpFixtures do
 
     File.write!(
       path,
-      "#!/bin/sh\nexec python3 -u #{@fake_agent} --control #{dir(ctx)} --name #{name} --argv0 \"$0\" \"$@\"\n"
+      "#!/bin/sh\nexec python3 -u #{sh(@fake_agent)} --control #{sh(dir(ctx))} --name #{sh(name)} --argv0 \"$0\" \"$@\"\n"
     )
 
     File.chmod!(path, 0o755)

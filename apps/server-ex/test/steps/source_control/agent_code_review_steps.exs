@@ -14,6 +14,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   topic is watched from the start; `await_review/3` waits on it.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, HalC2Plugins.CodeReview}
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
@@ -1295,8 +1298,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     File.write!(ssh, """
     #!/bin/sh
-    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
-    while [ -d '#{dir}' ]; do sleep 0.05; done
+    echo $$ > #{sh(dir)}'/held.tmp' && mv #{sh(dir)}'/held.tmp' #{sh(dir)}'/held'
+    while [ -d #{sh(dir)} ]; do sleep 0.05; done
     """)
 
     File.chmod!(ssh, 0o755)
@@ -1312,9 +1315,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     File.write!(ssh, """
     #!/bin/sh
-    mkdir '#{dir}/first' 2>/dev/null || exec '#{System.fetch_env!("GIT_SSH_COMMAND")}' "$@"
-    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
-    while [ -d '#{dir}' ]; do sleep 0.05; done
+    mkdir #{sh(dir)}'/first' 2>/dev/null || exec #{sh(System.fetch_env!("GIT_SSH_COMMAND"))} "$@"
+    echo $$ > #{sh(dir)}'/held.tmp' && mv #{sh(dir)}'/held.tmp' #{sh(dir)}'/held'
+    while [ -d #{sh(dir)} ]; do sleep 0.05; done
     """)
 
     File.chmod!(ssh, 0o755)

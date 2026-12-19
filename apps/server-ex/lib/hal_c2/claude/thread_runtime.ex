@@ -715,7 +715,8 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     # The compaction Claude is at gives way to the user's steer, and ends stopped
-    # whenever Claude reports it, also after the part the steer cut short.
+    # whenever Claude reports it, also after the part the steer cut short. One that
+    # waits for the next tool boundary cuts it once Claude takes it in (`command_lifecycle`).
     state =
       if urgent and state.turn[:compacting],
         do: put_in(state.turn[:compaction_cut], true),
@@ -2562,8 +2563,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     %{state | wake: %{wake | open: open, buffer: [message | buffer]}}
   end
 
-  defp receive_message(message, %{turn: nil, wake: %{buffer: nil}} = state) do
-    state = message(message, state)
+  # The rest of a wake the thread would not run (`:wake_refused`) is still that wake's,
+  # as what it held was (`replay/3`), until its result ends it.
+  defp receive_message(message, %{turn: nil, wake: %{buffer: nil} = wake} = state) do
+    state = replay(state, wake, [message])
     if result?(message), do: %{state | wake: nil}, else: state
   end
 
@@ -2695,7 +2698,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Off this process, since starting the run calls back into it.
   defp wake(state, message) do
     runtime = self()
-    {origin_run_id, state} = resolve_wake_origin(state)
+    {origin_run_ids, state} = resolve_wake_origins(state)
+    origin_run_id = List.first(origin_run_ids)
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
@@ -2712,7 +2716,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
       },
       instance: state.last_ids && Entities.instance(state.last_ids),
-      origin_run_id: origin_run_id,
+      origin_run_ids: origin_run_ids,
       on_dropped: fn -> send(runtime, :wake_refused) end
     )
 
@@ -2722,18 +2726,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
-  defp resolve_wake_origin(state) do
-    case notice_origin(state) do
-      origin when is_binary(origin) ->
-        {origin, state}
+  # The runs whose work a wake answers, oldest first: every held notice's (several
+  # flows' tasks may end into one wake), else the next unanswered task's, else the one
+  # run all background work came from, else the last run. Work the wake starts goes to
+  # the first (`work_origin_run_id/1`).
+  defp resolve_wake_origins(state) do
+    case notice_origins(state) do
+      [_ | _] = origins ->
+        {origins, state}
 
-      nil ->
+      [] ->
         case Map.get(state, :wake_origins, []) do
           [origin | rest] when is_binary(origin) ->
-            {origin, Map.put(state, :wake_origins, rest)}
+            {[origin], Map.put(state, :wake_origins, rest)}
 
           _ ->
-            {active_work_origin(state) || fallback_origin_run_id(state), state}
+            {List.wrap(active_work_origin(state) || fallback_origin_run_id(state)), state}
         end
     end
   end
@@ -2753,13 +2761,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp notice_origin(state) do
+  defp notice_origins(state) do
     state.notices
     |> Enum.reverse()
-    |> Enum.find_value(fn notice ->
+    |> Enum.map(fn notice ->
       tool = state.tasks[notice["task_id"]] || notice["tool_use_id"]
       work_origin(state.work[tool])
     end)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
   defp work_origin(%{origin_run_id: run_id}) when is_binary(run_id), do: run_id
@@ -2884,6 +2894,16 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ ->
         state
     end
+  end
+
+  # Claude took in a steer that waited for its next tool boundary: the compaction it is
+  # at gives way to it, as to the user's (#2966).
+  defp claude_message(
+         %{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "started"},
+         %{turn: %{compacting: native, prompt: %{steers: steers}}} = state
+       )
+       when is_binary(native) do
+    if uuid in steers, do: put_in(state.turn[:compaction_cut], true), else: state
   end
 
   defp claude_message(%{"type" => "command_lifecycle"}, state), do: state
@@ -5290,6 +5310,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp end_work(state, tool, status, result, opts \\ []) do
     case state.work[tool] do
       %{sub: %{} = sub} ->
+        sub = if stopped?(state, status), do: cut_short(sub), else: sub
         NativeSubagent.finish(sub, status, result, opts)
 
       %{item: %{id: item_id, node: node_id}} ->
@@ -5306,6 +5327,23 @@ defmodule HalC2.Claude.ThreadRuntime do
       | work: Map.delete(state.work, tool),
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
+  end
+
+  # A subagent was stopped when it ends cancelled or interrupted, or ends in any way while
+  # the user stops its turn: an unmarked error from its own call after a Stop fails the
+  # subagent, but the Stop still cut its tools short (Upstream #29801).
+  defp stopped?(state, status),
+    do: status in ["cancelled", "interrupted"] or (state.turn != nil and state.interrupted)
+
+  # The tool calls a stopped subagent has open were cut short: they end interrupted, as
+  # the turn's own do, not as the subagent itself ended.
+  defp cut_short(sub) do
+    sub
+    |> Map.get(:tools, %{})
+    |> Enum.reduce(sub, fn {tool_id, kind}, sub ->
+      NativeSubagent.item(sub, tool_id, @item_types[kind], "interrupted", %{})
+    end)
+    |> Map.put(:tools, %{})
   end
 
   # Where Claude compacts on its own, for the meter: 33,000 tokens before an

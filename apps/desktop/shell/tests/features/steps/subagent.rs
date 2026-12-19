@@ -853,4 +853,124 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+    // Several subagents waiting at once: each has its own request, and
+    // answering one answers only it.
+    steps.step(
+        "five subagents each wait for approval in the parent thread",
+        |world, _, _| {
+            start_working_turn(world)?;
+            for n in 1..=5 {
+                let task = format!("task-{n}");
+                let request = format!("request-subagent-{n}");
+                let (thread, run) = {
+                    let fake = world.mc.part::<FakeStreams>();
+                    (fake.thread.clone(), fake.run.clone())
+                };
+                let title = format!("Subagent {n}");
+                set(
+                    world,
+                    "subagent",
+                    &task,
+                    json!({"id": task, "threadId": thread, "runId": run,
+                           "childThreadId": format!("thread-child-{n}"), "title": title,
+                           "prompt": "work", "model": "gpt-5.5", "status": "running",
+                           "startedAt": iso(now()), "updatedAt": iso(now())}),
+                )?;
+                add_item(
+                    world,
+                    "subagent",
+                    json!({"id": format!("turn-item:subagent:{task}"), "subagentId": task,
+                           "origin": "app_owned", "childThreadId": format!("thread-child-{n}"),
+                           "title": title, "prompt": "work", "result": null,
+                           "status": "running"}),
+                )?;
+                set(
+                    world,
+                    "runtime-request",
+                    &request,
+                    json!({"id": request, "status": "pending", "kind": "command",
+                           "responseCapability": {"type": "live"}}),
+                )?;
+                add_item(
+                    world,
+                    "approval_request",
+                    json!({"requestId": request, "status": "waiting", "requestKind": "command",
+                           "prompt": format!("npm test {n}")}),
+                )?;
+            }
+            world.wait_for_with(
+                |w| approvals(w).len() == 5,
+                |w| format!("five approvals; the turn is {}", show(&w.state("turn"))),
+            )
+        },
+    );
+    steps.step("the user declines the fifth", |world, _, _| {
+        let listed = approvals(world);
+        let fifth = listed
+            .iter()
+            .find(|a| a["detail"] == "npm test 5")
+            .map_or(Value::Null, |a| a["requestId"].clone());
+        expect!(
+            fifth == "request-subagent-5",
+            "the fifth approval is not listed on its own: {}",
+            show(&Value::Array(listed))
+        );
+        world.dispatch(
+            "composer.approval.respond",
+            json!({"requestId": fifth, "decision": "decline"}),
+        )?;
+        world.sync()
+    });
+    steps.step("only the fifth subagent goes on", |world, _, _| {
+        world.sync()?;
+        let answers: Vec<Value> = world
+            .mc
+            .commands
+            .iter()
+            .filter(|c| text(&c["type"]) == "runtime-request.respond")
+            .cloned()
+            .collect();
+        expect!(
+            answers.len() == 1
+                && answers[0]["requestId"] == "request-subagent-5"
+                && answers[0]["decision"] == "decline",
+            "the MC was told {}",
+            show(&Value::Array(answers))
+        );
+        // What the MC makes of it: the one request is resolved.
+        set(
+            world,
+            "runtime-request",
+            "request-subagent-5",
+            json!({"status": "resolved", "decision": "decline"}),
+        )?;
+        world.wait_for_with(
+            |w| approvals(w).len() == 4,
+            |w| format!("four approvals; the turn is {}", show(&w.state("turn"))),
+        )
+    });
+    steps.step(
+        "the other four approvals are still listed",
+        |world, _, _| {
+            let mut ids: Vec<String> = approvals(world)
+                .iter()
+                .map(|a| text(&a["requestId"]))
+                .collect();
+            ids.sort();
+            let wanted: Vec<String> = (1..=4).map(|n| format!("request-subagent-{n}")).collect();
+            expect!(
+                ids == wanted,
+                "the approvals are {ids:?}; the turn is {}",
+                show(&world.state("turn"))
+            );
+            for a in approvals(world) {
+                expect!(
+                    a["canRespond"] == json!(true) && a["responding"] != json!(true),
+                    "an approval is {}",
+                    show(&a)
+                );
+            }
+            Ok(())
+        },
+    );
 }

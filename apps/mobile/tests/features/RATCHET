@@ -1038,6 +1038,7 @@ timeline/plans-and-subagents.feature: A subagent's title is shown without its pr
 timeline/plans-and-subagents.feature: A thread's subagents are listed for the latest turn only
 timeline/plans-and-subagents.feature: A wake-up a thread stored as a user message is not from another agent either
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
+timeline/plans-and-subagents.feature: Answering one of several subagents' approvals leaves the others waiting
 timeline/plans-and-subagents.feature: Background work does not bring back other calls that never ended
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is compacted, Context compacted]

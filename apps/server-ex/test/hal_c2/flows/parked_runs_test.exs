@@ -267,6 +267,8 @@ defmodule HalC2.Flows.ParkedRunsTest do
         end)
 
       assert Map.keys(second_wave["nodes"][each]["itemThreads"]) |> Enum.sort() == ["1", "3"]
+      # Item 3's thread is on the node before its launch (so a take-over that kills the
+      # run mid-launch still stops its turn), so this waits for the park that follows it.
       hibernated(pid)
       assert_purgeable([Run, ForEach, AgentRun], pid)
 
@@ -494,19 +496,44 @@ defmodule HalC2.Flows.ParkedRunsTest do
     end
   end
 
+  # Waits until the run's process is parked: hibernated, with nothing left in its mailbox
+  # (so a message sent before the call, like `assert_purgeable/2`'s nudge, was read first).
+  # A trace message only says when to look again, never that it parked: one left over
+  # from an earlier wait, or a park the run left on a thread's stream commit, would
+  # otherwise end the wait while it still runs (#3013).
   defp hibernated(pid) do
     session = :trace.session_create(__MODULE__, self(), [])
     :trace.process(session, pid, true, [:running])
 
-    unless Process.info(pid, :current_function) == {:current_function, {:erlang, :hibernate, 3}} do
-      receive do
-        {:trace, ^pid, :out, {:erlang, :hibernate, 3}} -> :ok
-      after
-        @wait -> flunk("The run did not park: #{inspect(Process.info(pid, :current_stacktrace))}")
-      end
+    try do
+      await_parked(pid)
+    after
+      :trace.session_destroy(session)
+      flush_trace(pid)
     end
+  end
 
-    :trace.session_destroy(session)
+  defp await_parked(pid) do
+    case Process.info(pid, [:current_function, :message_queue_len]) do
+      [current_function: {:erlang, :hibernate, 3}, message_queue_len: 0] ->
+        :ok
+
+      _ ->
+        receive do
+          {:trace, ^pid, :out, _} -> await_parked(pid)
+        after
+          @wait ->
+            flunk("The run did not park: #{inspect(Process.info(pid, :current_stacktrace))}")
+        end
+    end
+  end
+
+  defp flush_trace(pid) do
+    receive do
+      {:trace, ^pid, _, _} -> flush_trace(pid)
+    after
+      0 -> :ok
+    end
   end
 
   # Reloads every given module twice in a row, waking the parked process with a

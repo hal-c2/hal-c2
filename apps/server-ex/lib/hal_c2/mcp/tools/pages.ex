@@ -84,7 +84,7 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   def run("hal_c2_page_open_file", %{"relativePath" => path} = args, caller) do
     with {:ok, %{"spaceId" => s, "page" => page} = opened} <-
-           Space.open_file(project(args, caller), path) do
+           Space.open_file(project(args, caller), path, author(caller)) do
       touched(caller, s, page["id"])
       {:ok, opened}
     end
@@ -125,7 +125,32 @@ defmodule HalC2.Mcp.Tools.Pages do
     end
   end
 
-  defp author(caller), do: Space.agent(caller.thread_id, active_run_id(caller))
+  defp author(caller), do: Space.agent(caller.thread_id, bounded_active_run_id(caller))
+
+  # The run a write is for reads the caller's thread (and its ancestors'); one that
+  # stalls must not hold the write, so past `:page_author_timeout` (ms) it is the run
+  # the caller's row names, as when the thread's stream has none.
+  defp bounded_active_run_id(caller) do
+    row_run_id = get_in(caller, [:row, "activeRunId"])
+
+    task =
+      Task.async(fn ->
+        try do
+          active_run_id(caller)
+        catch
+          _kind, _reason -> row_run_id
+        end
+      end)
+
+    case Task.yield(task, Application.get_env(:hal_c2, :page_author_timeout, 1_000)) do
+      {:ok, run_id} ->
+        run_id
+
+      _late ->
+        Task.shutdown(task, :brutal_kill)
+        row_run_id
+    end
+  end
 
   defp active_run_id(%{thread_id: thread_id} = caller) when is_binary(thread_id) do
     subagent_origin_run_id(thread_id, caller) ||

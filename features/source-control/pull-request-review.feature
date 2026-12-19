@@ -2895,7 +2895,7 @@ Feature: Reviewing a pull request
     Then the waiting workflows are listed as action-required
     And the pull request is not reported as passing
 
-  @backlog @mc
+  @mc
   Scenario: A pipeline waiting on a person is neutral, not a failure
     Given the pipeline of a GitLab merge request is waiting for someone to start a manual job
     When the user reads its checks
@@ -2936,7 +2936,7 @@ Feature: Reviewing a pull request
 
   # Upstream #28728: a GitLab pipeline was one "Pipeline" check, so a failure could not say which job
   # broke; each job is now its own check.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Each job of a GitLab pipeline is its own check
     Given a GitLab merge request's pipeline has the stage "test" with the jobs "unit" and "lint"
     And "unit" failed
@@ -2945,7 +2945,7 @@ Feature: Reviewing a pull request
     And "test / lint" is listed beside it
 
   # Upstream #28728: a job allowed to fail is neutral, and a retried job counts by its latest run.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: How a GitLab job is listed as a check
     Given a GitLab merge request's pipeline has a job that <job>
     When the user reads its checks
@@ -2958,7 +2958,7 @@ Feature: Reviewing a pull request
       | waits to be run by hand                | the job is neutral                      |
 
   # Upstream #28728: what GitLab does not return whole stays one check.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A GitLab pipeline whose jobs cannot all be read keeps a coarser check
     Given a GitLab merge request's pipeline where <case>
     When the user reads its checks
@@ -2970,7 +2970,7 @@ Feature: Reviewing a pull request
       | its stages cannot be read                  | the pipeline is one check named "Pipeline"      |
 
   # Upstream #28728: a trigger job is listed once, by its child pipeline, not again as a stage job.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab trigger job whose child failed is listed once
     Given a GitLab merge request's pipeline has the trigger job "deploy / child-pipeline" whose child pipeline failed
     When the user reads its checks
@@ -2978,6 +2978,7 @@ Feature: Reviewing a pull request
 
   # Upstream #24392: opening a GitLab merge request read it twice, for its detail and again for
   # its checks, spending the shared GitLab request budget.
+  # Left for the MC: it serves no GitLab merge request detail yet, only its checks.
   @backlog @mc @priority-low
   Scenario: Opening a GitLab merge request reads it once for its detail and its checks
     Given a GitLab merge request was not read in the last minute
@@ -2986,8 +2987,9 @@ Feature: Reviewing a pull request
     And a change the user makes to it, or a refresh, reads it afresh
 
   # Upstream #24688: a trigger job passes once it starts its child pipeline, so a failed child
-  # read as "All checks passed".
-  @backlog @mc @priority-low
+  # read as "All checks passed". Where the stages cannot be read, the pipeline stays one check and
+  # each trigger job is listed beside it by its child pipeline.
+  @mc @priority-low
   Scenario Outline: A GitLab child pipeline is its own check
     Given the pipeline of a GitLab merge request has a trigger job "deploy" that started a child pipeline
     And the child pipeline failed, and the trigger job <allowed> to fail
@@ -2999,8 +3001,14 @@ Feature: Reviewing a pull request
       | is not     | a failure |
       | is allowed | neutral   |
 
+  @mc @priority-low
+  Scenario: A GitLab trigger job without a name is not listed
+    Given the pipeline of a GitLab merge request has a trigger job without a name that started a child pipeline
+    When the user reads its checks
+    Then "Pipeline" is the only check listed
+
   # Upstream #25195: a pipeline waiting on a delayed job read as neutral, as if it had finished.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A GitLab pipeline state is read as a check state
     Given the pipeline of a GitLab merge request is "<state>"
     When the user reads its checks
@@ -3021,7 +3029,7 @@ Feature: Reviewing a pull request
       | state     | result    |
       | canceling | cancelled |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A GitLab merge request without a pipeline has no checks
     Given a GitLab merge request that never ran a pipeline
     When the user reads its checks

@@ -27,6 +27,18 @@ function activity(partial: Partial<OrchestrationThreadActivity>): OrchestrationT
 }
 
 describe("deriveWorkLogEntries", () => {
+  it("Given a declined approval with a reply, then the preview leads with what the user said", () => {
+    const [entry] = deriveWorkLogEntries([
+      activity({
+        tone: "approval",
+        kind: "approval.resolved",
+        summary: "Approval requested",
+        payload: { detail: "npm test", feedback: " run it in a safer manner " },
+      }),
+    ]);
+    expect(workLogPreview(entry!)).toBe("You said: run it in a safer manner · npm test");
+  });
+
   it("Given a command tool activity, then it yields one entry with the command preview", () => {
     const entries = deriveWorkLogEntries([
       activity({

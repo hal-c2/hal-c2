@@ -20,6 +20,13 @@ defmodule HalC2.ClaudeSubagentPropTest do
   is a subagent's (`ThreadRuntime.subagent_tool?/2`, which refuses it `delegate_task`)
   exactly while the subagent that made it runs, never Claude's own.
 
+  A subagent's command left open ends as its result says; once the user presses Stop,
+  a result marked "user-rejected" ends it interrupted. A subagent that ends after the
+  Stop (its own call's result, marked or not, or the turn's end) cuts the commands it
+  still has open short: they end interrupted, whatever the subagent ends as (Upstream
+  #29801). The commands a subagent leaves open when it finishes before any Stop are
+  not promised here (the backlog's "workflow member's tool call left open").
+
   The turn runs on the fake CLI in `test/support/fake_claude.py`, which leaves a turn
   saying "wait" open; the test then sends the runtime Claude's messages itself.
   """
@@ -38,6 +45,20 @@ defmodule HalC2.ClaudeSubagentPropTest do
   @wait_ms 10_000
 
   setup_all do
+    # The fake never answers an interrupt and the runtime never settles one itself:
+    # the model plays the turn's end (end_turn/0).
+    System.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+    timeout = Application.get_env(:hal_c2, :claude_interrupt_timeout_ms)
+    Application.put_env(:hal_c2, :claude_interrupt_timeout_ms, 3_600_000)
+
+    on_exit(fn ->
+      System.delete_env("FAKE_CLAUDE_HOLD_INTERRUPT")
+
+      if timeout,
+        do: Application.put_env(:hal_c2, :claude_interrupt_timeout_ms, timeout),
+        else: Application.delete_env(:hal_c2, :claude_interrupt_timeout_ms)
+    end)
+
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
   end
 
@@ -150,12 +171,34 @@ defmodule HalC2.ClaudeSubagentPropTest do
   # agents: name -> %{done: whether its tool result came, said: its texts in order,
   #   commands: how many it ran}; calls: the id of each tool call left waiting -> the
   #   agent that made it, or :parent; sends: how many SendMessage calls the parent's
-  #   turn shows; n: a counter for unique ids.
+  #   turn shows; n: a counter for unique ids; stopped: whether the user pressed Stop;
+  #   ended: whether the turn ended, after which nothing more is said; opens: the id of
+  #   each command a subagent left open -> %{agent, status}, its status :unknown when
+  #   its subagent finished before any Stop. An agent's status is the subagent's.
   def initial_state,
-    do: %{parent: [], open: nil, commands: 0, agents: %{}, calls: %{}, sends: 0, n: 1}
+    do: %{
+      parent: [],
+      open: nil,
+      commands: 0,
+      agents: %{},
+      calls: %{},
+      sends: 0,
+      n: 1,
+      stopped: false,
+      ended: false,
+      opens: %{}
+    }
 
-  def command(%{agents: agents, calls: calls, n: n, open: open}) do
+  def command(%{ended: true, calls: calls}) do
+    frequency([
+      {1, {:call, __MODULE__, :owner, [oneof(["call-unknown" | Map.keys(calls)])]}},
+      {1, {:call, __MODULE__, :check, []}}
+    ])
+  end
+
+  def command(%{agents: agents, calls: calls, n: n, open: open} = state) do
     running = for {a, %{done: false}} <- agents, do: a
+    waiting = for {id, %{agent: a, status: "running"}} <- state.opens, do: {id, a}
     done = for {a, %{done: true}} <- agents, do: a
     fresh = @agents -- Map.keys(agents)
 
@@ -171,6 +214,22 @@ defmodule HalC2.ClaudeSubagentPropTest do
     ]
     |> Kernel.++(if open, do: [{2, {:call, __MODULE__, :parent_closes, [open]}}], else: [])
     |> Kernel.++(
+      if state.stopped,
+        do: [{1, {:call, __MODULE__, :end_turn, []}}],
+        else: [{1, {:call, __MODULE__, :stop, []}}]
+    )
+    |> Kernel.++(
+      if waiting == [],
+        do: [],
+        else: [
+          {3,
+           oneof(
+             for {id, a} <- waiting,
+                 do: {:call, __MODULE__, :open_ends, [id, a, oneof([:rejected, :error, :ok])]}
+           )}
+        ]
+    )
+    |> Kernel.++(
       if fresh == [],
         do: [],
         else: [
@@ -181,19 +240,25 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> Kernel.++(
       if running == [],
         do: [],
-        else: [
-          {4, {:call, __MODULE__, :agent_says, [oneof(running), n, boolean()]}},
-          {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
-          {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
-          {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
-          {1, {:call, __MODULE__, :fork_note, [oneof(running)]}},
-          {1,
-           oneof(
-             for a <- running,
-                 repeat <- [nil | Enum.take(agents[a].said, -1)],
-                 do: {:call, __MODULE__, :finish_agent, [a, repeat]}
-           )}
-        ]
+        else:
+          [
+            {4, {:call, __MODULE__, :agent_says, [oneof(running), n, boolean()]}},
+            {3, {:call, __MODULE__, :agent_streams, [oneof(running), n]}},
+            {2, {:call, __MODULE__, :agent_runs, [oneof(running), n]}},
+            {2, {:call, __MODULE__, :agent_calls, [oneof(running), n]}},
+            {2, {:call, __MODULE__, :agent_opens, [oneof(running), n]}},
+            {1, {:call, __MODULE__, :fork_note, [oneof(running)]}},
+            {1,
+             oneof(
+               for a <- running,
+                   repeat <- [nil | Enum.take(agents[a].said, -1)],
+                   do: {:call, __MODULE__, :finish_agent, [a, repeat]}
+             )}
+          ] ++
+            if(state.stopped,
+              do: [{2, {:call, __MODULE__, :agent_cut, [oneof(running), boolean()]}}],
+              else: []
+            )
     )
     |> Kernel.++(
       if done == [],
@@ -203,6 +268,20 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> frequency()
   end
 
+  def precondition(%{ended: true}, {:call, _, name, _}), do: name in [:owner, :check]
+
+  def precondition(%{stopped: stopped, open: open}, {:call, _, :end_turn, []}),
+    do: stopped and open == nil
+
+  def precondition(
+        %{stopped: stopped, open: open, agents: agents},
+        {:call, _, :agent_cut, [a, _]}
+      ),
+      do: stopped and open == nil and match?(%{done: false}, agents[a])
+
+  def precondition(%{opens: opens, agents: agents}, {:call, _, :open_ends, [id, a, _]}),
+    do: match?(%{agent: ^a, status: "running"}, opens[id]) and match?(%{done: false}, agents[a])
+
   def precondition(%{agents: agents}, {:call, _, name, [a]})
       when name in [:start_agent, :resume_missed],
       do: not is_map_key(agents, a)
@@ -211,7 +290,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
     do: match?(%{done: false}, agents[a]) and repeat in [nil | Enum.take(agents[a].said, -1)]
 
   def precondition(%{agents: agents}, {:call, _, name, [a | _]})
-      when name in [:agent_streams, :agent_runs, :agent_calls, :fork_note],
+      when name in [:agent_streams, :agent_runs, :agent_calls, :agent_opens, :fork_note],
       do: match?(%{done: false}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, :agent_says, [a, _, _]}),
@@ -237,6 +316,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
            ],
       do: open == nil
 
+  def precondition(%{stopped: stopped, open: open}, {:call, _, :stop, []}),
+    do: not stopped and open == nil
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, name, _} = call) do
@@ -255,7 +337,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp step(state, _call, :parent_runs), do: %{state | commands: state.commands + 1}
 
   defp step(state, {_, _, _, [a]}, name) when name in [:start_agent, :resume_missed],
-    do: put_in(state.agents[a], %{done: false, said: [], commands: 0})
+    do: put_in(state.agents[a], %{done: false, said: [], commands: 0, status: "running"})
 
   defp step(state, _call, :send_nobody), do: %{state | sends: state.sends + 1}
 
@@ -272,20 +354,74 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp step(state, {_, _, _, [n]}, :parent_calls), do: put_in(state.calls["call-#{n}"], :parent)
   defp step(state, {_, _, _, [a, n]}, :agent_calls), do: put_in(state.calls["call-#{n}"], a)
 
-  # Its result is its answer, after what it said, unless it repeats what it said last.
-  defp step(state, {_, _, _, [a, nil]}, :finish_agent),
-    do: update_in(state.agents[a], &%{&1 | done: true, said: &1.said ++ ["R-#{a}"]})
+  defp step(state, {_, _, _, [a, n]}, :agent_opens) do
+    state = update_in(state.agents[a].commands, &(&1 + 1))
+    put_in(state.opens["open-#{n}"], %{agent: a, status: "running"})
+  end
 
-  defp step(state, {_, _, _, [a, _repeat]}, :finish_agent),
-    do: put_in(state.agents[a].done, true)
+  # "user-rejected" reads as the Stop's only once the user stopped.
+  defp step(state, {_, _, _, [id, _a, kind]}, :open_ends) do
+    status =
+      case kind do
+        :rejected -> if state.stopped, do: "interrupted", else: "failed"
+        :error -> "failed"
+        :ok -> "completed"
+      end
+
+    put_in(state.opens[id].status, status)
+  end
+
+  defp step(state, _call, :stop), do: %{state | stopped: true}
+
+  # Its result is its answer, after what it said, unless it repeats what it said last.
+  defp step(state, {_, _, _, [a, repeat]}, :finish_agent) do
+    said = if repeat, do: [], else: ["R-#{a}"]
+
+    state
+    |> update_in([:agents, a], &%{&1 | done: true, said: &1.said ++ said, status: "completed"})
+    |> cut(a)
+  end
+
+  # Its own call errs after the Stop: marked as the Stop's, it was stopped; else it failed.
+  defp step(state, {_, _, _, [a, marked]}, :agent_cut) do
+    status = if marked, do: "interrupted", else: "failed"
+
+    state
+    |> update_in([:agents, a], &%{&1 | done: true, said: &1.said ++ ["C-#{a}"], status: status})
+    |> cut(a)
+  end
+
+  defp step(state, _call, :end_turn) do
+    state.agents
+    |> Enum.filter(fn {_, agent} -> not agent.done end)
+    |> Enum.reduce(state, fn {a, _}, state ->
+      state
+      |> update_in([:agents, a], &%{&1 | done: true, status: "interrupted"})
+      |> cut(a)
+    end)
+    |> Map.put(:ended, true)
+  end
 
   defp step(state, _call, _name), do: state
+
+  # The commands `a` still has open as it ends: cut short after a Stop, else unpromised.
+  defp cut(state, a) do
+    left = if state.stopped, do: "interrupted", else: :unknown
+
+    opens =
+      Map.new(state.opens, fn
+        {id, %{agent: ^a, status: "running"} = open} -> {id, %{open | status: left}}
+        other -> other
+      end)
+
+    %{state | opens: opens}
+  end
 
   def postcondition(%{calls: calls, agents: agents}, {:call, _, :owner, [id]}, subagent?),
     do: subagent? == match?(%{done: false}, agents[calls[id]])
 
   def postcondition(state, {:call, _, :check, []}, seen),
-    do: seen == expected(state)
+    do: known(seen, state) == expected(state)
 
   def postcondition(_state, _call, result), do: result == :ok
 
@@ -296,9 +432,33 @@ defmodule HalC2.ClaudeSubagentPropTest do
       sends: state.sends,
       agents:
         Map.new(state.agents, fn {a, agent} ->
-          {a, %{prompt: "Do #{a}", said: agent.said, commands: agent.commands}}
+          opens =
+            for {id, %{agent: ^a, status: status}} <- state.opens,
+                status != :unknown,
+                into: %{},
+                do: {id, status}
+
+          {a,
+           %{
+             prompt: "Do #{a}",
+             said: agent.said,
+             commands: agent.commands,
+             status: agent.status,
+             opens: opens
+           }}
         end)
     }
+  end
+
+  # What check/0 saw, less the commands the model promises nothing for.
+  defp known(seen, state) do
+    unknown = for {id, %{status: :unknown}} <- state.opens, do: id
+
+    update_in(seen.agents, fn agents ->
+      Map.new(agents, fn {a, agent} ->
+        {a, Map.update!(agent, :opens, &Map.drop(&1, unknown))}
+      end)
+    end)
   end
 
   # --- commands -------------------------------------------------------------------
@@ -431,6 +591,47 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def agent_calls(a, n), do: says([under(a, assistant("m-call-#{n}", [mcp_call("call-#{n}")]))])
 
+  # A command the subagent starts that has not ended.
+  def agent_opens(a, n) do
+    use = tool_use("open-#{n}", "Bash", %{"command" => "sleep #{n}"})
+    says([under(a, assistant("m-open-#{n}", [use]))])
+  end
+
+  # The result of a subagent's open command: an error marked as the user's Stop's, an
+  # error of its own, or its output.
+  def open_ends(id, a, kind) do
+    result = %{"type" => "tool_result", "tool_use_id" => id, "content" => "Done"}
+    result = if kind == :ok, do: result, else: Map.put(result, "is_error", true)
+    says([under(a, user([result]) |> stopped_mark(id, kind == :rejected))])
+  end
+
+  def stop do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    sync()
+    :ok
+  end
+
+  # The subagent's own call errs after the Stop, marked as the Stop's or not.
+  def agent_cut(a, marked) do
+    id = "agent-#{a}"
+
+    result = %{
+      "type" => "tool_result",
+      "tool_use_id" => id,
+      "is_error" => true,
+      "content" => "C-#{a}"
+    }
+
+    says([user([result]) |> stopped_mark(id, marked)])
+  end
+
+  # Claude ends the stopped turn.
+  def end_turn do
+    says([%{"type" => "result", "subtype" => "error_during_execution", "is_error" => true}])
+    sync()
+    :ok
+  end
+
   def owner(id) do
     sync()
     HalC2.Claude.ThreadRuntime.subagent_tool?(@tid, id)
@@ -458,7 +659,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
          %{
            prompt: prompt,
            said: Enum.map(said, &elem(&1, 1)),
-           commands: Enum.count(child_items, &(&1["type"] == "command_execution"))
+           commands: Enum.count(child_items, &(&1["type"] == "command_execution")),
+           status: sub["status"],
+           opens:
+             for(
+               %{"id" => "turn-item:claudeAgent:open-" <> n} = item <- child_items,
+               into: %{},
+               do: {"open-" <> n, item["status"]}
+             )
          }}
       end
 
@@ -497,6 +705,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
   end
 
   defp under(a, message), do: Map.put(message, "parent_tool_use_id", "agent-#{a}")
+
+  defp stopped_mark(message, _id, false), do: message
+
+  defp stopped_mark(message, id, true),
+    do:
+      Map.put(message, "tool_result_meta", [
+        %{"id" => id, "non_execution_kind" => "user-rejected"}
+      ])
 
   defp run(id, command) do
     [

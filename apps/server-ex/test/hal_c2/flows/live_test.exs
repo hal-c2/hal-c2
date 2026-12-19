@@ -3,6 +3,7 @@ defmodule HalC2.Flows.LiveTest do
 
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
   alias HalC2.Flows.{Live, Rpc}
+  alias HalC2.Test.FlowNodes
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -12,7 +13,7 @@ defmodule HalC2.Flows.LiveTest do
 
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :flow_node_types, HalC2.Test.FlowNodes.modules())
+    Application.put_env(:hal_c2, :flow_node_types, FlowNodes.modules() ++ [FlowNodes.InGit])
     Application.put_env(:hal_c2, :flow_test_hold, self())
 
     on_exit(fn ->
@@ -100,6 +101,23 @@ defmodule HalC2.Flows.LiveTest do
       assert %{"status" => "failed", "error" => "The flow stopped during this run."} =
                run(flow_id, run_id)
     end
+  end
+
+  # Regression (#2940): `Run.safely/1` caught the stop a cancel sent the run's task in
+  # the middle of a node's git, failed the node with "The node stopped" and walked on, so
+  # the cancelled run ended failed.
+  test "a run cancelled while a node's git runs ends cancelled" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Git")
+    manual = node(flow_id, "trigger.manual", 0)
+    step = node(flow_id, "test.inGit", 300)
+    wire(flow_id, manual, "event", step, "value")
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => manual})
+    assert_receive {:in_git, ^run_id, _}, @wait
+
+    assert {:ok, _} = Flows.cancel_run(%{"flowId" => flow_id, "runId" => run_id})
+
+    assert %{"status" => "cancelled", "nodes" => %{^step => entry}} = run(flow_id, run_id)
+    refute entry["status"] == "failed"
   end
 
   # Regression (found by the flows property): a Live that crashed with a run whose
@@ -281,6 +299,195 @@ defmodule HalC2.Flows.LiveTest do
     refute_received {:trace, _, :spawn, _, _}
     assert Live.receipt(flow_id, "k1") == nil
     assert [%{"status" => "cancelled"}] = runs(flow_id)
+  end
+
+  # Regression (PR #2919 review): a turn event read under one turning on of its flow
+  # started a run once the flow was turned off and on again between the append's read
+  # and the append, on a flow on but not as the event was read under. The read after
+  # the append refuses it as re-armed: no task starts and no receipt is written.
+  test "a turn event whose flow turns off and on again before its append starts nothing" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Turns")
+    t = node(flow_id, "trigger.turn", 0)
+    hold = node(flow_id, "test.hold", 300)
+    wire(flow_id, t, "event", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    [activation] = Enum.filter(Live.activations(:turn), &(elem(&1, 0) == flow_id))
+
+    trigger = %{
+      node_id: t,
+      activation: {{:activation, :turn}, activation},
+      payload: %{"runId" => "r1", "threadId" => "t1", "status" => "completed"},
+      key: "turn:#{t}:r1",
+      summary: "Turn completed",
+      coalesce: false
+    }
+
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger) end)
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+
+    # Off, then on again, each committed, before the append.
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+    %{pid: on_pid} = on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+
+    assert_receive {:trace, ^index, :send, {_, {:transacted, {:ok, %{"enabled" => true}}, _}},
+                    ^on_pid},
+                   @wait
+
+    true = :erlang.resume_process(stream)
+
+    assert {:error, :rearmed} = Task.await(fire, @wait)
+    assert {:ok, _} = Task.await(off, @wait)
+    assert {:ok, %{"enabled" => true}} = Task.await(on, @wait)
+
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), live, index],
+        do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "turn:#{t}:r1") == nil
+    assert [%{"status" => "cancelled"}] = runs(flow_id)
+  end
+
+  # Regression (hal-c2/hal-c2#3016): the step of the turn-trigger property's
+  # counterexample that went wrong. A run's status commits before its task answers the
+  # Live, which then reads the flow again (`idle/1`) ahead of the next delivery's read;
+  # the property took that read for the delivery's and held the index on the wrong
+  # one. Here the run's end and a turn racing its flow's turning off interleave as
+  # there: the turn is refused, leaving a cancelled record and no receipt, and the same
+  # turn delivered once the flow is on again starts and completes its run.
+  test "a turn read as its flow's last run ends and its flow turns off is refused, then runs once on" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Turns")
+    t = node(flow_id, "trigger.turn", 0)
+    hold = node(flow_id, "test.hold", 300)
+    wire(flow_id, t, "event", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    turn = fn run_id ->
+      [activation] = activations(:turn, flow_id)
+
+      %{
+        node_id: t,
+        activation: {{:activation, :turn}, activation},
+        payload: %{"runId" => run_id, "threadId" => "t-#{run_id}", "status" => "completed"},
+        key: "turn:#{t}:#{run_id}",
+        summary: "Turn completed",
+        coalesce: false
+      }
+    end
+
+    {:ok, first} = Live.fire(flow_id, turn.("r2"))
+    pid = held(first)
+
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    :ok = :sys.suspend(index)
+
+    # The run ends; the Live, taking its answer, reads the flow, and the next turn
+    # waits behind that read.
+    send(pid, :let_go)
+
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^live, _}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    fire = Task.async(fn -> Live.fire(flow_id, turn.("r4")) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, @wait
+
+    # Answered in turn: the run's end, the turn's own read, the append's. The Live is
+    # held while the index answers the run's end, so it cannot take the turn and have
+    # its read answered before the index is held again.
+    true = :erlang.suspend_process(live)
+    :ok = :sys.resume(index)
+
+    assert_receive {:trace, ^index, :send, {_, %{"enabled" => true}}, ^live}, @wait
+    :ok = :sys.suspend(index)
+    true = :erlang.resume_process(live)
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+    true = :erlang.resume_process(stream)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert {:ok, %{"enabled" => false}} = Task.await(off, @wait)
+    # The Live is gone with its flow; its trace with it.
+    :erlang.trace(index, false, [:all])
+    assert Live.receipt(flow_id, "turn:#{t}:r4") == nil
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    call = Task.async(fn -> Live.call(flow_id, turn.("r4")) end)
+    send(held_next(), :let_go)
+    assert {:ok, %{"id" => again}, _} = Task.await(call, @wait)
+    assert Live.receipt(flow_id, "turn:#{t}:r4") == again
+
+    assert %{"completed" => 2, "cancelled" => 1} =
+             Enum.frequencies_by(runs(flow_id), & &1["status"])
+  end
+
+  # Regression (PR #2919 review): a refused run the store would not cancel crashed the
+  # Live before it answered, and its crash clean-up missed the run, left queued. The
+  # fire is answered, the run never starts, and the clean-up ends it.
+  test "a refused run whose cancel fails is answered and ended by the Live's clean-up" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    ref = Process.monitor(live)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    1 = :erlang.trace(stream, true, [:receive])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+
+    # The append commits; the Live's read after it waits on the index.
+    :ok = :sys.suspend(index)
+
+    assert_receive {:trace, ^stream, :receive,
+                    {:"$gen_call", {^live, _}, {:transact, :flow, _, _}}},
+                   @wait
+
+    true = :erlang.resume_process(stream)
+
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^live, _}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    # Its cancel reaches a stream that goes before answering it.
+    :ok = :sys.suspend(stream)
+    :ok = :sys.resume(index)
+
+    assert_receive {:trace, ^stream, :receive,
+                    {:"$gen_call", {^live, _}, {:transact, :flow, _, _}}},
+                   @wait
+
+    Process.exit(stream, :kill)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert_receive {:DOWN, ^ref, :process, _, {:not_cancelled, :exit, _}}, @wait
+    Task.await(off, @wait)
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), index], do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "k1") == nil
+    assert [%{"status" => "failed"}] = runs(flow_id)
   end
 
   # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
@@ -511,6 +718,158 @@ defmodule HalC2.Flows.LiveTest do
     Task.await(waiter, @wait)
 
     assert run(Enum.min(flows), run_id)
+  end
+
+  # Regression (PR #2919 review): a tool renamed while its flow's Live rebuilt kept its
+  # old name routable, and a call matched to it started a run of the renamed node. The
+  # call carries the registration it matched: refused, it looks its name up again and
+  # finds no tool, while the new name runs.
+  test "a tool call matched to a name its tool was renamed from starts no run" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Renamed tool")
+    tool = node(flow_id, "trigger.mcpTool", 0)
+    hold = node(flow_id, "test.hold", 300)
+    config = %{"flowId" => flow_id, "nodeId" => tool}
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "digest"}))
+    wire(flow_id, tool, "arguments", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    1 = :erlang.trace(live, true, [:receive])
+    :ok = :sys.suspend(live)
+
+    try do
+      # Matched as `digest`, then the rename commits; both wait on the Live.
+      call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+
+      rename =
+        Task.async(fn ->
+          Flows.update_node(Map.put(config, "config", %{"name" => "summarize"}))
+        end)
+
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :ok = :sys.resume(live)
+
+      assert Task.await(call, @wait) == nil
+      assert {:ok, _} = Task.await(rename, @wait)
+      refute_received {:flow_held, _, _}
+      assert runs(flow_id) == []
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    call = Task.async(fn -> Flows.call_tool("summarize", %{}) end)
+    assert_receive {:flow_held, run_id, pid}, @wait
+    send(pid, :let_go)
+    assert {:ok, _} = Task.await(call, @wait)
+    assert run(flow_id, run_id)["trigger"]["nodeId"] == tool
+  end
+
+  # Regression (PR #3026 review): a tool call queued behind another run kept only its
+  # node, so a rename committed while it waited ran the renamed source with its
+  # arguments. The queued run holds the call to the tool it matched and fails instead.
+  test "a tool call queued behind a run, its tool renamed meanwhile, runs nothing" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Queued renamed tool")
+    tool = node(flow_id, "trigger.mcpTool", 0)
+    hold = node(flow_id, "test.hold", 300)
+    config = %{"flowId" => flow_id, "nodeId" => tool}
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "digest"}))
+    wire(flow_id, tool, "arguments", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+
+    first = Task.async(fn -> Flows.call_tool("digest", %{"n" => 1}) end)
+    assert_receive {:flow_held, first_run, first_pid}, @wait
+
+    1 = :erlang.trace(live, true, [:receive])
+    second = Task.async(fn -> Flows.call_tool("digest", %{"n" => 2}) end)
+
+    try do
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    # Handled once the Live answers a call behind it: the second call waits, queued.
+    assert [%{run_id: queued}] = :sys.get_state(live).queue
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "summarize"}))
+
+    send(first_pid, :let_go)
+    assert {:ok, _} = Task.await(first, @wait)
+
+    assert {:error, "flow_failed", "The tool it was called as changed before it ran."} =
+             Task.await(second, @wait)
+
+    refute_received {:flow_held, _, _}
+    assert %{"status" => "failed", "nodes" => nodes} = run(flow_id, queued)
+    assert nodes == %{}
+    assert run(flow_id, first_run)["status"] == "completed"
+
+    # A call that still matches its tool runs as before.
+    third = Task.async(fn -> Flows.call_tool("summarize", %{}) end)
+    send(held_next(), :let_go)
+    assert {:ok, _} = Task.await(third, @wait)
+  end
+
+  # Regression (PR #3026 review): a tool call refused as `:rearmed` looked its name up
+  # again anywhere, so another flow offering the same name took its arguments. The
+  # retry stays with the flow the call matched.
+  test "a tool call refused as re-armed never reaches another flow offering its name" do
+    [{first, first_tool}, {other, _}] =
+      for name <- ["One", "Two"] do
+        {:ok, %{"id" => flow_id}} = Flows.create(name)
+        tool = node(flow_id, "trigger.mcpTool", 0)
+        hold = node(flow_id, "test.hold", 300)
+
+        {:ok, _} =
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => tool,
+            "config" => %{"name" => "digest"}
+          })
+
+        wire(flow_id, tool, "arguments", hold, "value")
+        {:ok, _} = Flows.set_enabled(flow_id, true)
+        {flow_id, tool}
+      end
+      |> Enum.sort()
+
+    live = live(first)
+    1 = :erlang.trace(live, true, [:receive])
+    :ok = :sys.suspend(live)
+
+    try do
+      # Matched to the first flow's `digest`, then its rename commits.
+      call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+
+      rename =
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => first,
+            "nodeId" => first_tool,
+            "config" => %{"name" => "summarize"}
+          })
+        end)
+
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :ok = :sys.resume(live)
+
+      assert Task.await(call, @wait) == nil
+      assert {:ok, _} = Task.await(rename, @wait)
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    refute_received {:flow_held, _, _}
+    assert runs(first) == []
+    assert runs(other) == []
+
+    # A fresh call by that name now reaches the other flow.
+    call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+    assert_receive {:flow_held, run_id, pid}, @wait
+    send(pid, :let_go)
+    assert {:ok, _} = Task.await(call, @wait)
+    assert run(other, run_id)
   end
 
   # Regression: a Live upgraded from before diffed trigger registrations has no

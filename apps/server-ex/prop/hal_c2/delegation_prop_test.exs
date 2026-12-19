@@ -2,10 +2,11 @@ defmodule HalC2.DelegationPropTest do
   @moduledoc """
   A state machine over one delegated task: how its child thread's runs start, queue,
   end (with an answer or without a word) and are rolled back, the background commands
-  a run leaves running and their end, how each end is reported to the caller (at once,
-  late, never, or again, and retried when a thread it reads fails or the stream
-  registry restarts under it), the checks for a quiet child (Grok's background work ending,
-  the periodic check), and the MC restarting (`Delegation.reconcile/2` at boot), also
+  and provider subagents a run leaves running and their end, how each end is reported
+  to the caller (at once, late, never, or again, and retried when a thread it reads
+  fails or the stream registry restarts under it), the checks for a quiet child
+  (Grok's background work ending, a delegated Codex child's subagent ending, the
+  periodic check), and the MC restarting (`Delegation.reconcile/2` at boot), also
   when the restart interrupts the child's working run and nothing continues it
   (`Recovery`), or ends the background command the child's finished turn waited on, or
   asks the child to continue and that continuation is later sent (also while a check
@@ -19,7 +20,8 @@ defmodule HalC2.DelegationPropTest do
   - the task, its node and its turn item agree on how it ended;
   - once settled the task never changes, and its result reaches the caller at most once;
   - it is never settled while its child has a run active or queued, a background
-    command of a run not rolled back still running (hal-c2/hal-c2#508), or a restart's
+    command or provider subagent of a run not rolled back still running
+    (hal-c2/hal-c2#508), or a restart's
     continuation still to be sent (upstream #15323); a monitor left running unmarked
     never holds it (upstream #27468);
   - it ended as and when the child's last run not rolled back did, never when a report
@@ -27,7 +29,9 @@ defmodule HalC2.DelegationPropTest do
     that ended to wait on background work a restart ended was interrupted (upstream
     #19291);
   - a report, a check for a quiet child, or a restart settles it once the child is
-    quiet, and a background command ending on a provider that wakes itself does not;
+    quiet, and a background command ending on a provider that wakes itself does not; a
+    provider subagent left running at the child's last run settles it once it ends
+    and the child is checked (hal-c2#2988);
   - a delegation without a task prompt is refused, whatever the task is doing, and
     starts nothing;
   - a child whose worktree is still being prepared is working, and a task whose child
@@ -83,6 +87,8 @@ defmodule HalC2.DelegationPropTest do
   @child "child"
   @task "node:subagent:task"
   @ended ~w(completed failed interrupted cancelled)
+  # Turn items a task owes while they run: a background command, a provider's subagent.
+  @owed_types ~w(command_execution subagent)
   # `HalC2.Streams`'s default restart budget: three in five seconds.
   @max_crashes 3
 
@@ -123,7 +129,8 @@ defmodule HalC2.DelegationPropTest do
   # runs: the child's runs in ordinal order, %{id, status, ended_as}, `ended_as` how
   # the run ended before any rollback; a wake held for the user is `held` until it is
   # resumed (`running`) or `discarded`; held: runs whose end is yet to be reported;
-  # commands: background commands, %{id, run, open}; monitors: monitors left running
+  # commands: background work, commands and provider subagents alike, %{id, run, open};
+  # monitors: monitors left running
   # unmarked, which never owe; continuing: the run a restart interrupted and asked
   # the child to continue, while that continuation is unsent; crashes: the stream
   # registry crashes reports have injected.
@@ -221,6 +228,8 @@ defmodule HalC2.DelegationPropTest do
               ]}},
             {3,
              {:call, __MODULE__, :background, ["bg-#{length(state.commands) + 1}", hd(running)]}},
+            {2,
+             {:call, __MODULE__, :subagent, ["bg-#{length(state.commands) + 1}", hd(running)]}},
             {2, {:call, __MODULE__, :monitor, ["mon-#{length(state.monitors) + 1}", hd(running)]}}
           ]
         ) ++
@@ -325,7 +334,7 @@ defmodule HalC2.DelegationPropTest do
   def precondition(state, {:call, _, :queue, _}),
     do: Enum.any?(state.runs, &(&1.status == "running"))
 
-  def precondition(state, {:call, _, :background, [id, run]}),
+  def precondition(state, {:call, _, call, [id, run]}) when call in [:background, :subagent],
     do:
       Enum.any?(state.runs, &(&1.id == run and &1.status == "running")) and
         not Enum.any?(state.commands, &(&1.id == id))
@@ -409,8 +418,9 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :roll_back, [id]}),
     do: update(state, id, &%{&1 | status: "rolled_back"})
 
-  def next_state(state, _result, {:call, _, :background, [id, run]}),
-    do: %{state | commands: state.commands ++ [%{id: id, run: run, open: true}]}
+  def next_state(state, _result, {:call, _, call, [id, run]})
+      when call in [:background, :subagent],
+      do: %{state | commands: state.commands ++ [%{id: id, run: run, open: true}]}
 
   def next_state(state, _result, {:call, _, :monitor, [id, _run]}),
     do: %{state | monitors: state.monitors ++ [id]}
@@ -778,29 +788,30 @@ defmodule HalC2.DelegationPropTest do
       HalC2.Projection.Shell.held_never_started?(run) and run["status"] == "queued" and
         match?(%{"notification" => %{}}, messages[run["userMessageId"]])
 
-  # A background command still running, of a run not rolled back, after a latest run
-  # that was not.
+  # A background command or provider subagent still running, of a run not rolled back,
+  # after a latest run that was not.
   defp owing?(child) do
     rolled_back = for %{"status" => "rolled_back", "id" => id} <- runs(child), do: id
 
     List.last(runs(child))["status"] != "rolled_back" and
       Enum.any?(
         StreamState.list(child, "turn-item"),
-        &(&1["type"] == "command_execution" and &1["status"] == "running" and
+        &(&1["type"] in @owed_types and &1["status"] == "running" and
             &1["runId"] not in rolled_back)
       )
   end
 
   # A run that ended to wait on background work a restart ended, or the periodic check
-  # once no process was left to run it, was interrupted. Only commands count: a monitor
-  # left running unmarked is never waited on, so a restart cutting it ends nothing.
+  # once no process was left to run it, was interrupted. Only commands and subagents
+  # count: a monitor left running unmarked is never waited on, so a restart cutting it
+  # ends nothing.
   defp ended_as(child) do
     case List.last(kept_runs(child)) do
       %{"status" => "completed", "id" => id} ->
         cut? =
           Enum.any?(
             StreamState.list(child, "turn-item"),
-            &(&1["runId"] == id and &1["type"] == "command_execution" and
+            &(&1["runId"] == id and &1["type"] in @owed_types and
                 &1["status"] == "interrupted" and
                 &1["statusDetail"] =~
                   ~r/because the server restarted|because the provider's process stopped/)
@@ -1133,9 +1144,27 @@ defmodule HalC2.DelegationPropTest do
     end)
   end
 
+  # Run `run` starts a subagent of the provider's own (a Codex `spawnAgent`) that carries
+  # on after the run ends, as a background command does (hal-c2#2988).
+  def subagent(id, run) do
+    observe(fn ->
+      commit(@child, [
+        {"turn-item", id,
+         %{
+           "id" => id,
+           "ordinal" => item_ordinal(),
+           "type" => "subagent",
+           "runId" => run,
+           "prompt" => "List the modules in lib",
+           "status" => "running"
+         }}
+      ])
+    end)
+  end
+
   # A monitor left running that the child never marked as work it waits on: it
   # runs until stopped, so it is never owed and the task still settles
-  # (upstream #27468). The model's `owing?/1` counts only commands, as here.
+  # (upstream #27468). The model's `owing?/1` counts only commands and subagents.
   def monitor(id, run) do
     observe(fn ->
       commit(@child, [
@@ -1153,9 +1182,10 @@ defmodule HalC2.DelegationPropTest do
     end)
   end
 
-  # The command ends. A provider that wakes itself for it (Codex, Claude) starts a run
-  # about it, which this model starts as any other; one that does not (Grok) checks
-  # whether the child is quiet now.
+  # The command or subagent ends. A provider that wakes itself for it (Codex, Claude)
+  # starts a run about it, which this model starts as any other; one that does not
+  # (Grok, or Codex for a subagent of a delegated child, hal-c2#2988) checks whether the
+  # child is quiet now.
   def end_background(id, how) do
     observe(fn ->
       commit(@child, [{"turn-item", id, %{"status" => "completed"}}])

@@ -1505,6 +1505,27 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  The answer run `run_id` of `thread_id` ended with: its last assistant message's
+  text, `""` for a run with none or one the thread does not have. For a flow node
+  that reads the turn itself rather than have the run keep its text among the
+  outputs (`trigger.turn`'s `includeText`). Needs `turns:observe`. Like `history/3`,
+  `{:error, {:gone, message}}` when there is no such thread or it was deleted, and
+  `{:error, {:away, message}}` while it is on another MC.
+  """
+  def turn_answer(id, thread_id, run_id) do
+    with :ok <- permit(id, "turns:observe") do
+      HalC2.Streams.read(thread_id, fn stream ->
+        case HalC2.StreamState.get(stream, "thread")[thread_id] do
+          nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
+          %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
+          %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
+          _thread -> {:ok, HalC2.Flows.turn_answer(stream, run_id)}
+        end
+      end)
+    end
+  end
+
+  @doc """
   The threads of project `project_id` on this MC that are not deleted, oldest first:
   `%{"id", "createdAt", "updatedAt", "latestUserMessageAt", "latestRunCompletedAt"}`,
   `latestUserMessageAt` nil for a thread never sent a message. For a plugin that learns

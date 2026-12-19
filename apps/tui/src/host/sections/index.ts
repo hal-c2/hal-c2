@@ -1,4 +1,5 @@
 import type { SettingsSections } from "../settingsSections.ts";
+import { autoSettleSection } from "./autoSettle.ts";
 import { backgroundActivitySection } from "./backgroundActivity.ts";
 import type { ProjectScript } from "@hal-c2/contracts";
 
@@ -62,6 +63,7 @@ export function registerSettingsSections(
   sections.register("backgroundActivity", backgroundActivitySection);
   sections.register("subagents", subagentsSection);
   sections.register("pullRequestWakes", pullRequestWakesSection);
+  sections.register("autoSettle", autoSettleSection);
   sections.register("sandboxes", sandboxesSection);
   sections.register("diagnostics", diagnosticsSection);
   sections.register("resourceMonitor", resourceMonitorSection);

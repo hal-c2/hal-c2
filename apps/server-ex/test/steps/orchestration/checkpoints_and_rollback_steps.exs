@@ -1679,7 +1679,7 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     File.write!(hook, """
     #!/bin/sh
     cat >/dev/null
-    env | grep -E '^(LANG|LC_[A-Z]+)=' | sort > '#{context.fake_git}/hook-env.'$$
+    env | grep -E '^(LANG|LC_[A-Z]+)=' | sort > #{sh(context.fake_git)}'/hook-env.'$$
     """)
 
     File.chmod!(hook, 0o755)
@@ -2625,11 +2625,11 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
     File.write!(script, """
     #!/bin/sh
-    d='#{dir}'
+    d=#{sh(dir)}
     printf '%s\\n' "$*" >> "$d/calls"
     case " $* " in *" status "*) while [ -f "$d/hold-status" ]; do sleep 0.05; done;; esac
     err="$d/err.$$"
-    '#{real}' "$@" 2>"$err"
+    #{sh(real)} "$@" 2>"$err"
     s=$?
     if grep -q 'File exists' "$err" && [ -f "$d/held-lock" ]; then
       rm -f "$(cat "$d/held-lock")" "$d/held-lock"

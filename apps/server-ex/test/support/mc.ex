@@ -969,6 +969,7 @@ defmodule HalC2.Test.Mc.World do
   """
 
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
 
@@ -2219,8 +2220,24 @@ defmodule HalC2.Test.Mc.World do
   @doc "A thread's live stream state (`HalC2.StreamState`); subscribes the test process to it."
   def stream(context, title) do
     id = thread_id(context, title)
+    HalC2.Streams.Server.state(subscribe_once(id))
+  end
+
+  # Each subscription replays the stream to the test process, so a read inside a wait
+  # that subscribed again would wake that wait again, for ever (hal-c2/hal-c2#2978).
+  # Once per stream server: a stream that restarted took the subscription with it.
+  defp subscribe_once(id) do
+    server = HalC2.Streams.ensure(id)
+    if Process.get({__MODULE__, :subscribed, id}) == server, do: server, else: subscribe!(id)
+  end
+
+  # A wait subscribes afresh: a step may have ended or replaced the subscription
+  # (`HalC2.Streams.watch/2`) since the last read.
+  defp subscribe!(id) do
     :ok = HalC2.Streams.subscribe(id, self(), nil)
-    HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+    server = HalC2.Streams.ensure(id)
+    Process.put({__MODULE__, :subscribed, id}, server)
+    server
   end
 
   @doc """
@@ -2252,7 +2269,7 @@ defmodule HalC2.Test.Mc.World do
   """
   def await_thread(context, title, fun, timeout \\ 5_000) do
     id = thread_id(context, title)
-    state = stream(context, title)
+    state = HalC2.Streams.Server.state(subscribe!(id))
     if fun.(state), do: state, else: await_stream_next(id, fun, timeout, state, MapSet.new())
   end
 
@@ -3792,22 +3809,24 @@ defmodule HalC2.Test.Mc.World do
 
     claude =
       fake_cli(dir, "claude", opts[:claude_layout], opts[:claude_version] || "2.1.0",
-        version_line: "echo \"$(cat #{Path.join(dir, "claude.version")}) (Claude Code)\"",
-        exec: "python3 -u #{@fakes}/fake_claude.py \"$@\""
+        version_line: "echo \"$(cat #{sh(Path.join(dir, "claude.version"))}) (Claude Code)\"",
+        exec: "python3 -u #{sh(Path.join(@fakes, "fake_claude.py"))} \"$@\""
       )
 
     codex =
       fake_cli(dir, "codex", opts[:codex_layout], opts[:codex_version] || "0.160.0",
-        version_line: "echo \"codex-cli $(cat #{Path.join(dir, "codex.version")})\"",
-        exec: "python3 -u #{@fakes}/fake_codex.py \"$@\""
+        version_line: "echo \"codex-cli $(cat #{sh(Path.join(dir, "codex.version"))})\"",
+        exec: "python3 -u #{sh(Path.join(@fakes, "fake_codex.py"))} \"$@\""
       )
 
     acp = Path.join(bin, "acp-agent")
-    script!(acp, "exec python3 -u #{@fakes}/fake_acp.py \"$@\"")
+    script!(acp, "exec python3 -u #{sh(Path.join(@fakes, "fake_acp.py"))} \"$@\"")
 
     env = %{
       "FAKE_CLAUDE_TRACE" => logs["claude"],
       "FAKE_CLAUDE_MCP_LOG" => Path.join(context.mc.home, "claude-mcp.jsonl"),
+      # The gates `open_gate/3` opens.
+      "FAKE_CLAUDE_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_TRACE" => logs["codex"],
       "FAKE_ACP_TRACE" => logs["acp"],
       # OpenCode's sessions, which every fake reads (a fork reads its source's).
@@ -3892,7 +3911,7 @@ defmodule HalC2.Test.Mc.World do
 
     script!(real, """
     if [ "$1" = "--version" ]; then #{script[:version_line]}; exit 0; fi
-    if [ "$1" = "update" ]; then echo 9.9.9 > #{version_file}; exit 0; fi
+    if [ "$1" = "update" ]; then echo 9.9.9 > #{sh(version_file)}; exit 0; fi
     exec #{script[:exec]}
     """)
 
@@ -3907,11 +3926,11 @@ defmodule HalC2.Test.Mc.World do
           Path.join([prefix, "bin", "npm"]),
           # Installs the pinned `<package>@<version>`, or 9.9.9 for `@latest`.
           """
-          echo "$@" > #{dir}/npm.args
+          echo "$@" > #{sh(Path.join(dir, "npm.args"))}
           for arg; do last=$arg; done
           version=${last##*@}
           [ "$version" = latest ] && version=9.9.9
-          echo $version > #{version_file}
+          echo $version > #{sh(version_file)}
           """
         )
 
@@ -3978,6 +3997,20 @@ defmodule HalC2.Test.Mc.World do
   `fields` override the launch input (`runtimeMode`, `interactionMode`, `model`, ...).
   """
   def launch_on(context, title, instance, text, fields \\ %{}) do
+    context = launch_unlisted(context, title, instance, text, fields)
+
+    # MCP thread tools find a thread by its sidebar row, which its stream writes a
+    # debounce after launch. Flushing it is the receipt that the row is there, so a step
+    # reading the thread right after launching it cannot get `thread_not_found`.
+    :ok = HalC2.Streams.flush_shell(thread_id(context, title))
+    context
+  end
+
+  @doc """
+  `launch_on/5` without waiting for the thread's sidebar row, for a step that holds
+  the shell (`:sys.suspend/1`), where the flush would wait on it for ever.
+  """
+  def launch_unlisted(context, title, instance, text, fields \\ %{}) do
     id = "th-#{slug(title)}-#{System.unique_integer([:positive])}"
     :ok = HalC2.Streams.subscribe(id, self(), nil)
 
@@ -4064,30 +4097,35 @@ defmodule HalC2.Test.Mc.World do
   @doc """
   Waits until `fun` returns a truthy value for the thread's stream state, re-checking
   on each change of the stream (the test process subscribes); returns that value.
+  Fails after `timeout` ms naming `fun` and the last value it returned.
   """
   def await_value(context, title, fun, timeout \\ 5_000) do
     id = thread_id(context, title)
-    :ok = HalC2.Streams.subscribe(id, self(), nil)
+    subscribe!(id)
     deadline = System.monotonic_time(:millisecond) + timeout
-    await_value_loop(context, title, id, fun, deadline)
+    await_value_loop(%{id: id, title: title, fun: fun, timeout: timeout}, deadline)
   end
 
-  defp await_value_loop(context, title, id, fun, deadline) do
-    state = stream(context, title)
+  defp await_value_loop(wait, deadline) do
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure(wait.id))
 
-    case fun.(state) do
+    case wait.fun.(state) do
       result when result not in [nil, false] ->
         result
 
-      _ ->
-        wait = max(deadline - System.monotonic_time(:millisecond), 0)
+      last ->
+        id = wait.id
 
         receive do
-          {:hal_c2_stream, ^id, _} -> await_value_loop(context, title, id, fun, deadline)
+          {:hal_c2_stream, ^id, _} ->
+            # Every change already queued is in the state read next.
+            drain_stream_notices(id)
+            await_value_loop(wait, deadline)
         after
-          wait ->
+          max(deadline - System.monotonic_time(:millisecond), 0) ->
             flunk(
-              "#{title}'s stream never got there; runs: " <>
+              "#{wait.title}'s stream never got there in #{wait.timeout} ms waiting on " <>
+                "#{inspect(wait.fun)}; it last gave #{inspect(last)}; runs: " <>
                 inspect(for r <- HalC2.StreamState.list(state, "run"), do: r["status"]) <>
                 "; errors: " <>
                 inspect(
@@ -4095,6 +4133,14 @@ defmodule HalC2.Test.Mc.World do
                 )
             )
         end
+    end
+  end
+
+  defp drain_stream_notices(id) do
+    receive do
+      {:hal_c2_stream, ^id, _} -> drain_stream_notices(id)
+    after
+      0 -> :ok
     end
   end
 

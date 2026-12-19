@@ -59,7 +59,12 @@ function openPullRequest(ctx: World, number: number) {
   } as unknown as PullRequestListEntry;
   actions.detail = {
     provider: "github",
-    capabilities: { actions: HOST_ACTIONS, mergeMethods: ["merge", "squash", "rebase"] },
+    capabilities: {
+      actions: HOST_ACTIONS,
+      mergeMethods: ["merge", "squash", "rebase"],
+      reviewers: { request: true, listCandidates: true },
+      labels: true,
+    },
     viewerPermissions: { actions: [], comment: true, resolve: true, verdicts: [] },
     projectId: "p1",
     repository: REPOSITORY,
@@ -237,3 +242,71 @@ step(
     expect(ran.updateMethod).toBeUndefined();
   },
 );
+
+step("the user has only read access to {string}", (ctx: World) => {
+  world(ctx).readOnly = true;
+  world(ctx).viewerActions = [];
+});
+
+step("pull request {int} has the label {string}", (ctx: World, _number: number, name: string) => {
+  const labels = world(ctx).labels;
+  labels.length = 0;
+  labels.push({ name, isApplied: true }, { name: "tax", isApplied: false });
+});
+
+/** A menu row by the name it shows, whether or not it is marked. */
+async function pickMarked(ctx: World, name: string) {
+  const row = select(ctx).options.find((option) => option.label.replace(/^\[.\] /, "") === name);
+  expect(row, `no "${name}" in the menu`).toBeDefined();
+  await pick(ctx, row!.label);
+  await settle(ctx);
+}
+
+step(
+  /^the user asks "([^"]*)" (?:and the team "([^"]*)" )?to review pull request 42$/,
+  async (ctx: World, person: string, team?: string) => {
+    const reviewers = world(ctx).reviewers;
+    reviewers.push({ id: person, login: person, kind: "user", isRequested: false });
+    if (team) reviewers.push({ id: team, login: team, kind: "team", isRequested: false });
+    await openActions(ctx);
+    await pick(ctx, "Ask for reviewers…");
+    await settle(ctx);
+    await pickMarked(ctx, person);
+    // The menu is open again, as the host holds it now, for the next one.
+    if (team) await pickMarked(ctx, team);
+  },
+);
+
+step("both are listed as requested reviewers", (ctx: World) => {
+  const requested = world(ctx).reviewers.filter((reviewer) => reviewer.isRequested);
+  expect(requested.map((reviewer) => reviewer.login)).toEqual(["hubot", "acme/core"]);
+  expect(select(ctx).options.map((option) => option.label)).toEqual(["[x] hubot", "[x] acme/core"]);
+});
+
+step(
+  /^the user adds "(.*)" and removes "(.*)"$/,
+  async (ctx: World, added: string, removed: string) => {
+    await openActions(ctx);
+    await pick(ctx, "Set labels…");
+    await settle(ctx);
+    await pickMarked(ctx, added);
+    await pickMarked(ctx, removed);
+  },
+);
+
+step(/^pull request 42 has only the label "(.*)"$/, (ctx: World, name: string) => {
+  expect(
+    world(ctx)
+      .labels.filter((label) => label.isApplied)
+      .map((label) => label.name),
+  ).toEqual([name]);
+  expect(select(ctx).options.map((option) => option.label)).toContain(`[x] ${name}`);
+});
+
+step(/^the user adds the label "(.*)" to pull request 42$/, async (ctx: World, name: string) => {
+  world(ctx).labels.push({ name, isApplied: false });
+  await openActions(ctx);
+  await pick(ctx, "Set labels…");
+  await settle(ctx);
+  await pickMarked(ctx, name);
+});

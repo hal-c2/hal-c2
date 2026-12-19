@@ -1746,7 +1746,15 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
 
     World.cli_rules(
       context,
-      [%{"cmd" => "glab", "args" => ["api user"], "stdout" => %{"username" => @me}}] ++
+      [
+        %{"cmd" => "glab", "args" => ["api user"], "stdout" => %{"username" => @me}},
+        # A token of its own keeps the reader one scenario believed from reaching the next.
+        %{
+          "cmd" => "glab",
+          "args" => ["config get token"],
+          "stdout" => "glpat-list-#{System.unique_integer([:positive])}\n"
+        }
+      ] ++
         rules ++
         [%{"cmd" => "glab", "args" => ["api", "merge_requests"], "stdout" => []}]
     )
@@ -2080,9 +2088,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     hosted_project(context, "GitLab", [h(1, %{"pipeline" => status}), h(2)])
   end
 
-  step ~r/^a GitLab merge request whose latest pipeline (?<pipeline>was canceled|is running)$/,
+  step ~r/^a GitLab merge request whose latest pipeline (?<pipeline>was canceled|is running|is being cancelled|is scheduled)$/,
        %{args: [pipeline]} = context do
-    status = if pipeline == "was canceled", do: "canceled", else: "running"
+    status =
+      %{
+        "was canceled" => "canceled",
+        "is running" => "running",
+        "is being cancelled" => "canceling",
+        "is scheduled" => "scheduled"
+      }[pipeline]
+
     hosted_project(context, "GitLab", [h(1, %{"pipeline" => status}), h(2)])
   end
 
@@ -2167,6 +2182,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     calls = World.cli_calls(context, "merge_requests")
     encoded = URI.encode(repo, &URI.char_unreserved?/1)
     assert Enum.any?(calls, &(Enum.join(&1["args"], " ") =~ "projects/#{encoded}/"))
+    context
+  end
+
+  step "GitLab was asked who the reader is once", context do
+    assert [_] = for(%{"cmd" => "glab"} = call <- World.cli_calls(context, "api user"), do: call)
     context
   end
 

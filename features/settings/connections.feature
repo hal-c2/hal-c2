@@ -152,7 +152,7 @@ Feature: Connections settings
 
     # Upstream #22900: a timed-out Tailscale probe left Tailscale running, and on macOS it opened
     # the menu-bar app.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: A Tailscale check that times out leaves nothing running
       Given asking Tailscale for this machine's status does not answer in time
       When the check gives up

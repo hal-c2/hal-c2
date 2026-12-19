@@ -31,6 +31,18 @@ Rectangle {
     Accessible.role: Accessible.Button
     Accessible.name: current?.title ?? ""
     Accessible.description: current?.description ?? ""
+    Accessible.onPressAction: open()
+    activeFocusOnTab: true
+    border.color: Theme.palette.color("focus", "#3b82f6")
+    border.width: activeFocus ? 2 : 0
+
+    function open() {
+        Shell.dispatch("providerUpdates.openNotice", {});
+    }
+
+    Keys.onEnterPressed: open()
+    Keys.onReturnPressed: open()
+    Keys.onSpacePressed: open()
 
     MouseArea {
         id: area
@@ -38,7 +50,7 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: Shell.dispatch("providerUpdates.openNotice", {})
+        onClicked: notice.open()
     }
 
     RowLayout {

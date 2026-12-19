@@ -47,6 +47,14 @@ Item {
     // The conversation's width beside the stage: the one being
     // dragged to, the controller's, or 40%.
     property int dragWidth: -1
+    // Keeps a conversation width, as the drag's release does.
+    function resizeTo(wanted) {
+        const width = Math.max(threadArea.threadMinimumWidth, Math.min(wanted, threadArea.width - stageView.minimumWidth - 1));
+        if (width !== (threadArea.stageModel?.chatWidth ?? 0))
+            Shell.dispatch("stage.resize", {
+                width: width
+            });
+    }
     readonly property int chatWidth: {
         const kept = dragWidth >= 0 ? dragWidth : (stageModel?.chatWidth ?? 0);
         const wanted = kept > 0 ? kept : Math.round(width * 0.4);
@@ -171,10 +179,15 @@ Item {
         }
     }
 
-    // Between the conversation and the stage: drag to resize,
-    // double click for the default width.
-    Rectangle {
+    // Between the conversation and the stage: drag to resize, double click
+    // for the default width. Its arrows move it 16 pixels, Home and End to the
+    // narrowest and widest conversation.
+    KeyGrip {
         objectName: "stageSplitter"
+        name: qsTr("Resize the side panel")
+        activeFocusOnTab: true
+        onMoved: dx => threadArea.resizeTo(threadArea.chatWidth + dx * 16)
+        onJumped: toEnd => threadArea.resizeTo(toEnd ? threadArea.width - stageView.minimumWidth - 1 : threadArea.threadMinimumWidth)
         x: threadArea.chatWidth
         width: 1
         height: threadArea.height
@@ -182,8 +195,7 @@ Item {
         color: Theme.palette.color("border", "#27272a")
 
         MouseArea {
-            Accessible.role: Accessible.Grip
-            Accessible.name: qsTr("Resize the side panel")
+            Accessible.ignored: true
             property real pressX: 0
             property int pressWidth: 0
 

@@ -6,6 +6,7 @@ defmodule HalC2.Steps.SourceControl.PushPullFetch do
   """
 
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
@@ -71,7 +72,7 @@ defmodule HalC2.Steps.SourceControl.PushPullFetch do
           break ;;
       esac
     done
-    exec #{System.find_executable("git")} "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)

@@ -59,8 +59,8 @@ defmodule HalC2.Orchestration do
   # client resumes a run with `manualContinuationOfRunId`, which the MC resolves itself.
   # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
   # parent a thread's turns inherit a flow origin from.
-  @internal_command_fields ~w(flowId fromFlow originRunId scheduledTaskId delegatedCompletion
-                              providerWake notification resumedRunId
+  @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
+                              delegatedCompletion providerWake notification resumedRunId
                               usageLimitContinuationOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
@@ -367,18 +367,13 @@ defmodule HalC2.Orchestration do
         run = StreamState.get(state, "run")[run_id]
 
         inherited =
-          Map.take(message, ~w(text attachments context flowId scheduledTaskId fromFlow))
+          Map.take(message, ~w(text attachments context flowId flowIds scheduledTaskId fromFlow))
 
         origin_fields =
-          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]) do
-            %{}
-          else
-            case HalC2.Flows.run_origin(state, run, command["threadId"]) do
-              {origin, true} when is_binary(origin) -> %{"flowId" => origin, "fromFlow" => true}
-              {nil, true} -> %{"fromFlow" => true}
-              _ -> %{}
-            end
-          end
+          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]),
+            do: %{},
+            else:
+              HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
         |> Map.merge(origin_fields)
@@ -635,12 +630,13 @@ defmodule HalC2.Orchestration do
       # A run ended before its start is heard first, by the turn triggers armed as it
       # ended (`turn_triggers/0`): what follows can fail. It never started, so it has no
       # answer.
-      with {run_id, finished_at} <- before_start do
-        notify_turn_finished(thread_id, run_id, "interrupted",
-          finished_at: finished_at,
-          answer: ""
-        )
-      end
+      heard =
+        with {run_id, finished_at} <- before_start do
+          notify_turn_finished(thread_id, run_id, "interrupted",
+            finished_at: finished_at,
+            answer: ""
+          )
+        end
 
       # Stopping a turn also stops its delegated tasks from waking it later.
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
@@ -670,6 +666,8 @@ defmodule HalC2.Orchestration do
           true ->
             interrupt_any(thread_id, command["runId"])
         end
+
+      notify_again(heard)
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id)
 
@@ -1023,13 +1021,19 @@ defmodule HalC2.Orchestration do
     with {:ok, moved, extra, cancelled_runs} <- result do
       # The runs the delete ended are heard first, by the turn triggers armed as it
       # committed: the clean-up after can fail, and a retried delete ends none.
-      if type == "thread.delete" do
-        armed = turn_triggers()
+      heard =
+        if type == "thread.delete" do
+          armed = turn_triggers()
 
-        for run_id <- cancelled_runs do
-          notify_turn_finished(thread_id, run_id, "cancelled", finished_at: at, armed: armed)
+          for run_id <- cancelled_runs,
+              do:
+                notify_turn_finished(thread_id, run_id, "cancelled",
+                  finished_at: at,
+                  armed: armed
+                )
+        else
+          []
         end
-      end
 
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
@@ -1049,6 +1053,7 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        Enum.each(heard, &notify_again/1)
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -3629,11 +3634,13 @@ defmodule HalC2.Orchestration do
 
     # Heard first, by the turn triggers armed as the end committed: the queue moving on
     # can fail. It never started, so it has no answer.
-    with {:ok, finished_at} <- result do
-      notify_turn_finished(thread_id, run_id, status, finished_at: finished_at, answer: "")
-    end
+    heard =
+      with {:ok, finished_at} <- result do
+        notify_turn_finished(thread_id, run_id, status, finished_at: finished_at, answer: "")
+      end
 
     start_next(thread_id)
+    notify_again(heard)
 
     # A child that never starts has no turn to report; a task waiting on it ends here.
     # Apart, so that one failing cannot lose the other's report.
@@ -3806,16 +3813,34 @@ defmodule HalC2.Orchestration do
     :ok
   end
 
-  # `opts` carries the turn triggers read just after the end committed (`:armed`).
+  # Run `run_id`'s end, heard by the turn triggers read just after it committed
+  # (`:armed`, read now without it), off this process. `{:again, notice}` keeps the
+  # armed triggers for `notify_again/1`, once the clean-up after the end is done, since
+  # a retried end ends nothing: `HalC2.Streams.Tasks` may be down now, or the worker it
+  # started go before it reaches a flow, and a flow hears a run's end once (its
+  # trigger's key, `HalC2.Flows.turn_finished/4`).
   defp notify_turn_finished(thread_id, run_id, status, opts) do
-    with [_ | _] = armed <- Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
-      flow_opts = Keyword.put(opts, :armed, armed)
+    case Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
+      [] ->
+        :ok
 
-      HalC2.Streams.Tasks.start(fn ->
-        HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
-      end)
+      armed ->
+        flow_opts = Keyword.put(opts, :armed, armed)
+
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
+        end)
+
+        {:again, {thread_id, run_id, status, flow_opts}}
     end
   end
+
+  defp notify_again({:again, {thread_id, run_id, status, opts}}) do
+    _again = notify_turn_finished(thread_id, run_id, status, opts)
+    :ok
+  end
+
+  defp notify_again(_heard), do: :ok
 
   # The turn triggers armed now; read straight after a run's end commits, the ones
   # that end may start, however long flows take to hear it.
@@ -4950,7 +4975,9 @@ defmodule HalC2.Orchestration do
         "resumedRunId",
         "usageLimitContinuationOfRunId",
         "originRunId",
+        "originRunIds",
         "flowId",
+        "flowIds",
         "fromFlow"
       ])
     )

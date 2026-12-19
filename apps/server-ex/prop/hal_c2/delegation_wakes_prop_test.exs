@@ -24,6 +24,8 @@ defmodule HalC2.DelegationWakesPropTest do
   - an interrupt of a wake turn that is not the user's Stop gives up only the results
     that wake carried: the rest of its cohort, ended or still working, wakes the caller
     after it (Upstream #28204);
+  - every wake carries the flow provenance of the turn that delegated the tasks, a
+    flow's or a person's, however many wakes came before it;
 
   and once the commands are done and the caller has worked through its queue, every
   task that ended was named by exactly one wake, and that wake ran to its end or was
@@ -49,14 +51,15 @@ defmodule HalC2.DelegationWakesPropTest do
     property "every delegated result reaches #{caller} in exactly one wake that ran",
       numtests: HalC2.Prop.numtests(100),
       max_size: 30 do
-      forall cmds <- commands(__MODULE__) do
+      forall {cmds, flow} <- {commands(__MODULE__), oneof([nil, "flow-a"])} do
         trap_exit do
           HalC2.Prop.explain(
             fn ->
               Process.put(:caller_instance, unquote(instance))
+              Process.put(:caller_flow, flow)
               run(cmds)
             end,
-            fn -> %{cmds: cmds} end
+            fn -> %{cmds: cmds, flow: flow} end
           )
         end
       end
@@ -163,7 +166,20 @@ defmodule HalC2.DelegationWakesPropTest do
     caller = stream(@parent)
 
     ended?(caller, ended) and never_dropped?(caller) and wakes_agree?(caller) and
-      own_turns?(caller) and told_once?(caller, asked, returned)
+      own_turns?(caller) and told_once?(caller, asked, returned) and provenance?(caller)
+  end
+
+  # Each wake is the delegating turn's: a flow's when it was, never when it was not.
+  defp provenance?(caller) do
+    expected =
+      case Process.get(:caller_flow) do
+        nil -> %{}
+        flow -> %{"flowId" => flow, "fromFlow" => true}
+      end
+
+    Enum.all?(wakes(caller), fn {message, _ids} ->
+      Map.take(message, ["flowId", "fromFlow"]) == expected
+    end)
   end
 
   # Each request the children opened reaches the caller once, in a message or in the
@@ -299,11 +315,15 @@ defmodule HalC2.DelegationWakesPropTest do
     commit(
       @parent,
       [
+        {"message", "parent-message",
+         %{"id" => "parent-message", "runId" => "parent-run", "role" => "user"}
+         |> Map.merge(if flow = Process.get(:caller_flow), do: %{"flowId" => flow}, else: %{})},
         {"run", "parent-run",
          %{
            "id" => "parent-run",
            "ordinal" => 1,
            "status" => "running",
+           "userMessageId" => "parent-message",
            "providerInstanceId" => selection()["instanceId"]
          }}
       ] ++

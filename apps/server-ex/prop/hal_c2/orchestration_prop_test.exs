@@ -16,7 +16,11 @@ defmodule HalC2.OrchestrationPropTest do
   has not started (#461); interrupt a turn whose runtime is in a write of the MC's
   slow to finish when the stop reaches it, which still stops it (#648), or while the
   store holds a write on the thread's own stream as the stop's try starts, which the
-  try answers before it is given up and which still stops it (#2822);
+  try answers before it is given up and which still stops it (#2822); interrupt a turn
+  whose runtime is in a write the store holds past the stop's try's limit, which Codex
+  answers as not delivered and cancels, so the user stops it again (#2836), or whose
+  stop's first try is cut off after it stopped the turn, whose retry finding no turn is
+  that try's work (#2822);
   crash a provider runtime mid-turn, or end only its provider stream (the app-server
   exiting), which fails the run, unless the MC is shutting down, when the run is left
   for the next boot's recovery to settle; turn the bundled Codex plugin off, under a
@@ -474,6 +478,9 @@ defmodule HalC2.OrchestrationPropTest do
           {4, {:call, __MODULE__, :interrupt_unknown, [oneof(running)]}},
           {2, {:call, __MODULE__, :interrupt_behind_write, [oneof(running)]}},
           {1, {:call, __MODULE__, :interrupt_behind_thread_write, [oneof(running)]}},
+          {2,
+           {:call, __MODULE__, :interrupt_past_try,
+            [oneof(running), oneof([:undelivered, :retried])]}},
           {2, {:call, __MODULE__, :restart, []}},
           {1, {:call, __MODULE__, :restart_stuck, [oneof(running)]}},
           {1, {:call, __MODULE__, :restart_capturing, [oneof(running)]}},
@@ -605,6 +612,9 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, fun, [tid]})
       when fun in [:interrupt_behind_write, :interrupt_behind_thread_write],
       do: threads[tid] != nil and running(threads[tid]) != nil
+
+  def precondition(%{threads: threads}, {:call, _, :interrupt_past_try, [tid, _how]}),
+    do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, :restart_stuck, [tid]}),
     do: threads[tid] != nil and running(threads[tid]) != nil
@@ -935,6 +945,11 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, result, {:call, module, fun, [tid]})
        when fun in [:interrupt_behind_write, :interrupt_behind_thread_write],
        do: step(state, result, {:call, module, :interrupt, [tid]})
+
+  # A stop Codex could not take before its try's limit, then the user's next, or one
+  # whose cut off try stopped the turn: either way the turn stops as at any stop.
+  defp step(state, result, {:call, module, :interrupt_past_try, [tid, _how]}),
+    do: step(state, result, {:call, module, :interrupt, [tid]})
 
   # The user's stop holds the queue: nothing queued starts until they resume it or send.
   defp step(state, _result, {:call, _, :interrupt, [tid]}) do
@@ -1423,6 +1438,9 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(state, fun, [tid])
        when fun in [:interrupt_by_agent, :interrupt_behind_write, :interrupt_behind_thread_write],
        do: refusal(state, tid, :interrupt) || :ok
+
+  defp expected_reply(state, :interrupt_past_try, [tid, _how]),
+    do: refusal(state, tid, :interrupt) || :ok
 
   defp expected_reply(state, :stop, [tid, _]),
     do: if(state.threads[tid], do: :ok, else: {:error, "unknown thread #{tid}"})
@@ -2715,6 +2733,8 @@ defmodule HalC2.OrchestrationPropTest do
     receive do
       {:trace, _, _, {HalC2.RuntimeStop, _, _}} -> flush_stop_traces()
       {:trace, _, :return_from, {HalC2.RuntimeStop, _, _}, _} -> flush_stop_traces()
+      {:trace, _, _, {HalC2.Codex.ThreadRuntime, _, _}} -> flush_stop_traces()
+      {:trace, _, :return_from, {HalC2.Codex.ThreadRuntime, _, _}, _} -> flush_stop_traces()
     after
       0 -> :ok
     end
@@ -2729,6 +2749,217 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   def hold_slow_write(_test, _stage, _stream), do: :ok
+
+  # The stop's try's limit while a stop is driven past it (`:effect_attempt_limits`):
+  # past the second `HalC2.RuntimeStop` keeps of it for the answer, with time left for
+  # the store's hold to begin inside it.
+  @short_try_ms 2_000
+
+  # The user stops the running turn and the stop's try runs out of time on Codex (#2836).
+  # `:undelivered`: Codex's runtime is in a write the store holds (made as in
+  # `interrupt_behind_write/1`) until the try's limit is near, so Codex cancels the stop
+  # and the user reads that it did not start the queued turn, as Effects records it.
+  # Once the store lets go, the runtime takes the stop as cancelled, the turn runs on,
+  # and the user stops it again. `:retried`: the stop's first try reaches Codex, which
+  # stops the turn, and is cut off before it answers; the next try finds no turn, which
+  # is the first one's work, so the stop is done and Effects keeps no failure of it.
+  def interrupt_past_try(tid, how) do
+    case Registry.lookup(HalC2.Codex.Registry, tid) do
+      [] ->
+        interrupt(tid)
+
+      [{pid, _}] ->
+        limits = %{"provider-turn.interrupt" => @short_try_ms}
+        Application.put_env(:hal_c2, :effect_attempt_limits, limits)
+
+        try do
+          interrupt_past_try(tid, pid, how)
+        after
+          Application.delete_env(:hal_c2, :effect_attempt_limits)
+        end
+    end
+  end
+
+  defp interrupt_past_try(tid, pid, :undelivered) do
+    test = self()
+    Code.ensure_loaded!(HalC2.RuntimeStop)
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, true, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, [{:_, [], [{:return_trace}]}], [:local])
+    # Codex's answer, which returns once it has cancelled the stop it was not heard take.
+    Code.ensure_loaded!(HalC2.Codex.ThreadRuntime)
+
+    :erlang.trace_pattern(
+      {HalC2.Codex.ThreadRuntime, :interrupt, 2},
+      [{:_, [], [{:return_trace}]}],
+      [:local]
+    )
+
+    :erlang.trace(:all, true, [:call, {:tracer, test}])
+    :ok = :sys.suspend(pid)
+    ending = active_runs(tid)
+    cancelled = Map.keys(cancelled_stops())
+    recorded = effect_ids(tid)
+
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      end)
+
+    case await_stop(stop) do
+      :waiting ->
+        Application.put_env(:hal_c2, :store_hook, {__MODULE__, :hold_slow_write, [test]})
+
+        spawn(fn ->
+          write = fn runtime ->
+            {:ok, _} = HalC2.Store.append([{:thread, "slow-" <> tid, [slow_change()]}])
+            runtime
+          end
+
+          :sys.replace_state(pid, write, :infinity)
+        end)
+
+        Process.put(:held_store, receive(do: ({:appending, store} -> store)))
+        held = receive do: ({:trace, _, :return_from, {HalC2.RuntimeStop, :call, 3}, a} -> a)
+
+        answer =
+          receive do: ({:trace, _, :return_from, {HalC2.Codex.ThreadRuntime, _, 2}, a} -> a)
+
+        stops = Map.keys(cancelled_stops()) -- cancelled
+
+        unless held == :held and match?({:error, _}, answer) and length(stops) == 1,
+          do:
+            raise(
+              "a stop held past its try answered #{inspect(held)} to Codex, which answered " <>
+                "#{inspect(answer)}, cancelling #{inspect(stops)}"
+            )
+
+        Application.delete_env(:hal_c2, :store_hook)
+        send(Process.delete(:held_store), :go)
+        result = Task.await(stop, :infinity)
+        check_undelivered(tid, result, recorded, ending)
+        :ok = :sys.resume(pid, :infinity)
+        _ = :sys.get_state(pid, :infinity)
+
+        if Map.has_key?(cancelled_stops(), hd(stops)) or
+             not Enum.all?(ending, &(&1 in active_runs(tid))),
+           do:
+             raise(
+               "Codex took the cancelled stop of #{tid} as a stop: #{inspect(runs(current(tid)))}"
+             )
+
+        interrupt(tid)
+
+      :answered ->
+        :ok = :sys.resume(pid, :infinity)
+        reply(Task.await(stop, :infinity), ending)
+    end
+  after
+    :erlang.trace(:all, false, [:call])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :await, 3}, false, [:local])
+    :erlang.trace_pattern({HalC2.RuntimeStop, :call, 3}, false, [:local])
+    :erlang.trace_pattern({HalC2.Codex.ThreadRuntime, :interrupt, 2}, false, [:local])
+    Application.delete_env(:hal_c2, :store_hook)
+    # A step that failed with the write held lets the store go, or it holds the teardown.
+    if store = Process.delete(:held_store), do: send(store, :go)
+    flush_stop_traces()
+  end
+
+  defp interrupt_past_try(tid, _pid, :retried) do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :cut_off_try, [self(), tid]})
+    ending = active_runs(tid)
+    recorded = effect_ids(tid)
+
+    %Task{ref: ref} =
+      stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      end)
+
+    receive do
+      {:cut_off, try, :ok} ->
+        given_up = Process.monitor(try)
+
+        await_stream(tid, fn state ->
+          not Enum.any?(runs(state), &(&1["id"] in ending and &1["status"] in @active))
+        end)
+
+        retry = receive do: ({:retry, retry} -> retry)
+        receive do: ({:DOWN, ^given_up, _, _, :killed} -> :ok)
+        send(retry, :go)
+        result = Task.await(stop, :infinity)
+
+        case new_stops(tid, recorded) do
+          [] ->
+            reply(result, ending)
+
+          failed ->
+            raise("a retried stop of #{tid} that found no turn failed: #{inspect(failed)}")
+        end
+
+      {:cut_off, _try, answer} ->
+        raise("the first try of a stop of #{tid} did not reach Codex: #{inspect(answer)}")
+
+      {^ref, _} = answer ->
+        send(self(), answer)
+        reply(Task.await(stop, :infinity), ending)
+    end
+  after
+    Application.delete_env(:hal_c2, :effects_hook)
+  end
+
+  # The user reads that Codex did not take the stop, and Effects records the stop's try
+  # as failed with what the user read.
+  defp check_undelivered(tid, result, recorded, ending) do
+    with {:error, "Codex did not start the queued turn" <> _ = message} <- result,
+         [%{"status" => "failed", "error" => ^message}] <- new_stops(tid, recorded) do
+      :ok
+    else
+      _ ->
+        raise(
+          "a stop of #{tid} held past its try answered #{inspect(result)}, recorded as " <>
+            "#{inspect(new_stops(tid, recorded))}, with #{inspect(ending)} running"
+        )
+    end
+  end
+
+  defp cancelled_stops,
+    do: :persistent_term.get({HalC2.Codex.ThreadRuntime, :cancelled_stops}, %{})
+
+  defp effect_ids(tid), do: for(e <- HalC2.Orchestration.Effects.effects(tid), do: e["id"])
+
+  # The stops recorded on `tid` since `recorded`: one that ran to done leaves no record.
+  defp new_stops(tid, recorded),
+    do:
+      for(
+        %{"type" => "provider-turn.interrupt"} = e <- HalC2.Orchestration.Effects.effects(tid),
+        e["id"] not in recorded,
+        do: e
+      )
+
+  # The effects hook: the stop's first try stops the turn on Codex, then never answers
+  # (Effects gives it up at its limit); the second waits until the test lets it go.
+  def cut_off_try(
+        test,
+        tid,
+        :execute,
+        %{"type" => "provider-turn.interrupt", "threadId" => tid} = record
+      ) do
+    case record["attempts"] do
+      1 ->
+        stopped = HalC2.Codex.ThreadRuntime.interrupt(tid, record["args"]["runId"])
+        send(test, {:cut_off, self(), stopped})
+        receive do: (:go -> :ok)
+
+      2 ->
+        send(test, {:retry, self()})
+        receive do: (:go -> :ok)
+
+      _ ->
+        :ok
+    end
+  end
+
+  def cut_off_try(_test, _tid, _stage, _record), do: :ok
 
   # An agent's stop, as `hal_c2_thread_interrupt` sends it: the run it ended records
   # the agent as who asked, with its reason, and its outcome says so (upstream

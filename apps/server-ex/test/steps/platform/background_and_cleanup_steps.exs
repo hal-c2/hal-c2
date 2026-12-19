@@ -833,12 +833,12 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
     File.write!(Path.join(bin, "git"), """
     #!/bin/bash
     if [[ " $* " == *" ls-files "* ]] && [[ " $* " == *" --ignored "* ]] && [ "$(pwd -P)" = #{sh(String.trim(real_path))} ] && mkdir #{sh(bin)}/paused 2>/dev/null; then
-      exec 3<>/dev/tcp/127.0.0.1/#{port}
+      exec 3<>/dev/tcp/127.0.0.1/#{sh(port)}
       echo paused >&3
       read -r _ <&3
       exec 3>&-
     fi
-    exec #{git} "$@"
+    exec #{sh(git)} "$@"
     """)
 
     File.chmod!(Path.join(bin, "git"), 0o755)

@@ -1,5 +1,6 @@
 defmodule HalC2.Steps.SourceControl.RefsAndBranches do
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc.World
@@ -303,7 +304,7 @@ defmodule HalC2.Steps.SourceControl.RefsAndBranches do
       *" --version "*) echo "git version 2.25.1"; exit 0 ;;
       *" worktree list "*" -z "*) echo "error: unknown switch \\`z'" >&2; exit 129 ;;
     esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)

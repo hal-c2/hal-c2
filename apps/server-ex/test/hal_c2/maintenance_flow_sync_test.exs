@@ -714,6 +714,123 @@ defmodule HalC2.MaintenanceFlowSyncTest do
     assert is_map(schedule_node()["config"]["webhook"])
   end
 
+  # Found by prop/hal_c2/maintenance_flow_sync_prop_test.exs: a settings save wrote
+  # the node, then read it back to remember what it wrote, and a canvas edit landing
+  # between the two was taken for the save's own write, so the plugin ignored it and
+  # kept showing the settings.
+  test "sees a canvas edit made between a settings save's write and its read-back" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    pid = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(pid).flow_synced, do: true end)
+
+    test = self()
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :hold_schedule_read_back, [test]})
+
+    save =
+      Task.async(fn ->
+        Plugins.handle("saveSettings", %{
+          "id" => "maintenance",
+          "settings" => %{"schedule" => "daily", "weekday" => "monday", "time" => "07:30"}
+        })
+      end)
+
+    # The canvas edit lands while the save is held reading the node back, or right
+    # after the save when it reads nothing back.
+    held? =
+      receive do
+        {:held_schedule_read_back, ^pid} ->
+          true
+
+        {ref, reply} when ref == save.ref ->
+          Process.demonitor(ref, [:flush])
+          assert {:ok, _} = reply
+          false
+      after
+        5_000 -> flunk("the settings save neither read the node back nor answered")
+      end
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "08:15", "weekdays" => []}
+             })
+
+    if held? do
+      send(pid, :go)
+      assert {:ok, _} = Task.await(save)
+    end
+
+    # The change notices of both writes, and whatever the plugin sent itself.
+    settle(pid)
+
+    assert schedule_node()["config"] == %{"timeOfDay" => "08:15", "weekdays" => []}
+
+    assert %{"schedule" => "daily", "time" => "08:15"} =
+             GenServer.call(pid, :snapshot)["schedule"]
+  end
+
+  # Found by prop/hal_c2/maintenance_flow_sync_prop_test.exs: with `manual` saved, the
+  # start-up sync read the node, then read it again to remember it, and a canvas edit
+  # landing between the two reads was taken for the node the settings leave alone.
+  test "sees a canvas edit made during a manual start-up sync" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    first = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(first).flow_synced, do: true end)
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "manual"}
+             })
+
+    test = self()
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :hold_schedule_read_back, [test]})
+    down = Process.monitor(first)
+    Process.exit(first, :kill)
+    assert_receive {:DOWN, ^down, :process, _, _}
+
+    pid =
+      await_until!(fn ->
+        with pid when pid != first <- Process.whereis(HalC2Plugins.Maintenance), do: pid
+      end)
+
+    sync = Task.async(fn -> settle(pid) end)
+
+    # The canvas edit lands while the sync is held reading the node again, or right
+    # after the sync when it reads the node once.
+    held? =
+      receive do
+        {:held_schedule_read_back, ^pid} ->
+          true
+
+        {ref, _} when ref == sync.ref ->
+          Process.demonitor(ref, [:flush])
+          false
+      after
+        5_000 -> flunk("the start-up sync neither read the node again nor finished")
+      end
+
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => %{"timeOfDay" => "08:15", "weekdays" => [1, 5]}
+             })
+
+    if held? do
+      send(pid, :go)
+      Task.await(sync)
+    end
+
+    settle(pid)
+
+    assert schedule_node()["config"] == %{"timeOfDay" => "08:15", "weekdays" => [1, 5]}
+    assert %{"schedule" => "custom"} = GenServer.call(pid, :snapshot)["schedule"]
+  end
+
   test "does not start a repository twice concurrently while it is still pending under overlapping custom triggers" do
     enable_maintenance!()
     await_flow_loaded!()
@@ -865,6 +982,36 @@ defmodule HalC2.MaintenanceFlowSyncTest do
   end
 
   def hold_schedule_push(_test, _stage, _stream_id), do: :ok
+
+  # A `:streams_hook`: holds the Maintenance plugin once, if a push of its settings
+  # reads the schedule node again (after writing it, or after the start-up sync read
+  # it), until the test's go.
+  def hold_schedule_read_back(test, :ensured, "flow:" <> @flow_id) do
+    with pid when pid == self() <- Process.whereis(HalC2Plugins.Maintenance),
+         {:current_stacktrace, stack} <- Process.info(self(), :current_stacktrace),
+         true <- Enum.any?(stack, &match?({_, :push_settings_to_flow, _, _}, &1)),
+         true <- Enum.any?(stack, &match?({_, :flow_schedule_node, _, _}, &1)),
+         nil <- Process.put(:held_schedule_read_back, true) do
+      send(test, {:held_schedule_read_back, self()})
+
+      receive do
+        :go -> :ok
+      after
+        10_000 -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  def hold_schedule_read_back(_test, _stage, _stream_id), do: :ok
+
+  defp settle(pid) do
+    :sys.get_state(pid)
+
+    with {:message_queue_len, n} when n > 0 <- Process.info(pid, :message_queue_len),
+         do: settle(pid)
+  end
 
   defp enable_maintenance! do
     {:ok, %{"plugins" => list}} = Plugins.handle("list", %{})

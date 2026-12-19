@@ -501,6 +501,8 @@ function itemPayload(
         requestKind: item.requestKind,
         detail: item.prompt,
         ...approvalOutcome(request),
+        // What the user told the agent when declining (the request keeps it too).
+        ...(item.feedback ? { feedback: item.feedback } : {}),
         ...(item.options ? { options: item.options } : {}),
         ...(item.appName ? { appName: item.appName } : {}),
         // The provider process that asked is gone: nothing can take the answer.

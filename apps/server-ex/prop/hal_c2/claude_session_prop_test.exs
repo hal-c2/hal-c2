@@ -1,8 +1,9 @@
 defmodule HalC2.ClaudeSessionPropTest do
   @moduledoc """
   A state machine over the turns of one Claude thread (`HalC2.Claude.ThreadRuntime`)
-  on the fake CLI in `test/support/fake_claude.py`: turns on one model or another,
-  with fast mode on, off or unset, that say hello, leave a subagent and a command
+  on the fake CLI in `test/support/fake_claude.py`: turns on one model or another
+  (Opus 4.6 and 4.5, which run an effort and take fast mode, or Haiku 4.5, which takes
+  neither), with fast mode on, off or unset, that say hello, leave a subagent and a command
   running in the background, put Claude's own session in plan mode (EnterPlanMode), or
   ask which mode the session runs in, compact the conversation (`/compact`), fail once
   Claude has started them, or that Claude acknowledges without ever starting a turn
@@ -21,11 +22,13 @@ defmodule HalC2.ClaudeSessionPropTest do
   before saving a prompt, or the thread can be left to resume it at a message Claude
   cannot resume at (a subagent's).
 
-  The promise: a turn on another selection (fast mode off and unset are one) while
-  background work runs is refused, and the work and its Claude process are kept; any
-  other turn runs, on the same process when the selection is the same, so the work
-  survives it, unless Claude started the turn and it failed: that ends the work and
-  keeps the process. Stopping between turns ends the background work with its process. Plan
+  The promise: the process up takes a turn's model and fast mode live
+  (`HalC2.Claude.LiveSettings`), except a model without an effort after one with:
+  dropping the effort needs a new process. A turn that needs one while background work
+  runs is refused, and the work and its Claude process are kept; any other turn runs,
+  on the same process when it takes the selection live, so the work survives it,
+  unless Claude started the turn and it failed: that ends the work and keeps the
+  process. Stopping between turns ends the background work with its process. Plan
   mode Claude entered itself lasts one turn: the next one runs in the thread's mode. A
   prompt Claude acknowledges but never starts a turn for fails, keeps the process, and
   keeps no room in the conversation for an answer that is not coming (#1735), unless
@@ -75,7 +78,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   @moduletag timeout: :infinity
 
   @tid "claude-session-thread"
-  @models ~w(claude-opus-4-6 claude-opus-4-5)
+  @models ~w(claude-opus-4-6 claude-opus-4-5 claude-haiku-4-5)
+  # Models without an effort, whose launch drops fast mode too (`HalC2.Claude.Provider.launch/3`).
+  @effortless ~w(claude-haiku-4-5)
   @texts %{
     hello: "hello",
     background: "survey in the background",
@@ -140,7 +145,9 @@ defmodule HalC2.ClaudeSessionPropTest do
   # it: with background work running, three prompts Claude never starts a turn for
   # (the last handing over a refused turn, unconfirmed) must not use up the
   # conversation's room, so the next turn runs with the history sent again. The
-  # commands are the issue's turns 2 to 8, renumbered from 1 (its 7 sent nothing).
+  # commands are the issue's turns 2 to 8, renumbered from 1 (its 7 sent nothing); its
+  # refused turn 5 changed the model, which Claude now takes live, so it drops the
+  # effort instead.
   test "prompts Claude never starts leave room for the history to go again" do
     start(false, true)
 
@@ -155,7 +162,7 @@ defmodule HalC2.ClaudeSessionPropTest do
                turn(3, "claude-opus-4-6", :unset, :never_start)
 
       assert %{status: "failed", background: true, sent: []} =
-               turn(4, "claude-opus-4-5", true, :which_tools)
+               turn(4, "claude-haiku-4-5", :unset, :which_tools)
 
       assert %{status: "failed", background: true, handed: true} =
                turn(5, "claude-opus-4-6", false, :never_start)
@@ -181,8 +188,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   end
 
   # The counterexample of #1736's review, checked by the model on every run: a turn
-  # Claude started that fails ends the background work, so the next turn can change
-  # the model.
+  # Claude started that fails ends the background work, so the next turn can move to
+  # a model that needs a new process.
   test "a started turn that fails ends the background work" do
     start(false, true)
 
@@ -193,7 +200,7 @@ defmodule HalC2.ClaudeSessionPropTest do
                 [
                   {"claude-opus-4-6", :background},
                   {"claude-opus-4-6", :start_failing},
-                  {"claude-opus-4-5", :hello}
+                  {"claude-haiku-4-5", :hello}
                 ],
                 1
               ),
@@ -331,9 +338,9 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # launch: the selection the thread's Claude process runs ({model, fast mode on}), or
-  #   nil before the first turn; broken: whether the `claude` binary is missing, so a
-  #   turn with no process up fails before it begins; session: whether that process
+  # launch: the selection the thread's Claude process runs ({model, fast mode on},
+  #   `selection/2`), or nil before the first turn; broken: whether the `claude`
+  #   binary is missing, so a turn with no process up fails before it begins; session: whether that process
   #   is up; background:
   #   whether work it left running in the background still runs; refusing: whether a
   #   process started now refuses HAL-C2's server; tools: whether the thread's process
@@ -503,7 +510,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     do: %{
       state
       | n: state.n + 1,
-        launch: {model, fast == true},
+        launch: selection(model, fast),
         launched_trusted: launch_trust(state),
         session: true,
         # A new process: one up before ends with the work it ran.
@@ -529,7 +536,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp ran(state, model, fast, text),
     do: %{
       state
-      | launch: {model, fast == true},
+      | launch: selection(model, fast),
         launched_trusted:
           if(reused?(state, model, fast), do: state.launched_trusted, else: launch_trust(state)),
         session: true,
@@ -557,12 +564,23 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
-  # A turn runs on the same process when its selection is, and no handoff went
-  # unconfirmed, or background work keeps the conversation it went to.
-  defp reused?(state, model, fast),
+  # A turn runs on the same process when the process takes its selection live, and no
+  # handoff went unconfirmed, or background work keeps the conversation it went to.
+  defp reused?(state, model, _fast),
     do:
-      state.session and state.launch == {model, fast == true} and not retrusted?(state) and
+      state.session and live?(state, model) and not retrusted?(state) and
         not starts_over?(state)
+
+  # The selection a process runs: fast mode off and unset are one, and a model without
+  # an effort drops fast mode.
+  defp selection(model, fast), do: {model, fast == true and model not in @effortless}
+
+  # Whether the process up takes a turn on `model` live (`HalC2.Claude.LiveSettings`):
+  # it changes model, effort and fast mode, but cannot drop the effort it runs.
+  defp live?(%{launch: {running, _fast}}, model),
+    do: running in @effortless or model not in @effortless
+
+  defp live?(_state, _model), do: false
 
   # Whether the thread's process launched under other trust than the project has now.
   # Trust that cannot be read is no change: the process keeps its own.
@@ -580,8 +598,10 @@ defmodule HalC2.ClaudeSessionPropTest do
   # background work runs in the conversation: what it may lack goes into it again.
   defp starts_over?(state), do: state.marked and not state.background
 
-  defp refused?(state, model, fast),
-    do: state.background and state.launch != {model, fast == true}
+  # A process that needs restarting for the project's trust ends its background work
+  # whatever the turn picks, so only a pick that alone needs a new process is refused.
+  defp refused?(state, model, _fast),
+    do: state.background and not live?(state, model) and not retrusted?(state)
 
   # No turn has started Claude's session yet, and the thread holds nothing to hand one,
   # so it has no conversation to compact.

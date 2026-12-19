@@ -320,6 +320,16 @@ Feature: Usage
       | has one entry that is damaged                  |
       | has one entry whose records are damaged        |
 
+  # Release downgrades (OTP release_handler): each scan cache version keeps a file of its
+  # own, so a rolled-back MC reads its own intact cache.
+  @mc
+  Scenario: A newer MC leaves an older MC's saved scan as it was
+    Given an older MC saved its scan of the history
+    And the CLI has since deleted a transcript the older MC counted
+    When the user opens Usage
+    Then the deleted transcript still counts
+    And the older MC's saved scan is unchanged, for an MC rolled back to read
+
   # Legacy: apps/server/src/usage/UsageService.ts (in-flight scans keyed by request and prices)
   @mc @priority-low
   Scenario: Identical requests that overlap share one scan
@@ -396,7 +406,7 @@ Feature: Usage
     Then last week's totals still include it
 
   # Upstream #13599: Claude's fast mode bills at a multiple of the standard rate.
-  @mc @plugin-claude @backlog @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A Claude request in fast mode is priced at the fast rate
     Given a Claude request on Opus 5.5 in fast mode that costs $0.28 at the standard rate
     When the user opens Usage
@@ -414,7 +424,7 @@ Feature: Usage
 
   # Upstream #21898: Codex can omit its first turn's tier, which priced it at Standard.
   # Upstream #21899: same change as #21898.
-  @mc @plugin-codex @backlog @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: A Codex turn started on Fast is priced at Fast when Codex did not record the tier
     Given a Codex thread was started on the Fast service tier
     And Codex's transcript does not record a tier for that turn

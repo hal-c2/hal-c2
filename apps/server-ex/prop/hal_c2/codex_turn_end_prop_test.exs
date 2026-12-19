@@ -6,7 +6,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   interrupted, its app-server (and with it the event stream) dies without
   reporting anything, it closes its output and runs on, or it stops taking input
   so the MC's next write to it fails — and a subagent's own report may still
-  arrive after a reported end.
+  arrive after a reported end, as Codex's report of its state or as its own thread
+  ending its turn, which ends it as that turn ended (hal-c2#2988).
 
   The promise: the run ends as the turn did (a dead or closed stream or a failed
   write fails it), and a subagent still running ends with the turn exactly when
@@ -74,6 +75,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   @tid "codex-thread"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @wait_ms 10_000
+
+  # What the thread shows for how a subagent's own turn ended.
+  @own_end %{"completed" => "completed", "failed" => "failed", "interrupted" => "interrupted"}
 
   # What the thread shows for the state Codex reports of a subagent.
   @shown %{
@@ -287,18 +291,25 @@ defmodule HalC2.CodexTurnEndPropTest do
   def command(state) do
     reports =
       if state.subs != [] and state.phase != :ended,
-        do: [
-          {3,
-           {:call, __MODULE__, :report,
-            [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}}
-        ],
+        do:
+          [
+            {3,
+             {:call, __MODULE__, :report,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}},
+            {2,
+             {:call, __MODULE__, :own_end,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@own_end))]}}
+          ] ++ live_own_end(state),
         else: []
 
     case state.phase do
       :running ->
         frequency(
           [
-            {3, {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
+            # The first subagent is drawn firmly: without one the fix's paths are
+            # never reached, and most cases end the turn within a command or two.
+            {if(state.subs == [], do: 12, else: 3),
+             {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
             {2, {:call, __MODULE__, :app, [length(state.apps) + 1, boolean()]}},
             {2, {:call, __MODULE__, :end_turn, [:completed]}},
             {2, {:call, __MODULE__, :end_turn, [:failed]}},
@@ -351,6 +362,20 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
+  # While a subagent is still running, its own thread's end is the fix's path
+  # (hal-c2#2988) and must be drawn often: heavily once the turn reported its end,
+  # when nothing else settles the subagent, and well in the running phase.
+  defp live_own_end(state) do
+    case for({"running", n} <- Enum.with_index(state.subs, 1), do: n) do
+      [] ->
+        []
+
+      live ->
+        weight = if state.phase == :reported, do: 12, else: 5
+        [{weight, {:call, __MODULE__, :own_end, [oneof(live), oneof(Map.keys(@own_end))]}}]
+    end
+  end
+
   # The turn or a subagent still running starts an MCP call, or the MC asks which run a
   # request is for. Arguments come from `pool`, two by default, so calls collide.
   defp mcp_commands(state, weight, pool \\ [1, 2]) do
@@ -378,6 +403,9 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :report, [n, reported]}),
     do: state.phase != :ended and n in 1..length(state.subs)//1 and Map.has_key?(@shown, reported)
+
+  def precondition(state, {:call, _, :own_end, [n, how]}),
+    do: state.phase != :ended and n in 1..length(state.subs)//1 and Map.has_key?(@own_end, how)
 
   def precondition(state, {:call, _, :app, [n, _answered]}),
     do: state.phase == :running and n == length(state.apps) + 1
@@ -451,6 +479,16 @@ defmodule HalC2.CodexTurnEndPropTest do
     subs =
       List.update_at(state.subs, n - 1, fn
         "running" -> @shown[reported]
+        ended -> ended
+      end)
+
+    %{state | subs: subs}
+  end
+
+  def next_state(state, _result, {:call, _, :own_end, [n, how]}) do
+    subs =
+      List.update_at(state.subs, n - 1, fn
+        "running" -> @own_end[how]
         ended -> ended
       end)
 
@@ -710,6 +748,17 @@ defmodule HalC2.CodexTurnEndPropTest do
       "item/completed",
       collab(n, "completed", %{"status" => reported, "message" => "result #{n}"})
     )
+
+    settle_runtime()
+    observed()
+  end
+
+  # Subagent `n`'s own thread ends its turn, `how`: nothing more of it is to come.
+  def own_end(n, how) do
+    notify("turn/completed", %{
+      "threadId" => "native-child-#{n}",
+      "turn" => %{"id" => "native-child-turn-#{n}", "status" => how}
+    })
 
     settle_runtime()
     observed()

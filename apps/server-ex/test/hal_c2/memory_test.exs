@@ -1,4 +1,4 @@
-for file <- ~w(guard graph memory),
+for file <- ~w(guard graph memory nodes),
     do: Code.require_file("../../../../plugins/memory/mc/#{file}.ex", __DIR__)
 
 defmodule HalC2.MemoryTest do
@@ -11,12 +11,25 @@ defmodule HalC2.MemoryTest do
   use ExUnit.Case, async: true
 
   alias HalC2Plugins.Memory.{Graph, Guard}
+  alias HalC2Plugins.Memory.Nodes.{Extract, Read, Save, Search}
 
   test "the package reads" do
     dir = Path.expand("../../../../plugins/memory", __DIR__)
     assert {:ok, manifest, sources, _hash} = HalC2.Plugins.Package.read(dir)
     assert manifest.id == "memory"
-    assert Enum.map(sources, &Path.basename/1) == ["graph.ex", "guard.ex", "memory.ex"]
+
+    assert Enum.map(sources, &Path.basename/1) == [
+             "graph.ex",
+             "guard.ex",
+             "memory.ex",
+             "nodes.ex"
+           ]
+
+    assert [%{"id" => "memory", "path" => "flows/memory.json"}] =
+             manifest.package["contributes"]["flows"]
+
+    assert Enum.map(manifest.package["contributes"]["nodeTypes"], & &1["type"]) ==
+             ~w(extract save search read)
   end
 
   describe "redact/1" do
@@ -130,6 +143,82 @@ defmodule HalC2.MemoryTest do
              "git:github.com/acme/api"
 
     assert Guard.project_key(nil, "p3") == "project:p3"
+  end
+
+  describe "memory.extract extraction rules" do
+    test "extracts inline markers with typed entities, untyped entities and fallback entity" do
+      text = """
+      Finished the migration and ran tests.
+
+      Remember: auth-service (service): Issues JWTs that expire after 15 minutes
+      - Decision: api-versioning: Always use /v2 prefix for new endpoints
+      **Convention:** Keep migrations reversible
+      Remember: auth-service: Issues JWTs that expire after 15 minutes
+      Remember: auth-service: Rotates signing keys weekly
+      """
+
+      assert Extract.extract_entities(text, "Auth work", "note") == [
+               %{
+                 "name" => "auth-service",
+                 "type" => "service",
+                 "observations" => [
+                   "Issues JWTs that expire after 15 minutes",
+                   "Rotates signing keys weekly"
+                 ]
+               },
+               %{
+                 "name" => "api-versioning",
+                 "type" => "decision",
+                 "observations" => ["Always use /v2 prefix for new endpoints"]
+               },
+               %{
+                 "name" => "Auth work",
+                 "type" => "convention",
+                 "observations" => ["Keep migrations reversible"]
+               }
+             ]
+    end
+
+    test "extracts bullet items inside memory markdown sections and stops at next heading" do
+      text = """
+      ## Summary
+      - Not a memory bullet.
+
+      ## Decisions
+      - billing (service): Charges in integer cents
+      - Keep webhooks idempotent
+
+      ## Next steps
+      - Open PR
+      """
+
+      assert Extract.extract_entities(text, "Billing", "note") == [
+               %{
+                 "name" => "billing",
+                 "type" => "service",
+                 "observations" => ["Charges in integer cents"]
+               },
+               %{
+                 "name" => "Billing",
+                 "type" => "decision",
+                 "observations" => ["Keep webhooks idempotent"]
+               }
+             ]
+    end
+
+    test "returns empty list for ordinary turns without memory markers" do
+      assert Extract.extract_entities("All 42 tests passed. Nothing else to note.", "Auth") == []
+      assert Extract.extract_entities("   \n  ", "Auth") == []
+      assert Extract.extract_entities(nil, "Auth") == []
+    end
+
+    test "node specs are valid and memory.extract branches" do
+      assert Extract.branches?() == true
+      assert Extract.spec()["type"] == "extract"
+      assert Save.spec()["type"] == "save"
+      assert Search.spec()["type"] == "search"
+      assert Read.spec()["type"] == "read"
+    end
   end
 
   @by %{"tier" => "agent", "threadId" => "t1", "threadTitle" => "Auth", "provider" => "codex"}
@@ -473,6 +562,7 @@ defmodule HalC2.MemoryServerTest do
   use ExUnit.Case, async: false
 
   alias HalC2Plugins.Memory
+  alias HalC2Plugins.Memory.Nodes.{Extract, Read, Save, Search}
 
   @moduletag :tmp_dir
 
@@ -530,6 +620,22 @@ defmodule HalC2.MemoryServerTest do
 
   # Runs `fun` in a process that is a feed of its own, gone when `fun` returns.
   defp from_another_feed(fun), do: Task.async(fun) |> Task.await()
+
+  # What memory.extract reads from run r1 of t1 for the user's memory.
+  defp extract_user_candidate do
+    {:ok, %{"candidate" => candidate}} =
+      Extract.run(
+        %{
+          "event" => %{"runId" => "r1"},
+          "thread" => %{"threadId" => "t1"},
+          "text" => "Remember: auth: Uses JWT"
+        },
+        %{"scope" => "user"},
+        %{}
+      )
+
+    candidate
+  end
 
   test "a start the feed delivered from before events it dropped leaves the thread in doubt" do
     start_supervised!({Memory, %{}})
@@ -829,5 +935,439 @@ defmodule HalC2.MemoryServerTest do
     add = %{"key" => "git:github.com/acme/api", "entity" => "auth", "content" => "x"}
     assert {:error, "There is no such memory."} = Memory.call("add", add, %{})
     assert [%{"key" => "user"}] = Memory.summary(:sys.get_state(Memory))["scopes"]
+  end
+
+  describe "flow nodes" do
+    # memory.extract asks a turn's thread whether it is still here (`Host.turn_answer/3`):
+    # the threads these turns ran in exist, and the plugin may observe turns.
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :settings_check_ms, nil)
+      on_exit(fn -> Application.delete_env(:hal_c2, :settings_check_ms) end)
+      start_supervised!(HalC2.Settings)
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+
+      {settings, version} = HalC2.Settings.get()
+      plugins = %{"memory" => %{"enabled" => true, "granted" => ["turns:observe"]}}
+      {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
+
+      for id <- ~w(t1 t-without-project) do
+        {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"id" => id}}}])
+      end
+
+      :ok
+    end
+
+    test "memory.extract emits redacted candidates for clean turns and skips tainted, empty or non-completed turns" do
+      start_supervised!({Memory, %{}})
+
+      :ok =
+        new_conversation("t1", %{"runId" => "r1", "provider" => "codex", "model" => "gpt-5.4"})
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1", "title" => "Auth"},
+                   "status" => "completed",
+                   "text" =>
+                     "Remember: auth-service (service): Uses token ghp_0123456789abcdef0123456789abcdef0123"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert candidate["scope"] == "user"
+      assert candidate["redactions"] == 1
+      assert candidate["by"]["provider"] == "codex"
+      assert candidate["by"]["model"] == "gpt-5.4"
+      assert candidate["summary"] =~ "[redacted]"
+      refute candidate["summary"] =~ "ghp_"
+
+      # Non-completed turn skips cleanly without emitting candidate.
+      assert {:ok, %{"skipped" => %{"reason" => "turn ended with status failed"}}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "failed",
+                   "text" => "Remember: auth-service: Broken"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      # Ordinary turn without memory markers skips cleanly.
+      assert {:ok, %{"skipped" => %{"reason" => "no candidate memories found in turn"}}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "All tests pass."
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      # Tainted turn skips cleanly.
+      :ok = called("t1", "WebFetch")
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "Remember: auth-service: Untrusted fact"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert reason =~ "WebFetch"
+    end
+
+    test "memory.extract skips a turn whose thread has no project, and still refuses an unknown scope" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      turn = %{
+        "event" => %{"runId" => "r1"},
+        "thread" => %{"threadId" => "t1"},
+        "status" => "completed",
+        "text" => "Remember: auth: Uses JWT"
+      }
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(turn, %{"scope" => "project"}, %{})
+
+      assert reason =~ "no project memory"
+
+      assert {:ok, %{"skipped" => %{"reason" => ^reason}}} = Extract.run(turn, %{}, %{})
+
+      assert {:error, "scope is user or project, not \"team\"."} =
+               Extract.run(turn, %{"scope" => "team"}, %{})
+    end
+
+    test "memory.save enforces secret redaction, persists flow provenance, and memory.search/read read it back" do
+      start_supervised!({Memory, %{}})
+
+      raw_candidate = %{
+        "scope" => "user",
+        "entities" => [
+          %{
+            "name" => "deploy",
+            "type" => "service",
+            "observations" => ["Uses key AKIAABCDEFGHIJKLMNOP"]
+          }
+        ],
+        "by" => %{
+          "threadId" => "t1",
+          "threadTitle" => "Deploy",
+          "provider" => "codex",
+          "model" => "gpt-5.4"
+        }
+      }
+
+      assert {:ok, %{"result" => result}} =
+               Save.run(%{"candidate" => raw_candidate}, %{}, %{})
+
+      assert result["created"] == ["deploy"]
+      assert result["scope"] == "user"
+      assert result["redacted"] =~ "1 secret"
+
+      assert {:ok, %{"entities" => [%{"name" => "deploy", "observations" => [obs]}]}} =
+               Search.run(%{"query" => "redacted"}, %{"scope" => "user"}, %{})
+
+      assert obs["content"] == "Uses key [redacted]"
+      refute obs["content"] =~ "AKIA"
+      # No person approved it: nothing in ctx says a proposal fed it.
+      assert obs["tier"] == "flow"
+      assert obs["threadTitle"] == "Deploy"
+      assert obs["provider"] == "codex"
+
+      assert {:ok,
+              %{
+                "entities" => [%{"observations" => [%{"threadId" => "t1", "model" => "gpt-5.4"}]}]
+              }} =
+               Memory.call("scope", %{"key" => "user"}, %{})
+
+      assert {:ok, %{"entities" => [%{"name" => "deploy", "observations" => [read_obs]}]}} =
+               Read.run(%{}, %{"scope" => "user", "observations" => 1}, %{})
+
+      assert read_obs["content"] == "Uses key [redacted]"
+    end
+
+    test "memory.extract redacts a marked note whole before splitting it, so a password's value never stands bare" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      text = """
+      Remember: password: hunter2xyz
+      Remember: password=hunter3xyz
+      Remember: auth-service (service): Uses JWT
+      Decision: billing: Invoices go out monthly
+      """
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "text" => text
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      kept = JSON.encode!(candidate)
+      refute kept =~ "hunter2"
+      refute kept =~ "hunter3"
+      assert candidate["redactions"] == 2
+      entities = Map.new(candidate["input"]["entities"], &{&1["name"], &1})
+      assert entities["auth-service"]["type"] == "service"
+      assert entities["auth-service"]["observations"] == ["Uses JWT"]
+      assert entities["billing"]["type"] == "decision"
+      assert entities["billing"]["observations"] == ["Invoices go out monthly"]
+    end
+
+    test "memory.extract skips a finished run once another conversation of its thread started" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "rA", "provider" => "codex", "model" => "m1"})
+      # Run B starts a new conversation before Extract inspects run A.
+      :ok = new_conversation("t1", %{"runId" => "rB", "provider" => "codex", "model" => "m2"})
+
+      turn = fn run_id ->
+        %{
+          "event" => %{"runId" => run_id},
+          "thread" => %{"threadId" => "t1"},
+          "text" => "Remember: auth: Uses JWT"
+        }
+      end
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(turn.("rA"), %{"scope" => "user"}, %{})
+
+      assert reason =~ "has not followed this run's conversation"
+
+      # A later run of the same conversation leaves B's own provider and model.
+      :ok = continued("t1", :clean, %{"runId" => "rC", "provider" => "claude", "model" => "m3"})
+
+      assert {:ok, %{"candidate" => %{"by" => %{"provider" => "codex", "model" => "m2"}}}} =
+               Extract.run(turn.("rB"), %{"scope" => "user"}, %{})
+
+      assert {:ok, %{"skipped" => %{"reason" => "turn names no run"}}} =
+               Extract.run(Map.delete(turn.("rB"), "event"), %{"scope" => "user"}, %{})
+    end
+
+    test "memory.extract keeps what the proposal shows and what approving saves the same" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      long_a = String.duplicate("a", 1_200)
+      long_b = String.duplicate("b", 1_200)
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "text" =>
+                     "Remember: first (note): #{long_a}\nRemember: second (note): #{long_b}"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      summary = candidate["summary"]
+      assert byte_size(summary) <= 2 * 1024
+      # What the proposal node shows is the summary whole.
+      assert HalC2.Flows.State.cut(summary, 2 * 1024) == summary
+      assert summary =~ long_a
+      refute summary =~ long_b
+      assert summary =~ "1 more left out"
+      assert [%{"name" => "first", "observations" => [^long_a]}] = candidate["input"]["entities"]
+    end
+
+    test "memory.save trusts as human-approved only what a person approved in the run" do
+      start_supervised!({Memory, %{}})
+
+      candidate = %{
+        "scope" => "user",
+        "entities" => [%{"name" => "auth", "type" => "service", "observations" => ["Uses JWT"]}],
+        "by" => %{"threadId" => "t1", "provider" => "codex", "model" => "m1"}
+      }
+
+      approved = %{approved?: fn "candidate" -> true end}
+      {:ok, _} = Save.run(%{"candidate" => candidate}, %{}, approved)
+      applied = %{approved?: fn "candidate" -> false end}
+      other = put_in(candidate, ["entities", Access.at(0), "observations"], ["Signs with RS256"])
+      {:ok, _} = Save.run(%{"candidate" => other}, %{}, applied)
+
+      {:ok, %{"entities" => [%{"observations" => observations}]}} =
+        Memory.call("scope", %{"key" => "user"}, %{})
+
+      tiers = Map.new(observations, &{&1["content"], &1})
+      assert %{"tier" => "human-approved", "provider" => "codex"} = tiers["Uses JWT"]
+
+      assert %{"tier" => "flow", "threadId" => "t1", "provider" => "codex", "model" => "m1"} =
+               tiers["Signs with RS256"]
+    end
+
+    test "memory.save fails saying so when memory cannot be written to disk", %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      File.mkdir_p!(file <> ".tmp")
+
+      candidate = %{
+        "scope" => "user",
+        "entities" => [%{"name" => "auth", "observations" => ["Uses JWT"]}]
+      }
+
+      assert {:error, message} = Save.run(%{"candidate" => candidate}, %{}, %{})
+      assert message =~ "could not be saved"
+      assert message =~ "visible now but not durable"
+
+      assert {:ok, %{"entities" => [%{"name" => "auth"}]}} =
+               Search.run(%{"query" => "JWT"}, %{"scope" => "user"}, %{})
+
+      File.rmdir!(file <> ".tmp")
+      other = %{candidate | "entities" => [%{"name" => "auth", "observations" => ["Signs"]}]}
+
+      assert {:ok, %{"result" => %{"scope" => "user"}}} =
+               Save.run(%{"candidate" => other}, %{}, %{})
+    end
+
+    test "memory.save refuses a candidate read before its scope was forgotten, over a restart too" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      extract = fn ->
+        {:ok, %{"candidate" => candidate}} =
+          Extract.run(
+            %{
+              "event" => %{"runId" => "r1"},
+              "thread" => %{"threadId" => "t1"},
+              "text" => "Remember: auth: Uses JWT"
+            },
+            %{"scope" => "user"},
+            %{}
+          )
+
+        candidate
+      end
+
+      waiting = extract.()
+      {:ok, _} = Memory.call("forget", %{"key" => "user"}, %{})
+      stop_supervised!(Memory)
+      start_supervised!({Memory, %{}})
+
+      assert {:error,
+              "That memory was forgotten after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      assert {:ok, %{"entities" => []}} = Read.run(%{}, %{"scope" => "user"}, %{})
+
+      # A candidate read after the forgetting saves.
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      assert {:ok, %{"result" => %{"created" => ["auth"]}}} =
+               Save.run(%{"candidate" => extract.()}, %{}, %{})
+    end
+
+    # Regression (review of #3023): Forget answered success when its mark could not be
+    # written, so a restart could bring the scope back for a waiting candidate.
+    test "forgetting answers that it is not durable when memory cannot be written, and still refuses the candidate",
+         %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      waiting = extract_user_candidate()
+      File.mkdir_p!(file <> ".tmp")
+
+      assert {:error, message} = Memory.call("forget", %{"key" => "user"}, %{})
+      assert message =~ "could not be saved"
+      assert message =~ "forgetting is not durable"
+
+      assert {:error,
+              "That memory was forgotten after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      File.rmdir!(file <> ".tmp")
+    end
+
+    # Regression (review of #3023): Start afresh dropped what the memory set aside forgot,
+    # so a flow's candidate read before could make a forgotten scope again.
+    test "memory.save refuses a candidate read before memory was started afresh, and saves one read after",
+         %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      waiting = extract_user_candidate()
+      {:ok, _} = Memory.call("forget", %{"key" => "user"}, %{})
+      stop_supervised!(Memory)
+      File.write!(file, "not memory")
+      start_supervised!({Memory, %{}})
+      {:ok, _} = Memory.call("startAfresh", %{}, %{})
+
+      assert {:error,
+              "Memory was started afresh after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      # Over a restart too, as the file keeps that it was started afresh.
+      stop_supervised!(Memory)
+      start_supervised!({Memory, %{}})
+      assert {:error, _} = Save.run(%{"candidate" => waiting}, %{}, %{})
+      assert {:ok, %{"entities" => []}} = Read.run(%{}, %{"scope" => "user"}, %{})
+
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      assert {:ok, %{"result" => %{"created" => ["auth"]}}} =
+               Save.run(%{"candidate" => extract_user_candidate()}, %{}, %{})
+    end
+
+    test "memory.search and memory.read take a wired Thread's project from the thread, not the configured one" do
+      start_supervised!({Memory, %{}})
+      # The configured project resolves; the wired thread names no project and has none.
+      GenServer.cast(Memory, {:project, "pB", {"project:pB", "B"}})
+      config = %{"scope" => "project", "projectId" => "pB"}
+      thread = %{"thread" => %{"threadId" => "t-without-project"}}
+
+      assert {:error, "This thread has no project memory; give scope user."} =
+               Search.run(Map.put(thread, "query", "auth"), config, %{})
+
+      assert {:error, "This thread has no project memory; give scope user."} =
+               Read.run(thread, config, %{})
+
+      # With no Thread wired, the configured project is read.
+      assert {:ok, %{"result" => %{"scopes" => %{"project:pB" => "B"}}}} =
+               Read.run(%{}, config, %{})
+    end
+
+    test "memory.save and memory.extract refuse while memory is held", %{memory_file: file} do
+      File.write!(file, "not memory")
+      start_supervised!({Memory, %{}})
+
+      assert {:error, "Memory is held: " <> _} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "status" => "completed",
+                   "text" => "Remember: auth: Uses JWT"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      assert {:error, "Memory is held: " <> _} =
+               Save.run(
+                 %{
+                   "candidate" => %{
+                     "scope" => "user",
+                     "entities" => [%{"name" => "auth", "observations" => ["Uses JWT"]}]
+                   }
+                 },
+                 %{},
+                 %{}
+               )
+    end
   end
 end
