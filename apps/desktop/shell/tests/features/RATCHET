@@ -941,6 +941,7 @@ flows/editor.feature: A list setting takes one entry per line, so an entry may h
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
 flows/editor.feature: A number setting is sent as a number
+flows/editor.feature: A value the run did not keep is shown as not kept
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
 flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
@@ -967,6 +968,7 @@ flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
 flows/editor.feature: The user selects nodes with a box
+flows/editor.feature: The user stops a flow keeping its trigger's values
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
 flows/editor.feature: The user undoes and redoes an edit
