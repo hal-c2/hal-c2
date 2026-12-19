@@ -397,10 +397,11 @@ defmodule HalC2.PullRequestsTest do
               "reason" => "provider-unsupported",
               "provider" => "gitlab"
             }} =
-             PullRequests.activity(%{
+             PullRequests.thread_comments(%{
                "projectId" => "p2",
                "repository" => "acme/app",
-               "number" => 1
+               "number" => 1,
+               "threadId" => "t1"
              })
 
     assert {:error, %{"_tag" => "PullRequestOperationError", "operation" => "resolveRepository"}} =
@@ -1015,7 +1016,7 @@ defmodule HalC2.PullRequestsTest do
                post(url, token, Map.put(@ref, "cursor", "nonsense"))
     end
 
-    test "a client needs orchestration:read, and a host gh can read", %{
+    test "a client needs orchestration:read, and a host the MC can read", %{
       dir: dir,
       url: url,
       token: token
@@ -1035,7 +1036,7 @@ defmodule HalC2.PullRequestsTest do
       assert {401, %{"_tag" => "EnvironmentAuthInvalidError", "reason" => "missing_credential"}} =
                post(url, nil, @ref)
 
-      project!(dir, "p2", "https://gitlab.com/acme/app.git")
+      project!(dir, "p2", "https://bitbucket.org/acme/app.git")
 
       assert {503, %{"_tag" => "PullRequestUnavailableError", "reason" => "provider-unsupported"}} =
                post(url, token, %{"projectId" => "p2", "repository" => "acme/app", "number" => 1})

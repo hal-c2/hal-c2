@@ -2701,11 +2701,11 @@ Feature: Reviewing a pull request
     Examples:
       | host      |
       | GitHub    |
+      | GitLab    |
 
     @backlog
     Examples: Hosts the MC has no provider for yet
       | host      |
-      | GitLab    |
       | Bitbucket |
 
   @mc
@@ -3035,6 +3035,46 @@ Feature: Reviewing a pull request
     Then no check is listed
     And the checks are not reported as failing or passing
 
+  # hal-c2#3045: a GitLab merge request showed no conversation, code or stack.
+  @mc @priority-low
+  Scenario: A GitLab merge request's conversation is its discussions and commits
+    Given a GitLab merge request with a comment, an unresolved thread on line 12 of "src/cart.ts" and 2 commits
+    When the user opens its conversation
+    Then the comment and the thread's two notes are listed in the order they were written
+    And each links to its note on the merge request's page
+    And the thread is on line 12 of "src/cart.ts" and unresolved
+    And the 2 commits are listed oldest first
+
+  # hal-c2#3045
+  @mc @priority-low
+  Scenario: A GitLab merge request's code arrives a page of files at a time
+    Given a GitLab merge request changes 150 files, the first one new and the second renamed
+    When the user opens its code
+    Then the files arrive in 2 slices, each file under its own diff header
+    And the new file is read from "/dev/null" and the renamed one says what it was called
+
+  # hal-c2#3045
+  @mc @priority-low
+  Scenario: A GitLab file too large to show marks its slice cut short
+    Given a GitLab merge request changes a file GitLab will not show for its size
+    When the user opens its code
+    Then that file is listed without its lines
+    And the slice says it was cut short
+
+  # hal-c2#3045
+  @mc @priority-low
+  Scenario: One commit of a GitLab merge request shows its own code
+    Given a GitLab merge request with the commit "abc1234def"
+    When the user opens the code of that commit
+    Then only that commit's changes are shown
+
+  # hal-c2#3045: GitLab has no stacked merge requests.
+  @mc @priority-low
+  Scenario: A GitLab merge request is in no stack
+    Given a GitLab merge request that never ran a pipeline
+    When the user asks for its stack
+    Then it is in no stack and GitLab was not asked for one
+
   @backlog @mc @priority-low
   Scenario Outline: A Bitbucket build status is read as a check state
     Given a commit of a Bitbucket pull request has a build in the state "<state>"
@@ -3142,7 +3182,7 @@ Feature: Reviewing a pull request
     Then that thread is among the findings handed over
     And its replies are not listed as findings of their own
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: A part of a GitLab conversation that cannot be read leaves the rest
     Given GitLab cannot answer the request for <part> of a merge request
     When the user opens its conversation
@@ -3151,9 +3191,14 @@ Feature: Reviewing a pull request
 
     Examples:
       | part                | consequence                                  |
-      | its notes           | the conversation is marked as cut short      |
       | its discussions     | the conversation is marked as cut short      |
       | its commits         | no commits are listed                        |
+
+    # The MC reads a merge request's notes through its discussions, and no reactions yet.
+    @backlog
+    Examples: Parts the MC does not read on their own
+      | part                | consequence                                  |
+      | its notes           | the conversation is marked as cut short      |
       | its reactions       | the comments are shown without reactions     |
 
   @mc @priority-high
@@ -3236,7 +3281,7 @@ Feature: Reviewing a pull request
       | "hubot" last approved it and "mona" last asked for changes | needing changes |
 
   # Legacy: apps/server/src/pullRequest/gitLabMergeRequestJson.ts, azureDevOpsPullRequestJson.ts, bitbucketPullRequestJson.ts, forgejoPullRequestJson.ts (comment filters)
-  @backlog @mc
+  @mc
   Scenario Outline: What the host wrote itself, deleted, never published or left empty is not part of the conversation
     Given a pull request on <host> whose conversation holds a comment that <comment>
     When the user opens its conversation
@@ -3246,6 +3291,10 @@ Feature: Reviewing a pull request
     Examples:
       | host         | comment                                                |
       | GitLab       | the host wrote about its own activity                  |
+
+    @backlog
+    Examples: Hosts the MC has no provider for yet
+      | host         | comment                                                |
       | Azure DevOps | the host wrote about its own activity                  |
       | Azure DevOps | was deleted                                            |
       | Azure DevOps | has no words                                           |

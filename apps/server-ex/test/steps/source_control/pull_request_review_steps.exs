@@ -1298,6 +1298,348 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   defp merge_request_reads(context),
     do: World.cli_calls(context, "/merge_requests/#{context.gitlab.number}")
 
+  # --- GitLab conversation and code ---------------------------------------------------------
+  # Also the steps of errors.feature's GitLab activity reads.
+
+  # A GitLab merge request (`gitlab_merge_request/3`) without a pipeline whose discussions
+  # and commits, one page each, are empty until a step lists some.
+  defp gitlab_conversation(context, number \\ 5) do
+    context
+    |> gitlab_merge_request(number)
+    |> Map.put(:gitlab_mr, %{"author" => %{"username" => "tanuki", "name" => "Tanuki"}})
+    |> Map.put(:gitlab_ci, nil)
+    |> answer_ci()
+    |> gl_listing("discussions", [[]])
+    |> gl_listing("commits", [[]])
+  end
+
+  # The fake `glab`'s answer to each page of a merge request listing, a page per element,
+  # the last first: the rule for "page=1" would also answer "page=10".
+  defp gl_listing(context, what, pages) do
+    World.cli_rules(
+      context,
+      for {rows, page} <- pages |> Enum.with_index(1) |> Enum.reverse() do
+        %{
+          "cmd" => "glab",
+          "args" => ["/merge_requests/#{context.gitlab.number}/#{what}?per_page=100&page=#{page}"],
+          "stdout" => rows
+        }
+      end
+    )
+  end
+
+  defp gl_refuse(context, args, stderr) do
+    World.cli_rules(context, %{"cmd" => "glab", "args" => args, "exit" => 1, "stderr" => stderr})
+  end
+
+  defp gl_discussion(id, notes), do: %{"id" => id, "individual_note" => false, "notes" => notes}
+
+  # A note written `n` minutes into the day, on line 12 of `path` when there is one.
+  defp gl_note(n, body, path \\ nil, extra \\ %{}) do
+    position =
+      path && %{"new_path" => path, "old_path" => path, "new_line" => 12, "old_line" => nil}
+
+    Map.merge(
+      %{
+        "id" => n,
+        "body" => body,
+        "author" => %{"username" => "mona", "name" => "Mona"},
+        "created_at" => DateTime.to_iso8601(DateTime.add(~U[2026-12-01 00:00:00Z], n, :minute)),
+        "system" => false,
+        "position" => position,
+        "resolvable" => path != nil,
+        "resolved" => false
+      },
+      extra
+    )
+  end
+
+  defp gl_commit(sha, title, minute),
+    do: %{
+      "id" => sha,
+      "title" => title,
+      "author_name" => "Tanuki",
+      "committed_date" =>
+        DateTime.to_iso8601(DateTime.add(~U[2026-12-01 00:00:00Z], minute, :minute))
+    }
+
+  defp gl_file(path, diff, extra \\ %{}),
+    do:
+      Map.merge(
+        %{
+          "old_path" => path,
+          "new_path" => path,
+          "a_mode" => "100644",
+          "b_mode" => "100644",
+          "new_file" => false,
+          "renamed_file" => false,
+          "deleted_file" => false,
+          "diff" => diff
+        },
+        extra
+      )
+
+  step "a GitLab merge request with a comment, an unresolved thread on line 12 of {string} and 2 commits",
+       %{args: [path]} = context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("discussions", [
+      [
+        gl_discussion("d-comment", [gl_note(20, "Looks good")]),
+        gl_discussion("d-thread", [
+          gl_note(10, "Round this?", path),
+          gl_note(30, "Done.", path, %{"author" => %{"username" => "tanuki"}})
+        ])
+      ]
+    ])
+    # GitLab lists the newest first.
+    |> gl_listing("commits", [
+      [gl_commit("c2c2c2c", "Round totals", 40), gl_commit("c1c1c1c", "Add totals", 5)]
+    ])
+  end
+
+  step "the comment and the thread's two notes are listed in the order they were written",
+       context do
+    assert ["Round this?", "Looks good", "Done."] =
+             Enum.map(context.activity["comments"], & &1["body"])
+
+    assert ["review-comment", "issue-comment", "review-comment"] =
+             Enum.map(context.activity["comments"], & &1["kind"])
+
+    context
+  end
+
+  step "each links to its note on the merge request's page", context do
+    page = "https://gitlab.com/acme/shop/-/merge_requests/5"
+
+    assert Enum.map(context.activity["comments"], & &1["url"]) ==
+             ["#{page}#note_10", "#{page}#note_20", "#{page}#note_30"]
+
+    context
+  end
+
+  step "the thread is on line {int} of {string} and unresolved",
+       %{args: [line, path]} = context do
+    assert [thread] = context.activity["reviewThreads"]
+
+    assert %{"id" => "d-thread", "path" => ^path, "line" => ^line, "side" => "right"} = thread
+    assert %{"isResolved" => false, "isOutdated" => false} = thread
+    assert ["Round this?", "Done."] = Enum.map(thread["comments"], & &1["body"])
+    context
+  end
+
+  step "the 2 commits are listed oldest first", context do
+    assert [
+             %{"oid" => "c1c1c1c", "messageHeadline" => "Add totals"},
+             %{"oid" => "c2c2c2c", "authors" => [%{"login" => "Tanuki"}]}
+           ] = context.activity["commits"]
+
+    context
+  end
+
+  step "a pull request on GitLab whose conversation holds a comment that the host wrote about its own activity",
+       context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("discussions", [
+      [
+        gl_discussion("d1", [gl_note(1, "First")]),
+        gl_discussion("d2", [gl_note(2, "added 1 commit", nil, %{"system" => true})]),
+        gl_discussion("d3", [gl_note(3, "Second")])
+      ]
+    ])
+  end
+
+  step "that comment is not listed", context do
+    refute Enum.any?(context.activity["comments"], &(&1["body"] == "added 1 commit"))
+    context
+  end
+
+  step "the other comments are listed in order", context do
+    assert ["First", "Second"] = Enum.map(context.activity["comments"], & &1["body"])
+    assert context.activity["commentCount"] == 2
+    context
+  end
+
+  step "GitLab cannot answer the request for its {word} of a merge request",
+       %{args: [what]} = context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("discussions", [[gl_discussion("d1", [gl_note(1, "Looks good")])]])
+    |> gl_listing("commits", [[gl_commit("c1c1c1c", "Add totals", 5)]])
+    |> gl_refuse(["/merge_requests/5/#{what}"], "glab: 500 Internal Server Error\n")
+    |> Map.put(:unread, what)
+  end
+
+  step "the other parts of the conversation are shown", context do
+    activity = context.activity
+    assert activity["author"]["login"] == "tanuki"
+
+    if context.unread == "discussions",
+      do: assert([%{"oid" => "c1c1c1c"}] = activity["commits"]),
+      else: assert([%{"body" => "Looks good"}] = activity["comments"])
+
+    context
+  end
+
+  step "the conversation is marked as cut short", context do
+    assert context.activity["comments"] == []
+    assert context.activity["commentsTruncated"] == true
+    context
+  end
+
+  step "no commits are listed", context do
+    assert context.activity["commits"] == []
+    assert context.activity["commentsTruncated"] == false
+    context
+  end
+
+  step "GitLab answers a read of merge request {int}'s activity with an expired sign-in",
+       %{args: [number]} = context do
+    context
+    |> gitlab_conversation(number)
+    |> gl_refuse(
+      ["api projects/"],
+      "glab: 401 Unauthorized. To authenticate again, run `glab auth login`.\n"
+    )
+  end
+
+  step "GitLab answers a read of merge request {int}'s activity with glab missing",
+       %{args: [number]} = context do
+    context = gitlab_conversation(context, number)
+    World.put_app_env(:glab_command, Path.join(context.cli.bin, "no-glab-here"))
+    context
+  end
+
+  step "GitLab answers a read of merge request {int}'s activity with another error on the notes alone",
+       %{args: [number]} = context do
+    context
+    |> gitlab_conversation(number)
+    |> gl_listing("commits", [[gl_commit("c1c1c1c", "Add totals", 5)]])
+    |> gl_refuse(["/merge_requests/#{number}/discussions"], "glab: 502 Bad Gateway\n")
+  end
+
+  step "the MC reads merge request {int}", %{args: [number]} = context do
+    assert number == context.gitlab.number
+    {reply, context} = World.call(context, "pullRequests.activity", context.gitlab.ref)
+    Map.put(context, :reply, reply)
+  end
+
+  step "the user is told GitLab's sign-in failed", context do
+    assert {:error, message, %{"reason" => "cli-unauthenticated", "provider" => "gitlab"}} =
+             context.reply
+
+    assert message =~ "glab auth login"
+    context
+  end
+
+  step "the user is told glab is not installed", context do
+    assert {:error, message, %{"reason" => "cli-missing", "provider" => "gitlab"}} =
+             context.reply
+
+    assert message =~ "GitLab CLI (`glab`) is required"
+    context
+  end
+
+  step "the rest of the activity shows, marked as partial", context do
+    assert {:ok, activity} = context.reply
+    assert %{"comments" => [], "commentsTruncated" => true} = activity
+    assert [%{"oid" => "c1c1c1c"}] = activity["commits"]
+    context
+  end
+
+  step "a GitLab merge request changes {int} files, the first one new and the second renamed",
+       %{args: [count]} = context do
+    files =
+      for i <- 1..count do
+        path = "src/file_#{i}.ts"
+
+        case i do
+          1 -> gl_file(path, "@@ -0,0 +1 @@\n+new\n", %{"new_file" => true, "a_mode" => "0"})
+          2 -> gl_file(path, "", %{"old_path" => "src/old_2.ts", "renamed_file" => true})
+          _ -> gl_file(path, "@@ -1 +1 @@\n-old\n+new\n")
+        end
+      end
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("diffs", Enum.chunk_every(files, 100))
+  end
+
+  step "the files arrive in {int} slices, each file under its own diff header",
+       %{args: [count]} = context do
+    assert length(context.slices) == count
+    patch = Enum.map_join(context.slices, & &1["patch"])
+    counts = patch_counts(patch)
+    assert length(counts) == 150
+    assert Enum.at(counts, 2) == {"src/file_3.ts", {1, 1}}
+    refute Enum.any?(context.slices, & &1["truncated"])
+    context
+  end
+
+  step "the new file is read from {string} and the renamed one says what it was called",
+       %{args: [null]} = context do
+    [%{"patch" => patch} | _] = context.slices
+
+    assert patch =~
+             "diff --git a/src/file_1.ts b/src/file_1.ts\nnew file mode 100644\n--- #{null}\n+++ b/src/file_1.ts\n@@ -0,0 +1 @@\n+new\n"
+
+    assert patch =~
+             "diff --git a/src/old_2.ts b/src/file_2.ts\nrename from src/old_2.ts\nrename to src/file_2.ts\n--- a/src/old_2.ts\n+++ b/src/file_2.ts\n"
+
+    context
+  end
+
+  step "a GitLab merge request changes a file GitLab will not show for its size", context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("diffs", [
+      [
+        gl_file("assets/big.json", "", %{"too_large" => true}),
+        gl_file("src/cart.ts", "@@ -1 +1 @@\n-old\n+new\n")
+      ]
+    ])
+  end
+
+  step "that file is listed without its lines", context do
+    assert [%{"patch" => patch}] = context.slices
+    assert [{"assets/big.json", {0, 0}}, {"src/cart.ts", {1, 1}}] = patch_counts(patch)
+    context
+  end
+
+  step "the slice says it was cut short", context do
+    assert [%{"truncated" => true, "nextCursor" => nil}] = context.slices
+    context
+  end
+
+  step "a GitLab merge request with the commit {string}", %{args: [sha]} = context do
+    context
+    |> gitlab_conversation()
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["/repository/commits/#{sha}/diff?per_page=100&page=1"],
+      "stdout" => [
+        gl_file("src/tax.ts", "@@ -0,0 +1 @@\n+export const rate = 0.2\n", %{"new_file" => true})
+      ]
+    })
+    |> Map.put(:commit, sha)
+  end
+
+  step "the user opens the code of that commit", context do
+    Map.put(context, :slices, diff_slices(context, %{"commit" => context.commit}))
+  end
+
+  step "the user asks for its stack", context do
+    {reply, context} = World.call(context, "pullRequests.stack", context.gitlab.ref)
+    Map.put(context, :reply, reply)
+  end
+
+  step "it is in no stack and GitLab was not asked for one", context do
+    assert {:ok, nil} = context.reply
+    assert World.cli_calls(context) == []
+    context
+  end
+
   # --- code ----------------------------------------------------------------------------------
 
   step "pull request {int} changes {int} files", %{args: [number, count]} = context do
@@ -2692,10 +3034,20 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   # --- a very long conversation, and words on stdin ------------------------------------------
 
-  step "a pull request on {word} whose conversation runs to more than ten full pages",
-       %{args: [host]} = context do
-    assert host == "GitHub"
+  # GitLab's discussions, ten full pages of a hundred threads.
+  step "a pull request on GitLab whose conversation runs to more than ten full pages", context do
+    pages =
+      for page <- 1..10 do
+        for i <- 1..100 do
+          n = (page - 1) * 100 + i
+          gl_discussion("TP#{n}", [gl_note(n, "Note #{n}", "src/cart.ts")])
+        end
+      end
 
+    context |> gitlab_conversation() |> gl_listing("discussions", pages)
+  end
+
+  step "a pull request on GitHub whose conversation runs to more than ten full pages", context do
     rules =
       for page <- 1..10 do
         cursor = if page == 1, do: "\"cursor\":null", else: "\"cursor\":\"tc#{page - 1}\""
@@ -2734,10 +3086,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     read_activity(context)
   end
 
+  # Ten pages: GitHub's of a thread each, GitLab's of a hundred.
   step "the pages read so far are shown", context do
-    assert length(context.activity["reviewThreads"]) == 10
-    assert Enum.any?(context.activity["comments"], &(&1["id"] == "RC_TP1"))
-    assert Enum.any?(context.activity["comments"], &(&1["id"] == "RC_TP10"))
+    {threads, first, last} =
+      if context[:gitlab], do: {1000, "1", "1000"}, else: {10, "RC_TP1", "RC_TP10"}
+
+    assert length(context.activity["reviewThreads"]) == threads
+    assert Enum.any?(context.activity["comments"], &(&1["id"] == first))
+    assert Enum.any?(context.activity["comments"], &(&1["id"] == last))
     context
   end
 
