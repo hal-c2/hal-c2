@@ -222,12 +222,15 @@ defmodule HalC2.TitleGenerationPropTest do
     )
   end
 
-  # Holds the first try of each title generation until the test releases it.
+  # Holds the first try of each title generation until the test releases it, or a minute
+  # passes.
   def hold(test, :execute, %{"type" => "thread-title.generate", "attempts" => 1} = record) do
     send(test, {:title_held, record["threadId"], self()})
 
     receive do
       :release -> :ok
+    after
+      60_000 -> :ok
     end
   end
 

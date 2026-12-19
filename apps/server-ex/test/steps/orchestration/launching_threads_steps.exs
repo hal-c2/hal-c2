@@ -266,12 +266,14 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
-  # Holds a title effect before it runs until it is sent `:release`.
+  # Holds a title effect before it runs until it is sent `:release`, or a minute passes.
   def hold_title(test, :execute, %{"type" => "thread-title.generate"}) do
     send(test, {:title_held, self()})
 
     receive do
       :release -> :ok
+    after
+      60_000 -> :ok
     end
   end
 
