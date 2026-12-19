@@ -4052,6 +4052,8 @@ defmodule HalC2.Orchestration do
              else: :refused
         catch
           kind, reason ->
+            # A continuation stopped while git ran is not one that cannot happen.
+            HalC2.Git.exit_if_stopped()
             unless will_retry, do: HalC2.Space.PageAgent.report(thread_id)
             :erlang.raise(kind, reason, __STACKTRACE__)
         else
