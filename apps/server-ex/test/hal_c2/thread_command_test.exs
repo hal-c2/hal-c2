@@ -24,6 +24,13 @@ defmodule HalC2.ThreadCommandTest do
   defp sign_in(folder),
     do: HalC2.ThreadCommand.outside(%{"folder" => folder, "access" => "full-access"})
 
+  test "a folder behind a symlink loop gets an answer", %{tmp_dir: dir} do
+    loop = Path.join(dir, "loop")
+    File.ln_s!("loop", loop)
+
+    assert {:error, _} = sign_in(Path.join(loop, "inner"))
+  end
+
   test "a worktree outside its project's folder signs in as the project", %{ctx: ctx} do
     assert {:ok, %{"projectId" => id}} = sign_in(worktree(ctx))
     assert id == World.project(ctx, "shop").id

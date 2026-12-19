@@ -294,13 +294,20 @@ defmodule HalC2.ThreadCommand do
 
   # `path` with its symlinks resolved, as git names the folders it reports; a folder named
   # through a link (`~/tmp` on another drive, say) is the project's all the same.
-  defp physical(path) do
-    path |> Path.expand() |> Path.split() |> Enum.reduce("/", &resolve(Path.join(&2, &1)))
+  # A symlink loop stops after as many links as the kernel follows (ELOOP) and keeps
+  # the path as named from there.
+  defp physical(path, hops \\ 40) do
+    path
+    |> Path.expand()
+    |> Path.split()
+    |> Enum.reduce("/", &resolve(Path.join(&2, &1), hops))
   end
 
-  defp resolve(path) do
+  defp resolve(path, 0), do: path
+
+  defp resolve(path, hops) do
     case File.read_link(path) do
-      {:ok, target} -> physical(Path.expand(target, Path.dirname(path)))
+      {:ok, target} -> physical(Path.expand(target, Path.dirname(path)), hops - 1)
       _ -> path
     end
   end
