@@ -2291,6 +2291,47 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert {"flow-now", true} = Flows.within_time(fn -> {"flow-now", true} end, @wait, stop)
     end
 
+    # Regression (PR #3026 review): a page write read its caller's thread for the run
+    # it is for with no bound, so a thread whose stream stalled held the write; past
+    # `:page_author_timeout` it is the run the caller's row names.
+    test "a page write from a thread whose stream stalls still lands, as its row's run" do
+      Application.put_env(:hal_c2, :page_author_timeout, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_author_timeout) end)
+      {:ok, space} = Space.create("Stalled author")
+      {:ok, page} = Space.create_page(space["id"], "Stalled doc")
+      thread_id = "stalled-author-thread"
+      seed_active_turn(thread_id, "run-stalled-author")
+      thread = Streams.ensure(thread_id)
+      :ok = :sys.suspend(thread)
+
+      try do
+        write =
+          Task.async(fn ->
+            HalC2.Mcp.Tools.Pages.run(
+              "hal_c2_page_block_insert",
+              %{
+                "spaceId" => space["id"],
+                "pageId" => page["id"],
+                "kind" => "paragraph",
+                "text" => "Written while the thread stalls"
+              },
+              %{thread_id: thread_id, row: %{"activeRunId" => "run-stalled-author"}}
+            )
+          end)
+
+        assert {:ok, {:ok, _}} = Task.yield(write, @wait)
+      after
+        if Process.alive?(thread), do: :sys.resume(thread)
+      end
+
+      {:ok, state} = Space.state(space["id"])
+
+      assert [%{"updatedBy" => %{"threadId" => ^thread_id, "runId" => "run-stalled-author"}}] =
+               state
+               |> StreamState.list("block")
+               |> Enum.filter(&(&1["text"] == "Written while the thread stalls"))
+    end
+
     test "trigger.turn and trigger.page validate string filter config types" do
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => nil})
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => "proj-1"})
