@@ -302,6 +302,11 @@ step("the subagent is shown as {string}", async (ctx: PlanWorld, label: string) 
   expect(await snapshot(ctx)).toContain(`${SUBAGENT.title}${mark!.text}`);
 });
 
+step("the subagent's row has no spinner", async (ctx: PlanWorld) => {
+  const [, , mark] = subagentRow(ctx).text.chunks;
+  expect(mark!.text.trim().split(" ")[0]).not.toBe("⟳");
+});
+
 step(
   "the agent delegated work to a subagent on the model {string}",
   async (ctx: PlanWorld, model: string) => {
