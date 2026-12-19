@@ -335,6 +335,85 @@ defmodule HalC2.GitActionsTest do
     refute message =~ "not a git repository"
   end
 
+  # Upstream #24744: a reset ends a merge, so picking files committed it with one parent.
+  test "a merge in progress commits all its files or none, on every commit path", %{repo: repo} do
+    {head, merge_head} = merge_in_progress!(repo)
+
+    # On a new branch too, a file left out refuses before the branch or index changes.
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "featureBranch" => true,
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt"]
+             })
+
+    assert message =~ "A merge must be committed whole"
+    assert git!(repo, ~w(branch --show-current)) == "main\n"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
+    assert git!(repo, ~w(diff --cached --name-only)) == "b.txt\n"
+
+    # Without picking, every file goes in and the merge ends with both parents.
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge other"})
+
+    assert [_, ^head, ^merge_head] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+    assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
+  end
+
+  # Review of #3106: `checkout -b` ended the merge, so a merge committed on a new
+  # branch had one parent.
+  test "a merge with every file picked is finished on a new branch", %{repo: repo} do
+    {head, merge_head} = merge_in_progress!(repo)
+
+    assert {{:ok, %{"branch" => %{"status" => "created", "name" => name}} = result}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "featureBranch" => true,
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt"]
+             })
+
+    assert %{"commit" => %{"status" => "created"}} = result
+    assert git!(repo, ~w(branch --show-current)) == name <> "\n"
+    assert git!(repo, ~w(rev-parse main)) == head <> "\n"
+    assert [_, ^head, ^merge_head] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+    assert git!(repo, ~w(status --porcelain --untracked-files=all)) == ""
+  end
+
+  # Review of #3106: under `diff.ignoreSubmodules=all` status hid an advanced
+  # submodule, so a merge was committed without it.
+  test "a merge refuses when an advanced submodule is left out, whatever the config says",
+       %{repo: repo, tmp_dir: dir} do
+    lib = Path.join(dir, "lib")
+    git!(dir, ["init", "-q", "-b", "main", lib])
+    File.write!(Path.join(lib, "x.txt"), "x\n")
+    git!(lib, ~w(add x.txt))
+    git!(lib, ~w(-c user.name=t -c user.email=t@t commit -q -m x))
+    git!(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib"])
+    git!(repo, ~w(commit -q -m lib))
+    {_head, merge_head} = merge_in_progress!(repo)
+
+    sub = Path.join(repo, "lib")
+    File.write!(Path.join(sub, "y.txt"), "y\n")
+    git!(sub, ~w(add y.txt))
+    git!(sub, ~w(-c user.name=t -c user.email=t@t commit -q -m y))
+    git!(repo, ~w(config diff.ignoreSubmodules all))
+
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt"]
+             })
+
+    assert message =~ "A merge must be committed whole"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
+  end
+
   # Review of #1837: a branch cut from another branch is published where its
   # pushRemote says, not necessarily to the remote it was cut from; the branch
   # it was cut from stays its recorded base.
@@ -1109,6 +1188,23 @@ defmodule HalC2.GitActionsTest do
     assert GitActions.feature_branch_name("Add Login Form!") == "feature/add-login-form"
     assert GitActions.feature_branch_name("feature/x y") == "feature/x-y"
     assert GitActions.feature_branch_name("...") == "feature/update"
+  end
+
+  # Leaves `main` mid-merge of a branch adding b.txt, with an untracked d.txt beside
+  # it; returns both sides of the merge.
+  defp merge_in_progress!(repo) do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    git!(repo, ~w(commit -q -m b))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "c.txt"), "c\n")
+    git!(repo, ~w(add c.txt))
+    git!(repo, ~w(commit -q -m c))
+    git!(repo, ~w(merge -q --no-commit --no-ff other))
+    File.write!(Path.join(repo, "d.txt"), "d\n")
+    [head, merge_head] = git!(repo, ~w(rev-parse HEAD MERGE_HEAD)) |> String.split()
+    {head, merge_head}
   end
 
   describe "conflict_markers?/1" do

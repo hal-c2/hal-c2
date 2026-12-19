@@ -22,6 +22,7 @@
 #   apps/server/src/vcs/GitVcsDriverCore.ts (fetchFailureDetail, non-interactive fetch), VcsProcess.ts
 #   apps/server/src/git/GitWorkflowService.ts (git-only workflows)
 #   apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue)
+#   apps/server-ex/lib/hal_c2/orchestration/user_facing_errors.ex (safe_name, scrub_names)
 
 Feature: When source control goes wrong
   Failures name what went wrong in the user's words, keep enough detail to act on, and
@@ -309,8 +310,9 @@ Feature: When source control goes wrong
     When the user looks up "acme/missing" on GitHub
     Then the user is told the repository could not be found on GitHub
 
-  # Legacy: apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue)
-  @mc @backlog @priority-high
+  # Legacy: apps/server/src/sourceControl/SourceControlProvider.ts (transportSafeSourceControlErrorValue).
+  # The stand-in host echoes the name exactly as the user typed it.
+  @mc @priority-high
   Scenario Outline: A repository or link named in a failure carries no secrets
     When the user looks up <named> and the host refuses it
     Then the failure names <shown>

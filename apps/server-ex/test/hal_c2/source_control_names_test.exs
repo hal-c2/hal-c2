@@ -25,7 +25,7 @@ defmodule HalC2.SourceControlNamesTest do
                "repository" => "My Repository"
              })
 
-    assert {:error, %{"detail" => "invalid repository name"}} =
+    assert {:error, %{"detail" => "Could not look up --org=x: invalid repository name"}} =
              HalC2.SourceControl.lookup(%{
                "provider" => "azure-devops",
                "repository" => "--org=x"
