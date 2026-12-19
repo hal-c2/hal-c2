@@ -312,8 +312,14 @@ defmodule HalC2.OAuthCallbackPropTest do
     {:ok, %{ref: ref, port: port}} =
       OAuthCallback.start(port: 0, path: "/callback", state: token, ttl_ms: 25, nodes: [node()])
 
-    [{coord, _}] = Registry.lookup(HalC2.OAuthCallback.Registry, ref)
-    mon = Process.monitor(coord)
+    # The 25ms TTL can fire before this lookup on a slow runner, so the
+    # coordinator may already be gone; the :expired notice and the free port
+    # still prove it ended.
+    mon =
+      case Registry.lookup(HalC2.OAuthCallback.Registry, ref) do
+        [{coord, _}] -> Process.monitor(coord)
+        [] -> nil
+      end
 
     receive do
       {:hal_c2_oauth_callback_closed, ^ref, :expired} -> :ok
@@ -321,7 +327,7 @@ defmodule HalC2.OAuthCallbackPropTest do
       5_000 -> flunk("expected :expired notification")
     end
 
-    await_down(mon)
+    if mon, do: await_down(mon)
     assert_port_free(port)
     :ok
   end
