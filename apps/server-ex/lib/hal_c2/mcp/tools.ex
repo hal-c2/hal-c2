@@ -1185,7 +1185,10 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
-  defp snoozed?(row), do: row["snoozedUntil"] != nil
+  # Whether the thread is still parked by its snooze: one that woke early because it
+  # needs the user, or whose wake time passed, is not (`Settlement.snoozed?/2`).
+  defp snoozed?(row),
+    do: HalC2.Orchestration.Settlement.snoozed?(row, System.system_time(:millisecond))
 
   # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
   # ended and work it waits on still runs, as the sidebar's Waiting pill has it

@@ -445,29 +445,40 @@ defmodule HalC2.Orchestration.Settlement do
       row["activityRunStatus"] != nil -> "has a run in progress"
       (row["pendingBackgroundTasks"] || []) != [] -> "has background work"
       queued_turn_start?(row, now) -> "a message is waiting for its run"
-      not awake?(row, now) -> "snoozed"
+      snoozed?(row, now) -> "snoozed"
       true -> nil
     end
   end
 
-  # A snoozed thread that woke early, on an error of a run that began after the
-  # snooze, may settle; one still parked until its wake time may not. A run that
-  # began before the snooze ending later (a late failure) does not wake it, nor
-  # one that finished, was interrupted or cancelled: the work ending is the
-  # agent working on, not news for the user (upstream #22202), and a stop is the
-  # user's own doing.
-  defp awake?(row, now) do
+  @doc """
+  Whether sidebar row `row` is still parked by its snooze at `now` (ms): snoozed until
+  a later time, and nothing since needs the user. The agent waiting on them (an
+  approval, a question) wakes it early, and so does a run that began and failed after
+  the snooze. A run that began before the snooze ending later (a late failure) does
+  not, nor one that finished, was interrupted or cancelled: the work ending is the
+  agent working on, not news for the user (upstream #22202), and a stop is the user's
+  own doing. Waking leaves the snooze fields be; a row with them and not snoozed is
+  woke. Settlement (`blocker/2`) and the MCP thread tools read it.
+  """
+  def snoozed?(row, now) do
     until = epoch_ms(row["snoozedUntil"])
     snoozed_at = epoch_ms(row["snoozedAt"])
     completed = epoch_ms(row["latestRunCompletedAt"])
     began = epoch_ms(row["latestRunStartedAt"] || row["latestRunRequestedAt"])
 
-    woke_after_snooze? =
+    failed_after_snooze? =
       snoozed_at != nil and completed != nil and completed > snoozed_at and
         (began == nil or began > snoozed_at) and row["status"] == "failed"
 
-    until == nil or until <= now or woke_after_snooze? or
-      (row["status"] == "failed" and snoozed_at == nil)
+    # A provider's token refresh is answered by a client, not the user: the clients and
+    # alerts read it so too.
+    request = row["pendingRuntimeRequest"]
+
+    needs_user? =
+      (request != nil and request["kind"] != "auth_refresh") or failed_after_snooze? or
+        (row["status"] == "failed" and snoozed_at == nil)
+
+    until != nil and until > now and not needs_user?
   end
 
   @doc """
