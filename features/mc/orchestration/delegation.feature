@@ -1654,7 +1654,9 @@ Feature: Delegating tasks to subagents
     When the child finishes, or its question is answered or closed, before the parent's turn ends
     Then the parent is not woken about that question
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
-  @backlog @mc
+  # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the
+  # parent's MC; a send to a child that moved away runs there, where the parent is unknown.
+  @backlog @blocked @mc
   Scenario: A follow-up to a finished remote delegated task wakes the parent when it completes
     Given a parent agent delegated a task to a remote machine and that task finished
     When the parent sends a follow-up to that remote thread with "hal_c2_thread_send"
@@ -1669,7 +1671,8 @@ Feature: Delegating tasks to subagents
 
   # Upstream #34790: delegating to another machine with a driver name (such as "claude") failed to
   # find a matching provider instance on the target machine.
-  @backlog @mc
+  # Waits on remote delegation (#3159): delegate_task cannot name another MC of the cluster yet.
+  @backlog @blocked @mc
   Scenario: Delegating to another machine by driver name resolves a matching provider instance there
     Given another MC in the cluster runs an enabled Claude instance
     When an agent delegates a task to that MC asking for driver "claude" without naming an instance id
@@ -1725,7 +1728,9 @@ Feature: Delegating tasks to subagents
     And the parent receives only the final answer
 
   # Upstream #32331: a failure tracking a remote delegate settles its task.
-  @backlog @mc @priority-high
+  # Waits on remote delegation (#3159): a task's child always lives on its parent's MC, so there is
+  # no remote task to track yet.
+  @backlog @blocked @mc @priority-high
   Scenario: A failure tracking a remote delegate settles its task
     Given an agent delegated work to another MC in the cluster
     When tracking the remote task repeatedly fails unexpectedly
