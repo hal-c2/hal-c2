@@ -88,6 +88,29 @@ defmodule HalC2.WebTokenTest do
     assert HalC2.Web.local_mc({nil, port}) == {:ok, "http://127.0.0.1:#{port}", token}
   end
 
+  # An MC killed without stopping leaves its record; its host would be taken for a bind
+  # the tools cannot reach, instead of for what it is: no MC running.
+  test "a runtime record of a dead MC is not where the local tools look" do
+    HalC2.Web.token()
+    {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
+    path = HalC2.RuntimeRecord.path()
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(
+      path,
+      JSON.encode!(%{
+        "pid" => pid |> String.trim() |> String.to_integer(),
+        "port" => 49_999,
+        "host" => "192.168.1.5",
+        "origin" => "http://192.168.1.5:49999"
+      })
+    )
+
+    assert HalC2.Web.running_listener() == {nil, HalC2.Web.port()}
+    assert {:error, message} = HalC2.Web.local_mc()
+    assert message =~ "is it running?"
+  end
+
   test "a program holding the MC's port is never sent the token" do
     token = HalC2.Web.token()
     port = squat(fn _path -> ok_json(~s({"proof":"a guess"})) end)
