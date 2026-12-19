@@ -71,7 +71,7 @@ defmodule HalC2.Orchestration.Delegation do
       }
 
       if input["mode"] == "wait" do
-        timeout = min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))
+        timeout = wait_limit(input["timeoutMs"], instance)
         begin_delegate_wait(thread, run, task_id, spec, timeout)
       else
         {:done,
@@ -330,8 +330,22 @@ defmodule HalC2.Orchestration.Delegation do
     end)
   end
 
-  @doc "How long a `mode: \"wait\"` call waits for `timeout_ms`: 1 ms to an hour, 10 minutes by default."
-  def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 600_000), 1), 3_600_000)
+  @doc """
+  How long a `mode: "wait"` call waits for `timeout_ms`: 1 ms to an hour, 4 minutes by
+  default. The default stays under the 5-minute tool timeout MCP clients commonly
+  keep (upstream #35032), so a caller that names no budget always gets its task's
+  handles back; one that names a budget gets it, up to what its client waits for
+  (`wait_limit/2`). `hal_c2_thread_wait` keeps its own 10-minute default.
+  """
+  def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 240_000), 1), 3_600_000)
+
+  @doc """
+  `wait_budget/1` cut to what the MCP client of a caller on provider `instance` waits for
+  on one tool call (`HalC2.Mcp.max_wait_ms/1`): the wait returns the task's handles,
+  `waitTimedOut` and what to do next before the client would give up (upstream #15622).
+  """
+  def wait_limit(timeout_ms, instance),
+    do: min(wait_budget(timeout_ms), HalC2.Mcp.max_wait_ms(instance))
 
   @doc """
   `task_status`: a task of the caller thread `thread_id`, named as `task_id/2` takes it.
@@ -1092,30 +1106,35 @@ defmodule HalC2.Orchestration.Delegation do
   defp launch(thread, spec, task_id, child_id, title, workspace) do
     selection = spec["modelSelection"]
 
+    # Answered once the child's run is recorded, before its provider starts the turn,
+    # so the caller sees a stuck start as `starting` (upstream #24475).
     launched =
-      Orchestration.launch_thread(%{
-        "commandId" => "command:delegate:#{task_id}",
-        "threadId" => child_id,
-        "projectId" => thread["projectId"],
-        "title" => title,
-        "modelSelection" => selection,
-        "runtimeMode" => spec["runtimeMode"],
-        "interactionMode" => spec["interactionMode"],
-        "createdBy" => spec["createdBy"],
-        "creationSource" => spec["creationSource"],
-        "workspaceStrategy" => elem(workspace, 1),
-        "lineage" => %{
-          "parentThreadId" => thread["id"],
-          "relationshipToParent" => "subagent",
-          "rootThreadId" => get_in(thread, ["lineage", "rootThreadId"]) || thread["id"]
+      Orchestration.launch_thread(
+        %{
+          "commandId" => "command:delegate:#{task_id}",
+          "threadId" => child_id,
+          "projectId" => thread["projectId"],
+          "title" => title,
+          "modelSelection" => selection,
+          "runtimeMode" => spec["runtimeMode"],
+          "interactionMode" => spec["interactionMode"],
+          "createdBy" => spec["createdBy"],
+          "creationSource" => spec["creationSource"],
+          "workspaceStrategy" => elem(workspace, 1),
+          "lineage" => %{
+            "parentThreadId" => thread["id"],
+            "relationshipToParent" => "subagent",
+            "rootThreadId" => get_in(thread, ["lineage", "rootThreadId"]) || thread["id"]
+          },
+          "initialMessage" => %{
+            "messageId" => "message:delegate:" <> HalC2.Environment.uuid4(),
+            "senderThreadId" => thread["id"],
+            "text" => preamble(thread) <> (spec["prompt"] || spec["task"]),
+            "attachments" => []
+          }
         },
-        "initialMessage" => %{
-          "messageId" => "message:delegate:" <> HalC2.Environment.uuid4(),
-          "senderThreadId" => thread["id"],
-          "text" => preamble(thread) <> (spec["prompt"] || spec["task"]),
-          "attachments" => []
-        }
-      })
+        start: :background
+      )
 
     case launched do
       {:ok, _} ->
@@ -2067,24 +2086,24 @@ defmodule HalC2.Orchestration.Delegation do
 
       blocked = blocked_on(child)
 
+      # A follow-up's own run, the one its message started.
+      own_run =
+        Enum.find(
+          runs,
+          &(task["followUpMessageId"] && &1["userMessageId"] == task["followUpMessageId"])
+        ) || List.first(runs, %{})
+
       %{
         "taskId" => task["id"],
         "childThreadId" => task["childThreadId"],
-        # A follow-up's own run, the one its message started.
-        "childRunId" =>
-          (Enum.find(
-             runs,
-             &(task["followUpMessageId"] && &1["userMessageId"] == task["followUpMessageId"])
-           ) ||
-             List.first(runs, %{}))
-          |> Map.get("id"),
+        "childRunId" => own_run["id"],
         "title" => task["title"],
         "providerInstanceId" => task["providerInstanceId"],
         "model" => task["model"],
         # What the provider ran, as its latest turn reported it (`AppliedModel`).
         "executedModel" =>
           runs |> Enum.map(& &1["appliedModel"]) |> Enum.reject(&is_nil/1) |> List.last(),
-        "status" => task["status"],
+        "status" => reported_status(task, own_run),
         "workState" => work_state,
         "summary" => task["result"],
         "hasPendingChildRuns" => pending,
@@ -2103,6 +2122,12 @@ defmodule HalC2.Orchestration.Delegation do
       _ -> {nil, nil}
     end
   end
+
+  # A running task whose own run its provider has yet to start says "starting", so a
+  # stuck launch does not read as a slow agent (upstream #24475). Preparing its
+  # workspace is work under way, and still says "running".
+  defp reported_status(%{"status" => "running"}, %{"status" => "starting"}), do: "starting"
+  defp reported_status(task, _run), do: task["status"]
 
   # Where a child whose first turn waits on its workspace has got to, and since when:
   # the stage its "Preparing workspace" item shows, making the worktree and then
@@ -2769,9 +2794,7 @@ defmodule HalC2.Orchestration.Delegation do
       task_id ->
         if StreamState.get(parent, "subagent")[task_id] do
           if input["mode"] == "wait",
-            do:
-              {:wait, thread["id"], task_id,
-               min(wait_budget(input["timeoutMs"]), HalC2.Mcp.max_wait_ms(instance))},
+            do: {:wait, thread["id"], task_id, wait_limit(input["timeoutMs"], instance)},
             else: {:ok, status(thread["id"], task_id)}
         else
           :new

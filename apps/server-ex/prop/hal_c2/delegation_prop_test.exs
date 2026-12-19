@@ -37,6 +37,9 @@ defmodule HalC2.DelegationPropTest do
   - a child whose worktree is still being prepared is working, and a task whose child
     fails or is cancelled while preparing settles as that, with why, though no turn
     ever ran in it;
+  - a task whose child's run its provider has yet to start reads `starting`, and
+    `running` once the provider starts it or while its worktree is prepared
+    (upstream #24475); nothing settles it in between;
   - a task that ended failed has stopped its child's provider (hal-c2/hal-c2#896);
   - a task that ended with its delivery still pending waits on a wake already with
     the caller for its run, never stranded with none in flight, and every wake
@@ -140,6 +143,7 @@ defmodule HalC2.DelegationPropTest do
   def command(state) do
     running = for %{status: "running"} = run <- state.runs, do: run.id
     preparing = for %{status: "preparing"} = run <- state.runs, do: run.id
+    starting = for %{status: "starting"} = run <- state.runs, do: run.id
     queued = for %{status: "queued"} = run <- state.runs, do: run.id
     ended = for %{status: s} = run <- state.runs, s in @ended, do: run.id
     reported = for %{ended_as: s} = run <- state.runs, s != nil, do: [run.id, s]
@@ -200,8 +204,13 @@ defmodule HalC2.DelegationPropTest do
           do: [],
           else: [
             {4, {:call, __MODULE__, :start, [next(state)]}},
-            {1, {:call, __MODULE__, :start_preparing, [next(state)]}}
+            {1, {:call, __MODULE__, :start_preparing, [next(state)]}},
+            {1, {:call, __MODULE__, :start_starting, [next(state)]}}
           ]
+        ) ++
+        if(starting == [],
+          do: [],
+          else: [{5, {:call, __MODULE__, :provider_starts, [hd(starting)]}}]
         ) ++
         if(preparing == [],
           do: [],
@@ -320,59 +329,80 @@ defmodule HalC2.DelegationPropTest do
   defp working?(state),
     do:
       state.continuing != nil or
-        Enum.any?(state.runs, &(&1.status in ~w(preparing running queued)))
+        Enum.any?(state.runs, &(&1.status in ~w(preparing starting running queued)))
 
-  def precondition(state, {:call, _, call, _})
-      when call in [:start, :start_preparing, :hold_wake],
-      do: not working?(state) and held_runs(state) == []
+  # While a run waits on its provider to start it, the model reads the task, checks it
+  # and lets the provider start: a restart or a cancel in that window is the
+  # preparing run's, which the model already has.
+  @while_starting [
+    :provider_starts,
+    :read_status,
+    :check,
+    :sweep,
+    :hand_over,
+    :interrupt_caller,
+    :delegate_blank
+  ]
 
-  def precondition(state, {:call, _, call, [id]}) when call in [:resume_held, :discard_held],
+  def precondition(state, {:call, _, call, _} = command),
+    do:
+      (call in @while_starting or not Enum.any?(state.runs, &(&1.status == "starting"))) and
+        admissible?(state, command)
+
+  defp admissible?(state, {:call, _, :provider_starts, [id]}),
+    do: Enum.any?(state.runs, &(&1.id == id and &1.status == "starting"))
+
+  defp admissible?(state, {:call, _, call, _})
+       when call in [:start, :start_preparing, :start_starting, :hold_wake],
+       do: not working?(state) and held_runs(state) == []
+
+  defp admissible?(state, {:call, _, call, [id]}) when call in [:resume_held, :discard_held],
     do: not working?(state) and id in held_runs(state)
 
-  def precondition(state, {:call, _, :restart_waiting, _}), do: waiting?(state)
+  defp admissible?(state, {:call, _, :restart_waiting, _}), do: waiting?(state)
 
-  def precondition(state, {:call, _, :queue, _}),
+  defp admissible?(state, {:call, _, :queue, _}),
     do: Enum.any?(state.runs, &(&1.status == "running"))
 
-  def precondition(state, {:call, _, call, [id, run]}) when call in [:background, :subagent],
+  defp admissible?(state, {:call, _, call, [id, run]}) when call in [:background, :subagent],
     do:
       Enum.any?(state.runs, &(&1.id == run and &1.status == "running")) and
         not Enum.any?(state.commands, &(&1.id == id))
 
-  def precondition(state, {:call, _, :monitor, [id, run]}),
+  defp admissible?(state, {:call, _, :monitor, [id, run]}),
     do:
       Enum.any?(state.runs, &(&1.id == run and &1.status == "running")) and
         id not in state.monitors
 
-  def precondition(state, {:call, _, :restart_continued, [id]}),
+  defp admissible?(state, {:call, _, :restart_continued, [id]}),
     do:
       state.continuing == nil and Enum.any?(state.runs, &(&1.id == id and &1.status == "running"))
 
-  def precondition(state, {:call, _, call, [id | _]})
-      when call in [:send_continuation, :check_while_sent, :abandon_continuation],
-      do: state.continuing == id
+  defp admissible?(state, {:call, _, call, [id | _]})
+       when call in [:send_continuation, :check_while_sent, :abandon_continuation],
+       do: state.continuing == id
 
-  def precondition(state, {:call, _, :end_background, [id, _]}),
+  defp admissible?(state, {:call, _, :end_background, [id, _]}),
     do: Enum.any?(state.commands, &(&1.id == id and &1.open))
 
-  def precondition(state, {:call, _, call, [id | _]})
-      when call in [:cancel_queued, :finish, :roll_back, :report, :prepare_end] do
+  defp admissible?(state, {:call, _, call, [id | _]})
+       when call in [:cancel_queued, :finish, :roll_back, :report, :prepare_end] do
     case Enum.find(state.runs, &(&1.id == id)) do
       nil -> false
       run -> allowed?(call, run, state)
     end
   end
 
-  def precondition(state, {:call, _, :stop_child, []}), do: state.runs == []
+  defp admissible?(state, {:call, _, :stop_child, []}), do: state.runs == []
 
   # What boot does to a worktree still being prepared is not modelled.
-  def precondition(state, {:call, _, :restart_stopped, []}),
+  defp admissible?(state, {:call, _, :restart_stopped, []}),
     do: not Enum.any?(state.runs, &(&1.status == "preparing"))
 
-  def precondition(state, {:call, _, :stop_caller, []}),
-    do: precondition(state, {:call, __MODULE__, :restart_stopped, []})
+  defp admissible?(state, {:call, _, :stop_caller, []}),
+    do: admissible?(state, {:call, __MODULE__, :restart_stopped, []})
 
-  def precondition(_state, _call), do: true
+  defp admissible?(_state, _call), do: true
 
   defp allowed?(:cancel_queued, run, _), do: run.status == "queued"
   defp allowed?(:finish, run, _), do: run.status == "running"
@@ -382,6 +412,12 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :start, [id]}),
     do: %{state | runs: state.runs ++ [%{id: id, status: "running", ended_as: nil}]}
+
+  def next_state(state, _result, {:call, _, :start_starting, [id]}),
+    do: %{state | runs: state.runs ++ [%{id: id, status: "starting", ended_as: nil}]}
+
+  def next_state(state, _result, {:call, _, :provider_starts, [id]}),
+    do: update(state, id, &%{&1 | status: "running"})
 
   def next_state(state, _result, {:call, _, :start_preparing, [id]}),
     do: %{state | runs: state.runs ++ [%{id: id, status: "preparing", ended_as: nil}]}
@@ -560,17 +596,20 @@ defmodule HalC2.DelegationPropTest do
 
   # The read changes nothing but an ended task's delivery, which it acknowledges, and
   # tells how the task ended.
-  def postcondition(_state, {:call, _, :read_status, [_ref]}, {before, task, {read, _child}}) do
+  def postcondition(state, {:call, _, :read_status, [_ref]}, {before, task, {read, _child}}) do
     unread = fn task ->
       update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
     end
 
     status = task["subagent"]["status"]
     delivery = get_in(task, ["subagent", "completionDelivery", "state"])
+    # The task's own run is the child's first; a preparing one reads as running.
+    starting = not settled?(task) and match?([%{status: "starting"} | _], state.runs)
 
     agree?(task) and unmarked?(task) and delivered_once?() and pending_has_wake?() and
       wakes_agree?() and
       unread.(before) == unread.(task) and
+      read["status"] == if(starting, do: "starting", else: status) and
       if settled?(task),
         do:
           delivery in ~w(acknowledged disposed) and
@@ -779,7 +818,7 @@ defmodule HalC2.DelegationPropTest do
 
     not Enum.any?(
       Enum.reject(runs(child), &held_wake?(messages, &1)),
-      &(&1["status"] in ~w(preparing running queued))
+      &(&1["status"] in ~w(preparing starting running queued))
     ) and not owing?(child)
   end
 
@@ -935,6 +974,12 @@ defmodule HalC2.DelegationPropTest do
   end
 
   def start(id), do: observe(fn -> commit(@child, [{"run", id, run(id, "running")}]) end)
+
+  # A run handed to its provider, which has yet to start the turn.
+  def start_starting(id),
+    do: observe(fn -> commit(@child, [{"run", id, run(id, "starting")}]) end)
+
+  def provider_starts(id), do: start(id)
 
   # A run waiting on its worktree, with the "Preparing workspace" item the MC gives it.
   def start_preparing(id) do

@@ -3032,7 +3032,9 @@ defmodule HalC2.Orchestration do
   waiting as `preparing` until it is ready.
 
   `plugin:` marks the thread as one a plugin started (`HalC2.Plugins.Host`); clients
-  cannot set it.
+  cannot set it. `start: :background` answers once the thread and its first run are
+  recorded, the run `starting`, and leaves its provider to start the turn after, as a
+  delegated task does so its caller is not held by a slow or stuck provider start.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3145,7 +3147,7 @@ defmodule HalC2.Orchestration do
     release_unused_worktree_claims(in_worktree, transacted)
 
     with {:ok, created, first} <- transacted,
-         do: launch_message(thread_id, strategy, command, titling, created, first)
+         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
   end
 
   # Releases uploads claimed and long text folded for a worktree launch whenever the
@@ -3241,7 +3243,7 @@ defmodule HalC2.Orchestration do
     })
   end
 
-  defp launch_message(thread_id, strategy, command, titling, created, first) do
+  defp launch_message(thread_id, strategy, command, titling, created, first, opts) do
     result = %{"threadId" => thread_id, "resumed" => created == :resumed}
 
     if titling,
@@ -3258,14 +3260,24 @@ defmodule HalC2.Orchestration do
         # Recorded with the thread rather than dispatched, so its command is answered
         # from a receipt like one `dispatch_once/1` ran.
         {:in_place, command, {:ok, _} = decided} ->
-          outcome = dispatched(thread_id, command, decided)
+          send_first = fn ->
+            outcome = dispatched(thread_id, command, decided)
 
-          with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
-            key = "command-receipt:" <> id
-            put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
+              key = "command-receipt:" <> id
+              put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            end
+
+            outcome
           end
 
-          outcome
+          # The turn's start is a recorded effect that runs whoever waits on it.
+          if opts[:start] == :background do
+            {:ok, _} = Task.start(send_first)
+            {:ok, %{"sequence" => sequence(thread_id)}}
+          else
+            send_first.()
+          end
 
         {project, command, {:ok, {:prepared, run_id}}} ->
           :ok = HalC2.WorktreeSetup.start(thread_id, run_id, project, strategy, command["text"])
