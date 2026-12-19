@@ -2179,11 +2179,15 @@ defmodule HalC2.PiSteerPropTest do
     end
   end
 
-  # The fake's log, each entry with its position.
+  # The fake's log, each entry with its position. The fake appends while the
+  # case reads, so a last line without its newline is still being written and
+  # is left for the next read.
   defp fake_log do
     Path.join(Application.get_env(:hal_c2, :pi_prop_fake_dir), "log.jsonl")
     |> File.read!()
-    |> String.split("\n", trim: true)
+    |> String.split("\n")
+    |> Enum.drop(-1)
+    |> Enum.reject(&(&1 == ""))
     |> Enum.map(&JSON.decode!/1)
     |> Enum.with_index()
   end

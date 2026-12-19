@@ -661,8 +661,11 @@ defmodule HalC2.MuseRuntimePropTest do
   defp last_host do
     log = Path.join(Process.get(:fake_dir), "log.jsonl")
 
+    # A last line without its newline is one the fake is still writing.
     for line <-
-          String.split(if(File.exists?(log), do: File.read!(log), else: ""), "\n", trim: true),
+          String.split(if(File.exists?(log), do: File.read!(log), else: ""), "\n")
+          |> Enum.drop(-1),
+        line != "",
         %{"start" => %{"argv" => argv} = start} <- [JSON.decode!(line)],
         "--disable-write" not in argv,
         reduce: nil,
