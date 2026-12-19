@@ -638,9 +638,9 @@ defmodule HalC2.Flows.Nodes.Turn do
         flow_id
       )
       when is_binary(tid) and tid != "" and is_binary(rid) and rid != "" and is_binary(status) do
-    origin = event["originFlowId"]
-    from_flow? = is_binary(origin) or event["fromFlow"] == true
-    same_flow? = is_binary(flow_id) and origin == flow_id
+    origins = origin_flow_ids(event)
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = is_binary(flow_id) and flow_id in origins
     ignore_flow? = config["ignoreFlowThreads"] != false
 
     not same_flow? and
@@ -650,6 +650,12 @@ defmodule HalC2.Flows.Nodes.Turn do
   end
 
   def hears?(_config, _event, _flow_id), do: false
+
+  # Every flow `event` came from: `originFlowIds`, or its one `originFlowId`
+  # (`HalC2.Flows.turn_finished/4`, `HalC2.Flows.page_event/2`).
+  defp origin_flow_ids(%{"originFlowIds" => [_ | _] = ids}), do: Enum.filter(ids, &is_binary/1)
+  defp origin_flow_ids(%{"originFlowId" => id}) when is_binary(id), do: [id]
+  defp origin_flow_ids(_event), do: []
 
   defp project_match?(config, project_id) do
     case text(config, "projectId") do
@@ -773,9 +779,9 @@ defmodule HalC2.Flows.Nodes.Page do
         flow_id
       )
       when kind in @events and is_binary(sid) and sid != "" and is_binary(pid) and pid != "" do
-    origin = event["originFlowId"]
-    from_flow? = is_binary(origin) or event["fromFlow"] == true
-    same_flow? = is_binary(flow_id) and origin == flow_id
+    origins = origin_flow_ids(event)
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = is_binary(flow_id) and flow_id in origins
     ignore_flow? = config["ignoreFlowWrites"] != false
 
     not same_flow? and
@@ -784,6 +790,12 @@ defmodule HalC2.Flows.Nodes.Page do
   end
 
   def hears?(_config, _event, _flow_id), do: false
+
+  # Every flow `event` came from: `originFlowIds`, or its one `originFlowId`
+  # (`HalC2.Flows.turn_finished/4`, `HalC2.Flows.page_event/2`).
+  defp origin_flow_ids(%{"originFlowIds" => [_ | _] = ids}), do: Enum.filter(ids, &is_binary/1)
+  defp origin_flow_ids(%{"originFlowId" => id}) when is_binary(id), do: [id]
+  defp origin_flow_ids(_event), do: []
 
   @doc """
   Whether `config` listens to `space_id`. Used to skip Space work when no armed page

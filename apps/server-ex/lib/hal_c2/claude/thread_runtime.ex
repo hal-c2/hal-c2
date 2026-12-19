@@ -2695,7 +2695,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Off this process, since starting the run calls back into it.
   defp wake(state, message) do
     runtime = self()
-    {origin_run_id, state} = resolve_wake_origin(state)
+    {origin_run_ids, state} = resolve_wake_origins(state)
+    origin_run_id = List.first(origin_run_ids)
 
     HalC2.Orchestration.Wake.deliver(
       state.thread_id,
@@ -2712,7 +2713,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         }
       },
       instance: state.last_ids && Entities.instance(state.last_ids),
-      origin_run_id: origin_run_id,
+      origin_run_ids: origin_run_ids,
       on_dropped: fn -> send(runtime, :wake_refused) end
     )
 
@@ -2722,18 +2723,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
-  defp resolve_wake_origin(state) do
-    case notice_origin(state) do
-      origin when is_binary(origin) ->
-        {origin, state}
+  # The runs whose work a wake answers, oldest first: every held notice's (several
+  # flows' tasks may end into one wake), else the next unanswered task's, else the one
+  # run all background work came from, else the last run. Work the wake starts goes to
+  # the first (`work_origin_run_id/1`).
+  defp resolve_wake_origins(state) do
+    case notice_origins(state) do
+      [_ | _] = origins ->
+        {origins, state}
 
-      nil ->
+      [] ->
         case Map.get(state, :wake_origins, []) do
           [origin | rest] when is_binary(origin) ->
-            {origin, Map.put(state, :wake_origins, rest)}
+            {[origin], Map.put(state, :wake_origins, rest)}
 
           _ ->
-            {active_work_origin(state) || fallback_origin_run_id(state), state}
+            {List.wrap(active_work_origin(state) || fallback_origin_run_id(state)), state}
         end
     end
   end
@@ -2753,13 +2758,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp notice_origin(state) do
+  defp notice_origins(state) do
     state.notices
     |> Enum.reverse()
-    |> Enum.find_value(fn notice ->
+    |> Enum.map(fn notice ->
       tool = state.tasks[notice["task_id"]] || notice["tool_use_id"]
       work_origin(state.work[tool])
     end)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
   end
 
   defp work_origin(%{origin_run_id: run_id}) when is_binary(run_id), do: run_id

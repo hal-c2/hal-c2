@@ -1149,7 +1149,108 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       stream = Streams.state(thread_id)
       last_run = StreamState.fetch(stream, "run", last_run_id)
-      assert {^flow_a, true} = Flows.run_origin(stream, last_run, thread_id)
+      assert {[^flow_a], true} = Flows.run_origin(stream, last_run, thread_id)
+    end
+
+    # Regression (#2989): a wake answering notices of work two flows started carries on
+    # both, so neither flow hears that turn as the other's.
+    test "a wake answering two flows' notices is both flows' turn" do
+      thread_id = "provider-wake-two-flows-#{System.unique_integer([:positive])}"
+      {:ok, %{"id" => flow_a}} = Flows.create("Notice A")
+      {:ok, %{"id" => flow_b}} = Flows.create("Notice B")
+
+      # Each flow's turn ends with no turn trigger armed yet, so neither starts anything.
+      for {run_id, flow_id, ordinal} <- [{"run-notice-a", flow_a, 1}, {"run-notice-b", flow_b, 2}] do
+        seed_active_turn(thread_id, run_id,
+          run_extra: %{
+            "ordinal" => ordinal,
+            "modelSelection" => %{"provider" => "claude", "model" => "claude-sonnet-4-5"}
+          },
+          user_extra: %{"flowId" => flow_id}
+        )
+
+        :ok = TurnWriter.abandon(thread_id, run_id, "completed", nil)
+      end
+
+      listen = fn flow_id ->
+        t = add_node(flow_id, "trigger.turn", %{"ignoreFlowThreads" => false}, 0)
+        w = add_node(flow_id, "state.write", %{"key" => "last"}, 300)
+        wire(flow_id, t, "event", w, "value")
+        {:ok, _} = Flows.set_enabled(flow_id, true)
+      end
+
+      listen.(flow_a)
+      listen.(flow_b)
+
+      {observer, _t, _w} =
+        recording_flow("Notice observer", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      start_supervised!(HalC2.Orchestration.Wake)
+
+      {:ok, _} =
+        HalC2.Orchestration.Wake.deliver(
+          thread_id,
+          %{"text" => "Background task completed.", "providerWake" => true},
+          origin_run_ids: ["run-notice-a", "run-notice-b"],
+          message_id: "msg-two-flows-wake"
+        )
+
+      :ok = HalC2.Orchestration.Wake.drain()
+      stream = Streams.state(thread_id)
+
+      assert %{
+               "originRunId" => "run-notice-a",
+               "originRunIds" => ["run-notice-a", "run-notice-b"],
+               "flowId" => ^flow_a,
+               "flowIds" => [^flow_a, ^flow_b],
+               "fromFlow" => true
+             } = StreamState.fetch(stream, "message", "msg-two-flows-wake")
+
+      wake_run =
+        stream
+        |> StreamState.list("run")
+        |> Enum.find(&(&1["userMessageId"] == "msg-two-flows-wake"))
+
+      assert {[^flow_a, ^flow_b], true} = Flows.run_origin(stream, wake_run, thread_id)
+
+      # The triggers hear the end synchronously: each fire is a call on the flow's Live.
+      :ok = Flows.turn_finished(thread_id, wake_run["id"], "completed")
+      assert runs(flow_a) == []
+      assert runs(flow_b) == []
+
+      wait_runs(observer, 1)
+      assert state_value(observer, "last")["originFlowId"] == flow_a
+      assert state_value(observer, "last")["originFlowIds"] == [flow_a, flow_b]
+    end
+
+    test "turn and page triggers hear none of the flows an event came from" do
+      turn = %{
+        "type" => "turn.finished",
+        "threadId" => "t-1",
+        "runId" => "r-1",
+        "status" => "completed",
+        "fromFlow" => true,
+        "originFlowId" => "flow-a",
+        "originFlowIds" => ["flow-a", "flow-b"]
+      }
+
+      page = %{
+        "type" => "page.changed",
+        "kind" => "updated",
+        "spaceId" => "s-1",
+        "pageId" => "p-1",
+        "fromFlow" => true,
+        "originFlowId" => "flow-a",
+        "originFlowIds" => ["flow-a", "flow-b"]
+      }
+
+      for flow_id <- ["flow-a", "flow-b"] do
+        refute Nodes.Turn.hears?(%{"ignoreFlowThreads" => false}, turn, flow_id)
+        refute Nodes.Page.hears?(%{"ignoreFlowWrites" => false}, page, flow_id)
+      end
+
+      assert Nodes.Turn.hears?(%{"ignoreFlowThreads" => false}, turn, "flow-c")
+      assert Nodes.Page.hears?(%{"ignoreFlowWrites" => false}, page, "flow-c")
     end
 
     test "reads finished turn answer text even after the assistant message has been demoted to cold storage" do

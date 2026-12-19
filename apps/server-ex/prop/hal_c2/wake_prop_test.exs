@@ -11,8 +11,9 @@ defmodule HalC2.WakePropTest do
     `retry_delay/1` of each failed attempt in turn; ten refusals drop it;
   - every try of one wake is the same `message.dispatch`: one message id and command id,
     queued behind the running turn, from the agent by way of the provider;
-  - it carries on the run it names, or else the latest run, and keeps that run's flow
-    provenance (`flowId`, `fromFlow`) when a flow started it;
+  - it carries on the runs it names (`originRunId` the first, `originRunIds` all when
+    several), or else the latest run, and keeps their flow provenance (`flowId` the
+    first flow, `flowIds` all when several, `fromFlow`) when flows started them;
   - `drain/0` returns only once every wake on its way has been sent or dropped.
   """
 
@@ -121,18 +122,18 @@ defmodule HalC2.WakePropTest do
             {1, {:call, __MODULE__, :delete, [oneof(live)]}},
             {3,
              {:call, __MODULE__, :ran,
-              [state.next, oneof(live), oneof(@instances), oneof([nil, "flow-a"])]}}
+              [state.next, oneof(live), oneof(@instances), oneof([nil, "flow-a", "flow-b"])]}}
           ]
         )
     )
   end
 
-  # The run a wake names as the one it carries on: none (the latest), or one of its
-  # thread's.
+  # The runs a wake names as the ones it carries on: none (the latest), or some of its
+  # thread's, oldest notice first, as a wake answering several notices names them.
   defp origin(state, thread) do
     case state.runs[thread] do
       [] -> nil
-      runs -> oneof([nil | Enum.map(runs, &elem(&1, 0))])
+      runs -> oneof([nil, resize(3, non_empty(list(oneof(Enum.map(runs, &elem(&1, 0))))))])
     end
   end
 
@@ -153,7 +154,9 @@ defmodule HalC2.WakePropTest do
   def precondition(state, {:call, _, :delete, [thread]}), do: thread not in state.deleted
 
   def precondition(state, {:call, _, :wake, [n, thread, _, _, origin]}),
-    do: n == state.next and (origin == nil or List.keymember?(state.runs[thread], origin, 0))
+    do:
+      n == state.next and
+        (origin == nil or Enum.all?(origin, &List.keymember?(state.runs[thread], &1, 0)))
 
   def precondition(state, {:call, _, :wakes, [n | _]}), do: n == state.next
 
@@ -214,8 +217,11 @@ defmodule HalC2.WakePropTest do
         {ordinal, on, _} -> selection(on, ordinal)
       end
 
-    # It carries on the run it names, else that latest run, keeping its flow.
-    carried = if origin, do: List.keyfind(runs, origin, 0), else: latest
+    # It carries on the runs it names, else that latest run, keeping their flows.
+    carried =
+      if origin,
+        do: origin |> Enum.uniq() |> Enum.map(&List.keyfind(runs, &1, 0)),
+        else: List.wrap(latest)
 
     cond do
       thread in state.away ->
@@ -250,13 +256,20 @@ defmodule HalC2.WakePropTest do
       ) and first["commandId"] == "command:wake:#{first["messageId"]}"
   end
 
-  defp carries?([first | _], nil),
+  defp carries?([first | _], []),
     do: first["originRunId"] == nil and first["flowId"] == nil and first["fromFlow"] == nil
 
-  defp carries?([first | _], {ordinal, _instance, flow}),
-    do:
-      first["originRunId"] == "run:#{ordinal}" and first["flowId"] == flow and
-        first["fromFlow"] == if(flow, do: true)
+  defp carries?([first | _], carried) do
+    ids = Enum.map(carried, fn {ordinal, _instance, _flow} -> "run:#{ordinal}" end)
+    flows = carried |> Enum.map(&elem(&1, 2)) |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    first["originRunId"] == hd(ids) and first["originRunIds"] == several(ids) and
+      first["flowId"] == List.first(flows) and first["flowIds"] == several(flows) and
+      first["fromFlow"] == if(flows != [], do: true)
+  end
+
+  defp several([_, _ | _] = list), do: list
+  defp several(_list), do: nil
 
   # --- commands -------------------------------------------------------------------
 
@@ -274,7 +287,7 @@ defmodule HalC2.WakePropTest do
 
       Wake.deliver(thread, %{"text" => text},
         instance: instance,
-        origin_run_id: origin && "run:#{origin}",
+        origin_run_ids: origin && Enum.map(origin, &"run:#{&1}"),
         on_dropped: fn -> send(parent, {:dropped, text}) end
       )
     end

@@ -83,7 +83,8 @@ defmodule HalC2.FlowsPropTest do
   The tenth and eleventh are the turn and page triggers (`HalC2.Flows.Nodes.Turn` and
   `HalC2.Flows.Nodes.Page`), over random streams of events and restarts of the flows'
   processes: project/status and space/page/event filters match an independent model,
-  self-flow events are always suppressed even when flow origins are otherwise allowed,
+  self-flow events are always suppressed even when flow origins are otherwise allowed
+  (also when an event came from several flows at once),
   flow-originated events are skipped by default, and duplicate deliveries of the same
   `runId` or `{pageId, revision}` start at most one run across restarts.
   """
@@ -2541,7 +2542,7 @@ defmodule HalC2.FlowsPropTest do
                    {6,
                     {:turn, oneof(~w(proj-a proj-b)),
                      oneof(~w(completed failed interrupted cancelled)), oneof(~w(r1 r2 r3 r4)),
-                     oneof([:user, :flow_a, :flow_b, :flow_c, :legacy_flow])}},
+                     origin()}},
                    # A turn that committed before a flow went off and on again, or before
                    # its trigger was edited and edited back: the flow armed since is a
                    # new activation, which it never starts.
@@ -2884,8 +2885,7 @@ defmodule HalC2.FlowsPropTest do
                  frequency([
                    {6,
                     {:page, oneof(~w(space-a space-b)), oneof(~w(page-1 page-2)),
-                     oneof(~w(created updated deleted)), oneof([1, 2, 3]),
-                     oneof([:user, :flow_a, :flow_b, :flow_c, :legacy_flow])}},
+                     oneof(~w(created updated deleted)), oneof([1, 2, 3]), origin()}},
                    {1, :restart}
                  ])
                )
@@ -3041,7 +3041,25 @@ defmodule HalC2.FlowsPropTest do
     %{tag: tag, branch: branch, id: flow_id, config: config}
   end
 
+  # Who an event came from: a person, one flow, a flow of old records that named none,
+  # or several flows at once, as a wake answering notices of their work does (#2989).
+  defp origin,
+    do:
+      oneof([
+        :user,
+        :flow_a,
+        :flow_b,
+        :flow_c,
+        :legacy_flow,
+        {:flows, oneof([[:flow_a, :flow_b], [:flow_b, :flow_c], [:flow_c, :flow_a]])}
+      ])
+
   defp with_trigger_origin(event, :user, _flow_ids), do: event
+
+  defp with_trigger_origin(event, {:flows, tags}, flow_ids) do
+    ids = Enum.map(tags, &flow_ids[&1])
+    Map.merge(event, %{"fromFlow" => true, "originFlowId" => hd(ids), "originFlowIds" => ids})
+  end
 
   defp with_trigger_origin(event, :legacy_flow, _flow_ids),
     do: Map.put(event, "fromFlow", true)
@@ -3050,9 +3068,9 @@ defmodule HalC2.FlowsPropTest do
     do: Map.merge(event, %{"fromFlow" => true, "originFlowId" => flow_ids[flow_tag]})
 
   defp turn_model_hears?(flow, event) do
-    origin = event["originFlowId"]
-    from_flow? = is_binary(origin) or event["fromFlow"] == true
-    same_flow? = origin == flow.id
+    origins = event["originFlowIds"] || List.wrap(event["originFlowId"])
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = flow.id in origins
     ignore_flow? = Map.get(flow.config, "ignoreFlowThreads", true) != false
     project_ok? = flow.config["projectId"] in [nil, event["projectId"]]
     statuses = flow.config["statuses"]
@@ -3062,9 +3080,9 @@ defmodule HalC2.FlowsPropTest do
   end
 
   defp page_model_hears?(flow, event) do
-    origin = event["originFlowId"]
-    from_flow? = is_binary(origin) or event["fromFlow"] == true
-    same_flow? = origin == flow.id
+    origins = event["originFlowIds"] || List.wrap(event["originFlowId"])
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = flow.id in origins
     ignore_flow? = Map.get(flow.config, "ignoreFlowWrites", true) != false
     space_ok? = flow.config["spaceId"] in [nil, event["spaceId"]]
     page_ok? = flow.config["pageId"] in [nil, event["pageId"]]
