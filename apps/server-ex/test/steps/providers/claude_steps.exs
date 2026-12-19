@@ -10730,8 +10730,9 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  # Two calls run when the user stops: Claude answers one as cut short by the Stop and
-  # the other with an error of its own.
+  # Two calls run in the turn and three in its workflow member when the user stops:
+  # Claude answers one of each as cut short by the Stop, one of each with an error of
+  # its own, and leaves the member's third open until the member's own call ends.
   step "a Claude turn or workflow member is running a foreground tool", context do
     World.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
     context = running_turn(context)
@@ -10741,23 +10742,43 @@ defmodule HalC2.Steps.Providers.Claude do
       "message" => %{
         "id" => "m-fg",
         "content" => [
+          bash_use("fg-1", "sleep 60"),
+          bash_use("fg-2", "npm run lint"),
           %{
             "type" => "tool_use",
-            "id" => "fg-1",
-            "name" => "Bash",
-            "input" => %{"command" => "sleep 60"}
-          },
-          %{
-            "type" => "tool_use",
-            "id" => "fg-2",
-            "name" => "Bash",
-            "input" => %{"command" => "npm run lint"}
+            "id" => "agent-fg",
+            "name" => "Agent",
+            "input" => %{"description" => "Check the build", "prompt" => "Check the build"}
           }
         ]
       }
     })
 
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-agent-fg",
+      "tool_use_id" => "agent-fg",
+      "description" => "Check the build",
+      "task_type" => "local_agent",
+      "is_backgrounded" => false
+    })
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "parent_tool_use_id" => "agent-fg",
+      "message" => %{
+        "id" => "m-member",
+        "content" => [
+          bash_use("mb-1", "sleep 61"),
+          bash_use("mb-2", "npm test"),
+          bash_use("mb-3", "tail -f build.log")
+        ]
+      }
+    })
+
     World.await_value(context, @thread, &(length(command_items_in(&1)) == 2))
+    World.await_stream(member_thread(context), &(length(command_items_in(&1)) == 3))
     context
   end
 
@@ -10775,19 +10796,63 @@ defmodule HalC2.Steps.Providers.Claude do
       &(get_in(&1, ["in", "request", "subtype"]) == "interrupt")
     )
 
-    claude_says(context, tool_error("fg-1", [%{"id" => "fg-1", "non_execution_kind" => kind}]))
+    for id <- ["fg-1", "mb-1"] do
+      error = tool_error(id, [%{"id" => id, "non_execution_kind" => kind}])
+      claude_says(context, member_says(error, id))
+    end
+
     context
   end
 
   step "the work log records that tool as interrupted rather than failed", context do
     assert tool_status(context, "sleep 60") == "interrupted"
+    assert member_tool_status(context, "sleep 61") == "interrupted"
     context
   end
 
+  # The member's own call erring unmarked fails the member, but the call it still had
+  # open was cut short by the Stop, not by that error.
   step "a genuine unmarked tool error arriving after Stop still records as failed", context do
     claude_says(context, tool_error("fg-2", nil))
     assert tool_status(context, "npm run lint") == "failed"
+    claude_says(context, member_says(tool_error("mb-2", nil), "mb-2"))
+    assert member_tool_status(context, "npm test") == "failed"
+
+    claude_says(context, tool_error("agent-fg", nil))
+    assert member_tool_status(context, "tail -f build.log") == "interrupted"
+
+    assert %{"status" => "failed"} =
+             World.await_value(context, @thread, fn state ->
+               Enum.find(StreamState.list(state, "subagent"), &(&1["status"] != "running"))
+             end)
+
     context
+  end
+
+  defp bash_use(id, command),
+    do: %{"type" => "tool_use", "id" => id, "name" => "Bash", "input" => %{"command" => command}}
+
+  # A result for one of the member's calls ("mb-") comes under the member's Agent call.
+  defp member_says(message, "mb-" <> _), do: Map.put(message, "parent_tool_use_id", "agent-fg")
+  defp member_says(message, _id), do: message
+
+  defp member_thread(context) do
+    [%{"childThreadId" => child}] =
+      World.await_value(context, @thread, fn state ->
+        match?([_], StreamState.list(state, "subagent")) && StreamState.list(state, "subagent")
+      end)
+
+    child
+  end
+
+  # The status the member's command running `command` settles on.
+  defp member_tool_status(context, command) do
+    item = &Enum.find(command_items_in(&1), fn item -> inspect(item) =~ command end)
+
+    context
+    |> member_thread()
+    |> World.await_stream(&(item.(&1)["status"] not in [nil, "running"] && item.(&1)))
+    |> Map.fetch!("status")
   end
 
   defp tool_error(id, meta) do

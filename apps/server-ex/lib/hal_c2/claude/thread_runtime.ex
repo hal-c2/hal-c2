@@ -5308,6 +5308,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp end_work(state, tool, status, result, opts \\ []) do
     case state.work[tool] do
       %{sub: %{} = sub} ->
+        sub = if stopped?(state, status), do: cut_short(sub), else: sub
         NativeSubagent.finish(sub, status, result, opts)
 
       %{item: %{id: item_id, node: node_id}} ->
@@ -5324,6 +5325,23 @@ defmodule HalC2.Claude.ThreadRuntime do
       | work: Map.delete(state.work, tool),
         tasks: Map.new(state.tasks, fn {task, t} -> {task, if(t != tool, do: t)} end)
     }
+  end
+
+  # A subagent was stopped when it ends cancelled or interrupted, or ends in any way while
+  # the user stops its turn: an unmarked error from its own call after a Stop fails the
+  # subagent, but the Stop still cut its tools short (Upstream #29801).
+  defp stopped?(state, status),
+    do: status in ["cancelled", "interrupted"] or (state.turn != nil and state.interrupted)
+
+  # The tool calls a stopped subagent has open were cut short: they end interrupted, as
+  # the turn's own do, not as the subagent itself ended.
+  defp cut_short(sub) do
+    sub
+    |> Map.get(:tools, %{})
+    |> Enum.reduce(sub, fn {tool_id, kind}, sub ->
+      NativeSubagent.item(sub, tool_id, @item_types[kind], "interrupted", %{})
+    end)
+    |> Map.put(:tools, %{})
   end
 
   # Where Claude compacts on its own, for the meter: 33,000 tokens before an
