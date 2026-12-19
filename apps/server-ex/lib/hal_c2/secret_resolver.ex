@@ -10,7 +10,9 @@ defmodule HalC2.SecretResolver do
   check button). Nothing else reads again: usage polling, reconnects, model lists and
   settings saves take what is held, so a locked vault is not asked on every change. A
   fresh read that fails keeps a value that worked. A provider whose kind or config
-  changes is read anew, and references settings no longer name are forgotten.
+  changes is read anew, and references settings no longer name are forgotten. Both
+  name the instances whose values the read changed, for their caller to start again
+  (`HalC2.Environment`).
 
   1Password is read with its `op` CLI: one `op inject` for the references of one
   account, falling back to one `op read` each when that fails, each bounded by 45
@@ -84,8 +86,11 @@ defmodule HalC2.SecretResolver do
 
   @doc """
   Reads again the references of `instances` (`:all` for every one settings hold) and
-  returns once the read ends. A read that fails keeps the value held before.
+  returns, once the read ends, the instances whose values it changed
+  (`HalC2.SecretProviders.readers/2`), whichever asked. A read that fails keeps the
+  value held before.
   """
+  @spec reload(:all | [String.t()]) :: [String.t()]
   def reload(instances \\ :all) do
     settings = settings()
 
@@ -95,20 +100,28 @@ defmodule HalC2.SecretResolver do
           uniq: true,
           do: ref
 
-    if refs == [], do: :ok, else: GenServer.call(__MODULE__, {:read, refs}, :infinity)
+    if refs == [], do: [], else: read_fresh(refs)
   end
 
   @doc """
-  Reads `reference` fresh, as the Settings check does: `:ok` when it could be read
-  (and it is then held), else `{:error, message}`. The value never leaves the MC.
+  Reads `reference` fresh, as the Settings check does: `{:ok, changed}` when it could be
+  read (and it is then held), with the instances whose value that changed, else
+  `{:error, message}`. The value never leaves the MC.
   """
+  @spec check(map) :: {:ok, [String.t()]} | {:error, String.t()}
   def check(reference) do
-    GenServer.call(__MODULE__, {:read, [reference]}, :infinity)
+    changed = read_fresh([reference])
 
     case :ets.lookup(@table, {:fresh, key(reference)}) do
-      [{_, :ok}] -> :ok
+      [{_, :ok}] -> {:ok, changed}
       _ -> {:error, failure(settings(), reference)}
     end
+  end
+
+  # A fresh read of `refs`: the instances that read one whose held value it changed.
+  defp read_fresh(refs) do
+    changed = GenServer.call(__MODULE__, {:read, refs}, :infinity)
+    if changed == [], do: [], else: HalC2.SecretProviders.readers(settings(), changed)
   end
 
   @doc "Returns once no read is running: a drain for tests and for `reload/1`'s callers."
@@ -142,9 +155,16 @@ defmodule HalC2.SecretResolver do
     {%{fresh: fresh, from: from, monitor: monitor}, tasks} = Map.pop(tasks, tag)
     Process.demonitor(monitor, [:flush])
     settings = settings()
-    changed = Enum.map(results, &hold(settings, &1, fresh))
-    if from, do: GenServer.reply(from, :ok)
-    if Enum.any?(changed), do: notify()
+    # Whether what is held changed, and the references whose value did.
+    {held, values} =
+      Enum.reduce(results, {false, []}, fn {ref, _} = result, {held, values} ->
+        before = held_value(ref, settings)
+        held = hold(settings, result, fresh) or held
+        {held, if(held_value(ref, settings) == before, do: values, else: [ref | values])}
+      end)
+
+    if from, do: GenServer.reply(from, values)
+    if held, do: notify()
     {:noreply, idle(%{state | tasks: tasks})}
   end
 
@@ -171,7 +191,8 @@ defmodule HalC2.SecretResolver do
       hold(settings, {ref, {source, {:error, failure(settings, ref)}}}, true)
     end
 
-    if from, do: GenServer.reply(from, :ok)
+    # A failed read changes no value: it keeps one that worked.
+    if from, do: GenServer.reply(from, [])
     notify()
     idle(state)
   end
@@ -233,6 +254,13 @@ defmodule HalC2.SecretResolver do
       kept -> false
       held == result -> false
       true -> :ets.insert(@table, {key, source, result})
+    end
+  end
+
+  defp held_value(ref, settings) do
+    case status(ref, settings) do
+      {:ok, value} -> value
+      _ -> nil
     end
   end
 
