@@ -190,16 +190,20 @@ defmodule HalC2.ProviderUsageLimits.Codex do
           Limits.unavailable(checked_at, "unsupported")
 
         {:ok, %{"account" => nil, "requiresOpenaiAuth" => true}} ->
+          # `requiresOpenaiAuth` is the app-server's own "needs signing in"; the limit
+          # says how to sign in rather than that the read failed.
+          message =
+            if(managed?,
+              do: HalC2.Codex.ChatGpt.seen(instance, nil),
+              else: "Codex CLI is not authenticated. Run `codex login` and try again."
+            )
+
           Limits.remember_account(instance, %{
             "status" => "unauthenticated",
-            "message" =>
-              if(managed?,
-                do: HalC2.Codex.ChatGpt.seen(instance, nil),
-                else: "Codex CLI is not authenticated. Run `codex login` and try again."
-              )
+            "message" => message
           })
 
-          Limits.unavailable(checked_at, "probeFailed")
+          Limits.unavailable(checked_at, "probeFailed", message)
 
         {:ok, %{} = read_ok} ->
           # Usage is an enrichment with its own short deadline.
