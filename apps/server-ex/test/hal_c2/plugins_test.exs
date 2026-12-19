@@ -71,6 +71,85 @@ defmodule HalC2.PluginsTest do
     assert Process.alive?(Process.whereis(HalC2.UsageLimitSources))
   end
 
+  test "a usage source plugin's requests are summed in Usage as a source of its own", %{
+    tmp_dir: dir
+  } do
+    code_package("proxyusage", "1", [
+      {"proxy.ex",
+       """
+       defmodule HalC2PluginsTest.ProxyUsage do
+         @behaviour HalC2.Plugins.Extension
+         @behaviour HalC2.Plugins.UsageSource
+         use GenServer
+         def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
+         def init(settings), do: {:ok, settings}
+         def call(method, _input, _context), do: {:error, "no method " <> method}
+
+         def usage_sources(_settings) do
+           {:ok,
+            [
+              %{
+                "id" => "/proxy",
+                "label" => "Proxy",
+                "countsInTotals" => false,
+                "records" => [
+                  %{"at" => "2026-08-01T10:00:00Z", "model" => "m", "requests" => 3,
+                    "inputTokens" => 100, "outputTokens" => 10, "costUsd" => 0.5},
+                  %{"at" => "2026-08-01T10:30:00Z", "model" => "m", "inputTokens" => 1},
+                  %{"at" => "not a time", "model" => "m"}
+                ]
+              },
+              %{"records" => []},
+              %{"id" => "/nothing", "records" => "nope"}
+            ]}
+         end
+       end
+       """}
+    ])
+
+    Plugins.handle("rescan", %{})
+    assert {:ok, _} = Plugins.handle("enable", %{"id" => "proxyusage", "acceptPermissions" => []})
+
+    # A source without an id or records is left out.
+    assert [{"proxyusage", %{"id" => "/proxy"}}] = Plugins.usage_sources()
+
+    start_supervised!(HalC2.Usage)
+    empty = Path.join(dir, "no-transcripts")
+
+    {:ok, usage} =
+      HalC2.Usage.summary(
+        %{"sinceDay" => "2026-07-31", "untilDay" => "2026-08-02", "timeZone" => "UTC"},
+        %{
+          "providers" => %{
+            "claudeAgent" => %{"homePath" => Path.join(empty, "claude")},
+            "codex" => %{"homePath" => Path.join(empty, "codex")}
+          },
+          "providerInstances" => %{
+            "grok" => %{
+              "driver" => "grok",
+              "environment" => [%{"name" => "GROK_HOME", "value" => Path.join(empty, "grok")}]
+            }
+          }
+        }
+      )
+
+    assert [source] =
+             Enum.filter(usage["sources"], &(&1["fingerprint"]["provider"] == "proxyusage"))
+
+    assert source["fingerprint"]["resolvedHomePath"] == "/proxy"
+    assert source["label"] == "Proxy"
+    assert source["countsInTotals"] == false
+    # The record it could not read leaves the source partial, not failed.
+    assert source["status"] == "partial"
+    assert source["malformedRecords"] == 1
+
+    # One bucket for the day: a record without a count is one request.
+    assert [bucket] = Enum.filter(usage["buckets"], &(&1["provider"] == "proxyusage"))
+    assert bucket["records"] == 4
+    assert bucket["totals"]["uncachedInputTokens"] == 101
+    assert bucket["totals"]["outputTokens"] == 10
+  end
+
   test "a second client following a topic adds one monitor, not two" do
     [a, b] = for _ <- 1..2, do: follower()
 

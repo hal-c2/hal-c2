@@ -10,10 +10,12 @@ defmodule HalC2.CliProxyApiPropTest do
   The CLIProxyAPI plugin's stateful parts, in `plugins/cliproxyapi/mc`.
 
   Usage (`HalC2Plugins.CliProxyApi.Usage`): batches of usage records, well formed or
-  not, added as the days pass. After every step it holds, for each day × account ×
-  model of the last 30 days, the sums of the records that fall there and nothing
-  else; so it never holds more rows than days × accounts × models, its rows are those
-  sums newest day first, and what it writes to disk reads back as it was.
+  not, added as the days pass. After every step it holds, for each UTC hour × account
+  × model of the last 30 days, the sums of the records that fall there and nothing
+  else; so it never holds more entries than hours × accounts × models, its page rows
+  are those sums per day newest day first, what it hands HAL-C2's Usage
+  (`records/1`) is one per hour and model and adds up to every request kept, and what
+  it writes to disk reads back as it was.
 
   The supervisor (`HalC2Plugins.CliProxyApi.Proxy`) as a state machine over the fake
   binary (`test/support/fake_cli_proxy_api.sh`): runs with one config or another, the
@@ -52,7 +54,7 @@ defmodule HalC2.CliProxyApiPropTest do
 
   # -- Usage ---------------------------------------------------------------------
 
-  property "usage is the sums of the last 30 days per day, account and model",
+  property "usage is the sums of the last 30 days per hour, account and model",
     numtests: HalC2.Prop.numtests(300) do
     forall steps <- list(oneof([{:add, list(record())}, {:tick, integer(0, 12)}])) do
       {_today, usage, kept} =
@@ -68,13 +70,21 @@ defmodule HalC2.CliProxyApiPropTest do
       expected = sums(kept)
       today = Enum.reduce(steps, @today, &tick/2)
       rows = Usage.rows(usage, today, Usage.days())
+      records = Usage.records(usage)
+      days = usage |> Map.keys() |> Enum.uniq_by(fn {hour, a, m} -> {day(hour), a, m} end)
+      hours = usage |> Map.keys() |> Enum.uniq_by(fn {hour, _, m} -> {hour, m} end)
+      output = kept |> Enum.map(fn {_, totals} -> totals["outputTokens"] end) |> Enum.sum()
 
       (usage == expected and
-         map_size(usage) <= Usage.days() * length(@accounts) * length(@models) and
+         map_size(usage) <= Usage.days() * 24 * length(@accounts) * length(@models) and
          Usage.load(Usage.dump(usage)) == usage and
-         length(rows) == map_size(usage) and
+         length(rows) == length(days) and
          Enum.map(rows, & &1["day"]) == Enum.sort(Enum.map(rows, & &1["day"]), :desc) and
-         Enum.sum(Enum.map(rows, & &1["requests"])) == length(kept))
+         Enum.sum(Enum.map(rows, & &1["requests"])) == length(kept) and
+         length(records) == length(hours) and
+         Enum.sum(Enum.map(records, & &1["requests"])) == length(kept) and
+         Enum.sum(Enum.map(records, & &1["outputTokens"])) == output and
+         Enum.all?(records, &(&1["inputTokens"] >= 0 and &1["costUsd"] == nil)))
       |> when_fail(
         IO.puts(
           "Usage: #{inspect(usage, pretty: true)}\nExpected: #{inspect(expected, pretty: true)}"
@@ -140,7 +150,7 @@ defmodule HalC2.CliProxyApiPropTest do
       output = tokens["output_tokens"] || 0
       total = tokens["total_tokens"]
 
-      {{Date.to_iso8601(DateTime.to_date(time)), account, model},
+      {{String.slice(DateTime.to_iso8601(time), 0, 13), account, model},
        %{
          "requests" => 1,
          "failed" => if(record["failed"], do: 1, else: 0),
@@ -152,17 +162,20 @@ defmodule HalC2.CliProxyApiPropTest do
          "totalTokens" => if(is_integer(total) and total > 0, do: total, else: input + output),
          "latencyMs" => 0,
          "latencySamples" => 0,
-         "estimatedCostUsd" => 0
+         "estimatedCostUsd" => 0,
+         "costedRequests" => 0
        }}
     end
   end
+
+  defp day(hour), do: String.slice(hour, 0, 10)
 
   defp named(""), do: nil
   defp named(name), do: name
 
   defp window(kept, today) do
     oldest = today |> Date.add(1 - Usage.days()) |> Date.to_iso8601()
-    Enum.filter(kept, fn {{day, _, _}, _} -> day >= oldest end)
+    Enum.filter(kept, fn {{hour, _, _}, _} -> hour >= oldest end)
   end
 
   defp sums(kept) do
