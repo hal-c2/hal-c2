@@ -29,7 +29,9 @@ defmodule HalC2.OrchestrationPropTest do
   message that comes up naming its provider, and on again (restarted, after giving
   up); stop a run
   nothing drives any more, which
-  settles it as interrupted with its checkpoint; release a thread's provider session as
+  settles it as interrupted with its checkpoint, or one whose Codex takes the stop and
+  never ends the turn, which the runtime settles as interrupted at its deadline,
+  closing the questions the turn waited on and their cards (upstream #30695); release a thread's provider session as
   IdleSessions does; stop a thread as the plugin that started it does, after which no
   message queued at the stop ever starts, on it or on a task delegated from it, and the
   thread goes on as any other once the stop has passed it, also while a task below it
@@ -475,6 +477,7 @@ defmodule HalC2.OrchestrationPropTest do
           {4, {:call, __MODULE__, :end_stream, [oneof(running)]}},
           {4, {:call, __MODULE__, :end_stream_leaving, [oneof(running)]}},
           {4, {:call, __MODULE__, :stop_undriven, [oneof(running)]}},
+          {4, {:call, __MODULE__, :stop_stalled, [oneof(running)]}},
           {4, {:call, __MODULE__, :interrupt_unknown, [oneof(running)]}},
           {2, {:call, __MODULE__, :interrupt_behind_write, [oneof(running)]}},
           {1, {:call, __MODULE__, :interrupt_behind_thread_write, [oneof(running)]}},
@@ -587,7 +590,7 @@ defmodule HalC2.OrchestrationPropTest do
     do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, fun, [tid]})
-      when fun in [:end_stream, :end_stream_leaving, :stop_undriven],
+      when fun in [:end_stream, :end_stream_leaving, :stop_undriven, :stop_stalled],
       do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, :steer_compacting, [tid, msg, _]}),
@@ -1044,6 +1047,10 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, result, {:call, module, :stop_undriven, [tid]}),
     do: step(state, result, {:call, module, :interrupt, [tid]})
 
+  # So does the runtime's deadline for a stop Codex took and never ended (#30695).
+  defp step(state, result, {:call, module, :stop_stalled, [tid]}),
+    do: step(state, result, {:call, module, :interrupt, [tid]})
+
   defp step(state, _result, {:call, _, :restart, []}) do
     threads =
       Map.new(state.threads, fn {tid, thread} ->
@@ -1436,7 +1443,12 @@ defmodule HalC2.OrchestrationPropTest do
        do: refusal(state, tid, fun) || :ok
 
   defp expected_reply(state, fun, [tid])
-       when fun in [:interrupt_by_agent, :interrupt_behind_write, :interrupt_behind_thread_write],
+       when fun in [
+              :interrupt_by_agent,
+              :interrupt_behind_write,
+              :interrupt_behind_thread_write,
+              :stop_stalled
+            ],
        do: refusal(state, tid, :interrupt) || :ok
 
   defp expected_reply(state, :interrupt_past_try, [tid, _how]),
@@ -3499,6 +3511,36 @@ defmodule HalC2.OrchestrationPropTest do
     if run["status"] == "interrupted" and checkpoint == nil,
       do: {{:error, "the stopped run kept no checkpoint"}, projection},
       else: {outcome, projection}
+  end
+
+  # The user stops the running turn and Codex takes the stop but never ends the turn
+  # (the fake ends none while `ignore-interrupt` exists): the runtime settles it as
+  # interrupted at its deadline. Each question the turn waited on closes with it, its
+  # card too, so no client offers an answer to it (upstream #30695).
+  def stop_stalled(tid) do
+    ending = active_runs(tid)
+    File.touch!(Process.get(:ignore_interrupt))
+    Application.put_env(:hal_c2, :codex_interrupt_deadline_ms, 50)
+
+    {outcome, projection} =
+      reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid}), ending)
+
+    File.rm!(Process.get(:ignore_interrupt))
+    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
+    state = current(tid)
+
+    cancelled =
+      for r <- StreamState.list(state, "runtime-request"), r["status"] == "cancelled", do: r["id"]
+
+    open =
+      for item <- StreamState.list(state, "turn-item"),
+          item["requestId"] in cancelled,
+          item["status"] in ~w(pending running waiting),
+          do: item
+
+    if open == [],
+      do: {outcome, projection},
+      else: {{:error, "cards of cancelled questions still open: #{inspect(open)}"}, projection}
   end
 
   defp kill_stream(tid) do

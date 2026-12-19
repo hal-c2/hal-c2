@@ -260,6 +260,127 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
     context
   end
 
+  # --- a Stop the provider never ends (upstream #30695) --------------------------------
+
+  # One run waits on a question and an approval at once ("ask and approve"). Its Codex
+  # takes a stop and never ends the turn (FAKE_CODEX_IGNORE_INTERRUPT, read as the
+  # thread's own app-server starts), so the runtime settles the turn as interrupted
+  # after `:codex_interrupt_deadline_ms`.
+  step "a stalled run is waiting for approval or an answer", context do
+    World.put_os_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    World.put_app_env(:codex_interrupt_deadline_ms, 200)
+    title = "Stalled thread"
+
+    context =
+      context
+      |> World.create_thread(title, nil, %{
+        "modelSelection" => %{"instanceId" => World.instance("Codex"), "model" => "gpt-5.4"}
+      })
+      |> Map.put(:current, title)
+
+    {{:ok, _}, context} = World.send_message(context, title, "ask and approve")
+
+    state =
+      World.await_thread(context, title, fn state ->
+        state
+        |> StreamState.list("runtime-request")
+        |> Enum.filter(&(&1["status"] == "pending"))
+        |> Enum.map(& &1["kind"])
+        |> Enum.sort() == ["command", "user_input"]
+      end)
+
+    [run] = StreamState.list(state, "run")
+    assert run["status"] in ~w(running waiting)
+
+    Map.merge(context, %{
+      running: run["id"],
+      requests: Enum.map(StreamState.list(state, "runtime-request"), & &1["id"])
+    })
+  end
+
+  step "the user stops it and the provider never reports completion", context do
+    title = World.current(context)
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "run.interrupt",
+               "threadId" => World.thread_id(context, title),
+               "runId" => context.running,
+               "stopDelegated" => true
+             })
+
+    # Codex took the stop and never ended the turn: the runtime settled it.
+    World.await_thread(
+      context,
+      title,
+      &(StreamState.get(&1, "run")[context.running]["status"] == "interrupted")
+    )
+
+    assert [_] = World.codex_requests(context, "turn/interrupt")
+    context
+  end
+
+  step "the interrupted request no longer offers a response on any client", context do
+    title = World.current(context)
+    id = World.thread_id(context, title)
+    state = World.stream(context, title)
+    requests = StreamState.get(state, "runtime-request")
+    nodes = StreamState.get(state, "node")
+
+    # The request, its node and its card close together: no client reads any as open.
+    for request_id <- context.requests do
+      assert %{"status" => "cancelled"} = request = requests[request_id]
+
+      assert nodes[request["nodeId"]]["status"] not in ~w(pending running waiting),
+             inspect(nodes[request["nodeId"]])
+
+      cards =
+        for item <- StreamState.list(state, "turn-item"),
+            item["requestId"] == request_id,
+            do: item
+
+      assert [card] = cards
+      assert card["status"] not in ~w(pending running waiting), inspect(card)
+    end
+
+    assert World.await_row(id, &(&1["pendingRuntimeRequest"] == nil))
+
+    # A late answer from a client that still showed the card is refused, and reaches
+    # neither the request nor the provider.
+    for {request_id, answer} <- [
+          {Enum.find(context.requests, &(requests[&1]["kind"] == "command")),
+           %{"decision" => "accept"}},
+          {Enum.find(context.requests, &(requests[&1]["kind"] == "user_input")),
+           %{"answers" => %{"color" => "Red"}}}
+        ] do
+      command =
+        Map.merge(answer, %{
+          "type" => "runtime-request.respond",
+          "threadId" => id,
+          "requestId" => request_id
+        })
+
+      assert {:error, _} = HalC2.Orchestration.dispatch(command)
+    end
+
+    assert {:error, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "thread.user-input.dismiss",
+               "threadId" => id,
+               "requestId" => Enum.find(context.requests, &(requests[&1]["kind"] == "user_input"))
+             })
+
+    assert World.codex_requests(context, "response")
+           |> Enum.filter(&(&1["id"] in ["approval-1", "input-1"])) == []
+
+    after_answers = StreamState.get(World.stream(context, title), "runtime-request")
+
+    for request_id <- context.requests,
+        do: assert(after_answers[request_id]["status"] == "cancelled")
+
+    context
+  end
+
   defp respond(context, decision) do
     title = World.current(context)
 
