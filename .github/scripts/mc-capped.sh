@@ -16,20 +16,23 @@
 #   own, and a sentinel `sleep` in it and another in a session of their own say afterwards
 #   whether anything signalled the run's group or every process of the user (`kill -1`).
 # - What the run leaves behind. Leftover processes are listed, then killed with the cgroup.
-# - Time, memory and sockets the runner needs. A watchdog notes the run's progress every five
-#   minutes, and stops the run with a report of what it was doing when it reaches
-#   MC_DEADLINE seconds (set under the step's limit, which would otherwise end it from
-#   the runner), or before it leaves the runner under 1 GiB of memory or holds 20,000
-#   TCP sockets. The report names the tests started and not done when the run writes
-#   HAL_C2_TEST_TRACE (HalC2.Test.TraceFormatter). The scenario shard holding
-#   mc/platform took runners down, logs and all, five main checks in a row (#2579).
+# - Time, memory, disk and sockets the runner needs. A watchdog notes the run's progress
+#   every MC_PROGRESS_EVERY seconds (five minutes), and stops the run with a report of
+#   what it was doing when it reaches MC_DEADLINE seconds (set under the step's limit,
+#   which would otherwise end it from the runner), or before it leaves the runner under
+#   1 GiB of memory or of disk, stalls on memory at its cap half of a minute, or holds
+#   20,000 TCP sockets. The report names the tests started and not done when the run
+#   writes HAL_C2_TEST_TRACE (HalC2.Test.TraceFormatter). The scenario shard holding
+#   mc/platform took runners down, logs and all, every main check since 2026-12-14
+#   (#2579), so the notes and the report also go to a check run (MC_REPORT_TOKEN), which
+#   GitHub keeps when it loses the runner.
 # The cgroup's setup fails the step when it doesn't take: round one's cap was never seen
 # to apply.
 set -uo pipefail
 
 max=${MC_MEMORY_MAX:-12G}
 tasks=4096
-root=/sys/fs/cgroup
+root=${MC_CGROUP_ROOT:-/sys/fs/cgroup}
 cg=$root/mc-capped.$$
 # Where a run notes its sentinel outside the cgroup, for a later run to stop if this one
 # never reaches its cleanup.
@@ -95,8 +98,46 @@ limit cpu.weight 10
 limit pids.max "$tasks"
 
 deadline=${MC_DEADLINE:-0}
+every=${MC_PROGRESS_EVERY:-300}
 trace=${HAL_C2_TEST_TRACE:-}
 stopped=$(mktemp)
+# The watchdog stops the run with a plain write: sudo in the way of the kill is one more
+# thing that can hang or fail just when the runner is short of something.
+sudo chown "$(id -u)" "$cg/cgroup.kill" || fail "can't hand $cg/cgroup.kill to $(id -un)"
+# A lost runner takes the step's log and summary with it, and the annotations of every
+# step, ended or not; what reached GitHub through its API stays (a probe, #2579). With
+# MC_REPORT_TOKEN (checks: write), the watchdog keeps its notes, and the report of a run
+# it stops, in a check run of their own named MC_REPORT_NAME. The run doesn't get the
+# token.
+token=${MC_REPORT_TOKEN:-}
+unset MC_REPORT_TOKEN
+notes_log=$(mktemp)
+check=$(mktemp)
+# Adds $2 to the notes and posts them all under the title $1, the first time creating
+# the check run. Bounded, and silent on the step's output: a failure is a note.
+post() {
+  printf '%s\n' "$2" >>"$notes_log"
+  [ -n "$token" ] || return 0
+  local body id url=${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-}/check-runs
+  id=$(cat "$check")
+  # Only a new check run names its commit: an update that does is refused (422).
+  body=$(jq -n --rawfile notes "$notes_log" --arg name "${MC_REPORT_NAME:-mc-capped}" \
+    --arg sha "${GITHUB_SHA:-}" --arg title "$1" --arg new "${id:+no}" '
+      {status: "completed", conclusion: "neutral",
+       output: {title: $title, summary: ("```\n" + $notes[-60000:] + "```")}}
+      + if $new == "" then {name: $name, head_sha: $sha} else {} end')
+  # The token goes in through a config, not an argument the run's processes could read,
+  # and the body on stdin, as notes near 60k characters are past what one argument holds.
+  set -- -fsS --max-time 10 -H "Accept: application/vnd.github+json" \
+    -H "Content-Type: application/json" --data-binary @-
+  if [ -z "$id" ]; then
+    curl "$@" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "$url" \
+      <<<"$body" 2>>"$notes_log" | jq -r '.id // empty' >"$check"
+  else
+    curl "$@" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -o /dev/null \
+      -X PATCH "$url/$id" <<<"$body" 2>>"$notes_log"
+  fi
+}
 # The tests the trace shows started and not done, longest running first.
 running() {
   [ -n "$trace" ] && [ -f "$trace" ] || return 0
@@ -106,6 +147,13 @@ running() {
     END { for (key in since) { split(key, f, FS); printf "%6ds %s %s [%s]\n", now - since[key], f[2], f[3], f[1] } }
   ' "$trace" | sort -rn
 }
+sockets() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -vc 'local_address'; }
+# Free space on / in MiB, which holds the workspace, the runner and its logs.
+disk() { df -Pm / | awk 'NR == 2 { print $4 }'; }
+# The share of the last minute in which every task in the run, or on the runner, waited
+# on what pressure file $1 names: a run thrashing at its memory cap leaves the runner's
+# memory free while it floods the disk. 0 on a kernel without pressure stall information.
+stall() { awk '$1 == "full" { split($3, a, "="); print int(a[2]) }' "$1" 2>/dev/null || echo 0; }
 progress() {
   local tests=
   if [ -n "$trace" ] && [ -f "$trace" ]; then
@@ -114,46 +162,86 @@ progress() {
     tests+=" $(running | wc -l) running;"
   fi
   echo "mc-capped: $1 min:${tests:+ $tests}" \
-    "memory $(($(cat "$cg/memory.current") / 1048576))M (peak $(($(cat "$cg/memory.peak") / 1048576))M)," \
+    "memory $(($(cat "$cg/memory.current") / 1048576))M (peak $(($(cat "$cg/memory.peak") / 1048576))M," \
+    "stalled $(stall "$cg/memory.pressure")%)," \
     "CPU $(awk '$1 == "usage_usec" { print int($2 / 1000000) }' "$cg/cpu.stat")s," \
     "$(wc -l <"$cg/cgroup.procs") processes, load $(cut -d' ' -f1 /proc/loadavg)," \
-    "$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)M available, $(sockets) TCP sockets"
+    "$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)M available," \
+    "IO stalled $(stall /proc/pressure/io)%, $(disk)M free on /, $(sockets) TCP sockets"
 }
-sockets() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -vc 'local_address'; }
 # Stops the run with what it was doing, for a run that would otherwise take the runner
 # or the step's limit with it, and its log too.
 stop_run() {
+  local procs report sockets_now
   echo "$1" >"$stopped"
-  echo "::error::mc-capped: the run $1; stopping it. What it was doing:"
-  progress "$(((SECONDS - started) / 60))"
-  echo "mc-capped: the tests still running, longest first:"
-  running | head -n 40
-  echo "mc-capped: the slowest tests done:"
-  [ -n "$trace" ] && [ -f "$trace" ] && awk -F'\t' '$1 == "done" { printf "%8d ms %s %s %s [%s]\n", $3, $4, $6, $7, $5 }' "$trace" | sort -rn | head -n 20
-  echo "mc-capped: its processes, by CPU time:"
-  ps -o pid,ppid,pgid,etimes,time,rss,args --sort=-time -p "$(paste -sd, "$cg/cgroup.procs")" | cut -c1-200 | head -n 40
-  ss -s
-  echo 1 | sudo tee "$cg/cgroup.kill" >/dev/null
+  # Read before the kill, but bounded: reading a process's command line waits on its
+  # memory map, which a process stuck in reclaim holds.
+  procs=$(timeout -k 1 10 ps -o pid,ppid,etimes,time,rss,args --sort=-time \
+    -p "$(paste -sd, "$cg/cgroup.procs")" | cut -c1-160 | head -n 25)
+  report=$(
+    echo "mc-capped: the run $1, and was stopped."
+    progress "$(((SECONDS - started) / 60))"
+  )
+  sockets_now=$(timeout -k 1 10 ss -s)
+  # The kill comes before anything is posted or printed, and what is printed is bounded:
+  # the step's output is a pipe the runner reads, and one that stopped reading would
+  # hold the report.
+  echo 1 >"$cg/cgroup.kill"
+  report=$(
+    echo "$report"
+    echo "mc-capped: the tests still running, longest first:"
+    running | head -n 25
+    echo "mc-capped: the run's processes by CPU time:"
+    echo "$procs"
+    echo "mc-capped: the machine's sockets:"
+    echo "$sockets_now"
+  )
+  post "Stopped: the run $1" "$report"
+  {
+    echo "::error::mc-capped: the run $1; stopped it. What it was doing:"
+    echo "$report"
+    echo "mc-capped: the slowest tests done:"
+    [ -n "$trace" ] && [ -f "$trace" ] && awk -F'\t' '$1 == "done" { printf "%8d ms %s %s %s [%s]\n", $3, $4, $6, $7, $5 }' "$trace" | sort -rn | head -n 20
+    echo "mc-capped: every test still running:"
+    running
+  } | timeout -k 1 30 cat
 }
 started=$SECONDS
 watch() {
-  local elapsed avail next=300
-  while sleep 15; do
+  local elapsed avail free stalled line next=$every sleeper=
+  # Told to stop, it finishes the step it is on (each is bounded), so a post in flight
+  # still fills $check; only its sleep, which it waits on, gives way at once, and goes
+  # with it rather than hold the step's output open.
+  trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
+  while sleep 15 & sleeper=$!; wait "$sleeper"; do
+    sleeper=
     elapsed=$((SECONDS - started))
     avail=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
+    free=$(disk)
+    stalled=$(stall "$cg/memory.pressure")
     if [ "$deadline" -gt 0 ] && [ "$elapsed" -ge "$deadline" ]; then
       stop_run "reached its ${deadline}s deadline"
       return
     elif [ "$avail" -lt 1024 ]; then
       stop_run "left the runner ${avail}M of memory"
       return
+    elif [ "$free" -lt 1024 ]; then
+      stop_run "left ${free}M free on /"
+      return
+    elif [ "$stalled" -ge 50 ]; then
+      stop_run "stalled on memory ${stalled}% of the last minute"
+      return
     elif [ "$(sockets)" -gt 20000 ]; then
       stop_run "holds $(sockets) TCP sockets"
       return
     fi
     if [ "$elapsed" -ge "$next" ]; then
-      progress $((elapsed / 60))
-      next=$((next + 300))
+      line=$(progress $((elapsed / 60)))
+      post "Running: $((elapsed / 60)) min" "$line"
+      # Through a bounded writer, so that a runner that stopped reading can't hold the
+      # watchdog here, short of its kill.
+      echo "$line" | timeout -k 1 10 cat
+      next=$((next + every))
     fi
   done
 }
@@ -186,13 +274,17 @@ setsid -w bash -c '
   exec "${@:2}"
 ' "$cg" "$pids" "$@"
 status=$?
-kill "$watchdog" 2>/dev/null
+# A watchdog that stopped the run reports after its kill, so it is let finish; any other
+# ends once the step it is on, such as a post, has.
+[ -s "$stopped" ] || kill "$watchdog" 2>/dev/null
 wait "$watchdog" 2>/dev/null
 snapshot after
 # The watchdog's kill took the run's sentinel with the rest, and fails the run through its
 # status. A run that ended well just before the kill keeps its 0.
 stopped_why=$(cat "$stopped")
 rm -f "$stopped"
+[ -s "$check" ] && post "Ended: exit $status" "mc-capped: the run ended with exit $status"
+rm -f "$check" "$notes_log"
 
 beside=$(cat "$pids")
 if [ -z "$stopped_why" ] && [ -n "$beside" ] && ! alive "$beside"; then
