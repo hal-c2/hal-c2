@@ -1244,7 +1244,10 @@ Feature: Planner
       Then beside its date fields the settings say "acme/9 was not found."
       And the date fields are typed in as "Begins" and "Ends"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    # Not @tui: opentui-qml has no accessible names. `Accessible.name` is accepted and ignored,
+    # and a terminal frame carries only the painted cells (hal-c2/opentui-qml#5, hal-c2/hal-c2#2953).
+    # The rows' painted labels are the planner's TUI names. Restore @tui when opentui-qml can carry one.
+    @desktop @mobile @backlog-mobile @priority-low
     Scenario Outline: A screen reader names the planner's settings when the board's date fields are <dates>
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       And "planner" follows the board "<board>" with "Begins" and "Ends" as its dates
