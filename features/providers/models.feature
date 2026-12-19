@@ -360,6 +360,18 @@ Feature: Models
     When an agent asks the MC for its orchestrator capabilities
     Then "Haiku" is not listed and "my-model" is
 
+  @mc @priority-low
+  Scenario: A custom model the user hid is still offered to agents
+    Given the user added the custom model "my-model" and hid it
+    When an agent asks the MC for its orchestrator capabilities
+    Then "my-model" is still offered to agents
+
+  @mc @priority-low
+  Scenario: The model an agent runs on stays in its list when the user hides it
+    Given an agent running on "Haiku" while the user hides "Haiku"
+    When that agent asks the MC for its orchestrator capabilities
+    Then "Haiku" is still offered to agents
+
   Scenario: A project can have its own default model
     Given the project "shop" defaults to "Opus"
     When the user starts a new thread in "shop"

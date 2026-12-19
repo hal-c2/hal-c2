@@ -175,6 +175,42 @@ defmodule HalC2.Steps.Providers.ModelPreferences do
     context
   end
 
+  step "the user added the custom model {string} and hid it", %{args: [custom]} = context do
+    context = World.fake_providers(context)
+    World.merge_settings(%{"providers" => %{@claude => %{"customModels" => [custom]}}})
+
+    context
+    |> change("default", [hidden(context, custom, true)])
+    |> World.create_thread("parent")
+    |> Map.merge(%{hidden_model: custom})
+  end
+
+  step "an agent running on {string} while the user hides {string}",
+       %{args: [name, _hidden]} = context do
+    context = World.fake_providers(context)
+
+    context
+    |> change("default", [hidden(context, name, true)])
+    |> World.create_thread("parent", nil, %{
+      "modelSelection" => %{"instanceId" => @claude, "model" => slug(context, name)}
+    })
+    |> Map.put(:hidden_model, slug(context, name))
+  end
+
+  step "that agent asks the MC for its orchestrator capabilities", context do
+    assert {:ok, %{"providers" => [claude]}} =
+             World.mcp_tool(context, "parent", "orchestrator_capabilities", %{
+               "providerInstanceId" => @claude
+             })
+
+    Map.put(context, :listed, Enum.map(claude["models"], & &1["id"]))
+  end
+
+  step "{string} is still offered to agents", context do
+    assert context.hidden_model in context.listed
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------------
 
   defp mc, do: Atom.to_string(node())
