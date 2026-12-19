@@ -255,6 +255,18 @@ defmodule HalC2.Subprocess.PriorityTest do
   @tag :tmp_dir
   test "a program whose exec fails past the check fails as one that could not be started",
        %{tmp_dir: dir} do
+    exec_fails_past_the_check(dir, &Priority.checked/1)
+  end
+
+  # The same behind `nice`, which would otherwise exit 127 itself (hal-c2/hal-c2#2930).
+  @tag :tmp_dir
+  test "a program whose exec fails under nice fails as one that could not be started",
+       %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :agent_nice_probe, "echo 0")
+    exec_fails_past_the_check(dir, &Priority.wrap/1)
+  end
+
+  defp exec_fails_past_the_check(dir, launch) do
     true_bin = System.find_executable("true") |> File.read!()
 
     case Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, true_bin) do
@@ -264,7 +276,7 @@ defmodule HalC2.Subprocess.PriorityTest do
         File.write!(orphan, :binary.replace(true_bin, loader, gone))
         File.chmod!(orphan, 0o755)
 
-        [cmd | args] = Priority.checked([orphan])
+        [cmd | args] = launch.([orphan])
         assert {out, 125} = System.cmd(cmd, args, stderr_to_stdout: true)
         assert out =~ "[spawner] execvp(): failed"
         assert out =~ orphan
@@ -274,7 +286,7 @@ defmodule HalC2.Subprocess.PriorityTest do
         :ok
     end
 
-    [cmd | args] = Priority.checked(["sh", "-c", "exit 127"])
+    [cmd | args] = launch.(["sh", "-c", "exit 127"])
     assert {"", 127} = System.cmd(cmd, args, stderr_to_stdout: true)
   end
 

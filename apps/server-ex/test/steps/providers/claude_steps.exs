@@ -7726,8 +7726,29 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # `true` with the loader its ELF header names renamed away: it passes the start check
+  # and fails only as it is exec'd (hal-c2/hal-c2#2930).
+  step "the claude command is a program whose loader is not installed", context do
+    context = World.fake_providers(context)
+    true_bin = "true" |> System.find_executable() |> File.read!()
+    [loader] = Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, true_bin)
+    claude = Path.join(Mc.tmp_dir(context.mc, "loaderless-claude"), "claude")
+    File.write!(claude, :binary.replace(true_bin, loader, String.replace(loader, "/ld-", "/xx-")))
+    File.chmod!(claude, 0o755)
+    World.put_app_env(:claude_command, [claude])
+    World.reset_provider_caches()
+    context
+  end
+
   # Neither the runner's own Claude Code session nor anything else left its variables.
   step "the MC was started on its own", context do
+    on_its_own(context)
+  end
+
+  # Agents start through `nice` only from an MC below their nice: the runner may itself
+  # run niced.
+  step "the MC was started on its own, at nice 0", context do
+    World.put_app_env(:agent_nice_probe, "echo 0")
     on_its_own(context)
   end
 

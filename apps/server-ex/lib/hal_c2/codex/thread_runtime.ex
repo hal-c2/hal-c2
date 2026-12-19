@@ -1173,7 +1173,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, %{"message" => "Codex App Server process exited" <> _} = exit, state} ->
         Logger.warning("codex turn failed to start: the app-server exited\n#{exit["stderr"]}")
-        finish(state, "failed", stopped_while_starting(exit))
+
+        # The spawner's exit 125: `codex` itself could not be exec'd.
+        why =
+          if HalC2.Subprocess.Priority.not_started?(exit),
+            do: "Codex could not start: " <> HalC2.Subprocess.Priority.binary_hint("Codex"),
+            else: stopped_while_starting(exit)
+
+        finish(state, "failed", why)
         %{state | turn: nil}
 
       {:error, {:broken_version, message}, state} ->
