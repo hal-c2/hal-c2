@@ -6267,15 +6267,17 @@ defmodule HalC2.CodeReviewTest do
     HalC2.Plugins.handle("saveSettings", %{"id" => @id, "settings" => settings})
   end
 
-  # While the stop waits on the agent, which `hold_interrupts/1` keeps from answering, its
-  # next pass cannot cancel what is queued. So `start_next/1`, which is what the end of a
-  # run calls, starts the message, and the stop's next pass interrupts it before the stop
-  # answers.
+  # `hold_interrupts/1` keeps the agent from answering the stop, so the run stays active.
+  # The runtime asks for the interrupt without waiting on that answer, so the stop keeps
+  # passing meanwhile: its next pass may cancel the message before anything starts it
+  # (#2946). Otherwise `start_next/1`, which is what the end of a run calls, starts the
+  # message, and the stop's next pass interrupts it before the stop answers. Either way
+  # nothing is left queued or running once the stop answers.
   defp assert_stop_stops_what_was_queued_meanwhile(review, thread_id, hold) do
     :ok = HalC2.Streams.watch(thread_id, self())
     stop = Task.async(fn -> HalC2.Orchestration.stop_plugin_thread(review["threadId"], @id) end)
     await_interrupt_requested(thread_id)
-    queue_message(thread_id, "mid-stop")
+    queue_message(thread_id, "mid-stop", ~w(queued cancelled))
 
     {:ok, _} =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -6846,7 +6848,7 @@ defmodule HalC2.CodeReviewTest do
     hold
   end
 
-  defp queue_message(thread_id, message_id) do
+  defp queue_message(thread_id, message_id, statuses \\ ["queued"]) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -6857,7 +6859,7 @@ defmodule HalC2.CodeReviewTest do
         "dispatchMode" => %{"type" => "queue_after_active"}
       })
 
-    assert run_of(HalC2.Streams.state(thread_id), message_id)["status"] == "queued"
+    assert run_of(HalC2.Streams.state(thread_id), message_id)["status"] in statuses
   end
 
   defp run_of(state, message_id) do

@@ -168,4 +168,29 @@ defmodule HalC2.Flows.GitHubEventsTest do
     assert GitHub.repository(%{"repository" => "GHE.Example.com/Acme/Widgets"})["key"] ==
              "ghe.example.com/acme/widgets"
   end
+
+  test "pull request pushes are opt-in, keyed by head SHA, and ordered after opening" do
+    pr = item(9, pr: true, created: 2, updated: 5)
+    push1 = GitHubEvents.pushed(%{"head" => %{"sha" => "aaa111"}, "updated_at" => at(5)}, pr)
+    push2 = GitHubEvents.pushed(%{"head" => %{"sha" => "bbb222"}, "updated_at" => at(6)}, pr)
+    assert GitHubEvents.pushed(%{"head" => %{}}, pr) == nil
+
+    assert [opened, first, second] = GitHubEvents.derive([pr], [], [], [], [push2, push1])
+    assert opened["kind"] == "opened"
+
+    assert {first["type"], first["kind"], first["headSha"]} ==
+             {"github.pushed", "pushed", "aaa111"}
+
+    assert {second["kind"], second["headSha"]} == {"pushed", "bbb222"}
+
+    assert GitHub.key("n", @watched, first) == "github:n:github.com/acme/widgets:9:pushed:aaa111"
+    assert GitHub.key("n", @watched, second) == "github:n:github.com/acme/widgets:9:pushed:bbb222"
+    assert GitHub.text(first) == "New commits pushed to pull request #9 in acme/widgets: Thing 9"
+
+    assert :ok = GitHub.validate(%{"events" => ["opened", "pushed"]})
+    refute GitHub.hears?(%{}, first)
+    refute GitHub.hears?(%{"events" => []}, first)
+    assert GitHub.hears?(%{"events" => ["pushed"]}, first)
+    assert GitHub.hears?(%{"events" => ["opened", "pushed"]}, first)
+  end
 end

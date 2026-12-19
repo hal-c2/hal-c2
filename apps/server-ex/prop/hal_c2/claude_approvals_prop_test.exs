@@ -11,8 +11,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     then, in any order: the user switches the thread's access (to Full access,
     which approves an open command approval but never a safety check, an unknown
     kind of ask (#1536) or an elicitation, or back to Supervised), the user
-    answers (`ThreadRuntime.respond/3` with accept, decline or cancel), Claude
-    withdraws the request (its `control_cancel_request`, which the
+    answers (`ThreadRuntime.respond/3` with accept, decline or cancel, or declines a
+    command's approval with feedback for Claude), Claude withdraws the request (its `control_cancel_request`, which the
     session forwards as `{:permission_cancelled, id}`), withdrawal or an answer
     arrives a second time or names a request that never existed, the runtime's
     state is migrated (`upgrade`: as a release upgrade or adopting a durable
@@ -21,10 +21,12 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     user stops the run. The promise: the first thing that closes a request wins — a
     withdrawn approval closes as cancelled, one the user already answered stays
     answered, and nothing after that changes its status or decision. An answer
-    for a request that is not pending is an error, and an elicitation or a
-    safety check's approval answered with a decision its card does not offer
-    ("acceptForSession") is declined, so no session rule skips the next ask
-    (Upstream #22546).
+    for a request that is not pending is an error, and a safety check's approval
+    answered with a decision its card does not offer ("acceptForSession") is
+    declined, so no session rule skips the next ask (Upstream #22546). An
+    elicitation's "acceptForSession" lets the server's later requests in the session
+    through unasked (Upstream #33707). A request keeps the feedback it was declined
+    with only until it closes again (Claude reuses its id).
   - The resume head a turn records (its provider turn's `nativeTurnRef`, where a
     rollback to that turn resumes). A `/compact` turn has no assistant message,
     so its compact boundary is its head (a thread's first `/compact` has no
@@ -52,6 +54,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   }
   @fake_claude Path.expand("../../test/support/fake_claude.py", __DIR__)
   @wait_ms 15_000
+  @feedback "run it in a safer manner"
 
   setup_all do
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
@@ -155,8 +158,9 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   #   compact- ids by. head: the resume head the last finished turn recorded.
   #   talked: a turn has reached Claude, so the thread has a conversation.
   #   mode_ask: the open ask is one Full access approves, as this MC sorted it.
+  #   granted: the user allowed the MCP server's elicitations for the session.
   def initial_state do
-    unasked = %{status: nil, decision: nil}
+    unasked = %{status: nil, decision: nil, feedback: nil}
 
     %{
       phase: :idle,
@@ -166,7 +170,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       n: 1,
       head: nil,
       talked: false,
-      mode_ask: false
+      mode_ask: false,
+      granted: false
     }
   end
 
@@ -182,6 +187,7 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       {2, {:call, __MODULE__, :grow, [n]}},
       {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
       {1, {:call, __MODULE__, :answer, [kind, oneof(["accept", "decline"])]}},
+      {1, {:call, __MODULE__, :decline_saying, [kind]}},
       {1, {:call, __MODULE__, :switch, [oneof(@modes)]}},
       {1, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}}
     ])
@@ -189,7 +195,8 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   def command(%{phase: :pending, kind: kind} = state) do
     # A command's "always allow" writes session rules the next ask would skip on;
-    # the other kinds' cards do not offer it, so answering with it must write none.
+    # a safety check's card does not offer it, so answering with it must write none.
+    # An elicitation's allows its server for the session.
     offered =
       if kind in [:permission, :future],
         do: ["accept", "decline"],
@@ -203,9 +210,24 @@ defmodule HalC2.ClaudeApprovalsPropTest do
       {2, {:call, __MODULE__, :switch, [oneof(@modes)]}},
       {2, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}},
       {1, {:call, __MODULE__, :stop, []}}
-      | adopted(state)
+      | adopted(state) ++ feedback(kind)
     ])
   end
+
+  def command(%{phase: :withdrawn, kind: kind}) do
+    frequency([
+      {2, {:call, __MODULE__, :answer, [kind, oneof(["accept", "decline", "cancel"])]}},
+      {1, {:call, __MODULE__, :decline_saying, [kind]}},
+      {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
+      {1, {:call, __MODULE__, :switch, [oneof(@modes)]}},
+      {1, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}},
+      {3, {:call, __MODULE__, :stop, []}}
+    ])
+  end
+
+  # Feedback goes with a command's approval, not an elicitation's.
+  defp feedback(:elicitation), do: []
+  defp feedback(kind), do: [{2, {:call, __MODULE__, :decline_saying, [kind]}}]
 
   # A command approval an earlier MC sorted, then a switch to Full access: rare left to
   # chance, and the case migrating its state is for (#1536).
@@ -217,19 +239,13 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   defp adopted(_state), do: []
 
-  def command(%{phase: :withdrawn, kind: kind}) do
-    frequency([
-      {2, {:call, __MODULE__, :answer, [kind, oneof(["accept", "decline", "cancel"])]}},
-      {1, {:call, __MODULE__, :withdraw, [oneof(@control_ids)]}},
-      {1, {:call, __MODULE__, :switch, [oneof(@modes)]}},
-      {1, {:call, __MODULE__, :upgrade, [oneof(@upgrades)]}},
-      {3, {:call, __MODULE__, :stop, []}}
-    ])
-  end
-
   # Shrinking keeps an answer naming the kind of request that was asked.
   def precondition(%{phase: :pending, kind: kind}, {:call, _, :answer, [answered, _]}),
     do: answered == kind
+
+  # Feedback goes with a command's approval only.
+  def precondition(%{phase: :pending, kind: kind}, {:call, _, :decline_saying, [answered]}),
+    do: answered == kind and kind != :elicitation
 
   def precondition(_state, _call), do: true
 
@@ -238,6 +254,11 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   # The reopened entity keeps the last decision it was closed with until this
   # ask is itself closed, so the model keeps it too (and the postcondition does
   # not read a pending request's decision).
+  # An elicitation from a server the user allowed for the session is accepted
+  # unasked: the turn finishes and the request stays as it was.
+  def next_state(%{granted: true} = state, _result, {:call, _, :ask, [_n, :elicitation]}),
+    do: sent(state)
+
   def next_state(state, _result, {:call, _, :ask, [_n, kind]}),
     do: %{
       close(sent(state), kind, "pending", :kept)
@@ -266,21 +287,37 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   def next_state(%{phase: :pending} = state, _result, {:call, _, :answer, [kind, "cancel"]}),
     do: %{close(state, kind, "cancelled", "cancel") | phase: :idle}
 
-  # An elicitation's or a safety check's card offers no "always allow": answering
-  # with it declines.
+  # A safety check's card offers no "always allow": answering with it declines.
   def next_state(
         %{phase: :pending} = state,
         _result,
-        {:call, _, :answer, [kind, "acceptForSession"]}
-      )
-      when kind in [:elicitation, :once],
-      do: %{close(state, kind, "resolved", "decline") | phase: :idle}
+        {:call, _, :answer, [:once, "acceptForSession"]}
+      ),
+      do: %{close(state, :once, "resolved", "decline") | phase: :idle}
+
+  # An elicitation's allows its server for the rest of the session.
+  def next_state(
+        %{phase: :pending} = state,
+        _result,
+        {:call, _, :answer, [:elicitation, "acceptForSession"]}
+      ),
+      do: %{
+        close(state, :elicitation, "resolved", "acceptForSession")
+        | phase: :idle,
+          granted: true
+      }
 
   def next_state(%{phase: :pending} = state, _result, {:call, _, :answer, [kind, decision]}),
     do: %{close(state, kind, "resolved", decision) | phase: :idle}
 
   # No pending request to answer: an error, and the last close stands.
   def next_state(state, _result, {:call, _, :answer, [_kind, _decision]}), do: state
+
+  # Declining with feedback declines, and the request keeps what the user said.
+  def next_state(%{phase: :pending} = state, _result, {:call, _, :decline_saying, [kind]}),
+    do: %{close(state, kind, "resolved", "decline", @feedback) | phase: :idle}
+
+  def next_state(state, _result, {:call, _, :decline_saying, [_kind]}), do: state
 
   # Withdrawing the open request closes it as cancelled; the turn runs on.
   def next_state(%{phase: :pending, kind: kind} = state, _result, {:call, _, :withdraw, [id]})
@@ -325,10 +362,11 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
   defp sent(state), do: %{state | msgs: state.msgs + 1, n: state.n + 1, talked: true}
 
-  # Sets `kind`'s request status, and its decision unless `:kept`.
-  defp close(state, kind, status, decision) do
-    update_in(state.reqs[kind], fn req ->
-      %{req | status: status, decision: if(decision == :kept, do: req.decision, else: decision)}
+  # Sets `kind`'s request status, and its decision and feedback unless `:kept`.
+  defp close(state, kind, status, decision, feedback \\ nil) do
+    update_in(state.reqs[kind], fn
+      req when decision == :kept -> %{req | status: status}
+      req -> %{req | status: status, decision: decision, feedback: feedback}
     end)
   end
 
@@ -339,7 +377,9 @@ defmodule HalC2.ClaudeApprovalsPropTest do
 
     Enum.all?(next.reqs, fn {kind, req} ->
       seen.reqs[kind].status == req.status and
-        (req.status == "pending" or seen.reqs[kind].decision == req.decision)
+        (req.status == "pending" or
+           (seen.reqs[kind].decision == req.decision and
+              seen.reqs[kind].feedback == req.feedback))
     end) and
       seen.head == next.head and respond_ok?(state, fun, args, seen) and
       ended_ok?(state, fun, seen)
@@ -351,17 +391,27 @@ defmodule HalC2.ClaudeApprovalsPropTest do
   defp ended_ok?(_state, fun, seen) when fun in [:plain, :compact_only, :grow],
     do: seen.ended == "completed"
 
+  # An allowed server's elicitation finishes its turn unasked; any other ask waits.
+  defp ended_ok?(%{granted: true}, :ask, %{asked: :elicitation} = seen),
+    do: seen[:ended] == "completed"
+
+  defp ended_ok?(_state, :ask, seen), do: seen[:ended] == nil
+
   defp ended_ok?(_state, _fun, _seen), do: true
 
   # Answering is :ok only while the request is pending.
-  defp respond_ok?(%{phase: :pending}, :answer, _args, seen), do: seen.respond == :ok
-  defp respond_ok?(_state, :answer, _args, seen), do: seen.respond == :error
+  defp respond_ok?(%{phase: :pending}, fun, _args, seen) when fun in [:answer, :decline_saying],
+    do: seen.respond == :ok
+
+  defp respond_ok?(_state, fun, _args, seen) when fun in [:answer, :decline_saying],
+    do: seen.respond == :error
+
   defp respond_ok?(_state, _fun, _args, _seen), do: true
 
   # --- commands -------------------------------------------------------------------
 
   # A turn that asks for a command's approval, or an MCP tool's confirmation, and
-  # waits on it.
+  # waits on it; or, an elicitation the session allows, the turn's end (`:ended`).
   def ask(n, kind) do
     text =
       case kind do
@@ -371,8 +421,24 @@ defmodule HalC2.ClaudeApprovalsPropTest do
         :elicitation -> "mcp confirm"
       end
 
-    send_message(n, text)
-    await(fn -> match?(%{status: "pending"}, snapshot().reqs[kind]) && snapshot() end)
+    run = send_message(n, text)
+
+    await(fn ->
+      snap = snapshot()
+      ended = Enum.find(StreamState.list(current(), "run"), &(&1["id"] == run))
+
+      cond do
+        match?(%{status: "pending"}, snap.reqs[kind]) ->
+          Map.put(snap, :asked, kind)
+
+        ended["status"] in ["completed", "failed", "interrupted"] ->
+          if pid = runtime_pid(), do: :sys.get_state(pid)
+          Map.merge(snapshot(), %{asked: kind, ended: ended["status"]})
+
+        true ->
+          nil
+      end
+    end)
   end
 
   # A turn Claude answers (uuid-N) without asking anything.
@@ -407,6 +473,27 @@ defmodule HalC2.ClaudeApprovalsPropTest do
         Enum.find(runs, &(&1["status"] not in ["completed", "failed", "interrupted"])) ||
           List.last(runs)
 
+      await_run(run["id"], &(&1["status"] in ["completed", "failed", "interrupted"]))
+    end
+
+    Map.put(snapshot(), :respond, respond)
+  end
+
+  # The user declines with feedback for Claude (`runtime-request.respond`'s
+  # `feedback`); the turn finishes on Claude being told no.
+  def decline_saying(kind) do
+    runs = StreamState.list(current(), "run")
+    {request, _control_id} = @requests[kind]
+    response = %{"decision" => "decline", "feedback" => @feedback}
+
+    respond =
+      case ThreadRuntime.respond(@tid, request, response) do
+        :ok -> :ok
+        {:error, _} -> :error
+      end
+
+    if respond == :ok do
+      run = Enum.find(runs, &(&1["status"] not in ["completed", "failed", "interrupted"]))
       await_run(run["id"], &(&1["status"] in ["completed", "failed", "interrupted"]))
     end
 
@@ -484,7 +571,13 @@ defmodule HalC2.ClaudeApprovalsPropTest do
     reqs =
       Map.new(@requests, fn {kind, {id, _control_id}} ->
         request = Enum.find(requests, &(&1["id"] == id))
-        {kind, %{status: request && request["status"], decision: request && request["decision"]}}
+
+        {kind,
+         %{
+           status: request && request["status"],
+           decision: request && request["decision"],
+           feedback: request && request["feedback"]
+         }}
       end)
 
     # `list/2` is in creation order, so the last head recorded wins.

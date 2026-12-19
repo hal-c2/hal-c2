@@ -162,11 +162,15 @@ defmodule HalC2.Flows.Nodes.AgentRun do
               "title" => String.slice(prompt, 0, 60),
               "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}",
               "createdBy" => "user",
-              "initialMessage" => %{
-                "messageId" => message_id,
-                "text" => ask(prompt, fields),
-                "attachments" => []
-              }
+              "initialMessage" =>
+                with_flow(
+                  %{
+                    "messageId" => message_id,
+                    "text" => ask(prompt, fields),
+                    "attachments" => []
+                  },
+                  ctx
+                )
             })
           end)
 
@@ -304,17 +308,22 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
           sent =
             guard_cancel(state.thread_id, message_id, fn ->
-              HalC2.Orchestration.dispatch(%{
-                "type" => "message.dispatch",
-                "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}:report:#{state.try}",
-                "threadId" => state.thread_id,
-                "messageId" => message_id,
-                "text" =>
-                  "Your report lacks #{quoted(lacking)}. Answer again with the whole report as one JSON object with the fields #{quoted(state.fields)}.",
-                "attachments" => [],
-                "createdBy" => "user",
-                "dispatchMode" => %{"type" => "queue_after_active"}
-              })
+              HalC2.Orchestration.dispatch(
+                with_flow(
+                  %{
+                    "type" => "message.dispatch",
+                    "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}:report:#{state.try}",
+                    "threadId" => state.thread_id,
+                    "messageId" => message_id,
+                    "text" =>
+                      "Your report lacks #{quoted(lacking)}. Answer again with the whole report as one JSON object with the fields #{quoted(state.fields)}.",
+                    "attachments" => [],
+                    "createdBy" => "user",
+                    "dispatchMode" => %{"type" => "queue_after_active"}
+                  },
+                  ctx
+                )
+              )
             end)
 
           case sent do
@@ -422,11 +431,15 @@ defmodule HalC2.Flows.Nodes.AgentRun do
             "title" => String.slice(prompt, 0, 60),
             "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}",
             "createdBy" => "user",
-            "initialMessage" => %{
-              "messageId" => message_id,
-              "text" => ask(prompt, fields),
-              "attachments" => []
-            }
+            "initialMessage" =>
+              with_flow(
+                %{
+                  "messageId" => message_id,
+                  "text" => ask(prompt, fields),
+                  "attachments" => []
+                },
+                ctx
+              )
           })
 
         case launched do
@@ -487,17 +500,22 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         message_id = "flow-report:#{ctx.run_id}:#{ctx.node_id}:#{try}"
 
         sent =
-          HalC2.Orchestration.dispatch(%{
-            "type" => "message.dispatch",
-            "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}:report:#{try}",
-            "threadId" => thread_id,
-            "messageId" => message_id,
-            "text" =>
-              "Your report lacks #{quoted(lacking)}. Answer again with the whole report as one JSON object with the fields #{quoted(fields)}.",
-            "attachments" => [],
-            "createdBy" => "user",
-            "dispatchMode" => %{"type" => "queue_after_active"}
-          })
+          HalC2.Orchestration.dispatch(
+            with_flow(
+              %{
+                "type" => "message.dispatch",
+                "commandId" => "flow:#{ctx.run_id}:#{ctx.node_id}:report:#{try}",
+                "threadId" => thread_id,
+                "messageId" => message_id,
+                "text" =>
+                  "Your report lacks #{quoted(lacking)}. Answer again with the whole report as one JSON object with the fields #{quoted(fields)}.",
+                "attachments" => [],
+                "createdBy" => "user",
+                "dispatchMode" => %{"type" => "queue_after_active"}
+              },
+              ctx
+            )
+          )
 
         case sent do
           {:ok, _} ->
@@ -521,14 +539,24 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   defp quoted(fields), do: Enum.map_join(fields, ", ", &~s("#{&1}"))
 
-  # Exits with `parent`, the run's process, if it was stopped already: the cancel's exit
+  # Ends with `parent`, the run's process, if it was stopped already: the cancel's exit
   # waits in the mailbox until something reads it, and nothing else does between turns.
   defp going_on(parent) do
     receive do
-      {:EXIT, ^parent, reason} -> exit(reason)
+      {:EXIT, ^parent, reason} -> stopped(reason)
     after
       0 -> :ok
     end
+  end
+
+  # Ends this process with `reason`, the stop of the run's process it waits for. By the
+  # signal, not `exit/1`: a catch-all up its stack (`Run.safely/1`, a for each's item)
+  # would take an exit for the node's failure and go on after its run stopped, and no
+  # catch takes a signal. The process ends as `Process.exit/2` returns, so no `after` up
+  # its stack runs either: what must be cleaned up is, first.
+  defp stopped(reason) do
+    Process.flag(:trap_exit, false)
+    Process.exit(self(), reason)
   end
 
   @doc """
@@ -641,6 +669,9 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   defp prompt_id(run_id, node_id), do: "flow-prompt:#{run_id}:#{node_id}"
 
+  defp with_flow(message, %{flow_id: id}) when is_binary(id), do: Map.put(message, "flowId", id)
+  defp with_flow(message, _ctx), do: message
+
   defp report_for?(id, run_id, node_id) do
     prefix = "flow-report:#{run_id}:#{node_id}:"
     size = byte_size(prefix)
@@ -661,7 +692,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # the waiting process moves to the module's newest code. The wait as a whole ends from
   # outside: `start/4` gives up at `@cap`, and a cancel stops `parent`, the run's
   # process, whose exit this one traps: it takes its turn out of the queue or stops it
-  # by run id, and exits with it. A nil `parent` waits on the turn alone.
+  # by run id, and ends with it, past any catch around the wait (`stopped/1`). A nil
+  # `parent` waits on the turn alone.
   def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
@@ -676,7 +708,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         receive do
           {:EXIT, ^parent, reason} ->
             stop_turn(thread_id, message_id)
-            exit(reason)
+            stopped(reason)
 
           {:hal_c2_stream, ^thread_id, _} ->
             __MODULE__.await(thread_id, message_id, recheck, parent)
@@ -841,6 +873,7 @@ defmodule HalC2.Flows.Nodes.AgentSend do
     }
     |> with_model_selection(config)
     |> with_task(config, ctx)
+    |> with_flow(ctx)
     |> then(&if(fresh_session?(config), do: Map.put(&1, "freshSession", true), else: &1))
     |> Orchestration.dispatch()
     |> sent(thread_id, prompt)
@@ -860,6 +893,7 @@ defmodule HalC2.Flows.Nodes.AgentSend do
     initial =
       %{"messageId" => message_id(ctx), "text" => prompt, "attachments" => []}
       |> with_task(config, ctx)
+      |> with_flow(ctx)
 
     Orchestration.launch_thread(%{
       "commandId" => command_id(ctx),
@@ -905,6 +939,9 @@ defmodule HalC2.Flows.Nodes.AgentSend do
       do: Map.put(message, "scheduledTaskId", ctx.flow_id),
       else: message
   end
+
+  defp with_flow(message, %{flow_id: id}) when is_binary(id), do: Map.put(message, "flowId", id)
+  defp with_flow(message, _ctx), do: message
 
   defp sent({:ok, _}, thread_id, prompt),
     do: {:ok, %{"thread" => %{"threadId" => thread_id}, "text" => prompt}}

@@ -101,6 +101,11 @@ that session open.
 | `service-disabled` or `service-stopped` | Read the log and `systemctl --user status hal-c2.service`, then use the repair command printed by HAL-C2.                      |
 | `restart-pending`                       | A newer version is installed but the service still runs the previous one. Run `<mc> restart`.                                  |
 
+On Linux, a service that stays `activating` is waiting for another MC that uses
+the same files, such as the desktop app's or a previous one still stopping.
+`systemctl --user status hal-c2.service` names its process. The service comes up
+once that MC stops.
+
 On macOS, check **System Settings → General → Login Items** if the service no
 longer starts at login. If agent work cannot access Desktop, Documents, or
 Downloads, it may need Full Disk Access for the executable listed in

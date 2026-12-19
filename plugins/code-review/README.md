@@ -12,10 +12,18 @@ API: copy the folder into an MC's `plugins` folder to install it.
 ## The package
 
 - `plugin.json`: the name, description, screenshots, the permissions it asks
-  for and why, its settings and what it adds to the clients.
+  for and why, its settings and what it adds to the clients (including the
+  `code-review.review` flow node type and the shipped `review` flow).
 - `mc/`: the MC part. `code_review.ex` watches the repositories, runs each review
   in a thread of its own and publishes; `checkout.ex` makes the checkout of a pull
-  request's head the agent works in.
+  request's head the agent works in; `review_node.ex` exposes the opaque
+  `code-review.review` flow step that hands a GitHub pull request event to
+  `code_review.ex` with all trust, sandbox, rate-limit, and cluster-claim checks
+  intact.
+- `flows/review.json`: the shipped **Pull request review** flow (`trigger.github`
+  on pull request `opened` and `pushed` events → cluster-wide `lock` per pull
+  request → `code-review.review`). Starts disabled so you can pick the
+  repository, add filters or follow-up steps, and turn it on.
 - `ui/`: one QML file per part, each self-contained. `ReviewsPage.qml` is the
   **Reviews** tab, `ReviewHeader.qml` and `ReviewRowMark.ljos` are how a review
   thread looks, and `ReviewSettings.qml` replaces the generated settings page.
@@ -42,6 +50,8 @@ on its own.
 ## Tests
 
 The MC scenarios run with `mise exec -- mix features source-control/agent-code-review.feature`
-in `apps/server-ex`. The desktop draws these QML files against a fake of the MC
-part: `HAL_C2_FEATURES="source-control/agent-code-review.feature"` with the
-desktop's `tst_Features`.
+in `apps/server-ex`, and the shipped flow tests run with
+`mise exec -- mix test test/hal_c2/code_review_flow_test.exs`. The desktop draws
+these QML files against a fake of the MC part:
+`HAL_C2_FEATURES="source-control/agent-code-review.feature"` with the desktop's
+`tst_Features`.

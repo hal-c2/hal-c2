@@ -11,7 +11,8 @@
 //
 // The threads belong to the MC the terminal is connected to, so what a plugin does to them is
 // read from that MC's plugins only: a thread it started is marked in the thread list with its
-// kind's label (the list is drawn as text, so a kind's `rowMark` part has no place there) and
+// kind's label (the list is drawn as text, so a kind's `rowMark` part has no place there; the
+// planner's mark is its run's state, see plannerThreads.ts) and
 // shows the kind's `header` part above its conversation, and the plugin's `sidebar.sections`
 // parts sit below the threads. All three follow the plugins list: a plugin that is updated has
 // its parts built again, one that stops running takes them away, and its threads go back to
@@ -20,6 +21,7 @@ import type { PluginEntry, PluginPage, ThreadPluginMark } from "@hal-c2/contract
 import type { PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
+import { createPlannerThreads } from "./plannerThreads.ts";
 import { environmentOf, type Machine, type MachineList } from "./sections/shared.ts";
 
 /** What the host needs from the QML engine to build a part. */
@@ -59,6 +61,9 @@ export interface TuiPluginTabsState {
 }
 
 export const NO_PLUGIN_TABS: TuiPluginTabsState = { tabs: [], selected: "" };
+
+/** The plugin whose threads the terminal marks and heads itself (`plannerThreads.ts`). */
+const PLANNER = "planner";
 
 /** The shell object pages are built under (ShellWindow). */
 export const PAGES_PLACE = "pluginPages";
@@ -157,6 +162,9 @@ export function createPluginParts(options: PluginPartsOptions) {
   let selectedOn = "";
   /** The open thread, when a plugin started it: what its header is built for. */
   let headerThread: PluginHeaderThread | null = null;
+  /** Follows the planner's `threads` while this MC runs it. */
+  let planner: ReturnType<typeof createPlannerThreads> | null = null;
+  let plannerOn = "";
   const extras = new Map<
     string,
     { readonly extra: Extra; readonly part: MountedPart | null; readonly unwatch: () => void }
@@ -404,7 +412,8 @@ export function createPluginParts(options: PluginPartsOptions) {
     const revisionOf = (plugin: PluginEntry) => plugin.revision ?? plugin.version ?? "";
     const plugin = headerThread ? running(headerThread.plugin.id) : null;
     const header = headerThread && kindOf(headerThread.plugin)?.header;
-    if (headerThread && plugin && header) {
+    // The planner's header is Ljós; the terminal draws its own (`plannerHeader`).
+    if (headerThread && plugin && header && plugin.id !== PLANNER) {
       wanted.push({
         key: `header|${plugin.id}|${revisionOf(plugin)}|${header}|${headerThread.id}|${headerThread.title}`,
         slot: "header",
@@ -530,6 +539,35 @@ export function createPluginParts(options: PluginPartsOptions) {
     options.marksChanged();
   };
 
+  /** Follow the planner's threads on this MC while it runs the plugin, and let go when it stops. */
+  const syncPlanner = () => {
+    const at = home();
+    const wanted = at && running(PLANNER) ? at.machine : null;
+    if ((wanted?.id ?? "") === plannerOn && (planner !== null) === (wanted !== null)) return;
+    planner?.dispose();
+    planner = null;
+    plannerOn = wanted?.id ?? "";
+    if (!wanted) {
+      state.set("plannerHeader", null);
+      return;
+    }
+    planner = createPlannerThreads({
+      watch: (topic, onValue) => unwatchLater(watch(wanted, PLANNER, topic, onValue)),
+      call: (method, input, done) => {
+        void track(
+          client.mcCall("plugins.call", { id: PLANNER, method, input }, environmentOf(wanted)),
+        ).then(
+          () => done(null),
+          (error) => done(message(error)),
+        );
+      },
+      marksChanged: () => options.marksChanged(),
+      headerChanged: (header) => state.set("plannerHeader", header),
+    });
+    planner.show(headerThread?.plugin.id === PLANNER ? headerThread.id : null);
+  };
+  const unwatchLater = (handle: number) => () => unwatch(handle);
+
   const select = (key: string) => {
     const tab = tabs.find((known) => known.key === key);
     selected = tab ? key : "";
@@ -568,6 +606,7 @@ export function createPluginParts(options: PluginPartsOptions) {
     }
     fetchPages();
     build();
+    syncPlanner();
     syncExtras();
     announceMarks();
     publish();
@@ -623,11 +662,17 @@ export function createPluginParts(options: PluginPartsOptions) {
       return home() !== null && running(mark.id) === null;
     },
     /** The mark the thread list shows beside a thread a running plugin started. */
-    markOf: (thread: { readonly plugin?: ThreadPluginMark | null }): string | null => {
+    markOf: (thread: {
+      readonly id: string;
+      readonly plugin?: ThreadPluginMark | null;
+    }): string | null => {
       const mark = thread.plugin;
       const kind = mark ? kindOf(mark) : null;
-      return kind?.rowMark ? kind.label : null;
+      if (!kind?.rowMark) return null;
+      return mark!.id === PLANNER && planner ? planner.markOf(thread.id, mark!.kind) : kind.label;
     },
+    /** Apply the planner run the open thread shows; false when it has none to apply. */
+    applyRun: () => planner?.apply() ?? false,
     /** The thread now open (null for none, or one no plugin started): its header follows. */
     showThread: (thread: PluginHeaderThread | null) => {
       if (
@@ -638,14 +683,26 @@ export function createPluginParts(options: PluginPartsOptions) {
         return;
       }
       headerThread = thread;
+      planner?.show(thread?.plugin.id === PLANNER ? thread.id : null);
       syncExtras();
     },
     /** Resolves once the lists, pages and calls in flight have landed. */
     settled: async () => {
       while (pending.size > 0) await Promise.allSettled(pending);
     },
-    commands: () =>
-      tabs.map((tab) => ({
+    commands: () => [
+      ...(planner?.canApply()
+        ? [
+            {
+              id: "planner.applyRun",
+              title: "Apply the planner's run",
+              hint: "planner",
+              keywords: "planner plan run apply proposal",
+              action: "planner.applyRun",
+            },
+          ]
+        : []),
+      ...tabs.map((tab) => ({
         id: `pluginTab:${tab.key}`,
         title: tab.title,
         hint: tab.plugin.name,
@@ -653,12 +710,15 @@ export function createPluginParts(options: PluginPartsOptions) {
         action: "pluginTabs.select",
         payload: { key: tab.key },
       })),
+    ],
     dispose: () => {
       stopFollowingMachines?.();
       for (const stop of follows.values()) stop();
       follows.clear();
       for (const key of built.keys()) drop(key);
       for (const key of [...extras.keys()]) dropExtra(key);
+      planner?.dispose();
+      planner = null;
       for (const topic of topics.values()) topic.stop();
       topics.clear();
     },

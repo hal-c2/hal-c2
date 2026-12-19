@@ -4745,4 +4745,305 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     state = HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
     HalC2.StreamState.get(state, "thread")[thread_id]
   end
+
+  # --- shipped PR review flow (#2172) ------------------------------------------------------
+
+  @shipped_flow_id "plugin:code-review:review"
+  @flow_clock_start 1_767_225_600
+
+  step "flows are running on the MC", context do
+    ensure_review_flows(context)
+  end
+
+  step "the shipped review flow is turned off and wired to {string}",
+       %{args: [node_type]} = context do
+    flow = HalC2.Flows.get(@shipped_flow_id)
+    assert flow["id"] == @shipped_flow_id
+    assert flow["name"] == "Pull request review"
+    assert flow["enabled"] == false
+    assert flow["held"] == nil
+
+    assert %{
+             "type" => "plugin",
+             "pluginId" => @id,
+             "flowId" => "review"
+           } = flow["owner"]
+
+    graph = HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(@shipped_flow_id)))
+    nodes = Map.values(graph.nodes)
+
+    assert Enum.sort(Enum.map(nodes, &{&1["id"], &1["type"]})) == [
+             {"lock", "lock"},
+             {"review", node_type},
+             {"trigger", "trigger.github"}
+           ]
+
+    trigger = graph.nodes["trigger"]
+    assert trigger["config"]["events"] == ["opened", "pushed"]
+    assert graph.nodes["lock"]["config"]["key"] == "code-review:{{repository}}\#{{number}}"
+
+    edges =
+      graph.edges
+      |> Map.values()
+      |> Enum.map(&{&1["from"]["nodeId"], &1["to"]["nodeId"]})
+      |> Enum.sort()
+
+    assert edges == [{"lock", "review"}, {"trigger", "lock"}]
+    context
+  end
+
+  step "the node type {string} is registered with code review's permissions",
+       %{args: [node_type]} = context do
+    {%{"nodeTypes" => node_types}, context} = World.call!(context, "flow.nodeTypes", %{})
+    spec = Enum.find(node_types, &(&1["type"] == node_type))
+    assert spec != nil, "expected #{node_type} in flow.nodeTypes"
+
+    expected_permissions =
+      Fixtures.entry(@id)["permissions"]
+      |> Enum.map(& &1["id"])
+      |> Enum.sort()
+
+    assert Enum.sort(spec["permissions"]) == expected_permissions
+    context
+  end
+
+  step "the shipped review flow is enabled for {string}", %{args: [repo]} = context do
+    context = ensure_review_flows(context)
+    graph = HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(@shipped_flow_id)))
+    trigger = graph.nodes["trigger"]
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @shipped_flow_id,
+        "nodeId" => "trigger",
+        "config" => Map.put(trigger["config"], "repository", repo)
+      })
+
+    {_, context} =
+      World.call!(context, "flow.setEnabled", %{
+        "flowId" => @shipped_flow_id,
+        "enabled" => true
+      })
+
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    context
+  end
+
+  step "GitHub delivers pull request \#{int} opened on {string} to the flow",
+       %{args: [number, repo]} = context do
+    context
+    |> open(number)
+    |> deliver_flow_pr(repo, number)
+  end
+
+  step "GitHub delivers pull request \#{int} from the fork of {string} opened on {string} to the flow",
+       %{args: [number, owner, repo]} = context do
+    context
+    |> open(number, %{"isCrossRepository" => true, "headOwner" => owner})
+    |> deliver_flow_pr(repo, number)
+  end
+
+  step "GitHub delivers issue \#{int} opened on {string} to the flow",
+       %{args: [number, repo]} = context do
+    prior = flow_run_count(@shipped_flow_id)
+    now = advance_flow_clock(context, 60)
+
+    issue = %{
+      "number" => number,
+      "title" => "Issue #{number}",
+      "html_url" => "https://github.com/#{repo}/issues/#{number}",
+      "state" => "open",
+      "labels" => [],
+      "user" => %{"login" => "octocat"},
+      "created_at" => now,
+      "updated_at" => now
+    }
+
+    Agent.update(context.flow_github, fn world ->
+      %{world | issues: world.issues ++ [issue]}
+    end)
+
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    run = await_shipped_flow_run(prior + 1)
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    context |> Map.put(:flow_run, run) |> Map.put(:snapshot, snapshot)
+  end
+
+  step "the shipped review flow finishes with review status {string}",
+       %{args: [expected]} = context do
+    run = context.flow_run
+    assert run["status"] == "completed", inspect(run)
+    status = HalC2.Flows.State.output(@shipped_flow_id, run["id"], "review", "status")["value"]
+    assert status == expected, inspect(run)
+
+    if expected == "running" do
+      review = HalC2.Flows.State.output(@shipped_flow_id, run["id"], "review", "review")["value"]
+      assert review["trigger"] == "flow", inspect(review)
+    end
+
+    context
+  end
+
+  step "the shipped review flow has not run", context do
+    flow = HalC2.Flows.get(@shipped_flow_id)
+    assert flow["enabled"] == false
+    assert flow_run_count(@shipped_flow_id) == 0
+    context
+  end
+
+  defp ensure_review_flows(%{review_flows_ready: true} = context), do: context
+
+  defp ensure_review_flows(context) do
+    World.put_app_env(:flow_github_poll_ms, 3_600_000)
+
+    clock =
+      ExUnit.Callbacks.start_supervised!(
+        Supervisor.child_spec({Agent, fn -> @flow_clock_start end}, id: :code_review_flow_clock)
+      )
+
+    github =
+      ExUnit.Callbacks.start_supervised!(
+        Supervisor.child_spec(
+          {Agent, fn -> %{issues: [], pulls: %{}} end},
+          id: :code_review_flow_github
+        )
+      )
+
+    repo_name = context.repository
+
+    World.put_app_env(:flow_github_clock, fn ->
+      DateTime.from_unix!(Agent.get(clock, & &1))
+    end)
+
+    World.put_app_env(:flow_github_api, fn repo, endpoint, _etag ->
+      if repo["owner"] <> "/" <> repo["name"] != repo_name do
+        {:ok, []}
+      else
+        answer_flow_github(Agent.get(github, & &1), repo_name, endpoint)
+      end
+    end)
+
+    Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    flows = Process.whereis(HalC2.Flows.Supervisor)
+
+    case List.keyfind(Supervisor.which_children(flows), {HalC2.Flows.Boot, :start}, 0) do
+      {_, start, _, _} when is_pid(start) -> :sys.get_state(start)
+      _ -> :ok
+    end
+
+    HalC2.Flows.Shipped.refresh()
+
+    context
+    |> Map.put(:review_flows_ready, true)
+    |> Map.put(:flow_clock, clock)
+    |> Map.put(:flow_github, github)
+  end
+
+  defp deliver_flow_pr(context, repo, number) do
+    prior = flow_run_count(@shipped_flow_id)
+    now = advance_flow_clock(context, 60)
+    sha = context.heads[number]
+
+    pr_issue = %{
+      "number" => number,
+      "title" => "Pull request #{number}",
+      "html_url" => "https://github.com/#{repo}/pull/#{number}",
+      "state" => "open",
+      "labels" => [],
+      "user" => %{"login" => "octocat"},
+      "pull_request" => %{"url" => "https://api.github.com/repos/#{repo}/pulls/#{number}"},
+      "created_at" => now,
+      "updated_at" => now
+    }
+
+    pr_detail = %{"number" => number, "head" => %{"sha" => sha}}
+
+    Agent.update(context.flow_github, fn world ->
+      %{
+        world
+        | issues: world.issues ++ [pr_issue],
+          pulls: Map.put(world.pulls, number, pr_detail)
+      }
+    end)
+
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    run = await_shipped_flow_run(prior + 1)
+    {{:ok, snapshot}, context} = plugin(context, "reviews", %{})
+    context |> Map.put(:flow_run, run) |> Map.put(:snapshot, snapshot)
+  end
+
+  defp advance_flow_clock(context, seconds) do
+    Agent.get_and_update(context.flow_clock, fn unix ->
+      next = unix + seconds
+      {DateTime.from_unix!(next) |> DateTime.to_iso8601(), next}
+    end)
+  end
+
+  defp flow_run_count(flow_id) do
+    HalC2.Streams.state(HalC2.Flows.stream_id(flow_id))
+    |> HalC2.StreamState.list("flowRun")
+    |> length()
+  end
+
+  defp await_shipped_flow_run(expected_count) do
+    stream = HalC2.Flows.stream_id(@shipped_flow_id)
+
+    World.await_stream(stream, fn state ->
+      runs =
+        HalC2.StreamState.list(state, "flowRun")
+        |> Enum.sort_by(& &1["startedAt"])
+
+      case Enum.at(runs, expected_count - 1) do
+        %{"status" => status} when status in ~w(completed failed cancelled) -> true
+        _ -> false
+      end
+    end)
+
+    HalC2.Streams.state(stream)
+    |> HalC2.StreamState.list("flowRun")
+    |> Enum.sort_by(& &1["startedAt"])
+    |> Enum.at(expected_count - 1)
+  end
+
+  defp answer_flow_github(world, repo_name, endpoint) do
+    [path | query] = String.split(endpoint, "?", parts: 2)
+    query = URI.decode_query(List.first(query) || "")
+
+    cond do
+      Regex.match?(~r{^repos/[^/]+/[^/]+$}, path) ->
+        {:ok, %{"full_name" => repo_name}}
+
+      String.ends_with?(path, "/issues") ->
+        since =
+          case query["since"] do
+            nil -> -1_000_000_000
+            text -> DateTime.from_iso8601(text) |> elem(1) |> DateTime.to_unix()
+          end
+
+        rows =
+          world.issues
+          |> Enum.filter(fn row ->
+            DateTime.from_iso8601(row["updated_at"]) |> elem(1) |> DateTime.to_unix() > since
+          end)
+          |> Enum.sort_by(&{&1["updated_at"], &1["number"]})
+
+        {:ok, rows, "\"#{:erlang.phash2(rows)}\""}
+
+      String.ends_with?(path, "/issues/comments") ->
+        {:ok, [], "\"empty\""}
+
+      match = Regex.run(~r{/pulls/(\d+)$}, path) ->
+        number = String.to_integer(List.last(match))
+
+        case Map.get(world.pulls, number) do
+          nil -> {:error, "Not Found"}
+          pr -> {:ok, pr}
+        end
+
+      true ->
+        {:ok, []}
+    end
+  end
 end

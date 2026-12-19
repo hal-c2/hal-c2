@@ -4,10 +4,10 @@ defmodule HalC2.Flows.GitHubEvents do
   holds the process and the `gh` calls).
 
   A look reads the rows GitHub changed since its cursor, oldest change first:
-  an item opened, a comment written and a label put on are events of those
-  rows, each at the time GitHub gives it. Each trigger node hears only events
-  at or after the moment it was armed (`heard_since?/2`), so turning a flow on
-  never starts it for what already happened.
+  an item opened, a pull request pushed to, a comment written and a label put on
+  are events of those rows, each at the time GitHub gives it. Each trigger node
+  hears only events at or after the moment it was armed (`heard_since?/2`), so
+  turning a flow on never starts it for what already happened.
   """
 
   # --- GitHub's answers ------------------------------------------------------------------
@@ -58,6 +58,20 @@ defmodule HalC2.Flows.GitHubEvents do
 
   def labelled(_raw, _item), do: nil
 
+  @doc """
+  A pull request whose head moved to a new commit (`pushed`), from its pull
+  request REST answer (`/pulls/<number>`); nil when the answer names no head commit.
+  """
+  def pushed(%{"head" => %{"sha" => sha}} = raw, item) when is_binary(sha) and sha != "" do
+    %{
+      "headSha" => sha,
+      "item" => item,
+      "at" => raw["updated_at"] || item["updatedAt"]
+    }
+  end
+
+  def pushed(_raw, _item), do: nil
+
   @doc "An item known only by its number, for a comment whose item GitHub did not send."
   def bare(repository, number) do
     %{
@@ -79,10 +93,11 @@ defmodule HalC2.Flows.GitHubEvents do
 
   @doc """
   The events of one look, oldest first: the items it read opening (`opened`),
-  the comments and the labels (`item/2`, `comment/2` and `labelled/2`). `known`:
-  the items the look read, which a comment may be on.
+  the comments, the labels and the pull request pushes (`item/2`, `comment/2`,
+  `labelled/2` and `pushed/2`). `known`: the items the look read, which a comment
+  may be on.
   """
-  def derive(opened, comments, labels, known \\ []) do
+  def derive(opened, comments, labels, known \\ [], pushes \\ []) do
     by_number = Map.new(known ++ opened, &{&1["number"], &1})
     repository = Enum.find_value(opened ++ comments, & &1["repository"])
 
@@ -103,7 +118,13 @@ defmodule HalC2.Flows.GitHubEvents do
         |> Map.put("id", label["id"])
       end
 
-    (opened ++ commented ++ labelled)
+    pushed =
+      for push <- pushes do
+        event("pushed", push["item"], nil, nil, push["at"])
+        |> Map.put("headSha", push["headSha"])
+      end
+
+    (opened ++ commented ++ labelled ++ pushed)
     |> Enum.sort_by(&{unix(&1["at"]) || 0, &1["number"] || 0, rank(&1["kind"])})
   end
 
@@ -133,8 +154,9 @@ defmodule HalC2.Flows.GitHubEvents do
 
   # Within one second an item opens before anything happens to it.
   defp rank("opened"), do: 0
-  defp rank("labelled"), do: 1
-  defp rank(_kind), do: 2
+  defp rank("pushed"), do: 1
+  defp rank("labelled"), do: 2
+  defp rank(_kind), do: 3
 
   @doc "Seconds since the epoch of an ISO 8601 time, or nil."
   def unix(at) when is_binary(at) do

@@ -216,7 +216,8 @@ defmodule HalC2.DelegationPropTest do
                 hd(running),
                 frequency([{3, "completed"}, {1, oneof(@ended)}]),
                 frequency([{3, :at_once}, {2, :late}, {1, :lost}]),
-                frequency([{3, true}, {1, false}])
+                frequency([{3, true}, {1, false}]),
+                oneof([nil, "provider", "limit", "limit_reset"])
               ]}},
             {3,
              {:call, __MODULE__, :background, ["bg-#{length(state.commands) + 1}", hd(running)]}},
@@ -395,7 +396,7 @@ defmodule HalC2.DelegationPropTest do
   def next_state(state, _result, {:call, _, :cancel_queued, [id]}),
     do: update(state, id, &%{&1 | status: "cancelled"})
 
-  def next_state(state, _result, {:call, _, :finish, [id, status, how, _said]}) do
+  def next_state(state, _result, {:call, _, :finish, [id, status, how, _said, _failure]}) do
     state = update(state, id, &%{&1 | status: status, ended_as: status})
     if how == :late, do: %{state | held: [id | state.held]}, else: state
   end
@@ -663,13 +664,32 @@ defmodule HalC2.DelegationPropTest do
            Enum.join(
              Enum.reject(
                [
-                 prepared(child) || last_answer(child) || no_answer(ended_as(child)),
+                 prepared(child) || failure_said(child) || last_answer(child) ||
+                   no_answer(ended_as(child)),
                  "Pull requests handed to you to watch: acme/app#7 at abc123 (checks pending)."
                ],
                &is_nil/1
              ),
              "\n\n"
            ))
+  end
+
+  # A failed run's error item outranks its answer; a usage limit says it is one, and
+  # when it resets when the provider said (hal-c2/hal-c2#2909).
+  defp failure_said(child) do
+    with "failed" <- ended_as(child),
+         %{"id" => id} <- List.last(kept_runs(child)),
+         %{"failure" => %{"code" => code}} <-
+           StreamState.get(child, "turn-item")["turn-item:error:#{id}"] do
+      %{
+        "provider" => "Claude gave up after repeated API errors.",
+        "limit" => "Usage limit reached: You've hit your weekly limit",
+        "limit_reset" =>
+          "Usage limit reached: You've hit your weekly limit (resets at 2099-01-01T07:00:00.000Z)"
+      }[code]
+    else
+      _ -> nil
+    end
   end
 
   defp no_answer("completed"), do: "Child task completed without an assistant result."
@@ -696,7 +716,7 @@ defmodule HalC2.DelegationPropTest do
   defp expected?(call, args, before, task, child, quiet) do
     checks =
       case {call, args} do
-        {:finish, [_, _, :at_once, _]} ->
+        {:finish, [_, _, :at_once, _, _]} ->
           true
 
         {:end_background, [_, :quiet]} ->
@@ -979,8 +999,9 @@ defmodule HalC2.DelegationPropTest do
 
   # The run ends with its answer, or without a word (a turn that only handled a
   # monitor's update); its end is reported to the caller at once, later (`report/1`),
-  # or never, as a crash between the two would lose it.
-  def finish(id, status, how, said) do
+  # or never, as a crash between the two would lose it. A failed run may leave an
+  # error item: a provider error, or a usage limit with or without its reset.
+  def finish(id, status, how, said, failure) do
     observe(fn ->
       answer =
         if said,
@@ -990,10 +1011,46 @@ defmodule HalC2.DelegationPropTest do
           ],
           else: []
 
-      commit(@child, answer ++ [{"run", id, ended(id, status)}])
+      error =
+        if status == "failed" and failure != nil,
+          do: [{"turn-item", "turn-item:error:#{id}", error_item(id, failure)}],
+          else: []
+
+      commit(@child, answer ++ error ++ [{"run", id, ended(id, status)}])
 
       if how == :at_once, do: Delegation.finished(@child, id, status)
     end)
+  end
+
+  defp error_item(id, kind) do
+    failure =
+      case kind do
+        "provider" ->
+          %{"class" => "provider_error", "message" => "Claude gave up after repeated API errors."}
+
+        "limit" ->
+          %{
+            "class" => "usage_limit",
+            "message" => "You've hit your weekly limit",
+            "resetAt" => nil
+          }
+
+        "limit_reset" ->
+          %{
+            "class" => "usage_limit",
+            "message" => "You've hit your weekly limit",
+            "resetAt" => "2099-01-01T07:00:00.000Z"
+          }
+      end
+
+    %{
+      "id" => "turn-item:error:#{id}",
+      "runId" => id,
+      "type" => "error",
+      "status" => "failed",
+      "ordinal" => item_ordinal(),
+      "failure" => Map.put(failure, "code", kind)
+    }
   end
 
   # The end of run `id`, reported as it ended (`status`), whatever happened to it since.

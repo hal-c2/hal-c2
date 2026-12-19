@@ -595,8 +595,8 @@ defmodule HalC2.Subprocess do
 
   @doc """
   An owned program's exit status if it exits within `timeout`, else `:running`. For a
-  program the MC keeps across its own stop, `:unknown`: its output is a file, whose end
-  says the program has ended.
+  program the MC keeps across its own stop, the status it reported once it ended, else
+  `:unknown`: its output is a file, whose end says the program has ended.
   """
   @spec exited(t, timeout) :: {:ok, non_neg_integer} | :running | :unknown
   def exited(%__MODULE__{durable: nil, proc: %Proc{exit_ref: ref}}, timeout) do
@@ -608,6 +608,14 @@ defmodule HalC2.Subprocess do
   end
 
   def exited(%__MODULE__{proc: %Sandboxed{} = proc}, timeout), do: Sandboxed.exited(proc, timeout)
+
+  def exited(%__MODULE__{durable: %{dir: dir}}, _timeout) do
+    case Durable.status(dir) do
+      nil -> :unknown
+      status -> {:ok, status}
+    end
+  end
+
   def exited(_sub, _timeout), do: :unknown
 
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."

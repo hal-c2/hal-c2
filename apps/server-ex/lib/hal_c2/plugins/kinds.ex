@@ -441,6 +441,38 @@ defmodule HalC2.Plugins.UsageLimitSource do
   @optional_callbacks consume_reset_credit: 4
 end
 
+defmodule HalC2.Plugins.UsageSource do
+  @moduledoc """
+  Token use this MC cannot read from a provider's transcripts: a proxy the agents
+  send their requests through, an API's own usage report. `usage_sources/1`
+  answers `{:ok, sources}`, each source
+  `%{"id", "label", "countsInTotals", "records", "error"}`:
+
+    * `id`: what the source read, unique to this MC (a data folder, say), so two
+      environments reading the same thing count it once. Required.
+    * `label`: its name on the usage page. Defaults to the plugin's id.
+    * `countsInTotals`: `false` when what it saw is also in another source (a proxy
+      the MC's own agents route through, whose turns their transcripts already
+      count); clients then show it beside the totals rather than in them. Defaults
+      to `true`.
+    * `records`: `%{"at", "model", "requests", "inputTokens", "cachedInputTokens",
+      "cacheCreationTokens", "outputTokens", "reasoningTokens", "costUsd"}`, one per
+      request or already summed (an hour of one model, say: `at` is then the
+      hour's start). `at` (ISO 8601) and `model` are required, every count defaults
+      to 0 and `requests` to 1; `inputTokens` excludes the cached ones and
+      `reasoningTokens` is part of `outputTokens`. A `costUsd` is used as the
+      provider's reported cost, otherwise the MC prices the tokens.
+    * `error`: why the source is incomplete, shown beside it.
+
+  The MC buckets the records into `server.getUsageSummary` under the plugin's id as
+  the provider. It is called in the usage scan's process on every read, so it
+  answers promptly from what the plugin already holds and keeps no state.
+  """
+  use HalC2.Plugins.Kind
+
+  @callback usage_sources(settings :: map) :: {:ok, [map]} | {:error, String.t()}
+end
+
 defmodule HalC2.Plugins.Extension do
   @moduledoc """
   The MC part of a plugin package that has UI parts or does work of its own. Every

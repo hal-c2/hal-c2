@@ -1306,17 +1306,23 @@ defmodule HalC2Plugins.Maintenance do
         }
 
       {:ok, node} ->
-        fp = node_fingerprint(node["config"])
-
-        if not schedule_overridden?(node) or (fp != nil and fp == state.synced_node_config) do
-          push_settings_to_flow(state)
-        else
-          adopt_node_schedule(state, node)
-        end
+        if canvas_schedule?(node, state.synced_node_config),
+          do: adopt_node_schedule(state, node),
+          else: push_settings_to_flow(state, state.synced_node_config)
     end
   end
 
-  defp push_settings_to_flow(state) do
+  # Whether the user gave the node a schedule on the canvas since the plugin last
+  # pushed its settings there: one the start-up sync adopts rather than overwrites.
+  defp canvas_schedule?(node, synced_node_config) do
+    fp = node_fingerprint(node["config"])
+    schedule_overridden?(node) and (fp == nil or fp != synced_node_config)
+  end
+
+  # Writes the settings' schedule to the node. A saved settings change overwrites
+  # what the canvas set; the start-up sync passes `synced`, and the push is refused
+  # if a canvas edit landed after the sync read the node, so it adopts that instead.
+  defp push_settings_to_flow(state, synced \\ :overwrite) do
     case Schedule.to_node_config(state.settings) do
       :manual ->
         case flow_schedule_node() do
@@ -1349,7 +1355,7 @@ defmodule HalC2Plugins.Maintenance do
         end
 
       {:ok, %{"timeOfDay" => hhmm, "weekdays" => weekdays}} ->
-        case edit_schedule_node(hhmm, weekdays) do
+        case edit_schedule_node(hhmm, weekdays, synced) do
           {:ok, _} ->
             fp =
               case flow_schedule_node() do
@@ -1373,32 +1379,41 @@ defmodule HalC2Plugins.Maintenance do
     end
   end
 
-  defp edit_schedule_node(hhmm, weekdays) do
+  defp edit_schedule_node(hhmm, weekdays, synced) do
     Host.edit_flow(@id, @flow_id, fn
+      %{@schedule_node => %{"type" => "trigger.schedule"} = node} when synced != :overwrite ->
+        if canvas_schedule?(node, synced),
+          do: {:error, :canvas_schedule},
+          else: schedule_edits(node["config"], hhmm, weekdays)
+
       %{@schedule_node => %{"type" => "trigger.schedule", "config" => current}} ->
-        cleared =
-          for key <- @cleared_schedule_keys,
-              not is_nil(current[key]),
-              into: %{},
-              do: {key, nil}
-
-        same? =
-          cleared == %{} and
-            Schedule.normalize_time(current["timeOfDay"]) == {:ok, hhmm} and
-            Schedule.normalize_weekdays(current["weekdays"]) == {:ok, weekdays}
-
-        if same? do
-          []
-        else
-          config = Map.merge(%{"timeOfDay" => hhmm, "weekdays" => weekdays}, cleared)
-          [{:update, @schedule_node, %{"config" => config}}]
-        end
+        schedule_edits(current, hhmm, weekdays)
 
       _nodes ->
         []
     end)
   catch
     :exit, _ -> {:error, :no_flows}
+  end
+
+  defp schedule_edits(current, hhmm, weekdays) do
+    cleared =
+      for key <- @cleared_schedule_keys,
+          not is_nil(current[key]),
+          into: %{},
+          do: {key, nil}
+
+    same? =
+      cleared == %{} and
+        Schedule.normalize_time(current["timeOfDay"]) == {:ok, hhmm} and
+        Schedule.normalize_weekdays(current["weekdays"]) == {:ok, weekdays}
+
+    if same? do
+      []
+    else
+      config = Map.merge(%{"timeOfDay" => hhmm, "weekdays" => weekdays}, cleared)
+      [{:update, @schedule_node, %{"config" => config}}]
+    end
   end
 
   defp flow_changed(state) do

@@ -33,6 +33,9 @@
 #   apps/server-ex/lib/hal_c2/open_shell/client.ex (write_file/5: a file put in a sandbox in pieces)
 #   apps/server-ex/lib/hal_c2/mcp.ex (a plugin's thread kept to that plugin's tools)
 #   The user's cluster of a Linux MC with Podman and a Mac with no container runtime: the Mac's reviews that need a sandbox go to the Linux MC
+#   plugins/code-review/flows/review.json (the shipped Pull request review flow)
+#   plugins/code-review/mc/review_node.ex (the code-review.review flow node type)
+#   https://github.com/hal-c2/hal-c2/issues/2172 (shipped PR review flow and code-review.review node)
 
 @plugin-code-review
 Feature: Agent code review
@@ -2126,3 +2129,56 @@ Feature: Agent code review
       When the user opens the review of #12 on the "Reviews" page
       Then the review says "Reviewing on laptop, out of reach"
       And it can be reviewed on this machine
+
+  Rule: Pull request reviews can be driven by the flow code-review ships
+
+    The code-review plugin registers the `code-review.review` node type and ships a
+    "Pull request review" flow (`plugin:code-review:review`) that starts turned off.
+    Enabling that flow and pointing its GitHub trigger at a repository drives reviews
+    through Flows, while keeping every trust, fork-approval, sandbox, rate-limit and
+    deduplication rule the plugin enforces. While the shipped flow stays off, existing
+    code review watching runs unchanged.
+
+    @mc
+    Scenario: Code review ships its review flow turned off and registers its review node
+      When flows are running on the MC
+      Then the shipped review flow is turned off and wired to "code-review.review"
+      And the node type "code-review.review" is registered with code review's permissions
+
+    @mc
+    Scenario: Enabling the shipped review flow reviews a trusted pull request
+      Given the shipped review flow is enabled for "acme/api"
+      When GitHub delivers pull request #12 opened on "acme/api" to the flow
+      Then the shipped review flow finishes with review status "running"
+      And a review of #12 starts
+
+    @mc
+    Scenario: The shipped review flow gates an untrusted fork pull request until approved
+      Given the shipped review flow is enabled for "acme/api"
+      When GitHub delivers pull request #12 from the fork of "stranger" opened on "acme/api" to the flow
+      Then the shipped review flow finishes with review status "gated"
+      And #12 is listed as not reviewed, saying "Its commits come from stranger"
+
+    @mc
+    Scenario: The shipped review flow keeps sandboxing on by default
+      Given pull requests are trusted and OpenShell is installed
+      And "code-review" keeps its default of sandboxing every review
+      And the shipped review flow is enabled for "acme/api"
+      When GitHub delivers pull request #12 opened on "acme/api" to the flow
+      Then the shipped review flow finishes with review status "running"
+      And its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario: The shipped review flow ignores a GitHub issue event
+      Given the shipped review flow is enabled for "acme/api"
+      When GitHub delivers issue #99 opened on "acme/api" to the flow
+      Then the shipped review flow finishes with review status "ignored"
+      And no review starts
+
+    @mc
+    Scenario: Existing code review watching works unchanged while the shipped flow is off
+      Given flows are running on the MC
+      And "code-review" watches "acme/api" automatically
+      When the pull request #12 is opened on "acme/api"
+      Then a review of #12 starts
+      And the shipped review flow has not run
