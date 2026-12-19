@@ -141,7 +141,7 @@ Feature: Planner
       When the user is on the view "Timeline"
       Then the chart reaches back to the baseline of "Launch"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A task names a project the MC no longer offers
       Given the plan has "API" in the project "gone"
       When the user opens the task "API"
@@ -594,13 +594,13 @@ Feature: Planner
         | the user opens the thread of a run of "Reschedule" |
         | the work on "API" is discarded                     |
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings edit each action's prompt and reset it
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and resets "Give feedback"
       Then the prompt of "Reschedule" is saved as changed and "Give feedback" as the plugin's
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Saving an action's label keeps the prompt the canvas changed since the settings were read
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
@@ -636,25 +636,25 @@ Feature: Planner
       When the user saves a change to the prompt of "Reschedule", then undoes it before a read-back that fails
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings name a model and project the MC no longer offers
       Given "planner" runs its actions on the model "claude-retired" in the project "gone"
       When the user opens the planner's settings
       Then the planner's model reads "claude-retired" and its default project "gone"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings take no count the MC refuses
       Given the user opens the planner's settings
       When the user types "0" as the actions at once and as the minutes between looks at GitHub
       Then neither setting is changed
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings do not save while a count reads what it cannot be
       Given the user opens the planner's settings
       When the user changes the prompt of "Reschedule", clears the actions at once and saves
       Then nothing is saved, and the settings say "Actions at once must be a whole number of at least 1."
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: Starting work is always on one task
       When the user opens the planner's settings
       Then "Start work" can only be on a task, while "Reschedule" can be on a task or the plan
