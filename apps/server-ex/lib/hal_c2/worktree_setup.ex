@@ -673,6 +673,16 @@ defmodule HalC2.WorktreeSetup do
           strategy["baseRef"]
       end
 
+    # A saved base that no longer resolves gives way, and the setup shows what it used.
+    start_ref =
+      with true <- strategy["fallbackBase"] == true,
+           used when used != start_ref <- usable_base(root, start_ref, strategy) do
+        set.(&Map.put(&1, "baseRef", used))
+        used
+      else
+        _ -> start_ref
+      end
+
     status.("checkout", "running", %{})
 
     # A client may name the worktree's temporary branch itself (the terminal client
@@ -806,6 +816,62 @@ defmodule HalC2.WorktreeSetup do
   end
 
   defp origin?(root), do: match?({:ok, _}, HalC2.Git.ok(root, ~w(remote get-url origin)))
+
+  @doc """
+  The commit a new worktree starts from when its base was saved earlier (a scheduled
+  task's, `"fallbackBase"` in its strategy; upstream #31747): `ref` while it names a
+  commit, else the default branch of the remote the base was on (or the primary
+  remote), fetched first when the strategy starts from origin, else the checkout's
+  commit. With none of them, `ref`, for git to report. A base someone asks for now is
+  never replaced: the launch refuses it or git fails on it.
+  """
+  def usable_base(root, ref, strategy) do
+    commit = fn ref ->
+      case HalC2.Git.ok(root, [
+             "rev-parse",
+             "--verify",
+             "--quiet",
+             "--end-of-options",
+             ref <> "^{commit}"
+           ]) do
+        {:ok, sha} -> String.trim(sha)
+        _ -> nil
+      end
+    end
+
+    cond do
+      is_binary(ref) and commit.(ref) -> ref
+      default = remote_default(root, strategy) -> default
+      sha = commit.("HEAD") -> sha
+      true -> ref
+    end
+  end
+
+  # `<remote>/<branch>` for the branch the remote's HEAD names, when it names a commit.
+  # `rev-parse`, not `symbolic-ref`: a HEAD left on a branch the remote deleted fails.
+  defp remote_default(root, strategy) do
+    remote =
+      case fetch_source(root, strategy["baseRef"]) do
+        {remote, _} -> remote
+        _ -> HalC2.Git.primary_remote(root)
+      end
+
+    head = "refs/remotes/#{remote}/HEAD"
+
+    with true <- is_binary(remote),
+         {:ok, out} <-
+           HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", "--symbolic-full-name", head]),
+         "refs/remotes/" <> name = full <- String.trim(out),
+         [^remote, branch] when branch != "HEAD" <- String.split(name, "/", parts: 2) do
+      if strategy["startFromOrigin"] == true,
+        do: HalC2.Git.ok(root, ["fetch", "--", remote, branch])
+
+      if match?({:ok, _}, HalC2.Git.ok(root, ["rev-parse", "--verify", "--quiet", full])),
+        do: name
+    else
+      _ -> nil
+    end
+  end
 
   # The remote and branch `base` tracks, a remote-tracking ref (`origin/main`), else
   # origin's branch of its name; nil without any of those.
