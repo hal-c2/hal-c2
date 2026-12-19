@@ -12,7 +12,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
-  alias HalC2.Test.{CloneGate, Mc}
+  alias HalC2.Test.{CallTrace, CloneGate, Mc}
   alias HalC2.Test.Mc.{Host, World}
 
   @fake_cli Path.expand("../../support/fake_gh.py", __DIR__)
@@ -686,6 +686,69 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  # --- a removal the client does not see through ----------------------------------------
+
+  step "a clone of {string} into {string} failed", %{args: [repository, dest]} = context do
+    # `~` is the scenario's home, `/home/sam`.
+    Host.home(context)
+    dest = String.replace_prefix(dest, "~", "/home/sam")
+    failed_clone(context, repository, "Repository not found.", dest)
+  end
+
+  # The removal is seen reaching the MC's projects (a trace of the request's own
+  # process) before the socket goes, so the MC has it and the client never reads
+  # its answer.
+  step "the client disconnects while the user removes the project", context do
+    id = context.clone.id
+    CallTrace.calls({HalC2.Projects, :mutate_for_client, 1}, [[:_]])
+
+    client =
+      Mc.rpc(
+        World.client(context),
+        context.mc.environment,
+        System.unique_integer([:positive]),
+        "projects.mutate",
+        %{"type" => "project.delete", "projectId" => id}
+      )
+
+    assert_receive {:trace, _, :call,
+                    {HalC2.Projects, :mutate_for_client,
+                     [%{"type" => "project.delete", "projectId" => ^id}]}},
+                   5_000
+
+    context |> World.put_client(client) |> World.disconnect()
+  end
+
+  # Once the MC has removed the project (its row, the receipt), as the reconnected
+  # client loads it.
+  step "the user reconnects", context do
+    World.await_row(context.clone.id, &(&1["deletedAt"] != nil))
+    World.put_client(context, Mc.connect(context.mc))
+  end
+
+  step "no notice says the clone failed", context do
+    client = Mc.sub(World.client(context), @clones_sub, clones_shape())
+    {%{"clones" => clones}, client} = Mc.await(client, &(&1["t"] == "projectClones"))
+    refute Enum.any?(clones, &(&1["projectId"] == context.clone.id))
+    World.put_client(context, client)
+  end
+
+  step "{string} can be cloned into {string} again", %{args: [_repository, dest]} = context do
+    # A new project, as a client starts one; `~` as typed, for the MC to expand.
+    {reply, context} =
+      call(context, "projectClone.start", %{
+        "projectId" => "#{context.clone.id}-again",
+        "title" => Path.basename(dest),
+        "createdAt" => World.iso_from_now(0),
+        "remoteUrl" => context.clone.url,
+        "destinationPath" => dest
+      })
+
+    assert {:ok, %{"cwd" => cwd}} = reply
+    assert cwd == context.clone.dest
+    context
+  end
+
   # --- looking up repositories -------------------------------------------------------
 
   step ~r/^the user is signed in to (?<host>Forgejo \/ Gitea|Bitbucket|Azure DevOps) on "[^"]+"$/,
@@ -856,13 +919,13 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
-  defp failed_clone(context, repository, message) do
+  defp failed_clone(context, repository, message, dest \\ nil) do
     port = git_server(context, {:refuse, message})
 
     context
     |> start_clone(
       "git://127.0.0.1:#{port}/#{repository}.git",
-      "/home/sam/#{Path.basename(repository)}"
+      dest || "/home/sam/#{Path.basename(repository)}"
     )
     |> await_clone(&(&1["phase"] == "failed"), 10_000)
   end

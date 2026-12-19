@@ -742,7 +742,7 @@ Feature: Adding projects
       Then the project "shop" is no longer listed
 
     # Upstream #24915: a client that dropped mid-remove left the failed clone's notice and its folder reserved.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Removing a failed clone's project also forgets the clone, even if the client drops
       Given a clone of "acme/shop" into "~/shop" failed
       And the client disconnects while the user removes the project
