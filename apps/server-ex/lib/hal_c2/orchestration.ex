@@ -1210,6 +1210,8 @@ defmodule HalC2.Orchestration do
         if message != nil and runs[queued["id"]]["status"] == "queued" and
              runs[target["id"]]["status"] in @active_statuses do
           at = Entities.now()
+          # What was picked when it was queued (upstream #23240), kept on its run.
+          picked = queued_selection(runs[queued["id"]])
 
           changes =
             Enum.reject(
@@ -1225,8 +1227,7 @@ defmodule HalC2.Orchestration do
                   })
                 ),
                 upsert(state, "message", message["id"], &Map.put(&1, "runId", target["id"])),
-                # What was picked when it was queued (upstream #23240).
-                steered_selection(state, thread_id, queued_selection(queued))
+                steered_selection(state, thread_id, picked)
               ] ++
                 steer_changes(
                   state,
@@ -1243,17 +1244,19 @@ defmodule HalC2.Orchestration do
           # long as its timeout, and the runs behind keep their places meanwhile.
           positions = with_changes(state, changes) |> renumber()
           changes = changes ++ Enum.reject(positions, &is_nil/1)
-          {changes, {:promoted, message, Selection.moved(state, thread_id, changes)}}
+          {changes, {:promoted, message, picked, Selection.moved(state, thread_id, changes)}}
         else
           {[], runs[queued["id"]]["status"]}
         end
       end)
 
     case promoted do
-      {:promoted, message, moved} ->
+      {:promoted, message, picked, moved} ->
         instance = target["providerInstanceId"] || "codex"
+        # The running turn takes the promoted message's pick, as it does a steer's.
+        input = steer_input(Map.merge(message, picked))
 
-        case ask_steer(instance, thread_id, target["id"], steer_input(message)) do
+        case ask_steer(instance, thread_id, target["id"], input) do
           answer when answer in [:ok, :held] ->
             :ok =
               HalC2.Streams.transact(thread_id, :thread, &{written_over(&1, message), :ok})

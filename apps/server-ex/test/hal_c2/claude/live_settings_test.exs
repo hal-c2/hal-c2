@@ -41,4 +41,26 @@ defmodule HalC2.Claude.LiveSettingsTest do
 
     assert LiveSettings.change(running, launch("claude-haiku-4-5", nil)) == :restart
   end
+
+  # Review of hal-c2/hal-c2#2895: a failed change on a session without an effort left it
+  # unsure, and sending the same selection again restarted it, ending its background
+  # work. That restart is the user's to allow; one for the rest of the launch is not.
+  test "a restart for a pick or an unsure launch is told from one for the rest" do
+    running = launch("claude-haiku-4-5", nil)
+    unsure = LiveSettings.unsure(running)
+
+    assert LiveSettings.change(unsure, running) == :restart
+    assert LiveSettings.picked_restart?(unsure, running)
+    assert LiveSettings.picked_restart?(running, launch("claude-haiku-4-5", nil, %{"x" => 1}))
+    refute LiveSettings.picked_restart?(running, running)
+    refute LiveSettings.picked_restart?(unsure, %{running | mcp: "other"})
+
+    # The runtime shows thinking summaries only while thinking is on.
+    thinking = Map.put(running, :thinking_summaries, true)
+
+    off =
+      %{thinking | settings: %{"alwaysThinkingEnabled" => false}, thinking_summaries: false}
+
+    assert LiveSettings.picked_restart?(thinking, off)
+  end
 end

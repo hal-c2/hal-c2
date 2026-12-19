@@ -1,0 +1,166 @@
+defmodule HalC2.ClaudeLiveSelectionTest do
+  # A running Claude session takes a change of model, effort or fast mode live
+  # (`HalC2.Claude.LiveSettings`). Regressions found in review of hal-c2/hal-c2#2895.
+  use ExUnit.Case, async: false
+
+  alias HalC2.StreamState
+  alias HalC2.Test.Mc
+  alias HalC2.Test.Mc.World
+
+  @moduletag :tmp_dir
+  @thread "Build"
+
+  setup %{tmp_dir: dir} do
+    context =
+      %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
+      |> World.create_project("shop")
+      |> then(&World.put_client(&1, World.client(&1)))
+      |> World.fake_providers()
+
+    {:ok, context: context}
+  end
+
+  # A change that failed left the launch unsure, so an effort may be set that only a
+  # new process drops. Sending the same effortless selection again restarted the
+  # session and ended the background work: it is refused instead.
+  test "an unsure session on a model without an effort keeps its background work",
+       %{context: context} do
+    gate = Path.join(context.mc.home, "flags-fail")
+    World.put_os_env("FAKE_CLAUDE_FLAGS_FAIL", gate)
+
+    # Neither model extends one in the manifest, so each runs by its name, without an
+    # effort.
+    context = launch(context, "survey in the background", "claude-haiku-5-5", [])
+    World.await_runs(context, @thread, ["completed"])
+    pid = runtime(context)
+    session = :sys.get_state(pid).session
+    assert :sys.get_state(pid).launch.effort == nil
+    assert background_running?(context)
+
+    File.write!(gate, "")
+    send_on(context, "claude-haiku-6", ["completed", "failed"])
+    assert :sys.get_state(pid).launch[:unsure] == true
+    assert last_error(context) =~ "Claude could not take the change"
+
+    send_on(context, "claude-haiku-5-5", ["completed", "failed", "failed"])
+    assert last_error(context) =~ "Claude may still run with options from a change"
+    assert :sys.get_state(pid).session == session
+    assert Process.alive?(session)
+    assert background_running?(context)
+  end
+
+  # The queued message's pick lives on its run, which the promote never handed the
+  # runtime: the running turn kept its model. Sonnet 5.5 runs with Sonnet 5's options,
+  # at high effort, which the pick keeps (a dropped effort needs a new process).
+  test "a queued message promoted into the running turn switches it to its model",
+       %{context: context} do
+    context = running_on(context, "claude-sonnet-5-5", [])
+    [active] = World.runs(context, @thread)
+    session = :sys.get_state(runtime(context)).session
+
+    World.post_message(context, @thread, "what model are you?", %{
+      "modelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-haiku-5-5",
+        "options" => [%{"id" => "effort", "value" => "high"}]
+      }
+    })
+
+    World.await_runs(context, @thread, ["running", "queued"])
+    [_, queued] = World.runs(context, @thread)
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "queued-message.promote-to-steer",
+               "threadId" => World.thread_id(context, @thread),
+               "queuedRunId" => queued["id"],
+               "targetRunId" => active["id"]
+             })
+
+    World.await_runs(context, @thread, ["completed", "cancelled"])
+    assert "I am claude-haiku-5-5" in World.replies(context, @thread)
+    assert flag_changes(context) == [%{"model" => "claude-haiku-5-5"}]
+    assert :sys.get_state(runtime(context)).session == session
+  end
+
+  # The fake's Claude Code 2.1.0 is older than Opus 4.8 needs (2.1.154): the running
+  # turn is not switched to it, and the next turn says to upgrade.
+  test "a running turn is not switched to a model the CLI is too old for",
+       %{context: context} do
+    context = running_on(context, "claude-sonnet-5", [%{"id" => "effort", "value" => "high"}])
+    pid = runtime(context)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.model-selection.set",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread),
+        "modelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-opus-4-8",
+          "options" => [%{"id" => "effort", "value" => "high"}]
+        }
+      })
+
+    # The runtime is told without waiting: reading its state waits for it.
+    state = :sys.get_state(pid)
+    assert flag_changes(context) == []
+    refute state.turn.launch.model =~ "opus-4-8"
+  end
+
+  defp launch(context, text, model, options) do
+    World.launch_on(context, @thread, "claudeAgent", text, %{
+      "model" => model,
+      "modelSelection" => %{"instanceId" => "claudeAgent", "model" => model, "options" => options}
+    })
+  end
+
+  # The fake's turn calls Bash and the call runs on.
+  defp running_on(context, model, options) do
+    context = launch(context, "leave a tool pending", model, options)
+
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    context
+  end
+
+  defp send_on(context, model, statuses) do
+    selection = %{"instanceId" => "claudeAgent", "model" => model, "options" => []}
+    World.post_message(context, @thread, "and now?", %{"modelSelection" => selection})
+    World.await_runs(context, @thread, statuses)
+  end
+
+  # The fake's background turn ends with a subagent and a command (bash-1) running.
+  defp background_running?(context) do
+    state = World.stream(context, @thread)
+
+    match?([%{"status" => "running"}], StreamState.list(state, "subagent")) and
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["nativeItemRef"]["nativeId"] == "bash-1" and
+            &1["status"] == "running")
+      )
+  end
+
+  defp last_error(context) do
+    [session] = StreamState.list(World.stream(context, @thread), "provider-session")
+    session["lastError"] || ""
+  end
+
+  defp flag_changes(context) do
+    for %{"in" => %{"type" => "control_request", "request" => request}} <-
+          World.provider_log(context, "claude"),
+        request["subtype"] == "apply_flag_settings",
+        do: request["settings"]
+  end
+
+  defp runtime(context) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    pid
+  end
+end

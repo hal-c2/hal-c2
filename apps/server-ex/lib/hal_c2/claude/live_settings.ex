@@ -61,6 +61,16 @@ defmodule HalC2.Claude.LiveSettings do
     |> Map.put(:settings, settings)
   end
 
+  @doc """
+  Whether `change/2` restarts the session for what the user picks (model, effort,
+  options) or for a launch left unsure, rather than for the rest of the launch (MCP
+  servers, trust, launch arguments), which needs a new process whatever is picked.
+  A session running background work refuses these, since a new process ends it.
+  """
+  @spec picked_restart?(launch, launch) :: boolean
+  def picked_restart?(running, wanted),
+    do: change(running, wanted) == :restart and rest(running) == rest(wanted)
+
   @doc "`running`, marked as a launch a change may have half reached."
   @spec unsure(launch) :: launch
   def unsure(running), do: Map.put(running, :unsure, true)
@@ -73,6 +83,10 @@ defmodule HalC2.Claude.LiveSettings do
     |> Map.drop(@live)
     |> Map.update!(:settings, &Map.drop(&1, @live_settings))
   end
+
+  # What the user does not pick: the launch without its live fields and settings,
+  # and without the thinking summaries the runtime derives from the thinking setting.
+  defp rest(launch), do: launch |> fixed() |> Map.drop([:settings, :thinking_summaries])
 
   defp flags(running, wanted) do
     unsure = Map.get(running, :unsure, false)

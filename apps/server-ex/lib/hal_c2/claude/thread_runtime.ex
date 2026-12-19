@@ -1980,15 +1980,22 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # A new process would end the background work Claude runs, so a turn on another model
   # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
-  # waits until the user stops that work. Only what the user picks counts: a turn that
-  # needs a new process for anything else still gets one.
+  # waits until the user stops that work, and so does one on the same selection after a
+  # change Claude may have half taken: only a new process sets the session sure again.
+  # A turn that needs a new process for the rest of the launch still gets one.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
-    if picked.(state.launch) != picked.(turn.launch) and background?(state) and
-         LiveSettings.change(state.launch, turn.launch) == :restart,
-       do:
-         "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+    cond do
+      not background?(state) or not LiveSettings.picked_restart?(state.launch, turn.launch) ->
+        nil
+
+      picked.(state.launch) != picked.(turn.launch) ->
+        "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+
+      true ->
+        "Claude may still run with options from a change it could not confirm, and only a new session, which would end the background work it is running, can set them. Stop that work first."
+    end
   end
 
   defp background_change(_state, _turn), do: nil
@@ -2056,8 +2063,8 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The running turn's session takes the selection's model, effort and fast mode live
   # (`retune/2`), and the turn goes on with them. A selection on another provider, one
-  # whose launch cannot be read, or one that needs a new session is left to the next
-  # turn, which starts with it.
+  # whose launch cannot be read, one on a model the CLI is too old for, or one that
+  # needs a new session is left to the next turn, which starts with it or says why not.
   defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
        when is_binary(model) do
     instance = Entities.instance(turn.ids)
@@ -2081,6 +2088,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         )
 
       with nil <- picked[:launch_error],
+           nil <- too_old(%{turn | model: model}, instance),
            {:ok, state} <- retune(state, wanted) do
         %{state | turn: %{state.turn | launch: wanted}}
       else

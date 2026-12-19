@@ -4980,7 +4980,9 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  # Upstream #34564. Neither model is in the manifest, so each runs by its name.
+  # Upstream #34564. Neither model is in the manifest. Sonnet 5.5 runs with Sonnet 5's
+  # options (`HalC2.Claude.Provider.launch/3`), at its high effort; Haiku 5.5 extends no
+  # manifest model, so the steer names the effort it keeps: dropping it needs a new process.
   step "a Claude turn is running on Claude Sonnet 5.5", context do
     running_on(context, "claude-sonnet-5-5", [])
   end
@@ -4991,7 +4993,7 @@ defmodule HalC2.Steps.Providers.Claude do
       "modelSelection" => %{
         "instanceId" => "claudeAgent",
         "model" => "claude-haiku-5-5",
-        "options" => []
+        "options" => [%{"id" => "effort", "value" => "high"}]
       },
       "dispatchMode" => %{"type" => "steer_active", "targetRunId" => context.active_run}
     })
