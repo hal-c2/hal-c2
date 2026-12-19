@@ -80,7 +80,9 @@ defmodule HalC2.AgentSandbox.MicroVM do
         virtiofsd: paths["virtiofsd"],
         kernel: paths["vmlinux"],
         rootfs: paths["initramfs.cpio.gz"],
-        argv: argv,
+        # The guest's own start check (`HalC2.Subprocess.Priority.checked/1`): outside,
+        # the nice prelude sees only the launcher.
+        argv: HalC2.Subprocess.Priority.checked(argv),
         env: Map.new(env),
         cwd: spec.workspace,
         uid: uid,

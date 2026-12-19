@@ -2103,7 +2103,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     ]
 
     with {:ok, opts} <- in_sandbox(opts, turn, state),
-         :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
+         :ok <- startable(claude(turn), opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent =
         if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
@@ -2251,13 +2251,15 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The `claude` the turn's instance runs: its binary path in settings, else the one on PATH.
   # Session variables of a Claude session the MC was started from do not reach it.
-  defp command(turn) do
-    instance = Entities.instance(turn.ids)
+  defp command(turn),
+    do: HalC2.Claude.Provider.scrubbed_command(claude(turn), Entities.instance(turn.ids))
 
-    instance
+  # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
+  defp claude(turn) do
+    turn.ids
+    |> Entities.instance()
     |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
     |> HalC2.Claude.Provider.resolve_command()
-    |> HalC2.Claude.Provider.scrubbed_command(instance)
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.

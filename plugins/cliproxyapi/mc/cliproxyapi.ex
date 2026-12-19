@@ -217,6 +217,7 @@ defmodule HalC2Plugins.CliProxyApi do
       latest_at: nil,
       accounts: [],
       sign_in: nil,
+      callback: nil,
       oauth_providers: [],
       keys: [],
       requests: [],
@@ -245,7 +246,11 @@ defmodule HalC2Plugins.CliProxyApi do
     conn_changed = conn(changed) != conn(state)
     state = if conn_changed, do: snapshot_config(state), else: state
     next = %{state | settings: settings, blocked: nil, failure: nil, repicked: false}
-    next = if conn_changed, do: %{next | sign_in: nil, answering: false}, else: next
+
+    next =
+      if conn_changed,
+        do: %{stop_callback(next) | sign_in: nil, answering: false},
+        else: next
 
     # A cursor and its lines are the proxy's at that address; another address starts
     # its log over, where an unrelated edit leaves them alone.
@@ -268,6 +273,8 @@ defmodule HalC2Plugins.CliProxyApi do
 
   @impl GenServer
   def terminate(_reason, state) do
+    stop_callback(state)
+
     if mode(state) == "run" do
       try do
         snapshot_config(state)
@@ -319,6 +326,57 @@ defmodule HalC2Plugins.CliProxyApi do
       {:noreply,
        publish(%{state | download: nil, failure: "The download stopped: #{inspect(reason)}."})}
 
+  def handle_info(
+        {:hal_c2_oauth_callback, ref, url},
+        %{callback: ref, sign_in: %{"status" => "wait"}} = state
+      )
+      when is_binary(url) do
+    state = clear_callback_listening(%{state | callback: nil})
+
+    case complete_sign_in(url, state) do
+      {:ok, state} ->
+        reply_callback(ref, callback_reply(state.sign_in, url))
+        {:noreply, publish(clear_callback_listening(state))}
+
+      {:error, message, state} ->
+        reply_callback(ref, {:error, message})
+        {:noreply, publish(clear_callback_listening(state))}
+    end
+  end
+
+  def handle_info({:hal_c2_oauth_callback, ref, _url}, state) do
+    reply_callback(ref, {:error, "This sign-in is no longer active."})
+    {:noreply, state}
+  end
+
+  def handle_info({:hal_c2_oauth_callback_closed, ref, _reason}, %{callback: ref} = state) do
+    state = clear_callback_listening(%{state | callback: nil})
+    {:noreply, publish(state)}
+  end
+
+  def handle_info({:hal_c2_oauth_callback_closed, _ref, _reason}, state),
+    do: {:noreply, state}
+
+  def handle_info(
+        {:poll_sign_in, key, left},
+        %{sign_in: %{"status" => "wait", "state" => key}} = state
+      )
+      when left > 0 do
+    state =
+      case usable(state) do
+        {:ok, conn} -> check_sign_in(state, conn)
+        {:error, _, state} -> state
+      end
+
+    if match?(%{"status" => "wait", "state" => ^key}, state.sign_in) and left > 1 do
+      Process.send_after(self(), {:poll_sign_in, key, left - 1}, 750)
+    end
+
+    {:noreply, publish(state)}
+  end
+
+  def handle_info({:poll_sign_in, _key, _left}, state), do: {:noreply, state}
+
   def handle_info(_message, state), do: {:noreply, state}
 
   defp apply_now(state) do
@@ -359,7 +417,9 @@ defmodule HalC2Plugins.CliProxyApi do
          {:ok, body, _} <- api(state, Api.get(conn, "/oauth/auth-url", OAuth.query(input))),
          {:ok, sign_in} <- OAuth.start(provider, body, state.oauth_providers),
          true <- address?(sign_in["url"]) || :not_web do
-      {:ok, sign_in, %{state | sign_in: sign_in}}
+      state = stop_callback(state)
+      {sign_in, callback} = maybe_start_callback(sign_in)
+      {:ok, sign_in, %{state | sign_in: sign_in, callback: callback}}
     else
       :not_web ->
         {:error, "The proxy returned a sign-in address that is not http or https.", state}
@@ -378,18 +438,10 @@ defmodule HalC2Plugins.CliProxyApi do
   defp handle(
          "finishSignIn",
          %{"address" => address},
-         %{sign_in: %{"status" => "wait"} = sign_in} = state
+         %{sign_in: %{"status" => "wait"}} = state
        )
        when is_binary(address) do
-    body = %{
-      "provider" => sign_in["provider"],
-      "redirect_url" => String.trim(address),
-      "state" => sign_in["state"]
-    }
-
-    with {:ok, conn} <- usable(state),
-         {:ok, _, _} <- api(state, Api.post(conn, "/oauth/callback", body)) do
-      state = check_sign_in(state, conn)
+    with {:ok, state} <- complete_sign_in(address, state) do
       {:ok, %{"signIn" => state.sign_in}, state}
     end
   end
@@ -397,13 +449,16 @@ defmodule HalC2Plugins.CliProxyApi do
   defp handle("finishSignIn", _input, state), do: {:error, "No sign-in is waiting.", state}
 
   defp handle("cancelSignIn", _input, %{sign_in: %{"state" => key}} = state) do
+    state = stop_callback(state)
+
     with {:ok, conn} <- usable(state),
          do: api(state, Api.delete(conn, "/oauth/session", state: key))
 
     {:ok, %{}, %{state | sign_in: nil}}
   end
 
-  defp handle("cancelSignIn", _input, state), do: {:ok, %{}, %{state | sign_in: nil}}
+  defp handle("cancelSignIn", _input, state),
+    do: {:ok, %{}, %{stop_callback(state) | sign_in: nil}}
 
   defp handle("removeAccount", %{"name" => name}, state) when is_binary(name) do
     with {:ok, conn} <- usable(state),
@@ -1029,17 +1084,134 @@ defmodule HalC2Plugins.CliProxyApi do
   defp sanitize_quota(quota) when is_binary(quota), do: String.slice(quota, 0, 300)
   defp sanitize_quota(_quota), do: nil
 
+  defp complete_sign_in(address, %{sign_in: %{"status" => "wait"} = sign_in} = state) do
+    body = %{
+      "provider" => sign_in["provider"],
+      "redirect_url" => String.trim(address),
+      "state" => sign_in["state"]
+    }
+
+    with {:ok, conn} <- usable(state),
+         {:ok, _, _} <- api(state, Api.post(conn, "/oauth/callback", body)) do
+      state = state |> stop_callback() |> check_sign_in(conn)
+
+      if match?(%{"status" => "wait"}, state.sign_in) do
+        Process.send_after(self(), {:poll_sign_in, sign_in["state"], 20}, 750)
+      end
+
+      {:ok, state}
+    end
+  end
+
+  defp maybe_start_callback(%{"flow" => "device"} = sign_in), do: {sign_in, nil}
+
+  defp maybe_start_callback(%{"url" => url, "state" => key} = sign_in) do
+    if function_exported?(Host, :oauth_callback, 3) do
+      case Host.oauth_callback(@id, "start", %{"url" => url, "state" => key}) do
+        {:ok, %{ref: ref}} ->
+          {Map.put(sign_in, "callbackListening", true), ref}
+
+        _ ->
+          {Map.put(sign_in, "callbackListening", false), nil}
+      end
+    else
+      {Map.put(sign_in, "callbackListening", false), nil}
+    end
+  end
+
+  defp maybe_start_callback(sign_in), do: {sign_in, nil}
+
+  defp stop_callback(%{callback: ref} = state) when is_reference(ref) do
+    if function_exported?(Host, :oauth_callback, 3) do
+      Host.oauth_callback(@id, "stop", %{"ref" => ref})
+    end
+
+    clear_callback_listening(%{state | callback: nil})
+  end
+
+  defp stop_callback(state), do: clear_callback_listening(state)
+
+  defp reply_callback(ref, result) when is_reference(ref) do
+    if function_exported?(Host, :oauth_callback, 3) do
+      Host.oauth_callback(@id, "reply", %{"ref" => ref, "result" => result})
+    end
+
+    :ok
+  end
+
+  defp reply_callback(_, _), do: :ok
+
+  defp clear_callback_listening(%{sign_in: %{"status" => "wait"} = sign_in} = state),
+    do: %{state | sign_in: Map.put(sign_in, "callbackListening", false)}
+
+  defp clear_callback_listening(state), do: state
+
+  defp callback_reply(sign_in, callback_url) do
+    case {sign_in, callback_url_error(callback_url)} do
+      {nil, _} ->
+        :ok
+
+      {%{"status" => "error", "error" => message}, _}
+      when is_binary(message) and message != "" ->
+        {:error, message}
+
+      {%{"status" => "error"}, _} ->
+        {:error, "The sign-in failed."}
+
+      {_, message} when is_binary(message) ->
+        {:error, message}
+
+      _ ->
+        {:pending,
+         "Callback received. HAL-C2 is confirming sign-in with CLIProxyAPI — return to HAL-C2 to check your accounts."}
+    end
+  end
+
+  defp callback_url_error(url) when is_binary(url) do
+    with %URI{query: query} when is_binary(query) <- URI.parse(url) do
+      params = query |> URI.query_decoder() |> Enum.to_list()
+      error = first_nonempty_param(params, "error")
+      description = first_nonempty_param(params, "error_description")
+
+      cond do
+        is_binary(error) and is_binary(description) -> description
+        is_binary(error) -> error
+        true -> nil
+      end
+    else
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp callback_url_error(_), do: nil
+
+  defp first_nonempty_param(params, key) do
+    Enum.find_value(params, fn
+      {^key, value} when is_binary(value) and value != "" -> value
+      _ -> nil
+    end)
+  end
+
   defp check_sign_in(%{sign_in: %{"status" => "wait", "state" => key}} = state, conn) do
     case Api.get(conn, "/oauth/status", state: key) do
       {:ok, body, _} ->
         case OAuth.update(state.sign_in, body) do
-          {:complete, sign_in} -> accounts(%{state | sign_in: sign_in}, conn)
-          {:error, sign_in} -> %{state | sign_in: sign_in}
-          {:waiting, sign_in} -> %{state | sign_in: sign_in}
+          {:complete, sign_in} ->
+            state |> stop_callback() |> Map.put(:sign_in, sign_in) |> accounts(conn)
+
+          {:error, sign_in} ->
+            state |> stop_callback() |> Map.put(:sign_in, sign_in)
+
+          {:waiting, sign_in} ->
+            %{state | sign_in: sign_in}
         end
 
       {:error, kind, message} when kind in [:http, :missing] ->
-        %{state | sign_in: %{state.sign_in | "status" => "error", "error" => message}}
+        state
+        |> stop_callback()
+        |> Map.put(:sign_in, %{state.sign_in | "status" => "error", "error" => message})
 
       {:error, kind, message} ->
         refused(state, kind, message)

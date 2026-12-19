@@ -34,7 +34,7 @@ API: copy the folder into an MC's `plugins` folder to install it.
   - `proxy.ex` runs `cli-proxy-api` through a Port: restarts it after a backoff
     (but not on a port another program holds), stops it by the OS pid it started
     (and one a dead MC left behind, by its pidfile), never by name.
-  - `release.ex` is the pinned release, 8.0.79: its download for this machine,
+  - `release.ex` is the pinned release, 8.1.29: its download for this machine,
     checked against the release's checksums. A newer release is announced on the
     page, never installed.
   - `instances.ex` defines the 7 provider families' standalone instances and
@@ -106,11 +106,17 @@ add it back from the page. Off or removed, the plugin's instances and ephemeral
 routes leave cleanly; on again, they come back as configured. Instances on other
 MCs of a cluster are not touched: each MC runs its own plugin.
 
-## Signing in from another device
+## Signing in across the cluster or from another device
 
-The proxy's sign-in supports browser OAuth with localhost callback paste (open the
-sign-in URL anywhere, sign in, and paste the localhost redirect URL back into the
-page) as well as device-code sign-in flows where the provider supports them.
+For browser OAuth flows whose `redirect_uri` targets `localhost`, HAL-C2 starts a
+temporary loopback callback listener on every connected MC in the cluster
+(`HalC2.OAuthCallback` via `Host.oauth_callback/3`). Opening the sign-in URL in a
+browser on any machine in the cluster finishes sign-in automatically as soon as
+the provider redirects back to `localhost`, forwarding the callback to the MC
+running the proxy. The manual localhost callback URL field stays available as a
+backup (for signing in from a phone or a machine outside the cluster, or when the
+callback port is held by another program). Device-code sign-in flows are also
+supported where the provider offers them.
 
 ## Topics
 

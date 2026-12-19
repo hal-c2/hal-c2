@@ -778,6 +778,8 @@ Rectangle {
                 color: root.edge
 
                 MouseArea {
+                    Accessible.role: Accessible.Grip
+                    Accessible.name: qsTr("Resize developer tools")
                     anchors.centerIn: parent
                     width: stage.dockRight ? 8 : parent.width
                     height: stage.dockRight ? parent.height : 8

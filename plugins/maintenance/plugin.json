@@ -180,6 +180,22 @@
         "rowMark": "ui/MaintenanceRowMark.ljos",
         "header": "ui/MaintenanceHeader.ljos"
       }
+    ],
+    "flows": [
+      {
+        "id": "maintenance",
+        "name": "Maintenance",
+        "path": "flows/maintenance.json",
+        "description": "Runs scheduled maintenance for due repositories: the schedule trigger into the plugin's run-due step, which keeps per-repository slots, open pull request holds and concurrency. Turn it on to run scheduled maintenance through the flow, or add filters and notifications around it."
+      }
+    ],
+    "nodeTypes": [
+      {
+        "type": "runDue",
+        "label": "Run due maintenance",
+        "description": "Starts scheduled maintenance runs for repositories whose slot is due, respecting per-repository slots, open maintenance pull requests and concurrency.",
+        "permissions": ["projects:read", "pullRequests:read", "threads:create"]
+      }
     ]
   }
 }

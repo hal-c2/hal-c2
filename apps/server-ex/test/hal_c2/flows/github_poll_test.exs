@@ -2292,6 +2292,135 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert heard(flow_id) == []
   end
 
+  # Regression: arm meta keys were split on `:` into three parts, which dropped
+  # shipped plugin flows whose ids contain colons (`plugin:<pluginId>:<flowId>`).
+  test "a shipped plugin flow whose id contains colons arms and hears events",
+       %{github: github} do
+    flow_id = HalC2.Flows.Shipped.id("issue-tracker", "triage")
+    at = HalC2.Orchestration.Entities.now()
+
+    flow = %{
+      "id" => flow_id,
+      "name" => "Triage opened issues",
+      "enabled" => false,
+      "concurrency" => 1,
+      "owner" => nil,
+      "held" => nil,
+      "createdAt" => at,
+      "updatedAt" => at
+    }
+
+    {:ok, _} =
+      Streams.transact(Flows.index(), :flow, fn _ ->
+        {[{"flow", flow_id, HalC2.Patch.diff(nil, flow)}], {:ok, flow}}
+      end)
+
+    trigger_id = trigger(flow_id, %{"events" => ["opened"]})
+
+    {:ok, writer} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "state.write",
+        "position" => %{"x" => 300, "y" => 0}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger_id, "port" => "text"},
+        "to" => %{"nodeId" => writer["id"], "port" => "value"}
+      })
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    :ok = GitHubPoll.poll_now()
+
+    github(github, %{issues: [item(12, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+
+    assert heard(flow_id) == [key(12, "opened")]
+  end
+
+  test "armed_watch_info/0 returns %{} and armed_repositories/0 returns [] when :auto_actions is false" do
+    repo_key = "github.com/#{@repo}"
+    _flow_id = flow(%{"everyMinutes" => 3})
+    assert %{^repo_key => %{every_ms: 180_000}} = GitHubPoll.armed_watch_info()
+    assert repo_key in GitHubPoll.armed_repositories()
+
+    previous = Application.fetch_env(:hal_c2, :auto_actions)
+    Application.put_env(:hal_c2, :auto_actions, false)
+
+    on_exit(fn ->
+      with {:ok, value} <- previous, do: Application.put_env(:hal_c2, :auto_actions, value)
+      if previous == :error, do: Application.delete_env(:hal_c2, :auto_actions)
+    end)
+
+    assert GitHubPoll.armed_watch_info() == %{}
+    assert GitHubPoll.armed_repositories() == []
+  end
+
+  test "armed_watch_info/0 reports the shortest every_ms across local flows watching a repository" do
+    repo_key = "github.com/#{@repo}"
+    _slow = flow(%{"everyMinutes" => 60})
+    assert %{^repo_key => %{every_ms: 3_600_000}} = GitHubPoll.armed_watch_info()
+
+    _fast = flow(%{"everyMinutes" => 2})
+    assert %{^repo_key => %{every_ms: 120_000}} = GitHubPoll.armed_watch_info()
+  end
+
+  test "deliver_peer_events/2 returns an error instead of :ok when wake/0 fails for a flow watching the repo" do
+    repo_key = "github.com/#{@repo}"
+    healthy = flow(%{})
+    failing = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    kill_live(failing)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(failing)]})
+
+    repo = %{"key" => repo_key, "host" => "github.com", "owner" => "acme", "name" => "widgets"}
+
+    event = %{
+      "type" => "github.opened",
+      "kind" => "opened",
+      "repository" => @repo,
+      "number" => 42,
+      "item" => HalC2.Flows.GitHubEvents.item(item(42, [], 60), @repo),
+      "label" => nil,
+      "comment" => nil,
+      "at" => DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
+    }
+
+    assert {:error, message} = GitHubPoll.deliver_peer_events(repo, [event])
+    assert message =~ "could not start"
+    assert heard(healthy) == [key(42, "opened")]
+    assert heard(failing) == []
+  end
+
+  test "reduce_fan_out_results/3 distinguishes unreachable/incompatible peers from reachable failures" do
+    repo_key = "github.com/#{@repo}"
+
+    assert GitHubPoll.reduce_fan_out_results(
+             [:a@host, :b@host, :c@host],
+             [
+               {:ok, :ok},
+               {:error, {:erpc, :noconnection}},
+               {:error, {:exception, :undef, []}}
+             ],
+             repo_key
+           ) == {[:a@host], false}
+
+    for failure <- [
+          {:ok, :rearmed},
+          {:ok, {:error, "flow failed"}},
+          {:error, {:erpc, :timeout}},
+          {:exit, {:exception, :killed}}
+        ] do
+      assert GitHubPoll.reduce_fan_out_results(
+               [:a@host, :b@host],
+               [{:ok, :ok}, failure],
+               repo_key
+             ) == {[:a@host], true}
+    end
+  end
+
   defp point(flow_id, node_id, repo) do
     {:ok, _} =
       Flows.update_node(%{
