@@ -258,8 +258,8 @@ defmodule HalC2.TurnsProofTest do
         "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
       "HalC2.Orchestration.IdleSessions.unmark/1" =>
         "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
-      "HalC2.Orchestration.IdleSessions.take_mark/1" =>
-        "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
+      "HalC2.Orchestration.IdleSessions.marked/1" =>
+        "reads which runtimes to release at the turn's end, or at the next turn's start before it reaches them; it changes no run, and the release is release_marked/1",
       "HalC2.Orchestration.IdleSessions.settle_quiet_tasks/0" =>
         "the periodic check's settling of delegated tasks, public for the delegation property; it ends no run and releases no session, and proof/models/delegation.maude has it as sweep",
       "HalC2.Orchestration.Recovery.leaving/1" =>

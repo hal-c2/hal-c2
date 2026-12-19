@@ -17,7 +17,8 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   It also holds the marks of sessions to stop once their turn ends (`mark/3`): a
   session whose secrets changed while its thread was mid-turn
-  (`HalC2.Orchestration.release_instances/2`). A mark names the thread's runtimes as
+  (`HalC2.Orchestration.release_instances/2`), stopped by the turn's end or by the
+  next turn's start, whichever comes first. A mark names the thread's runtimes as
   they were; it carries no secret.
   """
 
@@ -39,7 +40,7 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   @doc """
   Marks the thread's session, run by `pids`, to stop with `reason` once its turn ends
-  (`take_mark/1`). A thread holds one mark: marking it again replaces it. Returns the
+  (`marked/1`). A thread holds one mark: marking it again replaces it. Returns the
   mark, for `unmark/1`. Nothing is marked while this server is down.
   """
   def mark(thread_id, pids, reason) do
@@ -50,7 +51,7 @@ defmodule HalC2.Orchestration.IdleSessions do
     ArgumentError -> nil
   end
 
-  @doc "Takes back `mark`, unless the thread was marked again since or the mark was taken."
+  @doc "Takes back `mark`, unless the thread was marked again since or the mark was taken back."
   def unmark(nil), do: :ok
 
   def unmark(mark) do
@@ -61,12 +62,14 @@ defmodule HalC2.Orchestration.IdleSessions do
   end
 
   @doc """
-  Takes the thread's mark: `{pids, reason}`, or nil. Those of `pids` still alive run
-  the session the mark was for; none alive means it stopped for some other reason.
+  The thread's mark, for `unmark/1` once its session stopped, or nil. It stays until
+  then, so every turn start and turn end that looks finds it (`mark/3`'s pids still
+  alive run the session it was for; none alive means it stopped for another reason).
+  One ETS lookup: a turn start asks it every time.
   """
-  def take_mark(thread_id) do
-    case :ets.take(@marks, thread_id) do
-      [{_, _, pids, reason}] -> {pids, reason}
+  def marked(thread_id) do
+    case :ets.lookup(@marks, thread_id) do
+      [mark] -> mark
       [] -> nil
     end
   rescue
