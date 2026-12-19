@@ -358,10 +358,10 @@ defmodule HalC2.PullRequests.Hosts do
       "success" ->
         "passing"
 
-      s when s in ["failed", "canceled"] ->
+      s when s in ["failed", "canceled", "canceling"] ->
         "failing"
 
-      s when s in ["running", "pending", "created", "preparing", "waiting_for_resource"] ->
+      s when s in ~w(running pending created preparing waiting_for_resource scheduled) ->
         "pending"
 
       _ ->

@@ -872,6 +872,356 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     end
   end
 
+  # --- checks (GitLab) -------------------------------------------------------------------------
+
+  # `context.gitlab_ci` is the merge request's head pipeline as the fake `glab` answers for
+  # it: its `status`, its `stages` as GitLab's GraphQL lists them (`:unreadable` where
+  # GitLab does not answer for them) and its trigger jobs as the REST API lists them
+  # (`bridges`); nil for a merge request that never ran one. `answer_ci/1` writes it out.
+
+  step "a GitLab merge request's pipeline has the stage {string} with the jobs {string} and {string}",
+       %{args: [stage, first, second]} = context do
+    pipeline(context, "success", [
+      ci_stage(stage, [ci_job(first, "SUCCESS", 1), ci_job(second, "SUCCESS", 2)])
+    ])
+  end
+
+  step "{string} failed", %{args: [name]} = context do
+    stages =
+      for stage <- context.gitlab_ci.stages do
+        jobs =
+          for job <- stage["jobs"]["nodes"],
+              do: if(job["name"] == name, do: %{job | "status" => "FAILED"}, else: job)
+
+        put_in(stage, ["jobs", "nodes"], jobs)
+      end
+
+    context |> put_in([:gitlab_ci, :stages], stages) |> answer_ci()
+  end
+
+  step "{string} is listed as a failure linking to its log", %{args: [name]} = context do
+    assert %{"status" => "failure", "url" => "https://gitlab.com/acme/shop/-/jobs/1"} =
+             Enum.find(context.checks, &(&1["name"] == name))
+
+    context
+  end
+
+  step "{string} is listed beside it", %{args: [name]} = context do
+    assert [_, %{"name" => ^name, "status" => "success"}] = context.checks
+    context
+  end
+
+  step ~r/^a GitLab merge request's pipeline has a job that (?<job>.+)$/,
+       %{args: [job]} = context do
+    jobs =
+      case job do
+        "is allowed to fail and failed" ->
+          [ci_job("unit", "FAILED", 1, %{"allowFailure" => true})]
+
+        "failed, then passed when retried" ->
+          [ci_job("unit", "FAILED", 1, %{"retried" => true}), ci_job("unit", "SUCCESS", 2)]
+
+        "waits to be run by hand" ->
+          [ci_job("unit", "MANUAL", 1)]
+      end
+
+    context |> pipeline("success", [ci_stage("test", jobs)]) |> Map.put(:ci_check, "test / unit")
+  end
+
+  step "the job is neutral", context do
+    assert [%{"name" => name, "status" => "neutral"}] = context.checks
+    assert name == context.ci_check
+    context
+  end
+
+  step "the job is listed once, as a success", context do
+    assert [%{"name" => name, "status" => "success", "url" => url}] = context.checks
+    assert name == context.ci_check
+    assert url == "https://gitlab.com/acme/shop/-/jobs/2"
+    context
+  end
+
+  step "a GitLab merge request's pipeline where a stage has more than 100 jobs", context do
+    jobs = for n <- 1..100, do: ci_job("shard #{n}", "SUCCESS", n)
+
+    # GitLab says there are more after these hundred, and one of those failed.
+    test =
+      ci_stage("test", jobs, "failed")
+      |> put_in(["jobs", "pageInfo", "hasNextPage"], true)
+      |> Map.put("detailedStatus", %{
+        "label" => "failed",
+        "detailsPath" => "/acme/shop/-/pipelines/31#test"
+      })
+
+    pipeline(context, "failed", [ci_stage("build", [ci_job("compile", "SUCCESS", 200)]), test])
+  end
+
+  step "a GitLab merge request's pipeline where its stages cannot be read", context do
+    pipeline(context, "failed", :unreadable)
+  end
+
+  step "that stage is one check with GitLab's stage state", context do
+    assert [
+             %{"name" => "build / compile", "status" => "success"},
+             %{
+               "name" => "test",
+               "status" => "failure",
+               "description" => "failed",
+               "url" => "https://gitlab.com/acme/shop/-/pipelines/31#test"
+             }
+           ] = context.checks
+
+    context
+  end
+
+  step "the pipeline is one check named {string}", %{args: [name]} = context do
+    assert [%{"name" => ^name, "status" => "failure", "url" => url}] = context.checks
+    assert url == "https://gitlab.com/acme/shop/-/pipelines/31"
+    context
+  end
+
+  step "a GitLab merge request's pipeline has the trigger job {string} whose child pipeline failed",
+       %{args: [label]} = context do
+    [stage, job] = String.split(label, " / ")
+
+    trigger =
+      job
+      |> ci_job("SUCCESS", 3)
+      |> Map.merge(%{
+        "webPath" => nil,
+        "downstreamPipeline" => %{"status" => "FAILED", "path" => "/acme/child/-/pipelines/32"}
+      })
+
+    # The REST API lists the same trigger job, which must not be listed a second time.
+    context
+    |> pipeline("success", [
+      ci_stage("test", [ci_job("unit", "SUCCESS", 1)]),
+      ci_stage(stage, [trigger])
+    ])
+    |> put_in([:gitlab_ci, :bridges], [bridge(job, false, "failed")])
+    |> answer_ci()
+  end
+
+  step "{string} is listed once, as a failure", %{args: [name]} = context do
+    assert [%{"status" => "failure", "url" => url}] =
+             Enum.filter(context.checks, &(&1["name"] == name))
+
+    assert url == "https://gitlab.com/acme/child/-/pipelines/32"
+    child = name |> String.split(" / ") |> List.last()
+    refute Enum.any?(context.checks, &(&1["name"] == child))
+    context
+  end
+
+  # A GitLab whose stages the environment cannot read keeps the pipeline as one check, and
+  # lists each trigger job beside it by its child pipeline.
+  step "the pipeline of a GitLab merge request has a trigger job {string} that started a child pipeline",
+       %{args: [name]} = context do
+    context
+    |> pipeline("success", :unreadable)
+    |> put_in([:gitlab_ci, :bridges], [bridge(name, false, "running")])
+    |> answer_ci()
+  end
+
+  step "the pipeline of a GitLab merge request has a trigger job without a name that started a child pipeline",
+       context do
+    context
+    |> pipeline("success", :unreadable)
+    |> put_in([:gitlab_ci, :bridges], [
+      bridge(nil, false, "failed"),
+      bridge("  ", false, "failed")
+    ])
+    |> answer_ci()
+  end
+
+  step "{string} is the only check listed", %{args: [name]} = context do
+    assert [%{"name" => ^name}] = context.checks
+    context
+  end
+
+  step ~r/^the child pipeline failed, and the trigger job (?<allowed>is not|is allowed) to fail$/,
+       %{args: [allowed]} = context do
+    [%{"name" => name}] = context.gitlab_ci.bridges
+
+    context
+    |> put_in([:gitlab_ci, :bridges], [bridge(name, allowed == "is allowed", "failed")])
+    |> answer_ci()
+  end
+
+  step ~r/^"(?<name>[^"]+)" is listed beside "(?<beside>[^"]+)" as (?<result>a failure|neutral), linking to the child pipeline$/,
+       %{args: [name, beside, result]} = context do
+    status = if result == "a failure", do: "failure", else: "neutral"
+
+    assert [
+             %{"name" => ^beside, "status" => "success"},
+             %{"name" => ^name, "status" => ^status, "url" => url}
+           ] = context.checks
+
+    assert url == "https://gitlab.com/acme/child/-/pipelines/32"
+    context
+  end
+
+  # A pipeline whose stages GitLab lists none of is read by its own state.
+  step "the pipeline of a GitLab merge request is {string}", %{args: [state]} = context do
+    pipeline(context, state, [])
+  end
+
+  step "the pipeline of a GitLab merge request is waiting for someone to start a manual job",
+       context do
+    pipeline(context, "manual", [
+      ci_stage("test", [ci_job("unit", "SUCCESS", 1)], "success"),
+      ci_stage("deploy", [ci_job("release", "MANUAL", 2)], "manual")
+    ])
+  end
+
+  # Every check the pipeline is read as: the one "Pipeline" check, or each of its jobs
+  # that has not finished as it would.
+  step ~r/^the pipeline is reported as (?<result>[a-z]+)$/, %{args: [result]} = context do
+    case context.gitlab_ci.stages do
+      [] ->
+        assert [%{"name" => "Pipeline", "status" => ^result}] = context.checks
+
+      _ ->
+        assert Enum.any?(context.checks, &(&1["status"] == result))
+        refute Enum.any?(context.checks, &(&1["status"] in ~w(failure pending cancelled)))
+    end
+
+    context
+  end
+
+  step "a GitLab merge request that never ran a pipeline", context do
+    context |> gitlab_merge_request(5) |> Map.put(:gitlab_ci, nil) |> answer_ci()
+  end
+
+  step "no check is listed", context do
+    assert context.checks == []
+    context
+  end
+
+  step "the checks are not reported as failing or passing", context do
+    gl = context.gitlab
+
+    row = %{
+      "iid" => gl.number,
+      "title" => "Cart totals",
+      "web_url" => "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+      "source_branch" => "feature/cart",
+      "target_branch" => "main",
+      "state" => "opened",
+      "author" => %{"username" => "tanuki"},
+      "created_at" => "2026-12-01T00:00:00Z",
+      "updated_at" => "2026-12-02T00:00:00Z",
+      "head_pipeline" => nil
+    }
+
+    context =
+      World.cli_rules(context, [
+        %{"cmd" => "glab", "args" => ["api projects/", "/merge_requests?"], "stdout" => [row]}
+      ])
+
+    {reply, context} =
+      World.call(context, "pullRequests.list", %{"projectId" => gl.ref["projectId"]})
+
+    assert {:ok, %{"entries" => [entry]}} = reply
+    assert entry["checksState"] == nil
+    assert {:ok, %{"state" => "open"}} = context.reply
+    context
+  end
+
+  defp pipeline(context, status, stages) do
+    context
+    |> gitlab_merge_request(5)
+    |> Map.put(:gitlab_ci, %{status: status, stages: stages, bridges: []})
+    |> answer_ci()
+  end
+
+  defp ci_stage(name, jobs, status \\ nil) do
+    %{
+      "name" => name,
+      "status" => status || "success",
+      "detailedStatus" => %{"label" => status || "passed", "detailsPath" => nil},
+      "jobs" => %{"nodes" => jobs, "pageInfo" => %{"hasNextPage" => false}}
+    }
+  end
+
+  defp ci_job(name, status, id, fields \\ %{}) do
+    Map.merge(
+      %{
+        "name" => name,
+        "status" => status,
+        "allowFailure" => false,
+        "retried" => false,
+        "webPath" => "/acme/shop/-/jobs/#{id}",
+        "detailedStatus" => %{"label" => String.downcase(status)},
+        "downstreamPipeline" => nil
+      },
+      fields
+    )
+  end
+
+  defp bridge(name, allow_failure, child) do
+    %{
+      "name" => name,
+      "status" => "success",
+      "allow_failure" => allow_failure,
+      "downstream_pipeline" => %{
+        "status" => child,
+        "web_url" => "https://gitlab.com/acme/child/-/pipelines/32"
+      }
+    }
+  end
+
+  # The merge request names its pipeline (in project 12, a fork's: not the target's),
+  # whose stages GraphQL reads and whose trigger jobs the REST API lists.
+  defp answer_ci(%{gitlab: gl, gitlab_ci: ci} = context) do
+    pipeline =
+      ci &&
+        %{
+          "id" => 31,
+          "project_id" => 12,
+          "status" => ci.status,
+          "source" => "merge_request_event",
+          "web_url" => "https://gitlab.com/acme/shop/-/pipelines/31"
+        }
+
+    stages =
+      case ci do
+        %{stages: :unreadable} ->
+          %{"data" => nil, "errors" => [%{"message" => "Field 'stages' doesn't exist"}]}
+
+        %{stages: stages} ->
+          head = %{
+            "path" => "/acme/shop/-/pipelines/31",
+            "stages" => %{"nodes" => stages, "pageInfo" => %{"hasNextPage" => false}}
+          }
+
+          %{"data" => %{"project" => %{"mergeRequest" => %{"headPipeline" => head}}}}
+
+        nil ->
+          %{"data" => %{"project" => %{"mergeRequest" => %{"headPipeline" => nil}}}}
+      end
+
+    World.cli_rules(context, [
+      %{
+        "cmd" => "glab",
+        "args" => ["api projects/", "/merge_requests/#{gl.number}"],
+        "stdout" => %{
+          "iid" => gl.number,
+          "state" => "opened",
+          "web_url" =>
+            "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+          "diff_refs" => %{"head_sha" => "head-#{gl.head}"},
+          "head_pipeline" => pipeline
+        }
+      },
+      %{"cmd" => "glab", "args" => ["api graphql", "headPipeline"], "stdout" => stages},
+      %{
+        "cmd" => "glab",
+        "args" => ["/pipelines/31/bridges"],
+        "stdout" => (ci && ci.bridges) || []
+      }
+    ])
+  end
+
   # --- code ----------------------------------------------------------------------------------
 
   step "pull request {int} changes {int} files", %{args: [number, count]} = context do
