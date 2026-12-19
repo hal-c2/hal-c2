@@ -12,6 +12,7 @@ import { command, pick } from "./slice-repository.steps.ts";
 
 interface Item {
   id: string;
+  projectId?: string | null;
   title: string;
   kind: "task" | "milestone";
   status: string;
@@ -73,6 +74,12 @@ interface Planner {
   /** The actions as the plugin ships them (`flows/actions.json`). */
   actions: Action[];
   runs: Run[];
+  /** The actions as the settings read them, by id, with the prompts the canvas holds. */
+  stored: Record<string, Record<string, any>>;
+  /** What the plugin ships, which an action is reset to. */
+  shipped: Record<string, Record<string, any>>;
+  /** The plugin's other settings as saved. */
+  config: Record<string, unknown>;
   /** The calls the page made, as `method` and its input. */
   calls: Array<{ method: string; input: any; environment: string }>;
   publish: () => void;
@@ -153,6 +160,9 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
     items: [],
     actions: structuredClone(ACTIONS),
     runs: [],
+    stored: {},
+    shipped: {},
+    config: { model: "", defaultProject: "", concurrency: 2, pollMinutes: 10 },
     calls: [],
     // The views a new plan starts with (`Plan.default_views/0`).
     views: [
@@ -172,7 +182,19 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
     },
   };
   ctx.planner = state;
+  for (const action of ACTIONS) {
+    state.shipped[action.id] = { ...action, prompt: `The plugin's prompt for ${action.label}.` };
+    state.stored[action.id] = structuredClone(state.shipped[action.id]!);
+  }
   state.publish();
+  mc(ctx).on(
+    "plugins.saveSettings",
+    (payload: { id: string; settings: Record<string, unknown> }) => {
+      state.calls.push({ method: "saveSettings", input: payload.settings, environment: "" });
+      Object.assign(state.config, payload.settings);
+      return {};
+    },
+  );
   mc(ctx).pluginsOf = () => [{ id: "planner", enabled: true, status: "running" }];
   mc(ctx).on("plugins.call", (payload: { id: string; method: string; input: any }) => {
     expect(payload.id).toBe("planner");
@@ -216,6 +238,25 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
         state.runs.unshift(run);
         state.publish();
         return { run: structuredClone(run) };
+      }
+      case "settings":
+        return {
+          settings: structuredClone(state.config),
+          actions: structuredClone(state.stored),
+          defaultActions: structuredClone(state.shipped),
+          providers: [],
+          projects: [{ id: "api", title: "api", repository: "acme/api" }],
+          repositories: [],
+          slackChannels: [],
+          slackConnected: false,
+        };
+      case "saveActions": {
+        for (const id of input.reset) state.stored[id] = structuredClone(state.shipped[id]!);
+        for (const [id, changes] of Object.entries<any>(input.actions)) {
+          if (changes === null) delete state.stored[id];
+          else state.stored[id] = { ...state.stored[id], ...changes };
+        }
+        return {};
       }
       case "apply":
       case "discard": {
@@ -268,7 +309,12 @@ const taskRows = (ctx: World) =>
     .map((row) => row.text.trim());
 
 async function choose(ctx: World, label: string) {
-  await walkTo(ctx, isLabelled(label), `row "${label}"`);
+  // A label as wide as its column has one space before its value, not two.
+  await walkTo(
+    ctx,
+    (row) => isLabelled(label)(row) || row.text.trim().startsWith(`${label} `),
+    `row "${label}"`,
+  );
   await pressKey(ctx, "Enter");
   await settle(ctx);
 }
@@ -674,4 +720,171 @@ step("its change names {string}", async (ctx: PlannerWorld, title: string) => {
   await settle(ctx);
   expect(sectionState(ctx).title).toBe("Run · Validate progress");
   expect(pageText(ctx)).toContain(`${title}: due 2026-10-30 → 2026-11-06`);
+});
+
+// --- the settings (planning/planner.feature, "The settings ...") ---
+
+/** The settings of "planner" when a plan is seeded: its page's Settings…, not the plugins page. */
+export function plannerSettingsOpener(ctx: PlannerWorld, id: string) {
+  return ctx.planner && id === "planner" ? () => openSettings(ctx) : undefined;
+}
+
+async function openSettings(ctx: PlannerWorld) {
+  await openPlanner(ctx);
+  await choose(ctx, "Settings…");
+  expect(sectionState(ctx).title).toBe("Planner settings");
+}
+step("the user opens the planner's settings", (ctx: PlannerWorld) => openSettings(ctx));
+
+/** One action's page of the settings, opened from the list and left again by `edit`. */
+async function inAction(ctx: PlannerWorld, label: string, edit: () => Promise<void>) {
+  await choose(ctx, label);
+  expect(sectionState(ctx).title).toBe(`Action · ${label}`);
+  await edit();
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  expect(sectionState(ctx).title).toBe("Planner settings");
+}
+const setPrompt = (ctx: PlannerWorld, label: string, text: string) =>
+  inAction(ctx, label, async () => {
+    await choose(ctx, "Prompt");
+    await fillField(ctx, text);
+  });
+
+const SAVED = (ctx: PlannerWorld) => callsTo(ctx, "saveActions").map((call) => call.input);
+
+step(
+  "the user changes the prompt of {string} and resets {string}",
+  async (ctx: PlannerWorld, changed: string, reset: string) => {
+    await setPrompt(ctx, changed, "Move everything a week.");
+    await inAction(ctx, reset, async () => {
+      await choose(ctx, "Prompt");
+      await fillField(ctx, "Something else.");
+      await choose(ctx, "Reset to the plugin's");
+    });
+  },
+);
+
+step(
+  "the prompt of {string} is saved as changed and {string} as the plugin's",
+  async (ctx: PlannerWorld, changed: string, reset: string) => {
+    await choose(ctx, "Save settings");
+    const id = (label: string) => planner(ctx).actions.find((each) => each.label === label)!.id;
+    expect(SAVED(ctx)).toEqual([
+      {
+        actions: {
+          [id(changed)]: { prompt: "Move everything a week." },
+          [id(reset)]: { ...planner(ctx).shipped[id(reset)], builtin: true, overrides: [] },
+        },
+        reset: [id(reset)],
+      },
+    ]);
+  },
+);
+
+step(
+  "the canvas changes the prompt of {string}, then the user changes its label in the settings and saves",
+  async (ctx: PlannerWorld, label: string) => {
+    const id = planner(ctx).actions.find((each) => each.label === label)!.id;
+    planner(ctx).stored[id]!.prompt = "The canvas's prompt.";
+    await inAction(ctx, label, async () => {
+      await choose(ctx, "Label");
+      await fillField(ctx, "Move it");
+    });
+    await choose(ctx, "Save settings");
+  },
+);
+
+step(
+  "{string} is labelled {string} with the canvas's prompt",
+  async (ctx: PlannerWorld, label: string, now: string) => {
+    const id = planner(ctx).actions.find((each) => each.label === label)!.id;
+    // Only the label was sent, so the canvas's prompt was not overwritten.
+    expect(SAVED(ctx)).toEqual([{ actions: { [id]: { label: now } }, reset: [] }]);
+    expect(planner(ctx).stored[id]).toMatchObject({ label: now, prompt: "The canvas's prompt." });
+    // The read-back shows both.
+    await choose(ctx, now);
+    expect(pageText(ctx)).toContain("The canvas's prompt.");
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+  },
+);
+
+step(
+  '"planner" runs its actions on the model {string} in the project {string}',
+  (ctx: PlannerWorld, model: string, project: string) => {
+    Object.assign(planner(ctx).config, { model, defaultProject: project });
+  },
+);
+
+step(
+  "the planner's model reads {string} and its default project {string}",
+  (ctx: PlannerWorld, model: string, project: string) => {
+    const rows = sectionState(ctx).rows.map((row) => row.text.replace(/\s+/g, " ").trim());
+    expect(rows).toContain(`Model ${model}`);
+    expect(rows).toContain(`Default project ${project}`);
+  },
+);
+
+step(
+  "the user types {string} as the actions at once and as the minutes between looks at GitHub",
+  async (ctx: PlannerWorld, text: string) => {
+    await choose(ctx, "Actions at once");
+    await fillField(ctx, text);
+    await choose(ctx, "Minutes between looks at GitHub");
+    await fillField(ctx, text);
+  },
+);
+
+step("neither setting is changed", (ctx: PlannerWorld) => {
+  const rows = sectionState(ctx).rows.map((row) => row.text.replace(/\s+/g, " ").trim());
+  expect(rows).toContain("Actions at once 2");
+  expect(rows).toContain("Minutes between looks at GitHub 10");
+  expect(pageText(ctx)).not.toContain("Save settings");
+});
+
+step(
+  "the user changes the prompt of {string}, clears the actions at once and saves",
+  async (ctx: PlannerWorld, label: string) => {
+    await setPrompt(ctx, label, "Move everything a week.");
+    await choose(ctx, "Actions at once");
+    await fillField(ctx, "");
+    await choose(ctx, "Save settings");
+  },
+);
+
+step("nothing is saved, and the settings say {string}", (ctx: PlannerWorld, text: string) => {
+  expect(SAVED(ctx)).toEqual([]);
+  expect(callsTo(ctx, "saveSettings")).toEqual([]);
+  expect(pageText(ctx)).toContain(text);
+});
+
+step(
+  "{string} can only be on a task, while {string} can be on a task or the plan",
+  async (ctx: PlannerWorld, work: string, other: string) => {
+    await choose(ctx, work);
+    // Work is always on one task: its page offers no other choice.
+    await choose(ctx, "Acts");
+    expect(sectionState(ctx).title).toBe(`Action · ${work}`);
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+    await choose(ctx, other);
+    await choose(ctx, "Acts");
+    expect(sectionState(ctx).title).toBe("What it acts on");
+    expect(pageText(ctx)).toContain("On a task");
+    expect(pageText(ctx)).toContain("On the plan");
+  },
+);
+
+step(
+  "the plan has {string} in the project {string}",
+  (ctx: PlannerWorld, title: string, project: string) => add(ctx, title, { projectId: project }),
+);
+step("the user opens the task {string}", async (ctx: PlannerWorld, title: string) => {
+  await openPlanner(ctx);
+  await openTask(ctx, title);
+});
+step("its project reads {string}", (ctx: PlannerWorld, project: string) => {
+  const row = sectionState(ctx).rows.find((each) => each.id === "project");
+  expect(row?.text.replace(/\s+/g, " ").trim()).toBe(`Project ${project}`);
 });

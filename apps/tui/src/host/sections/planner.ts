@@ -6,6 +6,7 @@ import type {
   SettingsSection,
 } from "../settingsSections.ts";
 import { errorText } from "./shared.ts";
+import { COUNTS, countOf, plannerSettings, type SettingsAction } from "./plannerSettingsModel.ts";
 import {
   actionsFor,
   applyTracker,
@@ -106,7 +107,32 @@ export function plannerSection(host: SectionHost): SettingsSection {
     | { kind: "actions"; itemId: string | null }
     | { kind: "runs" }
     | { kind: "run"; id: string }
+    | { kind: "settings" }
+    | { kind: "setting"; id: string }
     | null = null;
+  // Rejects with the MC's own words, which the settings show beside what was refused.
+  const settingsCall = (method: string, input: Record<string, unknown>) =>
+    host.track(
+      host.client.mcCall<unknown>("plugins.call", { id: PLUGIN, method, input }, environment),
+    );
+  const newSettings = () =>
+    plannerSettings(
+      {
+        readSettings: () => settingsCall("settings", {}) as Promise<never>,
+        saveActions: (input) => settingsCall("saveActions", input),
+        saveSettings: (values) =>
+          host.track(
+            host.client.mcCall<unknown>(
+              "plugins.saveSettings",
+              { id: PLUGIN, settings: values },
+              environment,
+            ),
+          ),
+      },
+      () => host.refresh(),
+    );
+  // Each machine's settings are read afresh when its page opens.
+  let settings = newSettings();
   const applies = applyTracker();
 
   const changed = () => working !== null && !sameView(working, base);
@@ -351,6 +377,16 @@ export function plannerSection(host: SectionHost): SettingsSection {
           host.select(runs[0] ? `run:${runs[0].id}` : "runs");
         },
       },
+      {
+        kind: "row",
+        id: "settings",
+        label: "Settings…",
+        run: () => {
+          pane = { kind: "settings" };
+          void settings.load();
+          host.select("settings");
+        },
+      },
       { kind: "blank" },
     );
     if (view.layout === "board") items.push(...boardItems(current, view));
@@ -363,6 +399,139 @@ export function plannerSection(host: SectionHost): SettingsSection {
       items.push(...listItems(current, view));
     }
     return { title, items };
+  };
+
+  const scopeText = (action: SettingsAction) =>
+    action.kind === "work" || action.scope === "item" ? "on a task" : "on the plan";
+
+  const countRow = (key: keyof typeof COUNTS): SectionItem => ({
+    kind: "row",
+    id: `setting:${key}`,
+    label: COUNTS[key],
+    value: String(settings.values[key] ?? ""),
+    run: () =>
+      ask(
+        COUNTS[key].toLowerCase(),
+        String(settings.values[key] ?? ""),
+        "a whole number",
+        (text) => {
+          // Cleared, it reads what it cannot be and the save is refused; typed, only a count is taken.
+          if (text.trim() === "") settings.set(key, "");
+          else if (countOf(text) === null)
+            host.status(`${COUNTS[key]} must be a whole number of at least 1.`, "error");
+          else settings.set(key, countOf(text));
+        },
+      ),
+  });
+
+  const textRow = (key: string, label: string, placeholder: string): SectionItem => ({
+    kind: "row",
+    id: `setting:${key}`,
+    label,
+    value: String(settings.values[key] ?? "") || "default",
+    run: () =>
+      ask(label.toLowerCase(), String(settings.values[key] ?? ""), placeholder, (text) =>
+        settings.set(key, text.trim()),
+      ),
+  });
+
+  const settingsPage = (): SectionPage => {
+    const title = machine === "" ? "Planner settings" : `Planner settings · ${machine}`;
+    const items: SectionItem[] = [];
+    if (settings.problem) items.push({ kind: "note", text: settings.problem, tone: "error" });
+    if (!settings.loaded) {
+      if (!settings.problem) items.push({ kind: "note", text: "Reading the settings…" });
+      return { title, items };
+    }
+    items.push({ kind: "heading", text: "Actions" });
+    for (const [id, action] of Object.entries(settings.values.actions ?? {}))
+      items.push({
+        kind: "row",
+        id: `setting:action:${id}`,
+        label: action.label ?? id,
+        value: scopeText(action),
+        run: () => {
+          pane = { kind: "setting", id };
+          host.select("label");
+        },
+      });
+    items.push(
+      { kind: "blank" },
+      { kind: "heading", text: "Running" },
+      textRow("model", "Model", "a model's slug, empty for the agent's default"),
+      textRow("defaultProject", "Default project", "a project's id, empty for none"),
+      countRow("concurrency"),
+      countRow("pollMinutes"),
+    );
+    if (settings.refusal) items.push({ kind: "note", text: settings.refusal, tone: "error" });
+    if (settings.dirty || settings.saving)
+      items.push({
+        kind: "row",
+        id: "save",
+        label: settings.saving ? "Saving…" : "Save settings",
+        ...(settings.saving ? { tone: "dim" as const } : { run: () => void settings.save() }),
+      });
+    return { title, items };
+  };
+
+  const settingPage = (id: string): SectionPage => {
+    const action = settings.values.actions?.[id];
+    if (!action) return { title: "Action", items: [{ kind: "note", text: "No such action." }] };
+    const items: SectionItem[] = [
+      {
+        kind: "row",
+        id: "label",
+        label: "Label",
+        value: action.label ?? id,
+        run: () =>
+          ask("label", action.label ?? "", "what the action is called", (text) =>
+            settings.setAction(id, "label", text),
+          ),
+      },
+      {
+        kind: "row",
+        id: "prompt",
+        label: "Prompt",
+        value: (action.prompt ?? "").split("\n")[0] || "none",
+        clip: true,
+        run: () =>
+          ask("prompt", action.prompt ?? "", "what the agent is told", (text) =>
+            settings.setAction(id, "prompt", text),
+          ),
+      },
+    ];
+    // Work is always on one task.
+    if (action.kind === "work")
+      items.push({ kind: "row", id: "scope", label: "Acts", value: "on a task" });
+    else
+      items.push({
+        kind: "row",
+        id: "scope",
+        label: "Acts",
+        value: scopeText(action),
+        run: () =>
+          choose({
+            title: "What it acts on",
+            options: [
+              { value: "item", label: "On a task" },
+              { value: "plan", label: "On the plan" },
+            ],
+            chosen: (value) => action.scope === value,
+            pick: (value) => settings.setAction(id, "scope", value),
+            from: "scope",
+          }),
+      });
+    if (settings.read.defaultActions?.[id] !== undefined)
+      items.push({
+        kind: "row",
+        id: "reset",
+        label: "Reset to the plugin's",
+        run: () => {
+          settings.resetPrompt(id);
+          host.refresh();
+        },
+      });
+    return { title: `Action · ${action.label ?? id}`, items };
   };
 
   const editPage = (view: PlanView): SectionPage => {
@@ -461,6 +630,17 @@ export function plannerSection(host: SectionHost): SettingsSection {
       },
       date("start", "Start"),
       date("due", "Due"),
+      // The project as the plan names it; one the MC no longer offers reads by its id.
+      ...(item.projectId
+        ? [
+            {
+              kind: "row" as const,
+              id: "project",
+              label: "Project",
+              value: fieldText(current, item, "project"),
+            },
+          ]
+        : []),
       {
         kind: "row",
         id: "progress",
@@ -675,6 +855,7 @@ export function plannerSection(host: SectionHost): SettingsSection {
       choice = null;
       runs = [];
       pane = null;
+      settings = newSettings();
       const asked = generation;
       unwatchRuns = host.client.subscribePluginTopic(
         PLUGIN,
@@ -725,12 +906,15 @@ export function plannerSection(host: SectionHost): SettingsSection {
     back: () => {
       if (pane) {
         const from = pane;
-        if (from.kind === "run") {
+        if (from.kind === "setting") {
+          pane = { kind: "settings" };
+          host.select(`setting:action:${from.id}`);
+        } else if (from.kind === "run") {
           pane = { kind: "runs" };
           host.select(`run:${from.id}`);
         } else {
           pane = null;
-          host.select(from.kind === "runs" ? "runs" : "actions");
+          host.select(from.kind === "actions" ? "actions" : from.kind);
         }
         return true;
       }
@@ -777,6 +961,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
           })),
         };
       }
+      if (pane?.kind === "settings") return settingsPage();
+      if (pane?.kind === "setting") return settingPage(pane.id);
       if (pane?.kind === "actions") return actionsPage(pane.itemId);
       if (pane?.kind === "runs") return runsPage();
       if (pane?.kind === "run") {

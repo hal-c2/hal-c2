@@ -1,6 +1,7 @@
 // plugins/plugin-contributions.feature ("A plugin's settings live with the other settings") and
 // plugins/plugin-catalog.feature (installing a zip): the plugins an MC runs, on the plugins page.
 // The fake MC is features/support/mcPluginWorld.ts.
+import { plannerSettingsOpener } from "./planner.steps.ts";
 import { expect } from "bun:test";
 import * as NodeFS from "node:fs";
 
@@ -57,8 +58,11 @@ step("the card of {string} offers no restart", async (ctx: McPluginWorld, id: st
   await closePluginPage(ctx);
 });
 
-step("the user opens the settings of {string}", (ctx: McPluginWorld, id: string) =>
-  openPluginPage(ctx, id),
+step(
+  "the user opens the settings of {string}",
+  (ctx: McPluginWorld, id: string) =>
+    // The planner's settings are the page of its command when a plan is seeded.
+    plannerSettingsOpener(ctx, id)?.() ?? openPluginPage(ctx, id),
 );
 
 step("the settings say {string}", (ctx: McPluginWorld, text: string) => {
