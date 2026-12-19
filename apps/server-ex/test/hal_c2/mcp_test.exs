@@ -484,9 +484,9 @@ defmodule HalC2.McpTest do
     {_thread_id, tool} = caller("wait for it")
     status = {HalC2.Codex.Provider, :status}
     kept = :persistent_term.get(status, %{})
-    on_exit(fn -> :persistent_term.put(status, kept) end)
+    on_exit(fn -> HalC2.PersistentTerm.put(status, kept) end)
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       status,
       Map.put(kept, "codex", %{"installed" => true, "message" => <<"Codex said ", 0xE2, 0x04>>})
     )
@@ -1112,6 +1112,46 @@ defmodule HalC2.McpTest do
     {_, 0} = git.(~w(branch -D feature/gone))
     assert {:error, _} = launch.("feature/gone", %{})
     assert {:ok, %{"threadId" => ^id}} = launch.("feature/gone", %{"clientRequestId" => "k1"})
+  end
+
+  # A fetch cannot bring back a default branch the remote deleted, so even a launch
+  # that fetches first is refused (Upstream #36268).
+  test "a launch from a remote HEAD left on a deleted branch is refused", %{work: work} do
+    {_caller, tool} = caller("wait for it")
+    git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
+
+    launch = fn base ->
+      tool.("hal_c2_thread_launch", %{
+        "title" => "Worktree",
+        "workspaceStrategy" => %{
+          "type" => "worktree",
+          "baseRef" => base,
+          "startFromOrigin" => true
+        }
+      })
+    end
+
+    threads = fn -> for {_, {"thread", _}} <- HalC2.Shell.rows(), do: :thread end
+    before = length(threads.())
+
+    {_, 0} = git.(["remote", "add", "origin", Path.join(work, "none")])
+    {_, 0} = git.(~w(update-ref refs/remotes/origin/development HEAD))
+    {_, 0} = git.(~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/development))
+    {_, 0} = git.(~w(update-ref -d refs/remotes/origin/development))
+
+    for base <- ["origin/HEAD", "origin/development"] do
+      assert {:error, text} = launch.(base)
+      assert %{"code" => "invalid_request", "message" => message} = JSON.decode!(text)
+
+      assert message =~ ~s("origin/development") and
+               message =~ "git remote set-head origin --auto"
+    end
+
+    assert length(threads.()) == before
+
+    {_, 0} = git.(~w(update-ref refs/remotes/origin/main HEAD))
+    {_, 0} = git.(~w(symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main))
+    assert {:ok, _} = launch.("origin/HEAD")
   end
 
   describe "an agent settling its own thread during its turn" do
