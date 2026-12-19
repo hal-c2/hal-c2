@@ -119,19 +119,23 @@ post() {
   printf '%s\n' "$2" >>"$notes_log"
   [ -n "$token" ] || return 0
   local body id url=${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:-}/check-runs
-  body=$(jq -n --rawfile notes "$notes_log" --arg name "${MC_REPORT_NAME:-mc-capped}" \
-    --arg sha "${GITHUB_SHA:-}" --arg title "$1" '{name: $name, head_sha: $sha,
-      status: "completed", conclusion: "neutral",
-      output: {title: $title, summary: ("```\n" + $notes[-60000:] + "```")}}')
   id=$(cat "$check")
-  # The token goes in through a config, not an argument the run's processes could read.
-  set -- -fsS --max-time 10 -H "Accept: application/vnd.github+json" -d "$body"
+  # Only a new check run names its commit: an update that does is refused (422).
+  body=$(jq -n --rawfile notes "$notes_log" --arg name "${MC_REPORT_NAME:-mc-capped}" \
+    --arg sha "${GITHUB_SHA:-}" --arg title "$1" --arg new "${id:+no}" '
+      {status: "completed", conclusion: "neutral",
+       output: {title: $title, summary: ("```\n" + $notes[-60000:] + "```")}}
+      + if $new == "" then {name: $name, head_sha: $sha} else {} end')
+  # The token goes in through a config, not an argument the run's processes could read,
+  # and the body on stdin, as notes near 60k characters are past what one argument holds.
+  set -- -fsS --max-time 10 -H "Accept: application/vnd.github+json" \
+    -H "Content-Type: application/json" --data-binary @-
   if [ -z "$id" ]; then
     curl "$@" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -X POST "$url" \
-      2>>"$notes_log" | jq -r '.id // empty' >"$check"
+      <<<"$body" 2>>"$notes_log" | jq -r '.id // empty' >"$check"
   else
     curl "$@" -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") -o /dev/null \
-      -X PATCH "$url/$id" 2>>"$notes_log"
+      -X PATCH "$url/$id" <<<"$body" 2>>"$notes_log"
   fi
 }
 # The tests the trace shows started and not done, longest running first.
@@ -168,19 +172,23 @@ progress() {
 # Stops the run with what it was doing, for a run that would otherwise take the runner
 # or the step's limit with it, and its log too.
 stop_run() {
-  local procs report
+  local procs report sockets_now
   echo "$1" >"$stopped"
   # Read before the kill, but bounded: reading a process's command line waits on its
   # memory map, which a process stuck in reclaim holds.
   procs=$(timeout -k 1 10 ps -o pid,ppid,etimes,time,rss,args --sort=-time \
     -p "$(paste -sd, "$cg/cgroup.procs")" | cut -c1-160 | head -n 25)
+  report=$(
+    echo "mc-capped: the run $1, and was stopped."
+    progress "$(((SECONDS - started) / 60))"
+  )
+  sockets_now=$(timeout -k 1 10 ss -s)
   # The kill comes before anything is posted or printed, and what is printed is bounded:
   # the step's output is a pipe the runner reads, and one that stopped reading would
   # hold the report.
   echo 1 >"$cg/cgroup.kill"
   report=$(
-    echo "mc-capped: the run $1, and was stopped."
-    progress "$(((SECONDS - started) / 60))"
+    echo "$report"
     echo "mc-capped: the tests still running, longest first:"
     running | head -n 25
     echo "mc-capped: the run's processes by CPU time:"
@@ -194,16 +202,18 @@ stop_run() {
     [ -n "$trace" ] && [ -f "$trace" ] && awk -F'\t' '$1 == "done" { printf "%8d ms %s %s %s [%s]\n", $3, $4, $6, $7, $5 }' "$trace" | sort -rn | head -n 20
     echo "mc-capped: every test still running:"
     running
-    timeout 10 ss -s
+    echo "$sockets_now"
   } | timeout -k 1 30 cat
 }
 started=$SECONDS
 watch() {
-  local elapsed avail free stalled line next=$every
+  local elapsed avail free stalled line next=$every sleeper=
   # Told to stop, it finishes the step it is on (each is bounded), so a post in flight
-  # still fills $check; only its sleep, which it waits on, gives way at once.
-  trap 'exit 0' TERM
-  while sleep 15 & wait $!; do
+  # still fills $check; only its sleep, which it waits on, gives way at once, and goes
+  # with it rather than hold the step's output open.
+  trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; exit 0' TERM
+  while sleep 15 & sleeper=$!; wait "$sleeper"; do
+    sleeper=
     elapsed=$((SECONDS - started))
     avail=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
     free=$(disk)
