@@ -11,7 +11,7 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
   """
 
   @days 30
-  @fields ~w(requests failed inputTokens outputTokens cachedTokens reasoningTokens totalTokens)
+  @fields ~w(requests failed inputTokens outputTokens cachedTokens reasoningTokens totalTokens latencyMs latencySamples estimatedCostUsd)
 
   @doc "Days of usage kept, today included."
   def days, do: @days
@@ -58,11 +58,19 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     end)
     |> Enum.sort_by(fn {{day, _, _}, _} -> day end, :desc)
     |> Enum.map(fn {{day, account, model}, totals} ->
-      Map.merge(totals, %{
+      samples = totals["latencySamples"]
+
+      totals
+      |> Map.merge(%{
         "day" => day,
         "account" => Map.get(labels, account, account),
-        "model" => model
+        "model" => model,
+        "tokens" => totals["totalTokens"],
+        "avgLatencyMs" => if(samples == 0, do: 0.0, else: totals["latencyMs"] / samples),
+        "estimatedCostUsd" => Float.round(totals["estimatedCostUsd"] * 1.0, 6)
       })
+      |> Map.delete("latencyMs")
+      |> Map.delete("latencySamples")
     end)
   end
 
@@ -77,10 +85,24 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
     for %{"day" => day, "account" => account, "model" => model} = row <- rows,
         is_binary(day) and is_binary(account) and is_binary(model),
         into: %{},
-        do: {{day, account, model}, Map.new(@fields, &{&1, count(row[&1])})}
+        do: {{day, account, model}, load_row(row)}
   end
 
   def load(_other), do: %{}
+
+  defp load_row(row) do
+    samples =
+      cond do
+        is_number(row["latencySamples"]) -> count(row["latencySamples"])
+        is_number(row["latencyMs"]) -> count(row["requests"])
+        true -> 0
+      end
+
+    Map.new(@fields, fn
+      "latencySamples" -> {"latencySamples", samples}
+      field -> {field, number(row[field])}
+    end)
+  end
 
   defp key(%{"timestamp" => at} = record) when is_binary(at) do
     with {:ok, time, _} <- DateTime.from_iso8601(at) do
@@ -96,29 +118,85 @@ defmodule HalC2Plugins.CliProxyApi.Usage do
 
   defp totals(record) do
     tokens = if is_map(record["tokens"]), do: record["tokens"], else: %{}
-    input = count(tokens["input_tokens"])
-    output = count(tokens["output_tokens"])
+    input = count(tokens["input_tokens"] || tokens["inputTokens"])
+    output = count(tokens["output_tokens"] || tokens["outputTokens"])
+    latency = number_or_nil(record["latency_ms"] || record["latencyMs"])
 
     %{
       "requests" => 1,
-      "failed" => if(record["failed"] == true, do: 1, else: 0),
+      "failed" => if(failed?(record), do: 1, else: 0),
       "inputTokens" => input,
       "outputTokens" => output,
-      "cachedTokens" => count(tokens["cached_tokens"]),
-      "reasoningTokens" => count(tokens["reasoning_tokens"]),
+      "cachedTokens" => count(tokens["cached_tokens"] || tokens["cachedTokens"]),
+      "reasoningTokens" => count(tokens["reasoning_tokens"] || tokens["reasoningTokens"]),
       # A record without a total counts what went in and came out.
       "totalTokens" =>
-        case count(tokens["total_tokens"]) do
+        case count(tokens["total_tokens"] || tokens["totalTokens"]) do
           0 -> input + output
           total -> total
-        end
+        end,
+      "latencyMs" => latency || 0,
+      "latencySamples" => if(latency != nil, do: 1, else: 0),
+      "estimatedCostUsd" => cost_usd(record) || 0
     }
   end
 
+  defp failed?(record) do
+    failure = if is_map(record["fail"]), do: record["fail"], else: %{}
+
+    status =
+      number_or_nil(
+        record["status_code"] || record["statusCode"] ||
+          failure["status_code"] || failure["statusCode"]
+      )
+
+    record["failed"] == true or
+      (is_number(status) and status >= 400) or
+      text(failure["code"] || record["error_code"] || record["errorCode"]) != nil or
+      text(failure["message"] || failure["error"] || record["error"]) != nil
+  end
+
+  defp cost_usd(record) do
+    number_or_nil(record["estimated_cost_usd"] || record["estimatedCostUsd"]) ||
+      cost_from_details(record["cost_details"] || record["costDetails"])
+  end
+
+  defp cost_from_details(%{} = details) do
+    number_or_nil(details["cost"]) ||
+      ticks_to_usd(details["cost_in_usd_ticks"] || details["costInUsdTicks"]) ||
+      number_or_nil(details["upstream_inference_cost"] || details["upstreamInferenceCost"]) ||
+      sum_upstream_costs(
+        number_or_nil(
+          details["upstream_inference_prompt_cost"] || details["upstreamInferencePromptCost"]
+        ),
+        number_or_nil(
+          details["upstream_inference_completions_cost"] ||
+            details["upstreamInferenceCompletionsCost"]
+        )
+      )
+  end
+
+  defp cost_from_details(_details), do: nil
+
+  defp ticks_to_usd(value) when is_number(value) and value >= 0,
+    do: Float.round(value / 10_000_000_000, 6)
+
+  defp ticks_to_usd(_value), do: nil
+
+  defp sum_upstream_costs(nil, nil), do: nil
+
+  defp sum_upstream_costs(prompt, completions),
+    do: Float.round((prompt || 0) + (completions || 0) * 1.0, 6)
+
   defp sum(a, b), do: Map.new(@fields, &{&1, a[&1] + b[&1]})
 
-  defp count(n) when is_integer(n) and n >= 0, do: n
-  defp count(_n), do: 0
+  defp count(n), do: trunc(number(n))
+
+  defp number(n) when is_number(n) and n >= 0, do: n
+  defp number(_n), do: 0
+
+  defp number_or_nil(n) when is_number(n) and n >= 0, do: n
+  defp number_or_nil(_n), do: nil
 
   defp text(value) when is_binary(value) and value != "", do: value
   defp text(_value), do: nil

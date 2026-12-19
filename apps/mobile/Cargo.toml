@@ -136,6 +136,23 @@ libc = "0.2"
 [target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+# Unify transitive ljos-ui dependencies (e.g. ljos_charts from hal_c2_shell)
+# onto the pinned rev so only one ljos crate graph exists, matching
+# apps/desktop/Cargo.toml.
+[patch."https://github.com/hal-c2/ljos-ui"]
+ljos = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_quick3d = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_webengine = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_secrets = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_runtime = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_audit = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_dev = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_quick = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_controls = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_lottie = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_dylib = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+ljos_shell = { git = "https://www.github.com/hal-c2/ljos-ui", rev = "00ca229f2a6f9b695e62b83f5b6e3cd8b8a24ea1" }
+
 # Line tables only, as the desktop's (apps/desktop/Cargo.toml).
 [profile.dev]
 debug = "line-tables-only"

@@ -1882,6 +1882,11 @@ defmodule HalC2.Plugins do
     {:noreply, state}
   end
 
+  def handle_cast(:sync_provider_routes, state) do
+    sync_active_routes(state)
+    {:noreply, state}
+  end
+
   def handle_cast({:denied, id, permission}, state) do
     case state.plugins[id] do
       %{denied: denied} = plugin ->
@@ -1936,6 +1941,7 @@ defmodule HalC2.Plugins do
       {:supervisor, id} when is_map_key(state.plugins, id) ->
         plugin = state.plugins[id]
         Logger.warning("plugin #{id} stopped after crashing repeatedly: #{plugin.last_error}")
+        clear_plugin_routes(id)
         state = put_in(state.plugins[id], %{plugin | sup: nil, failed: true, gave_up: pid})
         {:noreply, state |> sync() |> push()}
 
@@ -2803,6 +2809,8 @@ defmodule HalC2.Plugins do
           into: MapSet.new(),
           do: id
 
+    sync_active_routes(state)
+
     release = fn settings ->
       Enum.reduce(settings["plugins"] || %{}, settings, fn {id, _config}, settings ->
         case HalC2.Plugins.Host.added_instances(settings, id) do
@@ -3135,12 +3143,17 @@ defmodule HalC2.Plugins do
       type: :supervisor
     }
 
+    if "providers:configure" in granted(id) do
+      HalC2.Plugins.ProviderRoutes.mark_active(id)
+    end
+
     case DynamicSupervisor.start_child(state.supervisor, spec) do
       {:ok, sup} ->
         state = put_in(state.refs[Process.monitor(sup)], {:supervisor, id})
         put_in(state.plugins[id], %{plugin | sup: sup, failed: false, gave_up: nil})
 
       {:error, reason} ->
+        clear_plugin_routes(id)
         put_in(state.plugins[id], %{plugin | failed: true, last_error: describe(reason)})
     end
   end
@@ -3183,6 +3196,8 @@ defmodule HalC2.Plugins do
   end
 
   defp stop(state, id) do
+    clear_plugin_routes(id)
+
     case state.plugins[id] do
       %{sup: sup} = plugin when sup != nil ->
         {refs, state} =
@@ -3204,6 +3219,35 @@ defmodule HalC2.Plugins do
 
       _ ->
         state
+    end
+  end
+
+  defp sync_active_routes(state) do
+    running =
+      for {id, plugin} <- state.plugins,
+          plugin.sup != nil,
+          "providers:configure" in granted(id),
+          into: MapSet.new(),
+          do: id
+
+    case HalC2.Plugins.ProviderRoutes.sync_active(running) do
+      {:ok, [_ | _] = cleared} ->
+        HalC2.Plugins.Host.reprobe_instances(cleared)
+        HalC2.Settings.notify_providers()
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp clear_plugin_routes(id) do
+    case HalC2.Plugins.ProviderRoutes.deactivate(id) do
+      {:ok, %{"cleared" => [_ | _] = cleared}} ->
+        HalC2.Plugins.Host.reprobe_instances(cleared)
+        HalC2.Settings.notify_providers()
+
+      _ ->
+        :ok
     end
   end
 

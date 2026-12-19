@@ -270,10 +270,22 @@ defmodule HalC2.Settings do
     end
   end
 
-  @doc "The variables set on provider instance `instance` in settings, as a map."
+  @doc """
+  The variables set on provider instance `instance` in settings, as a map, merged
+  with any active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`). Route
+  overrides win over settings while active without touching `settings.json`.
+  """
   def instance_env(instance) do
     entry = (settings()["providerInstances"] || %{})[instance] || %{}
-    Map.new(HalC2.ProviderSecrets.environment(instance, entry))
+    base = Map.new(HalC2.ProviderSecrets.environment(instance, entry))
+
+    case HalC2.Plugins.ProviderRoutes.get(instance) do
+      %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
+        Map.merge(base, env)
+
+      _ ->
+        base
+    end
   end
 
   @doc """

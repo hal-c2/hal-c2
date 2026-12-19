@@ -492,6 +492,15 @@ Feature: Clustering one person's machines
     And a thread started in the project on "studio" is started on "studio"
     And a thread started in the project on "This machine" is started on "This machine"
 
+  # A thread keeps its id on every machine, so the terminal opens one that lives on another
+  # machine from its one list, as the desktop's shared sidebar does, and reads it from there.
+  @tui
+  Scenario: A thread on another machine opens from the terminal's list
+    Given "studio" of this machine's cluster has the thread "Beta"
+    When the terminal follows the cluster's projects
+    And the user opens the thread "Beta" from the terminal's list
+    Then the terminal reads that thread from "studio" and not from this machine
+
   # The terminal follows each connected machine with a client of its own, so the rows of a
   # machine it has not reached since it started are missing, and those of one that went
   # offline since are listed as if it were there. The MC's sidebar carries both (shell.ex).

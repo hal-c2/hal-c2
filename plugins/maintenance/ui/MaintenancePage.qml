@@ -221,6 +221,8 @@ Item {
                                     parts.push(qsTr("no project has it as its remote"));
                                 if (repository.modelData.nextRunAt)
                                     parts.push(qsTr("next run %1").arg(page.when(repository.modelData.nextRunAt)));
+                                else if ((page.maintenance?.schedule?.schedule ?? page.maintenance?.schedule) === "custom")
+                                    parts.push(qsTr("custom flow schedule"));
                                 else
                                     parts.push(qsTr("runs when you ask"));
                                 return parts.join(" · ");

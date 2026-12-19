@@ -27,6 +27,7 @@ defmodule HalC2.Flows.Supervisor do
       {Registry, keys: :duplicate, name: HalC2.Flows.Triggers},
       {Registry, keys: :unique, name: HalC2.Flows.Locks},
       {Task.Supervisor, name: HalC2.Flows.Tasks},
+      HalC2.Flows.Coordinator,
       HalC2.Flows.GitHubPoll,
       {HalC2.Flows.Boot, :settle},
       {DynamicSupervisor, name: HalC2.Flows.Lives, strategy: :one_for_one},

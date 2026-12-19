@@ -452,7 +452,7 @@ export const KEYMAP_LAYERS = {
   section: {
     "up, k": "section.previous",
     "down, j": "section.next",
-    return: "section.activate",
+    "return, space": "section.activate",
     escape: "section.back",
     "ctrl+p": "section.close",
     "ctrl+k": "palette.open",
