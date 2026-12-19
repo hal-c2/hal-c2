@@ -606,31 +606,31 @@ Feature: Planner
       When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
       Then "Reschedule" is labelled "Move it" with the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Changing an action's label again while its save is read back keeps the prompt the canvas changed
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label and saves, then changes it again before the settings are read back
       Then saving again labels it "Move it later" and keeps the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A reset made while the settings save is kept for the next save
       Given the user opens the settings of "planner"
       When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
       Then saving again resets "Reschedule"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back
       Then the prompt of "Reschedule" holds the second change, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings save again only once the last save is read back
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it and tries to save again before the settings are read back
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A save whose read-back fails is what the next save starts from
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it before a read-back that fails

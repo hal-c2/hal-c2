@@ -32,6 +32,16 @@ export interface FakeSettingsMc {
   /** Answer `method` (a returned promise is awaited; a throw is the MC's refusal). */
   readonly on: (method: string, handler: FakeMcHandler) => void;
   readonly callsTo: (method: string) => FakeMcCall[];
+  /**
+   * Holds the reply to the next call of `method` (whose payload `when` accepts) once the
+   * handler has run, so a step can act while a save or read is in flight. `arrived` settles
+   * when that call is held; `release` answers it, or fails it with `error`. Not a sleep:
+   * await `arrived`, act, then `release`.
+   */
+  readonly hold: (
+    method: string,
+    when?: (payload: any) => boolean,
+  ) => { arrived: Promise<void>; release: (error?: Error) => void };
   /** Scopes `/api/auth/session` reports for this session (null: MC omits scopes). */
   sessionScopes: ReadonlyArray<string> | null;
   /** Push a machine's scheduled tasks (this one's when no environment) to whoever watches them. */
@@ -114,6 +124,12 @@ export interface FakeSettingsMc {
 export function fakeSettingsMc(): FakeSettingsMc {
   const handlers = new Map<string, FakeMcHandler>();
   const calls: FakeMcCall[] = [];
+  const holds: Array<{
+    method: string;
+    when: (payload: any) => boolean;
+    arrive: () => void;
+    gate: Promise<void>;
+  }> = [];
   const taskWatchers = new Set<{
     readonly environmentId: string;
     readonly onTasks: (tasks: ReadonlyArray<ScheduledTask>) => void;
@@ -176,6 +192,18 @@ export function fakeSettingsMc(): FakeSettingsMc {
       handlers.set(method, handler);
     },
     callsTo: (method) => calls.filter((call) => call.method === method),
+    hold: (method, when = () => true) => {
+      let arrive!: () => void;
+      const arrived = new Promise<void>((resolve) => (arrive = resolve));
+      let release!: (error?: Error) => void;
+      const gate = new Promise<void>((resolve, reject) => {
+        release = (error) => (error ? reject(error) : resolve());
+      });
+      // A rejection nobody awaits yet is not unhandled: the held call awaits it.
+      gate.catch(() => {});
+      holds.push({ method, when, arrive, gate });
+      return { arrived, release };
+    },
     sessionScopes: [
       "orchestration:read",
       "orchestration:operate",
@@ -206,7 +234,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
         calls.push({ method, payload, environmentId });
         const handler = handlers.get(method);
         if (!handler) throw new Error("unsupported");
-        return (await handler(payload, environmentId)) as T;
+        const reply = (await handler(payload, environmentId)) as T;
+        const at = holds.findIndex((each) => each.method === method && each.when(payload));
+        if (at >= 0) {
+          const [held] = holds.splice(at, 1);
+          held!.arrive();
+          await held!.gate;
+        }
+        return reply;
       },
       getSessionScopes: async () => fake.sessionScopes,
       // An upload is a call as far as a fake MC goes; `upload` answers it if it keeps the bytes.
