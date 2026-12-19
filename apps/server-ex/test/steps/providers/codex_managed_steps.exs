@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Providers.CodexManaged do
   """
   use Cucumber.StepDefinition
 
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Codex.Installation
@@ -184,8 +185,8 @@ defmodule HalC2.Steps.Providers.CodexManaged do
 
     files = %{
       "bin/codex" =>
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli #{version}\"; exit 0; fi\n" <>
-          "echo #{version} >> #{context.starts}\nexec python3 -u #{fake} \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo codex-cli #{sh(version)}; exit 0; fi\n" <>
+          "echo #{sh(version)} >> #{sh(context.starts)}\nexec python3 -u #{sh(fake)} \"$@\"\n",
       "bin/codex-code-mode-host" => "#!/bin/sh\nexit 0\n",
       "codex-path/rg" => "#!/bin/sh\nexit 0\n"
     }

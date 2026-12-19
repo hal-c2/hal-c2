@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Preview.Remote do
   `lsof` it runs, which lists only its own dev server.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
@@ -100,7 +101,7 @@ defmodule HalC2.Steps.Preview.Remote do
     here = serve_html()
     dir = Mc.tmp_dir(context.mc, "peer-bin")
     lsof = Path.join(dir, "lsof")
-    File.write!(lsof, "#!/bin/sh\nprintf 'p4242\\ncvite\\nn127.0.0.1:#{dev}\\n'\n")
+    File.write!(lsof, "#!/bin/sh\nprintf 'p4242\\ncvite\\nn127.0.0.1:%s\\n' #{sh(dev)}\n")
     File.chmod!(lsof, 0o755)
     path = :erpc.call(context.peer, System, :get_env, ["PATH"])
     :ok = :erpc.call(context.peer, System, :put_env, ["PATH", dir <> ":" <> path])

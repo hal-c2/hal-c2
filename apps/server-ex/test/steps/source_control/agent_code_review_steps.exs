@@ -1298,8 +1298,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     File.write!(ssh, """
     #!/bin/sh
-    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
-    while [ -d '#{dir}' ]; do sleep 0.05; done
+    echo $$ > #{sh(dir)}'/held.tmp' && mv #{sh(dir)}'/held.tmp' #{sh(dir)}'/held'
+    while [ -d #{sh(dir)} ]; do sleep 0.05; done
     """)
 
     File.chmod!(ssh, 0o755)
@@ -1315,9 +1315,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     File.write!(ssh, """
     #!/bin/sh
-    mkdir '#{dir}/first' 2>/dev/null || exec '#{System.fetch_env!("GIT_SSH_COMMAND")}' "$@"
-    echo $$ > '#{dir}/held.tmp' && mv '#{dir}/held.tmp' '#{dir}/held'
-    while [ -d '#{dir}' ]; do sleep 0.05; done
+    mkdir #{sh(dir)}'/first' 2>/dev/null || exec #{sh(System.fetch_env!("GIT_SSH_COMMAND"))} "$@"
+    echo $$ > #{sh(dir)}'/held.tmp' && mv #{sh(dir)}'/held.tmp' #{sh(dir)}'/held'
+    while [ -d #{sh(dir)} ]; do sleep 0.05; done
     """)
 
     File.chmod!(ssh, 0o755)
