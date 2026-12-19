@@ -970,8 +970,8 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   # Four minutes are not waited out: the open wait is read with the budget its call
-  # used (`wait_limit/2`), and a wait of the same call shape that times out shows the
-  # handles it returns.
+  # used (`Delegation.delegate_wait_limit/2`), and a wait of the same call shape that
+  # times out shows the handles it returns.
   step "an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes",
        context do
     context = context |> delegate("parent", %{"mode" => "wait"}) |> Map.put(:asked, nil)
@@ -982,9 +982,9 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   step "the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true",
        context do
     assert Task.yield(context.wait, 0) == nil
-    assert Delegation.wait_limit(context.asked, "codex") == 4 * 60_000
+    assert Delegation.delegate_wait_limit(context.asked, "codex") == 4 * 60_000
     # Under the 5-minute tool timeout MCP clients commonly keep.
-    assert Delegation.wait_limit(context.asked, "codex") < 5 * 60_000
+    assert Delegation.delegate_wait_limit(context.asked, "codex") < 5 * 60_000
 
     context = delegate(context, "parent", %{"mode" => "wait", "timeoutMs" => 1})
 
@@ -997,8 +997,8 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default",
        context do
-    assert Delegation.wait_limit(30 * 60_000, "codex") == 30 * 60_000
-    assert Delegation.wait_limit(1_000, "codex") == 1_000
+    assert Delegation.delegate_wait_limit(30 * 60_000, "codex") == 30 * 60_000
+    assert Delegation.delegate_wait_limit(1_000, "codex") == 1_000
     assert HalC2.Mcp.Tools.wait_timeout(nil) == 10 * 60_000
     context
   end

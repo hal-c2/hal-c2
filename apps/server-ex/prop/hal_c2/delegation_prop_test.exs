@@ -39,7 +39,8 @@ defmodule HalC2.DelegationPropTest do
     ever ran in it;
   - a task whose child's run its provider has yet to start reads `starting`, and
     `running` once the provider starts it or while its worktree is prepared
-    (upstream #24475); nothing settles it in between;
+    (upstream #24475); nothing settles it in between but a start lost before its
+    provider got it, which fails the run and settles the task failed at once;
   - a task that ended failed has stopped its child's provider (hal-c2/hal-c2#896);
   - a task that ended with its delivery still pending waits on a wake already with
     the caller for its run, never stranded with none in flight, and every wake
@@ -210,7 +211,10 @@ defmodule HalC2.DelegationPropTest do
         ) ++
         if(starting == [],
           do: [],
-          else: [{5, {:call, __MODULE__, :provider_starts, [hd(starting)]}}]
+          else: [
+            {5, {:call, __MODULE__, :provider_starts, [hd(starting)]}},
+            {1, {:call, __MODULE__, :start_lost, [hd(starting)]}}
+          ]
         ) ++
         if(preparing == [],
           do: [],
@@ -336,6 +340,7 @@ defmodule HalC2.DelegationPropTest do
   # preparing run's, which the model already has.
   @while_starting [
     :provider_starts,
+    :start_lost,
     :read_status,
     :check,
     :sweep,
@@ -349,7 +354,7 @@ defmodule HalC2.DelegationPropTest do
       (call in @while_starting or not Enum.any?(state.runs, &(&1.status == "starting"))) and
         admissible?(state, command)
 
-  defp admissible?(state, {:call, _, :provider_starts, [id]}),
+  defp admissible?(state, {:call, _, call, [id]}) when call in [:provider_starts, :start_lost],
     do: Enum.any?(state.runs, &(&1.id == id and &1.status == "starting"))
 
   defp admissible?(state, {:call, _, call, _})
@@ -418,6 +423,9 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :provider_starts, [id]}),
     do: update(state, id, &%{&1 | status: "running"})
+
+  def next_state(state, _result, {:call, _, :start_lost, [id]}),
+    do: update(state, id, &%{&1 | status: "failed", ended_as: "failed"})
 
   def next_state(state, _result, {:call, _, :start_preparing, [id]}),
     do: %{state | runs: state.runs ++ [%{id: id, status: "preparing", ended_as: nil}]}
@@ -768,6 +776,9 @@ defmodule HalC2.DelegationPropTest do
         {:finish, [_, _, :at_once, _, _]} ->
           true
 
+        {:start_lost, _} ->
+          true
+
         {:end_background, [_, :quiet]} ->
           true
 
@@ -980,6 +991,15 @@ defmodule HalC2.DelegationPropTest do
     do: observe(fn -> commit(@child, [{"run", id, run(id, "starting")}]) end)
 
   def provider_starts(id), do: start(id)
+
+  # The start's handoff to the effects worker exits before the provider got the turn:
+  # the MC fails the run (`Orchestration.start_in_background/3`), and its end reports.
+  def start_lost(id) do
+    observe(fn ->
+      commit(@child, [{"run", id, ended(id, "failed")}])
+      Delegation.finished(@child, id, "failed")
+    end)
+  end
 
   # A run waiting on its worktree, with the "Preparing workspace" item the MC gives it.
   def start_preparing(id) do

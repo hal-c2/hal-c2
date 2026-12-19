@@ -1031,9 +1031,9 @@ defmodule HalC2.Orchestration.DelegationTest do
     # An instance this MC does not run takes the ACP providers' limit, under the 60 s
     # their MCP client waits on a tool call.
     test "never outlasts the caller's MCP client" do
-      assert Delegation.wait_limit(nil, "acp") == HalC2.Mcp.max_wait_ms("acp")
-      assert Delegation.wait_limit(nil, "acp") < 60_000
-      assert Delegation.wait_limit(1_000, "acp") == 1_000
+      assert Delegation.delegate_wait_limit(nil, "acp") == HalC2.Mcp.max_wait_ms("acp")
+      assert Delegation.delegate_wait_limit(nil, "acp") < 60_000
+      assert Delegation.delegate_wait_limit(1_000, "acp") == 1_000
     end
 
     test "leaves thread_wait's default at 10 minutes" do

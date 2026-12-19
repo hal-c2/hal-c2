@@ -71,7 +71,7 @@ defmodule HalC2.Orchestration.Delegation do
       }
 
       if input["mode"] == "wait" do
-        timeout = wait_limit(input["timeoutMs"], instance)
+        timeout = delegate_wait_limit(input["timeoutMs"], instance)
         begin_delegate_wait(thread, run, task_id, spec, timeout)
       else
         {:done,
@@ -335,7 +335,7 @@ defmodule HalC2.Orchestration.Delegation do
   default. The default stays under the 5-minute tool timeout MCP clients commonly
   keep (upstream #35032), so a caller that names no budget always gets its task's
   handles back; one that names a budget gets it, up to what its client waits for
-  (`wait_limit/2`). `hal_c2_thread_wait` keeps its own 10-minute default.
+  (`delegate_wait_limit/2`). `hal_c2_thread_wait` keeps its own 10-minute default.
   """
   def wait_budget(timeout_ms), do: min(max(number(timeout_ms, 240_000), 1), 3_600_000)
 
@@ -344,7 +344,7 @@ defmodule HalC2.Orchestration.Delegation do
   on one tool call (`HalC2.Mcp.max_wait_ms/1`): the wait returns the task's handles,
   `waitTimedOut` and what to do next before the client would give up (upstream #15622).
   """
-  def wait_limit(timeout_ms, instance),
+  def delegate_wait_limit(timeout_ms, instance),
     do: min(wait_budget(timeout_ms), HalC2.Mcp.max_wait_ms(instance))
 
   @doc """
@@ -2794,7 +2794,7 @@ defmodule HalC2.Orchestration.Delegation do
       task_id ->
         if StreamState.get(parent, "subagent")[task_id] do
           if input["mode"] == "wait",
-            do: {:wait, thread["id"], task_id, wait_limit(input["timeoutMs"], instance)},
+            do: {:wait, thread["id"], task_id, delegate_wait_limit(input["timeoutMs"], instance)},
             else: {:ok, status(thread["id"], task_id)}
         else
           :new

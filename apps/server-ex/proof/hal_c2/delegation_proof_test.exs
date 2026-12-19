@@ -70,7 +70,7 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a thread is quiet, for a page asking after its agent; changes nothing",
       "HalC2.Orchestration.Delegation.wait_budget/1" =>
         "how long a wait lasts; the model's wait may give up at any time",
-      "HalC2.Orchestration.Delegation.wait_limit/2" =>
+      "HalC2.Orchestration.Delegation.delegate_wait_limit/2" =>
         "how long a wait lasts for its caller's MCP client; the model's wait may give up at any time",
       "HalC2.Orchestration.Delegation.wake_policy/1" => @policy,
       "HalC2.Orchestration.Delegation.preamble/1" =>
