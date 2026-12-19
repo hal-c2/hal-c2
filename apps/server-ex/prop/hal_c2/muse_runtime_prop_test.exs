@@ -661,9 +661,9 @@ defmodule HalC2.MuseRuntimePropTest do
   defp last_host do
     log = Path.join(Process.get(:fake_dir), "log.jsonl")
 
-    for line <-
-          String.split(if(File.exists?(log), do: File.read!(log), else: ""), "\n", trim: true),
-        %{"start" => %{"argv" => argv} = start} <- [JSON.decode!(line)],
+    # A last line without its newline is one the fake is still writing.
+    for %{"start" => %{"argv" => argv} = start} <-
+          HalC2.Test.Jsonl.decode(if(File.exists?(log), do: File.read!(log), else: "")),
         "--disable-write" not in argv,
         reduce: nil,
         do: (_ -> start)

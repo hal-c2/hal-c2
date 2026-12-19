@@ -297,12 +297,15 @@ defmodule HalC2.Test.FakeAcp do
   def fake(context, instance \\ nil),
     do: context.fakes[instance || context.provider] || flunk("no fake agent for #{instance}")
 
-  @doc "Every line the fake logged: `%{\"start\" => ...}` and `%{\"recv\" => message}`."
+  @doc """
+  Every line the fake logged: `%{"start" => ...}` and `%{"recv" => message}`. Steps
+  poll it while the fake runs, so a line the fake is still writing is left out.
+  """
   def log(context, instance \\ nil) do
     path = Path.join(fake(context, instance).dir, "log.jsonl")
 
     case File.read(path) do
-      {:ok, body} -> for line <- String.split(body, "\n", trim: true), do: JSON.decode!(line)
+      {:ok, body} -> HalC2.Test.Jsonl.decode(body)
       {:error, :enoent} -> []
     end
   end
