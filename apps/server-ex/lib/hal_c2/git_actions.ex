@@ -397,15 +397,27 @@ defmodule HalC2.GitActions do
   defp suggestion(cwd, branch, input, include_branch) do
     case input["filePaths"] do
       [_ | _] = paths ->
-        # A reset that fails (another git holds the index lock) stops the commit:
-        # carrying on could commit files the user left out.
-        case Git.run(cwd, ["reset"]) do
-          {:ok, %{status: 0}} -> :ok
-          {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
-          {:error, reason} -> fail!("git reset failed: #{reason}")
-        end
+        if merging?(cwd) do
+          # The reset would end the merge, so a merge is committed whole: refused
+          # before the index changes when a file is left out.
+          if left_out?(cwd, paths),
+            do:
+              fail!(
+                "A merge must be committed whole: include every changed file to finish the merge."
+              )
 
-        git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
+          git!(cwd, ["add", "-A"])
+        else
+          # A reset that fails (another git holds the index lock) stops the commit:
+          # carrying on could commit files the user left out.
+          case Git.run(cwd, ["reset"]) do
+            {:ok, %{status: 0}} -> :ok
+            {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
+            {:error, reason} -> fail!("git reset failed: #{reason}")
+          end
+
+          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
+        end
 
       _ ->
         git!(cwd, ["add", "-A"])
@@ -444,6 +456,23 @@ defmodule HalC2.GitActions do
               fail!("Could not write a commit message: #{reason}")
           end
       end
+    end
+  end
+
+  # A merge is in progress (a cherry-pick or revert makes a one-parent commit, so
+  # committing part of one loses nothing).
+  defp merging?(cwd), do: match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify MERGE_HEAD)))
+
+  # Whether any file changed anywhere in the repository (untracked included) is not
+  # among `paths`, which are relative to `cwd`.
+  defp left_out?(cwd, paths) do
+    excludes = Enum.map(paths, &":(exclude,literal)#{&1}")
+    args = ~w(status --porcelain -z --untracked-files=all --no-renames -- :\(top\)) ++ excludes
+
+    case Git.ok(cwd, args) do
+      {:ok, out} -> out != ""
+      {:error, {_status, err}} -> fail!("git status failed: #{last_lines(err)}")
+      {:error, reason} -> fail!("git status failed: #{inspect(reason)}")
     end
   end
 

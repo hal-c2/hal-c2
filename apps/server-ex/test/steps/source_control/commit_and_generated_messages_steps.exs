@@ -310,6 +310,63 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     context
   end
 
+  # --- a merge in progress ----------------------------------------------------------------
+
+  step "the project is in the middle of a merge", context do
+    cwd = context.cwd
+    branch = World.git!(cwd, ~w(branch --show-current))
+    World.git!(cwd, ~w(checkout -q -b discounts))
+    World.commit!(cwd, %{"src/discount.ts" => "export const discount = 1\n"}, "Add discounts")
+    World.git!(cwd, ["checkout", "-q", branch])
+    World.commit!(cwd, %{"src/shipping.ts" => "export const shipping = 1\n"}, "Add shipping")
+    World.git!(cwd, ~w(merge -q --no-commit --no-ff discounts))
+    Map.put(context, :merge_state, merge_state(cwd))
+  end
+
+  step "the commit is refused because a merge must be committed whole", context do
+    assert World.failure(context) =~ "A merge must be committed whole"
+    context
+  end
+
+  step "the merge, the files and the branch are as they were", context do
+    assert merge_state(context.cwd) == context.merge_state
+    context
+  end
+
+  step "committing every file finishes the merge with both of its parents", context do
+    every =
+      context.cwd
+      |> World.git!(~w(-c core.quotePath=false status --porcelain --untracked-files=all))
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.slice(&1, 3..-1//1))
+
+    assert "src/discount.ts" in every and "src/tax.ts" in every
+
+    context = commit(context, %{"commitMessage" => "Merge discounts", "filePaths" => every})
+    result(context)
+    [head, merge_head] = String.split(context.merge_state[~w(rev-parse HEAD MERGE_HEAD)], "\n")
+
+    assert [_commit, ^head, ^merge_head] =
+             context.cwd |> World.git!(~w(rev-list --parents -1 HEAD)) |> String.split(" ")
+
+    assert World.git!(context.cwd, ~w(status --porcelain --untracked-files=all)) == ""
+    context
+  end
+
+  # What a refused commit must leave alone: the branch, both sides of the merge, the
+  # index and the working tree.
+  defp merge_state(cwd) do
+    for args <- [
+          ~w(branch --show-current),
+          ~w(rev-parse HEAD MERGE_HEAD),
+          ~w(ls-files --stage),
+          ~w(status --porcelain --untracked-files=all),
+          ~w(diff)
+        ],
+        into: %{},
+        do: {args, World.git!(cwd, args)}
+  end
+
   step "the repository's CLAUDE.md holds the same text as its AGENTS.md", context do
     World.commit!(
       context.cwd,

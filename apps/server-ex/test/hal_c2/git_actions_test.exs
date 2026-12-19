@@ -290,6 +290,43 @@ defmodule HalC2.GitActionsTest do
     refute message =~ "not a git repository"
   end
 
+  # Upstream #24744: a reset ends a merge, so picking files committed it with one parent.
+  test "a merge in progress commits all its files or none, on every commit path", %{repo: repo} do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    git!(repo, ~w(commit -q -m b))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "c.txt"), "c\n")
+    git!(repo, ~w(add c.txt))
+    git!(repo, ~w(commit -q -m c))
+    git!(repo, ~w(merge -q --no-commit --no-ff other))
+    File.write!(Path.join(repo, "d.txt"), "d\n")
+    [head, merge_head] = git!(repo, ~w(rev-parse HEAD MERGE_HEAD)) |> String.split()
+
+    # On a new branch too, a file left out refuses before the branch or index changes.
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "featureBranch" => true,
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt"]
+             })
+
+    assert message =~ "A merge must be committed whole"
+    assert git!(repo, ~w(branch --show-current)) == "main\n"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
+    assert git!(repo, ~w(diff --cached --name-only)) == "b.txt\n"
+
+    # Without picking, every file goes in and the merge ends with both parents.
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge other"})
+
+    assert [_, ^head, ^merge_head] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+    assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
+  end
+
   # Review of #1837: a branch cut from another branch is published where its
   # pushRemote says, not necessarily to the remote it was cut from; the branch
   # it was cut from stays its recorded base.
