@@ -489,11 +489,11 @@ Feature: Pairing a client with an environment
     Then pairing does not advertise that Tailscale HTTPS address
   # Upstream #35042: starting a second MC with Tailscale Serve took the route from a live MC, and
   # a route left pointing at a dead loopback port after an unclean exit was never repaired.
-  # Still backlog: the MC publishes Serve only when asked (`pair --tailscale`, a link over
+  # Waits on #3176: the MC publishes Serve only when asked (`pair --tailscale`, a link over
   # Tailscale from Settings → Connections), where a route another live server holds is already
   # refused. It has no mode that starts with Serve enabled and nothing that watches the route
   # while it runs, which the periodic repair needs: a startup setting and a supervised check.
-  @backlog @mc @priority-high
+  @backlog @blocked @mc @priority-high
   Scenario: Tailscale Serve leaves a live server's route alone and repairs one left on a dead port
     Given another live server already answers on the Tailscale Serve port
     When a second MC starts with Tailscale Serve enabled
