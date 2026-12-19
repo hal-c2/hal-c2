@@ -13,9 +13,13 @@ defmodule HalC2.SpaceMergePropTest do
 
   alias HalC2.Space.Merge
 
+  # What starts a paragraph, a quote, a list item and a heading.
+  @markers ["", "> ", "- ", "# "]
+
   # Short texts over a small word pool, so generated edits collide.
   defp word, do: elements(~w(the quick brown fox jumps over lazy dog ship it on friday))
   defp text, do: let(words <- resize(6, list(word())), do: Enum.join(words, " "))
+  defp line, do: let(words <- resize(6, non_empty(list(word()))), do: Enum.join(words, " "))
 
   property "merging onto unchanged words is the proposed edit",
     numtests: HalC2.Prop.numtests(100),
@@ -117,6 +121,45 @@ defmodule HalC2.SpaceMergePropTest do
     max_size: 20 do
     forall {base, one, two} <- {text(), text(), text()} do
       Merge.merge_document(base, one, two) == Merge.merge(base, one, two)
+    end
+  end
+
+  # Word by word, lines one side adds in a block's old kind would land inside the kind
+  # the other made it, and two new kinds' markers would stack: blocks neither wrote.
+  property "a block one side made another kind conflicts with lines the other added",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 20 do
+    forall {kept, made, words, one, more, two} <-
+             {elements(@markers), elements(@markers), line(), line(), line(), line()} do
+      implies kept != made do
+        added =
+          Merge.merge_document(
+            "#{kept}#{words}\n",
+            "#{kept}#{one}\n#{kept}#{more}\n",
+            "#{made}#{two}\n"
+          )
+
+        # Neither keeps the paragraph it was.
+        stacked =
+          kept == "" or made == "" or
+            Merge.merge_document("#{words}\n", "#{kept}#{one}\n", "#{made}#{two}\n") ==
+              :conflict
+
+        added == :conflict and stacked
+      end
+    end
+  end
+
+  property "a block one side made another kind takes the other's word changes",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 20 do
+    forall {made, first, second, a, b} <-
+             {elements(tl(@markers)), word(), word(), word(), word()} do
+      Merge.merge_document(
+        "#{first} mid #{second}\n",
+        "#{a} mid #{second}\n",
+        "#{made}#{first} mid #{b}\n"
+      ) == {:ok, "#{made}#{a} mid #{b}\n"}
     end
   end
 
