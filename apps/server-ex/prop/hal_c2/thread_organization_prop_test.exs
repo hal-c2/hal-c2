@@ -11,10 +11,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   An agent can settle its own thread during its turn (`"whenTurnEnds"`): the settle waits
   as the thread's `settleRequest` for the turn to complete (upstream #17145), and an
-  interrupt, a settle or an unsettle drops it. Turns here only end by an interrupt, so the
-  request is always dropped; the settle on completion is in mcp_test.exs and
-  mcp-thread-tools.feature, and its guards (an archived, deleted or moving thread drops
-  the request) in orchestration_settle_test.exs.
+  interrupt, a settle or an unsettle drops it, as does a message the user queues after the
+  agent asked. A turn completes here only when the user sends a queued message into it
+  (`steer_queued/3`): the queued run is cancelled and its message steers the turn, which
+  the provider answers and ends. That keeps a settle the agent asked for after the message
+  was queued (upstream #36896), unless a user message stamped ahead of now still waits for
+  its turn. The settle's other guards (an archived, deleted or moving thread drops the
+  request) are in orchestration_settle_test.exs.
 
   It also links pull requests and asks `Settlement.settled_at/4` whether a thread settles
   on its merge: a pull request linked after it already merged is only a record and never
@@ -171,6 +174,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     live = for {t, %{status: s}} <- threads, s != :deleted, do: t
     idle = for {t, %{running: false}} <- threads, t in live, do: t
     running = for {t, %{running: true}} <- threads, do: t
+    running_live = for t <- running, threads[t].status == :live, do: t
     # A running thread too: the sweep's snapshot may be older than the turn.
     candidates = for t <- live, threads[t].status == :live, not threads[t].pinned, do: t
     unlinked = for t <- live, threads[t].status == :live, threads[t].pr == nil, do: t
@@ -233,6 +237,14 @@ defmodule HalC2.ThreadOrganizationPropTest do
           ]
         ) ++
         if(running == [], do: [], else: [{6, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
+        if(running_live == [],
+          do: [],
+          else: [
+            {12,
+             {:call, __MODULE__, :steer_queued,
+              [oneof(running_live), "m#{next}", oneof([:before, :after])]}}
+          ]
+        ) ++
         if(candidates == [],
           do: [],
           else: [{3, {:call, __MODULE__, :auto_settle, [oneof(candidates)]}}]
@@ -269,6 +281,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def precondition(%{threads: threads}, {:call, _, :interrupt, [tid]}),
     do: match?(%{running: true}, threads[tid])
 
+  def precondition(%{threads: threads}, {:call, _, :steer_queued, [tid, _, _]}),
+    do: match?(%{status: :live, running: true}, threads[tid])
+
   def precondition(%{threads: threads}, {:call, _, :auto_settle, [tid]}),
     do: match?(%{status: :live, pinned: false}, threads[tid])
 
@@ -300,8 +315,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
         })
   end
 
-  def next_state(state, _result, {:call, _, fun, _} = call) when fun in [:send, :wake, :stamp],
-    do: %{apply_command(state, call) | next: state.next + 1}
+  def next_state(state, _result, {:call, _, fun, _} = call)
+      when fun in [:send, :wake, :stamp, :steer_queued],
+      do: %{apply_command(state, call) | next: state.next + 1}
 
   def next_state(state, _result, {:call, _, :snooze, [tid, until, id, crash]}) do
     state = %{state | next: state.next + 1, snoozes: [[tid, until, id] | state.snoozes]}
@@ -384,6 +400,18 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp organized(thread, :interrupt, _), do: %{thread | running: false, request: false}
 
+  # The queued message brings the thread back as a message does and drops a settle the
+  # agent asked for before it; one asked for after waits, and the turn the message
+  # steered ends: it settles, unless a newer message still holds the thread.
+  defp organized(thread, :steer_queued, [_, _, asked]) do
+    thread = queued(thread, asked)
+    ended = %{thread | running: false, request: false}
+
+    if thread.request and not held?(thread),
+      do: organized(ended, :settle, []),
+      else: ended
+  end
+
   defp organized(thread, :link_pr, [_, finished]),
     do: %{thread | pr: if(finished, do: :record, else: :open)}
 
@@ -402,6 +430,21 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: %{thread | pr: {:closed, at, typed, false}}
 
   defp unplace(thread), do: %{thread | pin_key: nil, active_key: nil}
+
+  # A message queued behind the running turn: as `organized/3` with `:send`, the turn
+  # still running, and a settle the agent asks for only after it (`asked`) left waiting.
+  defp queued(thread, asked) do
+    %{
+      thread
+      | pr: typed(thread.pr, :now),
+        override: nil,
+        until: nil,
+        unsettled: thread.unsettled or thread.override == "settled",
+        newest: later(thread.newest, :now),
+        ran: true,
+        request: asked == :after
+    }
+  end
 
   # The user wrote a message stamped `at` after the merge: one stamped at the merge's own
   # time comes later than it, since the merge took that time from an earlier message or
@@ -559,6 +602,14 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp fresh(thread, fun, _) when fun in [:send, :wake],
     do: if(thread.override == "settled", do: ["unsettledAt"], else: [])
+
+  defp fresh(thread, :steer_queued, args),
+    do:
+      if(thread.override == "settled", do: ["unsettledAt"], else: []) ++
+        if(organized(thread, :steer_queued, args).override == "settled",
+          do: ["settledAt"],
+          else: []
+        )
 
   defp fresh(_thread, _fun, _), do: []
 
@@ -1034,6 +1085,51 @@ defmodule HalC2.ThreadOrganizationPropTest do
     {"thread", row} = HalC2.Projection.row(HalC2.Store.path(), tid, current(tid))
     row
   end
+
+  # The user queues `msg` behind the running turn, the agent asks to settle the thread
+  # after its turn before or after that (`asked`), and the user sends the queued message
+  # into the turn, which ends with the provider's answer to it.
+  def steer_queued(tid, msg, asked) do
+    observe(
+      fn ->
+        with {:ok, _} <- if(asked == :before, do: settle_after_turn_now(tid), else: {:ok, %{}}),
+             {:ok, _} <- queue(tid, msg),
+             {:ok, _} <- if(asked == :after, do: settle_after_turn_now(tid), else: {:ok, %{}}) do
+          state = current(tid)
+          runs = StreamState.list(state, "run")
+          [running] = Enum.filter(runs, &(&1["status"] in @active))
+          [queued] = Enum.filter(runs, &(&1["userMessageId"] == msg))
+
+          Orchestration.dispatch(%{
+            "type" => "queued-message.promote-to-steer",
+            "threadId" => tid,
+            "queuedRunId" => queued["id"],
+            "targetRunId" => running["id"]
+          })
+        end
+      end,
+      tid
+    )
+  end
+
+  defp settle_after_turn_now(tid),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.settle",
+        "threadId" => tid,
+        "whenTurnEnds" => true
+      })
+
+  defp queue(tid, msg),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => tid,
+        "messageId" => msg,
+        "text" => "queued #{msg}",
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
 
   def interrupt(tid) do
     observe(
