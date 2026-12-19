@@ -874,6 +874,12 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
       |> World.create_project("api")
       |> World.github_origin()
       |> World.worktree_thread("main")
+      # The unchanged rule waits for the thread to have settled, and not moments ago
+      # (upstream #35941).
+      |> World.patch_thread("main", %{
+        "createdAt" => World.iso_from_now(-World.days(1)),
+        "settledAt" => World.iso_from_now(-World.days(1) + 60 * 60 * 1_000)
+      })
 
     World.provider_services()
     World.start_storage_cleanup(context)

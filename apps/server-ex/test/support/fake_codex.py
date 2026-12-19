@@ -6,7 +6,8 @@
 # the turn ran on and whether handed-off history or merged work came with the message; "exit before
 # starting" makes the process exit on turn/start, and "refuse to start" refuses it ("... without a reason" with no message). With FAKE_CODEX_LOG set, every request the MC sends
 # is appended to that file as one JSON line, and every answer to our own requests as
-# {"method": "response", "params": {"id": ..., "result": ...}}; while the file FAKE_CODEX_REJECT_STEER
+# {"method": "response", "params": {"id": ..., "result": ...}} (an error answer as "error-response",
+# with "error"); while the file FAKE_CODEX_REJECT_STEER
 # names exists, turn/steer is refused, and while FAKE_CODEX_HOLD_STEER's exists it waits. "stream ..." turns pace themselves by gate files
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
@@ -61,7 +62,7 @@ def boot_id():
         return None
 
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
-       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY")})
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
 
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
@@ -283,6 +284,9 @@ for line in sys.stdin:
     elif os.environ.get("FAKE_CODEX_LOG") and "result" in msg:
         with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
             f.write(json.dumps({"method": "response", "params": {"id": mid, "result": msg["result"]}}) + "\n")
+    elif os.environ.get("FAKE_CODEX_LOG") and "error" in msg:
+        with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
+            f.write(json.dumps({"method": "error-response", "params": {"id": mid, "error": msg["error"]}}) + "\n")
     if mid is None:
         continue
     # FAKE_CODEX_REQUEST_LOG collects the method of every request, one per line.
@@ -454,6 +458,24 @@ for line in sys.stdin:
         if text.startswith("Your report lacks "):
             lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
             say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
+            continue
+        # "hook EVENT stops: REASON" has a Codex hook on EVENT stop the turn with REASON
+        # (and a warning beside it), and Codex end the turn interrupted.
+        hook = re.match(r"hook (\S+) stops: (.*)$", text, re.S)
+        if hook:
+            entries = [{"kind": "warning", "text": "Unrelated hook diagnostic"}, {"kind": "stop", "text": hook.group(2)}]
+            send({"method": "hook/completed", "params": {**ctx, "run": {
+                "id": "hook-1", "eventName": hook.group(1), "source": "project", "sourcePath": ".codex/hooks.json",
+                "scope": "turn", "executionMode": "sync", "handlerType": "command", "status": "stopped", "entries": entries}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "interrupted"}}})
+            continue
+        # "spend N tokens" writes a request of N output tokens to the session's rollout,
+        # as Codex records its usage there.
+        spend = re.match(r"spend (\d+) tokens$", text)
+        if spend:
+            usage = {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": int(spend.group(1))}
+            rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
+            say(ctx, "say spent")
             continue
         if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
@@ -673,6 +695,14 @@ for line in sys.stdin:
         if "ask nothing" in text:
             pending_ctx = ctx
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": []}})
+            continue
+        # 'ask under the id "ID"' asks its question under ID, exactly as written.
+        asked_under = re.search(r'ask under the id ("[^"]*")', text)
+        if asked_under:
+            pending_ctx = ctx
+            hold_after_answer = False
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
+                {"id": json.loads(asked_under.group(1)), "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
         if "ask" in text:
             pending_ctx = ctx

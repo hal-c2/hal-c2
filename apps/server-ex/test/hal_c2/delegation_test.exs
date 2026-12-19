@@ -992,6 +992,55 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a task whose child's provider has yet to start its turn (upstream #24475)" do
+    test "reads as starting, and as running once the provider starts it" do
+      delegate("starting")
+
+      assert {:ok, %{"status" => "starting", "workState" => "working", "next" => _}} =
+               Delegation.task_status("p", "task")
+
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [run("cr", 1, "running")])
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", "task")
+    end
+
+    test "reads as running while its workspace is prepared" do
+      delegate("preparing")
+      assert {:ok, %{"status" => "running"}} = Delegation.task_status("p", "task")
+    end
+
+    test "reads as how it ended, whatever its run says" do
+      delegate("starting", %{"status" => "cancelled"})
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.task_status("p", "task")
+    end
+  end
+
+  # One rule with upstream #15622: the asked wait, 4 minutes when none is asked, never
+  # past the caller's MCP client limit.
+  describe "a wait's length (upstream #35032)" do
+    test "is 4 minutes when none is asked" do
+      assert Delegation.wait_budget(nil) == 240_000
+      assert Delegation.wait_budget("soon") == 240_000
+    end
+
+    test "is what was asked, between 1 ms and an hour" do
+      assert Delegation.wait_budget(30 * 60_000) == 30 * 60_000
+      assert Delegation.wait_budget(0) == 1
+      assert Delegation.wait_budget(99_000_000) == 3_600_000
+    end
+
+    # An instance this MC does not run takes the ACP providers' limit, under the 60 s
+    # their MCP client waits on a tool call.
+    test "never outlasts the caller's MCP client" do
+      assert Delegation.delegate_wait_limit(nil, "acp") == HalC2.Mcp.max_wait_ms("acp")
+      assert Delegation.delegate_wait_limit(nil, "acp") < 60_000
+      assert Delegation.delegate_wait_limit(1_000, "acp") == 1_000
+    end
+
+    test "leaves thread_wait's default at 10 minutes" do
+      assert HalC2.Mcp.Tools.wait_timeout(nil) == 600_000
+    end
+  end
+
   describe "a task that ends failed (hal-c2#896)" do
     # The child's provider session, as a runtime that has answered leaves it.
     defp with_session do

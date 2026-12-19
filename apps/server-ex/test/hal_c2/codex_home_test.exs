@@ -63,6 +63,21 @@ defmodule HalC2.Codex.HomeTest do
     refute List.keymember?(Home.instance_env("codex-work"), "CODEX_HOME", 0)
   end
 
+  # Regression (upstream #35912): a `shadowHomePath` was made over `~/.codex`, and the
+  # instance's `CODEX_HOME` then put Codex back in the shared home, past its shadow.
+  test "a shadow home is made over the instance's own CODEX_HOME, and Codex runs in it",
+       %{tmp_dir: dir} do
+    HalC2.Test.Env.put_system("HOME", Path.join(dir, "user"))
+    cli_home = Path.join(dir, "cli-codex")
+    shadow = Path.join(dir, "work-shadow")
+    put_instance(%{"shadowHomePath" => shadow}, cli_home)
+
+    assert {:ok, [{"CODEX_HOME", ^shadow}]} = Home.env("codex-work")
+    assert {:ok, target} = :file.read_link_all(Path.join(shadow, "sessions"))
+    assert to_string(target) == Path.join(cli_home, "sessions")
+    refute List.keymember?(Home.instance_env("codex-work"), "CODEX_HOME", 0)
+  end
+
   test "an instance on the CLI's login keeps its CODEX_HOME", %{tmp_dir: dir} do
     cli_home = Path.join(dir, "cli-codex")
     put_instance(%{}, cli_home)

@@ -98,6 +98,15 @@ Feature: Launching a thread with its first message
     When a client launches a thread with an empty message asking for a generated title
     Then no title is generated
 
+  # hal-c2#3132: the generated title landed unguarded, over a rename the user made while
+  # it was being generated.
+  @mc
+  Scenario: A rename during title generation keeps the user's title
+    Given title generation waits until it is released
+    When a client launches a thread asking for a generated title
+    And the user renames the thread to "Parser work" before its title arrives
+    Then the thread keeps the title "Parser work" once title generation ends
+
   @mc
   Scenario: Launching in a new worktree holds the first run until the worktree is ready
     When a client launches a thread in "demo" in a new worktree with message "Hello"
@@ -301,10 +310,12 @@ Feature: Launching a thread with its first message
       | werkstatt    | werkstatt/baseline |
       | foo/bar      | foo                |
   # Upstream #30802: running hal-c2 thread start or list from inside a git worktree failed to find the parent project.
-  @backlog @mc
-  Scenario Outline: Command-line thread start and list resolve the project from inside its git worktrees
+  # The MC's command line has no `thread list`, so this is `thread start`'s project lookup, which
+  # `thread send` and `thread wait` share.
+  @mc
+  Scenario Outline: Command-line thread start resolves the project from inside its git worktrees
     Given <setup>
-    When the operator runs "hal-c2 thread start" or "hal-c2 thread list" from inside a git worktree of "shop"
+    When the operator runs "hal-c2 thread start" from inside a git worktree of "shop"
     Then <outcome>
 
     Examples:
@@ -313,10 +324,10 @@ Feature: Launching a thread with its first message
       | both "shop" and one of its worktrees are separately registered as projects         | the command reports the matching projects and asks the user to pick one |
   # Upstream #34529: CLI thread commands treated a stale server-runtime.json from a dead server as
   # live and failed with a connection error instead of reporting no server is running.
-  @backlog @mc
+  @mc
   Scenario: Thread CLI commands ignore a stale runtime file whose server process is gone
     Given the runtime state file names a process that is no longer running
-    When the operator runs "hal-c2 thread list"
+    When the operator starts a thread from the command line
     Then the command skips the dead server and reports that no server is running
 
   # Upstream #34696: "thread --wait" returned an interim reply in the gap after an awaited
@@ -331,28 +342,28 @@ Feature: Launching a thread with its first message
 
   # Upstream #34812: threads launched in a project's main folder without an explicit branch left
   # their recorded branch empty instead of recording the folder's current git branch.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A thread launched in the project folder records its current git branch
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
     Then the thread records "feature/payments" as its branch
 
   # Upstream #36268: a deleted remote default cannot start a worktree thread.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A deleted remote default cannot start a worktree thread
     Given the remote deleted its previous default branch but the local remote HEAD still points there
     When an agent requests a new worktree from that stale remote reference
     Then the MC refuses the base before creating a thread
 
   # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A missing worktree base falls back to the remote default
     Given a scheduled task names a deleted branch on a remote whose default is "trunk"
     When the task launches in a new worktree
     Then the worktree starts from that remote's "trunk"
 
   # Upstream #31747: re-base worktree launches whose recorded base ref does not resolve.
-  @backlog @mc
+  @mc
   Scenario: A missing worktree base can use the current checkout
     Given neither the saved base nor a remote default resolves to a commit
     When a worktree launches from a checkout with a current commit

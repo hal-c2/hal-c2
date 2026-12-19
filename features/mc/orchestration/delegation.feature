@@ -540,7 +540,7 @@ Feature: Delegating tasks to subagents
       | asked      | used      |
       | 0          | 1         |
       | 99,000,000 | 3,600,000 |
-      | none       | 600,000   |
+      | none       | 240,000   |
 
   @mc
   Scenario: A background task delivers its result to the caller as a message
@@ -1661,7 +1661,9 @@ Feature: Delegating tasks to subagents
       | its question is closed       |
 
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
-  @backlog @mc
+  # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the
+  # parent's MC; a send to a child that moved away runs there, where the parent is unknown.
+  @backlog @blocked @mc
   Scenario: A follow-up to a finished remote delegated task wakes the parent when it completes
     Given a parent agent delegated a task to a remote machine and that task finished
     When the parent sends a follow-up to that remote thread with "hal_c2_thread_send"
@@ -1681,7 +1683,8 @@ Feature: Delegating tasks to subagents
 
   # Upstream #34790: delegating to another machine with a driver name (such as "claude") failed to
   # find a matching provider instance on the target machine.
-  @backlog @mc
+  # Waits on remote delegation (#3159): delegate_task cannot name another MC of the cluster yet.
+  @backlog @blocked @mc
   Scenario: Delegating to another machine by driver name resolves a matching provider instance there
     Given another MC in the cluster runs an enabled Claude instance
     When an agent delegates a task to that MC asking for driver "claude" without naming an instance id
@@ -1705,14 +1708,17 @@ Feature: Delegating tasks to subagents
 
   # Upstream #35032: delegate_task in wait mode defaulted to 10 minutes, which exceeded Claude Code's
   # 300-second MCP tool timeout and left the caller without the taskId or childThreadId.
-  @backlog @mc @priority-high
+  # One rule with upstream #15622 below: a wait lasts the timeoutMs asked for, 4 minutes when none
+  # is, and never past the caller's maxWaitMs, which keeps it under its MCP client's tool timeout;
+  # when it ends the call returns the task's handles, waitTimedOut and what to do next.
+  @mc @priority-high
   Scenario: delegate_task in wait mode defaults to a 4-minute timeout so callers get the task ids back
     When an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes
     Then the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true
     And an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default
 
   # Upstream #24475: task_status says starting until the child's provider starts.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A delegated task distinguishes startup from running
     Given a child has finished preparing but its provider has yet to start the turn
     Then delegate_task and task_status report "starting"
@@ -1720,7 +1726,7 @@ Feature: Delegating tasks to subagents
     Then task_status reports "running"
 
   # Upstream #24475: task_status says starting until the child's provider starts.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Workspace preparation counts as active delegated work
     When a child is preparing its worktree for a delegated task
     Then task_status reports "running" while that work is under way
@@ -1734,7 +1740,9 @@ Feature: Delegating tasks to subagents
     And the parent receives only the final answer
 
   # Upstream #32331: a failure tracking a remote delegate settles its task.
-  @backlog @mc @priority-high
+  # Waits on remote delegation (#3159): a task's child always lives on its parent's MC, so there is
+  # no remote task to track yet.
+  @backlog @blocked @mc @priority-high
   Scenario: A failure tracking a remote delegate settles its task
     Given an agent delegated work to another MC in the cluster
     When tracking the remote task repeatedly fails unexpectedly
@@ -1806,7 +1814,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #15622: blocking delegate_task calls could outlive an MCP client's request timeout
   # before returning the child task handle needed to track or recover the child.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Blocking delegated task calls return task handles before client MCP timeouts
     Given a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window
     When the observation window elapses

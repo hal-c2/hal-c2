@@ -23,7 +23,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     and keeps its merge time once it has one;
     a link made later shows what the host answers then;
   - a thread whose stored links gain one that is not an object (hal-c2#2581) keeps
-    its other links in the sweep, and no sweep fails over it.
+    its other links in the sweep, and no sweep fails over it;
+  - a read fetches the text of the newest comment (the quote a wake carries) only
+    when no link to the pull request holds that comment yet, in one batch, and a read
+    whose comments did not change fetches none.
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -62,6 +65,7 @@ defmodule HalC2.PullRequestSyncPropTest do
                 ])
 
                 project(home)
+                Process.delete({__MODULE__, :said})
                 host(initial_state().host)
                 run_commands(__MODULE__, cmds)
               after
@@ -85,14 +89,18 @@ defmodule HalC2.PullRequestSyncPropTest do
   # thread's link showed when last read} (:open, :merged, :merged_untimed, :closed or
   # :old_closed), a link keeping merged once it shows it, and timed once it is; read: %{number => :fresh |
   # :stale} for those read since the Sync process started, :stale once 15 minutes passed;
-  # host: what the host answers now; settled: the threads settled.
+  # host: what the host answers now; settled: the threads settled; said: %{number =>
+  # comments on the host}; held: %{{thread, number} => the comments its link's snapshot
+  # was written with}.
   def initial_state,
     do: %{
       linked: %{},
       shown: %{},
       read: %{},
       host: Map.new(@numbers, &{&1, :open}),
-      settled: MapSet.new()
+      settled: MapSet.new(),
+      said: %{},
+      held: %{}
     }
 
   def command(_state) do
@@ -104,6 +112,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         [oneof(@numbers), oneof([:open, :open, :merged, :merged_untimed, :closed, :old_closed])]}},
       {2, {:call, __MODULE__, :request, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :seen, [oneof(@numbers), oneof(~w(open merged closed))]}},
+      {3, {:call, __MODULE__, :comment, [oneof(@numbers)]}},
       {3, {:call, __MODULE__, :minutes_pass, []}},
       {2, {:call, __MODULE__, :restart, []}},
       {2, {:call, __MODULE__, :settle, [oneof(@threads)]}},
@@ -131,6 +140,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :host_says, [n, answer]}),
     do: %{state | host: Map.put(state.host, n, answer)}
 
+  def next_state(state, _result, {:call, _, :comment, [n]}),
+    do: %{state | said: Map.update(state.said, n, 1, &(&1 + 1))}
+
   def next_state(state, _result, {:call, _, :request, [n]}),
     do: if(Map.has_key?(state.linked, n), do: read(state, n), else: state)
 
@@ -151,17 +163,31 @@ defmodule HalC2.PullRequestSyncPropTest do
   def next_state(state, _result, {:call, _, :unsettle, [thread]}),
     do: %{state | settled: MapSet.delete(state.settled, thread)}
 
-  # What the host was asked about, in order of number.
-  def postcondition(state, {:call, _, :sweep, []}, asked), do: asked == due(state)
-  def postcondition(_state, {:call, _, :link, [_, n]}, asked), do: asked == [n]
+  # What the host was asked about, in order of number, and the comments whose text was
+  # read: the newest of each pull request read, unless a link to it holds it already.
+  def postcondition(state, call, {asked, bodies}) do
+    expected = reads(state, call)
 
-  def postcondition(state, {:call, _, :request, [n]}, asked),
-    do: asked == if(Map.has_key?(state.linked, n), do: [n], else: [])
+    news =
+      for n <- expected,
+          said = Map.get(state.said, n, 0),
+          said > 0,
+          not Enum.any?(Map.get(state.linked, n, []), &(state.held[{&1, n}] == said)),
+          do: comment_id(n, said)
 
-  def postcondition(state, {:call, _, :seen, [n, seen]}, asked),
-    do: asked == if(seen_differs?(state, n, seen), do: [n], else: [])
+    asked == expected and bodies == Enum.sort(news)
+  end
 
-  def postcondition(_state, _call, asked), do: asked == []
+  defp reads(state, {:call, _, :sweep, []}), do: due(state)
+  defp reads(_state, {:call, _, :link, [_, n]}), do: [n]
+
+  defp reads(state, {:call, _, :request, [n]}),
+    do: if(Map.has_key?(state.linked, n), do: [n], else: [])
+
+  defp reads(state, {:call, _, :seen, [n, seen]}),
+    do: if(seen_differs?(state, n, seen), do: [n], else: [])
+
+  defp reads(_state, _call), do: []
 
   # Whether a link to a linked pull request, on any thread, shows another state than a
   # read saw.
@@ -180,7 +206,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   end
 
   # A read writes the host's answer to every link of `n`, except one that shows merged,
-  # which only gains its merge time.
+  # which only gains its merge time; the whole snapshot, comments included, is written
+  # unless the answer would take a merged link's merge (or merge time) away.
   defp read(state, n),
     do: %{
       state
@@ -192,8 +219,18 @@ defmodule HalC2.PullRequestSyncPropTest do
               {_, answer} -> Map.put(shown, {thread, n}, answer)
             end
           end),
+        held:
+          Enum.reduce(state.linked[n], state.held, fn thread, held ->
+            if unmerges?(state.shown[{thread, n}], state.host[n]),
+              do: held,
+              else: Map.put(held, {thread, n}, Map.get(state.said, n, 0))
+          end),
         read: Map.put(state.read, n, :fresh)
     }
+
+  defp unmerges?(:merged, answer), do: answer != :merged
+  defp unmerges?(:merged_untimed, answer), do: answer not in [:merged, :merged_untimed]
+  defp unmerges?(_shown, _answer), do: false
 
   # The pull requests a sweep must ask the host about: one an unsettled thread's link
   # shows open, or closed lately or merged with no merge time, and not read for 15 minutes.
@@ -208,6 +245,9 @@ defmodule HalC2.PullRequestSyncPropTest do
   # --- the real side --------------------------------------------------------------
 
   def link(thread, n) do
+    # The last read's snapshots reach the rows first, as before any other read.
+    settle()
+
     asked(fn ->
       {:ok, _} =
         dispatch(thread, %{
@@ -231,7 +271,14 @@ defmodule HalC2.PullRequestSyncPropTest do
 
   def host_says(n, answer) do
     host(Map.put(host_now(), n, answer))
-    []
+    {[], []}
+  end
+
+  # A member comments on pull request `n`.
+  def comment(n) do
+    Process.put({__MODULE__, :said}, Map.update(said_now(), n, 1, &(&1 + 1)))
+    host(host_now())
+    {[], []}
   end
 
   def request(n) do
@@ -364,22 +411,36 @@ defmodule HalC2.PullRequestSyncPropTest do
     :ok
   end
 
-  # The numbers the fake host was asked about while `fun` ran, in order, one per read.
+  # The numbers the fake host was asked about while `fun` ran, in order, one per read,
+  # and the comments whose text it was asked for, in order.
   defp asked(fun) do
     before = File.stat!(log()).size
     fun.()
     lines = binary_part(File.read!(log()), before, File.stat!(log()).size - before)
 
-    lines
-    |> String.split("\n", trim: true)
-    |> Enum.map(&JSON.decode!/1)
-    |> Enum.filter(&(Enum.join(&1["args"], " ") =~ "api graphql"))
-    |> Enum.flat_map(fn call ->
-      query = JSON.decode!(call["stdin"])["query"] || ""
-      if query =~ "PullRequestSummaries", do: numbers(query), else: []
-    end)
-    |> Enum.sort()
+    requests =
+      lines
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+      |> Enum.filter(&(Enum.join(&1["args"], " ") =~ "api graphql"))
+      |> Enum.map(&JSON.decode!(&1["stdin"]))
+
+    {requests
+     |> Enum.flat_map(fn request ->
+       query = request["query"] || ""
+       if query =~ "PullRequestSummaries", do: numbers(query), else: []
+     end)
+     |> Enum.sort(),
+     requests
+     |> Enum.flat_map(fn request ->
+       if (request["query"] || "") =~ "PullRequestBodies",
+         do: request["variables"]["ids"],
+         else: []
+     end)
+     |> Enum.sort()}
   end
+
+  defp comment_id(n, count), do: "IC_#{n}_#{count}"
 
   defp numbers(query),
     do:
@@ -426,6 +487,7 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp log, do: log_path()
 
   defp host_now, do: Process.get({__MODULE__, :host}) || initial_state().host
+  defp said_now, do: Process.get({__MODULE__, :said}) || %{}
 
   # The host answers each pull request as `answers` says.
   defp host(answers) do
@@ -454,7 +516,7 @@ defmodule HalC2.PullRequestSyncPropTest do
              end,
            "author" => %{"login" => "octocat"},
            "commits" => %{"nodes" => []},
-           "comments" => %{"nodes" => []},
+           "comments" => %{"nodes" => comments(n)},
            "reviews" => %{"nodes" => []}
          }}
       end)
@@ -466,10 +528,24 @@ defmodule HalC2.PullRequestSyncPropTest do
         "stdin" => ["PullRequestSummaries"],
         "summaries" => nodes,
         "viewer" => "monalisa"
-      }
+      },
+      %{"args" => ["api graphql"], "stdin" => ["PullRequestBodies"], "bodies" => nodes}
     ]
 
     File.write!(rules_path(), JSON.encode!(rules))
+  end
+
+  # The last ten of the member's comments on `n`, oldest first, as the summary reads them.
+  defp comments(n) do
+    for count <- max(1, Map.get(said_now(), n, 0) - 9)..Map.get(said_now(), n, 0)//1 do
+      %{
+        "id" => comment_id(n, count),
+        "createdAt" => iso(1_900_000_000_000 + count * 1000),
+        "authorAssociation" => "MEMBER",
+        "bodyText" => "Note #{count}",
+        "author" => %{"__typename" => "User", "login" => "ann"}
+      }
+    end
   end
 
   defp state(:open), do: "OPEN"

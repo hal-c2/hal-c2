@@ -410,6 +410,103 @@ defmodule HalC2.OrchestrationSettleTest do
     assert %{"requestedAt" => _} = thread(thread_id)["settleRequest"]
   end
 
+  defp running!(thread_id) do
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"run", "run-1",
+         %{
+           "s" => %{
+             "id" => "run-1",
+             "threadId" => thread_id,
+             "ordinal" => 1,
+             "status" => "running"
+           }
+         }}
+      ])
+
+    settle_at_turn_end!(thread_id)
+  end
+
+  defp settle_at_turn_end!(thread_id) do
+    {:ok, %{"settlesWhenTurnEnds" => true}} =
+      Orchestration.dispatch(%{
+        "type" => "thread.settle",
+        "threadId" => thread_id,
+        "whenTurnEnds" => true
+      })
+
+    assert %{"requestedAt" => _} = thread(thread_id)["settleRequest"]
+  end
+
+  defp pull_request(number, extra) do
+    Map.merge(
+      %{
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => number,
+        "url" => "https://github.com/acme/app/pull/#{number}"
+      },
+      extra
+    )
+  end
+
+  defp link!(thread_id, number, extra) do
+    {:ok, _} =
+      Orchestration.dispatch(
+        pull_request(number, extra)
+        |> Map.merge(%{"type" => "thread.pull-request.link", "threadId" => thread_id})
+      )
+  end
+
+  defp notify!(thread_id, number, change) do
+    {:ok, _} =
+      Orchestration.dispatch(
+        pull_request(number, change)
+        |> Map.merge(%{"type" => "thread.pull-request-link.notify", "threadId" => thread_id})
+      )
+  end
+
+  # Upstream #34884: a watch started after the agent asked to settle at its turn's end
+  # drops the request, or turn end settles the thread and stops the watch. Asking again
+  # after it settles as before.
+  test "a pull request linked during a turn drops the settle asked for in it", %{
+    thread_id: thread_id
+  } do
+    running!(thread_id)
+    link!(thread_id, 5, %{"source" => "agent"})
+    assert thread(thread_id)["settleRequest"] == nil
+
+    settle_at_turn_end!(thread_id)
+    at = HalC2.Projection.JS.iso(System.os_time(:millisecond))
+
+    assert [{"thread", ^thread_id, %{"s" => %{"settledOverride" => "settled"}}}] =
+             Orchestration.requested_settle(
+               stream(thread_id),
+               thread_id,
+               "run-1",
+               "completed",
+               at
+             )
+  end
+
+  test "a subscription during a turn drops the settle; a link that watches nothing keeps it",
+       %{thread_id: thread_id} do
+    running!(thread_id)
+
+    # Linked by the MC on its own, or linked for no news: no watch started.
+    link!(thread_id, 6, %{"source" => "created", "automatic" => true})
+    link!(thread_id, 7, %{"source" => "manual", "notify" => []})
+    # Linking one already linked changes nothing.
+    link!(thread_id, 6, %{"source" => "agent"})
+    # Dropping news watches less.
+    notify!(thread_id, 6, %{"drop" => ["checks"]})
+    notify!(thread_id, 7, %{"notify" => []})
+    assert %{"requestedAt" => _} = thread(thread_id)["settleRequest"]
+
+    notify!(thread_id, 7, %{"notify" => ["reviews"]})
+    assert thread(thread_id)["settleRequest"] == nil
+  end
+
   # The sweep's command is the MC's own, so it never dismisses what a manual settle
   # would: a question answered by message stays pending.
   test "an automatic settle leaves a background question pending", %{thread_id: thread_id} do

@@ -12,6 +12,9 @@
 # A rule with "summaries" ({"owner/name#number": pullRequest node}, and "viewer", a
 # login) answers a batched GraphQL summary read alias by alias, whichever pull requests
 # it asks for and in whatever order; one it does not know is null.
+# A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
+# GraphQL `nodes(ids:)` read of comments and reviews with the "bodyText" of the
+# comment and review nodes whose "id" it asks for, in order; one it does not know is null.
 # A rule with "pulls" (pull requests as `gh pr list --json` gives them) answers the
 # MC's GraphQL pull request listing, a search or a repository's own list, a page of
 # `first` after `after` at a time, with each pull request's checks summed up the way
@@ -52,6 +55,15 @@ def summaries(rule, stdin):
     if "errors" in rule:
         body["errors"] = rule["errors"]
     return body
+
+def bodies(rule, stdin):
+    found = {}
+    for pr in rule["bodies"].values():
+        for node in ((pr or {}).get("comments") or {}).get("nodes", []) + ((pr or {}).get("reviews") or {}).get("nodes", []):
+            if node.get("id"):
+                found[node["id"]] = {"id": node["id"], "bodyText": node.get("bodyText", "")}
+    ids = json.loads(stdin).get("variables", {}).get("ids", [])
+    return {"data": {"nodes": [found.get(i) for i in ids]}}
 
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
@@ -141,6 +153,8 @@ for rule in rules:
             out = since(out, stdin)
         if "summaries" in rule:
             out = summaries(rule, stdin)
+        if "bodies" in rule:
+            out = bodies(rule, stdin)
         if "reviews" in rule:
             out = reviews(out, rule["reviews"])
         if "pulls" in rule:

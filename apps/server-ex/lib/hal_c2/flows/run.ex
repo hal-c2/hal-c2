@@ -263,21 +263,61 @@ defmodule HalC2.Flows.Run do
   defp put_raw({id, port}, value, walk, outputs),
     do: {walk, Map.update(outputs, id, %{port => value}, &Map.put(&1, port, value))}
 
-  # The fired trigger's outputs read again from where they came from, or none.
-  defp reread(graph, %{"nodeId" => id, "ref" => ref}) when is_map(ref) do
-    case graph.nodes[id] do
-      %{"type" => type} = node ->
-        case NodeTypes.reread(type, ref, node["config"] || %{}) do
-          {:ok, outputs} when is_map(outputs) -> outputs
-          _ -> %{}
-        end
-
-      _ ->
-        %{}
+  # The fired trigger's outputs read again from where they came from, each only as it
+  # was when the trigger fired (`digests/1`): what reads otherwise now, as a turn's
+  # answer gone or a later one under the same run id, is lost rather than taken for it.
+  defp reread(graph, %{"nodeId" => id, "ref" => ref, "digests" => digests})
+       when is_map(ref) and is_map(digests) do
+    with %{"type" => type} = node <- graph.nodes[id],
+         {:ok, outputs} when is_map(outputs) <-
+           NodeTypes.reread(type, ref, node["config"] || %{}) do
+      for {port, value} <- outputs,
+          is_binary(digests[port]),
+          Plug.Crypto.secure_compare(digests[port], digest(value)),
+          into: %{},
+          do: {port, value}
+    else
+      _ -> %{}
     end
   end
 
   defp reread(_graph, _trigger), do: %{}
+
+  # A keyed digest of each of a fired trigger's outputs, which tells a value read again
+  # from the one it fired with without keeping that value: keyed, as a short value's
+  # plain hash could be guessed back. The key is the MC's, kept in its secret store, so
+  # it outlives a restart; without a store, one for this boot, and a value read again
+  # after a restart is lost.
+  defp digests(outputs), do: Map.new(outputs, fn {port, value} -> {port, digest(value)} end)
+
+  defp digest(value),
+    do:
+      :crypto.mac(:hmac, :sha256, digest_key(), :erlang.term_to_binary(value, [:deterministic]))
+      |> Base.encode64(padding: false)
+
+  @digest_key "flow-trigger-digest-key"
+  defp digest_key do
+    home = HalC2.Paths.data_dir()
+
+    case :persistent_term.get({__MODULE__, :digest_key, home}, nil) do
+      nil ->
+        key = load_digest_key()
+        HalC2.PersistentTerm.put({__MODULE__, :digest_key, home}, key)
+        key
+
+      key ->
+        key
+    end
+  end
+
+  defp load_digest_key do
+    case HalC2.Secrets.get_or_create(@digest_key, fn -> :crypto.strong_rand_bytes(32) end) do
+      <<_::binary-size(32)>> = key -> key
+      _ -> :crypto.strong_rand_bytes(32)
+    end
+  rescue
+    _ -> :crypto.strong_rand_bytes(32)
+  end
 
   # The tool answer a resumed run answers with, which `refill/5` could not get back
   # when it was a trigger value the run did not keep: its tool answer fails, as a node
@@ -301,7 +341,7 @@ defmodule HalC2.Flows.Run do
   defp settled(run, graph, kept, walk) do
     for {id, %{"status" => shown} = entry} <- run["nodes"] || %{},
         Map.has_key?(graph.nodes, id),
-        status = restored(shown, graph.nodes[id], kept[id]),
+        status = restored(shown, graph.nodes[id], kept[id], key_lost?(walk, id)),
         status in ~w(completed skipped failed),
         reduce: walk do
       acc ->
@@ -322,37 +362,53 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # A lock shown waiting whose output the run kept had completed: it waited to take its
-  # key again (`hold_again/4`) when the MC stopped, and takes it again as before.
-  defp restored("waiting", %{"type" => "lock"}, %{"key" => key}) when is_binary(key),
+  # A lock shown waiting whose output the run kept, or did not keep as a trigger's value
+  # (`refill/5`), had completed: it waited to take its key again (`hold_again/4`) when
+  # the MC stopped, and takes it again as before, or fails if the key is lost.
+  defp restored("waiting", %{"type" => "lock"}, %{"key" => key}, _lost) when is_binary(key),
     do: "completed"
 
-  defp restored(status, _node, _kept), do: status
+  defp restored("waiting", %{"type" => "lock"}, _kept, true), do: "completed"
+  defp restored(status, _node, _kept, _lost), do: status
+
+  defp key_lost?(walk, id), do: MapSet.member?(walk.lost, {id, "key"})
 
   # The keys the run's locks took before it stopped, taken again, in the order the run
   # took them: a restart let them go. A lock that finds its key held meanwhile shows
   # waiting, as it did the first time, and completed again once it holds it; one whose
   # wait would never end (`Nodes.Lock.hold/4`) fails. What it let through before then
   # stands, but feeds nothing on (`cut_below/3`), so nothing below it runs without
-  # the key: a lock below it is not taken again, and shows skipped. The cut is not
-  # kept: a later resume makes it again from the locks it finds failed or skipped
-  # though they took a key, which only a resume makes.
+  # the key: a lock below it is not taken again, and shows skipped. A lock whose key was
+  # a trigger's value the run did not keep, and could not get back (`refill/5`), cannot
+  # take it again, so fails the same way. The cut is not kept: a later resume makes it
+  # again from the locks it finds failed or skipped though they took a key, which only a
+  # resume makes.
   defp hold_again(flow_id, run_id, graph, walked) do
     Enum.reduce(Graph.order(graph), walked, fn id, acc ->
-      case {acc.status[id], graph.nodes[id], acc.outputs[id]} do
-        {"completed", %{"type" => "lock"} = node, %{"key" => key}} when is_binary(key) ->
-          if MapSet.member?(acc.cut, id),
-            do: skip(flow_id, run_id, id, acc),
-            else: take_again(flow_id, run_id, graph, node, key, acc)
+      case {acc.status[id], graph.nodes[id], held_key(acc, id)} do
+        {"completed", %{"type" => "lock"} = node, key} when is_binary(key) or key == :lost ->
+          cond do
+            MapSet.member?(acc.cut, id) -> skip(flow_id, run_id, id, acc)
+            key == :lost -> cut_below(graph, id, fail(flow_id, run_id, node, @not_kept, acc))
+            true -> take_again(flow_id, run_id, graph, node, key, acc)
+          end
 
-        {status, %{"type" => "lock"}, %{"key" => key}}
-        when status in ~w(failed skipped) and is_binary(key) ->
+        {status, %{"type" => "lock"}, key}
+        when status in ~w(failed skipped) and (is_binary(key) or key == :lost) ->
           cut_below(graph, id, acc)
 
         _ ->
           acc
       end
     end)
+  end
+
+  # The key a lock took, `:lost` when a resume could not get it back, else nil.
+  defp held_key(acc, id) do
+    case acc.outputs[id] do
+      %{"key" => key} when is_binary(key) -> key
+      _ -> if key_lost?(acc, id), do: :lost
+    end
   end
 
   defp take_again(flow_id, run_id, graph, node, key, acc) do
@@ -578,8 +634,15 @@ defmodule HalC2.Flows.Run do
   defp typed(type, _value, true), do: %{"type" => type, "kept" => false}
   defp typed(type, value, false), do: %{"type" => type, "value" => value}
 
-  defp put_trigger(%{keep?: false} = acc, node, %{"role" => "source"}, outputs),
-    do: %{acc | trigger: %{"nodeId" => node["id"], "ref" => NodeTypes.ref(node["type"], outputs)}}
+  defp put_trigger(%{keep?: false} = acc, node, %{"role" => "source"}, outputs) do
+    trigger = %{
+      "nodeId" => node["id"],
+      "ref" => NodeTypes.ref(node["type"], outputs),
+      "digests" => digests(outputs)
+    }
+
+    %{acc | trigger: trigger}
+  end
 
   defp put_trigger(acc, _node, _spec, _outputs), do: acc
 

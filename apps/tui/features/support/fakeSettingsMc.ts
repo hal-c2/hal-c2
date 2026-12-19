@@ -109,14 +109,15 @@ export interface FakeSettingsMc {
       ) => () => void)
     | null;
   /**
-   * Serves `subscribeMcStream` (a Space's stream, the Spaces index): returns the
-   * unsubscribe. Unset, a stream sends nothing.
+   * Serves `subscribeMcStream` (a Space's stream, the Spaces index) of a machine
+   * (undefined: this one): returns the unsubscribe. Unset, a stream sends nothing.
    */
   streams:
     | ((
         stream: string,
         onFrame: (frame: EntityStreamFrame) => void,
         onError?: (message: string) => void,
+        environmentId?: string,
       ) => () => void)
     | null;
 }
@@ -300,8 +301,8 @@ export function fakeSettingsMc(): FakeSettingsMc {
           telemetryWatchers.delete(onSnapshot);
         };
       },
-      subscribeMcStream: (stream, onFrame, onError) =>
-        fake.streams?.(stream, onFrame, onError) ?? (() => {}),
+      subscribeMcStream: (stream, onFrame, onError, environmentId) =>
+        fake.streams?.(stream, onFrame, onError, environmentId) ?? (() => {}),
       subscribeStoreSpace: (onStatus, environmentId) => {
         const watcher = { environmentId: environmentId ?? "", onStatus };
         storeWatchers.add(watcher);

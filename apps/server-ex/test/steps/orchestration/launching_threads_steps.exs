@@ -234,6 +234,51 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  step "title generation waits until it is released", context do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
+    context
+  end
+
+  step "the user renames the thread to {string} before its title arrives",
+       %{args: [title]} = context do
+    assert_receive {:title_held, held}, 5_000
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, "new"),
+        "title" => title
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :held, held)
+  end
+
+  step "the thread keeps the title {string} once title generation ends",
+       %{args: [title]} = context do
+    ref = Process.monitor(context.held)
+    send(context.held, :release)
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+    await_title_tasks(context)
+    assert [_] = text_calls(context)
+    assert %{"title" => ^title, "titleRegeneration" => nil} = World.thread(context, "new")
+    context
+  end
+
+  # Holds a title effect before it runs until it is sent `:release`, or a minute passes.
+  def hold_title(test, :execute, %{"type" => "thread-title.generate"}) do
+    send(test, {:title_held, self()})
+
+    receive do
+      :release -> :ok
+    after
+      60_000 -> :ok
+    end
+  end
+
+  def hold_title(_test, _stage, _record), do: :ok
+
   # An agent's launch (MCP `hal_c2_thread_launch`) with a title and no message. The
   # title model refines that title to `@refined`.
   @refined "Retry webhook deliveries after a timeout"
@@ -881,6 +926,112 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  # --- worktree bases ------------------------------------------------------------------
+
+  # The remote's default moved from "development" to "main" and "development" was deleted
+  # there; a prune dropped the local copy, but origin/HEAD still names it.
+  step "the remote deleted its previous default branch but the local remote HEAD still points there",
+       context do
+    root = World.project(context, "demo").root
+    remote = bare_remote(context, root)
+    World.git!(root, ~w(push -q origin main main:development))
+    World.git!(root, ~w(fetch -q origin))
+    World.git!(root, ~w(remote set-head origin development))
+    World.git!(remote, ~w(symbolic-ref HEAD refs/heads/main))
+    World.git!(root, ~w(push -q origin --delete development))
+    World.git!(root, ~w(fetch -q --prune origin))
+    context
+  end
+
+  step "an agent requests a new worktree from that stale remote reference", context do
+    context =
+      context
+      |> World.worktree_setup()
+      |> World.launch_titled("caller", "demo", "wait for it")
+
+    World.await_runs(context, "caller", ["running"])
+    before = project_threads(context)
+
+    result =
+      World.mcp_tool(context, "caller", "hal_c2_thread_launch", %{
+        "title" => "From the old default",
+        "message" => "Hello",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => "origin/HEAD"}
+      })
+
+    Map.merge(context, %{mcp_result: result, threads_before: before})
+  end
+
+  step "the MC refuses the base before creating a thread", context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ ~s("origin/HEAD")
+    assert message =~ "git remote set-head origin --auto"
+    assert project_threads(context) == context.threads_before
+    root = World.project(context, "demo").root
+    assert [_] = Regex.scan(~r/^worktree /m, World.git!(root, ~w(worktree list --porcelain)))
+    context
+  end
+
+  # The remote's "trunk" and the checkout's "main" each have a commit of their own, so
+  # where the worktree starts tells them apart.
+  step "a scheduled task names a deleted branch on a remote whose default is {string}",
+       %{args: [default]} = context do
+    root = World.project(context, "demo").root
+    remote = bare_remote(context, root)
+    World.git!(root, ~w(checkout -q -b staging))
+    World.git!(root, ~w(commit -q --allow-empty -m trunk))
+    World.git!(root, ~w(push -q origin) ++ ["staging:#{default}", "staging:release/old"])
+    World.git!(root, ~w(checkout -q main))
+    World.git!(root, ~w(branch -q -D staging))
+    World.git!(root, ~w(commit -q --allow-empty -m local))
+    World.git!(remote, ["symbolic-ref", "HEAD", "refs/heads/#{default}"])
+    World.git!(root, ~w(fetch -q origin))
+    World.git!(root, ~w(remote set-head origin --auto))
+    World.git!(root, ~w(push -q origin --delete release/old))
+    scheduled_task(context, %{"baseRef" => "release/old", "startFromOrigin" => true})
+  end
+
+  # origin/HEAD names a branch the remote deleted, and the saved base never was.
+  step "neither the saved base nor a remote default resolves to a commit", context do
+    root = World.project(context, "demo").root
+    bare_remote(context, root)
+    World.git!(root, ~w(push -q origin main:gone))
+    World.git!(root, ~w(fetch -q origin))
+    World.git!(root, ~w(remote set-head origin gone))
+    World.git!(root, ~w(push -q origin --delete gone))
+    World.git!(root, ~w(commit -q --allow-empty -m local))
+    scheduled_task(context, %{"baseRef" => "release/old", "startFromOrigin" => false})
+  end
+
+  step ~r/^(?:the task launches in a new worktree|a worktree launches from a checkout with a current commit)$/,
+       context do
+    {result, context} = World.call!(context, "scheduledTasks.runNow", %{"id" => context.task})
+    assert %{"lastRunStatus" => "succeeded"} = result["task"] || result
+
+    id = await_nightly()
+
+    path = World.await_row(id, &is_binary(&1["worktreePath"]))["worktreePath"]
+    Map.put(context, :worktree, path)
+  end
+
+  step "the worktree starts from that remote's {string}", %{args: [branch]} = context do
+    root = World.project(context, "demo").root
+
+    assert World.git!(context.worktree, ~w(rev-parse HEAD)) ==
+             World.git!(root, ["rev-parse", "refs/remotes/origin/#{branch}"])
+
+    context
+  end
+
+  step "the new worktree starts from that commit", context do
+    root = World.project(context, "demo").root
+
+    assert World.git!(context.worktree, ~w(rev-parse HEAD)) ==
+             World.git!(root, ~w(rev-parse HEAD))
+
+    context
+  end
+
   # --- waiting from the terminal (upstream #34696) ----------------------------------
 
   # The fake's first turn starts a background command (task task-build-1), replies
@@ -1008,6 +1159,57 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     if Map.values(context.threads) |> Enum.member?(id),
       do: context,
       else: context |> put_in([:threads, "new"], id) |> Map.put(:thread, "new")
+  end
+
+  # An empty bare repository, the project's "origin".
+  defp bare_remote(context, root) do
+    remote = Mc.tmp_dir(context.mc, "origin")
+    World.git!(remote, ~w(init -q --bare))
+    World.git!(root, ["remote", "add", "origin", remote])
+    remote
+  end
+
+  # Saves the scheduled task "Nightly", which starts a new worktree from `base`.
+  defp scheduled_task(context, base) do
+    Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
+    context = World.worktree_setup(context)
+
+    {%{"task" => %{"id" => id}}, context} =
+      World.call!(context, "scheduledTasks.upsert", %{
+        "title" => "Nightly",
+        "prompt" => "Hello",
+        "enabled" => true,
+        "schedule" => %{"type" => "interval", "everyMs" => 3_600_000},
+        "projectId" => World.project(context, "demo").id,
+        "workspaceStrategy" => Map.put(base, "type", "worktree"),
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+
+    Map.put(context, :task, id)
+  end
+
+  # The thread the scheduled task launched, once its sidebar row lands.
+  defp await_nightly do
+    find =
+      Enum.find_value(HalC2.Shell.rows(), fn
+        {{_, id}, {"thread", %{"title" => "Nightly"}}} -> id
+        _ -> nil
+      end)
+
+    find ||
+      receive do
+        {:hal_c2_shell, _} -> await_nightly()
+      after
+        5_000 -> flunk("the task launched no thread")
+      end
+  end
+
+  defp project_threads(context) do
+    project = World.project(context, "demo").id
+    for {{_mc, id}, {"thread", row}} <- HalC2.Shell.rows(), row["projectId"] == project, do: id
   end
 
   # All a commit to the thread's stream would change.

@@ -696,6 +696,71 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   # The hook waits for the gate file, which opens when the scenario ends.
   step "the next worktree is held while it is prepared", context do
+    hold_worktree(context)
+  end
+
+  # A child making its worktree, held at the checkout until the scenario ends.
+  step "a child is preparing its worktree for a delegated task", context do
+    context =
+      context
+      |> hold_worktree()
+      |> delegate("parent", %{
+        "mode" => "async",
+        "workspace" => workspace_input(context, "{'type':'worktree'}")
+      })
+
+    World.await_runs(context, "subagent", ["preparing"])
+    context
+  end
+
+  # Preparing is work under way: the task reads running, works, and wakes its caller.
+  step "task_status reports {string} while that work is under way",
+       %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported, "workState" => "preparing"} = status} =
+             status(context)
+
+    assert %{"hasPendingChildRuns" => true, "preparation" => %{}} = status
+    assert status["next"] == HalC2.Orchestration.Delegation.running_next()
+    context
+  end
+
+  step "a child has finished preparing but its provider has yet to start the turn", context do
+    context = context |> hold_turn_start() |> delegate("parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["starting"])
+    context
+  end
+
+  step "delegate_task and task_status report {string}", %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported}} = context.mcp_result
+    assert {:ok, %{"status" => ^reported, "workState" => "working"}} = status(context)
+    assert task(context)["status"] == "running"
+    context
+  end
+
+  step "the provider starts the turn", context do
+    File.write!(context.turn_gate, "")
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "task_status reports {string}", %{args: [reported]} = context do
+    assert {:ok, %{"status" => ^reported, "workState" => "working"}} = status(context)
+    context
+  end
+
+  # Codex holds the child's turn/start (FAKE_CODEX_HOLD_TURN_START) until the gate file
+  # "turn-start" exists in its gate directory (`World.providers/1`), opened at the
+  # scenario's end if it has not been.
+  defp hold_turn_start(context) do
+    gate = Path.join(context.mc.home, "gate")
+    File.mkdir_p!(gate)
+    World.put_os_env("FAKE_CODEX_HOLD_TURN_START", "1")
+    turn_gate = Path.join(gate, "turn-start")
+    ExUnit.Callbacks.on_exit(fn -> File.write(turn_gate, "") end)
+    Map.merge(context, %{hold_start: true, turn_gate: turn_gate})
+  end
+
+  defp hold_worktree(context) do
     context = World.worktree_setup(context)
     dir = Mc.tmp_dir(context.mc, "gate")
     gate = Path.join(dir, "open")
@@ -901,6 +966,85 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       assert HalC2.Orchestration.Delegation.wait_budget(context.asked) == used
     end
 
+    context
+  end
+
+  # Four minutes are not waited out: the open wait is read with the budget its call
+  # used (`Delegation.delegate_wait_limit/2`), and a wait of the same call shape that
+  # times out shows the handles it returns.
+  step "an agent calls delegate_task in wait mode without an explicit timeout and the child runs longer than 4 minutes",
+       context do
+    context = context |> delegate("parent", %{"mode" => "wait"}) |> Map.put(:asked, nil)
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  step "the call returns after 4 minutes with the task id, child thread id and waitTimedOut set to true",
+       context do
+    assert Task.yield(context.wait, 0) == nil
+    assert Delegation.delegate_wait_limit(context.asked, "codex") == 4 * 60_000
+    # Under the 5-minute tool timeout MCP clients commonly keep.
+    assert Delegation.delegate_wait_limit(context.asked, "codex") < 5 * 60_000
+
+    context = delegate(context, "parent", %{"mode" => "wait", "timeoutMs" => 1})
+
+    assert {:ok, %{"waitTimedOut" => true, "taskId" => task, "childThreadId" => child}} =
+             Task.await(context.wait)
+
+    assert task == context.task_id and child == World.thread_id(context, "subagent")
+    context
+  end
+
+  step "an explicit timeoutMs override is still honoured, while thread_wait keeps its 10-minute default",
+       context do
+    assert Delegation.delegate_wait_limit(30 * 60_000, "codex") == 30 * 60_000
+    assert Delegation.delegate_wait_limit(1_000, "codex") == 1_000
+    assert HalC2.Mcp.Tools.wait_timeout(nil) == 10 * 60_000
+    context
+  end
+
+  # An ACP provider's MCP client gives up on a tool call after 60 s, so its callers'
+  # waits are cut to `HalC2.Mcp.max_wait_ms/1` (55 s), shortened here to 1 s.
+  step ~s(a parent agent calls "delegate_task" in blocking mode and the child runs longer than the bounded observation window),
+       context do
+    assert HalC2.Mcp.max_wait_ms("grok") < 60_000
+    previous = Application.get_env(:hal_c2, :acp_max_wait_ms)
+    Application.put_env(:hal_c2, :acp_max_wait_ms, 1_000)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :acp_max_wait_ms, previous),
+        else: Application.delete_env(:hal_c2, :acp_max_wait_ms)
+    end)
+
+    context =
+      context
+      |> World.named_thread("acp", "demo")
+      |> World.patch_thread("acp", %{
+        "modelSelection" => %{"instanceId" => "grok", "model" => "fake/one"},
+        "providerInstanceId" => "grok"
+      })
+      |> World.running_turn("acp")
+      # A child whose provider is slow to start its turn holds the call no longer.
+      |> hold_turn_start()
+
+    delegate(context, "acp", %{"mode" => "wait", "target" => %{"providerInstanceId" => "codex"}})
+  end
+
+  step "the observation window elapses", context do
+    Map.put(context, :wait_result, Task.await(context.wait, 10_000))
+  end
+
+  step "the tool returns the child task handles and recovery guidance before the MCP client times out",
+       context do
+    assert {:ok, %{"waitTimedOut" => true, "taskId" => task, "childThreadId" => child} = reply} =
+             context.wait_result
+
+    assert task == context.task_id and child == World.thread_id(context, "subagent")
+    assert reply["status"] == "starting"
+    assert reply["next"] == Delegation.running_next()
+    waited = System.monotonic_time(:millisecond) - context.wait_started
+    assert waited >= 1_000 and waited < HalC2.Mcp.max_wait_ms("grok") + 5_000
     context
   end
 
@@ -5825,7 +5969,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     else
       case World.mcp_tool(context, caller, "delegate_task", input, instance) do
         {:ok, %{"taskId" => _}} = result ->
-          context |> Map.put(:mcp_result, result) |> await_child(caller)
+          context |> Map.put(:mcp_result, result) |> await_child(caller) |> await_started()
 
         result ->
           Map.put(context, :mcp_result, result)
@@ -5834,6 +5978,16 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   # The caller's newest task; an earlier one keeps its place under `:tasks`.
+  # delegate_task answers before the child's provider starts its turn; a scenario goes
+  # on from a child whose provider took it, as a quick start leaves it, unless it holds
+  # that start (`hold_start`).
+  defp await_started(%{hold_start: true} = context), do: context
+
+  defp await_started(context) do
+    World.await_run(context, "subagent", &(&1["status"] != "starting"))
+    context
+  end
+
   defp await_child(context, caller) do
     known = Map.values(context[:tasks] || %{})
     fresh = fn state -> Enum.reject(StreamState.list(state, "subagent"), &(&1["id"] in known)) end
