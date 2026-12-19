@@ -45,7 +45,8 @@ defmodule HalC2.PullRequests.Wakes do
   one wake its run's end brings. The message and the new `heard` commit in one
   transaction, so a restart neither loses nor repeats news. A thread that settles on
   its own once its pull requests are done (`HalC2.Orchestration.Settlement`) takes
-  the news as heard and is left to settle instead of being woken.
+  the news as heard and is left to settle instead of being woken; a close it is
+  subscribed to is told first (`untold_close?/1`), and the thread settles after.
 
   Each sidebar row whose links may hold something to hear is checked, and every
   thread once at start. `sweep/0` checks every thread now and returns when it is done.
@@ -432,6 +433,22 @@ defmodule HalC2.PullRequests.Wakes do
   branch, leaving the merge queue, a merge and a close.
   """
   def events, do: @events
+
+  @doc """
+  Whether `link` closed without merging since its thread last heard it, and that close
+  is still to wake the thread: the link is subscribed to closes and its host plugin is
+  on. Settlement waits for it (`HalC2.Orchestration.Settlement`), so the agent hears
+  of the close before the thread settles over it (upstream #26395). Whether the wakes
+  are on at all is the caller's to read.
+  """
+  def untold_close?(link) do
+    heard = link["heard"]
+    snapshot = link["snapshot"]
+
+    is_map(heard) and is_map(snapshot) and link["source"] != "stack-dismissed" and
+      :closed in changes(heard, snapshot) and "closed" in subscribed(link) and
+      host_on?(host_gates_of([link]), link)
+  end
 
   @doc "The kinds of news `link` wakes its thread with: its `notify`, or every kind."
   def subscribed(%{"notify" => notify}) when is_list(notify), do: notify

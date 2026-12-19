@@ -20,8 +20,8 @@ defmodule HalC2.Orchestration.Settlement do
   automatic settlement off for (`thread.auto-settle.set`) is never settled here.
 
   Threads are swept every minute, when the settlement settings change, and one at a
-  time when a run ends or their pull requests change. `sweep/0` runs a sweep now and
-  returns when it is done.
+  time when a run or the background work it waits on ends, or their pull requests
+  change. `sweep/0` runs a sweep now and returns when it is done.
   """
 
   use GenServer
@@ -31,6 +31,7 @@ defmodule HalC2.Orchestration.Settlement do
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
   alias HalC2.Projection.PullRequests, as: Links
+  alias HalC2.PullRequests.Wakes
 
   @interval 60_000
   @day 24 * 60 * 60 * 1_000
@@ -96,12 +97,14 @@ defmodule HalC2.Orchestration.Settlement do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # What can make a thread settle: its runs, what it waits on, its pull requests and
-  # whether auto-settle is on for it.
+  # What can make a thread settle: its runs, what it waits on (the user, or background
+  # work the agent marked, such as CI after a merge), its pull requests and whether
+  # auto-settle is on for it.
   defp watched(row),
     do:
       {row["status"], row["activityRunStatus"], row["pendingRuntimeRequest"],
-       row["branchPullRequest"], row["autoSettleDisabledAt"],
+       (row["pendingBackgroundTasks"] || []) != [], row["branchPullRequest"],
+       row["autoSettleDisabledAt"],
        for(
          link <- row["pullRequests"] || [],
          do: {link["number"], link["source"], link["snapshot"]["state"]}
@@ -316,6 +319,12 @@ defmodule HalC2.Orchestration.Settlement do
   thread, so no other link's time and no inactivity settles it first; an
   open one holds back settling on a merge or close, and inactivity too while the user
   keeps threads with a pull request (`sidebarAutoSettleKeepPullRequests`, upstream #24617).
+  A close the wakes (`rules.wakes`) are still to tell the agent of
+  (`HalC2.PullRequests.Wakes.untold_close?/1`) holds back settling on it the same way:
+  the thread settles once the agent's turn for it ends. A merge does not: work the
+  thread still waits on, its checks or the agent's own wait on CI after it, holds it
+  only as background work the agent marked (`candidate?/2`), never by the merged pull
+  request's own pending checks (upstream #26395, #33214).
   """
   def settled_at(row, pull_request, now, rules) do
     visible = Links.visible(row["pullRequests"] || [])
@@ -327,6 +336,9 @@ defmodule HalC2.Orchestration.Settlement do
       pull_request =
         cond do
           Enum.any?(links, &(&1["snapshot"]["state"] == "open")) ->
+            nil
+
+          Map.get(rules, :wakes, false) and Enum.any?(links, &Wakes.untold_close?/1) ->
             nil
 
           links == [] ->
@@ -489,7 +501,10 @@ defmodule HalC2.Orchestration.Settlement do
     %{
       on_merge: value.("sidebarAutoSettleOnMerge", true) != false,
       after_days: value.("sidebarAutoSettleAfterDays", @default_after_days),
-      keep: value.("sidebarAutoSettleKeepPullRequests", false) == true
+      keep: value.("sidebarAutoSettleKeepPullRequests", false) == true,
+      wakes:
+        settings["pullRequestWakesEnabled"] != false and
+          Application.get_env(:hal_c2, :auto_actions, true)
     }
   end
 

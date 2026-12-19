@@ -989,15 +989,16 @@ defmodule HalC2.Orchestration do
     result =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         if settle_waits?(state, StreamState.get(state, "thread")[thread_id]),
+          # A repeated request in the same instant changes nothing (`upsert/4` is nil).
           do:
-            {[
+            {List.wrap(
                upsert(
                  state,
                  "thread",
                  thread_id,
                  &Map.put(&1, "settleRequest", %{"requestedAt" => at})
                )
-             ], :waits},
+             ), :waits},
           else: {[], :now}
       end)
 

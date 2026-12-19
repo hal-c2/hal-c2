@@ -1,5 +1,6 @@
 defmodule HalC2.Orchestration.SettlementSettledAtTest do
-  # Regressions `HalC2.ThreadOrganizationPropTest` found in deciding a settle on a merge.
+  # Regressions `HalC2.ThreadOrganizationPropTest` found in deciding a settle on a merge
+  # or a close.
   use ExUnit.Case, async: true
 
   alias HalC2.Orchestration.Settlement
@@ -61,5 +62,29 @@ defmodule HalC2.Orchestration.SettlementSettledAtTest do
       row(fields, %{"source" => "created", "linkedAt" => at(10), "snapshot" => merged(60)})
 
     assert Settlement.settled_at(created, nil, @now, @rules) == at(119)
+  end
+
+  # Upstream #26395: a close the thread's agent has not been told of yet is not the end
+  # of its work; the wake tells it first, and the thread settles once it has heard.
+  test "a close the agent has not heard of holds the thread while wakes are on" do
+    fields = %{"latestUserAuthoredMessageAt" => at(120), "latestRunCompletedAt" => at(119)}
+    closed = %{"state" => "closed", "closedAt" => at(60), "checksState" => "pending"}
+    open = %{"state" => "open", "checksState" => "pending"}
+    link = %{"source" => "created", "linkedAt" => at(100), "snapshot" => closed}
+
+    untold = row(fields, Map.put(link, "heard", HalC2.PullRequests.Wakes.baseline(open)))
+    wakes = Map.put(@rules, :wakes, true)
+    assert Settlement.settled_at(untold, nil, @now, wakes) == nil
+
+    # Without wakes nobody would tell it, and a close it has heard of settles.
+    assert Settlement.settled_at(untold, nil, @now, @rules) == at(119)
+    heard = row(fields, Map.put(link, "heard", HalC2.PullRequests.Wakes.baseline(closed)))
+    assert Settlement.settled_at(heard, nil, @now, wakes) == at(119)
+
+    # A merge settles whether or not it was heard, its checks pending or not.
+    merged = %{"state" => "merged", "mergedAt" => at(60), "checksState" => "pending"}
+    told_open = Map.put(link, "heard", HalC2.PullRequests.Wakes.baseline(open))
+    merge = row(fields, Map.put(told_open, "snapshot", merged))
+    assert Settlement.settled_at(merge, nil, @now, wakes) == at(119)
   end
 end

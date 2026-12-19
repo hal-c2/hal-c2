@@ -24,7 +24,8 @@ defmodule HalC2.PullRequestWakesPropTest do
     started before the merge, which the MC drops, so the model keeps the link as
     it was and nothing of that sync is ever told;
   - a check that finds news on an idle thread that is present wakes it, unless every
-    link is done and the thread settles on its own instead;
+    link is done and the thread settles on its own instead — never over a close it is
+    subscribed to: that is told first, and the thread settles after (upstream #26395);
   - what a settled or archived thread missed is told once it is back;
   - while the wakes are turned off (`pullRequestWakesEnabled`), no thread is woken and
     the news is not marked heard — a new link's baseline aside, as for a settled
@@ -610,7 +611,7 @@ defmodule HalC2.PullRequestWakesPropTest do
         result == :quiet and wakes == []
 
       result == :quiet ->
-        wakes == [] and may_settle?(state, overridden?)
+        wakes == [] and may_settle?(state, overridden?) and not untold_close?(expected)
 
       true ->
         result == :woken and match?([_], wakes) and told?(hd(wakes), expected)
@@ -621,6 +622,8 @@ defmodule HalC2.PullRequestWakesPropTest do
     do: wakes == [] and (result == :ok or n not in shown)
 
   def postcondition(_state, _call, {_result, wakes, _, _}), do: wakes == []
+
+  defp untold_close?(expected), do: Enum.any?(expected, fn {_, news} -> :closed in news end)
 
   defp handed_over?(state), do: state.delegated and not state.busy and state.runs > 0
 

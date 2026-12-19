@@ -385,6 +385,31 @@ defmodule HalC2.OrchestrationSettleTest do
     assert [{"thread", ^thread_id, %{"s" => %{"settledOverride" => "settled"}}}] = changes
   end
 
+  # Asked again in the same millisecond, the request changes nothing; it used to hand
+  # the store a nil change and fail (found by the thread organization property).
+  test "a settle asked for again during a turn is answered alike", %{thread_id: thread_id} do
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"run", "run-1",
+         %{
+           "s" => %{
+             "id" => "run-1",
+             "threadId" => thread_id,
+             "ordinal" => 1,
+             "status" => "running"
+           }
+         }}
+      ])
+
+    command = %{"type" => "thread.settle", "threadId" => thread_id, "whenTurnEnds" => true}
+
+    # Back to back, some of these land in the same millisecond as the one before.
+    for _ <- 1..50,
+        do: assert({:ok, %{"settlesWhenTurnEnds" => true}} = Orchestration.dispatch(command))
+
+    assert %{"requestedAt" => _} = thread(thread_id)["settleRequest"]
+  end
+
   # The sweep's command is the MC's own, so it never dismisses what a manual settle
   # would: a question answered by message stays pending.
   test "an automatic settle leaves a background question pending", %{thread_id: thread_id} do

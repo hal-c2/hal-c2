@@ -22,6 +22,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
   however often an agent's notification (a wake) started a turn after it (upstream #15388).
   A merge can arrive before its time does (Bitbucket, upstream #19937): until the time
   arrives it holds the thread, from settling on the merge and from settling as idle too.
+  A merge settles it whatever its checks say: the merged pull request's own pending
+  checks never hold it (upstream #26395). A close settles it as a merge does, except
+  while the pull request wakes have yet to tell the agent of it (they heard the pull
+  request open, `HalC2.PullRequests.Wakes.untold_close?/1`): that holds the settle on
+  the close, not the one on inactivity, until the agent is told.
 
   The model keeps each thread's organization at the level of what the engine promises:
   its settled override, wake time, pin and its two order keys, and whether each time
@@ -127,7 +132,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   #   :now), ran (a turn was ever requested), pr: nil | :open | :record (linked after it
   #   merged) | :untimed (merged, the host has not said when yet) | {:merged, at, typed}
   #   (at: when it merged, on the same scale as newest; typed: the user wrote after the
-  #   merge)}
+  #   merge) | {:closed, at, typed, untold} (closed without merging; untold: the wakes
+  #   heard it open and have not told the agent of the close yet)}
   # next: numbers the messages and snoozes sent.
   # snoozes: every snooze sent, as `[tid, until, id]`, for a retry to repeat.
   # decided: command id -> the reply its receipt holds.
@@ -171,6 +177,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
     open = for t <- live, threads[t].status == :live, threads[t].pr == :open, do: t
     # Threads whose pull request merged: the ones a wake, a stop and a decision test.
     merged = for t <- live, match?({:merged, _, _}, threads[t].pr), do: t
+    closed = for t <- live, match?({:closed, _, _, _}, threads[t].pr), do: t
+    untold = for t <- live, match?({:closed, _, _, true}, threads[t].pr), do: t
     untimed = for t <- live, threads[t].status == :live, threads[t].pr == :untimed, do: t
 
     frequency(
@@ -189,6 +197,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
           do: [],
           else: [{8, {:call, __MODULE__, :decide, [oneof(merged), boolean()]}}]
         ) ++
+        if(closed == [],
+          do: [],
+          else: [{8, {:call, __MODULE__, :decide, [oneof(closed), boolean()]}}]
+        ) ++
+        if(untold == [],
+          do: [],
+          else: [
+            {6, {:call, __MODULE__, :tell_pr, [oneof(untold)]}},
+            {8, {:call, __MODULE__, :decide, [oneof(untold), false]}}
+          ]
+        ) ++
         if(untimed == [],
           do: [],
           else: [
@@ -206,7 +225,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
         ) ++
         if(open == [],
           do: [],
-          else: [{12, {:call, __MODULE__, :merge_pr, [oneof(open), boolean()]}}]
+          else: [
+            {12,
+             {:call, __MODULE__, :merge_pr,
+              [oneof(open), boolean(), oneof([nil, "pending", "failing", "passing"])]}},
+            {12, {:call, __MODULE__, :close_pr, [oneof(open), boolean()]}}
+          ]
         ) ++
         if(running == [], do: [], else: [{6, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
         if(candidates == [],
@@ -232,8 +256,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def precondition(%{threads: threads}, {:call, _, :link_pr, [tid, _]}),
     do: match?(%{status: :live, pr: nil}, threads[tid])
 
-  def precondition(%{threads: threads}, {:call, _, :merge_pr, [tid, _]}),
-    do: match?(%{status: :live, pr: :open}, threads[tid])
+  def precondition(%{threads: threads}, {:call, _, fun, [tid | _]})
+      when fun in [:merge_pr, :close_pr],
+      do: match?(%{status: :live, pr: :open}, threads[tid])
+
+  def precondition(%{threads: threads}, {:call, _, :tell_pr, [tid]}),
+    do: match?(%{status: :live, pr: {:closed, _, _, true}}, threads[tid])
 
   def precondition(%{threads: threads}, {:call, _, :time_pr, [tid]}),
     do: match?(%{status: :live, pr: :untimed}, threads[tid])
@@ -359,13 +387,19 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, :link_pr, [_, finished]),
     do: %{thread | pr: if(finished, do: :record, else: :open)}
 
-  # `merge_pr/2` and `time_pr/1` time a merge no earlier than now or the newest message the
-  # user wrote. A wake only ever falls at :now, so the newest user message stands in for
-  # the newest typed one.
-  defp organized(thread, :merge_pr, [_, false]), do: %{thread | pr: :untimed}
+  # `merge_pr/3`, `time_pr/1` and `close_pr/2` time a merge or a close no earlier than now
+  # or the newest message the user wrote. A wake only ever falls at :now, so the newest
+  # user message stands in for the newest typed one.
+  defp organized(thread, :merge_pr, [_, false, _]), do: %{thread | pr: :untimed}
 
   defp organized(thread, fun, _) when fun in [:merge_pr, :time_pr],
     do: %{thread | pr: {:merged, later(thread.newest, :now), false}}
+
+  defp organized(thread, :close_pr, [_, heard]),
+    do: %{thread | pr: {:closed, later(thread.newest, :now), false, heard}}
+
+  defp organized(%{pr: {:closed, at, typed, _}} = thread, :tell_pr, _),
+    do: %{thread | pr: {:closed, at, typed, false}}
 
   defp unplace(thread), do: %{thread | pin_key: nil, active_key: nil}
 
@@ -374,6 +408,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   # from the moment before it.
   defp typed({:merged, merged_at, typed}, at),
     do: {:merged, merged_at, typed or later(merged_at, at) == at}
+
+  defp typed({:closed, closed_at, typed, untold}, at),
+    do: {:closed, closed_at, typed or later(closed_at, at) == at, untold}
 
   defp typed(pr, _at), do: pr
 
@@ -526,8 +563,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp fresh(_thread, _fun, _), do: []
 
   # A thread that may settle at all settles on the merge alone (no inactivity rule) when
-  # its linked pull request merged as its own work and the user has not written since;
-  # as idle (an inactivity rule every thread meets) unless a merge with no time holds it.
+  # its linked pull request merged as its own work and the user has not written since,
+  # or closed so and the agent was told; as idle (an inactivity rule every thread meets)
+  # unless a merge with no time holds it.
   def postcondition(%{threads: threads}, {:call, _, :decide, [tid, idle]}, settles) do
     thread = threads[tid]
 
@@ -535,7 +573,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
       thread.status == :live and not thread.running and thread.override == nil and
         not thread.auto_off and not thread.pinned and thread.until == nil and
         not held_later?(thread) and
-        if(idle, do: thread.pr != :untimed, else: match?({:merged, _, false}, thread.pr))
+        if(idle,
+          do: thread.pr != :untimed,
+          else:
+            match?({:merged, _, false}, thread.pr) or
+              match?({:closed, _, false, false}, thread.pr)
+        )
 
     unless settles == expected,
       do:
@@ -888,42 +931,83 @@ defmodule HalC2.ThreadOrganizationPropTest do
              }) do
         if finished do
           [%{"linkedAt" => linked_at}] = current_row(tid)["pullRequests"]
-          sync_pr(tid, "merged", JS.iso(JS.epoch_ms(linked_at) - 1))
+          sync_pr(tid, "merged", %{"mergedAt" => JS.iso(JS.epoch_ms(linked_at) - 1)})
         else
-          sync_pr(tid, "open", nil)
+          sync_pr(tid, "open", %{})
         end
       end
     end)
   end
 
-  # Merges the open pull request, timed or not yet timed by its host.
-  def merge_pr(tid, true), do: time_pr(tid)
-  def merge_pr(tid, false), do: observe(fn -> sync_pr(tid, "merged", nil) end)
+  # Merges the open pull request, timed or not yet timed by its host, its checks as
+  # `checks` say (nil when the host does not say).
+  def merge_pr(tid, true, checks),
+    do:
+      observe(fn ->
+        sync_pr(tid, "merged", %{"mergedAt" => ended_at(tid), "checksState" => checks})
+      end)
 
-  # Times the merge no earlier than the thread was made, the user last wrote or the link
-  # was made, so the thread's work is what shipped.
-  def time_pr(tid) do
+  def merge_pr(tid, false, checks),
+    do: observe(fn -> sync_pr(tid, "merged", %{"checksState" => checks}) end)
+
+  # Times the merge.
+  def time_pr(tid), do: observe(fn -> sync_pr(tid, "merged", %{"mergedAt" => ended_at(tid)}) end)
+
+  # Closes the open pull request without merging it, once the pull request wakes heard
+  # it open (`heard`), so they are still to tell the agent of the close, or before they
+  # ever heard of it.
+  def close_pr(tid, heard) do
+    observe(fn ->
+      if heard, do: {:ok, _} = hear_pr(tid)
+      sync_pr(tid, "closed", %{"closedAt" => ended_at(tid), "checksState" => "pending"})
+    end)
+  end
+
+  # The agent is told of the close: the wakes hear it.
+  def tell_pr(tid), do: observe(fn -> with {:ok, _} <- hear_pr(tid), do: {:ok, %{}} end)
+
+  # What the wakes record once the thread heard its pull request as it is now
+  # (`HalC2.PullRequests.Wakes`), quietly, as they do.
+  defp hear_pr(tid) do
+    thread = StreamState.get(HalC2.Streams.state(tid), "thread")[tid]
+
+    links =
+      for link <- HalC2.Projection.PullRequests.of(thread),
+          do: Map.put(link, "heard", HalC2.PullRequests.Wakes.baseline(link["snapshot"]))
+
+    HalC2.Streams.commit(tid, :thread, [
+      {"thread", tid,
+       %{
+         "s" => %{"pullRequests" => HalC2.Projection.PullRequests.store(thread, links)},
+         "q" => true
+       }}
+    ])
+  end
+
+  # A merge or close time no earlier than the thread was made, the user last wrote or the
+  # link was made, so the thread's work is what shipped.
+  defp ended_at(tid) do
     row = current_row(tid)
     [%{"linkedAt" => linked_at}] = row["pullRequests"]
 
-    at =
-      [
-        System.system_time(:millisecond) - 1,
-        JS.epoch_ms(linked_at)
-        | Enum.map(~w(createdAt latestUserAuthoredMessageAt), &JS.epoch_ms(row[&1]))
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.max()
-
-    observe(fn -> sync_pr(tid, "merged", JS.iso(at)) end)
+    [
+      System.system_time(:millisecond) - 1,
+      JS.epoch_ms(linked_at)
+      | Enum.map(~w(createdAt latestUserAuthoredMessageAt), &JS.epoch_ms(row[&1]))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max()
+    |> JS.iso()
   end
 
-  defp sync_pr(tid, state, merged_at) do
-    snapshot = %{
-      "state" => state,
-      "title" => "PR 1",
-      "syncedAt" => JS.iso(System.system_time(:millisecond))
-    }
+  defp sync_pr(tid, state, fields) do
+    snapshot =
+      %{
+        "state" => state,
+        "title" => "PR 1",
+        "syncedAt" => JS.iso(System.system_time(:millisecond))
+      }
+      |> Map.merge(Map.reject(fields, fn {_, value} -> value == nil end))
 
     Orchestration.dispatch(%{
       "type" => "thread.pull-request-link.sync",
@@ -931,7 +1015,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
       "host" => "github.com",
       "repository" => "acme/demo",
       "number" => 1,
-      "snapshot" => if(merged_at, do: Map.put(snapshot, "mergedAt", merged_at), else: snapshot),
+      "snapshot" => snapshot,
       "stack" => nil
     })
   end
@@ -942,7 +1026,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def decide(tid, idle) do
     organizations(nil)
     now = System.system_time(:millisecond) + 3 * 60_000
-    rules = %{on_merge: true, after_days: if(idle, do: 0), keep: false}
+    rules = %{on_merge: true, after_days: if(idle, do: 0), keep: false, wakes: true}
     HalC2.Orchestration.Settlement.settled_at(current_row(tid), nil, now, rules) != nil
   end
 
