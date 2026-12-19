@@ -91,6 +91,14 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
   # Creates or updates a thread with an active run + user/system message + assistant message,
   # ready for TurnWriter.abandon/4. Preserves existing thread fields, runs, and messages.
+  # A runtime the test started, stopped unless it already went: it can end between an
+  # alive check and the stop, which then exits the test's on_exit.
+  defp stop_runtime(pid) do
+    GenServer.stop(pid)
+  catch
+    :exit, _ -> :ok
+  end
+
   defp seed_active_turn(thread_id, run_id, opts \\ []) do
     project_id = Keyword.get(opts, :project_id, "proj-1")
     title = Keyword.get(opts, :title, "Fix login")
@@ -529,6 +537,77 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       :ok = TurnWriter.abandon("cyclic-thread", "run-cycle-1", "completed", nil)
       wait_runs(flow_b, 2)
       assert state_value(flow_b, "last")["threadId"] == "cyclic-thread"
+    end
+
+    # Regression (PR #2919 review): `Delegation.wake_command/4` delivers tasks that
+    # different runs started in one wake, naming only the first task's run as
+    # `parentRunId`. A flow's task behind a user's must still make the wake the flow's.
+    test "a delegated completion delivering tasks of a user run and a flow run is the flow's" do
+      {flow_a, _ta, _wa} = recording_flow("Batched A", "trigger.turn", %{})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Batched C", "trigger.turn", %{"ignoreFlowThreads" => false})
+
+      task = fn id, run_id ->
+        %{
+          "id" => id,
+          "threadId" => "batched-parent",
+          "runId" => run_id,
+          "childThreadId" => "child-#{id}",
+          "origin" => "app_owned",
+          "status" => "completed"
+        }
+      end
+
+      seed_active_turn("batched-parent", "run-user-1",
+        run_extra: %{"ordinal" => 1, "status" => "completed"},
+        subagents: [task.("task-user", "run-user-1")]
+      )
+
+      seed_active_turn("batched-parent", "run-flow-2",
+        created_at: "2026-01-01T00:01:00Z",
+        run_extra: %{"ordinal" => 2, "status" => "completed"},
+        user_extra: %{"flowId" => flow_a},
+        subagents: [task.("task-flow", "run-flow-2")]
+      )
+
+      seed_active_turn("batched-parent", "run-wake-3",
+        user_message_id: "message:delegate-result:task-user",
+        user_role: "system",
+        created_at: "2026-01-01T00:02:00Z",
+        run_extra: %{"ordinal" => 3},
+        user_extra: %{
+          "delegatedCompletion" => %{
+            "parentRunId" => "run-user-1",
+            "taskIds" => ["task-user", "task-flow"],
+            "acceptedAt" => "2026-01-01T00:02:00Z"
+          }
+        }
+      )
+
+      parent = self()
+      handler = "batched-wake-#{inspect(make_ref())}"
+
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :flows, :trigger_dispatched],
+        fn _event, _meas, meta, _cfg ->
+          if meta[:run_id] == "run-wake-3", do: send(parent, :batched_wake_dispatched)
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      :ok = TurnWriter.abandon("batched-parent", "run-wake-3", "completed", nil)
+
+      [_] = wait_runs(flow_c, 1)
+      assert state_value(flow_c, "last")["runId"] == "run-wake-3"
+      assert state_value(flow_c, "last")["originFlowId"] == flow_a
+      assert state_value(flow_c, "last")["fromFlow"] == true
+      # Every trigger has had the event; the flow's own wake is not an ordinary turn to it.
+      assert_receive :batched_wake_dispatched, 5_000
+      assert runs(flow_a) == []
     end
 
     test "preserves flow origin when the original prompt message has been demoted to cold storage" do
@@ -2629,12 +2708,17 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         %{st | conn: :fake_pi_conn, turn: nil, wake: nil, last_run_id: "run-flow-p2"}
       end)
 
+      seen =
+        Streams.state(thread_id)
+        |> StreamState.list("message")
+        |> MapSet.new(& &1["id"])
+
       send(pid, {:json_rpc, :fake_pi_conn, {:notification, "agent_start", %{}}})
 
       wait_until(fn ->
         Streams.state(thread_id)
         |> StreamState.list("message")
-        |> Enum.any?(&(&1["originRunId"] == "run-flow-p2"))
+        |> Enum.any?(&(&1["originRunId"] == "run-flow-p2" and &1["id"] not in seen))
       end)
     end
 
@@ -3199,7 +3283,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_runtime(pid) end)
 
       parent_ids = %{
         driver: HalC2.Claude,
@@ -3360,8 +3444,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
 
       on_exit(fn ->
-        if Process.alive?(claude_pid), do: GenServer.stop(claude_pid)
-        if Process.alive?(codex_pid), do: GenServer.stop(codex_pid)
+        stop_runtime(claude_pid)
+        stop_runtime(codex_pid)
       end)
 
       # Claude runtime is idle with lingering flow background work, while Codex/Pi runs a user turn.
@@ -3496,7 +3580,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(codex_pid), do: GenServer.stop(codex_pid) end)
+      on_exit(fn -> stop_runtime(codex_pid) end)
 
       shared_args = %{
         "spaceId" => space["id"],
@@ -3606,7 +3690,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(codex_pid), do: GenServer.stop(codex_pid) end)
+      on_exit(fn -> stop_runtime(codex_pid) end)
 
       shared_args = %{
         "spaceId" => space["id"],
@@ -3667,7 +3751,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_runtime(pid) end)
 
       {:ok, fake_session} = Agent.start_link(fn -> :ok end)
 
@@ -3723,7 +3807,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_runtime(pid) end)
 
       :sys.replace_state(pid, fn st ->
         %{
@@ -3775,7 +3859,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         ])
 
       {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_runtime(pid) end)
 
       notice = %{
         "type" => "system",
@@ -4252,8 +4336,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
 
       on_exit(fn ->
-        if Process.alive?(claude_pid), do: GenServer.stop(claude_pid)
-        if Process.alive?(codex_pid), do: GenServer.stop(codex_pid)
+        stop_runtime(claude_pid)
+        stop_runtime(codex_pid)
       end)
 
       codex_sub_args = %{

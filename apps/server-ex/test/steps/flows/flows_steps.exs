@@ -1416,8 +1416,10 @@ defmodule HalC2.Steps.Flows.Flows do
       })
 
     if HalC2.Flows.Live.armed(:page) != [] do
-      rev = await_page_dispatch(ref, space, pid, before_seq)
-      Map.put(context, :last_page_dispatch_revision, rev)
+      await_page_dispatch(context, ref, space, pid, fn event ->
+        event["originFlowId"] == nil and is_integer(event["revision"]) and
+          event["revision"] > before_seq
+      end)
     else
       context
     end
@@ -1440,10 +1442,11 @@ defmodule HalC2.Steps.Flows.Flows do
     assert Enum.any?(texts, &(&1 =~ text)), inspect(texts)
 
     if name = context[:page_self_write_flow] do
+      flow = flow_id(context, name)
+
       context =
         if ref = context[:trigger_dispatch_ref] do
-          rev = await_page_dispatch(ref, space, pid, context[:last_page_dispatch_revision] || 0)
-          Map.put(context, :last_page_dispatch_revision, rev)
+          await_page_dispatch(context, ref, space, pid, &(&1["originFlowId"] == flow))
         else
           context
         end
@@ -1476,27 +1479,36 @@ defmodule HalC2.Steps.Flows.Flows do
     {ref, Map.put(context, :trigger_dispatch_ref, ref)}
   end
 
-  defp await_page_dispatch(ref, space_id, page_id, after_revision) do
+  # Waits for the page's trigger dispatch whose event `wanted?` accepts, keeping the
+  # page's others for a later wait: a flow's own write back can be dispatched before
+  # the edit that started it.
+  defp await_page_dispatch(context, ref, space_id, page_id, wanted?) do
     deadline = System.monotonic_time(:millisecond) + 5_000
-    do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline)
+    {found, kept} = Enum.split_with(context[:page_dispatches] || [], wanted?)
+
+    kept =
+      case found do
+        [_ | rest] -> rest ++ kept
+        [] -> do_await_page_dispatch(ref, space_id, page_id, wanted?, kept, deadline)
+      end
+
+    Map.put(context, :page_dispatches, kept)
   end
 
-  defp do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline) do
+  defp do_await_page_dispatch(ref, space_id, page_id, wanted?, kept, deadline) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {:flow_trigger_dispatched, ^ref,
-       %{kind: :page, space_id: ^space_id, page_id: ^page_id, event: %{"revision" => rev}}}
-      when is_integer(rev) and rev > after_revision ->
-        rev
+       %{kind: :page, space_id: ^space_id, page_id: ^page_id, event: event}} ->
+        if wanted?.(event),
+          do: kept,
+          else: do_await_page_dispatch(ref, space_id, page_id, wanted?, kept ++ [event], deadline)
 
       {:flow_trigger_dispatched, ^ref, _other} ->
-        do_await_page_dispatch(ref, space_id, page_id, after_revision, deadline)
+        do_await_page_dispatch(ref, space_id, page_id, wanted?, kept, deadline)
     after
-      remaining ->
-        flunk(
-          "page trigger dispatch for revision > #{after_revision} on #{page_id} did not finish"
-        )
+      remaining -> flunk("the page trigger dispatch on #{page_id} did not finish")
     end
   end
 

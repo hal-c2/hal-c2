@@ -1079,29 +1079,48 @@ defmodule HalC2.Flows do
 
   defp direct_run_origin(_run, _message), do: {nil, false}
 
+  # The runs a continuation turn continues. A delegated completion may deliver the
+  # results of tasks that different runs started, so it continues each of them, and
+  # it is a flow's if any of them is (the same tie-break as
+  # `HalC2.Mcp.Tools.Pages`): a flow never hears its own results as an ordinary turn.
   defp follow_continued_run(stream, run, message, seen, depth) do
-    case continued_run_id(stream, run, message) do
-      parent_run_id when is_binary(parent_run_id) ->
-        case StreamState.get(stream, "run")[parent_run_id] do
-          %{} = parent_run -> within_thread_run_origin(stream, parent_run, seen, depth - 1)
-          _ -> {nil, false}
-        end
+    runs = StreamState.get(stream, "run")
 
-      _ ->
-        {nil, false}
-    end
+    stream
+    |> continued_run_ids(run, message)
+    |> Enum.uniq()
+    |> Enum.find_value({nil, false}, fn parent_run_id ->
+      with %{} = parent_run <- runs[parent_run_id],
+           {_origin, true} = found <-
+             within_thread_run_origin(stream, parent_run, seen, depth - 1),
+           do: found,
+           else: (_ -> nil)
+    end)
   end
 
-  defp continued_run_id(stream, run, message) do
+  defp continued_run_ids(stream, run, message) do
     message_map = if is_map(message), do: message, else: %{}
+    completion = message_map["delegatedCompletion"]
 
-    get_in(message_map, ["delegatedCompletion", "parentRunId"]) ||
-      run["usageLimitContinuationOfRunId"] ||
-      message_map["usageLimitContinuationOfRunId"] ||
-      message_map["resumedRunId"] ||
-      message_map["originRunId"] ||
-      restart_continuation_run_id(run) ||
-      delegated_notification_run_id(stream, message_map)
+    continued =
+      case completion do
+        %{"parentRunId" => parent_run_id} ->
+          [parent_run_id | task_run_ids(stream, completion["taskIds"])]
+
+        _ ->
+          [
+            run["usageLimitContinuationOfRunId"] ||
+              message_map["usageLimitContinuationOfRunId"] ||
+              message_map["resumedRunId"] ||
+              message_map["originRunId"] ||
+              restart_continuation_run_id(run)
+          ]
+      end
+
+    case Enum.filter(continued, &is_binary/1) do
+      [] -> delegated_notification_run_ids(stream, message_map)
+      ids -> ids
+    end
   end
 
   defp restart_continuation_run_id(%{"userMessageId" => "message:restart-continuation:" <> id})
@@ -1110,17 +1129,23 @@ defmodule HalC2.Flows do
 
   defp restart_continuation_run_id(_run), do: nil
 
-  defp delegated_notification_run_id(stream, %{
+  defp delegated_notification_run_ids(stream, %{
          "notification" => %{"source" => %{"kind" => "delegated_task", "taskIds" => task_ids}}
-       })
-       when is_list(task_ids) do
+       }),
+       do: task_run_ids(stream, task_ids)
+
+  defp delegated_notification_run_ids(_stream, _message), do: []
+
+  defp task_run_ids(stream, task_ids) when is_list(task_ids) do
     subagents = StreamState.get(stream, "subagent")
     runs = StreamState.get(stream, "run")
 
-    Enum.find_value(task_ids, &subagent_run_id(subagents, runs, &1))
+    task_ids
+    |> Enum.map(&subagent_run_id(subagents, runs, &1))
+    |> Enum.filter(&is_binary/1)
   end
 
-  defp delegated_notification_run_id(_stream, _message), do: nil
+  defp task_run_ids(_stream, _task_ids), do: []
 
   defp subagent_run_id(subagents, runs, task_id) when is_binary(task_id) do
     with %{} = sub <- subagents[task_id],
