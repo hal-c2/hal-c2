@@ -162,7 +162,7 @@ failures() {
   [ -n "$trace" ] && [ -f "$trace" ] || return 0
   awk -F'\t' -v from="${1:-1}" -v to="${2:-0}" -v most=20 '
     $1 == "done" && $4 != "passed" && ++n >= from && (to == 0 || n <= to) && ++shown <= most {
-      print substr("mc-capped: " ($4 == "failed" ? "failed" : $4) " " $5 " " $7, 1, 300)
+      print substr("mc-capped: " $4 " " $5 " " $7, 1, 300)
     }
     END { if (shown > most) printf "mc-capped: and %d more failed\n", shown - most }
   ' "$trace"
