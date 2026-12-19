@@ -1,5 +1,4 @@
 import QtQuick
-import HalC2.Bricks
 import HalC2.Shell
 
 // A drag grip the keyboard can reach: set `activeFocusOnTab: true` (the lint reads
