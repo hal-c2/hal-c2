@@ -3126,7 +3126,7 @@ Feature: Claude
     Then the call runs without showing an approval prompt
 
   # Upstream #28173: one failed Claude background-task wake dispatch dropped every later wake.
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A failed Claude wake dispatch does not drop subsequent wakes
     Given dispatching a Claude background-task wake fails transiently
     When another background-task wake arrives for that Claude thread

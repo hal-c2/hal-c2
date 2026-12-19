@@ -24,7 +24,8 @@ defmodule HalC2.ClaudeWakePropTest do
   answers background commands earlier wake runs left, maybe with a user turn since,
   and the thread refuses it (every try of its delivery fails), while Claude is still in
   it: Claude launches commands in it before and after the refusal, and reports them
-  ended before its result.
+  ended before its result. Or Claude ends a wake before the user's next turn starts,
+  and the thread refuses the wake's run while that turn still runs (Upstream #28173).
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued, no subagent or command left running, and the runtime holding no
@@ -84,6 +85,10 @@ defmodule HalC2.ClaudeWakePropTest do
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
     prompts = Path.join(home, "prompts.log")
     Process.put(:prompts, prompts)
+    # "hold the turn" ends once the gate file "turn-released" is here.
+    gate = Path.join(home, "gate")
+    File.mkdir_p!(gate)
+    Process.put(:gate, gate)
     clock = :atomics.new(1, [])
     :atomics.put(clock, 1, @epoch)
     Process.put(:clock, clock)
@@ -96,6 +101,7 @@ defmodule HalC2.ClaudeWakePropTest do
       "env",
       "FAKE_CLAUDE_PROMPT_LOG=#{prompts}",
       "FAKE_CLAUDE_USAGE=1",
+      "FAKE_CLAUDE_GATE=#{gate}",
       "python3",
       "-u",
       @fake_claude
@@ -174,7 +180,8 @@ defmodule HalC2.ClaudeWakePropTest do
       {1, {:call, __MODULE__, :fill_window, []}},
       {1,
        {:call, __MODULE__, :refused_wake,
-        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}}
+        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
+      {1, {:call, __MODULE__, :refused_in_turn, [n]}}
     ])
   end
 
@@ -192,7 +199,8 @@ defmodule HalC2.ClaudeWakePropTest do
       {4, {:call, __MODULE__, :fill_window, []}},
       {2,
        {:call, __MODULE__, :refused_wake,
-        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}}
+        [n, oneof([:user_turn, :none]), oneof([:one, :one_awaited, :two_awaited])]}},
+      {2, {:call, __MODULE__, :refused_in_turn, [n]}}
     ])
   end
 
@@ -212,6 +220,10 @@ defmodule HalC2.ClaudeWakePropTest do
     do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1, live: true}
 
   defp counted(state, _result, {:call, _, :wake, [_how]}), do: %{state | runs: state.runs + 1}
+
+  # The user's run only: the refused wake has none.
+  defp counted(state, _result, {:call, _, :refused_in_turn, [_n]}),
+    do: %{state | runs: state.runs + 1, prompts: state.prompts + 1, n: state.n + 1}
 
   # The user's run and the wake's, queued behind it.
   defp counted(state, _result, {:call, _, :take_over, [_n, _how]}),
@@ -610,6 +622,43 @@ defmodule HalC2.ClaudeWakePropTest do
       refused_origins: refused_origins,
       wake_origins: wake_origins
     })
+  end
+
+  # Claude ends a wake before the user's turn starts, so the wake waits through that
+  # turn for its run, and the thread refuses that run (every try) while the turn still
+  # runs. The runtime then holds no wake (`settled/1`), and later wakes get runs.
+  def refused_in_turn(n) do
+    runs = run_count()
+    HalC2.Prop.put_env(:wake_hook, {__MODULE__, :refuse_wake, [self()]})
+    HalC2.Prop.put_env(:wake_pause, {__MODULE__, :no_pause, []})
+    claude_says(assistant("m-refused-in-turn-#{runs}", "The build passed"))
+    claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    task =
+      receive do
+        {:wake_held, task, _command} -> task
+      after
+        @wait_ms -> raise "the wake was never delivered"
+      end
+
+    send_message(n, "hold the turn")
+    await(fn -> match?([_], running()) end)
+    ref = Process.monitor(task)
+    send(task, :go)
+
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      @wait_ms -> raise "the wake's delivery never gave up"
+    end
+
+    HalC2.Prop.put_env(:wake_hook, nil)
+    _ = :sys.get_state(runtime_pid())
+    released = Path.join(Process.get(:gate), "turn-released")
+    File.write!(released, "")
+    seen = settled(runs + 1)
+    File.rm!(released)
+    seen
   end
 
   # A wake launching command `tool` in the background, which its run replays; the
