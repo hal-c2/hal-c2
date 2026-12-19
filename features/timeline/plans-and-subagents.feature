@@ -464,11 +464,25 @@ Feature: Plans and subagents
     Examples:
       | status               | label            |
       | running              | Working          |
-      | waiting on a request | Working          |
       | idle and resumable   | Idle · resumable |
       | completed            | Completed        |
       | failed               | Failed           |
       | cancelled            | Stopped          |
+
+    # The TUI words a subagent held on the user "Needs approval" (below, #3010).
+    @backlog-tui
+    Examples:
+      | status               | label            |
+      | waiting on a request | Working          |
+
+  # Sources: #3010
+  # The timeline row of a subagent held on the user says so and does not spin; the desktop and the
+  # phone still word it "Working".
+  @tui @backlog-desktop @backlog-mobile
+  Scenario: A subagent waiting on a request is shown as needing approval
+    Given the agent has a subagent that is waiting on a request
+    Then the subagent is shown as "Needs approval"
+    And the subagent's row has no spinner
 
   @shared
   Scenario: A finished subagent shows its result, a working one its latest progress

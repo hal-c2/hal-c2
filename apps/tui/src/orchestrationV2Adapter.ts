@@ -257,6 +257,9 @@ function subagentStatusLabel(status: OrchestrationV2TurnItem["status"]): string 
   switch (status) {
     case "idle":
       return "Idle · resumable";
+    // Held on the user, as the Agents panel words a blocked agent.
+    case "waiting":
+      return "Needs approval";
     case "completed":
       return "Completed";
     case "failed":
@@ -485,8 +488,8 @@ function itemPayload(
         title: itemSummary(item),
         detail,
         icon: "subagent",
-        // An idle subagent waits to be resumed: nothing is running.
-        status: item.status === "idle" ? "stopped" : status,
+        // An idle subagent waits to be resumed and a waiting one on the user: nothing is running.
+        status: item.status === "idle" || item.status === "waiting" ? "stopped" : status,
         statusLabel: subagentStatusLabel(item.status),
         childThreadId: item.childThreadId,
         ...(model ? { model } : {}),
