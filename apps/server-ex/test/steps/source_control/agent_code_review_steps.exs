@@ -14,6 +14,9 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   topic is watched from the start; `await_review/3` waits on it.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, HalC2Plugins.CodeReview}
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures

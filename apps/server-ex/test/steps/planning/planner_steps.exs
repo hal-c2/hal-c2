@@ -17,6 +17,9 @@ defmodule HalC2.Steps.Planning.Planner do
   actions on the whole plan run on Schema, API (waiting for Schema) and Docs.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, HalC2Plugins.Planner.Sync}
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1]
 
