@@ -71,10 +71,12 @@ defmodule HalC2.Space.Files do
   @doc """
   The page of the project file `relative`, made in the project's Space when there is
   none, or the page it already is (brought back from the trash). Replies with the
-  project's Space, the page and whether it is new.
+  project's Space, the page and whether it is new. `author`, an agent's
+  (`HalC2.Space.agent/2`), is who the page triggers hear made, restored or updated the
+  page, so a flow knows its own open; nil leaves it the file's.
   """
-  def open(project_id, relative),
-    do: GenServer.call(__MODULE__, {:open, project_id, relative}, 30_000)
+  def open(project_id, relative, author \\ nil),
+    do: GenServer.call(__MODULE__, {:open, project_id, relative, author}, 30_000)
 
   @doc """
   The project's Space files: which entries say so (`"default"`, `"project"` or
@@ -674,9 +676,14 @@ defmodule HalC2.Space.Files do
     {:noreply, state}
   end
 
+  # An open sent before an in-place upgrade (OTP release_handler), still queued when
+  # this server resumes on the new code, names no author: the file's, as it was.
   @impl true
-  def handle_call({:open, project_id, relative}, _from, state) do
-    case opened(state, project_id, relative) do
+  def handle_call({:open, project_id, relative}, from, state),
+    do: handle_call({:open, project_id, relative, nil}, from, state)
+
+  def handle_call({:open, project_id, relative, author}, _from, state) do
+    case opened(state, project_id, relative, author) do
       {:ok, %{"spaceId" => s, "page" => page}} = reply ->
         linked =
           case root(project_id) do
@@ -844,15 +851,15 @@ defmodule HalC2.Space.Files do
     end
   end
 
-  defp opened(state, project_id, relative) do
+  defp opened(state, project_id, relative, author) do
     with {:ok, root} <- project(project_id),
          {:ok, relative} <- inside(root, relative),
          :ok <- space_file(root, relative) do
       case Enum.find(linked(state, project_id), fn {_, _, page} ->
              page["file"]["path"] == relative
            end) do
-        {s, _space, page} -> reopened(s, page)
-        nil -> create(project_id, root, relative)
+        {s, _space, page} -> reopened(s, page, author)
+        nil -> create(project_id, root, relative, author)
       end
     end
   end
@@ -883,18 +890,25 @@ defmodule HalC2.Space.Files do
   end
 
   # The page the file already is, back from the trash and up to date.
-  defp reopened(space_id, page) do
+  defp reopened(space_id, page, author) do
     with {:ok, _} <-
-           if(page["trashedAt"], do: Space.restore_page(space_id, page["id"]), else: {:ok, page}),
-         {:ok, page} <- Space.transact(space_id, &sync(&1, page["id"])),
+           if(page["trashedAt"],
+             do: Space.restore_page(space_id, page["id"], author),
+             else: {:ok, page}
+           ),
+         {:ok, page} <- Space.transact(space_id, [author: author], &sync(&1, page["id"])),
          do: {:ok, %{"spaceId" => space_id, "page" => page, "created" => false}}
   end
 
-  defp create(project_id, root, relative) do
+  defp create(project_id, root, relative, author) do
     with {:ok, text} <- read_new(root, relative),
          {:ok, %{"id" => space_id}} <- Space.project_space(project_id, title(project_id)),
          {:ok, page} <-
-           Space.transact(space_id, &created(&1, space_id, project_id, relative, text)),
+           Space.transact(
+             space_id,
+             [author: author],
+             &created(&1, space_id, project_id, relative, text)
+           ),
          do: {:ok, %{"spaceId" => space_id, "page" => page, "created" => true}}
   end
 

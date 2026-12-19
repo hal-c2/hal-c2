@@ -2563,8 +2563,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     %{state | wake: %{wake | open: open, buffer: [message | buffer]}}
   end
 
-  defp receive_message(message, %{turn: nil, wake: %{buffer: nil}} = state) do
-    state = message(message, state)
+  # The rest of a wake the thread would not run (`:wake_refused`) is still that wake's,
+  # as what it held was (`replay/3`), until its result ends it.
+  defp receive_message(message, %{turn: nil, wake: %{buffer: nil} = wake} = state) do
+    state = replay(state, wake, [message])
     if result?(message), do: %{state | wake: nil}, else: state
   end
 

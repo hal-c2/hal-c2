@@ -41,7 +41,8 @@ defmodule HalC2.SpaceFilesPropTest do
   - a file that vanished is followed to the one file no page has that reads the same,
     and to none when there are more, pages claiming such files in the order of their
     paths;
-  - one file is behind at most one page, and opening a file again goes to its page;
+  - one file is behind at most one page, and opening a file again goes to its page,
+    whoever opens it: an agent's open is the same as a person's;
   - the pages of files are in the project's Space, which no list of the user's Spaces
     has: deleting them all leaves Personal alone, and the project's pages as they were.
   """
@@ -158,7 +159,7 @@ defmodule HalC2.SpaceFilesPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :write, [path(), word(), boolean()]}},
-        {3, {:call, __MODULE__, :open, [path()]}},
+        {3, {:call, __MODULE__, :open, [path(), oneof([nil, "thread-agent"])]}},
         {2, {:call, __MODULE__, :symlink, [oneof(@tops), oneof(@tops), boolean()]}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :legacy, [path()]}}
@@ -299,7 +300,7 @@ defmodule HalC2.SpaceFilesPropTest do
   def step(s, _res, {:call, _, :lock, [path]}),
     do: %{s | locked: MapSet.put(s.locked, path)}
 
-  def step(s, res, {:call, _, :open, [path]}) do
+  def step(s, res, {:call, _, :open, [path, _opener]}) do
     s = %{s | seen: s.seen or (opens?(s, path) and Map.has_key?(s.sym, path))}
 
     cond do
@@ -505,7 +506,7 @@ defmodule HalC2.SpaceFilesPropTest do
 
   defp takes_words?(word), do: kind(word) != :table and word not in ["***", "___"]
 
-  def postcondition(s, {:call, _, :open, [path]} = call, res) do
+  def postcondition(s, {:call, _, :open, [path, _opener]} = call, res) do
     expected =
       cond do
         link = s.links[path] -> res == link.id
@@ -638,8 +639,12 @@ defmodule HalC2.SpaceFilesPropTest do
     notify(notify)
   end
 
-  def open(path) do
-    case Space.open_file("demo", path) do
+  # Opened by a person, or by an agent (`hal_c2_page_open_file`), which is who the page
+  # triggers hear made or updated the page and nothing more: the page still reads its file.
+  def open(path, opener) do
+    author = if opener, do: Space.agent(opener, "run-1")
+
+    case Space.open_file("demo", path, author) do
       {:ok, %{"page" => page}} -> page["id"]
       {:error, reason, _message} -> {:error, reason}
     end
