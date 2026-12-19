@@ -248,9 +248,13 @@ idempotent retries.
 ### `hal_c2_thread_wait`
 
 Waits for a selected run to become `completed`, `failed`, `cancelled`,
-`interrupted`, or `rolled_back`. Without `runId`, it pins the latest run at call
-time; an idle thread returns immediately. A timeout reports the latest durable
-status and does not cancel work.
+`interrupted`, or `rolled_back`. Without `runId`, it follows the thread's latest
+run; an idle thread returns immediately. A thread whose turn ended while
+background work holds it Working (work marked with `hal_c2_background_wait`, or a
+subagent) is not idle: the wait lasts until that work ends and the turn its end
+wakes finishes, so it never answers with the interim reply in between. A timeout
+reports the latest durable status (`waiting` while such work holds the thread)
+and does not cancel work.
 
 ### `hal_c2_thread_interrupt`
 
