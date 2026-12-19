@@ -2,15 +2,18 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   @moduledoc """
   A state machine over one Codex thread (`HalC2.Codex.ThreadRuntime`) running turn
   after turn: a turn may start subagents that report their own reasoning effort, or
-  none, and ends completed, failed, stopped on an ordinary usage limit, or stopped on
-  a ChatGPT plan's limit for other apps (a personal plan's or a Business workspace's,
-  its code reported in the error's details, inside a JSON message, or as ChatGPT's
-  prose); between turns Codex may report its usage windows.
+  none, and ends completed, failed, stopped on an ordinary usage limit (at once, or at
+  the deadline of Codex retrying it), or stopped on a ChatGPT plan's limit for other
+  apps (a personal plan's or a Business workspace's, its code reported in the error's
+  details, inside a JSON message, or as ChatGPT's prose); between turns Codex may
+  report its usage windows.
 
   The promise: the thread's row carries the latest turn's sharing-limit code as
   `lastErrorCode` (class `usage_limit`, no reset), and no sharing code once a later
   turn ends otherwise. A usage window reported after a sharing stop never gives it a reset,
-  while an ordinary usage stop learns its reset from one. A subagent's thread runs at
+  while an ordinary usage stop, however it ended, learns its reset from one (hal-c2#2964);
+  the row shows the reset its failure carries, and limit recovery arms for it exactly
+  when there is one. A subagent's thread runs at
   the effort its spawn reported, and at none when it reported none, whatever the
   parent's.
 
@@ -41,6 +44,7 @@ defmodule HalC2.CodexPlanLimitsPropTest do
     :completed,
     :failed,
     :usage,
+    :retry_usage,
     {@personal, :details},
     {@personal, :json},
     {@personal, :prose},
@@ -49,7 +53,7 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   ]
 
   property "a Codex thread shows the plan limit its latest turn stopped on",
-    numtests: HalC2.Prop.numtests(20),
+    numtests: HalC2.Prop.numtests(30),
     max_size: 16 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -123,8 +127,8 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
   def command(%{running: false}) do
     frequency([
-      {3, {:call, __MODULE__, :turn, []}},
-      {1, {:call, __MODULE__, :report_windows, []}}
+      {2, {:call, __MODULE__, :turn, []}},
+      {2, {:call, __MODULE__, :report_windows, []}}
     ])
   end
 
@@ -153,10 +157,12 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
   # An ordinary usage stop takes its reset from the windows already reported.
   def next_state(state, _result, {:call, _, :end_turn, [ended]}),
-    do: %{state | running: false, ended: ended, reset: ended == :usage and state.windows}
+    do: %{state | running: false, ended: ended, reset: usage?(ended) and state.windows}
 
   def next_state(state, _result, {:call, _, :report_windows, []}),
-    do: %{state | windows: true, reset: state.reset or state.ended == :usage}
+    do: %{state | windows: true, reset: state.reset or usage?(state.ended)}
+
+  defp usage?(ended), do: ended in [:usage, :retry_usage]
 
   # The child's thread runs at the effort its spawn reported, or at none.
   def postcondition(_state, {:call, _, :spawn, [_, effort]}, seen),
@@ -167,16 +173,20 @@ defmodule HalC2.CodexPlanLimitsPropTest do
   def postcondition(state, {:call, _, _, _} = call, seen),
     do: seen == expected(next_state(state, nil, call))
 
-  defp expected(%{ended: {code, _}}),
+  # The row shows the failure's reset (`shown`), and limit recovery arms for exactly a
+  # known reset (`armed`).
+  defp expected(state), do: state |> ended() |> Map.merge(%{shown: true, armed: state.reset})
+
+  defp ended(%{ended: {code, _}}),
     do: %{code: code, class: "usage_limit", reset: false, message: message(code)}
 
   # An ordinary usage stop carries Codex's own code for it.
-  defp expected(%{ended: :usage, reset: reset}),
+  defp ended(%{ended: ended, reset: reset}) when ended in [:usage, :retry_usage],
     do: %{code: "usageLimitExceeded", class: "usage_limit", reset: reset, message: :any}
 
-  defp expected(%{ended: :completed}), do: %{code: nil, class: nil, reset: false, message: nil}
+  defp ended(%{ended: :completed}), do: %{code: nil, class: nil, reset: false, message: nil}
 
-  defp expected(%{ended: :failed}),
+  defp ended(%{ended: :failed}),
     do: %{code: nil, class: nil, reset: false, message: "the turn failed"}
 
   defp message(code), do: HalC2.Codex.SharingLimit.failure(code)["message"]
@@ -261,6 +271,25 @@ defmodule HalC2.CodexPlanLimitsPropTest do
 
         notify("turn/completed", %{"turn" => turn})
 
+      # Codex retries the limit until the retry's deadline stops the turn; the fake
+      # app-server ends a stopped turn as interrupted.
+      :retry_usage ->
+        notify(
+          "error",
+          Map.merge(context(), %{
+            "willRetry" => true,
+            "error" => %{
+              "message" => "Reconnecting... 1/5",
+              "codexErrorInfo" => "usageLimitExceeded"
+            }
+          })
+        )
+
+        settle_runtime()
+        {pid, %{turn: %{retry_window: %{token: token, timer: timer}}}} = runtime()
+        Process.cancel_timer(timer)
+        send(pid, {:retry_deadline, token})
+
       {code, :details} ->
         error(%{
           "message" => "Codex could not continue.",
@@ -327,18 +356,26 @@ defmodule HalC2.CodexPlanLimitsPropTest do
         StreamState.list(state, "turn-item")
       )
 
-    # The row is derived apart from the stream: wait until it shows the run ended.
+    reset = (failure || %{})["resetAt"]
+
+    # The row is derived apart from the stream: wait until it shows the run ended, with
+    # its failure's reset.
     row =
       await_row(
-        &(&1["latestRunId"] == runtime.last_run and &1["latestRunCompletedAt"] != nil),
+        &(&1["latestRunId"] == runtime.last_run and &1["latestRunCompletedAt"] != nil and
+            &1["usageLimitResetAt"] == reset),
         System.monotonic_time(:millisecond) + @wait_ms
       )
 
     %{
       code: row["lastErrorCode"],
       class: any_class(row["lastErrorClass"]),
-      reset: is_binary((failure || %{})["resetAt"]),
-      message: any_message(row["lastError"], row["lastErrorClass"])
+      reset: is_binary(reset),
+      message: any_message(row["lastError"], row["lastErrorClass"]),
+      shown: row["usageLimitResetAt"] == reset,
+      armed:
+        HalC2.Orchestration.LimitRecovery.command(row, true, System.system_time(:millisecond)) !=
+          nil
     }
   end
 
