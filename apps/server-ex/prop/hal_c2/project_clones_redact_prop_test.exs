@@ -1,7 +1,8 @@
 defmodule HalC2.ProjectClonesRedactPropTest do
   @moduledoc """
   `HalC2.ProjectClones.redact/1`: whatever credentials a pasted clone address carries,
-  the reported address has none, and the rest of the address is untouched.
+  in its user info or its query (hal-c2#3112), the reported address has none, and its
+  host and path are untouched.
   """
   use ExUnit.Case, async: true
   use PropCheck
@@ -13,10 +14,25 @@ defmodule HalC2.ProjectClonesRedactPropTest do
         do: to_string(chars)
       )
 
+  # Where a token can ride along: the user info, the query, the fragment.
+  defp secrets,
+    do:
+      let(
+        {user, pass, query, fragment} <-
+          {oneof([nil, word()]), oneof([nil, word()]), oneof([nil, word()]), oneof([nil, word()])},
+        do: %{
+          userinfo: user && "#{user}#{pass && ":" <> pass}@",
+          query: query && "?private_token=#{query}",
+          fragment: fragment && "##{fragment}"
+        }
+      )
+
   property "credentials never survive redaction" do
-    forall {scheme, user, pass, host, path} <-
-             {oneof(["https", "http", "ssh", "git"]), word(), word(), word(), word()} do
-      url = "#{scheme}://#{user}:#{pass}@#{host}.com/#{path}.git"
+    forall {scheme, secrets, host, path} <-
+             {oneof(["https", "http", "ssh", "git"]), secrets(), word(), word()} do
+      url =
+        "#{scheme}://#{secrets.userinfo}#{host}.com/#{path}.git#{secrets.query}#{secrets.fragment}"
+
       redacted = HalC2.ProjectClones.redact(url)
 
       redacted == "#{scheme}://#{host}.com/#{path}.git" and

@@ -59,7 +59,7 @@ defmodule HalC2.Orchestration.UserFacingErrors do
 
   def sanitize_failure(message) when is_binary(message) do
     message
-    |> then(&Regex.replace(@url, &1, fn url -> redact_url(url) end))
+    |> then(&Regex.replace(@url, &1, fn url -> safe_url(url) end))
     |> then(&Regex.replace(@authorization, &1, "\\1[REDACTED]"))
     |> then(&Regex.replace(@scheme_token, &1, "\\1[REDACTED]"))
     |> then(&Regex.replace(@assignment, &1, "\\1[REDACTED]"))
@@ -82,7 +82,7 @@ defmodule HalC2.Orchestration.UserFacingErrors do
     |> String.replace_invalid()
     # URLs first: a control byte inside a password must not split the URL
     # before its credentials are dropped.
-    |> then(&Regex.replace(@url, &1, fn url -> redact_url(url) end))
+    |> then(&Regex.replace(@url, &1, fn url -> safe_url(url) end))
     |> String.replace(~r/[\x00-\x1F\x7F]/, " ")
     |> String.slice(0, @max_name)
   end
@@ -100,9 +100,13 @@ defmodule HalC2.Orchestration.UserFacingErrors do
     |> sanitize_failure()
   end
 
-  # Local paths stay readable; other URLs keep their host and path, without the
-  # user name, password, query or fragment, and one that cannot be parsed is dropped.
-  defp redact_url(url) do
+  @doc """
+  One URL as clients may see it: its host and path, without the user name, password,
+  query or fragment a pasted address can carry a token in. A `file:` URL stays as it
+  is, and one that cannot be parsed becomes `[REDACTED_URL]`.
+  """
+  @spec safe_url(String.t()) :: String.t()
+  def safe_url(url) do
     case URI.new(url) do
       {:ok, %URI{scheme: scheme}} when scheme in ["file", "FILE"] ->
         url
