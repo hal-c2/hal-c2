@@ -25,7 +25,8 @@ defmodule HalC2.DelegationPropTest do
     continuation still to be sent (upstream #15323); a monitor left running unmarked
     never holds it (upstream #27468);
   - it ended as and when the child's last run not rolled back did, never when a report
-    got through or the MC started, with the child's last answer in such a run; a run
+    got through or the MC started, with the child's last answer in such a run, after
+    the failure when it failed (upstream #34915); a run
     that ended to wait on background work a restart ended was interrupted (upstream
     #19291);
   - a report, a check for a quiet child, or a restart settles it once the child is
@@ -674,8 +675,8 @@ defmodule HalC2.DelegationPropTest do
            Enum.join(
              Enum.reject(
                [
-                 prepared(child) || failure_said(child) || last_answer(child) ||
-                   no_answer(ended_as(child)),
+                 prepared(child) || with_last_word(failure_said(child), last_answer(child)) ||
+                   last_answer(child) || no_answer(ended_as(child)),
                  "Pull requests handed to you to watch: acme/app#7 at abc123 (checks pending)."
                ],
                &is_nil/1
@@ -684,7 +685,14 @@ defmodule HalC2.DelegationPropTest do
            ))
   end
 
-  # A failed run's error item outranks its answer; a usage limit says it is one, and
+  # A failure leads, and the child's last answer before it follows (upstream #34915).
+  defp with_last_word(nil, _answer), do: nil
+  defp with_last_word(failure, nil), do: failure
+
+  defp with_last_word(failure, answer),
+    do: "#{failure}\n\nLast assistant message before the task failed:\n#{answer}"
+
+  # A failed run's error item comes before its answer; a usage limit says it is one, and
   # when it resets when the provider said (hal-c2/hal-c2#2909).
   defp failure_said(child) do
     with "failed" <- ended_as(child),

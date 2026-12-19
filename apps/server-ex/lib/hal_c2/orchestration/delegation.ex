@@ -2666,12 +2666,23 @@ defmodule HalC2.Orchestration.Delegation do
   # stream as one, its older runs' messages included (`HalC2.Streams.read/2`).
   defp result_for(child_id, task, run, status) do
     HalC2.Streams.read(child_id, fn child ->
-      preparation_failure(child, run) || failure_text(child, run, status) || answer(child, task) ||
+      answer = answer(child, task)
+
+      preparation_failure(child, run) ||
+        with_last_word(failure_text(child, run, status), answer) || answer ||
         no_answer_text(status)
     end)
   end
 
-  # A failed run's own word on why: its latest error item, which outranks any
+  # A failure leads, and the child's last answer before it follows: a report the child
+  # wrote before its run failed still reaches the caller (upstream #34915).
+  defp with_last_word(nil, _answer), do: nil
+  defp with_last_word(failure, nil), do: failure
+
+  defp with_last_word(failure, answer),
+    do: "#{failure}\n\nLast assistant message before the task failed:\n#{answer}"
+
+  # A failed run's own word on why: its latest error item, which comes before any
   # answer it gave before failing (upstream `subagentResultForRun`).
   defp failure_text(_child, run, status) when status != "failed" or run == nil, do: nil
 
