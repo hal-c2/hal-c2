@@ -693,7 +693,7 @@ Feature: Claude
     Then Claude compacts the conversation and the timeline says so
 
   # Upstream #15631: Claude's automatic compaction showed only after it had finished.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's automatic compaction shows while it runs
     Given a Claude thread whose conversation is about to pass its compaction size
     When Claude starts compacting on its own
@@ -2961,7 +2961,7 @@ Feature: Claude
 
   # Upstream #33291: Claude reports an interrupted compaction as failed, so steering during
   # /compact read "Context compaction failed · API Error: Request was aborted."
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Steering while Claude compacts shows the compaction stopped, not failed
     Given Claude is compacting the conversation of "t1"
     When the user steers "t1" with a new message
