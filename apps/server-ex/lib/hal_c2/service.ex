@@ -37,6 +37,10 @@ defmodule HalC2.Service do
   # Units written before the rename (T3 Code's, and HAL-C2's first launchd label).
   @old_units ["t3code.service"]
   @old_labels ["com.t3tools.t3code.service", "io.github.halc2.halc2.service"]
+  # Seconds systemd and launchd give a stop before killing the wrapper. Longer than the
+  # wrapper's deadline for the MC (135 s, `bin/hal-c2-service`), which is longer than the
+  # MC's own (two minutes of shutdown and five seconds of halt, `rel/env.sh.eex`).
+  @stop_timeout 150
 
   # Set by the release's wrapper (`HAL_C2_SERVICE`) and a unit run from a checkout
   # (`HAL_C2_WAIT_FOR_HOME`) for the MC they start, and for nothing that MC starts.
@@ -404,8 +408,7 @@ defmodule HalC2.Service do
     end
   end
 
-  defp running?(:systemd, unit),
-    do: probe("systemctl", ["--user", "is-active", unit]) == {:ok, "active"}
+  defp running?(:systemd, unit), do: active?(unit)
 
   defp running?(:launchd, label),
     do: probe("launchctl", ["print", "gui/#{uid()}/#{label}"]) != :error
@@ -413,7 +416,7 @@ defmodule HalC2.Service do
   defp pause(:systemd, unit), do: [{"systemctl", ["--user", "stop", unit]}]
   defp pause(:launchd, label), do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"]}]
 
-  defp resume(:systemd, unit, _path), do: [{"systemctl", ["--user", "start", unit]}]
+  defp resume(:systemd, unit, _path), do: [{"systemctl", ["--user", "start", "--no-block", unit]}]
   defp resume(:launchd, _label, path), do: [{"launchctl", ["bootstrap", "gui/#{uid()}", path]}]
 
   @doc """
@@ -541,10 +544,9 @@ defmodule HalC2.Service do
     service =
       if include_service and manager_up do
         enabled = probe("systemctl", ["--user", "is-enabled", @unit])
-        active = probe("systemctl", ["--user", "is-active", @unit])
 
         if(enabled == {:ok, "enabled"}, do: [], else: ["service-disabled"]) ++
-          if(active == :error, do: ["service-stopped"], else: [])
+          if(active?(@unit), do: [], else: ["service-stopped"])
       else
         []
       end
@@ -578,6 +580,18 @@ defmodule HalC2.Service do
 
   defp refuse([]), do: :ok
   defp refuse([problem | _]), do: {:error, "[#{problem}] #{problem_message(problem)}"}
+
+  # Whether systemd runs `unit`, counting one still starting: an MC waits there for the
+  # MC holding its home before it calls itself up (`Type=notify`, `HalC2.Service.Notify`).
+  # `is-active` fails for that state, so it is read from what it prints. systemctl is
+  # found on PATH and asked about a unit this module names, with no shell.
+  # sobelow_skip ["CI.System"]
+  defp active?(unit) do
+    with path when is_binary(path) <- executable("systemctl"),
+         {out, _status} <- System.cmd(path, ["--user", "is-active", unit]) do
+      String.trim(out) in ~w(active activating reloading)
+    end
+  end
 
   # `{:ok, trimmed output}` when a read-only question to the service manager
   # succeeded, `:error` otherwise.
@@ -646,7 +660,8 @@ defmodule HalC2.Service do
     [
       {"systemctl", ["--user", "daemon-reload"]},
       {"systemctl", ["--user", "enable", @unit]},
-      {"systemctl", ["--user", "restart", @unit]}
+      # Not waiting for the MC to be up: it may wait on the MC holding its home.
+      {"systemctl", ["--user", "restart", "--no-block", @unit]}
     ]
   end
 
@@ -699,14 +714,21 @@ defmodule HalC2.Service do
         "StartLimitBurst=5",
         "",
         "[Service]",
-        "Type=simple",
+        # The MC says it is up once it holds its home and listens (`HalC2.Service.Notify`).
+        # Until then it may wait for the MC holding that home, as long as that one runs.
+        "Type=notify",
+        "NotifyAccess=all",
+        "TimeoutStartSec=infinity",
         "WorkingDirectory=#{unit_value(cwd, :path)}",
         for({name, dir} <- unit_home(home), do: "Environment=#{name}=#{unit_value(dir, :env)}"),
         "Environment=PATH=#{unit_value(System.get_env("PATH", ""), :env)}",
         "Environment=HAL_C2_WAIT_FOR_HOME=1",
         "ExecStart=#{Enum.map_join(argv, " ", &unit_value(&1, :exec))}",
-        # The provider programs outlive a restart (`HalC2.Subprocess.Durable`).
+        # The provider programs outlive a restart (`HalC2.Subprocess.Durable`), so a stop
+        # signals the wrapper alone, and a timeout kills only it. Past the wrapper's own
+        # deadline for the MC (`@stop_timeout`), so the MC ends before the next one starts.
         "KillMode=process",
+        "TimeoutStopSec=#{@stop_timeout}",
         "OOMPolicy=continue",
         "Restart=always",
         "RestartSec=5",
@@ -761,6 +783,8 @@ defmodule HalC2.Service do
       <true/>
       <key>KeepAlive</key>
       <true/>
+      <key>ExitTimeOut</key>
+      <integer>#{@stop_timeout}</integer>
       <key>ThrottleInterval</key>
       <integer>5</integer>
       <key>StandardOutPath</key>

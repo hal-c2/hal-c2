@@ -7,7 +7,9 @@ defmodule HalC2.HomeLockPropTest do
   home and are killed. At most one of them owns a home at any time, this MC taking
   its own home again is a no-op, and a home is free once its holder is gone. The
   doctor (`HomeLock.with_lock/2`) gets only a free home, which no MC can take while
-  it runs, and leaves it as it found it.
+  it runs, and leaves it as it found it. Where the system lists its file locks
+  (`/proc/locks`), `HomeLock.holder/1` names the home's owner, as a waiting start
+  reports it.
   """
 
   use ExUnit.Case, async: false
@@ -82,6 +84,10 @@ defmodule HalC2.HomeLockPropTest do
         {3, {:call, __MODULE__, :other_dies, [oneof(@others)]}},
         {2, {:call, __MODULE__, :doctor, [oneof(@homes)]}}
       ] ++
+        if(File.exists?("/proc/locks"),
+          do: [{2, {:call, __MODULE__, :holder, [oneof(@homes)]}}],
+          else: []
+        ) ++
         if(held_by_others == [],
           do: [],
           else: [{3, {:call, __MODULE__, :wait_out, [oneof(held_by_others)]}}]
@@ -118,8 +124,9 @@ defmodule HalC2.HomeLockPropTest do
     %{state | owners: Map.delete(state.owners, home), held: held}
   end
 
-  # The doctor lets go of the home when it is done.
-  def next_state(state, _result, {:call, _, :doctor, [_home]}), do: state
+  # The doctor lets go of the home when it is done, and naming the holder changes nothing.
+  def next_state(state, _result, {:call, _, cmd, [_home]}) when cmd in [:doctor, :holder],
+    do: state
 
   def next_state(state, _result, {:call, _, :wait_out, [home]}) do
     other = state.owners[home]
@@ -138,6 +145,9 @@ defmodule HalC2.HomeLockPropTest do
   # While the doctor holds a home, another MC is refused it.
   def postcondition(state, {:call, _, :doctor, [home]}, result),
     do: result == if(state.owners[home] == nil, do: :refused, else: {:error, :held})
+
+  def postcondition(state, {:call, _, :holder, [home]}, result),
+    do: result == state.owners[home]
 
   def postcondition(_state, {:call, _, cmd, _}, result) when cmd in [:other_dies, :wait_out],
     do: result == :ok
@@ -185,6 +195,20 @@ defmodule HalC2.HomeLockPropTest do
     Process.put(:holders, holders)
     kill(port)
     :ok
+  end
+
+  # The owner the home's lock names: this MC, another by its OS process, or nil.
+  def holder(home) do
+    others =
+      for {other, {port, _home}} <- Process.get(:holders),
+          {:os_pid, os_pid} <- [Port.info(port, :os_pid)],
+          into: %{},
+          do: {os_pid, other}
+
+    case HomeLock.holder(path(home)) do
+      nil -> nil
+      pid -> if pid == String.to_integer(System.pid()), do: :mc, else: Map.get(others, pid, pid)
+    end
   end
 
   def doctor(home), do: HomeLock.with_lock(path(home), fn -> other_takes(:during, home) end)

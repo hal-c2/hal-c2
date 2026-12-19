@@ -281,6 +281,56 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  # A socket in place of systemd's, which the MC takes as the unit's (`NOTIFY_SOCKET`).
+  step "the background service starts an MC on that home under a unit that waits for it",
+       context do
+    path = Path.join(System.tmp_dir!(), "notify-#{System.unique_integer([:positive])}.sock")
+    {:ok, socket} = :socket.open(:local, :dgram)
+    :ok = :socket.bind(socket, %{family: :local, path: path})
+
+    ExUnit.Callbacks.on_exit(fn ->
+      HalC2.Service.Notify.forget()
+      File.rm(path)
+    end)
+
+    World.put_os_env("NOTIFY_SOCKET", path)
+    :ok = HalC2.Service.Notify.claim()
+    assert System.get_env("NOTIFY_SOCKET") == nil
+    waiter = Task.async(fn -> HalC2.HomeLock.acquire(path: context.lock, wait: true) end)
+    Map.merge(context, %{notify: socket, waiter: waiter})
+  end
+
+  step "the unit is told the MC waits for the MC holding the home, naming its process",
+       context do
+    assert {:ok, "STATUS=Waiting for another MC" <> rest} = :socket.recv(context.notify, 0, 5_000)
+    assert rest =~ Path.dirname(context.lock)
+    {:os_pid, holder} = Port.info(context.holder, :os_pid)
+    # Where the system lists its file locks (Linux).
+    if File.exists?("/proc/locks"), do: assert(rest =~ " (process #{holder}) ")
+    assert Task.yield(context.waiter, 500) == nil
+    assert :socket.recv(context.notify, 0, 500) == {:error, :timeout}
+    context
+  end
+
+  # The MC's services start in order, each once the one before it is up (one_for_one), so
+  # the readiness they end with comes after the home's lock and the listener.
+  step "the unit is told the MC is up only once it holds the home and listens", context do
+    kill_holder(context.holder)
+    assert Task.await(context.waiter, 10_000) == :ok
+    assert :socket.recv(context.notify, 0, 500) == {:error, :timeout}
+
+    children = HalC2.Application.children()
+    ready = Enum.find_index(children, &match?(%{id: :service_ready}, &1))
+
+    for child <- [HalC2.HomeLock, HalC2.Web, HalC2.RuntimeRecord],
+        do: assert(Enum.find_index(children, &(&1 == child)) < ready)
+
+    %{start: {Task, :start_link, [fun]}} = Enum.at(children, ready)
+    fun.()
+    assert {:ok, "READY=1"} = :socket.recv(context.notify, 0, 5_000)
+    context
+  end
+
   step "it takes the home once the other MC stops", context do
     kill_holder(context.holder)
     assert Task.await(context.waiter, 10_000) == :ok
@@ -621,6 +671,92 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  step "the MC under the service wrapper does not stop when told", context do
+    bin = Path.join(Mc.tmp_dir(context.mc, "release"), "bin")
+    File.mkdir_p!(bin)
+    wrapper = Path.join(bin, "hal-c2-service")
+    File.cp!(Path.join(project_dir(), "rel/overlays/bin/hal-c2-service"), wrapper)
+    File.chmod!(wrapper, 0o755)
+    [log, pid, ready] = for name <- ~w(told.log mc.pid ready), do: Path.join(bin, name)
+    {_, 0} = System.cmd("mkfifo", [ready])
+
+    # A stand-in for bin/hal_c2 that notes each stop and goes on, as an MC hung on its way
+    # down does. It gives up after 30 seconds, so it cannot outlive a failed run.
+    File.write!(Path.join(bin, "hal_c2"), """
+    #!/bin/sh
+    trap 'echo told >> #{sh(log)}' TERM
+    echo $$ > #{sh(pid)}
+    echo up > #{sh(ready)}
+    i=0
+    while [ "$i" -lt 30 ]; do sleep 1 & wait $!; i=$((i + 1)); done
+    """)
+
+    File.chmod!(Path.join(bin, "hal_c2"), 0o755)
+    Map.put(context, :wrapper, %{path: wrapper, log: log, pid: pid, ready: ready})
+  end
+
+  # With a two-second deadline for the wrapper in place of its own. Says the wrapper's exit
+  # status and how many seconds the stop took.
+  step "the service manager stops the wrapper and waits for it", %{wrapper: wrapper} = context do
+    script = """
+    HAL_C2_STOP_DEADLINE=2 "$0" & pid=$!
+    read _ < "$1"
+    start=$(date +%s)
+    kill -TERM "$pid"
+    # A wrapper that never stops is killed, so the scenario fails rather than hangs.
+    ( sleep 20; kill -KILL "$pid" ) >/dev/null 2>&1 & guard=$!
+    wait "$pid"
+    status=$?
+    kill "$guard" 2>/dev/null
+    echo "$status $(($(date +%s) - start))"
+    """
+
+    {out, 0} = System.cmd("sh", ["-c", script, wrapper.path, wrapper.ready])
+    [status, seconds] = out |> String.split() |> Enum.map(&String.to_integer/1)
+    Map.put(context, :wrapper_stop, %{status: status, seconds: seconds})
+  end
+
+  step "the wrapper kills the MC once its stop deadline passes", context do
+    # Killed (128 + SIGKILL), after the deadline and well before the guard.
+    assert context.wrapper_stop.status == 137
+    assert context.wrapper_stop.seconds in 2..10
+    assert File.read!(context.wrapper.log) =~ "told"
+    pid = context.wrapper.pid |> File.read!() |> String.trim()
+    assert {_, status} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+    assert status != 0
+    context
+  end
+
+  # The manager kills only the wrapper when its stop times out (KillMode=process), so a
+  # timeout shorter than the wrapper's deadline would leave the MC behind.
+  step "the service manager's own stop timeout is longer than that deadline", context do
+    [deadline] =
+      Regex.run(
+        ~r/HAL_C2_STOP_DEADLINE:-(\d+)/,
+        File.read!(Path.join(project_dir(), "rel/overlays/bin/hal-c2-service")),
+        capture: :all_but_first
+      )
+
+    {context, tools} = service_user(context)
+    assert {:ok, %{"unitPath" => unit}} = HalC2.Service.install()
+    unit = File.read!(unit)
+    assert [timeout] = Regex.run(~r/^TimeoutStopSec=(\d+)$/m, unit, capture: :all_but_first)
+    assert String.to_integer(timeout) > String.to_integer(deadline)
+    assert unit =~ ~r/^KillMode=process$/m
+
+    World.put_app_env(:service_platform, {:unix, :darwin})
+    World.put_app_env(:launchctl_command, Path.join(Path.dirname(tools), "launchctl"))
+    assert {:ok, %{"unitPath" => plist}} = HalC2.Service.install()
+
+    assert [timeout] =
+             Regex.run(~r{<key>ExitTimeOut</key>\s*<integer>(\d+)</integer>}, File.read!(plist),
+               capture: :all_but_first
+             )
+
+    assert String.to_integer(timeout) > String.to_integer(deadline)
+    context
+  end
+
   step "a user asks to install the background service", context do
     {context, tools} = service_user(context)
     assert {:ok, status} = HalC2.Service.install()
@@ -653,7 +789,10 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   step "the install starts it again", context do
     assert %{"current" => true, "problems" => []} = context.service
-    restarts = Enum.count(calls(context), &(&1 == "systemctl --user restart hal-c2.service"))
+
+    restarts =
+      Enum.count(calls(context), &(&1 == "systemctl --user restart --no-block hal-c2.service"))
+
     assert restarts == 2
     context
   end
@@ -667,7 +806,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     refute unit =~ "HAL_C2_HOME"
     assert context.service["installed"] and context.service["current"]
     assert "systemctl --user daemon-reload" in calls(context)
-    assert "systemctl --user restart hal-c2.service" in calls(context)
+    assert "systemctl --user restart --no-block hal-c2.service" in calls(context)
     context
   end
 

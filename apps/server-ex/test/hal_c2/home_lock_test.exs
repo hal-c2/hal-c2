@@ -23,6 +23,25 @@ defmodule HalC2.HomeLockTest do
     assert HomeLock.acquire(path: path) == :ok
   end
 
+  # A start that waits on the home says which process it waits for.
+  @tag skip:
+         (is_nil(@sqlite3) && "no sqlite3 on this machine") ||
+           (not File.exists?("/proc/locks") && "no /proc/locks on this system")
+  test "names the process holding a home, and none once it is free", %{tmp_dir: dir} do
+    path = Path.join(dir, "mc.lock")
+    other = Port.open({:spawn_executable, @sqlite3}, [:binary, :exit_status, args: [path]])
+    Port.command(other, "BEGIN EXCLUSIVE;\nSELECT 'held';\n")
+    assert_receive {^other, {:data, "held" <> _}}, 5_000
+    {:os_pid, os_pid} = Port.info(other, :os_pid)
+
+    assert HomeLock.holder(path) == os_pid
+
+    System.cmd("kill", ["-9", Integer.to_string(os_pid)])
+    assert_receive {^other, {:exit_status, _}}, 5_000
+    assert HomeLock.holder(path) == nil
+    assert HomeLock.holder(Path.join(dir, "missing.lock")) == nil
+  end
+
   test "a home held by another connection is refused", %{tmp_dir: dir} do
     path = Path.join(dir, "mc.lock")
     holder = hold(path)
