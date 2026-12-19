@@ -927,6 +927,9 @@ export const OrchestrationV2Notification = Schema.Struct({
   // with `detail` its result text, capped by the MC (the full text is in that thread).
   workerThreadId: Schema.optional(ThreadId),
   workerTitle: Schema.optional(Schema.String),
+  // The worker's request a notice of it is about, so the MC drops the notice once the
+  // request is answered or closed.
+  requestId: Schema.optional(TrimmedNonEmptyString),
   detail: Schema.optional(Schema.String),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;

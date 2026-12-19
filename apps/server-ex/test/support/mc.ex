@@ -2873,6 +2873,10 @@ defmodule HalC2.Test.Mc.World do
 
       # Turns stay running while this file exists.
       held = "FAKE_CODEX_HOLD_TURN_FILE=" <> Path.join(context.mc.home, "hold-turn")
+      # A turn keeps working after a steer while this file exists.
+      keep = "FAKE_CODEX_KEEP_TURN=" <> Path.join(context.mc.home, "keep-turn")
+      # Steers are refused while this file exists.
+      reject = "FAKE_CODEX_REJECT_STEER=" <> Path.join(context.mc.home, "reject-steer")
       # "answer from gate" turns wait for files here (`open_gate/3`).
       gate = "FAKE_CODEX_GATE=" <> Path.join(context.mc.home, "gate")
 
@@ -2885,6 +2889,8 @@ defmodule HalC2.Test.Mc.World do
         hold,
         ignore,
         held,
+        keep,
+        reject,
         gate,
         "python3",
         "-u",

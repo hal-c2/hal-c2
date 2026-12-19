@@ -1630,8 +1630,9 @@ defmodule HalC2.Orchestration.Delegation do
   # changes and `{sent, command}` for `Orchestration.dispatched/3`.
   #
   # A disposed task, and one whose caller is archived or deleted, wakes nobody. A
-  # task that wakes only an idle caller (`settled_only`) ending while the caller
-  # works is only acknowledged, which is the caller's wait reading it (`wait/3`).
+  # task that wakes only an idle caller (`settled_only`) ending while its wait still
+  # holds the caller's turn (`wait_held?/2`) is only acknowledged, which is that wait
+  # reading it (`wait/3`).
   # Otherwise the result joins a wake still queued for the run that started it,
   # waits for the one follow-up wake after a wake of that run still with the caller
   # (`flush_pending/1`), or starts one. Every result reaches the caller once, and
@@ -1647,7 +1648,7 @@ defmodule HalC2.Orchestration.Delegation do
       thread["archivedAt"] != nil or thread["deletedAt"] != nil ->
         {"disposed", [], {nil, nil}}
 
-      (task["completionWake"] || "settled_only") != "always" and not idle?(state) ->
+      (task["completionWake"] || "settled_only") != "always" and wait_held?(state, task) ->
         {"acknowledged", [], {nil, nil}}
 
       queued = queued_wake(state, task["runId"]) ->
@@ -2130,6 +2131,7 @@ defmodule HalC2.Orchestration.Delegation do
   @interrupted_next "The subagent stopped before it finished, so summary is the last thing it said, not its answer. Read its thread to see how far it got, then resume it with a message or delegate again."
 
   @running_next "Completion wakes this thread, so end your turn. Do not wait on it or poll it."
+  @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."
   def running_next, do: @running_next
@@ -2265,9 +2267,44 @@ defmodule HalC2.Orchestration.Delegation do
           if(question?, do: "#{title} asks a question", else: "#{title} waits on an approval"),
         "workerThreadId" => task["childThreadId"],
         "workerTitle" => title,
+        "requestId" => request["id"],
         "detail" => cap_result(request_detail(request, item))
       }
     }
+  end
+
+  @doc """
+  Cancels the queued notices of `thread_id` about a child's request nobody waits on
+  any more: answered or closed, or its task cancelled or gone (Upstream #25680). A
+  question the child's turn closed as it finished is one of those. Called before the
+  thread's queue starts its next run, so a notice whose reason is gone is dropped, not
+  run.
+  """
+  def drop_stale_notices(thread_id) do
+    state = stream(thread_id)
+    messages = StreamState.get(state, "message")
+    tasks = StreamState.get(state, "subagent")
+
+    for run <- StreamState.list(state, "run"),
+        run["status"] == "queued",
+        %{"notification" => notice} <- [messages[run["userMessageId"]]],
+        %{"source" => %{"kind" => "delegated_task", "taskIds" => [task_id]}} <- [notice],
+        is_binary(notice["requestId"]) and is_binary(notice["workerThreadId"]),
+        stale_notice?(tasks[task_id], notice["workerThreadId"], notice["requestId"]) do
+      Orchestration.dispatch(%{
+        "type" => "queued-run.cancel",
+        "threadId" => thread_id,
+        "runId" => run["id"]
+      })
+    end
+
+    :ok
+  end
+
+  defp stale_notice?(task, child, request_id) do
+    task == nil or task["status"] == "cancelled" or
+      get_in(StreamState.get(stream(child), "runtime-request"), [request_id, "status"]) !=
+        "pending"
   end
 
   # Claude asks again under an answered request's id: each ask is its own message.
@@ -2538,27 +2575,49 @@ defmodule HalC2.Orchestration.Delegation do
     unmark_waiting(state.thread_id, state.task_id, state.marked)
   end
 
-  # What a wait returns now, or `{:wait, left}` while it waits on.
+  # What a wait returns now, or `{:wait, left}` while it waits on. A wait that no
+  # longer holds its caller's turn (`wait_held?/2`) returns at once: its task wakes the
+  # caller with a message, and one that ended already did, so the wait leaves the
+  # result out rather than hand it over twice.
   defp waited(thread_id, task_id, deadline) do
     task = status(thread_id, task_id)
     left = deadline - System.monotonic_time(:millisecond)
+    raw = subagent(thread_id, task_id) || %{}
+
+    lost? =
+      raw["completionWake"] == "settled_only" and not wait_held?(stream(thread_id), raw)
 
     cond do
+      task["status"] in @terminal and lost? and
+          get_in(raw, ["completionDelivery", "state"]) != "acknowledged" ->
+        {:ok, by_message(task)}
+
       task["status"] in @terminal ->
         {:ok, task}
+
+      lost? ->
+        hook(:expiring, task_id)
+
+        case expire(thread_id, task_id) do
+          :ended ->
+            waited(thread_id, task_id, deadline)
+
+          :expired ->
+            {reply, request} = given_up(thread_id, task_id, :expired)
+            {:ok, told_by_wait(thread_id, task_id, request, Map.put(reply, "waitEnded", true))}
+        end
 
       # The child waits on an answer, which may never come while the caller waits too:
       # the wait returns with the request, and the task's end wakes the caller.
       task["pendingRequest"] != nil ->
         hook(:expiring, task_id)
-        expire(thread_id, task_id)
-        {reply, request} = snapshot(thread_id, task_id)
+        {reply, request} = given_up(thread_id, task_id, expire(thread_id, task_id))
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
       left <= 0 ->
         hook(:expiring, task_id)
         expired = expire(thread_id, task_id)
-        {reply, request} = snapshot(thread_id, task_id)
+        {reply, request} = given_up(thread_id, task_id, expired)
         reply = if expired == :expired, do: Map.put(reply, "waitTimedOut", true), else: reply
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
@@ -2566,6 +2625,18 @@ defmodule HalC2.Orchestration.Delegation do
         {:wait, left}
     end
   end
+
+  # What a wait answers once `expire/2` decided: a task that ended first was
+  # acknowledged to the wait, which hands over its result. One that ends after the wait
+  # gave it up (`:expired`) wakes the caller with its result, so the answer leaves the
+  # result out rather than hand it over twice.
+  defp given_up(thread_id, task_id, :expired) do
+    hook(:expired, task_id)
+    {reply, request} = snapshot(thread_id, task_id)
+    if reply["status"] in @terminal, do: {by_message(reply), request}, else: {reply, request}
+  end
+
+  defp given_up(thread_id, task_id, :ended), do: snapshot(thread_id, task_id)
 
   # The request a wait's `reply` returns to its caller, whichever way the wait ended:
   # its notice is marked sent before the wait is over, so `request_opened/2` sends
@@ -2731,6 +2802,32 @@ defmodule HalC2.Orchestration.Delegation do
   defp no_answer_text(_status), do: nil
 
   defp idle?(state), do: not Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active))
+
+  # Whether a wait on `task` still holds its caller's turn: the run that started it is
+  # working and nobody has written into it since the task began. A steer can cancel the
+  # tool call the wait answers (Claude does, Upstream #27387) and a steer that restarts
+  # the turn, or the run ending, leaves the wait nobody to answer; the task then wakes
+  # its caller with a message instead. A task no run delegated has no turn to lose.
+  defp wait_held?(state, task) do
+    run = StreamState.get(state, "run")[task["runId"]]
+    since = StreamState.created(state, "subagent", task["id"]) || 0
+
+    task["runId"] == nil or
+      (run != nil and run["status"] in @active and
+         not Enum.any?(StreamState.get(state, "message"), fn {id, message} ->
+           message["runId"] == run["id"] and id != run["userMessageId"] and
+             message["role"] == "user" and message["createdBy"] != "system" and
+             (StreamState.created(state, "message", id) || 0) > since
+         end))
+  end
+
+  # A finished task's status for a wait that no longer holds its caller's turn: the
+  # result went to the caller as a message.
+  defp by_message(task) do
+    task
+    |> Map.drop(["summary", "latestAnswer"])
+    |> Map.merge(%{"waitEnded" => true, "next" => @by_message_next})
+  end
 
   # A role frames the child's prompt; "general" and no role leave the task as given.
   defp framed(%{"task" => task, "role" => role}) when role not in [nil, "general"],
