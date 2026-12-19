@@ -142,7 +142,9 @@ defmodule HalC2.Subprocess.Durable do
 
   # `in` opened read-write, so the open cannot block once the shim is gone. A shim gone
   # without its report (a kill of its whole group) gets one written here, so what is
-  # left of the output is still read to its end, however much that is.
+  # left of the output is still read to its end, however much that is. Stderr is read
+  # from its start by a helper that reads the output from its start too: a program
+  # the spawner could not exec has written its line before any helper attached.
   @helper ~S"""
   dir=$1; offset=$2; prefix=$3; shim=$4
   exec 3<>"$dir/in"
@@ -150,7 +152,9 @@ defmodule HalC2.Subprocess.Durable do
   out=$!
   err=
   if [ -n "$prefix" ]; then
-    tail -n 0 -f "$dir/err" >&2 3<&- &
+    from=0
+    if [ "$offset" = 0 ]; then from=+1; fi
+    tail -n "$from" -f "$dir/err" >&2 3<&- &
     err=$!
   fi
   (

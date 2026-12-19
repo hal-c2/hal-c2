@@ -202,11 +202,14 @@ Dialog {
 
                     ShellButton {
                         objectName: "copyWebhookUrl"
+                        // Not after a failed refresh: the URL may no longer work.
+                        visible: dialog.editor?.webhook?.copyable ?? false
                         text: qsTr("Copy URL")
                         onClicked: Shell.dispatch("scheduledTasks.copyWebhookUrl", {})
                     }
                     ShellButton {
                         objectName: "rotateWebhookUrl"
+                        enabled: !(dialog.editor?.webhook?.rotating ?? false)
                         text: qsTr("Rotate URL")
                         onClicked: Shell.dispatch("scheduledTasks.rotateWebhookUrl", {})
                     }

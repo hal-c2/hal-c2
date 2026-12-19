@@ -3,7 +3,7 @@
   "name": "CLIProxyAPI",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "Runs CLIProxyAPI on this machine and routes Claude and Codex through it, so your agents use the accounts you sign in to there: several Claude or Codex subscriptions taking turns, or API keys of your own. Adds \"Claude via CLIProxyAPI\" and \"Codex via CLIProxyAPI\" to Settings → Providers and keeps them pointed at the proxy. Its page signs accounts in, shows what each account and model used, the proxy's log, and the upstream API keys. CLIProxyAPI hubs added on its page pool their accounts' subscription limits into Limits.",
+  "description": "Runs CLIProxyAPI on this machine and routes coding agents through it, so they use the accounts you sign in to there: several subscriptions taking turns, or API keys of your own. Adds standalone providers, or routes the local providers you already use without duplicating them. Its page signs accounts in, shows credential health, request and usage observability, the proxy's log, and upstream API keys. CLIProxyAPI hubs added on its page pool their accounts' subscription limits into Limits.",
   "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/cliproxyapi",
   "license": "MIT",
@@ -11,7 +11,7 @@
   "permissions": [
     {
       "id": "providers:configure",
-      "reason": "To add \"Claude via CLIProxyAPI\" and \"Codex via CLIProxyAPI\" to Settings → Providers and keep their address and key in step with the proxy. Rename, switch off or delete them like your own; one you delete stays deleted until you add it back from the plugin's page."
+      "reason": "To add standalone providers, keep their address and key in step with the proxy, and route your existing local providers through CLIProxyAPI when takeover is enabled. Standalone providers can be renamed, switched off or deleted; a deleted one stays deleted until you add it back."
     }
   ],
   "execCalls": [
@@ -19,11 +19,18 @@
     "finishSignIn",
     "removeAccount",
     "toggleAccount",
+    "verifyAccount",
+    "refreshAccount",
+    "resetCooldown",
+    "setTakeOver",
+    "setRouting",
     "addKey",
     "removeKey",
     "addHub",
     "removeHub",
-    "toggleHub"
+    "toggleHub",
+    "cancelSignIn",
+    "clearLogs"
   ],
   "settings": [
     {
@@ -69,6 +76,22 @@
       "description": "With Connect: the proxy's management key (remote-management.secret-key). Run makes its own."
     },
     {
+      "key": "takeOverLocalProviders",
+      "exec": true,
+      "label": "Route local providers through CLIProxyAPI",
+      "type": "boolean",
+      "default": false,
+      "description": "Route your existing local providers through CLIProxyAPI instead of adding duplicate standalone provider instances. Turning this off removes those runtime routes and restores the standalone providers."
+    },
+    {
+      "key": "takeOverProviders",
+      "exec": true,
+      "label": "Local providers to route",
+      "type": "list",
+      "default": ["claude", "codex", "gemini", "opencode", "pi", "kimi", "qwen"],
+      "description": "The local providers included when takeover is on. Supported values: claude, codex, gemini, opencode, pi, kimi and qwen."
+    },
+    {
       "key": "legacyHubs",
       "label": "Hubs from before they moved here",
       "type": "object",
@@ -80,6 +103,6 @@
     "moveSettings": { "usageLimitSources": "legacyHubs" }
   },
   "contributes": {
-    "pages": [{ "id": "cliproxyapi", "title": "CLIProxyAPI", "qml": "ui/CliProxyApiPage.qml" }]
+    "pages": [{ "id": "cliproxyapi", "title": "CLIProxyAPI", "qml": "ui/CliProxyApiPage.ljos" }]
   }
 }

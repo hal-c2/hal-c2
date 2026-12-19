@@ -300,3 +300,53 @@ step(
     expect(started().toSorted()).toEqual([...before, `${on} ${projectId}`].toSorted());
   },
 );
+
+step(
+  "{string} of this machine's cluster has the thread {string}",
+  (ctx: MergedWorld, label: string, title: string) => {
+    const there = fakeClient({
+      shellSnapshot: shell([
+        {
+          id: "remote-1",
+          projectId: project.id,
+          title,
+          updatedAt: "2026-07-13T00:00:00.000Z",
+          session: { status: "idle" },
+          latestTurn: null,
+        },
+      ] as never),
+    });
+    const here = fakeClient({ shellSnapshot: shell() });
+    here.cluster.members = [member(label, true)];
+    ctx.merged = {
+      client: makeClusterClient(here.client, () => there.client),
+      machines: new Map([
+        ["This machine", here],
+        [label, there],
+      ]),
+      projectId: project.id,
+      shell: null,
+    };
+  },
+);
+
+step(
+  "the user opens the thread {string} from the terminal's list",
+  (ctx: MergedWorld, title: string) => {
+    const { client, shell: listed } = ctx.merged!;
+    const row = listed!.threads.find((thread) => thread.title === title);
+    expect(row).toBeDefined();
+    client.subscribeThread(row!.id as never, () => {});
+  },
+);
+
+step(
+  "the terminal reads that thread from {string} and not from this machine",
+  (ctx: MergedWorld, label: string) => {
+    const { machines } = ctx.merged!;
+    const reads = (machine: string) =>
+      machines.get(machine)!.subscribedThreadIds.filter((id) => id === "remote-1").length;
+    expect(reads(label)).toBe(1);
+    expect(reads("This machine")).toBe(0);
+  },
+);

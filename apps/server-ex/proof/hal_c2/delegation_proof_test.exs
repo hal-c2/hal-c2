@@ -20,7 +20,13 @@ defmodule HalC2.DelegationProofTest do
     covers: %{
       "HalC2.Orchestration.Delegation.delegate/3" =>
         ~w(record launch launch-failed wait-done time-out),
+      "HalC2.Orchestration.Delegation.begin_delegate/3" =>
+        ~w(record launch launch-failed wait-done time-out),
+      "HalC2.Orchestration.Delegation.step/2" =>
+        ~w(record launch launch-failed wait-done time-out),
       "HalC2.Orchestration.Delegation.wait/3" => ~w(wait-done time-out),
+      "HalC2.Orchestration.Delegation.begin_wait/3" => ~w(wait-done time-out),
+      "HalC2.Orchestration.Delegation.step_wait/2" => ~w(wait-done time-out),
       "HalC2.Orchestration.Delegation.finished/3" => "finished",
       "HalC2.Orchestration.Delegation.settle_if_quiet/1" => ~w(finished check sweep),
       "HalC2.Orchestration.Delegation.report/5" => "report-fail",

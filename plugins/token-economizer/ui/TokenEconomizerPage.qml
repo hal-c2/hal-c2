@@ -360,7 +360,8 @@ Item {
             }
 
             Repeater {
-                model: (page.loopGuard?.recent ?? []).slice(-5).reverse()
+                // The plugin keeps them newest first.
+                model: (page.loopGuard?.recent ?? []).slice(0, 5)
 
                 delegate: RowLayout {
                     id: recent

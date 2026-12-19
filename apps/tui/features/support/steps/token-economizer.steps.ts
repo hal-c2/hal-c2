@@ -5,8 +5,9 @@ import { expect } from "bun:test";
 
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { step } from "../../steps.ts";
-import { scm } from "../gitWorld.ts";
+import { scm, statusText } from "../gitWorld.ts";
 import { mc } from "../settingsWorld.ts";
+import { hostState } from "../threadWorld.ts";
 import { settle as settled, type World } from "../world.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 
@@ -47,6 +48,10 @@ interface Plugin {
   byName: Prune[];
   unreadable: string[];
   calls: Array<{ method: string; input: Record<string, unknown> }>;
+  /** What the loop guard's `status` and topic carry, per machine ("" is this one). */
+  guard: Record<string, Record<string, unknown>>;
+  /** The environments the plugin was asked on. */
+  environments: Set<string>;
 }
 
 type PluginWorld = World & { economizer?: Plugin };
@@ -106,20 +111,31 @@ const runningMc = (ctx: PluginWorld) => {
     byName: [],
     unreadable: [],
     calls: [],
+    guard: {},
+    environments: new Set(),
   };
   ctx.economizer = state;
   mc(ctx).pluginsOf = () => [{ id: "token-economizer", enabled: true, status: "running" }];
   mc(ctx).on(
     "plugins.call",
-    (payload: { id: string; method: string; input: Record<string, any> }) => {
+    (payload: { id: string; method: string; input: Record<string, any> }, env?: string) => {
       expect(payload.id).toBe("token-economizer");
       const { method, input } = payload;
+      state.environments.add(env ?? "");
       state.calls.push({ method, input });
       const current = state.entry;
       const own = () => ({ mode: "envfacts", projects: [structuredClone(state.entry)] });
       switch (method) {
         case "status":
-          return { mode: "nudge", watching: 0, nudges: 0, aborts: 0, recent: [] };
+          return (
+            state.guard[env ?? ""] ?? {
+              mode: "nudge",
+              watching: 0,
+              nudges: 0,
+              aborts: 0,
+              recent: [],
+            }
+          );
         case "toolPrune":
           return input.projectId
             ? {
@@ -368,4 +384,81 @@ step("the page lists the thread as away, not as holding pruning off", async (ctx
     "Away on another machine, holding nothing off until it comes back: thread-1",
   );
   expect(labels(ctx).some((label) => label.startsWith("Holding pruning off"))).toBe(false);
+});
+
+// --- The machine picker and the loop guard's recent redirects -------------------------------------
+
+step(
+  "the person opens TokenEconomizer's page on {string}",
+  async (ctx: PluginWorld, label: string) => {
+    plugin(ctx);
+    await command(ctx, "TokenEconomizer…");
+    await pick(ctx, label);
+  },
+);
+
+step("{string} has TokenEconomizer redirecting stuck agents", (ctx: PluginWorld, label: string) => {
+  plugin(ctx).guard[`env-${label}`] = {
+    mode: "nudge",
+    watching: 0,
+    nudges: 3,
+    aborts: 0,
+    recent: [],
+  };
+});
+
+step("the page shows the loop guard of {string}", (ctx: PluginWorld, label: string) => {
+  expect(plugin(ctx).environments.has(`env-${label}`)).toBe(true);
+  expect(pageOpen(ctx)).toBe(true);
+  expect(select(ctx).title).toBe(`TokenEconomizer · ${label}`);
+  expect(described(ctx, "Loop guard")).toContain("3 redirects");
+});
+
+step(
+  "the person is told {string}'s TokenEconomizer cannot be read",
+  (ctx: PluginWorld, label: string) => {
+    expect(statusText(ctx)).toBe(`${label} is offline; its TokenEconomizer cannot be read.`);
+    expect(plugin(ctx).environments.has(`env-${label}`)).toBe(false);
+  },
+);
+
+step("the loop guard redirected a stuck turn in another thread", (ctx: PluginWorld) => {
+  // The terminal lists this MC's threads; one more than the open one is there to go to.
+  (ctx.fake!.latestShell().threads as unknown as unknown[]).push({
+    id: "t2",
+    projectId: "p1",
+    title: "Thread two",
+    updatedAt: "2026-07-13T00:00:00.000Z",
+    session: { status: "idle" },
+    latestTurn: null,
+  } as never);
+  plugin(ctx).guard[""] = {
+    mode: "nudge",
+    watching: 0,
+    nudges: 1,
+    aborts: 0,
+    recent: [
+      {
+        runId: "run-1",
+        threadId: "t2",
+        at: "2026-12-16T10:05:00Z",
+        action: "nudge",
+        reason: "the same edit failed 4 times",
+      },
+    ],
+  };
+});
+
+step("the page lists the redirect with when it happened and why", (ctx: PluginWorld) => {
+  expect(described(ctx, "2026-12-16 10:05 · redirected · the same edit failed 4 times")).toBe(
+    "Open thread",
+  );
+});
+
+step("the person opens the thread of the redirect", async (ctx: PluginWorld) => {
+  await into(ctx, "2026-12-16 10:05 · redirected · the same edit failed 4 times");
+});
+
+step("the terminal shows that thread", (ctx: PluginWorld) => {
+  expect(hostState(ctx, "page").threadId).toBe("t2");
 });

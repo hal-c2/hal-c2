@@ -323,3 +323,268 @@ fn route_view_matches_centre_views_js() {
         );
     }
 }
+
+/// Smoke test verifying `Ljos.Components` (`Look`, `Card`, `Stat`, `Badge`)
+/// and `Ljos.Charts` (`Chart`, `CategoryAxis`, `ValueAxis`, `LineSeries`,
+/// `BarSeries`, `Tooltip`, `Legend`) compile and render cleanly to a PNG
+/// inside `hal_c2_shell`.
+#[test]
+fn ljos_components_and_charts_render_in_shell() {
+    let dir = tempfile::tempdir().expect("tempdir for Ljos smoke snippet");
+    let smoke_ljos = r##"import Ljos.Ui
+import Ljos.Layout
+import Ljos.Components
+import Ljos.Charts as Charts
+
+Rectangle {
+    id: root
+    width: 640
+    height: 480
+    fill: Look.base100
+
+    readonly property string chartSummary: chart.describe()
+
+    Column {
+        anchors.fill: parent
+        anchors.margins: 16
+        spacing: 12
+
+        Card {
+            Layout.fillWidth: true
+            title: "CLIProxyAPI Traffic"
+            description: "Requests and tokens across providers"
+
+            Row {
+                width: parent.width
+                spacing: 12
+
+                Stat {
+                    title: "Requests"
+                    value: "1,280"
+                    description: "+14% today"
+                    color: "success"
+                    trend: true
+                }
+
+                Badge {
+                    text: "Healthy"
+                    color: "primary"
+                    variant: "soft"
+                }
+            }
+        }
+
+        Charts.Chart {
+            id: chart
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            implicitHeight: 240
+            dark: Look.dark
+            palette: ["#38bdf8", "#34d399"]
+
+            Charts.Legend {
+                top: "4"
+            }
+
+            Charts.Tooltip {
+                trigger: "axis"
+            }
+
+            Charts.CategoryAxis {
+                dimension: "x"
+                categories: ["Mon", "Tue", "Wed", "Thu", "Fri"]
+            }
+
+            Charts.ValueAxis {
+                dimension: "y"
+            }
+
+            Charts.BarSeries {
+                name: "Requests"
+                values: [120, 180, 150, 240, 210]
+            }
+
+            Charts.LineSeries {
+                name: "Tokens"
+                values: [80, 130, 110, 190, 175]
+                smooth: true
+            }
+        }
+    }
+}
+"##;
+    std::fs::write(dir.path().join("Smoke.ljos"), smoke_ljos).expect("write Smoke.ljos");
+
+    let packages_qml = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/qml");
+    let snapshot = ljos::engine();
+    hal_c2_shell::register(&snapshot);
+    let compiled = ljos::dev::compile_quiet(&[packages_qml.as_path(), dir.path()], Some(&snapshot))
+        .unwrap_or_else(|e| panic!("compile Smoke.ljos: {e}"));
+    let errors: Vec<String> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "Ljos.Components + Ljos.Charts smoke snippet had compile errors:\n{}",
+        errors.join("\n")
+    );
+
+    set_fonts(Fonts::Bundled);
+    let engine = App::new("test")
+        .register(hal_c2_shell::register)
+        .source(compiled.source)
+        .build_engine();
+    ljos_controls::WindowSystem::of(&engine).set_host(|| {});
+    let picture = Picture::new(640, 480).settle(200);
+    picture.install(&engine);
+    let mc = Rc::new(Disconnected::default());
+    hal_c2_shell::start(&engine, &Launch::default(), mc);
+
+    let root = hal_c2_shell::bridge::Bridge::main(&engine)
+        .in_scope(&engine, || {
+            engine.create_from_url("Smoke", None, Vec::new())
+        })
+        .expect("Smoke.ljos instantiates");
+    let png = picture
+        .png(&engine, root)
+        .expect("Smoke.ljos renders to PNG");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert!(
+        png.len() > 512,
+        "rendered PNG unexpectedly small: {} bytes",
+        png.len()
+    );
+
+    let summary = text(&engine, root, "chartSummary");
+    assert!(
+        summary.contains("Requests") && summary.contains("Tokens"),
+        "chart.describe() should include both series, got: {summary}"
+    );
+}
+
+#[test]
+fn ljos_components_look_follows_hal_c2_shell_theme() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let config_dir = tempfile::tempdir().expect("config dir");
+    let light_theme = r##"{
+        "id": "custom-light",
+        "name": "Custom Light",
+        "appearance": "light",
+        "colors": {
+            "canvas": "#faf8f5",
+            "surface": "#ffffff",
+            "border": "#d6d3ce",
+            "text": "#1f1d1a",
+            "accent": "#c026d3",
+            "accentForeground": "#ffffff"
+        }
+    }"##;
+    std::fs::write(config_dir.path().join("theme.json"), light_theme).expect("write light theme");
+
+    let probe_ljos = r##"
+import Ljos.Ui
+import Ljos.Components as Ui
+import HalC2.Shell as Shell
+
+Item {
+    width: 100
+    height: 100
+    property bool lookDark: Ui.Look.dark
+    property color lookBase100: Ui.Look.base100
+    property color lookPrimary: Ui.Look.primary
+    function reloadTheme() {
+        Shell.Theme.reload()
+    }
+}
+"##;
+    std::fs::write(dir.path().join("ThemeProbe.ljos"), probe_ljos).expect("write ThemeProbe.ljos");
+
+    let packages_qml = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/qml");
+    let snapshot = ljos::engine();
+    hal_c2_shell::register(&snapshot);
+    let compiled = ljos::dev::compile_quiet(&[packages_qml.as_path(), dir.path()], Some(&snapshot))
+        .unwrap_or_else(|e| panic!("compile ThemeProbe.ljos: {e}"));
+    let errors: Vec<String> = compiled
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "ThemeProbe.ljos had compile errors:\n{}",
+        errors.join("\n")
+    );
+
+    set_fonts(Fonts::Bundled);
+    let engine = App::new("test")
+        .register(hal_c2_shell::register)
+        .source(compiled.source)
+        .build_engine();
+    ljos_controls::WindowSystem::of(&engine).set_host(|| {});
+    let mc = Rc::new(Disconnected::default());
+    let launch = Launch {
+        config_dir: Some(config_dir.path().to_path_buf()),
+        ..Launch::default()
+    };
+    hal_c2_shell::start(&engine, &launch, mc);
+
+    let root = hal_c2_shell::bridge::Bridge::main(&engine)
+        .in_scope(&engine, || {
+            engine.create_from_url("ThemeProbe", None, Vec::new())
+        })
+        .expect("ThemeProbe.ljos instantiates");
+
+    assert_eq!(
+        engine.read_by_name(root, "lookDark"),
+        ljos::prelude::Value::Bool(false),
+        "Look.dark should be false for light HalC2.Shell.Theme"
+    );
+    assert_eq!(
+        engine.read_by_name(root, "lookBase100"),
+        ljos::prelude::Value::Color(ljos::prelude::Color::parse("#faf8f5").unwrap()),
+        "Look.base100 should match HalC2.Shell.Theme canvas"
+    );
+    assert_eq!(
+        engine.read_by_name(root, "lookPrimary"),
+        ljos::prelude::Value::Color(ljos::prelude::Color::parse("#c026d3").unwrap()),
+        "Look.primary should match HalC2.Shell.Theme accent"
+    );
+
+    let dark_theme = r##"{
+        "id": "custom-dark",
+        "name": "Custom Dark",
+        "appearance": "dark",
+        "colors": {
+            "canvas": "#101218",
+            "surface": "#171a22",
+            "border": "#2a303d",
+            "text": "#f0f4f8",
+            "accent": "#38bdf8",
+            "accentForeground": "#0a0e14"
+        }
+    }"##;
+    std::fs::write(config_dir.path().join("theme.json"), dark_theme).expect("write dark theme");
+    engine
+        .invoke_by_name(root, "reloadTheme", &[])
+        .expect("reload theme");
+
+    assert_eq!(
+        engine.read_by_name(root, "lookDark"),
+        ljos::prelude::Value::Bool(true),
+        "Look.dark should reactively update to true for dark HalC2.Shell.Theme"
+    );
+    assert_eq!(
+        engine.read_by_name(root, "lookBase100"),
+        ljos::prelude::Value::Color(ljos::prelude::Color::parse("#101218").unwrap()),
+        "Look.base100 should reactively match dark HalC2.Shell.Theme canvas"
+    );
+    assert_eq!(
+        engine.read_by_name(root, "lookPrimary"),
+        ljos::prelude::Value::Color(ljos::prelude::Color::parse("#38bdf8").unwrap()),
+        "Look.primary should reactively match dark HalC2.Shell.Theme accent"
+    );
+}

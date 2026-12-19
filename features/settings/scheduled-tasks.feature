@@ -1197,3 +1197,14 @@ Feature: Scheduled tasks
       Then the watching client is told, without the URL
       And a request to the old URL is answered 404 and does not run the task
       And a request to the new URL runs the task
+
+    # HAL-C2 #2871: a rotation names the URL its client showed, so one sent from a stale
+    # editor cannot revoke a URL its user never saw; the client then reads the URL the task
+    # has now.
+    @mc
+    Scenario: A rotation of a URL the task no longer has is refused
+      Given a task whose trigger is a webhook
+      And the task's URL is rotated
+      When a client rotates the URL the task had before
+      Then the rotation is refused because the URL changed since it was shown
+      And a request to the new URL runs the task

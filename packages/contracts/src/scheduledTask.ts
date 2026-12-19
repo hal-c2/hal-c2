@@ -337,6 +337,16 @@ export const ScheduledTaskWebhookInput = Schema.Struct({
 });
 export type ScheduledTaskWebhookInput = typeof ScheduledTaskWebhookInput.Type;
 
+/**
+ * A rotation of a webhook task's URL, bound to the URL path the client showed: the MC refuses
+ * one the task no longer has (rotated since, or a task made again under the id).
+ */
+export const ScheduledTaskRotateWebhookTokenInput = Schema.Struct({
+  id: ScheduledTaskId,
+  path: TrimmedNonEmptyString,
+});
+export type ScheduledTaskRotateWebhookTokenInput = typeof ScheduledTaskRotateWebhookTokenInput.Type;
+
 /** The path of a webhook task's URL on its MC; its token authorizes runs. */
 export const ScheduledTaskWebhookUrlResult = Schema.Struct({
   path: TrimmedNonEmptyString,

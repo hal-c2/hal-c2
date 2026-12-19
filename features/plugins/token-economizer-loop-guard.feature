@@ -63,3 +63,24 @@ Feature: TokenEconomizer's loop guard
   Scenario: A threshold that is not one is refused, naming the ones there are
     When the person pins the threshold "loop_count" to 3
     Then the settings are refused with "loop_count is not a threshold"
+
+  @tui
+  Scenario: The terminal picks whose TokenEconomizer to read
+    Given this machine is clustered with "studio", which is connected
+    And "studio" has TokenEconomizer redirecting stuck agents
+    When the person opens TokenEconomizer's page on "studio"
+    Then the page shows the loop guard of "studio"
+
+  @tui
+  Scenario: A machine that is offline says so instead of showing an empty page
+    Given this machine is clustered with "studio", which is connected, and "attic", which is offline
+    When the person opens TokenEconomizer's page on "attic"
+    Then the person is told "attic"'s TokenEconomizer cannot be read
+
+  @tui
+  Scenario: The page lists the redirects it made and goes to their thread
+    Given the loop guard redirected a stuck turn in another thread
+    When the person opens TokenEconomizer's page
+    Then the page lists the redirect with when it happened and why
+    When the person opens the thread of the redirect
+    Then the terminal shows that thread

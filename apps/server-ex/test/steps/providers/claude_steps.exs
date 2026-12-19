@@ -7942,6 +7942,40 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- a claude whose interpreter is not installed --------------------------------------
+
+  step "the claude command is a script whose interpreter is not installed", context do
+    context = World.fake_providers(context)
+    claude = Path.join(Mc.tmp_dir(context.mc, "orphaned-claude"), "claude")
+    File.write!(claude, "#!/nonexistent/interp\n")
+    File.chmod!(claude, 0o755)
+    World.put_app_env(:claude_command, [claude])
+    World.reset_provider_caches()
+    context
+  end
+
+  # Neither the runner's own Claude Code session nor anything else left its variables.
+  step "the MC was started on its own", context do
+    for key <-
+          ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION),
+        do: World.put_os_env(key, nil)
+
+    context
+  end
+
+  step "the user sends Claude a message", context do
+    World.launch_on(context, @thread, "claudeAgent", "hello")
+  end
+
+  step "the turn fails saying Claude could not start and where its binary path is set",
+       context do
+    state = World.await_runs(context, @thread, ["failed"])
+    [run] = StreamState.list(state, "run")
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+    context
+  end
+
   # --- who started Claude, and the session it must not join ----------------------------
 
   step "the MC was started from inside a Claude Code session", context do

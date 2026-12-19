@@ -128,6 +128,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_cast {:denied, _, _}" => @consent,
       "HalC2.Plugins handle_cast {:provider_account, _}" =>
         "hands provider.account to the running plugins' handlers, each in a task; starts and stops nothing",
+      "HalC2.Plugins handle_cast :sync_provider_routes" =>
+        "syncs the active provider-configuring plugin ids to ProviderRoutes after a restart; starts and stops nothing",
       "HalC2.Plugins handle_cast {:worker, _, _}" =>
         "a worker announced before an update in place, its supervisor unknown: ignored",
       "HalC2.Plugins handle_info _" => "ignores what it does not know",
