@@ -706,7 +706,7 @@ Feature: Checkpoints, diffs and rewinding
     And the repository keeps its other packs
 
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: An interrupted restore leaves no checkpoint files staged
     Given restoring files from a checkpoint has begun changing the worktree
     When the worker is stopped during the restore

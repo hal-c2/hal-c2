@@ -2,7 +2,8 @@ defmodule HalC2.CheckpointPropTest do
   @moduledoc """
   The round-trip law of `HalC2.Checkpoint`: a workspace restored to a captured
   checkpoint holds exactly the files that were there when it was captured, and
-  capturing leaves the user's own staging area as it was. Each case runs in a
+  capturing or restoring, even a restore stopped part way, leaves the user's own
+  staging area as it was. Each case runs in a
   real git repository of its own, so the cases stay few.
   """
 
@@ -47,6 +48,127 @@ defmodule HalC2.CheckpointPropTest do
     numtests: HalC2.Prop.numtests(25) do
     forall [first, second] <- [snapshot(), snapshot()] do
       nested_round_trip(first, second)
+    end
+  end
+
+  # A restore stopped at any of its git steps, its worker killed where it stands
+  # the way a stopped MC kills it, leaves the user's index byte for byte and HEAD
+  # as they were, and its guard removes the private index it staged into. A
+  # restore with fewer steps than the stop runs to the end and puts the checkpoint
+  # back, the user's index and HEAD still untouched.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "a restore stopped at any step leaves the user's index and HEAD alone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, stop_at] <- [snapshot(), snapshot(), integer(1, 6)] do
+      stopped_restore(first, second, stop_at)
+    end
+  end
+
+  @doc false
+  def relay_stopped(_event, _measurements, %{index: index}, pid),
+    do: send(pid, {:restore_stopped, index})
+
+  defp stopped_restore(first, second, stop_at) do
+    dir = scratch_dir()
+    hold = scratch_dir()
+    handler = {__MODULE__, make_ref()}
+    command = Application.get_env(:hal_c2, :git_command)
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      write_snapshot(dir, %{"README.md" => "readme\n"})
+      git!(dir, ~w(add README.md))
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      File.write!(Path.join(dir, "staged.txt"), "staged\n")
+      git!(dir, ~w(add staged.txt))
+
+      write_snapshot(dir, first)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/first")
+      write_snapshot(dir, second)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/second")
+
+      index = Path.join(dir, ".git/index")
+      index_before = File.read!(index)
+      head_before = git!(dir, ~w(rev-parse HEAD))
+
+      # The git of the restore's `stop_at`-th step against its private index says
+      # it is there and waits for a stop that never lets it go on.
+      notify = Path.join(hold, "notify")
+      gate = Path.join(hold, "gate")
+      count = Path.join(hold, "count")
+      for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+      script = Path.join(hold, "git")
+
+      File.write!(script, """
+      #!/bin/sh
+      case "$GIT_INDEX_FILE" in *hal-c2-restore-index-*)
+        n=$(( $(cat '#{count}' 2>/dev/null || echo 0) + 1 )); echo $n > '#{count}'
+        if [ "$n" = #{stop_at} ]; then echo held > '#{notify}'; read _ < '#{gate}'; exit 1; fi;;
+      esac
+      exec #{System.find_executable("git")} "$@"
+      """)
+
+      File.chmod!(script, 0o755)
+      Application.put_env(:hal_c2, :git_command, script)
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:hal_c2, :checkpoint, :restore_stopped],
+          &__MODULE__.relay_stopped/4,
+          self()
+        )
+
+      test = self()
+
+      worker =
+        spawn(fn ->
+          send(test, {:restored, Checkpoint.restore(dir, "refs/hal-c2/test/first")})
+        end)
+
+      # `cat` hears the held git as soon as it speaks: a receipt, not a poll.
+      cat = System.find_executable("cat")
+      port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+
+      completed =
+        receive do
+          {^port, {:data, _}} ->
+            Process.exit(worker, :kill)
+
+            receive do
+              {:restore_stopped, private} ->
+                not File.exists?(private) and not File.exists?(private <> ".lock")
+            after
+              15_000 -> false
+            end
+
+          {:restored, result} ->
+            # Nothing held: `cat` still waits for a writer.
+            File.write!(notify, "")
+            result == :ok and read_snapshot(dir) == first
+        after
+          30_000 -> false
+        end
+
+      receive do
+        {^port, {:exit_status, _}} -> :ok
+      after
+        15_000 -> :ok
+      end
+
+      leftovers = Path.wildcard(Path.join(dir, ".git/hal-c2-restore-index-*"))
+
+      completed and File.read!(index) == index_before and
+        git!(dir, ~w(rev-parse HEAD)) == head_before and leftovers == []
+    after
+      :telemetry.detach(handler)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+
+      File.rm_rf!(dir)
+      File.rm_rf!(hold)
     end
   end
 
