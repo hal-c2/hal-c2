@@ -621,6 +621,22 @@ defmodule HalC2.MemoryServerTest do
   # Runs `fun` in a process that is a feed of its own, gone when `fun` returns.
   defp from_another_feed(fun), do: Task.async(fun) |> Task.await()
 
+  # What memory.extract reads from run r1 of t1 for the user's memory.
+  defp extract_user_candidate do
+    {:ok, %{"candidate" => candidate}} =
+      Extract.run(
+        %{
+          "event" => %{"runId" => "r1"},
+          "thread" => %{"threadId" => "t1"},
+          "text" => "Remember: auth: Uses JWT"
+        },
+        %{"scope" => "user"},
+        %{}
+      )
+
+    candidate
+  end
+
   test "a start the feed delivered from before events it dropped leaves the thread in doubt" do
     start_supervised!({Memory, %{}})
     :ok = new_conversation("t1")
@@ -1256,6 +1272,26 @@ defmodule HalC2.MemoryServerTest do
 
       assert {:ok, %{"result" => %{"created" => ["auth"]}}} =
                Save.run(%{"candidate" => extract.()}, %{}, %{})
+    end
+
+    # Regression (review of #3023): Forget answered success when its mark could not be
+    # written, so a restart could bring the scope back for a waiting candidate.
+    test "forgetting answers that it is not durable when memory cannot be written, and still refuses the candidate",
+         %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      waiting = extract_user_candidate()
+      File.mkdir_p!(file <> ".tmp")
+
+      assert {:error, message} = Memory.call("forget", %{"key" => "user"}, %{})
+      assert message =~ "could not be saved"
+      assert message =~ "forgetting is not durable"
+
+      assert {:error,
+              "That memory was forgotten after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      File.rmdir!(file <> ".tmp")
     end
 
     test "memory.search and memory.read take a wired Thread's project from the thread, not the configured one" do

@@ -582,15 +582,7 @@ defmodule HalC2Plugins.Memory do
   def handle_call({:flow_save, key, title, op, input, by, mark}, _from, state) do
     with :ok <- unforgotten(state.graph, key, mark),
          {:ok, graph, summary} <- Graph.apply_op(state.graph, key, title, op, input, by, now()) do
-      state = changed(state, graph)
-
-      case Map.get(state, :unsaved) do
-        nil ->
-          {:reply, {:ok, summary}, state}
-
-        unsaved ->
-          {:reply, {:error, "#{unsaved} The memory is visible now but not durable."}, state}
-      end
+      durable(changed(state, graph), {:ok, summary}, "The memory is visible now but not durable.")
     else
       {:error, message} -> {:reply, {:error, message}, state}
     end
@@ -684,7 +676,8 @@ defmodule HalC2Plugins.Memory do
   end
 
   # What is forgotten stays so: a candidate a flow read before (`flow_save/6`) is refused
-  # by the mark kept in `"forgotten"`, which the file keeps over a restart.
+  # by the mark kept in `"forgotten"`, which the file keeps over a restart. A mark that
+  # could not be written refuses it only until the MC stops, and the answer says so.
   def handle_call({:forget, key}, _from, state) do
     graph =
       state.graph
@@ -692,7 +685,11 @@ defmodule HalC2Plugins.Memory do
       |> update_in(["pending"], &Enum.reject(&1, fn proposal -> proposal["scope"] == key end))
       |> Graph.forgotten(key)
 
-    {:reply, {:ok, %{}}, changed(state, graph)}
+    durable(
+      changed(state, graph),
+      {:ok, %{}},
+      "It is forgotten until the MC stops, but the forgetting is not durable."
+    )
   end
 
   # Memory that is not held is what the file has, or newer: reading it again would drop
@@ -1102,6 +1099,15 @@ defmodule HalC2Plugins.Memory do
       end
 
     publish(state)
+  end
+
+  # The reply to a change kept in memory: `ok` once it is on disk, else an error saying
+  # what could not be saved and `not_durable`, what that leaves of the change.
+  defp durable(state, ok, not_durable) do
+    case Map.get(state, :unsaved) do
+      nil -> {:reply, ok, state}
+      unsaved -> {:reply, {:error, "#{unsaved} #{not_durable}"}, state}
+    end
   end
 
   defp publish(state) do
