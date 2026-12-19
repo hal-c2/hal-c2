@@ -4,9 +4,9 @@ defmodule HalC2.GitChildrenPropTest do
   once: each git starts a program of its own that outlives git unless something stops
   it. A run that finishes leaves nothing behind and answers; a caller that exits mid-run
   for any reason (killed outright, stopped by its supervisor, taken down by a linked
-  process's crash) never answers, also from a catch-all around the run that checks
-  `Git.exit_if_stopped/0` before taking the stop for git's failure
-  (hal-c2/hal-c2#2579); one not killed outright runs the cleanups around the run on its
+  process's crash) never answers, also from a catch around the run, a catch-all or one
+  of exits beside a rescue, that checks `Git.exit_if_stopped/0` before taking the stop
+  for git's failure (hal-c2/hal-c2#2579, hal-c2/hal-c2#2940); one not killed outright runs the cleanups around the run on its
   way out; and what its git started is gone with it (hal-c2/hal-c2#1714), while the
   other runs, its key's included, carry on.
   `stop_children/1` stops every run's git under the key, the rest carry on, and it
@@ -85,7 +85,7 @@ defmodule HalC2.GitChildrenPropTest do
   def command(state) do
     starts =
       if map_size(state.running) < 3,
-        do: [{3, {:call, __MODULE__, :start, [state.next, key(), boolean()]}}],
+        do: [{3, {:call, __MODULE__, :start, [state.next, key(), catching()]}}],
         else: []
 
     ends =
@@ -102,6 +102,11 @@ defmodule HalC2.GitChildrenPropTest do
 
     frequency([{2, {:call, __MODULE__, :stop, [key()]}} | starts ++ ends])
   end
+
+  # How a caller wraps its git: not at all, in a catch-all (an orchestration's
+  # `start_turn_now`, code review's sweep), or in a catch of exits beside a rescue (a
+  # flow's `Run.safely/1`, a worktree setup's cleanup).
+  defp catching, do: oneof([:none, :catch_all, :catch_exit])
 
   def precondition(state, {:call, _, :start, [id, _key, _catching]}), do: id == state.next
   def precondition(_state, {:call, _, :stop, [_key]}), do: true
@@ -132,8 +137,8 @@ defmodule HalC2.GitChildrenPropTest do
   end
 
   # A caller running git in a directory of its own, back once git said it is running.
-  # Its cleanup says it ran. A `catching` caller answers what it caught, as an effect's
-  # catch-all does (an orchestration's `start_turn_now`), once its check let it go on.
+  # Its cleanup says it ran. A caller `catching` answers what it caught, as the catches
+  # around git do, once its check let it go on.
   def start(id, key, catching) do
     test = self()
     dir = Path.join(Process.get({__MODULE__, :home}), "run-#{id}")
@@ -156,17 +161,7 @@ defmodule HalC2.GitChildrenPropTest do
 
         result =
           try do
-            if catching do
-              try do
-                run.()
-              catch
-                kind, reason ->
-                  Git.exit_if_stopped()
-                  {:caught, kind, reason}
-              end
-            else
-              run.()
-            end
+            caught(catching, run)
           after
             send(test, {:cleaned, id})
           end
@@ -182,6 +177,26 @@ defmodule HalC2.GitChildrenPropTest do
     after
       10_000 -> :never_ready
     end
+  end
+
+  defp caught(:none, run), do: run.()
+
+  defp caught(:catch_all, run) do
+    run.()
+  catch
+    kind, reason ->
+      Git.exit_if_stopped()
+      {:caught, kind, reason}
+  end
+
+  defp caught(:catch_exit, run) do
+    run.()
+  rescue
+    error -> {:rescued, error}
+  catch
+    :exit, reason ->
+      Git.exit_if_stopped()
+      {:caught, :exit, reason}
   end
 
   # What a cancel does (code review's, a worktree setup's): `stop_children/1` from

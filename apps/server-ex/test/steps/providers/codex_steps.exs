@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Providers.Codex do
   words in the message and logs every app-server message it reads.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.StreamState
@@ -4224,7 +4225,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
     File.write!(
       cmd,
-      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.160.0\"; exit 0; fi\nexec python3 -u #{fake} \"$@\"\n"
+      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.160.0\"; exit 0; fi\nexec python3 -u #{sh(fake)} \"$@\"\n"
     )
 
     File.chmod!(cmd, 0o755)
@@ -4711,7 +4712,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "Codex exits with code 1 when its app-server starts", context do
     if context[:printed_version] do
-      dying_codex(context, ~s(echo "codex-cli #{context.printed_version}"; exit 0))
+      dying_codex(context, "echo #{sh("codex-cli " <> context.printed_version)}; exit 0")
     else
       context
     end
@@ -4721,7 +4722,7 @@ Red"} <- StreamState.get(state, "message")[message],
        %{args: [answer]} = context do
     case answer do
       "prints \"" <> rest ->
-        dying_codex(context, ~s(echo "#{String.trim_trailing(rest, "\"")}"; exit 0))
+        dying_codex(context, "echo #{sh(String.trim_trailing(rest, "\""))}; exit 0")
 
       "exits with code 1" ->
         dying_codex(context, "exit 1")

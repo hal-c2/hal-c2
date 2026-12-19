@@ -74,7 +74,12 @@ defmodule HalC2.Orchestration.Effects do
   end
 
   @doc "How long one try of an effect of `type` may run, in milliseconds; `nil` for no limit."
-  def attempt_limit(type), do: @attempt_limits[type]
+  def attempt_limit(type), do: attempt_limits()[type]
+
+  # Read as each try starts: tests that wait a try's limit out shorten it with
+  # `:effect_attempt_limits` (type => ms), over the defaults.
+  defp attempt_limits,
+    do: Map.merge(@attempt_limits, Application.get_env(:hal_c2, :effect_attempt_limits, %{}))
 
   @doc """
   When the try of an effect running in this process is given up, in

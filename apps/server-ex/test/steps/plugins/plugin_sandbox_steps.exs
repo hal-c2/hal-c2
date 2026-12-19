@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   namespaces (the fake `bwrap` of "this machine blocks unprivileged user namespaces").
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
@@ -98,7 +99,7 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   step "the user lets bubblewrap create user namespaces on this machine", context do
     first_boot(context.plugin)
     real = System.find_executable("bwrap") || flunk("this machine has no bubblewrap")
-    File.write!(context.fake_bwrap, "#!/bin/sh\nexec '#{real}' \"$@\"\n")
+    File.write!(context.fake_bwrap, "#!/bin/sh\nexec #{sh(real)} \"$@\"\n")
     context
   end
 

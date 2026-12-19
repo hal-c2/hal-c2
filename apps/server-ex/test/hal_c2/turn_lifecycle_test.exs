@@ -261,6 +261,79 @@ defmodule HalC2.TurnLifecycleTest do
     assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
   end
 
+  # An ELF file whose loader is missing passes the start check and fails only as it is
+  # exec'd, here by the shell behind `nice`, which reports it as the spawner does rather
+  # than leaving `nice`'s own exit 127 (hal-c2/hal-c2#2930). A static `true` names no
+  # loader to take away.
+  @loader (with true_bin when is_binary(true_bin) <- System.find_executable("true"),
+                [loader] <-
+                  Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, File.read!(true_bin)) do
+             loader
+           else
+             _ -> nil
+           end)
+
+  @tag skip: @loader == nil && "a static true names no loader"
+  test "an unsandboxed Claude turn whose binary cannot be exec'd under nice says where to fix it",
+       %{work: work, dir: dir} do
+    Application.put_env(:hal_c2, :claude_command, [loaderless(Path.join(dir, "claude"))])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+  end
+
+  @tag skip: @loader == nil && "a static true names no loader"
+  test "an unsandboxed ACP turn whose binary cannot be exec'd under nice says where to fix it",
+       %{work: work, dir: dir} do
+    agent = loaderless(Path.join(dir, "opencode"))
+    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "could not start"
+    assert run["failure"] =~ "Binary path"
+    refute run["failure"] =~ "exited with code"
+  end
+
+  @tag skip: @loader == nil && "a static true names no loader"
+  test "an unsandboxed Pi turn whose binary cannot be exec'd under nice says where to fix it",
+       %{work: work, dir: dir} do
+    loaderless(Path.join([dir, "bin", "pi"]))
+    thread_id = create_thread(work, "pi", "default")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Pi could not start"
+    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+  end
+
+  @tag skip: @loader == nil && "a static true names no loader"
+  test "an unsandboxed Codex turn whose binary cannot be exec'd under nice says where to fix it",
+       %{work: work, dir: dir} do
+    Application.put_env(:hal_c2, :codex_command, [loaderless(Path.join(dir, "codex"))])
+    thread_id = create_thread(work, "codex", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Codex could not start"
+    assert run["failure"] =~ "Settings → Providers → Codex → Binary path"
+  end
+
+  # `true` at `path` with its loader gone, run under `nice` as from an MC at nice 0.
+  defp loaderless(path) do
+    true_bin = "true" |> System.find_executable() |> File.read!()
+    gone = String.replace(@loader, "/ld-", "/xx-")
+    File.write!(path, :binary.replace(true_bin, @loader, gone))
+    File.chmod!(path, 0o755)
+    Application.put_env(:hal_c2, :agent_nice_probe, "echo 0")
+    on_exit(fn -> Application.delete_env(:hal_c2, :agent_nice_probe) end)
+    path
+  end
+
   # The check looks for a bare `claude` on the PATH the program starts with, which
   # the turn's environment can change, not on the MC's own.
   test "a Claude turn whose binary is only on the turn's own PATH starts", %{work: work, dir: dir} do

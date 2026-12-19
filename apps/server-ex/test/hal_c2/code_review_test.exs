@@ -487,6 +487,53 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running"} = review()
   end
 
+  # Regression (#2940): the sweep's catch-all took the stop its owner's end sent it in
+  # the middle of a checkout's `git worktree remove` for that checkout failing to go,
+  # and swept on to the next.
+  test "a sweep stopped during a checkout's git ends there", context do
+    start_review()
+    %{"root" => root} = GenServer.call(@server, :reviews)[@key]
+    store = Path.join(HalC2.Plugins.Host.data_dir(@id), "checkouts")
+
+    orphans =
+      for n <- [8, 9] do
+        orphan = Path.join([store, "api", "pr-#{n}", "00000000-0000-4000-8000-00000000000#{n}"])
+        git!(root, ["worktree", "add", "-q", "--detach", orphan, context.shas[1]])
+        orphan
+      end
+
+    # The first `worktree remove` says it started, then waits on `hold`.
+    [started, hold, once] = for name <- ~w(started hold once), do: Path.join(context.dir, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    git = Path.join(context.dir, "git-holds")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"worktree remove"*)
+      if mkdir #{sh(once)} 2>/dev/null; then echo > #{sh(started)}; cat #{sh(hold)} > /dev/null; fi;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :git_command)
+      # Lets go of a `cat` left holding; opening the fifo read-write never blocks.
+      System.cmd("sh", ["-c", "exec 3<>\"$0\"; echo go >&3", hold])
+    end)
+
+    sweeper = spawn(&HalC2Plugins.CodeReview.sweep_checkouts/0)
+    HalC2.Test.Fifo.read!(started)
+    ref = Process.monitor(sweeper)
+
+    Process.exit(sweeper, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, _, :shutdown}, Wait.ms()
+    for orphan <- orphans, do: assert(File.dir?(orphan), orphan)
+  end
+
   @tag sandbox: [hang: true]
   test "a sweep closes the sandbox of a checkout no review owns whose clone is gone",
        context do
@@ -6661,7 +6708,7 @@ defmodule HalC2.CodeReviewTest do
 
     settle()
     assert %{"status" => "waiting", "publishError" => error} = review()
-    assert error =~ ~r/hal_c2_laptop429_\d+@127\.0\.0\.1 did not answer whether it posted/
+    assert error =~ ~r/hal_c2_laptop429_\d+_\d+@127\.0\.0\.1 did not answer whether it posted/
 
     # A look within the poll interval spends no retry.
     refresh()
@@ -7407,21 +7454,23 @@ defmodule HalC2.CodeReviewTest do
   # until released while it is `:hold`, and answers as a machine without the plugin
   # once released while it is `:absent`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
-  # for it too.
+  # for it too. Names carry the OS pid, as test runs in other checkouts share epmd, and
+  # a peer whose name is taken never boots (hal-c2/hal-c2#2948).
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
     unless alive? do
       {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_test#{System.unique_integer([:positive])}@127.0.0.1"
+      name = :"hal_c2_test#{System.pid()}_#{System.unique_integer([:positive])}@127.0.0.1"
       {:ok, _} = Node.start(name, :longnames)
     end
 
     {:ok, pid, node} =
       :peer.start_link(%{
-        name: :"#{prefix}#{System.unique_integer([:positive])}",
+        name: :"#{prefix}#{System.pid()}_#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
+        wait_boot: Wait.ms(),
         args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]
       })
 
@@ -7435,10 +7484,24 @@ defmodule HalC2.CodeReviewTest do
         :exit, _ -> :ok
       end
 
-      unless alive?, do: Node.stop()
+      unless alive?, do: stop_distribution()
     end)
 
     %{pid: pid, node: node}
+  end
+
+  # `Node.stop/0` can return while `auth` and `net_kernel` are still going: `kernel_sup`
+  # kills the distribution's supervisor once its second of shutdown is up, and the kill
+  # reaches them later. The next laptop then finds the node alive and asks a dying `auth`
+  # for the cookie (hal-c2/hal-c2#2948), so this waits for them to be gone.
+  defp stop_distribution do
+    refs =
+      for name <- [:net_kernel, :auth, :erl_epmd],
+          pid = Process.whereis(name),
+          do: Process.monitor(pid)
+
+    Node.stop()
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, Wait.ms())
   end
 
   defp stub do

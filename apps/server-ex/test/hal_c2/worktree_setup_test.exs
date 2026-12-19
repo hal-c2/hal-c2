@@ -724,6 +724,67 @@ defmodule HalC2.WorktreeSetupTest do
     assert {:ok, %{"cancelled" => true}} = Task.await(cancel, 30_000)
   end
 
+  # Regression (#2940): the cleanup's catch took the stop the server's end sent it in
+  # the middle of `git worktree remove` for git's failure, and went on to cancel the run
+  # after the MC had stopped.
+  test "a cleanup stopped during its git ends with the stop", %{repo: repo, tmp_dir: dir} do
+    project(repo, [
+      %{
+        "id" => "slow",
+        "name" => "Slow",
+        "command" => "sleep 30",
+        "icon" => "configure",
+        "runOnWorktreeCreate" => true,
+        "async" => false
+      }
+    ])
+
+    thread_id = launch("list the files")
+    await_running_script(thread_id)
+
+    [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    git = Path.join(dir, "git-holds")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"worktree remove"*) echo > #{sh(started)}; cat #{sh(hold)} > /dev/null;; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :git_command)
+      # Lets go of a `cat` left holding; opening the fifo read-write never blocks.
+      System.cmd("sh", ["-c", "exec 3<>\"$0\"; echo go >&3", hold])
+    end)
+
+    spawn(fn -> HalC2.WorktreeSetup.cancel(%{"threadId" => thread_id}) end)
+    HalC2.Test.Fifo.read!(started)
+
+    server = Process.whereis(HalC2.WorktreeSetup)
+    {:links, links} = Process.info(server, :links)
+    [cleanup] = Enum.filter(links, &(is_pid(&1) and cleaning_up?(&1)))
+    ref = Process.monitor(cleanup)
+
+    stop_supervised!(HalC2.WorktreeSetup)
+
+    assert_receive {:DOWN, ^ref, :process, _, :shutdown}, 15_000
+    refute match?([%{"status" => "cancelled"}], StreamState.list(current(thread_id), "run"))
+  end
+
+  defp cleaning_up?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, stack} ->
+        Enum.any?(stack, &match?({HalC2.WorktreeSetup, _, _, _}, &1))
+
+      nil ->
+        false
+    end
+  end
+
   test "a terminal that will not close does not stop the cleanup", %{repo: repo} do
     project(repo, [
       %{

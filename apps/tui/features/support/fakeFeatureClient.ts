@@ -69,6 +69,12 @@ export interface FakePullRequestActions {
   refuse: string | null;
   /** Every action the client sent. */
   readonly ran: PullRequestActionInput[];
+  /** The viewer holds only read access: the host refuses reviewer and label changes. */
+  readOnly: boolean;
+  /** Who may be asked to review; `isRequested` is what the host holds now. */
+  reviewers: Array<{ id: string; login: string; kind: "user" | "team"; isRequested: boolean }>;
+  /** The repository's labels; `isApplied` is what the pull request wears now. */
+  labels: Array<{ name: string; isApplied: boolean }>;
 }
 
 /** The fake's shell, which project changes rewrite and push like the MC does. */
@@ -143,6 +149,9 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       listErrors: [],
       refuse: null,
       ran: [],
+      readOnly: false,
+      reviewers: [],
+      labels: [],
     },
     reviewDiffs: new Map(),
   };
@@ -159,6 +168,8 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     if (!found) throw new Error(`no pull request for "${reference}"`);
     return found;
   };
+  const hostRefusal = (detail: string) =>
+    Object.assign(new Error(`Pull request operation failed: ${detail}`), { detail });
   const client: TuiFeatureClient = {
     refreshVcsStatus: async () => status(),
     reviewDiff: async (_cwd, baseRef, ignoreWhitespace) =>
@@ -252,6 +263,44 @@ export function fakeFeatureClient(shell: FakeShellPort): {
           );
         }
         world.maintainerEdits = allow;
+      }
+    },
+    reviewerCandidates: async () => ({
+      candidates: server.pullRequestActions.reviewers.map((reviewer) => ({
+        ...reviewer,
+        name: null,
+        avatarUrl: null,
+      })) as never,
+      truncated: false,
+    }),
+    requestReviewers: async (input) => {
+      const world = server.pullRequestActions;
+      if (world.readOnly) {
+        throw hostRefusal("You need write access on this repository to ask for a review.");
+      }
+      if (world.refuse) throw hostRefusal(world.refuse);
+      for (const { id } of input.reviewers) {
+        const reviewer = world.reviewers.find((candidate) => candidate.id === id);
+        if (reviewer) reviewer.isRequested = input.requested;
+      }
+    },
+    labelCandidates: async () => ({
+      candidates: server.pullRequestActions.labels.map((label) => ({
+        ...label,
+        color: null,
+        description: null,
+      })) as never,
+      truncated: false,
+    }),
+    setLabels: async (input) => {
+      const world = server.pullRequestActions;
+      if (world.readOnly) {
+        throw hostRefusal("You need triage access on this repository to change its labels.");
+      }
+      if (world.refuse) throw hostRefusal(world.refuse);
+      for (const name of input.labels) {
+        const label = world.labels.find((candidate) => candidate.name === name);
+        if (label) label.isApplied = input.applied;
       }
     },
     publishRepository: async (input) => {

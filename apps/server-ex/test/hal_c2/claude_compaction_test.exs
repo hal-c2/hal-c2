@@ -59,8 +59,60 @@ defmodule HalC2.ClaudeCompactionTest do
     assert [%{"status" => "running"}] = World.runs(context, @thread)
   end
 
-  defp claude_says(context, message) do
-    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+  # Regression (#2966): a steer that waits for the next tool boundary, as another agent's
+  # or the MC's does, cut the compaction once Claude took it in, but the compaction
+  # Claude then gave up still read failed.
+  test "a compaction a steer at the next tool boundary cut short reads stopped",
+       %{context: context} do
+    title = "Compacting, then steered"
+
+    context =
+      World.launch_on(context, title, "claudeAgent", "compact, then wait")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(StreamState.list(state, "turn-item"), &(&1["type"] == "compaction"))
+    end)
+
+    [%{"id" => run}] = World.runs(context, title)
+    thread = World.thread_id(context, title)
+    steer = %{text: "Check the build first", attachments: [], priority: :next}
+    assert :ok = HalC2.Claude.ThreadRuntime.steer(thread, run, steer)
+
+    # Claude takes it in at the next tool boundary, and the turn goes on.
+    World.open_gate(context, "tool-boundary")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["text"] == "folded: Check the build first")
+      )
+    end)
+
+    claude_says(context, title, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => nil,
+      "compact_result" => "failed",
+      "compact_error" => "API Error: Request was aborted."
+    })
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "compaction" and &1["status"] != "running")
+      )
+    end)
+
+    assert [%{"status" => "cancelled", "title" => "Context compaction stopped"} = compaction] =
+             World.entities(context, title, "turn-item")
+             |> Enum.filter(&(&1["type"] == "compaction"))
+
+    refute Map.has_key?(compaction, "summary")
+    assert [%{"status" => "running"}] = World.runs(context, title)
+  end
+
+  defp claude_says(context, title \\ @thread, message) do
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, title))
     send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
   end
 end

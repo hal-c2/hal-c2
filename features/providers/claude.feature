@@ -374,11 +374,13 @@ Feature: Claude
       | Claude is turned off in the provider settings      | Claude is disabled in HAL-C2 settings.                                            |
       | the MC has not checked Claude yet since it started | Claude provider status has not been checked in this session yet.                  |
 
+  # The running session takes the model live, so the switch keeps its process and
+  # whatever that process runs in the background.
   Scenario: A Claude thread switches model between turns
     Given a Claude thread has answered on "claude-sonnet-5"
     When the user sends the next message on "claude-opus-5"
     Then Claude answers it on "claude-opus-5"
-    And the conversation continues in the same Claude session
+    And the conversation continues in the same Claude process
 
   # Upstream #20849: an explicit effort is kept for a Claude model the catalog does not know.
   Scenario: A chosen effort is kept for a Claude model HAL-C2 does not know yet
@@ -1414,6 +1416,16 @@ Feature: Claude
       | how                               |
       | on its own                        |
       | from inside a Claude Code session |
+
+  # A claude that passes the check and still cannot be exec'd, such as an ELF file whose
+  # loader is missing, says so too, also behind the `nice` that starts agents below the
+  # user's own work (hal-c2/hal-c2#2930).
+  @mc
+  Scenario: A Claude binary whose loader is missing says where its path is set
+    Given the claude command is a program whose loader is not installed
+    And the MC was started on its own, at nice 0
+    When the user sends Claude a message
+    Then the turn fails saying Claude could not start and where its binary path is set
 
   @mc
   Scenario: A failed Claude turn does not show Claude's internal diagnostics

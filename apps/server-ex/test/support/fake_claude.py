@@ -25,7 +25,10 @@
 # process, the way Claude runs a shell command, a hook or a local MCP server, and
 # answers with what it printed. "compact, then wait" starts compacting the conversation
 # (status compacting) and stays open; a steer or an interrupt aborts the compaction,
-# which Claude reports as a failed one ("API Error: Request was aborted.").
+# which Claude reports as a failed one ("API Error: Request was aborted."). A steer
+# that waits for the next tool boundary (priority "next") waits while it compacts, until
+# the test reaches that boundary (the gate file "tool-boundary" in FAKE_CLAUDE_GATE):
+# Claude then takes it into the turn and answers "folded: TEXT", the turn going on.
 # Each turn's message text is appended to
 # $FAKE_CLAUDE_LOG when it is set.
 import json, os, re, subprocess, sys, threading, time, uuid
@@ -130,6 +133,26 @@ def abort_compaction():
         send({"type": "system", "subtype": "status", "status": None, "compact_result": "failed",
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
+
+held = []  # `next` steers a compacting turn holds until its next tool boundary
+
+# Claude takes a held steer in at the next tool boundary, in the same turn. A turn the
+# user steers or stops first drops it.
+def deliver_at_boundary(msg):
+    gate = os.path.join(os.environ.get("FAKE_CLAUDE_GATE", ""), "tool-boundary")
+    for _ in range(3000):  # bounded: 30 s at most
+        if os.path.exists(gate) or msg not in held:
+            break
+        time.sleep(0.01)
+    if not os.path.exists(gate) or msg not in held:
+        return
+    held.remove(msg)
+    if msg.get("uuid"):
+        send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
+    content = msg["message"]["content"]
+    text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))
+    send({"type": "assistant", "session_id": session, "message": {"id": f"m-next-{uuid.uuid4()}", "role": "assistant",
+          "content": [{"type": "text", "text": "folded: " + text}]}})
 
 def prompt_blocked(text):
     try:
@@ -393,6 +416,7 @@ for line in sys.stdin:
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            held.clear()
         continue
     if msg.get("type") != "user":
         continue
@@ -404,6 +428,11 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    if msg.get("priority") == "next" and compacting:
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
+        held.append(msg)
+        threading.Thread(target=deliver_at_boundary, args=(msg,), daemon=True).start()
+        continue
     # A steer cuts the running turn short and answers the new message in the same turn.
     if msg.get("priority") == "now":
         # Content blocks read as their text, then how many images came with it.
@@ -419,6 +448,7 @@ for line in sys.stdin:
             ask_once()
             continue
         abort_compaction()
+        held.clear()
         # A steer saying "fold" is folded into the running turn instead: no result
         # cuts that turn short, and the one result answers both.
         # Claude does not run the tool call a steer cuts off, and marks it so.
@@ -938,6 +968,11 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}p", "role": "assistant", "content": [{"type": "tool_use", "id": f"enter-plan-{turn}", "name": "EnterPlanMode", "input": {}}]}})
         send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"enter-plan-{turn}", "content": "Entered plan mode."}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "planning", "session_id": session})
+        continue
+    # "what model are you?" says the model the session runs now: launched on, or taken live.
+    if "what model are you?" in text:
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}w", "role": "assistant", "content": [{"type": "text", "text": f"I am {running}"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": f"I am {running}", "session_id": session})
         continue
     if "which mode" in text:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}m", "role": "assistant", "content": [{"type": "text", "text": f"mode {mode}"}]}})

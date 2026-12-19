@@ -3825,6 +3825,8 @@ defmodule HalC2.Test.Mc.World do
     env = %{
       "FAKE_CLAUDE_TRACE" => logs["claude"],
       "FAKE_CLAUDE_MCP_LOG" => Path.join(context.mc.home, "claude-mcp.jsonl"),
+      # The gates `open_gate/3` opens.
+      "FAKE_CLAUDE_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_TRACE" => logs["codex"],
       "FAKE_ACP_TRACE" => logs["acp"],
       # OpenCode's sessions, which every fake reads (a fork reads its source's).
@@ -3995,6 +3997,20 @@ defmodule HalC2.Test.Mc.World do
   `fields` override the launch input (`runtimeMode`, `interactionMode`, `model`, ...).
   """
   def launch_on(context, title, instance, text, fields \\ %{}) do
+    context = launch_unlisted(context, title, instance, text, fields)
+
+    # MCP thread tools find a thread by its sidebar row, which its stream writes a
+    # debounce after launch. Flushing it is the receipt that the row is there, so a step
+    # reading the thread right after launching it cannot get `thread_not_found`.
+    :ok = HalC2.Streams.flush_shell(thread_id(context, title))
+    context
+  end
+
+  @doc """
+  `launch_on/5` without waiting for the thread's sidebar row, for a step that holds
+  the shell (`:sys.suspend/1`), where the flush would wait on it for ever.
+  """
+  def launch_unlisted(context, title, instance, text, fields \\ %{}) do
     id = "th-#{slug(title)}-#{System.unique_integer([:positive])}"
     :ok = HalC2.Streams.subscribe(id, self(), nil)
 

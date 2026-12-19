@@ -136,6 +136,7 @@ Item {
         return ({
                 "human-approved": qsTr("approved by you"),
                 "agent": qsTr("written by an agent"),
+                "flow": qsTr("saved by a flow without asking"),
                 "untrusted-external": qsTr("untrusted")
             })[tier] ?? tier;
     }

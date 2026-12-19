@@ -1306,9 +1306,13 @@ defmodule HalC2Plugins.Maintenance do
         }
 
       {:ok, node} ->
-        if canvas_schedule?(node, state.synced_node_config),
-          do: adopt_node_schedule(state, node),
-          else: push_settings_to_flow(state, state.synced_node_config)
+        cond do
+          canvas_schedule?(node, state.synced_node_config) -> adopt_node_schedule(state, node)
+          # The node this sync read, not a second read: a canvas edit landing after this
+          # one is then told apart by its change notice.
+          Schedule.to_node_config(state.settings) == :manual -> manual_synced(state, node)
+          true -> push_settings_to_flow(state, state.synced_node_config)
+        end
     end
   end
 
@@ -1327,17 +1331,7 @@ defmodule HalC2Plugins.Maintenance do
       :manual ->
         case flow_schedule_node() do
           {:ok, node} ->
-            fp = node_fingerprint(node["config"])
-
-            %{
-              state
-              | flow_synced: true,
-                pending_push: false,
-                schedule_override: nil,
-                custom_stamp: nil,
-                last_node_config: fp,
-                synced_node_config: fp
-            }
+            manual_synced(state, node)
 
           :missing_node ->
             %{
@@ -1357,11 +1351,9 @@ defmodule HalC2Plugins.Maintenance do
       {:ok, %{"timeOfDay" => hhmm, "weekdays" => weekdays}} ->
         case edit_schedule_node(hhmm, weekdays, synced) do
           {:ok, _} ->
-            fp =
-              case flow_schedule_node() do
-                {:ok, node} -> node_fingerprint(node["config"])
-                _ -> nil
-              end
+            # What this push left on the node, not a read of it after: a canvas edit
+            # landing after the write is then told apart by its change notice.
+            fp = node_fingerprint(%{"timeOfDay" => hhmm, "weekdays" => weekdays})
 
             %{
               state
@@ -1377,6 +1369,21 @@ defmodule HalC2Plugins.Maintenance do
             %{state | flow_synced: false, schedule_override: nil, custom_stamp: nil}
         end
     end
+  end
+
+  # `manual` writes nothing: the node as read is the one the settings leave alone.
+  defp manual_synced(state, node) do
+    fp = node_fingerprint(node["config"])
+
+    %{
+      state
+      | flow_synced: true,
+        pending_push: false,
+        schedule_override: nil,
+        custom_stamp: nil,
+        last_node_config: fp,
+        synced_node_config: fp
+    }
   end
 
   defp edit_schedule_node(hhmm, weekdays, synced) do

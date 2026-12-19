@@ -967,7 +967,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
        %{args: [name]} = context do
     script(Path.join([context.devices.sdk, "emulator", "emulator"]), """
     #!/bin/sh
-    [ "$1" = "-list-avds" ] && echo "#{name}"
+    [ "$1" = "-list-avds" ] && echo #{sh(name)}
     exit 0
     """)
 
@@ -1926,7 +1926,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
       *) echo "404 Not Found - $spec" >&2; exit 1 ;;
     esac
     mkdir -p "$(dirname "$prefix/node_modules/$entry")"
-    cp "#{@support}/$fake" "$prefix/node_modules/$entry"
+    cp #{sh(@support)}"/$fake" "$prefix/node_modules/$entry"
     # The accessibility helper serve-sim bundles, unless the scenario's install lacks it.
     if [ "$fake" = fake_device_hub.mjs ] && [ -z "$FAKE_NPM_NO_AX_HELPER" ]; then
       ax="$prefix/node_modules/expo-device-hub/vendor/serve-sim/dist/simax"
@@ -2259,7 +2259,7 @@ defmodule HalC2.Steps.Connections.DeviceHub do
   defp avds(context, names) do
     script(Path.join([context.devices.sdk, "emulator", "emulator"]), """
     #!/bin/sh
-    [ "$1" = "-list-avds" ] && printf '%s\\n' #{Enum.join(names, " ")}
+    [ "$1" = "-list-avds" ] && printf '%s\\n' #{Enum.map_join(names, " ", &sh/1)}
     exit 0
     """)
   end

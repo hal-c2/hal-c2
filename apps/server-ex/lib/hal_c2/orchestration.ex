@@ -59,8 +59,8 @@ defmodule HalC2.Orchestration do
   # client resumes a run with `manualContinuationOfRunId`, which the MC resolves itself.
   # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
   # parent a thread's turns inherit a flow origin from.
-  @internal_command_fields ~w(flowId fromFlow originRunId scheduledTaskId delegatedCompletion
-                              providerWake notification resumedRunId
+  @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
+                              delegatedCompletion providerWake notification resumedRunId
                               usageLimitContinuationOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
@@ -367,18 +367,13 @@ defmodule HalC2.Orchestration do
         run = StreamState.get(state, "run")[run_id]
 
         inherited =
-          Map.take(message, ~w(text attachments context flowId scheduledTaskId fromFlow))
+          Map.take(message, ~w(text attachments context flowId flowIds scheduledTaskId fromFlow))
 
         origin_fields =
-          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]) do
-            %{}
-          else
-            case HalC2.Flows.run_origin(state, run, command["threadId"]) do
-              {origin, true} when is_binary(origin) -> %{"flowId" => origin, "fromFlow" => true}
-              {nil, true} -> %{"fromFlow" => true}
-              _ -> %{}
-            end
-          end
+          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]),
+            do: %{},
+            else:
+              HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
         command
         |> Map.merge(origin_fields)
@@ -4918,7 +4913,9 @@ defmodule HalC2.Orchestration do
         "resumedRunId",
         "usageLimitContinuationOfRunId",
         "originRunId",
+        "originRunIds",
         "flowId",
+        "flowIds",
         "fromFlow"
       ])
     )

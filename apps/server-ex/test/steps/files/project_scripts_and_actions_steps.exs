@@ -200,7 +200,7 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
     #!/bin/sh
     pwd > #{sh(log)}/"$1".cwd
     #{if context[:bun_holds], do: "read _", else: ""}
-    exit #{context[:bun_exit] || 0}
+    exit #{sh(context[:bun_exit] || 0)}
     """)
 
     File.chmod!(Path.join(bin, "bun"), 0o755)
