@@ -1824,6 +1824,83 @@ defmodule HalC2.Orchestration.DelegationTest do
       refute Map.has_key?(message, "flowId")
       refute Map.has_key?(message, "fromFlow")
     end
+
+    # PR #3026 review: the caller's own stream decides its wake, so a walk up to the
+    # flow provenance of a turn further up is another stream's read, bounded: one that
+    # answers is followed, one that stalls leaves the wake a person's rather than
+    # holding the caller's stream.
+    test "carries the flow provenance of the grandparent's run that delegated its caller" do
+      delegate("completed")
+      delegated_caller()
+
+      Delegation.finished("c", "cr", "completed")
+
+      assert %{"flowId" => "flow-g", "fromFlow" => true} = wake_message()
+    end
+
+    test "commits its wake as a person's when the grandparent stalls" do
+      Application.put_env(:hal_c2, :delegation_origin_timeout, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :delegation_origin_timeout) end)
+      delegate("completed")
+      delegated_caller()
+      grandparent = HalC2.Streams.ensure("g")
+      test = self()
+
+      # Checked after the wake commits: whether the caller, itself a task, is quiet
+      # now (its own read of the grandparent, outside any stream, waits for it).
+      hook_with(fn
+        :settling, "p" -> send(test, :caller_settling)
+        _stage, _id -> :ok
+      end)
+
+      :ok = :sys.suspend(grandparent)
+
+      try do
+        finished = Task.async(fn -> Delegation.finished("c", "cr", "completed") end)
+        assert_receive :caller_settling, 5_000
+
+        message = wake_message()
+        refute Map.has_key?(message, "flowId")
+        refute Map.has_key?(message, "fromFlow")
+
+        :ok = :sys.resume(grandparent)
+        assert :ok = Task.await(finished)
+      after
+        if Process.alive?(grandparent), do: :sys.resume(grandparent)
+      end
+    end
+  end
+
+  # Caller `p` is itself a task grandparent `g` delegated from a flow's run.
+  defp delegated_caller do
+    {:ok, _} =
+      HalC2.Streams.commit("g", :thread, [
+        thread("g"),
+        run("gr", 1, "running", %{"userMessageId" => "m-gr"}),
+        {"message", "m-gr",
+         %{"s" => %{"id" => "m-gr", "runId" => "gr", "role" => "user", "flowId" => "flow-g"}}},
+        {"subagent", "task-p",
+         %{
+           "s" => %{
+             "id" => "task-p",
+             "origin" => "app_owned",
+             "childThreadId" => "p",
+             "status" => "running",
+             "runId" => "gr"
+           }
+         }}
+      ])
+
+    {:ok, _} =
+      HalC2.Streams.commit("p", :thread, [
+        thread("p", %{
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => "g"}
+        })
+      ])
+
+    :ok
   end
 
   defp wake_message do

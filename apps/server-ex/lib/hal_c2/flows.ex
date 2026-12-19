@@ -973,7 +973,7 @@ defmodule HalC2.Flows do
         stream = Streams.state(thread_id)
         thread = StreamState.get(stream, "thread")[thread_id] || %{}
         run = StreamState.get(stream, "run")[run_id] || %{}
-        {origin_flow_id, from_flow?} = run_flow_origin(stream, run, thread_id)
+        {origin_flow_id, from_flow?} = run_flow_origin(stream, run, thread_id, :infinity)
 
         event =
           %{
@@ -1101,16 +1101,57 @@ defmodule HalC2.Flows do
   @max_origin_depth 16
   @active_run_statuses ~w(preparing starting running waiting)
 
-  @doc false
-  def run_origin(stream, run, thread_id \\ nil), do: run_flow_origin(stream, run, thread_id)
+  @doc """
+  The flow `run` of `stream` (thread `thread_id`'s) is a flow's work for, as
+  `{origin, from_flow?}`: read from its thread first, then up its thread's ancestors,
+  each another stream's read. With `timeout:` that walk up has that long (ms) to
+  answer, and past it, or failing, the run is taken as nobody's flow's: a stream
+  deciding a command passes it, so a stalled ancestor cannot hold the stream.
+  """
+  def run_origin(stream, run, thread_id \\ nil, opts \\ []),
+    do: run_flow_origin(stream, run, thread_id, Keyword.get(opts, :timeout, :infinity))
 
-  defp run_flow_origin(stream, %{} = run, thread_id) do
+  defp run_flow_origin(stream, %{} = run, thread_id, timeout) do
     tid = thread_id || run["threadId"]
-    visited = if is_binary(tid), do: MapSet.new([tid]), else: MapSet.new()
-    resolve_run_origin(stream, run, tid, visited, @max_origin_depth)
+
+    case within_thread_run_origin(stream, run, MapSet.new(), @max_origin_depth) do
+      {_origin, true} = found ->
+        found
+
+      {nil, false} ->
+        # Only the lineage goes to the walk, not the stream it is read from.
+        with true <- is_binary(tid),
+             %{} = lineage <- followed_lineage(stream, tid) do
+          within_time(
+            fn -> follow_lineage(lineage, tid, MapSet.new([tid]), @max_origin_depth) end,
+            timeout
+          )
+        else
+          _ -> {nil, false}
+        end
+    end
   end
 
-  defp run_flow_origin(_stream, _run, _thread_id), do: {nil, false}
+  defp run_flow_origin(_stream, _run, _thread_id, _timeout), do: {nil, false}
+
+  # `walk`'s origin, given `timeout` to answer; nobody's flow's past it or failing.
+  defp within_time(walk, :infinity), do: walk.()
+
+  defp within_time(walk, timeout) do
+    task =
+      Task.async(fn ->
+        try do
+          walk.()
+        catch
+          _kind, _reason -> {nil, false}
+        end
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, found} -> found
+      _ -> {nil, false}
+    end
+  end
 
   defp resolve_run_origin(_stream, _run, _thread_id, _visited, depth) when depth <= 0,
     do: {nil, false}
@@ -1238,20 +1279,24 @@ defmodule HalC2.Flows do
     do: {nil, false}
 
   defp ancestor_flow_origin(stream, thread_id, visited, depth) when is_binary(thread_id) do
-    case StreamState.get(stream, "thread")[thread_id] do
-      %{"lineage" => %{} = lineage} ->
-        if lineage["relationshipToParent"] in ["subagent", nil] do
-          follow_lineage(lineage, thread_id, visited, depth)
-        else
-          {nil, false}
-        end
-
-      _ ->
-        {nil, false}
+    case followed_lineage(stream, thread_id) do
+      %{} = lineage -> follow_lineage(lineage, thread_id, visited, depth)
+      nil -> {nil, false}
     end
   end
 
   defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {nil, false}
+
+  # The lineage a thread's origin is followed up: a subagent's, or one that names none.
+  defp followed_lineage(stream, thread_id) do
+    case StreamState.get(stream, "thread")[thread_id] do
+      %{"lineage" => %{} = lineage} ->
+        if lineage["relationshipToParent"] in ["subagent", nil], do: lineage
+
+      _ ->
+        nil
+    end
+  end
 
   defp follow_lineage(lineage, child_id, visited, depth) do
     parent_id = lineage["parentThreadId"]
@@ -1400,7 +1445,7 @@ defmodule HalC2.Flows do
     stream = safe_stream_state(thread_id)
 
     case StreamState.fetch(stream, "run", run_id) do
-      %{} = run -> run_flow_origin(stream, run, thread_id)
+      %{} = run -> run_flow_origin(stream, run, thread_id, :infinity)
       _ -> thread_flow_origin(thread_id)
     end
   end
