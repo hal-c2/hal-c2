@@ -11,7 +11,12 @@ defmodule HalC2.AgentSandbox.Paths do
   # Toolchain folders under the home folder that programs on PATH resolve into.
   @toolchains ~w(.local/share/mise .config/mise .local/share/rtx .cargo .rustup .bun
                  .npm-global .nvm .volta .local/share/pnpm .local/share/fnm go .deno .pyenv
-                 .rbenv .asdf .local/share/uv .local/lib .gitconfig .config/git)
+                 .rbenv .asdf .local/share/uv .local/lib)
+
+  # User git settings: exposed in project sandboxes (so commits carry the user's author
+  # identity), omitted in untrusted code-review sandboxes (which may point to credential
+  # helpers or host git hooks).
+  @git_config ~w(.gitconfig .config/git)
 
   @doc """
   The folders every sandboxed agent may read under the hidden home folder: toolchains,
@@ -30,11 +35,63 @@ defmodule HalC2.AgentSandbox.Paths do
         HalC2.Attachments.dir()
       ]
 
+    (Enum.map(@toolchains ++ @git_config, &Path.join(home, &1)) ++ mc)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&Path.expand/1)
+    |> Enum.filter(&File.exists?/1)
+    |> Enum.uniq()
+  end
+
+  @doc """
+  The read-only folders a code-review sandbox shows under the hidden home folder:
+  toolchains and the MC's own code/sidecars, without the user's git config (credential
+  helpers), other threads' attachments, or other providers' managed folders (the
+  reviewing agent's own provider folders are mounted explicitly).
+  """
+  @spec readable_for_review() :: [String.t()]
+  def readable_for_review do
+    home = HalC2.Paths.user_home()
+
+    mc =
+      [
+        :code.root_dir() |> to_string(),
+        checkout_root()
+      ]
+
     (Enum.map(@toolchains, &Path.join(home, &1)) ++ mc)
     |> Enum.reject(&is_nil/1)
     |> Enum.map(&Path.expand/1)
     |> Enum.filter(&File.exists?/1)
     |> Enum.uniq()
+  end
+
+  @doc """
+  The MC's own folders (config, data with its attachments, state, cache) that lie
+  outside the home folder, as an OS-service install keeps them. A sandbox hides the
+  whole home folder already; a review sandbox hides these too, and binds back only
+  what the spec names inside them (the checkout, its git folders, the review home).
+  """
+  @spec hidden_for_review() :: [String.t()]
+  def hidden_for_review do
+    home = HalC2.Paths.user_home()
+
+    dirs =
+      [
+        HalC2.Paths.config_dir(),
+        HalC2.Paths.data_dir(),
+        HalC2.Attachments.dir(),
+        HalC2.Paths.state_dir(),
+        HalC2.Paths.cache_dir()
+      ]
+      # A folder reached through a symlink is hidden at both spellings.
+      |> Enum.flat_map(&[Path.expand(&1), real(&1)])
+      |> Enum.reject(&HalC2.AgentSandbox.within?(&1, home))
+      |> Enum.filter(&File.dir?/1)
+      |> Enum.uniq()
+
+    Enum.reject(dirs, fn dir ->
+      Enum.any?(dirs, &(&1 != dir and HalC2.AgentSandbox.within?(dir, &1)))
+    end)
   end
 
   # The repository an MC run from a checkout lives in, which holds the sidecars some

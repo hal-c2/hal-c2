@@ -1567,6 +1567,47 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
+  # Hardened AgentSandbox review: Codex routes strictly through the per-review
+  # CLIProxyAPI gateway (`ReviewSandbox.launch_args/1` + `AgentSandbox.env/2`)
+  # with an isolated `CODEX_HOME`, no host `launch_args`/`instance_env`, and
+  # `sandboxed: true` so quota updates, generated images, and late token usage
+  # notifications all respect the review sandbox boundary.
+  defp connect(%{conn: nil} = state, %{ids: ids, review_sandbox: true} = turn) do
+    instance = Entities.instance(ids)
+    cmd = HalC2.Codex.Installation.command(instance)
+    args = HalC2.ReviewSandbox.launch_args(turn)
+    env = HalC2.Codex.Provider.app_server_env([])
+
+    with {:ok, conn} <-
+           Connection.start_link(
+             cmd: cmd ++ args,
+             handler: self(),
+             cd: turn.cwd,
+             env: env,
+             log: turn.ids.thread,
+             durable: turn.ids.thread,
+             contain: Map.get(turn, :contain),
+             program: "Codex App Server",
+             stderr_tail: true,
+             eof_grace: 250
+           ),
+         {:ok, _} <- initialize(conn) do
+      Connection.notify(conn, "initialized", nil)
+
+      {:ok,
+       state
+       |> Map.put(:last_turn, nil)
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: instance,
+         conn_binary: HalC2.Codex.Installation.fingerprint(cmd),
+         sandboxed: true
+       })}
+    else
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
   defp connect(%{conn: nil} = state, %{ids: ids} = turn) do
     instance = Entities.instance(ids)
 
@@ -1827,7 +1868,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp ensure_native_thread(%{native_thread_id: id} = state, turn) when is_binary(id) do
     if HalC2.Mcp.prepared?(state.thread_id, Entities.instance(turn.ids)) and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted) do
+         state.trusted == turn_trusted(turn, state.trusted) do
       {:ok, state}
     else
       ensure_native_thread(%{state | native_thread_id: nil}, turn)
@@ -2107,7 +2148,13 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex reads the working directory's trust level when a native thread opens, so it
   # is read then and kept for the thread's turns (`ensure_native_thread/2`).
-  defp trusted(state, turn), do: %{state | trusted: HalC2.Projects.trusted?(turn.project_id)}
+  defp trusted(state, turn), do: %{state | trusted: turn_trusted(turn, false)}
+
+  defp turn_trusted(turn, fallback) do
+    if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+      do: false,
+      else: HalC2.Projects.trusted?(turn.project_id, fallback)
+  end
 
   # A sandboxed review's agent gets the report broker, never HAL-C2's MCP server.
   defp mcp(_state, %{sandbox: true} = turn), do: HalC2.OpenShell.Review.mcp(turn)
@@ -2283,12 +2330,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     state = with_instance(state)
 
     # A sandboxed review's quota is its sandbox key's (#1412), not this machine's account.
-    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn)),
-      do:
-        HalC2.ProviderUsageLimits.update(
-          state.instance,
-          HalC2.ProviderUsageLimits.Codex.windows(snapshot)
-        )
+    if not (Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn) ||
+              match?(%{review_sandbox: true}, state.turn)),
+       do:
+         HalC2.ProviderUsageLimits.update(
+           state.instance,
+           HalC2.ProviderUsageLimits.Codex.windows(snapshot)
+         )
 
     state =
       if snapshot["limitId"] in [nil, "codex"],
@@ -4586,12 +4634,19 @@ defmodule HalC2.Codex.ThreadRuntime do
   # What a sandboxed review spends counts against its budget (#1412): each native
   # thread's running total, under that thread, so the main thread's and each
   # subagent's add up. It counts whichever turn Codex tells it in, also once its
-  # turn ended, so nothing a notification is dropped for below hides it.
+  # turn ended, so nothing a notification is dropped for below hides it. An
+  # AgentSandbox review's lease outlives the turn too (a finished turn can leave its
+  # subagents running), so its count goes by the lease alone: `ReviewSandbox.spent/3`
+  # does nothing for a thread without one.
   defp spent(state, params) do
-    with true <- Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn),
-         %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
+    with %{"total" => %{"totalTokens" => total}} when is_integer(total) <-
            params["tokenUsage"] do
-      HalC2.OpenShell.Review.spent(state.thread_id, params["threadId"] || "main", total)
+      key = params["threadId"] || "main"
+
+      if Map.get(state, :sandboxed) || match?(%{sandbox: true}, state.turn),
+        do: HalC2.OpenShell.Review.spent(state.thread_id, key, total)
+
+      HalC2.ReviewSandbox.spent(state.thread_id, key, total)
     else
       _ -> :ok
     end

@@ -249,6 +249,7 @@ defmodule HalC2Plugins.CliProxyApi do
       logs: [],
       cursor: nil,
       published: %{},
+      published_proxy: nil,
       timer: nil,
       # The drain the timer is for: one cancelled after it fired is dropped.
       drain: nil
@@ -1697,6 +1698,8 @@ defmodule HalC2Plugins.CliProxyApi do
   # --- topics ---
 
   defp publish(state) do
+    state = publish_proxy(state)
+
     views = %{
       "status" => status(state),
       "accounts" => %{"accounts" => state.accounts, "signIn" => state.sign_in},
@@ -1715,6 +1718,51 @@ defmodule HalC2Plugins.CliProxyApi do
         %{state | published: Map.put(state.published, topic, value)}
       end
     end)
+  end
+
+  defp publish_proxy(state) do
+    desired = desired_proxy(state)
+
+    if desired == state.published_proxy and still_registered?(desired) do
+      state
+    else
+      result =
+        case desired do
+          %{"base" => _, "key" => _} ->
+            Host.provider_routes(@id, "putProxy", desired)
+
+          nil ->
+            Host.provider_routes(@id, "clearProxy", %{})
+        end
+
+      case result do
+        {:ok, _} -> %{state | published_proxy: desired}
+        {:error, _} -> state
+      end
+    end
+  end
+
+  # A restart of the MC's routes service drops the endpoint published before it.
+  defp still_registered?(nil), do: true
+
+  defp still_registered?(_desired),
+    do: match?({:ok, %{"registered" => true}}, Host.provider_routes(@id, "proxy", %{}))
+
+  defp desired_proxy(%{invalid: invalid}) when invalid != nil, do: nil
+
+  defp desired_proxy(state) do
+    ready? =
+      case mode(state) do
+        "run" -> state.proxy["state"] == "running"
+        "connect" -> state.allowed == true
+        _ -> false
+      end
+
+    if ready? and is_binary(state.client) and state.client != "" do
+      %{"base" => base(state), "key" => state.client}
+    else
+      nil
+    end
   end
 
   defp view(state) do

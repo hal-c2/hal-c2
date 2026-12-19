@@ -236,6 +236,7 @@ defmodule HalC2.Plugins.Host do
          "availability" => provider["availability"] || "available",
          "auth" => %{"status" => get_in(provider, ["auth", "status"]) || "unknown"},
          "sandboxable" => HalC2.OpenShell.Review.supported?(provider["driver"]),
+         "agentSandboxable" => HalC2.ReviewSandbox.supported?(provider["driver"]),
          "sandboxRefusal" => sandbox_refusal(provider),
          "models" =>
            for model <- provider["models"] || [] do
@@ -421,6 +422,29 @@ defmodule HalC2.Plugins.Host do
   def provider_routes(id, "targets", _input) do
     with :ok <- permit(id, "providers:configure") do
       {:ok, %{"targets" => provider_route_targets()}}
+    end
+  end
+
+  def provider_routes(id, "putProxy", %{"base" => base, "key" => key}) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.ensure_active(id),
+         :ok <- HalC2.Plugins.ProviderRoutes.put_proxy(id, %{base: base, key: key}) do
+      {:ok, %{"registered" => true}}
+    end
+  end
+
+  # Whether the plugin's endpoint is still registered: the routes service loses it when
+  # it restarts, so a plugin that published it once asks again before it skips a put.
+  def provider_routes(id, "proxy", _input) do
+    with :ok <- permit(id, "providers:configure") do
+      {:ok, %{"registered" => HalC2.Plugins.ProviderRoutes.proxy(id) != nil}}
+    end
+  end
+
+  def provider_routes(id, "clearProxy", _input) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.clear_proxy(id) do
+      {:ok, %{"registered" => false}}
     end
   end
 
@@ -978,8 +1002,25 @@ defmodule HalC2.Plugins.Host do
     with :ok <- permit(id, "threads:create"),
          :ok <- if(opts[:sandboxed], do: own_sandbox(id, input["threadId"]), else: :ok) do
       mark = %{"id" => id, "kind" => kind, "listed" => Keyword.get(opts, :listed, true)}
-      mark = if opts[:sandboxed], do: Map.put(mark, "sandboxed", true), else: mark
-      mark = if opts[:tools] == :plugin, do: Map.put(mark, "tools", "plugin"), else: mark
+
+      mark =
+        if opts[:sandboxed] do
+          mark = Map.put(mark, "sandboxed", true)
+
+          if HalC2.ReviewSandbox.opener(input["threadId"]) == id,
+            do: Map.put(mark, "sandboxBackend", "agent"),
+            else: mark
+        else
+          mark
+        end
+
+      # A built-in review sandbox's agent reads untrusted code: it gets its plugin's tools
+      # alone, never the user's connectors and their credentials (`HalC2.Mcp.kept_to/1`).
+      mark =
+        if opts[:tools] == :plugin or mark["sandboxBackend"] == "agent",
+          do: Map.put(mark, "tools", "plugin"),
+          else: mark
+
       mark = if Plugins.threads_stay?(id), do: Map.put(mark, "stays", true), else: mark
 
       input
@@ -1000,33 +1041,101 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
-  Makes the OpenShell sandbox thread `thread_id` will review in, before the thread
-  is launched with `sandboxed: true` (`HalC2.OpenShell.Review.open/1`, whose `spec`
-  this takes without `:thread_id`). `{:ok, %{sandbox, deadline}}` or
-  `{:error, message}`.
+  Makes the sandbox thread `thread_id` will review in, before the thread is launched
+  with `sandboxed: true`: `HalC2.ReviewSandbox.open/1` for the `"os"` and `"microvm"`
+  tiers, whose checkout and clone must be in the plugin's `data_dir/1`, else
+  `HalC2.OpenShell.Review.open/1` (`spec` is theirs without `:thread_id`).
+  `{:ok, %{sandbox, deadline}}` or `{:error, message}`.
   """
   def open_sandbox(id, thread_id, spec) do
+    args = Map.merge(spec, %{thread_id: thread_id, owner: id})
+    tier = Map.get(args, :tier) || Map.get(args, "tier") || "openshell"
+    agent = HalC2.ReviewSandbox.tier?(tier)
+
     with :ok <- permit(id, "threads:create"),
-         :ok <- own_thread(id, thread_id),
-         do: HalC2.OpenShell.Review.open(Map.merge(spec, %{thread_id: thread_id, owner: id}))
+         :ok <-
+           if(agent,
+             do: own_paths(id, [args[:checkout] || args[:workspace], args[:clone]]),
+             else: :ok
+           ),
+         :ok <- own_thread(id, thread_id) do
+      if agent,
+        do: HalC2.ReviewSandbox.open(Map.put(args, :tier, tier)),
+        else: HalC2.OpenShell.Review.open(args)
+    end
   end
 
+  # A built-in tier mounts the checkout and the clone into the sandbox, so a plugin
+  # names only folders of its own: real paths inside its `data_dir/1`.
+  defp own_paths(id, paths) do
+    with {:ok, own} <- HalC2.Paths.real(data_dir(id)) do
+      if Enum.all?(paths, &(&1 == nil or own_path?(&1, own))),
+        do: :ok,
+        else: {:error, "A review sandbox mounts only folders in its plugin's own data."}
+    end
+  end
+
+  defp own_path?(path, own) when is_binary(path) do
+    case HalC2.Paths.real(path) do
+      {:ok, real} -> real == own or String.starts_with?(real, own <> "/")
+      _ -> false
+    end
+  end
+
+  defp own_path?(_path, _own), do: false
+
   @doc """
-  Whether this machine can open the plugin's sandboxes now
-  (`HalC2.OpenShell.Review.ready?/0`), asked each time: it reaches the gateway.
+  Whether this machine can open the plugin's sandboxes for `tier` (`"os"`, `"microvm"`,
+  or `"openshell"`), asked each time.
   """
-  def sandboxes_ready?(id) do
-    permit(id, "threads:create") == :ok and HalC2.OpenShell.Review.ready?()
+  def sandboxes_ready?(id, tier \\ "openshell") do
+    if permit(id, "threads:create") == :ok do
+      if HalC2.ReviewSandbox.tier?(tier),
+        do: HalC2.ReviewSandbox.ready?(tier),
+        else: HalC2.OpenShell.Review.ready?()
+    else
+      false
+    end
   end
 
   @doc """
-  Deletes the sandbox of thread `thread_id`, if it has one: its agent can run no
+  Machine readiness for every review sandbox backend (`"os"`, `"microvm"`, `"openshell"`),
+  for plugin settings UIs.
+  """
+  def sandbox_machines(id) do
+    if permit(id, "threads:create") == :ok do
+      %{
+        "os" => HalC2.ReviewSandbox.machine_status("os"),
+        "microvm" => HalC2.ReviewSandbox.machine_status("microvm"),
+        "openshell" => %{"ready" => HalC2.OpenShell.Review.ready?()}
+      }
+    else
+      %{}
+    end
+  end
+
+  @doc """
+  Closes/deletes the sandbox of thread `thread_id`, if it has one: its agent can run no
   more. `reason` says why for `sandbox_ended/2`.
   """
   def close_sandbox(id, thread_id, reason \\ nil) do
     with :ok <- permit(id, "threads:organize"),
-         :ok <- own_thread(id, thread_id),
-         do: HalC2.OpenShell.Review.close(thread_id, reason, id)
+         :ok <- own_thread(id, thread_id) do
+      review_opener = HalC2.ReviewSandbox.opener(thread_id)
+      openshell_opener = HalC2.OpenShell.Review.opener(thread_id)
+
+      cond do
+        review_opener != nil ->
+          HalC2.ReviewSandbox.close(thread_id, reason, id)
+
+        openshell_opener != nil ->
+          HalC2.OpenShell.Review.close(thread_id, reason, id)
+
+        true ->
+          _ = HalC2.ReviewSandbox.close(thread_id, reason, id)
+          HalC2.OpenShell.Review.close(thread_id, reason, id)
+      end
+    end
   end
 
   @doc """
@@ -1035,12 +1144,34 @@ defmodule HalC2.Plugins.Host do
   or nil.
   """
   def sandbox_ended(id, thread_id) do
-    with :ok <- permit(id, "threads:create"),
-         true <- HalC2.OpenShell.Review.opener(thread_id) in [nil, id] || nil do
-      case HalC2.OpenShell.Review.ended_settled(thread_id) do
-        reason when reason in ~w(time output tokens) -> HalC2.OpenShell.Review.ended_text(reason)
-        :unsettled -> "The review's sandbox server was too busy to say whether it hit a limit."
-        _ -> nil
+    with :ok <- permit(id, "threads:create") do
+      cond do
+        HalC2.ReviewSandbox.opener(thread_id) == id ->
+          case HalC2.ReviewSandbox.ended_settled(thread_id) do
+            reason when reason in ~w(time output tokens) ->
+              HalC2.ReviewSandbox.ended_text(reason)
+
+            :unsettled ->
+              "The review's sandbox server was too busy to say whether it hit a limit."
+
+            _ ->
+              nil
+          end
+
+        HalC2.OpenShell.Review.opener(thread_id) in [nil, id] ->
+          case HalC2.OpenShell.Review.ended_settled(thread_id) do
+            reason when reason in ~w(time output tokens) ->
+              HalC2.OpenShell.Review.ended_text(reason)
+
+            :unsettled ->
+              "The review's sandbox server was too busy to say whether it hit a limit."
+
+            _ ->
+              nil
+          end
+
+        true ->
+          nil
       end
     end
   end
@@ -1057,9 +1188,11 @@ defmodule HalC2.Plugins.Host do
   end
 
   defp own_sandbox(id, thread_id) do
-    if is_binary(thread_id) and HalC2.OpenShell.Review.opener(thread_id) == id,
-      do: :ok,
-      else: {:error, "A sandboxed thread runs only in a sandbox its plugin opened for it."}
+    if is_binary(thread_id) and
+         (HalC2.ReviewSandbox.opener(thread_id) == id or
+            HalC2.OpenShell.Review.opener(thread_id) == id),
+       do: :ok,
+       else: {:error, "A sandboxed thread runs only in a sandbox its plugin opened for it."}
   end
 
   @doc """

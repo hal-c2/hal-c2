@@ -5,7 +5,8 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   (pingdotgg/t3code#2829). The agent gates each write behind
   `session/request_permission`, so only path containment is checked here:
   a path must stay, once its links resolve, in the session's workspace or
-  among HAL-C2's attachments (where a message's files are saved).
+  among HAL-C2's attachments (where a message's files are saved), unless
+  `attachments: false` is passed (untrusted review sandboxes).
   """
 
   @max_bytes 8 * 1024 * 1024
@@ -13,16 +14,23 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   @doc """
   `fs/read_text_file` for `cwd`: the file's text, or one range of its lines
   (`line` is 1-based, `limit` a line count). Reads may also reach HAL-C2's
-  attachments, where a message's files are saved; writes may not.
+  attachments unless `attachments: false` is passed; writes may not.
   """
-  def read(cwd, %{"path" => requested} = params) when is_binary(requested) do
-    with {:ok, path} <- resolve(cwd, requested, [cwd, HalC2.Attachments.dir()]),
+  def read(cwd, params, opts \\ [])
+
+  def read(cwd, %{"path" => requested} = params, opts) when is_binary(requested) do
+    roots =
+      if Keyword.get(opts, :attachments, true),
+        do: [cwd, HalC2.Attachments.dir()],
+        else: [cwd]
+
+    with {:ok, path} <- resolve(cwd, requested, roots),
          {:ok, text} <- read_file(path, requested) do
       {:ok, %{"content" => lines(text, params["line"], params["limit"])}}
     end
   end
 
-  def read(_cwd, _params),
+  def read(_cwd, _params, _opts),
     do: {:error, %{"code" => -32602, "message" => "fs/read_text_file needs a path"}}
 
   @doc "`fs/write_text_file` for `cwd`: parent folders are made as needed."

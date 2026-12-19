@@ -39,6 +39,7 @@ defmodule HalC2.AgentSandbox.Proxy do
   @type endpoint :: %{socket: String.t()} | %{port: pos_integer}
 
   @sessions :hal_c2_agent_sandbox_sessions
+  @workers :hal_c2_agent_sandbox_proxy_workers
   @head_limit 8_192
   @head_timeout 10_000
   @connect_timeout 10_000
@@ -63,6 +64,52 @@ defmodule HalC2.AgentSandbox.Proxy do
   catch
     :exit, reason ->
       {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
+  end
+
+  @doc """
+  `listen/2` for a review sandbox's program (`HalC2.ReviewSandbox`): refused once the
+  review's lease has closed. The lease is checked in this process, where `close_thread/1`
+  runs too, and a close deletes the binding before it closes the listeners, so a
+  listener is never opened after the close that should have taken it.
+  """
+  @spec listen_review([String.t()], String.t()) :: {:ok, endpoint} | {:error, String.t()}
+  def listen_review(hosts, thread_id) when is_binary(thread_id) do
+    GenServer.call(
+      __MODULE__,
+      {:listen_review, hosts |> Enum.uniq() |> Enum.sort(), thread_id}
+    )
+  catch
+    :exit, reason ->
+      {:error, "The agent sandbox's egress proxy is not running (#{inspect(reason)})."}
+  end
+
+  @doc """
+  Immediately closes every egress listener owned by `thread_id` and deletes its folder.
+  Used when a review sandbox closes (deadline, token budget, or report) so any running
+  process loses outbound access at once: when it returns, the listeners and every
+  connection through them are gone. It waits for the proxy however busy it is. When the
+  proxy is down, or goes down before it answers, the thread's connections are killed
+  here: the table that tracks them outlives the proxy (`connections_table/0`).
+  """
+  @spec close_thread(String.t()) :: :ok
+  def close_thread(thread_id) when is_binary(thread_id) do
+    GenServer.call(__MODULE__, {:close_thread, thread_id}, :infinity)
+  catch
+    :exit, _ -> kill_thread_workers(thread_id)
+  end
+
+  @doc """
+  Makes the table of the connections the proxy tracks, owned by the caller:
+  `HalC2.Application.start/2`, so they can still be found and killed after the proxy
+  goes down. The sessions' table stays the proxy's, read back from the durable programs
+  each time it starts.
+  """
+  @spec connections_table() :: :ok
+  def connections_table do
+    if :ets.whereis(@workers) == :undefined,
+      do: :ets.new(@workers, [:named_table, :public, :bag, read_concurrency: true])
+
+    :ok
   end
 
   @doc """
@@ -190,6 +237,12 @@ defmodule HalC2.AgentSandbox.Proxy do
     if :ets.whereis(@sessions) == :undefined,
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
 
+    :ok = connections_table()
+
+    # The connections of a proxy before this one end with it; they are gone before this
+    # one answers anything, so a close sent to it holds for them too.
+    :ok = kill_entries({:_, :_, :_})
+
     # The sessions that outlived the MC (or this proxy) keep the sandbox they started in.
     for {thread_id, key} <- HalC2.Subprocess.Durable.sandboxes(),
         do: put_session(thread_id, if(key == "off", do: :off, else: key))
@@ -199,7 +252,8 @@ defmodule HalC2.AgentSandbox.Proxy do
     used = in_use()
 
     # Listen again where the MC before this one did, for the agents that outlived it;
-    # a folder none of them uses goes.
+    # a folder none of them uses goes, and so does a review's whose lease is not open
+    # (none is, on boot: `HalC2.ReviewSandbox` stops the reviews it finds leases of).
     state =
       base
       |> Path.join("*")
@@ -214,6 +268,9 @@ defmodule HalC2.AgentSandbox.Proxy do
           end
 
         with true <- MapSet.member?(used, Path.basename(dir)),
+             true <-
+               not File.exists?(Path.join(dir, "review")) or
+                 HalC2.ReviewSandbox.binding(thread_id) != nil,
              {:ok, text} <- File.read(file),
              {:ok, state, _endpoint} <-
                open(state, String.split(text, "\n", trim: true), thread_id) do
@@ -262,14 +319,58 @@ defmodule HalC2.AgentSandbox.Proxy do
     end
   end
 
+  # A review's listener is marked so a proxy starting again listens there only while
+  # its lease is open (`init/1`). The marker goes in the proxy's own hashed folder.
+  # sobelow_skip ["Traversal.FileModule"]
+  def handle_call({:listen_review, hosts, thread_id}, from, state) do
+    if HalC2.ReviewSandbox.binding(thread_id) do
+      reply = handle_call({:listen, hosts, thread_id}, from, state)
+
+      if match?({:reply, {:ok, _}, _}, reply),
+        do: File.write(Path.join([state.base, folder(hosts, thread_id), "review"]), "")
+
+      reply
+    else
+      ended = HalC2.ReviewSandbox.ended_text(HalC2.ReviewSandbox.ended(thread_id))
+      {:reply, {:error, ended <> " Run the review again."}, state}
+    end
+  end
+
   def handle_call({:hold, key}, {pid, _}, state) do
     if Map.has_key?(state.listeners, key),
       do: {:reply, :ok, hold(state, pid, key)},
       else: {:reply, :ok, state}
   end
 
+  def handle_call({:close_thread, thread_id}, _from, state) do
+    keys =
+      for {key, %{thread: ^thread_id}} <- state.listeners, do: key
+
+    state = Enum.reduce(keys, state, &close_listener(&2, &1))
+    {:reply, :ok, state}
+  end
+
   @impl true
   def handle_cast(:sweep, state), do: {:noreply, sweep(state)}
+
+  # An in-place upgrade from a release before the connections table neither runs
+  # `HalC2.Application.start/2` again nor restarts this proxy, so the table is made here.
+  # The application's master, which lives as long as the MC and ignores the transfer,
+  # inherits it, so it still outlives a crash of this proxy.
+  @impl true
+  def code_change(_old, state, _extra) do
+    if :ets.whereis(@workers) == :undefined do
+      heir =
+        case :application_controller.get_master(:hal_c2) do
+          master when is_pid(master) -> {:heir, master, @workers}
+          _ -> {:heir, :none}
+        end
+
+      :ets.new(@workers, [:named_table, :public, :bag, heir, read_concurrency: true])
+    end
+
+    {:ok, state}
+  end
 
   # An acceptor that ended: its allowlist is listened on again, the others untouched.
   @impl true
@@ -320,17 +421,34 @@ defmodule HalC2.AgentSandbox.Proxy do
     used = if idle == [], do: MapSet.new(), else: in_use()
 
     Enum.reduce(idle, state, fn key, state ->
-      if MapSet.member?(used, key) do
+      if MapSet.member?(used, key), do: state, else: close_listener(state, key)
+    end)
+  end
+
+  # Only folders under `base_dir/0`.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp close_listener(state, key) do
+    case Map.pop(state.listeners, key) do
+      {nil, _} ->
         state
-      else
-        %{acceptor: acceptor, socket: socket} = state.listeners[key]
+
+      {%{acceptor: acceptor, socket: socket}, listeners} ->
+        # The acceptor is gone before its workers are killed, so none it was handing a
+        # connection to outlives the close, and every worker is gone before this returns.
+        # A `:kill` cannot be trapped, so each `:DOWN` comes.
         Process.unlink(acceptor)
-        Process.exit(acceptor, :kill)
+        kill_and_wait(acceptor)
+        kill_workers(key)
         :gen_tcp.close(socket)
         _ = File.rm_rf(Path.join(state.base, key))
-        %{state | listeners: Map.delete(state.listeners, key)}
-      end
-    end)
+
+        holders =
+          Map.new(state.holders, fn {pid, {ref, keys}} ->
+            {pid, {ref, MapSet.delete(keys, key)}}
+          end)
+
+        %{state | listeners: listeners, holders: holders}
+    end
   end
 
   # The folder is `base_dir/0` joined with a hash of the allowlist.
@@ -352,8 +470,9 @@ defmodule HalC2.AgentSandbox.Proxy do
              :ok <- File.write(Path.join(dir, "hosts"), Enum.join(hosts, "\n") <> "\n"),
              :ok <- if(thread_id, do: File.write(Path.join(dir, "thread"), thread_id), else: :ok),
              {:ok, socket, endpoint} <- bind(dir) do
-          # A thread's listener refuses on its behalf (`through/4`).
-          policy = if thread_id, do: %{hosts: hosts, thread: thread_id}, else: hosts
+          # A thread's listener refuses on its behalf (`through/4`), and tracks
+          # its tunnel workers under `key` so `close_listener/2` kills active tunnels.
+          policy = %{hosts: hosts, thread: thread_id, key: key, proxy: self()}
           acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, policy})
           :ok = :gen_tcp.controlling_process(socket, acceptor)
 
@@ -451,10 +570,16 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   def step({:accept, listener, hosts} = state, {:called, {:ok, client}}) do
     pid = HalC2.Pump.spawn(__MODULE__, {:serve, hosts})
+    register_worker(hosts, pid)
 
     case :gen_tcp.controlling_process(client, pid) do
-      :ok -> send(pid, {:client, client})
-      _ -> :gen_tcp.close(client)
+      :ok ->
+        send(pid, {:client, client})
+
+      _ ->
+        unregister_worker(hosts, pid)
+        Process.exit(pid, :kill)
+        :gen_tcp.close(client)
     end
 
     {:call, {:gen_tcp, :accept, [listener]}, state}
@@ -474,9 +599,23 @@ defmodule HalC2.AgentSandbox.Proxy do
   def step({:backoff, listener, hosts}, :timeout),
     do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
 
-  def step({:serve, _hosts} = state, :start), do: {:receive, %{client: true}, 5_000, state}
+  def step({:serve, policy} = state, :start) do
+    # A thread's connection ends with the proxy that tracks it: one the proxy no longer
+    # knows of could not be closed with its thread's listener.
+    if is_map(policy) and Map.has_key?(policy, :key) do
+      Process.put(:proxy_listener_key, policy.key)
+      Process.monitor(Map.get(policy, :proxy, __MODULE__))
+    end
+
+    {:receive, %{client: true}, 5_000, state}
+  end
+
   def step({:serve, hosts}, {:message, {:client, client}}), do: head(client, hosts, "")
-  def step({:serve, _hosts}, :timeout), do: {:done, :ok}
+
+  def step({:serve, _hosts}, :timeout) do
+    unregister_self()
+    {:done, :ok}
+  end
 
   def step({:head, client, hosts, acc}, {:called, {:ok, data}}),
     do: head(client, hosts, acc <> data)
@@ -523,9 +662,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   def step({:relay, client, upstream}, {:message, _closed_or_error}),
     do: close([client, upstream])
 
+  # A `:DOWN` is the proxy's (`{:serve, ...}`): the relay closes.
   defp relay(client, upstream),
     do:
-      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true}, :infinity,
+      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true, DOWN: true}, :infinity,
        {:relay, client, upstream}}
 
   # The head read so far is `acc`: once whole, the connection is let through or refused.
@@ -549,7 +689,18 @@ defmodule HalC2.AgentSandbox.Proxy do
         hosts -> {hosts, nil}
       end
 
+    proxy_up =
+      case policy do
+        %{proxy: proxy} -> Process.alive?(proxy)
+        _ -> true
+      end
+
     case target(head) do
+      # Registered before it got its client, so a connection whose proxy is still up
+      # here is one a close after the proxy's end finds (`close_thread/1`).
+      {:ok, _host, _port} when not proxy_up ->
+        close([client])
+
       {:ok, host, port} ->
         if allowed?(hosts, host, port) do
           {:call,
@@ -584,7 +735,65 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   defp close(sockets) do
     Enum.each(sockets, &:gen_tcp.close/1)
+    unregister_self()
     {:done, :ok}
+  end
+
+  defp register_worker(%{key: key} = policy, pid) when is_binary(key) and is_pid(pid) do
+    if :ets.whereis(@workers) != :undefined,
+      do: :ets.insert(@workers, {key, pid, Map.get(policy, :thread)})
+
+    :ok
+  end
+
+  defp register_worker(_policy, _pid), do: :ok
+
+  defp unregister_worker(%{key: key}, pid) when is_binary(key) and is_pid(pid) do
+    if :ets.whereis(@workers) != :undefined,
+      do: :ets.match_delete(@workers, {key, pid, :_})
+
+    :ok
+  end
+
+  defp unregister_worker(_policy, _pid), do: :ok
+
+  defp unregister_self do
+    case Process.get(:proxy_listener_key) do
+      key when is_binary(key) ->
+        if :ets.whereis(@workers) != :undefined,
+          do: :ets.match_delete(@workers, {key, self(), :_})
+
+      _ ->
+        :ok
+    end
+  end
+
+  # Each entry goes once its process is gone, so a close cut short leaves the rest found.
+  defp kill_workers(key), do: kill_entries({key, :_, :_})
+  defp kill_thread_workers(thread_id), do: kill_entries({:_, :_, thread_id})
+
+  defp kill_entries(pattern) do
+    if :ets.whereis(@workers) != :undefined do
+      for {_key, pid, _thread} = entry <- :ets.match_object(@workers, pattern) do
+        kill_and_wait(pid)
+        :ets.delete_object(@workers, entry)
+      end
+    end
+
+    :ok
+  end
+
+  # `:kill` cannot be trapped, so the DOWN comes at once. The bound only satisfies HC001;
+  # a connection not seen gone by then is an error, never a close that returns.
+  defp kill_and_wait(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      5_000 -> exit({:connection_still_open, pid})
+    end
   end
 
   @doc false

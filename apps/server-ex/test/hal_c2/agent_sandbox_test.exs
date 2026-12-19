@@ -124,6 +124,151 @@ defmodule HalC2.AgentSandboxTest do
     end
   end
 
+  describe "an upgrade from a release before the connections table" do
+    test "makes the table, which outlives the proxy" do
+      # The application's master keeps the table for the tests after this one.
+      proxy = start_supervised!(Proxy)
+      true = :ets.delete(:hal_c2_agent_sandbox_proxy_workers)
+
+      :ok = :sys.suspend(proxy)
+      :ok = :sys.change_code(proxy, Proxy, :old, [])
+      :ok = :sys.resume(proxy)
+
+      assert :ets.info(:hal_c2_agent_sandbox_proxy_workers, :owner) == proxy
+
+      assert :ets.info(:hal_c2_agent_sandbox_proxy_workers, :heir) ==
+               :application_controller.get_master(:hal_c2)
+    end
+  end
+
+  describe "a thread's tunnels" do
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+
+      sockets =
+        Path.join(
+          System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
+          "p#{System.unique_integer([:positive])}"
+        )
+
+      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+        Application.delete_env(:hal_c2, :home)
+        File.rm_rf!(sockets)
+      end)
+
+      start_supervised!(Proxy)
+      {:ok, upstream} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(upstream)
+      on_exit(fn -> :gen_tcp.close(upstream) end)
+      %{upstream: upstream, port: port}
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "are gone when close_thread returns", %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-close", upstream, port)
+
+      :ok = Proxy.close_thread("t-close")
+
+      # Both ends see the tunnel closed; nothing more crosses it.
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
+    # A close waits for a busy proxy, however long it stays busy: it has no timeout to
+    # run out, so it never returns while the tunnel still relays. The trace shows the
+    # close reached the proxy, with no sleep.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "wait for a busy proxy, and are gone when it answers",
+         %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-busy", upstream, port)
+
+      [{_key, worker, "t-busy"}] =
+        :ets.match_object(:hal_c2_agent_sandbox_proxy_workers, {:_, :_, "t-busy"})
+
+      proxy = Process.whereis(Proxy)
+      :ok = :sys.suspend(proxy)
+      1 = :erlang.trace(proxy, true, [:receive])
+      closing = Task.async(fn -> Proxy.close_thread("t-busy") end)
+      assert_receive {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, "t-busy"}}}
+      :erlang.trace(proxy, false, [:receive])
+
+      assert Task.yield(closing, 0) == nil
+      assert Process.alive?(worker)
+
+      :ok = :sys.resume(proxy)
+      assert Task.await(closing) == :ok
+      refute Process.alive?(worker)
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
+    # A close the proxy never answers, because it was busy and then went down, still
+    # returns only once the thread's connections are gone.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "are gone when close_thread returns, even past a proxy that went down",
+         %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-down", upstream, port)
+
+      [{_key, worker, "t-down"}] =
+        :ets.match_object(:hal_c2_agent_sandbox_proxy_workers, {:_, :_, "t-down"})
+
+      proxy = Process.whereis(Proxy)
+      :ok = :sys.suspend(proxy)
+      1 = :erlang.trace(proxy, true, [:receive])
+      closing = Task.async(fn -> Proxy.close_thread("t-down") end)
+      # The close is in the proxy's mailbox before the proxy goes.
+      assert_receive {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, "t-down"}}}
+      Process.exit(proxy, :kill)
+
+      assert Task.await(closing) == :ok
+      refute Process.alive?(worker)
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "end with the proxy that tracks them", %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-crash", upstream, port)
+
+      :ok = stop_supervised(Proxy)
+
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+  end
+
+  # A tunnel through `thread_id`'s listener to the `upstream` server on `port`, shown
+  # relaying both ways: {the agent's end, the server's end}.
+  defp tunnel(thread_id, upstream, port) do
+    {:ok, %{socket: path}} = Proxy.listen(["127.0.0.1:#{port}"], thread_id)
+    {:ok, client} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
+    :ok = :gen_tcp.send(client, "CONNECT 127.0.0.1:#{port} HTTP/1.1\r\n\r\n")
+    {:ok, server} = :gen_tcp.accept(upstream, 5_000)
+
+    assert "HTTP/1.1 200" <> _ =
+             read_header(client, "", System.monotonic_time(:millisecond) + 5_000)
+
+    :ok = :gen_tcp.send(client, "ping")
+    assert :gen_tcp.recv(server, 4, 5_000) == {:ok, "ping"}
+    :ok = :gen_tcp.send(server, "pong")
+    assert :gen_tcp.recv(client, 4, 5_000) == {:ok, "pong"}
+    {client, server}
+  end
+
+  # The proxy's answer to a CONNECT, through its blank line and nothing past it.
+  defp read_header(socket, read, deadline) do
+    if String.contains?(read, "\r\n\r\n") do
+      read
+    else
+      left = max(deadline - System.monotonic_time(:millisecond), 0)
+      {:ok, byte} = :gen_tcp.recv(socket, 1, left)
+      read_header(socket, read <> byte, deadline)
+    end
+  end
+
   # Whether the listener at `path` answers a CONNECT to `target` with a 403.
   defp refused?(path, target) do
     {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)

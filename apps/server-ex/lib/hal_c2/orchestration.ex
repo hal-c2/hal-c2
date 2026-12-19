@@ -2241,7 +2241,12 @@ defmodule HalC2.Orchestration do
   # `turn.contain`, which the built-in runtimes launch their provider in. A provider
   # plugin with a runtime of its own cannot be contained yet, so it is refused.
   defp contain(turn) do
-    case HalC2.AgentSandbox.for_turn(turn) do
+    spec =
+      if Map.get(turn, :review_sandbox, false),
+        do: HalC2.ReviewSandbox.for_turn(turn),
+        else: HalC2.AgentSandbox.for_turn(turn)
+
+    case spec do
       nil ->
         {:ok, Map.put(turn, :contain, nil)}
 
@@ -2404,7 +2409,7 @@ defmodule HalC2.Orchestration do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
         # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox),
+        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
@@ -7625,9 +7630,16 @@ defmodule HalC2.Orchestration do
       # A bare `/logout`: the instance it signs out, if the MC does that itself
       # (`begin_turn_now/2`).
       sign_out: sign_out_instance(state, ordinal, command, instance),
-      # The thread's agent runs in its review sandbox, never on this machine
+      # The thread's agent runs in its OpenShell review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.
-      sandbox: get_in(thread, ["plugin", "sandboxed"]) == true,
+      sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) != "agent",
+      # The thread's agent runs in a hardened AgentSandbox review (`HalC2.ReviewSandbox`):
+      # `contain/1` attaches the spec and fails closed if the lease is gone.
+      review_sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),
       text: provider_text,

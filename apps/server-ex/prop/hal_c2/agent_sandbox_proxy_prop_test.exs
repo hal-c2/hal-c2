@@ -21,6 +21,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     finds its way out where it left it, and no two of them share an endpoint;
   - an acceptor failing leaves the proxy, its sessions and the other listeners as
     they were, and its own listener lets connections through again;
+  - a connection held open through a thread's listener relays until that listener
+    closes or the proxy restarts, and is closed by then: by the time a close returns, or
+    once the proxy that tracked it is gone. A close of its thread that the proxy never
+    answers, because it went down first, still returns only once it is gone. An
+    acceptor failing leaves it open;
   - a connection is let through to a host only when its listener's allowlist names it
     on that port (`"*.b.test"` covers `x.b.test`, not `b.test`; `"a.test"` covers port
     443, not SSH's 22, which `"a.test:22"` names), and is refused with a 403
@@ -45,7 +50,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   @moduletag timeout: :infinity
   @moduletag capture_log: true
 
-  @patterns [:a, :wild, :local, :ssh, :ssh_local]
+  @patterns [:a, :wild, :local, :ssh, :ssh_local, :echo]
   @targets [:a, :sub, :bare, :local, :ssh, :ssh_local]
   @threads ["t1", "t2"]
   @forge_greeting "SSH-2.0-HalC2TestForge\r\n"
@@ -81,10 +86,18 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   # `endpoints`: key => the endpoint it was first given; `runtimes`: a runtime's pid =>
   # the keys it listened on; `durables`: a durable agent's folder => the key it goes out
   # through; `sessions`: thread => the key last recorded; `programs`: thread => the
-  # sandbox key its running session's program started in.
+  # sandbox key its running session's program started in; `tunnels`: a held connection's
+  # id => the key of the thread listener it came through, while it should be open.
 
   def initial_state,
-    do: %{endpoints: %{}, runtimes: %{}, durables: %{}, sessions: %{}, programs: %{}}
+    do: %{
+      endpoints: %{},
+      runtimes: %{},
+      durables: %{},
+      sessions: %{},
+      programs: %{},
+      tunnels: %{}
+    }
 
   def command(state) do
     open = open(state) |> MapSet.to_list()
@@ -128,9 +141,23 @@ defmodule HalC2.AgentSandboxProxyPropTest do
         if(state.programs == %{},
           do: [],
           else: [{1, {:call, __MODULE__, :end_program, [oneof(Map.keys(state.programs))]}}]
-        )
+        ) ++
+        case Enum.filter(open, &holdable?/1) do
+          held when held != [] and map_size(state.tunnels) < 3 ->
+            [{2, {:call, __MODULE__, :hold, [oneof(held)]}}]
+
+          _ ->
+            []
+        end ++
+        case for({_id, {_allowlist, thread}} <- state.tunnels, uniq: true, do: thread) do
+          [] -> []
+          threads -> [{1, {:call, __MODULE__, :close_crashing, [runtimes, oneof(threads)]}}]
+        end
     )
   end
+
+  # A connection is held open through a thread's listener that lets the echo host through.
+  defp holdable?({allowlist, thread}), do: thread != nil and :echo in allowlist
 
   defp key, do: {allowlist(), oneof([nil | @threads])}
 
@@ -142,6 +169,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   def precondition(state, {:call, _, call, [key | _]}) when call in [:connect, :fail_acceptor],
     do: MapSet.member?(open(state), key)
+
+  def precondition(state, {:call, _, :hold, [key]}),
+    do: holdable?(key) and MapSet.member?(open(state), key)
 
   def precondition(state, {:call, _, :launch_durable, [pid, key]}),
     do: Map.has_key?(state.runtimes, pid) and List.last(state.runtimes[pid]) == key
@@ -155,6 +185,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   def precondition(state, {:call, _, :restart, [runtimes]}),
     do: Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes))
 
+  def precondition(state, {:call, _, :close_crashing, [runtimes, thread]}),
+    do:
+      Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes)) and
+        Enum.any?(state.tunnels, &match?({_id, {_allowlist, ^thread}}, &1))
+
   def precondition(state, {:call, _, :end_program, [thread]}),
     do: Map.has_key?(state.programs, thread)
 
@@ -164,45 +199,60 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, result, {:call, _, :listen, [key]}), do: seen(state, key, result)
+  # A held connection stays open while its listener does, until the proxy restarts.
+  def next_state(state, result, call) do
+    state = next_model(state, result, call)
 
-  def next_state(state, result, {:call, _, :start_runtime, [key]}) do
+    tunnels =
+      case call do
+        {:call, _, call, _} when call in [:restart, :close_crashing] -> %{}
+        {:call, _, :hold, [key]} -> Map.put(state.tunnels, result, key)
+        _ -> state.tunnels
+      end
+
+    open = open(state)
+    %{state | tunnels: Map.filter(tunnels, fn {_id, key} -> MapSet.member?(open, key) end)}
+  end
+
+  defp next_model(state, result, {:call, _, :listen, [key]}), do: seen(state, key, result)
+
+  defp next_model(state, result, {:call, _, :start_runtime, [key]}) do
     state = seen(state, key, field(result, :endpoint))
     put_in(state.runtimes[field(result, :pid)], [key])
   end
 
-  def next_state(state, result, {:call, _, :listen_more, [pid, key]}) do
+  defp next_model(state, result, {:call, _, :listen_more, [pid, key]}) do
     state = seen(state, key, result)
     update_in(state.runtimes[pid], &[key | &1])
   end
 
-  def next_state(state, _result, {:call, _, :stop_runtime, [pid]}),
+  defp next_model(state, _result, {:call, _, :stop_runtime, [pid]}),
     do: %{state | runtimes: Map.delete(state.runtimes, pid)}
 
-  def next_state(state, dir, {:call, _, :launch_durable, [_pid, key]}),
+  defp next_model(state, dir, {:call, _, :launch_durable, [_pid, key]}),
     do: put_in(state.durables[dir], key)
 
-  def next_state(state, result, {:call, _, :adopt, [dir]}),
+  defp next_model(state, result, {:call, _, :adopt, [dir]}),
     do: put_in(state.runtimes[result], [state.durables[dir]])
 
-  def next_state(state, _result, {:call, _, :end_durable, [dir]}),
+  defp next_model(state, _result, {:call, _, :end_durable, [dir]}),
     do: %{state | durables: Map.delete(state.durables, dir)}
 
-  def next_state(state, _result, {:call, _, :restart, _}),
+  defp next_model(state, _result, {:call, _, call, _}) when call in [:restart, :close_crashing],
     do: %{state | sessions: state.programs, runtimes: %{}}
 
-  def next_state(state, _result, {:call, _, :turn, [thread, wanted]}),
+  defp next_model(state, _result, {:call, _, :turn, [thread, wanted]}),
     do:
       %{state | programs: Map.put(state.programs, thread, wanted)}
       |> put_in([:sessions, thread], wanted)
 
-  def next_state(state, _result, {:call, _, :end_program, [thread]}),
+  defp next_model(state, _result, {:call, _, :end_program, [thread]}),
     do: %{state | programs: Map.delete(state.programs, thread)}
 
-  def next_state(state, _result, {:call, _, :put_session, [thread, key]}),
+  defp next_model(state, _result, {:call, _, :put_session, [thread, key]}),
     do: put_in(state.sessions[thread], key)
 
-  def next_state(state, _result, _call), do: state
+  defp next_model(state, _result, _call), do: state
 
   # A field of what `start_runtime/1` answered: symbolic while the commands are made.
   defp field(%{} = result, name), do: Map.fetch!(result, name)
@@ -221,7 +271,17 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   end
 
   def postcondition(state, call, result) do
-    step?(state, call, result) and exactly_open?(next_state(state, result, call))
+    next = next_state(state, result, call)
+    step?(state, call, result) and exactly_open?(next) and tunnels_as_modeled?(state, next)
+  end
+
+  # Each connection held before the step, and the one it held, relays while the model
+  # keeps it, and is closed otherwise.
+  defp tunnels_as_modeled?(state, next) do
+    Enum.all?(Enum.uniq(Map.keys(state.tunnels) ++ Map.keys(next.tunnels)), fn id ->
+      socket = Map.fetch!(tunnels(), id)
+      if Map.has_key?(next.tunnels, id), do: echoes?(socket), else: closed?(socket)
+    end)
   end
 
   defp step?(state, {:call, _, :listen, [key]}, result), do: given?(state, key, result)
@@ -247,6 +307,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp step?(_state, {:call, _, :fail_acceptor, _}, proxy_survived?),
     do: proxy_survived? == true
 
+  defp step?(_state, {:call, _, :hold, _}, id), do: is_integer(id)
+  defp step?(_state, {:call, _, :close_crashing, _}, gone?), do: gone? == true
   defp step?(_state, {:call, _, :launch_durable, _}, dir), do: File.dir?(dir)
   defp step?(_state, {:call, _, :adopt, _}, pid), do: is_pid(pid)
 
@@ -289,6 +351,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp allowed?(allowlist, :local), do: :local in allowlist
   defp allowed?(allowlist, :ssh), do: :ssh in allowlist
   defp allowed?(allowlist, :ssh_local), do: :ssh_local in allowlist
+  defp allowed?(allowlist, :echo), do: :echo in allowlist
 
   # -- The commands -----------------------------------------------------------------
 
@@ -400,6 +463,51 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     released()
   end
 
+  # A close of `thread` sent to a proxy that is busy and then goes down with the MC:
+  # whether the thread's connections were gone when the close returned, checked before
+  # a new proxy starts.
+  def close_crashing(runtimes, thread) do
+    for pid <- runtimes, do: Process.exit(pid, :kill)
+
+    workers =
+      for {_key, pid, ^thread} <- :ets.tab2list(:hal_c2_agent_sandbox_proxy_workers), do: pid
+
+    proxy = Process.whereis(Proxy)
+    :ok = :sys.suspend(proxy)
+    1 = :erlang.trace(proxy, true, [:receive])
+    closing = Task.async(fn -> Proxy.close_thread(thread) end)
+
+    # The close is in the busy proxy's mailbox before the proxy goes.
+    receive do
+      {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, ^thread}}} -> :ok
+    after
+      5_000 -> raise "the close never reached the proxy"
+    end
+
+    :ok =
+      HalC2.Prop.restart_service(Proxy, fn ->
+        :ok = Task.await(closing, :infinity)
+
+        Process.put(
+          {__MODULE__, :gone?},
+          workers != [] and not Enum.any?(workers, &Process.alive?/1)
+        )
+      end)
+
+    flush_trace(proxy)
+    released()
+    Process.delete({__MODULE__, :gone?})
+  end
+
+  # What the trace of a proxy now gone left here besides the close.
+  defp flush_trace(proxy) do
+    receive do
+      {:trace, ^proxy, _, _} -> flush_trace(proxy)
+    after
+      0 -> :ok
+    end
+  end
+
   # The durable agent a runtime launches in its folder, going out through the first
   # listener the runtime asked for, recorded as a sandboxed launch does.
   def launch_durable(_pid, {allowlist, thread}) do
@@ -461,6 +569,30 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     end
   end
 
+  # A connection to the echo host through `key`'s listener, left open: its id.
+  def hold(key) do
+    {:ok, %{socket: path}} = listen(key)
+
+    {:ok, socket} =
+      :gen_tcp.connect({:local, path}, 0, [:binary, active: false, packet: :raw], 5_000)
+
+    :ok = :gen_tcp.send(socket, "CONNECT #{host(:echo)} HTTP/1.1\r\nHost: x\r\n\r\n")
+    {:ok, %{head: "HTTP/1.1 200" <> _, rest: ""}} = read_head(socket, "")
+    id = System.unique_integer([:positive])
+    Process.put({__MODULE__, :tunnels}, Map.put(tunnels(), id, socket))
+    id
+  end
+
+  defp tunnels, do: Process.get({__MODULE__, :tunnels}, %{})
+
+  defp echoes?(socket),
+    do:
+      :gen_tcp.send(socket, "ping\n") == :ok and
+        :gen_tcp.recv(socket, 5, 5_000) == {:ok, "ping\n"}
+
+  # Waits for the close, which a proxy's end makes its connections see, not at once.
+  defp closed?(socket), do: :gen_tcp.recv(socket, 0, 5_000) == {:error, :closed}
+
   defp read_head(socket, acc) do
     case :binary.split(acc, "\r\n\r\n") do
       [head, rest] ->
@@ -484,6 +616,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp pattern(:local), do: "127.0.0.1:#{Process.get({__MODULE__, :port})}"
   defp pattern(:ssh), do: "a.test:22"
   defp pattern(:ssh_local), do: "127.0.0.1:#{Process.get({__MODULE__, :ssh_port})}"
+  defp pattern(:echo), do: host(:echo)
 
   # `.test` never resolves (RFC 6761), so a host let through there is a 502. The names
   # are fully qualified (the trailing dot, which the allowlist ignores) or a resolver's
@@ -494,6 +627,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp host(:local), do: "127.0.0.1:#{Process.get({__MODULE__, :port})}"
   defp host(:ssh), do: "a.test.:22"
   defp host(:ssh_local), do: "127.0.0.1:#{Process.get({__MODULE__, :ssh_port})}"
+  defp host(:echo), do: "127.0.0.1:#{Process.get({__MODULE__, :echo_port})}"
 
   # -- One case ---------------------------------------------------------------------
 
@@ -533,6 +667,17 @@ defmodule HalC2.AgentSandboxProxyPropTest do
       spawn(fn -> forge(forge) end) |> tap(&:gen_tcp.controlling_process(forge, &1))
     )
 
+    {:ok, echo} =
+      :gen_tcp.listen(0, [:binary, ip: {127, 0, 0, 1}, active: false, reuseaddr: true])
+
+    {:ok, echo_port} = :inet.port(echo)
+    Process.put({__MODULE__, :echo_port}, echo_port)
+
+    Process.put(
+      {__MODULE__, :echo},
+      spawn(fn -> echo(echo) end) |> tap(&:gen_tcp.controlling_process(echo, &1))
+    )
+
     HalC2.Prop.start_services([Proxy])
   end
 
@@ -543,6 +688,8 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     HalC2.Prop.stop_services()
     if pid = Process.delete({__MODULE__, :host}), do: Process.exit(pid, :kill)
     if pid = Process.delete({__MODULE__, :forge}), do: Process.exit(pid, :kill)
+    if pid = Process.delete({__MODULE__, :echo}), do: Process.exit(pid, :kill)
+    for {_id, socket} <- Process.delete({__MODULE__, :tunnels}) || %{}, do: :gen_tcp.close(socket)
     if dir = Process.delete({__MODULE__, :dir}), do: File.rm_rf!(dir)
   end
 
@@ -560,6 +707,31 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
       _ ->
         :ok
+    end
+  end
+
+  # A host that sends back what each connection sends it, until the connection closes.
+  defp echo(listener) do
+    case :gen_tcp.accept(listener) do
+      {:ok, socket} ->
+        pid = spawn(fn -> receive do: (:go -> echo_back(socket)) end)
+        :ok = :gen_tcp.controlling_process(socket, pid)
+        send(pid, :go)
+        echo(listener)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp echo_back(socket) do
+    case :gen_tcp.recv(socket, 0) do
+      {:ok, data} ->
+        :gen_tcp.send(socket, data)
+        echo_back(socket)
+
+      _ ->
+        :gen_tcp.close(socket)
     end
   end
 

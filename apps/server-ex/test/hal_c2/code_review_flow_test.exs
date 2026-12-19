@@ -154,6 +154,7 @@ defmodule HalC2.CodeReviewFlowTest do
           HalC2.PullRequests.Refreshes,
           ScheduledTasks,
           Flows.Supervisor,
+          HalC2.ReviewSandbox,
           HalC2.Plugins
         ],
         do: start_supervised!(child)
@@ -321,8 +322,9 @@ defmodule HalC2.CodeReviewFlowTest do
     assert reviews()[@key]["threadId"] == nil
 
     # User approves PR #1 on the Reviews page -> its run claims sha1 in a sandbox, even
-    # with reviewTrustedOnThisMachine on. This MC runs no sandbox server, so the run
-    # fails there rather than running the fork's code on this machine. Its agent never
+    # with reviewTrustedOnThisMachine on. Its default sandbox routes the agent through
+    # CLIProxyAPI, which this MC has none of, so the run fails there rather than running
+    # the fork's code on this machine. Its agent never
     # starts, so nothing can report: waiting on "running" would race that failure (#2945).
     {:ok, _} =
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
@@ -330,7 +332,7 @@ defmodule HalC2.CodeReviewFlowTest do
     review1 = await_review_status(@key, "failed", context.shas[1])
     assert review1["sandboxed"] == true
     assert review1["unboxed"] == true
-    assert review1["error"] =~ "sandboxes are not running"
+    assert review1["error"] =~ "requires CLIProxyAPI to be running"
 
     # A new commit (sha2) is pushed -> previous approval is invalidated and the flow gates it again.
     push_remote!(context, 2)

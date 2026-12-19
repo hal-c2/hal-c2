@@ -146,7 +146,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.peer/3" => ~w(hardBy softBy publishedBy),
       "HalC2.Plugins.Host.pull_requests/3" => ~w(peers post),
       "HalC2.Plugins.Host.cluster_machines/1" => ~w(members membersOf admit over),
-      "HalC2.Plugins.Host.sandboxes_ready?/1" => ~w(nosb unboxed handoff checkout takes),
+      "HalC2.Plugins.Host.sandboxes_ready?/2" => ~w(nosb unboxed handoff checkout takes),
       "HalC2.Plugins.Host.peer_call/5" => ~w(offer answers),
       "HalC2.Plugins.Host.open_sandbox/3" => "sandbox-failed"
     },
@@ -233,6 +233,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.projects/1" => @look,
       "HalC2.Plugins.Host.workspaces/1" => @look,
       "HalC2.Plugins.Host.providers/1" => @host,
+      "HalC2.Plugins.Host.sandbox_machines/1" => @host,
       "HalC2.Plugins.Host.issues/3" => @host,
       "HalC2.Plugins.Host.open_pull_request/3" => @host,
       "HalC2.Plugins.Host.thread/2" => @agent,

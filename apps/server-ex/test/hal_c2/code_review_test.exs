@@ -196,8 +196,10 @@ defmodule HalC2.CodeReviewTest do
           "reviewNewPushes" => false,
           "readReviewMd" => false,
           # The fake agents run here: these tests review trusted pull requests on
-          # this machine unless they say otherwise.
-          "reviewTrustedOnThisMachine" => true
+          # this machine unless they say otherwise, and the sandboxed tests below
+          # exercise the OpenShell gateway unless they explicitly test AgentSandbox.
+          "reviewTrustedOnThisMachine" => true,
+          "sandbox" => "openshell"
         }
       })
 
@@ -3511,6 +3513,26 @@ defmodule HalC2.CodeReviewTest do
     refute match?(%{"status" => status} when status in ~w(queued running), review())
   end
 
+  # The machine handing a review over chose its sandbox's tier: one that can open only
+  # another tier must not run it behind that one's boundary. This one opens OpenShell
+  # sandboxes, and no microVM ones without a CLIProxyAPI.
+  test "a review handed over to be sandboxed in a tier this machine cannot open is refused",
+       context do
+    sandboxed!(context)
+
+    ask = %{
+      "repository" => "acme/api",
+      "number" => 1,
+      "trigger" => "watch",
+      "sandbox" => true,
+      "sandboxTier" => "microvm"
+    }
+
+    assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
+    settle()
+    refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
   # A run under way chose its sandbox when it started: marking the review sandboxed
   # leaves that run as it is, so the machine handing it over must not read it as taken.
   test "a review handed over to be sandboxed is refused while it runs here unsandboxed",
@@ -3620,7 +3642,8 @@ defmodule HalC2.CodeReviewTest do
     send(@server, {:nodeup, laptop.node})
     await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
 
-    assert %{"sandbox" => true, "ask" => ask} =
+    # With the tier this machine chose, which the laptop sandboxes it in.
+    assert %{"sandbox" => true, "sandboxTier" => "openshell", "ask" => ask} =
              :erpc.call(laptop.node, :persistent_term, :get, [:taken])
 
     assert is_binary(ask)
@@ -5970,6 +5993,83 @@ defmodule HalC2.CodeReviewTest do
     :sys.get_state(@server)
     assert %{@key => %{"claimed" => true}} = apply(@server, :claims, [[@key]])
     assert [_] = apply(@server, :starts, [])
+  end
+
+  describe "built-in AgentSandbox reviews" do
+    setup do
+      if Process.whereis(HalC2.AgentSandbox.Proxy) == nil,
+        do: start_supervised!(HalC2.AgentSandbox.Proxy)
+
+      if Process.whereis(HalC2.ReviewSandbox) == nil,
+        do: start_supervised!(HalC2.ReviewSandbox)
+
+      :ok
+    end
+
+    test "settings exposes sandboxMachines, agentSandboxable for Antigravity, and validates sandbox tier" do
+      {:ok, payload} = call("settings", %{})
+      assert %{"os" => %{"ready" => _}, "microvm" => %{"ready" => _}} = payload["sandboxMachines"]
+
+      providers = Map.new(payload["providers"], &{&1["instanceId"], &1})
+      assert providers["antigravity"]["agentSandboxable"] == true
+      assert providers["antigravity"]["sandboxable"] == false
+      assert providers["codex"]["agentSandboxable"] == true
+      assert providers["codex"]["sandboxable"] == true
+
+      for provider <- payload["providers"] do
+        assert provider["agentSandboxable"] ==
+                 HalC2.ReviewSandbox.supported?(provider["driverKind"])
+
+        assert provider["sandboxable"] ==
+                 HalC2.OpenShell.Review.supported?(provider["driverKind"])
+      end
+
+      for valid <- ~w(os microvm openshell) do
+        assert {:ok, _} = save_settings_answer(%{"sandbox" => valid})
+      end
+
+      assert {:error, %{"message" => msg}} = save_settings_answer(%{"sandbox" => "invalid-tier"})
+      assert msg =~ "sandbox"
+    end
+
+    test "untrusted pull requests run in HAL-C2's built-in OS sandbox without OpenShell",
+         context do
+      # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+      # runs them, and the namespace probe runs `true`.
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => "os"})
+
+      # OpenShell is NOT installed / started in this test.
+      refute HalC2.OpenShell.Review.ready?()
+
+      start_untrusted()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      assert is_binary(thread_id)
+
+      # Wait for the background start task to open the sandbox and launch the thread.
+      :ok = HalC2.Streams.watch(thread_id, self())
+      await_state(thread_id, fn s -> HalC2.StreamState.get(s, "thread")[thread_id] != nil end)
+      HalC2.Streams.Server.unsubscribe(thread_id, self())
+
+      # Thread is marked for built-in AgentSandbox ("agent"), with a live ReviewSandbox lease.
+      t = thread(thread_id)
+      assert t["plugin"]["sandboxed"] == true
+      assert t["plugin"]["sandboxBackend"] == "agent"
+      assert %{tier: "os", driver: "codex"} = HalC2.ReviewSandbox.binding(thread_id)
+
+      # Stopping the review closes the ReviewSandbox lease cleanly.
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      assert HalC2.ReviewSandbox.binding(thread_id) == nil
+    end
   end
 
   # --- helpers ----------------------------------------------------------------------------

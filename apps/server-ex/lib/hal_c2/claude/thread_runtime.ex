@@ -1673,7 +1673,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # review's message (#1412) is sent as it is: this machine's skills, and their
     # paths, are not the sandbox's.
     skills =
-      if Map.get(turn, :sandbox),
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
         do: %{},
         else:
           HalC2.Claude.Skills.user_invocable(
@@ -1734,6 +1734,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   # paths that must not reach the sandbox or the agent's argv.
   defp with_launch_args(launch, %{sandbox: true}, _instance),
     do: launch |> apply_launch_args({:ok, []}, nil) |> Map.put(:sandbox, true)
+
+  defp with_launch_args(launch, %{review_sandbox: true}, _instance),
+    do: launch |> apply_launch_args({:ok, []}, nil) |> Map.put(:review_sandbox, true)
 
   defp with_launch_args(launch, turn, instance),
     do: apply_launch_args(launch, Provider.launch_args(instance), Map.get(turn, :cwd))
@@ -2277,6 +2280,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A sandboxed review's transcripts are in its sandbox, so nothing here is read for it.
   defp saved_session(%{fork: %{}}), do: :new
   defp saved_session(%{sandbox: true}), do: :new
+  defp saved_session(%{review_sandbox: true}), do: :new
 
   defp saved_session(%{native_thread_id: id} = turn) when is_binary(id) do
     instance = Entities.instance(turn.ids)
@@ -2311,12 +2315,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The trust a turn's launch asks for: a live process keeps its own when the
   # project's cannot be read (`HalC2.Projects.trusted?/2`); a new one, `start_session/2`,
   # reads it again and fails closed.
-  defp trust(state, turn),
-    do: HalC2.Projects.trusted?(turn.project_id, if(state.session, do: state.launch[:trusted]))
+  defp trust(state, turn) do
+    if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+      do: false,
+      else:
+        HalC2.Projects.trusted?(turn.project_id, if(state.session, do: state.launch[:trusted]))
+  end
 
   defp start_session(state, turn) do
     connectors = mcp_connectors(state, turn)
-    trusted = HalC2.Projects.trusted?(turn.project_id)
+
+    trusted =
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+        do: false,
+        else: HalC2.Projects.trusted?(turn.project_id)
 
     launch =
       turn.launch
@@ -2359,7 +2371,9 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
          :ok <- startable(claude, opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
-      spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
+      spent =
+        if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
+          do: Budget.new(opts[:resume] != nil)
 
       {:ok,
        %{
@@ -2444,6 +2458,21 @@ defmodule HalC2.Claude.ThreadRuntime do
          command: HalC2.OpenShell.Review.command(turn, "claudeAgent")
        )}
     end
+  end
+
+  defp in_sandbox(opts, %{review_sandbox: true} = turn, state, claude) do
+    # Hardened AgentSandbox review: never mount host Attachments.dir() and never
+    # pass host CLAUDE_CONFIG_DIR / instance_env (ReviewSandbox injects the
+    # per-review CLIProxyAPI gateway token and isolated review_home via contain).
+    {:ok,
+     Keyword.merge(opts,
+       cd: turn.cwd,
+       add_dirs: [],
+       env: [{"MCP_TOOL_TIMEOUT", "3600000"}, {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"}],
+       durable: state.thread_id,
+       contain: Map.get(turn, :contain),
+       command: command(turn, claude)
+     )}
   end
 
   defp in_sandbox(opts, turn, state, claude) do
@@ -3404,6 +3433,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # Claude names the list after the session, or CLAUDE_CODE_TASK_LIST_ID when set. A
   # sandboxed review's Claude has none of this machine's variables (#1412).
   defp task_list_id(%{turn: %{sandbox: true}} = state), do: state.session_id
+  defp task_list_id(%{turn: %{review_sandbox: true}} = state), do: state.session_id
 
   defp task_list_id(state) do
     instance = Entities.instance(state.turn.ids)
@@ -3424,6 +3454,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp stored_tasks(_state, nil), do: nil
   # A sandboxed review's are in its sandbox.
   defp stored_tasks(%{turn: %{sandbox: true}}, _list_id), do: nil
+  defp stored_tasks(%{turn: %{review_sandbox: true}}, _list_id), do: nil
 
   # Reads only `<n>.json` files in Claude's own tasks folder; the list id is reduced to
   # `[a-zA-Z0-9_-]` first, so it cannot leave that folder.
@@ -4004,8 +4035,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp usage_instance(state), do: Map.get(state, :usage_instance) || "claudeAgent"
 
   # Whether this runtime's Claude runs in a review sandbox (#1412), in a turn or after.
-  defp sandboxed?(state),
-    do: match?(%{sandbox: true}, state.turn) or match?(%{sandbox: true}, Map.get(state, :launch))
+  defp sandboxed?(state) do
+    match?(%{sandbox: true}, state.turn) or
+      match?(%{review_sandbox: true}, state.turn) or
+      match?(%{sandbox: true}, Map.get(state, :launch)) or
+      match?(%{review_sandbox: true}, Map.get(state, :launch))
+  end
 
   # A state from before quota attribution was pinned at capture (upgraded
   # mid-turn) resolves it here, once, from the turn it is on: the running
@@ -4179,7 +4214,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp budget(state, _message), do: state
 
   defp report(state, {budget, counts}) do
-    for {key, tokens} <- counts, do: HalC2.OpenShell.Review.spent(state.thread_id, key, tokens)
+    for {key, tokens} <- counts do
+      HalC2.OpenShell.Review.spent(state.thread_id, key, tokens)
+      HalC2.ReviewSandbox.spent(state.thread_id, key, tokens)
+    end
+
     %{state | sandbox_spent: budget}
   end
 
