@@ -14,18 +14,30 @@ const day = (ms: number, timeZone: string): string =>
 
 interface ProviderTotal {
   readonly provider: string;
+  readonly label: string;
+  /** False for a plugin's source that other sources already count. */
+  readonly inTotals: boolean;
+  requests: number;
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
   unpricedRecords: number;
 }
 
-/** A summary's buckets added up per provider, the costliest first. */
+/**
+ * A summary's buckets added up per provider, the costliest first, and after
+ * them the plugin sources other sources already count (such as CLIProxyAPI's).
+ */
 export function usageByProvider(summary: UsageSummary): ProviderTotal[] {
+  const sources = new Map(summary.sources.map((source) => [source.fingerprint.provider, source]));
   const totals = new Map<string, ProviderTotal>();
   for (const bucket of summary.buckets) {
+    const source = sources.get(bucket.provider);
     const total = totals.get(bucket.provider) ?? {
       provider: bucket.provider,
+      label: source?.label ?? PROVIDERS[bucket.provider] ?? bucket.provider,
+      inTotals: source?.countsInTotals !== false,
+      requests: 0,
       inputTokens: 0,
       outputTokens: 0,
       costUsd: 0,
@@ -39,9 +51,12 @@ export function usageByProvider(summary: UsageSummary): ProviderTotal[] {
     total.outputTokens += bucket.totals.outputTokens;
     total.costUsd += bucket.costUsd;
     total.unpricedRecords += bucket.unpricedRecords;
+    total.requests += bucket.records;
     totals.set(bucket.provider, total);
   }
-  return [...totals.values()].toSorted((a, b) => b.costUsd - a.costUsd);
+  return [...totals.values()].toSorted(
+    (a, b) => Number(b.inTotals) - Number(a.inTotals) || b.costUsd - a.costUsd,
+  );
 }
 
 /**
@@ -108,15 +123,21 @@ export function usageSection(host: SectionHost): SettingsSection {
       } else if (summary === null) {
         items.push({ kind: "note", text: "Reading usage…" });
       } else {
-        const totals = usageByProvider(summary);
+        const all = usageByProvider(summary);
+        const totals = all.filter((total) => total.inTotals);
         items.push({
           kind: "note",
           text: `${summary.sinceDay} to ${summary.untilDay} · estimated at API prices`,
         });
-        if (totals.length === 0) items.push({ kind: "note", text: "No usage in this window." });
-        for (const total of totals) {
+        if (all.length === 0) items.push({ kind: "note", text: "No usage in this window." });
+        for (const total of all) {
           items.push({ kind: "blank" });
-          items.push({ kind: "heading", text: PROVIDERS[total.provider] ?? total.provider });
+          items.push({
+            kind: "heading",
+            text: total.inTotals ? total.label : `${total.label} (not in total)`,
+          });
+          if (!total.inTotals)
+            items.push({ kind: "note", text: plural(total.requests, "request") });
           items.push({
             kind: "note",
             tone: "text",
@@ -135,7 +156,7 @@ export function usageSection(host: SectionHost): SettingsSection {
               .join(" · "),
           });
         }
-        if (totals.length > 1) {
+        if (totals.length > 1 || all.length > totals.length) {
           items.push({ kind: "blank" });
           items.push({
             kind: "note",
