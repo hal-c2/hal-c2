@@ -1631,9 +1631,9 @@ export function createHost(options: HostOptions): Host {
         pluginParts.select(typeof key === "string" ? key : "");
         return true;
       }
-      // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "planner.applyRun":
         return pluginParts.applyRun();
+      // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
       case "pluginTabs.leave":
         pluginParts.select("");
         return true;

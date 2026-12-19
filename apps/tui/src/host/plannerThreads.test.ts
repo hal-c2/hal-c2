@@ -102,4 +102,15 @@ describe("the header", () => {
     threads.show("t1");
     expect(headers.at(-1)?.problem).toBe("Nope");
   });
+
+  test("an apply answered after the planner went leaves the header alone", () => {
+    const { threads, topics, headers, calls } = setup();
+    topics.get("threads")!({ t1: run({ status: "proposed", changes: 1 }) });
+    threads.show("t1");
+    threads.apply();
+    const count = headers.length;
+    threads.dispose();
+    calls[0]!.done("Nope");
+    expect(headers.length).toBe(count);
+  });
 });

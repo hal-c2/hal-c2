@@ -109,6 +109,9 @@ export function createPlannerThreads(port: PlannerThreadsPort) {
   let stopPlan: (() => void) | null = null;
   const applies = applyTracker();
   let published = "null";
+  // A disposed planner no longer owns the shared header; an apply answered after it
+  // was disposed must not write over the one a new planner shows.
+  let disposed = false;
 
   const run = () => (open === null ? undefined : runs[open]);
   const task = () => {
@@ -137,6 +140,7 @@ export function createPlannerThreads(port: PlannerThreadsPort) {
   };
 
   const publish = () => {
+    if (disposed) return;
     const next = header();
     const json = JSON.stringify(next);
     if (json === published) return;
@@ -198,6 +202,7 @@ export function createPlannerThreads(port: PlannerThreadsPort) {
     /** Whether the open thread's run can be applied now. */
     canApply: () => run()?.status === "proposed" && !applies.applying(run()!.runId),
     dispose: () => {
+      disposed = true;
       stopThreads();
       stopPlan?.();
     },

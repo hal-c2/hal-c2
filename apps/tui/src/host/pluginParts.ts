@@ -673,7 +673,6 @@ export function createPluginParts(options: PluginPartsOptions) {
     },
     /** Apply the planner run the open thread shows; false when it has none to apply. */
     applyRun: () => planner?.apply() ?? false,
-    canApplyRun: () => planner?.canApply() ?? false,
     /** The thread now open (null for none, or one no plugin started): its header follows. */
     showThread: (thread: PluginHeaderThread | null) => {
       if (
