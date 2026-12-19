@@ -56,7 +56,7 @@ Feature: Running agents in a sandbox
 
   # The check before the agent runs inside the sandbox, so a claude script whose `#!`
   # interpreter is missing there says so rather than closing its stream (hal-c2/hal-c2#2887).
-  @mc
+  @mc @plugin-claude
   Scenario: A sandboxed Claude whose interpreter is missing says where its path is set
     Given the claude command is a script whose interpreter is not installed
     And the MC was started on its own, with the project's agents in a sandbox
