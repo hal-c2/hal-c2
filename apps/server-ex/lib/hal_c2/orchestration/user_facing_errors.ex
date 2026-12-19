@@ -80,8 +80,10 @@ defmodule HalC2.Orchestration.UserFacingErrors do
   def safe_name(name) when is_binary(name) do
     name
     |> String.replace_invalid()
-    |> String.replace(~r/[\x00-\x1F\x7F]/, " ")
+    # URLs first: a control byte inside a password must not split the URL
+    # before its credentials are dropped.
     |> then(&Regex.replace(@url, &1, fn url -> redact_url(url) end))
+    |> String.replace(~r/[\x00-\x1F\x7F]/, " ")
     |> String.slice(0, @max_name)
   end
 

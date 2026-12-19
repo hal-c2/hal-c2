@@ -93,6 +93,7 @@ defmodule HalC2.Orchestration.UserFacingErrorsTest do
              "https://example.com/acme/shop.git"
 
     assert safe_name("acme/\nsh\top") == "acme/ sh op"
+    refute safe_name("https://sam:s\x01cret@example.com/acme/shop.git") =~ "cret"
     assert safe_name("acme/shop") == "acme/shop"
     assert String.length(safe_name(String.duplicate("x", 1_000))) == 256
   end
