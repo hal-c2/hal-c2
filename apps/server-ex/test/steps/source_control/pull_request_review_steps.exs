@@ -726,6 +726,32 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "the user opens the merge request and it shows merged", context do
+    gl = context.gitlab
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "cmd" => "glab",
+          "args" => ["api projects/", "/merge_requests/#{gl.number}?with_labels_details"],
+          "stdout" => %{
+            "iid" => gl.number,
+            "title" => "Cart totals",
+            "web_url" =>
+              "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+            "state" => "merged",
+            "merged_at" => "2026-12-03T00:00:00Z",
+            "author" => %{"username" => "tanuki"},
+            "created_at" => "2026-12-01T00:00:00Z"
+          }
+        }
+      ])
+
+    {reply, context} = World.call(context, "pullRequests.detail", gl.ref)
+    assert {:ok, %{"provider" => "gitlab", "state" => "merged"}} = reply
+    context
+  end
+
   step "the environment keeps no viewed marks for the merge request", context do
     assert kept_marks() == %{}
     assert gl_state(context, context.viewed_path) == nil
@@ -1171,8 +1197,11 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   # The merge request names its pipeline (in project 12, a fork's: not the target's),
-  # whose stages GraphQL reads and whose trigger jobs the REST API lists.
+  # whose stages GraphQL reads and whose trigger jobs the REST API lists. Both are of the
+  # merge request's head (`gitlab_mr`'s `sha` where it names one).
   defp answer_ci(%{gitlab: gl, gitlab_ci: ci} = context) do
+    mr = Map.merge(%{"sha" => "head-#{gl.head}"}, context[:gitlab_mr] || %{})
+
     pipeline =
       ci &&
         %{
@@ -1190,6 +1219,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
         %{stages: stages} ->
           head = %{
+            "sha" => mr["sha"],
             "path" => "/acme/shop/-/pipelines/31",
             "stages" => %{"nodes" => stages, "pageInfo" => %{"hasNextPage" => false}}
           }
@@ -1205,7 +1235,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
         "cmd" => "glab",
         "args" => ["api projects/", "/merge_requests/#{gl.number}"],
         "stdout" =>
-          Map.merge(context[:gitlab_mr] || %{}, %{
+          Map.merge(mr, %{
             "iid" => gl.number,
             "state" => "opened",
             "web_url" =>

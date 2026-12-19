@@ -10,6 +10,11 @@ defmodule HalC2.PullRequests.GitLab do
   back partial is one check with GitLab's stage state, and a pipeline whose stages
   cannot all be read is one "Pipeline" check, with a check per trigger job beside it
   when its trigger jobs fit in one page. A merge request without a pipeline has none.
+
+  The stages are read after the merge request, so a push in between can make GraphQL's
+  head pipeline another commit's. Its jobs are kept only while its commit is the head the
+  merge request was read at; otherwise the checks are the pipeline the merge request
+  named, as one "Pipeline" check.
   """
 
   alias HalC2.SourceControl.Cli
@@ -22,6 +27,7 @@ defmodule HalC2.PullRequests.GitLab do
     project(fullPath: $fullPath) {
       mergeRequest(iid: $iid) {
         headPipeline {
+          sha
           path
           stages(first: 100) {
             nodes {
@@ -173,7 +179,7 @@ defmodule HalC2.PullRequests.GitLab do
   defp pipeline_checks(project, number, %{"head_pipeline" => pipeline} = mr) do
     origin = origin(mr["web_url"], project.host)
 
-    stage_checks(project, number, origin) ||
+    stage_checks(project, number, origin, trimmed(mr["sha"])) ||
       [
         %{
           "name" => "Pipeline",
@@ -188,8 +194,9 @@ defmodule HalC2.PullRequests.GitLab do
   defp pipeline_checks(_project, _number, _mr), do: []
 
   # The head pipeline as a check per job, or nil where its stages cannot all be read:
-  # any stage left out could be the failed one, so a partial list is no list.
-  defp stage_checks(project, number, origin) do
+  # any stage left out could be the failed one, so a partial list is no list. Nil too
+  # where the pipeline is not of `head`, the commit the merge request was read at.
+  defp stage_checks(project, number, origin, head) do
     args = [
       "api",
       "graphql",
@@ -206,6 +213,7 @@ defmodule HalC2.PullRequests.GitLab do
             answer} <- glab(project, args),
          true <- answer["errors"] in [nil, []],
          %{"stages" => %{"nodes" => [_ | _] = stages} = page} <- pipeline,
+         true <- head != nil and trimmed(pipeline["sha"]) == head,
          false <- get_in(page, ["pageInfo", "hasNextPage"]) == true,
          true <- Enum.all?(stages, &(is_map(&1) and trimmed(&1["name"]) != nil)) do
       link = &link(origin, &1)
