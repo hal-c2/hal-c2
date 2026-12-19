@@ -2527,11 +2527,12 @@ defmodule HalC2.FlowsPropTest do
                      oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
                      oneof([:edited, :edited_back])}},
                    # A turn whose run flow_a's Live appends just after flow_a is turned
-                   # off, its own read of the flow done: refused, a cancelled run that
-                   # never ran. The flow is turned on again after.
+                   # off, or off and on again (`:off_on`), its own read of the flow
+                   # done: refused, a cancelled run that never ran. The flow is turned
+                   # on again after.
                    {2,
                     {:off_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
-                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]), oneof([:off, :off_on])}},
                    {1, :restart}
                  ])
                )
@@ -2615,7 +2616,7 @@ defmodule HalC2.FlowsPropTest do
           edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event), how)
           turn_step_check(flows, model, broke, event, :flow_a)
 
-        {:off_turn, project, status, run_id, origin}, {model, broke} ->
+        {:off_turn, project, status, run_id, origin, how}, {model, broke} ->
           event = turn_step_event(project, status, run_id, origin, flow_ids)
 
           # Only a turn flow_a hears and has no receipt for appends a run.
@@ -2623,7 +2624,7 @@ defmodule HalC2.FlowsPropTest do
             turn_model_hears?(hd(flows), event) and
               not MapSet.member?(model.seen[:flow_a], run_id)
 
-          started = off_during_turn(flow_ids[:flow_a], event, appends?)
+          started = off_during_turn(flow_ids[:flow_a], event, appends?, how)
           model = if appends?, do: update_in(model.refused[:flow_a], &(&1 + 1)), else: model
           turn_step_check(flows, model, broke ++ started, event, :flow_a)
       end)
@@ -2653,39 +2654,43 @@ defmodule HalC2.FlowsPropTest do
     armed = Live.activations(:turn)
     {node_id, config} = turn_node(flow_id)
 
-    :ok = :sys.suspend(live)
-    :erlang.trace(live, true, [:receive])
-    dispatch = Task.async(fn -> Flows.turn_event(event, armed: armed) end)
+    try do
+      :ok = :sys.suspend(live)
+      :erlang.trace(live, true, [:receive])
+      dispatch = Task.async(fn -> Flows.turn_event(event, armed: armed) end)
 
-    if heard?,
-      do: assert_receive({:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 10_000)
+      if heard?,
+        do: assert_receive({:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 10_000)
 
-    values =
-      case how do
-        :edited -> [Enum.reverse(config["statuses"])]
-        :edited_back -> [Enum.reverse(config["statuses"]), config["statuses"]]
-      end
+      values =
+        case how do
+          :edited -> [Enum.reverse(config["statuses"])]
+          :edited_back -> [Enum.reverse(config["statuses"]), config["statuses"]]
+        end
 
-    # Each edit commits, then waits on the suspended Live to arm again.
-    edits =
-      for value <- values do
-        edit = Task.async(fn -> set_turn_config(flow_id, node_id, "statuses", value) end)
-        assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
-        edit
-      end
+      # Each edit commits, then waits on the suspended Live to arm again.
+      edits =
+        for value <- values do
+          edit = Task.async(fn -> set_turn_config(flow_id, node_id, "statuses", value) end)
+          assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
+          edit
+        end
 
-    :erlang.trace(live, false, [:receive])
-    :ok = :sys.resume(live)
-    :ok = Task.await(dispatch)
-    for edit <- edits, do: {:ok, _} = Task.await(edit)
-    flush_traces(live)
+      :erlang.trace(live, false, [:receive])
+      :ok = :sys.resume(live)
+      :ok = Task.await(dispatch)
+      for edit <- edits, do: {:ok, _} = Task.await(edit)
+      flush_traces(live)
+    after
+      release([live])
+    end
   end
 
   # Delivers `event` to flow_a's Live, which reads the flow as on, then appends its run
-  # once the turning off committed after the append's own read (`appends?`), and to the
-  # other flows after; then turns the flow on again. Any task the refused run started
-  # or receipt it wrote comes back as a break.
-  defp off_during_turn(flow_id, event, appends?) do
+  # once the turning off, or off and on again (`:off_on`), committed after the append's
+  # own read (`appends?`), and to the other flows after; then turns the flow on again.
+  # Any task the refused run started or receipt it wrote comes back as a break.
+  defp off_during_turn(flow_id, event, appends?, how) do
     {mine, others} = Enum.split_with(Live.activations(:turn), &(elem(&1, 0) == flow_id))
 
     if appends? do
@@ -2694,27 +2699,34 @@ defmodule HalC2.FlowsPropTest do
       [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
       tasks = Process.whereis(HalC2.Flows.Tasks)
       {node_id, _config} = turn_node(flow_id)
-      :erlang.trace(tasks, true, [:procs])
-      :erlang.trace(live, true, [:receive])
-      :erlang.trace(index, true, [:receive, :send])
-      :ok = :sys.suspend(index)
-      dispatch = Task.async(fn -> Flows.turn_event(event, armed: mine) end)
-      answer_read(index, live, flow_id, :suspended)
-      answer_read(index, stream, flow_id, :running)
-      off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
-      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, 10_000
-      true = :erlang.resume_process(stream)
-      :ok = Task.await(dispatch)
-      {:ok, _} = Task.await(off)
-      for pid <- [tasks, index], do: :erlang.trace(pid, false, [:all])
-      spawned = for {:trace, ^tasks, :spawn, pid, _} <- traces(tasks), do: {:started, pid}
-      flush_traces(live)
-      flush_traces(index)
-      key = "turn:#{node_id}:#{event["runId"]}"
-      receipt = if run = Live.receipt(flow_id, key), do: [{:receipt, key, run}], else: []
-      {:ok, _} = Flows.set_enabled(flow_id, true)
-      :ok = Flows.turn_event(event, armed: others)
-      spawned ++ receipt
+
+      try do
+        :erlang.trace(tasks, true, [:procs])
+        :erlang.trace(live, true, [:receive])
+        :erlang.trace(index, true, [:receive, :send])
+        :ok = :sys.suspend(index)
+        dispatch = Task.async(fn -> Flows.turn_event(event, armed: mine) end)
+        answer_read(index, live, flow_id, :suspended)
+        answer_read(index, stream, flow_id, :running)
+        off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+        assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, 10_000
+        on = if how == :off_on, do: on_committed(index, flow_id)
+        true = :erlang.resume_process(stream)
+        :ok = Task.await(dispatch)
+        {:ok, _} = Task.await(off)
+        if on, do: {:ok, %{"enabled" => true}} = Task.await(on)
+        for pid <- [tasks, index], do: :erlang.trace(pid, false, [:all])
+        spawned = for {:trace, ^tasks, :spawn, pid, _} <- traces(tasks), do: {:started, pid}
+        flush_traces(live)
+        flush_traces(index)
+        key = "turn:#{node_id}:#{event["runId"]}"
+        receipt = if run = Live.receipt(flow_id, key), do: [{:receipt, key, run}], else: []
+        {:ok, _} = Flows.set_enabled(flow_id, true)
+        :ok = Flows.turn_event(event, armed: others)
+        spawned ++ receipt
+      after
+        release([live, index, stream, tasks])
+      end
     else
       :ok = Flows.turn_event(event, armed: mine)
       {:ok, _} = Flows.set_enabled(flow_id, false)
@@ -2722,6 +2734,39 @@ defmodule HalC2.FlowsPropTest do
       :ok = Flows.turn_event(event, armed: others)
       []
     end
+  end
+
+  # Undoes what holds a race step put on `pids` (traces, `:sys` and process
+  # suspensions) and a failed assertion left in place, so neither teardown nor the
+  # next case waits on them; on success there is none left and nothing changes.
+  defp release(pids) do
+    for pid <- pids do
+      for undo <- [
+            fn -> :erlang.trace(pid, false, [:all]) end,
+            fn -> :erlang.resume_process(pid) end,
+            fn -> :sys.resume(pid, 1_000) end
+          ] do
+        try do
+          undo.()
+        catch
+          _, _ -> :ok
+        end
+      end
+    end
+
+    :ok
+  end
+
+  # Turns the flow on again from another caller, answered once the traced (`:send`)
+  # index committed it; its arming waits on the flow's suspended stream.
+  defp on_committed(index, flow_id) do
+    %{pid: pid} = on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+
+    assert_receive {:trace, ^index, :send, {_, {:transacted, {:ok, %{"enabled" => true}}, _}},
+                    ^pid},
+                   10_000
+
+    on
   end
 
   defp traces(pid) do
