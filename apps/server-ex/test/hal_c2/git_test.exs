@@ -26,8 +26,11 @@ defmodule HalC2.GitTest do
     test "git runs in the checkout it is given", %{mine: mine} do
       assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(mine, ~w(rev-parse --absolute-git-dir))
       assert Path.basename(Path.dirname(String.trim(out))) == "mine"
-      assert HalC2.Git.inherited_overrides() == ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE)
-      assert HalC2.Git.env_prefix() == ~w(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE)
+      # Subsets: the runner may itself have inherited another repository variable.
+      set = ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE)
+      assert set -- HalC2.Git.inherited_overrides() == []
+      assert ["env" | unset] = HalC2.Git.env_prefix()
+      assert set -- for(["-u", n] <- Enum.chunk_every(unset, 2), do: n) == []
     end
 
     test "a variable the call names is kept", %{other: other, mine: mine} do
@@ -37,7 +40,9 @@ defmodule HalC2.GitTest do
                HalC2.Git.run(mine, ~w(rev-parse --absolute-git-dir), env: [{"GIT_DIR", git_dir}])
 
       assert String.trim(out) == git_dir
-      assert HalC2.Git.inherited_overrides(GIT_DIR: git_dir) == ~w(GIT_WORK_TREE GIT_INDEX_FILE)
+      overrides = HalC2.Git.inherited_overrides(GIT_DIR: git_dir)
+      refute "GIT_DIR" in overrides
+      assert ~w(GIT_WORK_TREE GIT_INDEX_FILE) -- overrides == []
     end
   end
 
