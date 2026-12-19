@@ -20,7 +20,9 @@ defmodule HalC2.Subprocess.Priority do
   interpreter is gone all fail this way. Through `env`, as a command (`env -u`, how
   adapters take an inherited variable away) or a script's `#!/usr/bin/env node`, the
   check is of the program `env` runs: `env` failing to exec it would exit 127 with its
-  own report (hal-c2/hal-c2#2794).
+  own report (hal-c2/hal-c2#2794). In an agent sandbox the prelude sees only the
+  sandbox's driver, so each driver runs the same check inside, before the agent
+  (`checked/1`, hal-c2/hal-c2#2887).
 
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
@@ -61,9 +63,21 @@ defmodule HalC2.Subprocess.Priority do
     end
   end
 
-  defp script do
-    probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
+  @doc """
+  `argv` behind the start check alone, with no change of nice: how a sandbox driver
+  (`HalC2.AgentSandbox`) runs the agent inside its sandbox, where `wrap/1`'s check sees
+  only the driver. A program that cannot start there ends the same way, with the
+  spawner's line and exit 125, which every driver passes on.
+  """
+  @spec checked([String.t()]) :: [String.t()]
+  def checked(argv), do: ["/bin/sh", "-c", start_check() <> ~s(exec "$@"\n), "agent-start" | argv]
 
+  @doc """
+  The shell text that checks the program `"$@"` would exec, and when it cannot be
+  started reports it as the spawner does and exits 125. It ends with `"$@"` unchanged.
+  """
+  @spec start_check() :: String.t()
+  def start_check do
     """
     # The program `env` runs, past the options that set its environment (`env -u`, as
     # adapters take an inherited variable away), else `env` itself: for an option
@@ -121,11 +135,19 @@ defmodule HalC2.Subprocess.Priority do
       printf '%s\\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
       exit 125
     fi
-    n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
-    case $n in ''|-|*[!0-9-]*) n=0 ;; esac
-    d=$((#{@agent_nice} - n))
-    if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
-    exec "$@"
     """
+  end
+
+  defp script do
+    probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
+
+    start_check() <>
+      """
+      n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
+      case $n in ''|-|*[!0-9-]*) n=0 ;; esac
+      d=$((#{@agent_nice} - n))
+      if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
+      exec "$@"
+      """
   end
 end

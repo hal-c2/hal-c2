@@ -31,7 +31,9 @@ unsafe fn text<'a>(text: *const u8, len: usize) -> &'a str {
 }
 
 fn handle(highlighter: Option<Highlighter>) -> *mut Highlighter {
-    highlighter.map_or(std::ptr::null_mut(), |highlighter| Box::into_raw(Box::new(highlighter)))
+    highlighter.map_or(std::ptr::null_mut(), |highlighter| {
+        Box::into_raw(Box::new(highlighter))
+    })
 }
 
 /// A highlighter for a fence's language, or null for plain text.
@@ -39,7 +41,10 @@ fn handle(highlighter: Option<Highlighter>) -> *mut Highlighter {
 /// # Safety
 /// `language` points at `len` bytes of UTF-8.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn hal_c2_syntax_for_language(language: *const u8, len: usize) -> *mut Highlighter {
+pub unsafe extern "C" fn hal_c2_syntax_for_language(
+    language: *const u8,
+    len: usize,
+) -> *mut Highlighter {
     // SAFETY: as this function's.
     handle(Highlighter::for_language(unsafe { text(language, len) }))
 }
@@ -94,7 +99,8 @@ pub unsafe extern "C" fn hal_c2_syntax_feed(
     };
     // SAFETY: as this function's.
     highlighter.feed(unsafe { text(code, len) }, |span: Span| {
-        let flags = u8::from(span.bold) | u8::from(span.italic) << 1 | u8::from(span.underline) << 2;
+        let flags =
+            u8::from(span.bold) | u8::from(span.italic) << 1 | u8::from(span.underline) << 2;
         let span = HalC2SyntaxSpan {
             start: span.start,
             length: span.len,

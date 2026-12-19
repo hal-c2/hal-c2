@@ -7728,6 +7728,26 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Neither the runner's own Claude Code session nor anything else left its variables.
   step "the MC was started on its own", context do
+    on_its_own(context)
+  end
+
+  # In bubblewrap, where the check before the agent runs inside the sandbox
+  # (hal-c2/hal-c2#2887). The proxy's sockets go in a folder short enough for a socket path.
+  step "the MC was started on its own, with the project's agents in a sandbox", context do
+    sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(sockets) end)
+    World.put_app_env(:agent_sandbox_socket_dir, sockets)
+    Mc.ensure(HalC2.AgentSandbox.Proxy)
+    %{id: project} = World.project(context)
+
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{project => %{"agentSandbox" => "os"}}
+    })
+
+    on_its_own(context)
+  end
+
+  defp on_its_own(context) do
     for key <-
           ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION),
         do: World.put_os_env(key, nil)
