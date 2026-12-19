@@ -985,6 +985,44 @@ defmodule HalC2.WorktreeSetupTest do
     assert File.dir?(path)
   end
 
+  # Only a saved base (a scheduled task's or a flow's) gives way; an asked-for one
+  # still fails, as "retrying a failed checkout makes the worktree" shows.
+  test "a saved base that is gone starts from the remote's default branch",
+       %{repo: repo, tmp_dir: dir} do
+    upstream = Path.join(dir, "upstream")
+    git = &System.cmd("git", &1, cd: &2, stderr_to_stdout: true)
+
+    {_, 0} = git.(["clone", "-q", repo, upstream], dir)
+    {_, 0} = git.(~w(checkout -q -b trunk), upstream)
+    {_, 0} = git.(~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m trunk), upstream)
+    {trunk, 0} = git.(~w(rev-parse HEAD), upstream)
+    {_, 0} = git.(~w(remote add origin) ++ [upstream], repo)
+    {_, 0} = git.(~w(fetch -q origin), repo)
+    {_, 0} = git.(~w(remote set-head origin --auto), repo)
+    project(repo, [])
+
+    thread_id =
+      launch("list the files", %{"baseRef" => "origin/release/old", "fallbackBase" => true})
+
+    assert %{"worktreePath" => path, "baseRef" => "origin/trunk"} =
+             await_phase(thread_id, "done")
+
+    assert {^trunk, 0} = git.(~w(rev-parse HEAD), path)
+  end
+
+  test "a saved base that is gone, with no remote default, starts from the checkout",
+       %{repo: repo} do
+    commit(repo, "local.txt", "local")
+    {head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: repo)
+    project(repo, [])
+
+    thread_id = launch("list the files", %{"baseRef" => "later", "fallbackBase" => true})
+
+    assert %{"worktreePath" => path, "baseRef" => base} = await_phase(thread_id, "done")
+    assert base == String.trim(head)
+    assert {^head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: path)
+  end
+
   test "deleting a thread forgets its failed setup", %{repo: repo} do
     blocking_setup(repo, "exit 3")
     thread_id = launch("list the files")
