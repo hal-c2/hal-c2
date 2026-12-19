@@ -320,7 +320,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   # A review's listener is marked so a proxy starting again listens there only while
-  # its lease is open (`init/1`).
+  # its lease is open (`init/1`). The marker goes in the proxy's own hashed folder.
+  # sobelow_skip ["Traversal.FileModule"]
   def handle_call({:listen_review, hosts, thread_id}, from, state) do
     if HalC2.ReviewSandbox.binding(thread_id) do
       reply = handle_call({:listen, hosts, thread_id}, from, state)

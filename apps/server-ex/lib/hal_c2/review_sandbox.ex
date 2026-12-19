@@ -835,6 +835,8 @@ defmodule HalC2.ReviewSandbox do
   # (or of the MC) loses them while the review may still run. Each open lease leaves a
   # file the sandbox cannot see (`lease_path/1`); the leases found here were lost, and
   # their reviews are stopped, latched closed with "restart", and cleaned up.
+  # Reads and removes only the MC's own `leases_dir/0` entries.
+  # sobelow_skip ["Traversal.FileModule"]
   @impl true
   def handle_continue(:reclaim, state) do
     for lease <- Path.wildcard(Path.join(leases_dir(), "*.json")) do
@@ -1028,7 +1030,8 @@ defmodule HalC2.ReviewSandbox do
   # programs are killed and the home is gone (an absent one included): an MC that goes
   # down first, or a home that would not go, leaves the lease for the next boot to stop
   # the review again. Its receipt is `[:hal_c2, :review_sandbox, :stopped]`, with the
-  # thread and whether the lease went (`cleared`).
+  # thread and whether the lease went (`cleared`). The lease path is `lease_path/1`'s.
+  # sobelow_skip ["Traversal.FileModule"]
   defp stop_review(thread_id, owner, reason, review_home) do
     Task.start(fn ->
       # The turn's stop is best effort (an MC still starting has no streams to ask); the
@@ -1072,6 +1075,8 @@ defmodule HalC2.ReviewSandbox do
   # The lease's record for `handle_continue(:reclaim, _)`, outside review_home so the
   # agent in the sandbox cannot rewrite it. A review without one would outlive a restart
   # unseen, so it does not open; the rename keeps a reopened thread's last one whole.
+  # Writes only `lease_path/1`, the MC's cache plus the url-encoded thread id.
+  # sobelow_skip ["Traversal.FileModule"]
   defp write_lease(thread_id, owner, review_home) do
     path = lease_path(thread_id)
     partial = path <> ".partial"
