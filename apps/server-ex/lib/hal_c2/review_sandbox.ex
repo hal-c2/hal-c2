@@ -851,9 +851,8 @@ defmodule HalC2.ReviewSandbox do
   def handle_call({:commit, thread_id, owner, binding, timeout_ms}, _from, state) do
     case check_owner(thread_id, owner) do
       :ok ->
-        if closed?(thread_id) do
-          {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
-        else
+        with false <- closed?(thread_id),
+             :ok <- write_lease(thread_id, owner, binding.review_home) do
           # If re-opening a previously open sandbox on the same thread, revoke its old token/home.
           case binding(thread_id) do
             %{gateway_token: old_token, review_home: old_home} ->
@@ -878,11 +877,13 @@ defmodule HalC2.ReviewSandbox do
              }}
           )
 
-          write_lease(thread_id, owner, binding.review_home)
           state = cancel_timer(state, thread_id)
           ref = Process.send_after(self(), {:expire, thread_id}, timeout_ms)
           state = %{state | timers: Map.put(state.timers, thread_id, ref)}
           {:reply, :ok, state}
+        else
+          true -> {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
+          {:error, reason} -> {:reply, {:error, reason}, state}
         end
 
       {:error, reason} ->
@@ -1005,13 +1006,24 @@ defmodule HalC2.ReviewSandbox do
     do: Path.join(leases_dir(), Base.url_encode64(thread_id, padding: false) <> ".json")
 
   # The lease's record for `handle_continue(:reclaim, _)`, outside review_home so the
-  # agent in the sandbox cannot rewrite it.
+  # agent in the sandbox cannot rewrite it. A review without one would outlive a restart
+  # unseen, so it does not open; the rename keeps a reopened thread's last one whole.
   defp write_lease(thread_id, owner, review_home) do
-    mkdir_private(leases_dir())
     path = lease_path(thread_id)
-    _ = File.write(path, JSON.encode!(%{thread: thread_id, owner: owner, home: review_home}))
-    _ = File.chmod(path, 0o600)
-    :ok
+    partial = path <> ".partial"
+    record = JSON.encode!(%{thread: thread_id, owner: owner, home: review_home})
+
+    with :ok <- mkdir_private(leases_dir()),
+         :ok <- File.write(partial, record),
+         :ok <- File.chmod(partial, 0o600),
+         :ok <- File.rename(partial, path) do
+      :ok
+    else
+      {:error, reason} ->
+        _ = File.rm(partial)
+        reason = if is_binary(reason), do: reason, else: :file.format_error(reason)
+        {:error, "The review's lease could not be recorded (#{reason}), so it did not open."}
+    end
   end
 
   defp check_owner(_thread_id, nil), do: :ok

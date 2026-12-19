@@ -280,28 +280,38 @@ defmodule HalC2.ReviewSandboxTest do
 
     test "microvm reviews bridge loopback ports like the OS tier", %{
       checkout: checkout,
-      clone: clone
+      clone: clone,
+      tmp: tmp
     } do
+      # A machine that can make microVMs, whatever this one has: the spec never boots one.
+      image = Path.join(tmp, "image")
+      File.mkdir_p!(image)
+
+      for name <- ~w(cloud-hypervisor vmlinux virtiofsd hal-c2-agent-microvm initramfs.cpio.gz) do
+        File.write!(Path.join(image, name), "")
+        File.chmod!(Path.join(image, name), 0o755)
+      end
+
+      kvm = Path.join(tmp, "kvm")
+      File.write!(kvm, "")
+      HalC2.Test.Env.put_app(:agent_microvm, image_dir: image, kvm: kvm)
+      HalC2.Test.Env.put_app(:system_architecture, ~c"x86_64-pc-linux-gnu")
+
       thread_id = "review-microvm-loopback-#{System.unique_integer([:positive])}"
       on_exit(fn -> Proxy.close_thread(thread_id) end)
 
-      case AgentSandbox.review_spec(%{
-             thread_id: thread_id,
-             tier: "microvm",
-             provider: "antigravity",
-             workspace: checkout,
-             clone: clone,
-             loopback_ports: [8317]
-           }) do
-        {:ok, spec} ->
-          assert 8317 in spec.loopback_ports
-          assert spec.mc_port in spec.loopback_ports
+      assert {:ok, spec} =
+               AgentSandbox.review_spec(%{
+                 thread_id: thread_id,
+                 tier: "microvm",
+                 provider: "antigravity",
+                 workspace: checkout,
+                 clone: clone,
+                 loopback_ports: [8317]
+               })
 
-        # A machine without KVM or the image refuses for that reason, never for the route.
-        {:error, message} ->
-          refute message =~ "proxy route"
-          assert message == elem(ReviewSandbox.check("microvm"), 1)
-      end
+      assert 8317 in spec.loopback_ports
+      assert spec.mc_port in spec.loopback_ports
     end
 
     test "review env reaches the sandbox and survives the credential strip", %{
@@ -604,6 +614,26 @@ defmodule HalC2.ReviewSandboxTest do
 
       assert is_binary(review_home)
     end
+
+    test "a review whose lease cannot be recorded does not open", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-nolease-#{System.unique_integer([:positive])}"
+      # Something in the lease's place that a file cannot replace.
+      File.mkdir_p!(Path.join(lease_file(thread_id), "taken"))
+      on_exit(fn -> File.rm_rf(lease_file(thread_id)) end)
+
+      assert {:error, message} = open_review(thread_id, checkout, clone, 1_000)
+      assert message =~ "lease could not be recorded"
+      assert ReviewSandbox.binding(thread_id) == nil
+      assert {:error, _} = Proxy.listen_review([], thread_id)
+
+      assert {:error, _} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+               })
+    end
   end
 
   describe "running_count/2" do
@@ -651,6 +681,46 @@ defmodule HalC2.ReviewSandboxTest do
 
       # Without naming it, the enabled standalone instance is still found.
       assert {:ok, %{key: "cpa-key"}} = ReviewSandbox.resolve_proxy()
+    end
+
+    # Both tiers take this one upstream: their agents reach it only through the gateway.
+    test "reads a standalone Claude instance, and the CLIProxyAPI takeover over it" do
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{
+            "providerInstances" => %{
+              "plugin_cliproxyapi_claude" => %{
+                "driver" => "claudeAgent",
+                "environment" => [
+                  %{"name" => "ANTHROPIC_BASE_URL", "value" => "http://127.0.0.1:8317"},
+                  %{"name" => "ANTHROPIC_AUTH_TOKEN", "value" => "cpa-key"}
+                ]
+              }
+            }
+          },
+          0
+        )
+
+      assert {:ok, %{base: "http://127.0.0.1:8317", key: "cpa-key"}} =
+               ReviewSandbox.resolve_proxy("plugin_cliproxyapi_claude")
+
+      start_supervised!(HalC2.Plugins.ProviderRoutes)
+
+      route = %{
+        "env" => %{
+          "ANTHROPIC_BASE_URL" => "http://127.0.0.1:9317/v1",
+          "ANTHROPIC_AUTH_TOKEN" => "route-key"
+        }
+      }
+
+      # The running plugin's takeover of local Claude wins over the saved instance.
+      assert {:ok, %{"routed" => ["claudeAgent"]}, _} =
+               HalC2.Plugins.ProviderRoutes.put("cliproxyapi", %{"claudeAgent" => route})
+
+      for instance <- ["claudeAgent", "plugin_cliproxyapi_claude"] do
+        assert {:ok, %{base: "http://127.0.0.1:9317", key: "route-key"}} =
+                 ReviewSandbox.resolve_proxy(instance)
+      end
     end
   end
 
