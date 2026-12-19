@@ -4226,6 +4226,19 @@ defmodule HalC2.Steps.Providers.Claude do
     context |> Map.put(:limit_reset_s, reset_s) |> Map.put(:limited_row, row)
   end
 
+  # A gateway's "API Error: <status> {json}" is the wire error, not Claude's words about
+  # the limit, so it is not what the user or a delegating parent reads.
+  step "the limit's message is not the gateway's raw error", context do
+    World.await_runs(context, @thread, ["failed"])
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit", "message" => message}} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    refute message =~ "API Error"
+    context
+  end
+
   step "it resumes on its own then if resuming after usage limits is on", context do
     # The recovery reads the thread's row, with the stop dated to when the turn ended.
     row = context.limited_row

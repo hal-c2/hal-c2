@@ -3699,9 +3699,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   # What Claude said about the limit that stopped the turn: its result, or the answer
-  # it could not give.
+  # it could not give. An "API Error: …" result is the wire error (a gateway's JSON
+  # body), not Claude's words, so it is not shown as the limit.
   defp limit_text(result, turn) do
     case String.trim(if(is_binary(result["result"]), do: result["result"], else: "")) do
+      "API Error:" <> _ -> turn[:limit_text]
       "" -> turn[:limit_text]
       text -> String.slice(text, 0, 500)
     end

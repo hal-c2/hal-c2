@@ -1542,6 +1542,7 @@ Feature: Claude
   Scenario Outline: A gateway's wrapped rate limit is a usage limit that resets when it says
     When a Claude turn ends at 13:00 with a 503 rate_limit_error saying "(reset after <cooldown>)"
     Then the thread is marked as limited with a reset time of <reset>
+    And the limit's message is not the gateway's raw error
     And it resumes on its own then if resuming after usage limits is on
 
     Examples:
@@ -1556,6 +1557,7 @@ Feature: Claude
   Scenario Outline: A gateway's direct 429 is a usage limit that resets when it says
     When a Claude turn ends at 13:00 with a direct 429 API error saying "<text>"
     Then the thread is marked as limited <reset>
+    And the limit's message is not the gateway's raw error
 
     Examples:
       | text                                                      | reset                      |
