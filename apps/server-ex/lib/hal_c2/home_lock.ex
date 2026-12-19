@@ -40,7 +40,7 @@ defmodule HalC2.HomeLock do
         :ok
 
       :held when wait ->
-        Logger.info("another MC is running on #{Path.dirname(path)}; waiting for it to stop")
+        waiting(path)
         wait_for(path)
 
       :held ->
@@ -90,6 +90,43 @@ defmodule HalC2.HomeLock do
       {:error, :held} -> {:error, :home_held}
     end
   end
+
+  # Says in the log and to the unit's `systemctl status` which process holds the home,
+  # so a start that waits on it names what it waits for.
+  defp waiting(path) do
+    dir = Path.dirname(path)
+
+    holder =
+      case holder(path) do
+        nil -> "another MC"
+        pid -> "another MC (process #{pid})"
+      end
+
+    Logger.info("#{holder} is running on #{dir}; waiting for it to stop")
+    HalC2.Service.Notify.status("Waiting for #{holder} on #{dir} to stop")
+  end
+
+  @doc """
+  The OS process holding the lock at `path`, read from `/proc/locks`; nil where there
+  is none, or no `/proc` (macOS). Only the inode is compared: btrfs gives `stat` a
+  device of the subvolume's own that `/proc/locks` does not show.
+  """
+  def holder(path \\ path()) do
+    with {:ok, %{inode: inode}} <- File.stat(path),
+         {:ok, locks} <- File.read("/proc/locks") do
+      Enum.find_value(String.split(locks, "\n"), &lock_pid(String.split(&1), ":#{inode}"))
+    else
+      _ -> nil
+    end
+  end
+
+  # `1: POSIX ADVISORY WRITE <pid> <major>:<minor>:<inode> <start> <end>`; a waiter's
+  # line has a `->` before POSIX, and is not the holder.
+  defp lock_pid([_, "POSIX", _, _, pid, file | _], inode) do
+    if String.ends_with?(file, inode), do: String.to_integer(pid)
+  end
+
+  defp lock_pid(_fields, _inode), do: nil
 
   defp wait_for(path) do
     Process.sleep(@retry_ms)

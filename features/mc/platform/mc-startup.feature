@@ -470,6 +470,23 @@ Feature: Starting the MC
     When the service manager stops the wrapper while the MC starts
     Then the wrapper tells the MC again until it stops
 
+  # hal-c2#2826: the service manager's stop timeout killed only the wrapper, and the next
+  # MC waited minutes for the old one, still stopping, to let go of the home.
+  @mc
+  Scenario: An MC that does not stop in time is killed, not left holding its home
+    Given the MC under the service wrapper does not stop when told
+    When the service manager stops the wrapper and waits for it
+    Then the wrapper kills the MC once its stop deadline passes
+    And the service manager's own stop timeout is longer than that deadline
+
+  # hal-c2#2826: systemd called the next MC running while it still waited for the home.
+  @mc
+  Scenario: The background service is up only once its MC holds the home and listens
+    Given an MC holds its HAL-C2 home
+    When the background service starts an MC on that home under a unit that waits for it
+    Then the unit is told the MC waits for the MC holding the home, naming its process
+    And the unit is told the MC is up only once it holds the home and listens
+
   # Two MCs on one home share its database and its cluster name: a member's connection
   # flips between them and each undoes the other's work. The desktop app can start its
   # MC at login before the background service's MC has said where it listens.

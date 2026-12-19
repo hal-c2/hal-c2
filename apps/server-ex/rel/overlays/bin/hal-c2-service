@@ -73,12 +73,23 @@ repeater=
 # The BEAM drops a TERM that comes before it can handle one, early in its boot, so a stop
 # tells the MC again each second until it has exited, from beside this script, whatever
 # this script is doing meanwhile. It ignores the stop itself, which may reach it too.
+# An MC still there after the deadline is killed: one that hangs on its way down (an MC
+# from before its own deadlines, rel/env.sh.eex) must not keep its home from the next
+# MC. The service manager kills only this script (KillMode=process), and only after
+# longer than this (TimeoutStopSec, ExitTimeOut: `HalC2.Service`), so this is what ends
+# the MC, and the manager starts the next one once it is gone.
+deadline="${HAL_C2_STOP_DEADLINE:-135}"
 stop() {
   stopping=1
   [ -n "$child" ] && [ -z "$repeater" ] || return 0
   (
     trap '' TERM INT
-    while kill -TERM "$child" 2>/dev/null; do sleep 1; done
+    waited=0
+    while kill -TERM "$child" 2>/dev/null; do
+      [ "$waited" -ge "$deadline" ] && kill -KILL "$child" && break
+      sleep 1
+      waited=$((waited + 1))
+    done
   ) >/dev/null 2>&1 &
   repeater=$!
 }

@@ -391,8 +391,11 @@ defmodule HalC2.Steps.Platform.EventStore do
   def hold_slow_write(test, :append_change, "slow-" <> _) do
     send(test, {:appending, self()})
 
+    # Held until the step lets it go; the bound only ends a case that died holding it.
     receive do
       :go -> :ok
+    after
+      30_000 -> :ok
     end
   end
 
@@ -1542,7 +1545,11 @@ defmodule HalC2.Steps.Platform.EventStore do
 
   step "the service is stopped for the repair and started again afterwards, even when the repair fails",
        context do
-    paused = ["systemctl --user stop hal-c2.service", "systemctl --user start hal-c2.service"]
+    paused = [
+      "systemctl --user stop hal-c2.service",
+      "systemctl --user start --no-block hal-c2.service"
+    ]
+
     assert {:ok, text} = context.doctor
     assert text =~ "Compacted the log"
     assert Storage.service_calls(context.service_tools) == paused

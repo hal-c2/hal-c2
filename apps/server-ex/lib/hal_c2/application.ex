@@ -201,6 +201,8 @@ defmodule HalC2.Application do
       HalC2.Web,
       # server-runtime.json, once the listener is bound; removed first on the way down.
       HalC2.RuntimeRecord,
+      # The unit that runs the MC calls it up only now (`HalC2.Service.Notify`).
+      Supervisor.child_spec({Task, &HalC2.Service.Notify.ready/0}, id: :service_ready),
       # Threads an older MC left a long snapshot of are migrated, once clients can connect.
       Supervisor.child_spec({Task, &HalC2.Streams.Migrations.migrate_all/0},
         id: :stream_migrations
@@ -226,6 +228,7 @@ defmodule HalC2.Application do
   # its supervisor would only start it again; anything else stops at once
   # (`HalC2.Service.claim_launch/0`).
   defp lock_home do
+    :ok = HalC2.Service.Notify.claim()
     wait = HalC2.Service.claim_launch().managed
     HalC2.Paths.mkdir_private!(HalC2.Paths.data_dir())
 

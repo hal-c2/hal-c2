@@ -53,7 +53,7 @@ defmodule HalC2.ServiceTest do
              "loginctl enable-linger --no-ask-password " <> _,
              "systemctl --user daemon-reload",
              "systemctl --user enable hal-c2.service",
-             "systemctl --user restart hal-c2.service"
+             "systemctl --user restart --no-block hal-c2.service"
            ] = Storage.service_calls(log)
   end
 
@@ -91,6 +91,18 @@ defmodule HalC2.ServiceTest do
              ["user-manager-unavailable", "linger-disabled", "restart-pending"]
   end
 
+  # hal-c2#2826: systemd is told the MC is up only once it holds its home, so a service
+  # restarted while another MC holds it stays starting until that one lets go.
+  test "a service still starting is not reported stopped", %{log: log} do
+    {:ok, _} = Service.install()
+    Storage.service_state(log, "active", false)
+    Storage.service_state(log, "activating", true)
+    assert %{"current" => true, "problems" => []} = Service.status()
+
+    Storage.service_state(log, "activating", false)
+    assert "service-stopped" in Service.status()["problems"]
+  end
+
   test "restart starts the installed service again and clears restart-pending", %{log: log} do
     assert {:ok, false} = Service.restart()
 
@@ -100,7 +112,7 @@ defmodule HalC2.ServiceTest do
 
     File.rm!(log)
     assert {:ok, "Background service restarted."} = Service.command(["restart"])
-    assert "systemctl --user restart hal-c2.service" in Storage.service_calls(log)
+    assert "systemctl --user restart --no-block hal-c2.service" in Storage.service_calls(log)
     assert %{"current" => true, "problems" => []} = Service.status()
   end
 
