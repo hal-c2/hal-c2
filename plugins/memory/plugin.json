@@ -15,7 +15,7 @@
     },
     {
       "id": "turns:observe",
-      "reason": "To know which project a thread is in, and whether its conversation took in outside content (a web page, a search, the browser, another MCP server), whose writes then wait for your review. Only the names of the tools agents call are looked at; nothing of a turn is kept."
+      "reason": "To know which project a thread is in, and whether its conversation took in outside content (a web page, a search, the browser, another MCP server), whose writes then wait for your review, from the names of the tools agents call. With the Remember from turns flow on, a finished turn's answer is also read to find the notes it marks to remember. Only those notes, with secrets redacted, go on to the flow, which asks you before saving them unless you set it to apply on its own. The turn's own text is not kept."
     },
     {
       "id": "projects:read",
