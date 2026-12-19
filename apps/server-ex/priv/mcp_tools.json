@@ -3900,7 +3900,7 @@
   },
   {
     "name": "hal_c2_thread_wait",
-    "description": "Wait for a HAL-C2 thread run to reach a terminal durable state. Without runId, the latest run at call time is selected; an idle thread returns immediately. timeoutMs defaults to 10 minutes and is clamped to 1 ms..maxWaitMs from orchestrator_capabilities, which is 1 hour on Claude and Codex and 55 s on providers whose MCP client times out at 60 s; non-numeric values mean the default. Timeout does not interrupt work: timedOut=true, call again or use hal_c2_thread_read/list. Prefer ending your turn for delegate_task children, whose results arrive as messages. Waiting reports status only and does not acknowledge a delegated result.",
+    "description": "Wait for a HAL-C2 thread run to reach a terminal durable state. Without runId, the latest run at call time is selected; an idle thread returns immediately, and a thread whose turn ended while background work holds it Working (work marked with hal_c2_background_wait, or a subagent) waits for that work and the turn its end wakes. timeoutMs defaults to 10 minutes and is clamped to 1 ms..maxWaitMs from orchestrator_capabilities, which is 1 hour on Claude and Codex and 55 s on providers whose MCP client times out at 60 s; non-numeric values mean the default. Timeout does not interrupt work: timedOut=true, call again or use hal_c2_thread_read/list. Prefer ending your turn for delegate_task children, whose results arrive as messages. Waiting reports status only and does not acknowledge a delegated result.",
     "inputSchema": {
       "type": "object",
       "properties": {
