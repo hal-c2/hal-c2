@@ -2329,6 +2329,17 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert %{^repo_key => %{every_ms: 120_000}} = GitHubPoll.armed_watch_info()
   end
 
+  # A leader reads pull request heads for a peer whose nodes hear `pushed`, though
+  # none of its own do.
+  test "armed_watch_info/0 tells a peer whether some local node hears pushes" do
+    repo_key = "github.com/#{@repo}"
+    _opened = flow(%{"events" => ["opened"]})
+    assert %{^repo_key => %{hears_pushed: false}} = GitHubPoll.armed_watch_info()
+
+    _pushed = flow(%{"events" => ["pushed"]})
+    assert %{^repo_key => %{hears_pushed: true}} = GitHubPoll.armed_watch_info()
+  end
+
   test "deliver_peer_events/2 returns an error instead of :ok when wake/0 fails for a flow watching the repo" do
     repo_key = "github.com/#{@repo}"
     healthy = flow(%{})
