@@ -22,9 +22,45 @@ defmodule HalC2.Git do
 
   @type result :: %{status: integer | term, out: binary, err: binary, truncated: boolean}
 
+  # What git reads to find a repository, its work tree and its objects (`git rev-parse
+  # --local-env-vars`, less the `GIT_CONFIG*` settings, plus `GIT_NAMESPACE`). An MC
+  # started from a git hook, or under a shell that exports them, would otherwise point
+  # every project's git at that one repository.
+  @repository_vars ~w(GIT_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_INDEX_FILE
+                      GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
+                      GIT_NAMESPACE GIT_PREFIX GIT_GRAFT_FILE GIT_SHALLOW_FILE
+                      GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE)
+
+  @doc """
+  The repository-location variables the MC's own environment sets, less those a call
+  names in its `env` (`[{name, value}]`): the ones every git the MC runs must not see.
+  """
+  @spec inherited_overrides([{String.t(), String.t()}]) :: [String.t()]
+  def inherited_overrides(env \\ []) do
+    given = MapSet.new(env, fn {name, _} -> to_string(name) end)
+    for name <- @repository_vars, System.get_env(name) != nil, name not in given, do: name
+  end
+
+  @doc """
+  An `env -u ...` command prefix (or `[]`) for a git the MC starts without `run/3`:
+  put it in front of `git`, as `run/3` does.
+  """
+  @spec env_prefix() :: [String.t()]
+  def env_prefix do
+    case env_prefix_args() do
+      [] -> []
+      args -> ["env" | args]
+    end
+  end
+
+  @doc "`env_prefix/0` without the `env` itself, for `System.cmd(\"env\", ...)`."
+  @spec env_prefix_args() :: [String.t()]
+  def env_prefix_args, do: Enum.flat_map(inherited_overrides(), &["-u", &1])
+
   @doc """
   Runs `git args` in `cwd`. Options: `:env` (`[{name, value}]`), `:unset` (names of
-  variables of the MC's environment git does not see), `:input` (stdin: a binary, or
+  variables of the MC's environment git does not see, beside the repository-location
+  ones the MC inherited, which every run drops unless `:env` names them), `:input` (stdin: a binary, or
   an enumerable of binaries streamed to it),
   `:max_bytes` (default 50 MB; bounds stdout, setting `truncated` past it, while
   stderr keeps its own rolling tail of `:max_bytes` without counting against stdout),
@@ -53,7 +89,7 @@ defmodule HalC2.Git do
     # A checkout's own `core.fsmonitor` names a program `git status` would run:
     # repository configuration never picks a program for the MC to execute.
     # `env -u` execs git in its place, so a pid or group taken for git stays git's.
-    unset_names = opts[:unset] || []
+    unset_names = Enum.uniq((opts[:unset] || []) ++ inherited_overrides(opts[:env] || []))
     unset = Enum.flat_map(unset_names, &["-u", &1])
 
     # A port leaves out a variable whose value is empty, so `env` sets those: git

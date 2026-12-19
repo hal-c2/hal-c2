@@ -5,6 +5,47 @@ defmodule HalC2.GitTest do
 
   @moduletag :tmp_dir
 
+  describe "repository variables the MC inherited" do
+    setup %{tmp_dir: dir} do
+      other = Path.join(dir, "other")
+      mine = Path.join(dir, "mine")
+      for repo <- [other, mine], do: {_, 0} = System.cmd("git", ["init", "-q", repo])
+
+      previous = for n <- ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE), do: {n, System.get_env(n)}
+      System.put_env("GIT_DIR", Path.join(other, ".git"))
+      System.put_env("GIT_WORK_TREE", other)
+      System.put_env("GIT_INDEX_FILE", Path.join(other, "idx"))
+
+      on_exit(fn ->
+        for {n, v} <- previous, do: if(v, do: System.put_env(n, v), else: System.delete_env(n))
+      end)
+
+      %{other: other, mine: mine}
+    end
+
+    test "git runs in the checkout it is given", %{mine: mine} do
+      assert {:ok, %{status: 0, out: out}} = HalC2.Git.run(mine, ~w(rev-parse --absolute-git-dir))
+      assert Path.basename(Path.dirname(String.trim(out))) == "mine"
+      # Subsets: the runner may itself have inherited another repository variable.
+      set = ~w(GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE)
+      assert set -- HalC2.Git.inherited_overrides() == []
+      assert ["env" | unset] = HalC2.Git.env_prefix()
+      assert set -- for(["-u", n] <- Enum.chunk_every(unset, 2), do: n) == []
+    end
+
+    test "a variable the call names is kept", %{other: other, mine: mine} do
+      git_dir = Path.join(other, ".git")
+
+      assert {:ok, %{status: 0, out: out}} =
+               HalC2.Git.run(mine, ~w(rev-parse --absolute-git-dir), env: [{"GIT_DIR", git_dir}])
+
+      assert String.trim(out) == git_dir
+      overrides = HalC2.Git.inherited_overrides(GIT_DIR: git_dir)
+      refute "GIT_DIR" in overrides
+      assert ~w(GIT_WORK_TREE GIT_INDEX_FILE) -- overrides == []
+    end
+  end
+
   test "stderr past max_bytes keeps its tail, where a push's refusal is", %{tmp_dir: dir} do
     # A chatty git: 300 KB of progress on stderr, then the line callers act on.
     git = Path.join(dir, "git")

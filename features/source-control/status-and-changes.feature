@@ -830,7 +830,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #35119: when the MC ran inside a git hook or environment with GIT_DIR or
   # GIT_WORK_TREE set, child git commands read that repository instead of the project's checkout.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Git commands ignore inherited GIT_DIR and GIT_WORK_TREE from the MC's environment
     Given the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository
     When the MC runs git commands for a project checkout
