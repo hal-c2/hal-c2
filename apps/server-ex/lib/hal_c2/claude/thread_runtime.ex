@@ -695,7 +695,8 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     # The compaction Claude is at gives way to the user's steer, and ends stopped
-    # whenever Claude reports it, also after the part the steer cut short.
+    # whenever Claude reports it, also after the part the steer cut short. One that
+    # waits for the next tool boundary cuts it once Claude takes it in (`command_lifecycle`).
     state =
       if urgent and state.turn[:compacting],
         do: put_in(state.turn[:compaction_cut], true),
@@ -2722,6 +2723,16 @@ defmodule HalC2.Claude.ThreadRuntime do
       _ ->
         state
     end
+  end
+
+  # Claude took in a steer that waited for its next tool boundary: the compaction it is
+  # at gives way to it, as to the user's (#2966).
+  defp claude_message(
+         %{"type" => "command_lifecycle", "command_uuid" => uuid, "state" => "started"},
+         %{turn: %{compacting: native, prompt: %{steers: steers}}} = state
+       )
+       when is_binary(native) do
+    if uuid in steers, do: put_in(state.turn[:compaction_cut], true), else: state
   end
 
   defp claude_message(%{"type" => "command_lifecycle"}, state), do: state
