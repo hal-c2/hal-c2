@@ -421,7 +421,10 @@ defmodule HalC2.Git do
   # `{:exit, reason}` here instead of taking the caller with it. A caller that did
   # not trap exits itself still stops on another process's exit signal (its
   # supervisor's `:shutdown`, a linked owner's crash) as it would have, taking the
-  # task with it, rather than carrying on once the task is done.
+  # task with it, rather than carrying on once the task is done. It stops by
+  # `exit/1`, so the `after` cleanups up its stack run, and marks itself stopped, so a
+  # catch-all up there that would take the exit for git's failure ends it instead
+  # (`exit_if_stopped/0`).
   @doc """
   Runs `fun` in a task given `ms` to finish (`nil` runs it in place):
   `{:ok, result}`, `{:exit, reason}` or `:timeout`.
@@ -447,12 +450,29 @@ defmodule HalC2.Git do
       # that did not trap exits stops on it as it would have.
       unless trap do
         receive do
-          {:EXIT, from, reason} when from != task.pid and reason != :normal -> exit(reason)
+          {:EXIT, from, reason} when from != task.pid and reason != :normal -> stopped(reason)
         after
           0 -> :ok
         end
       end
     end
+  end
+
+  @doc """
+  Ends the calling process if it was stopped while `within/2` waited, with the reason
+  it was stopped for; `:ok` otherwise. A catch-all around git that goes on with work
+  calls it first: what it caught may be that stop, which is not git's failure.
+  """
+  def exit_if_stopped do
+    case Process.get({__MODULE__, :stopped}) do
+      nil -> :ok
+      {:stopped, reason} -> exit(reason)
+    end
+  end
+
+  defp stopped(reason) do
+    Process.put({__MODULE__, :stopped}, {:stopped, reason})
+    exit(reason)
   end
 
   defp await(%Task{ref: ref, pid: pid} = task, ms, trap) do
@@ -466,7 +486,7 @@ defmodule HalC2.Git do
 
       {:EXIT, from, reason} when from != pid and not trap and reason != :normal ->
         Task.shutdown(task, :brutal_kill)
-        exit(reason)
+        stopped(reason)
     after
       ms ->
         case Task.shutdown(task, :brutal_kill) do

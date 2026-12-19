@@ -555,7 +555,12 @@ defmodule HalC2.ScheduledTasks do
     end
   end
 
-  @doc "A webhook task's URL path, `/hooks/scheduled-tasks/<id>/<token>`."
+  @doc """
+  A webhook task's URL path, `/hooks/scheduled-tasks/<id>/<token>`, and with it the
+  full `url` when this MC says where senders reach it (`webhookBaseUrl`). A client
+  knows only the address of the MC it connected to, and this call reaches the MC the
+  task lives on, so a task on another machine of the cluster shows its full URL too.
+  """
   def webhook_url(%{"id" => id}), do: with_webhook(id, fn -> url_answer(id) end)
 
   @doc """
@@ -603,8 +608,31 @@ defmodule HalC2.ScheduledTasks do
 
   defp url_answer(id) do
     case webhook_secrets(id) do
-      %{"token" => token} -> {:ok, %{"path" => "/hooks/scheduled-tasks/#{id}/#{token}"}}
+      %{"token" => token} -> {:ok, with_url("/hooks/scheduled-tasks/#{id}/#{token}")}
       _ -> error("Schedule task not found.", id)
+    end
+  end
+
+  defp with_url(path) do
+    case webhook_base_url() do
+      nil -> %{"path" => path}
+      base -> %{"path" => path, "url" => base <> path}
+    end
+  end
+
+  # Where senders reach this MC's webhooks (`webhookBaseUrl`, such as a reverse proxy's
+  # `https://hooks.example.com/hal`), without a trailing slash; nil when unset or not an
+  # http or https address with a host and no credentials, query or fragment.
+  defp webhook_base_url do
+    with base when is_binary(base) <- HalC2.Settings.settings()["webhookBaseUrl"],
+         base = base |> String.trim() |> String.trim_trailing("/"),
+         {:ok,
+          %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil}}
+         when scheme in ["http", "https"] and is_binary(host) and host != "" and
+                (is_nil(port) or port in 1..65_535) <- URI.new(base) do
+      base
+    else
+      _ -> nil
     end
   end
 
@@ -1631,10 +1659,20 @@ defmodule HalC2.ScheduledTasks do
 
   # A webhook run fills its prompt in from its request here, in the run, so a
   # request turned away never pays for it; a prompt over its size fails the run.
-  defp fire_run(task, %{prompt: {template, request}}, fire_key, thread_id) do
+  defp fire_run(task, %{prompt: {template, request}} = extras, fire_key, thread_id) do
     case Webhook.render(template, request) do
-      {:ok, prompt} -> fire(Map.put(task, "webhookPrompt", prompt), fire_key, thread_id)
-      {:error, _message} = failed -> failed
+      {:ok, prompt} ->
+        task =
+          task
+          |> Map.put("webhookPrompt", prompt)
+          |> then(
+            &if(is_binary(extras[:key]), do: Map.put(&1, "webhookKey", extras[:key]), else: &1)
+          )
+
+        fire(task, fire_key, thread_id)
+
+      {:error, _message} = failed ->
+        failed
     end
   end
 

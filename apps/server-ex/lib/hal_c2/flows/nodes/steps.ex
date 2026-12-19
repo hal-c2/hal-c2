@@ -539,14 +539,24 @@ defmodule HalC2.Flows.Nodes.AgentRun do
 
   defp quoted(fields), do: Enum.map_join(fields, ", ", &~s("#{&1}"))
 
-  # Exits with `parent`, the run's process, if it was stopped already: the cancel's exit
+  # Ends with `parent`, the run's process, if it was stopped already: the cancel's exit
   # waits in the mailbox until something reads it, and nothing else does between turns.
   defp going_on(parent) do
     receive do
-      {:EXIT, ^parent, reason} -> exit(reason)
+      {:EXIT, ^parent, reason} -> stopped(reason)
     after
       0 -> :ok
     end
+  end
+
+  # Ends this process with `reason`, the stop of the run's process it waits for. By the
+  # signal, not `exit/1`: a catch-all up its stack (`Run.safely/1`, a for each's item)
+  # would take an exit for the node's failure and go on after its run stopped, and no
+  # catch takes a signal. The process ends as `Process.exit/2` returns, so no `after` up
+  # its stack runs either: what must be cleaned up is, first.
+  defp stopped(reason) do
+    Process.flag(:trap_exit, false)
+    Process.exit(self(), reason)
   end
 
   @doc """
@@ -682,7 +692,8 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   # the waiting process moves to the module's newest code. The wait as a whole ends from
   # outside: `start/4` gives up at `@cap`, and a cancel stops `parent`, the run's
   # process, whose exit this one traps: it takes its turn out of the queue or stops it
-  # by run id, and exits with it. A nil `parent` waits on the turn alone.
+  # by run id, and ends with it, past any catch around the wait (`stopped/1`). A nil
+  # `parent` waits on the turn alone.
   def await(thread_id, message_id, recheck, parent) do
     state = HalC2.Streams.state(thread_id)
 
@@ -697,7 +708,7 @@ defmodule HalC2.Flows.Nodes.AgentRun do
         receive do
           {:EXIT, ^parent, reason} ->
             stop_turn(thread_id, message_id)
-            exit(reason)
+            stopped(reason)
 
           {:hal_c2_stream, ^thread_id, _} ->
             __MODULE__.await(thread_id, message_id, recheck, parent)

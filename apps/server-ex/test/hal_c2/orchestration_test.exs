@@ -218,6 +218,116 @@ defmodule HalC2.OrchestrationTest do
     end
   end
 
+  # main-check #2579: the process starting a turn was stopped (its effect worker shut
+  # down) while git ran, took the stop for the turn's failure, and recorded it, which
+  # opened the thread's stream after its MC was gone. It ends instead, its run as it was.
+  test "a turn start stopped while git runs ends without failing its run" do
+    Application.put_env(:hal_c2, :prepare_hook, {__MODULE__, :wait_in_git, [self()]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :prepare_hook) end)
+    spawn(fn -> launch("hello") end)
+
+    assert_receive {:preparing, starter, thread_id}, 10_000
+    ref = Process.monitor(starter)
+    Process.exit(starter, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^starter, :shutdown}, 10_000
+    assert [%{"status" => status}] = runs(current(thread_id))
+    refute status == "failed"
+  end
+
+  # The same stop on the start's last try, which would otherwise hand its end to the
+  # turn watch to record once the store takes it (`start_or_hand_over/3`).
+  test "a turn start stopped while git runs on its last try leaves its end unrecorded" do
+    start_supervised!(HalC2.Orchestration.TurnWatch)
+    Application.put_env(:hal_c2, :effect_retry_ms, 0)
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :locked_until_last_try, []})
+    Application.put_env(:hal_c2, :prepare_hook, {__MODULE__, :wait_in_git, [self()]})
+
+    on_exit(fn ->
+      for key <- [:effect_retry_ms, :effects_hook, :prepare_hook],
+          do: Application.delete_env(:hal_c2, key)
+    end)
+
+    spawn(fn -> launch("hello") end)
+
+    assert_receive {:preparing, starter, thread_id}, 10_000
+    {:dictionary, dictionary} = Process.info(starter, :dictionary)
+    assert {:start_tries, 5} in dictionary
+    ref = Process.monitor(starter)
+    Process.exit(starter, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^starter, :shutdown}, 10_000
+    [%{"id" => run_id, "status" => status}] = runs(current(thread_id))
+    # An end handed over is pending here until it records, then the run reads failed.
+    refute Map.has_key?(:sys.get_state(HalC2.Orchestration.TurnWatch).pending, run_id)
+    refute status == "failed"
+  end
+
+  # A restart's continuation of a page's agent stopped the same way, on its last try,
+  # does not tell the page its continuation cannot happen (`PageAgent.report/1`).
+  test "a continuation stopped while git runs on its last try does not report its page" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+    Application.put_env(:hal_c2, :prepare_hook, {__MODULE__, :wait_in_git, [self()]})
+    on_exit(fn -> Application.delete_env(:hal_c2, :prepare_hook) end)
+
+    command = %{
+      "type" => "message.dispatch",
+      "threadId" => thread_id,
+      "messageId" => "m-continue",
+      "text" => "go on",
+      "attachments" => [],
+      "dispatchMode" => %{"type" => "queue_after_active"}
+    }
+
+    effect = %{
+      "type" => "provider-runtime.continue",
+      "threadId" => thread_id,
+      "args" => %{"command" => command}
+    }
+
+    continuer =
+      spawn(fn ->
+        receive do: (:go -> Orchestration.execute_effect(effect, nil, false))
+      end)
+
+    report = {HalC2.Space.PageAgent, :report, 1}
+    Code.ensure_loaded!(HalC2.Space.PageAgent)
+    1 = :erlang.trace_pattern(report, true, [:local])
+    on_exit(fn -> :erlang.trace_pattern(report, false, [:local]) end)
+    :erlang.trace(continuer, true, [:call])
+    ref = Process.monitor(continuer)
+    send(continuer, :go)
+
+    assert_receive {:preparing, ^continuer, ^thread_id}, 10_000
+    Process.exit(continuer, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^continuer, :shutdown}, 10_000
+    refute_received {:trace, ^continuer, :call, {HalC2.Space.PageAgent, :report, _}}
+  end
+
+  @doc false
+  # The effects hook for a store that is locked on every try of a turn start but its
+  # last (`HalC2.Orchestration.Effects` tries five times), counted in the starter.
+  def locked_until_last_try(:execute, %{"type" => "provider-turn.start"}) do
+    tries = Process.get(:start_tries, 0) + 1
+    Process.put(:start_tries, tries)
+    if tries < 5, do: raise("database is locked")
+  end
+
+  def locked_until_last_try(_stage, _record), do: :ok
+
+  @doc false
+  # The turn's preparation, waiting in a git call until it is stopped.
+  def wait_in_git(test, thread_id) do
+    starter = self()
+
+    HalC2.Git.within(:infinity, fn ->
+      send(test, {:preparing, starter, thread_id})
+      Process.sleep(:infinity)
+    end)
+  end
+
   # An archive's release_session/2 and IdleSessions' can both find the thread idle
   # before a message starts its turn, and each release the session under the start:
   # the start goes to a new session after each, and the turn runs.

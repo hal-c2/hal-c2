@@ -182,20 +182,22 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   defp egress(%{socket: socket}), do: ["--ro-bind", Path.dirname(socket), @egress]
 
   # The bridges start before the agent, which may connect at once: the script waits,
-  # briefly, until both listen.
+  # briefly, until both listen. First it checks the agent can start in here, as the nice
+  # prelude outside checks only bubblewrap (`HalC2.Subprocess.Priority.start_check/0`).
   defp bridge(spec, socat) do
     proxy = proxy_port(spec)
     mc = spec.mc_port
 
-    """
-    #{socat} -d0 TCP-LISTEN:#{proxy},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:#{@egress}/s &
-    #{socat} -d0 TCP-LISTEN:#{mc},bind=127.0.0.1,fork,reuseaddr PROXY:127.0.0.1:127.0.0.1:#{mc},proxyport=#{proxy} &
-    i=0
-    until { grep -q ':#{hex(proxy)} ' /proc/net/tcp && grep -q ':#{hex(mc)} ' /proc/net/tcp; } || [ $i -ge 300 ]; do
-      i=$((i + 1)); sleep 0.01
-    done
-    exec "$@"
-    """
+    HalC2.Subprocess.Priority.start_check() <>
+      """
+      #{socat} -d0 TCP-LISTEN:#{proxy},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:#{@egress}/s &
+      #{socat} -d0 TCP-LISTEN:#{mc},bind=127.0.0.1,fork,reuseaddr PROXY:127.0.0.1:127.0.0.1:#{mc},proxyport=#{proxy} &
+      i=0
+      until { grep -q ':#{hex(proxy)} ' /proc/net/tcp && grep -q ':#{hex(mc)} ' /proc/net/tcp; } || [ $i -ge 300 ]; do
+        i=$((i + 1)); sleep 0.01
+      done
+      exec "$@"
+      """
   end
 
   defp hex(port), do: port |> Integer.to_string(16) |> String.pad_leading(4, "0")

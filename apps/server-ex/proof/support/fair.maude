@@ -55,13 +55,18 @@ mod FAIR is
   eq left(L, T, nil) = nil .
   eq left(L, T, L' QL) = if L == L' or not enabled(T, L') then left(L, T, QL) else L' QL fi .
 
+  --- Memoized for the fair model, which asks again of a state on each path through it.
   op enabled : Term Qid -> Bool [memo] .
-  eq enabled(T, L) = metaXapply(model, T, L, none, 0, unbounded, 0) :: Result4Tuple .
+  eq enabled(T, L) = can(T, L) .
+  op can : Term Qid -> Bool .
+  eq can(T, L) = metaXapply(model, T, L, none, 0, unbounded, 0) :: Result4Tuple .
 
-  --- No rule but those left out can happen: HalC2.Proof.refute_deadlock/4.
+  --- No rule but those left out can happen: HalC2.Proof.refute_deadlock/4. A search asks
+  --- once per state, so `can`, not the memo; and it stops at the first rule that can
+  --- happen, as `and` would not (Maude reduces both its arguments).
   op stuck : Term QidSet -> Bool .
   eq stuck(T, none) = true .
-  eq stuck(T, L ; LS) = not enabled(T, L) and stuck(T, LS) .
+  eq stuck(T, L ; LS) = if can(T, L) then false else stuck(T, LS) fi .
 
   op round : -> Prop [ctor] .
   eq fair(nil, QL, T) |= round = true .

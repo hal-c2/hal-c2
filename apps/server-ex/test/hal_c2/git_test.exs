@@ -498,6 +498,95 @@ defmodule HalC2.GitTest do
     refute_received :went_on
   end
 
+  # main-check #2579: an effect process whose Effects worker shut down while it waited
+  # on git caught the stop as git's failure, went on, and opened a stream after its MC
+  # was gone. A stopped caller unwinds, so the cleanups around the call run (a review's
+  # fetch removes its repository), and a catch-all that checks ends it.
+  test "a stopped caller runs its cleanups, and a catch-all's check ends it" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        try do
+          HalC2.Git.within(:infinity, fn ->
+            send(test, {:waiting, self()})
+            Process.sleep(:infinity)
+          end)
+        catch
+          kind, reason ->
+            HalC2.Git.exit_if_stopped()
+            send(test, {:caught, kind, reason})
+        after
+          send(test, :cleaned)
+        end
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:waiting, task}, 5_000
+    task_ref = Process.monitor(task)
+    Process.exit(caller, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    assert_receive {:DOWN, ^task_ref, :process, ^task, _}, 5_000
+    assert_received :cleaned
+    refute_received {:caught, _, _}
+    refute_received :went_on
+  end
+
+  test "a catch-all's check ends a caller stopped after the task's result" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        caller = self()
+
+        try do
+          HalC2.Git.within(:infinity, fn ->
+            task = self()
+
+            spawn(fn ->
+              :erlang.suspend_process(caller)
+              send(task, :suspended)
+              await_message(caller, &match?({ref, :done} when is_reference(ref), &1))
+              Process.exit(caller, :shutdown)
+              :erlang.resume_process(caller)
+            end)
+
+            receive do: (:suspended -> :done)
+          end)
+        catch
+          kind, reason ->
+            HalC2.Git.exit_if_stopped()
+            send(test, {:caught, kind, reason})
+        after
+          send(test, :cleaned)
+        end
+
+        send(test, :went_on)
+      end)
+
+    assert_receive {:DOWN, ^ref, :process, ^caller, :shutdown}, 5_000
+    assert_received :cleaned
+    refute_received {:caught, _, _}
+    refute_received :went_on
+  end
+
+  # A git that ends, even by a shutdown of its own, is not a stop of the caller: the
+  # catch-all around it goes on.
+  test "a catch-all's check lets a caller whose git failed go on" do
+    test = self()
+
+    {caller, ref} =
+      spawn_monitor(fn ->
+        assert {:exit, :shutdown} = HalC2.Git.within(:infinity, fn -> exit(:shutdown) end)
+        send(test, {:checked, HalC2.Git.exit_if_stopped()})
+      end)
+
+    assert_receive {:checked, :ok}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
+  end
+
   defp await_message(pid, match) do
     {:messages, messages} = Process.info(pid, :messages)
 

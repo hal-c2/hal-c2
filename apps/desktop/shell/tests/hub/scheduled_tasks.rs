@@ -649,7 +649,9 @@ enum HookStep {
     Rotate(bool),
     Listed,
     Close,
-    Answer(usize, bool),
+    /// A reply to the call at that index: answered or refused, and whether
+    /// the MC advertises an address (an answer with `url`) or only a path.
+    Answer(usize, bool, bool),
 }
 
 fn hook_step() -> impl Strategy<Value = HookStep> {
@@ -658,7 +660,8 @@ fn hook_step() -> impl Strategy<Value = HookStep> {
         any::<bool>().prop_map(HookStep::Rotate),
         Just(HookStep::Listed),
         Just(HookStep::Close),
-        (0usize..40, any::<bool>()).prop_map(|(i, ok)| HookStep::Answer(i, ok)),
+        (0usize..40, any::<bool>(), any::<bool>())
+            .prop_map(|(i, ok, hooked)| HookStep::Answer(i, ok, hooked)),
     ]
 }
 
@@ -690,19 +693,27 @@ proptest! {
                 }
                 HookStep::Listed => listed(&hub, &[hook_task(), task("a", true)]),
                 HookStep::Close => hub.dispatch("scheduledTasks.close", json!({})),
-                HookStep::Answer(i, ok) => {
+                HookStep::Answer(i, ok, advertised) => {
                     let calls = hub.mc.calls.borrow().len();
                     let i = i % calls.max(1);
                     if calls > 0 && hub.mc.is_pending(i) {
                         let method = hub.mc.calls.borrow()[i].1.clone();
                         let path = format!("/hooks/scheduled-tasks/hook/t{i}");
+                        // What the editor shows for this answer: the advertised
+                        // URL when the reply carries one, else the path.
+                        let shown = if advertised {
+                            format!("https://hooks.example.com{path}")
+                        } else {
+                            path.clone()
+                        };
                         let result = match (ok, method == WEBHOOK_URL || method == ROTATE) {
                             (false, _) => Err(failure("no")),
+                            (true, true) if advertised => Ok(json!({"path": path, "url": shown})),
                             (true, true) => Ok(json!({"path": path})),
                             (true, false) => Ok(json!({})),
                         };
                         if let Some(entry) = asked.iter_mut().find(|(at, _, _)| *at == i) {
-                            entry.2 = ok.then_some(path);
+                            entry.2 = ok.then_some(shown);
                         }
                         hub.mc.reply(&hub.engine, i, result);
                     }

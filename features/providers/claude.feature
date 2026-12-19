@@ -1401,7 +1401,8 @@ Feature: Claude
 
   # A claude script whose `#!` interpreter is not installed cannot be started any more
   # than a missing claude, also when the MC runs claude through `env` to leave the
-  # Claude Code session it was itself started from (hal-c2/hal-c2#2794).
+  # Claude Code session it was itself started from (hal-c2/hal-c2#2794). In the agent
+  # sandbox too: settings/agent-sandbox.feature (hal-c2/hal-c2#2887).
   @mc
   Scenario Outline: A Claude binary whose interpreter is missing says where its path is set
     Given the claude command is a script whose interpreter is not installed
@@ -2958,7 +2959,7 @@ Feature: Claude
     And the same server's later requests in that session are not asked again
 
   # Upstream #33008: a Claude CLI that exited before its first message left the turn running.
-  @backlog @priority-high
+  @priority-high
   Scenario: A Claude CLI that exits before answering fails the turn
     Given the user sent a message to a Claude thread
     When the Claude CLI exits before it sends anything
@@ -3016,7 +3017,6 @@ Feature: Claude
     And a turn sent at "Max" is shown as running at "xhigh"
 
   # Upstream #26086: a Claude process killed mid-turn left only "Provider turn failed".
-  @backlog
   Scenario Outline: A Claude process that dies mid-turn says how it ended
     Given a Claude turn is running
     When the Claude process <ends>
@@ -3075,7 +3075,7 @@ Feature: Claude
     Then the output shown starts on a whole character
 
   # Upstream #34183: a tool call Claude cancelled because the user steered showed as failed.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude tool call cut short by a steer shows as stopped
     Given Claude is waiting in a long tool call
     When the user sends a message that steers the turn and Claude cancels the call
@@ -3413,7 +3413,7 @@ Feature: Claude
 
   # Upstream #29801: interrupting a Claude turn while a tool was running recorded the tool as
   # failed because Claude returned is_error with non_execution_kind "user-rejected".
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude tools interrupted by Stop are recorded as stopped rather than failed
     Given a Claude turn or workflow member is running a foreground tool
     When the user presses Stop and Claude returns an error tool result marked "user-rejected"

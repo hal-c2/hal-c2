@@ -252,7 +252,12 @@ defmodule HalC2.ProviderUsageLimitsTest do
              )
 
     for state <- [
-          %{turn: %{sandbox: true, ids: %{instance: "claudeAgent"}}, wake: nil, last_ids: nil},
+          %{
+            turn: %{sandbox: true, ids: %{instance: "claudeAgent"}},
+            interrupted: false,
+            wake: nil,
+            last_ids: nil
+          },
           %{turn: nil, wake: nil, last_ids: %{instance: "claudeAgent"}, launch: %{sandbox: true}}
         ] do
       assert {:noreply, _} =
@@ -476,7 +481,12 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert {:noreply, claude_state} =
              HalC2.Claude.ThreadRuntime.handle_info(
                claude_event.(0.5),
-               %{turn: %{ids: %{instance: "claude-work"}}, wake: nil, last_ids: nil}
+               %{
+                 turn: %{ids: %{instance: "claude-work"}},
+                 interrupted: false,
+                 wake: nil,
+                 last_ids: nil
+               }
              )
 
     {:ok, _} = HalC2.Settings.update(&Map.put(&1, "providerInstances", %{}))

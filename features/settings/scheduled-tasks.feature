@@ -36,6 +36,7 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (scheduledTasks subscription)
 #   apps/server-ex/test/mc_parity_test.exs (scheduledTasks.* aligned)
 #   packages/contracts/src/scheduledTask.ts (interval and fixed_time schedules, workspace strategies)
+#   packages/contracts/src/settings.ts (webhookBaseUrl: where senders reach this MC's webhooks)
 #   packages/contracts/src/rpc.ts (scheduledTasks.list, scheduledTasks.upsert, scheduledTasks.delete, scheduledTasks.setEnabled, scheduledTasks.runNow, scheduledTasks.subscribe, scheduledTasks.webhookUrl, scheduledTasks.rotateWebhookToken)
 #   apps/web/src/components/settings/ScheduledTasksSettings.tsx
 #   apps/web/src/components/settings/scheduledTasksSettings.logic.ts
@@ -373,6 +374,16 @@ Feature: Scheduled tasks
         | is busy                                                               | a run comes                          | reason                                                            |
         | ran on its schedule and its prompt still waits in its thread's queue | its next run on its schedule comes   | Skipped: its last prompt is still waiting in the thread's queue. |
         | runs on a webhook and is still running its last request              | another request reaches its webhook  | The task is still running its last request. Send it again later. |
+
+    # HAL-C2 #2865: the TUI followed the tasks of the machine it reached only, so an editor open on
+    # a task of another machine of the cluster listed a new run only once it was read again.
+    @tui
+    Scenario: An editor open on another machine's task lists a skipped run as it happens
+      Given the task "Check Sentry" on the machine "Laptop" ran on its schedule and its prompt still waits in its thread's queue
+      And the user edits the task "Check Sentry" on "Laptop"
+      When its next run on its schedule comes on "Laptop"
+      Then its recent runs list the skipped run first, saying "Skipped: its last prompt is still waiting in the thread's queue.", without the editor being reopened
+      And only the tasks of "Laptop" are followed, until the user leaves the page
 
     # #2142: a task whose flow cannot start stays on and its task view carries
     # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
@@ -1185,6 +1196,33 @@ Feature: Scheduled tasks
       And the user opens the task for editing
       When the user rotates the task's URL and confirms
       Then the editor shows the task's new webhook URL
+
+    # HAL-C2 #2872: a client knows only the address of the MC it reached. The MC a task lives
+    # on says where senders reach its webhooks (its webhookBaseUrl setting, "Webhook
+    # address"), and the URL it gives carries that address, so every machine shows it whole.
+    @mc
+    Scenario: A webhook task's URL is at the address its machine advertises
+      Given a task whose trigger is a webhook
+      And the machine's webhook address is "https://hooks.example.com/hal"
+      When a client reads the task's URL
+      Then the URL is the task's path at "https://hooks.example.com/hal"
+
+    # HAL-C2 #2872
+    @shared
+    Scenario: A webhook task on another machine shows its full URL
+      Given a webhook task on another machine whose webhook address is "https://hooks.example.com"
+      When the user opens that task for editing
+      Then the editor shows the task's URL at "https://hooks.example.com"
+      And the user can copy that URL
+
+    # HAL-C2 #2872: without an address this client cannot know where the other machine is
+    # reached, so it shows the path and says where to send it.
+    @shared
+    Scenario: A webhook task on another machine without a webhook address shows its path
+      Given a webhook task on another machine with no webhook address
+      When the user opens that task for editing
+      Then the editor shows the task's URL path
+      And the editor says to send requests to that path at the other machine's address
 
     # HAL-C2 #2850: the URL's token is its credential; a new one turns the old one away at
     # once and tells clients watching the tasks, so an editor showing the old URL reads the

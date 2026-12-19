@@ -17,10 +17,15 @@ defmodule HalC2.Subprocess.Priority do
   does (its line on stderr, exit 125), since a failed `exec` would otherwise end
   the shell with `nice`'s or `sh`'s own report, which no caller recognises. A
   missing program, one that is not an executable file, and a script whose
-  interpreter is gone all fail this way. Through `env`, as a command (`env -u`, how
-  adapters take an inherited variable away) or a script's `#!/usr/bin/env node`, the
-  check is of the program `env` runs: `env` failing to exec it would exit 127 with its
-  own report (hal-c2/hal-c2#2794).
+  interpreter is gone (or whose interpreter's is) all fail this way. Through `env`, as
+  a command (`env -u`, how adapters take an inherited variable away) or a script's
+  `#!/usr/bin/env node` or `#!/usr/bin/env -S node --flag`, the check is of the program
+  `env` runs: `env` failing to exec it would exit 127 with its own report
+  (hal-c2/hal-c2#2794). A program that passes and still cannot be exec'd, such as an
+  ELF file whose loader is missing, ends the same way when the shell's own `exec`
+  fails. In an agent sandbox the prelude sees only the
+  sandbox's driver, so each driver runs the same check inside, before the agent
+  (`checked/1`, hal-c2/hal-c2#2887).
 
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
@@ -61,14 +66,29 @@ defmodule HalC2.Subprocess.Priority do
     end
   end
 
-  defp script do
-    probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
+  @doc """
+  `argv` behind the start check alone, with no change of nice: how a sandbox driver
+  (`HalC2.AgentSandbox`) runs the agent inside its sandbox, where `wrap/1`'s check sees
+  only the driver. A program that cannot start there ends the same way, with the
+  spawner's line and exit 125, which every driver passes on.
+  """
+  @spec checked([String.t()]) :: [String.t()]
+  def checked(argv), do: ["/bin/sh", "-c", start_check() <> ~s(exec "$@"\n), "agent-start" | argv]
 
-    """
+  @doc """
+  The shell text that checks the program `"$@"` would exec, and when it cannot be
+  started reports it as the spawner does and exits 125. It ends with `"$@"` unchanged,
+  and with a trap that reports a failed `exec` the same way: what follows it ends in
+  the program's `exec`, and exits no other way.
+  """
+  @spec start_check() :: String.t()
+  def start_check do
+    ~S"""
     # The program `env` runs, past the options that set its environment (`env -u`, as
-    # adapters take an inherited variable away), else `env` itself: for an option
-    # this does not know, a PATH it sets (which would look the program up elsewhere),
-    # or none left to run.
+    # adapters take an inherited variable away) and the words `-S` splits its string
+    # into (`#!/usr/bin/env -S node --flag`), else `env` itself: for an option this
+    # does not know, a split string with quotes, escapes or variables, a PATH it sets
+    # (which would look the program up elsewhere), or none left to run.
     through_env() {
       case $1 in env|*/env) ;; *) printf '%s' "$1"; return ;; esac
       e=$1; shift
@@ -77,6 +97,11 @@ defmodule HalC2.Subprocess.Priority do
           --) shift; break ;;
           -u|--unset) [ $# -gt 1 ] || { printf '%s' "$e"; return; }; shift 2 ;;
           -u?*|--unset=*|-i|--ignore-environment|-) shift ;;
+          -S|--split-string)
+            [ $# -gt 1 ] || { printf '%s' "$e"; return; }
+            case $2 in *[\\\"\'$]*) printf '%s' "$e"; return ;; esac
+            s=$2; shift 2; set -f; set -- $s "$@" ;;
+          -S?*|--split-string=*) s=${1#-S}; s=${s#--split-string=}; shift; set -- -S "$s" "$@" ;;
           -*|PATH=*) printf '%s' "$e"; return ;;
           *=*) shift ;;
           *) break ;;
@@ -102,8 +127,8 @@ defmodule HalC2.Subprocess.Priority do
     )
     # Whether `$1` can be exec'd: an executable file and, for a script, an
     # interpreter after `#!` that is there to run (the kernel looks a bare name up
-    # beside its caller, as `[ -x ]` does) and, when that is `env`, the program it
-    # runs. `$2` bounds how many scripts deep that goes.
+    # beside its caller, as `[ -x ]` does), itself checked the same way, or when that
+    # is `env`, the program it runs. `$2` bounds how many scripts deep that goes.
     startable() (
       n=$2
       p=$(resolve "$1")
@@ -114,18 +139,33 @@ defmodule HalC2.Subprocess.Priority do
       set -f; set -- ${line#'#!'}
       [ $# -gt 0 ] && [ -f "$1" ] && [ -x "$1" ] || exit 1
       r=$(through_env "$@")
-      [ "$r" = "$1" ] || [ "$n" -le 0 ] || startable "$r" $((n - 1))
+      [ "$n" -le 0 ] || startable "$r" $((n - 1))
     )
-    c=$(through_env "$@")
-    if ! startable "$c" 4; then
-      printf '%s\\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
+    not_started() {
+      printf '%s\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
       exit 125
-    fi
-    n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
-    case $n in ''|-|*[!0-9-]*) n=0 ;; esac
-    d=$((#{@agent_nice} - n))
-    if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
-    exec "$@"
+    }
+    c=$(through_env "$@")
+    startable "$c" 4 || not_started
+    # A program that passed and still cannot be exec'd (an ELF file whose loader is
+    # missing) ends the same way: a failed `exec` ends the shell, which runs this trap,
+    # or with bash's `execfail` returns, and the script's end runs it. A started
+    # program has no trap, and a subshell or `&` job none either.
+    shopt -s execfail 2>/dev/null
+    trap not_started EXIT
     """
+  end
+
+  defp script do
+    probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
+
+    start_check() <>
+      """
+      n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
+      case $n in ''|-|*[!0-9-]*) n=0 ;; esac
+      d=$((#{@agent_nice} - n))
+      if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
+      exec "$@"
+      """
   end
 end

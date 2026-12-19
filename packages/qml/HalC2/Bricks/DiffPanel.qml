@@ -907,6 +907,13 @@ Rectangle {
         Rectangle {
             id: stackedRow
             readonly property var row: parent
+            // Only a button where a tap comments; elsewhere the row is plain
+            // text (its hover button stays exposed). Tap-only, so not focusable.
+            readonly property bool touchCommentable: root.touchLines && root.canComment && row.sign !== "\\"
+            Accessible.ignored: !touchCommentable
+            Accessible.role: Accessible.Button
+            Accessible.name: qsTr("Comment on line %1").arg(lineNumber)
+            Accessible.focusable: false
             readonly property string linePath: root.model !== null ? root.model.path(row.file) : ""
             readonly property string lineSide: row.sign === "-" ? "old" : "new"
             readonly property int lineNumber: row.sign === "-" ? row.oldLine : row.newLine
@@ -936,7 +943,7 @@ Rectangle {
                 id: lineHover
             }
             TapHandler {
-                enabled: root.touchLines && root.canComment && stackedRow.row.sign !== "\\"
+                enabled: stackedRow.touchCommentable
                 longPressThreshold: 0.4
                 // No `tapped` follows a long press (TapHandler reports the
                 // hold instead), so the mark is just set or dropped here and

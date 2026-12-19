@@ -28,41 +28,60 @@ defmodule HalC2.ProviderUsageLimits.Codex do
   @doc """
   The main allowance's windows in a rate-limit snapshot. `primary` and `secondary`
   are positions, not durations: without `windowDurationMins`, paid plans have the
-  five-hour and weekly pair and Free/Go one monthly allowance. Model-specific
-  snapshots (such as Spark) describe another allowance and yield nothing.
+  five-hour and weekly pair and Free/Go one monthly allowance. An Enterprise
+  workspace's per-member allowance (`individualLimit`, given as what is left) is a
+  monthly credit limit. Model-specific snapshots (such as Spark) describe another
+  allowance and yield nothing.
   """
   def windows(%{} = snapshot) do
-    if snapshot["limitId"] not in [nil, "", "codex"] do
-      []
-    else
-      monthly = snapshot["planType"] in ["free", "go"]
-
-      for {id, fallback} <- [
-            {"primary", if(monthly, do: @month, else: @session)},
-            {"secondary", @week}
-          ],
-          %{"usedPercent" => used} = window <- [snapshot[id]],
-          is_number(used) do
-        mins =
-          if is_number(window["windowDurationMins"]),
-            do: window["windowDurationMins"],
-            else: fallback
-
-        kind = kind(mins)
-
-        %{
-          "id" => id,
-          "kind" => kind,
-          "label" => label(kind),
-          "usedPercent" => Limits.clamp(used),
-          "windowDurationMins" => mins
-        }
-        |> Limits.put_present("resetsAt", Limits.iso_from_seconds(window["resetsAt"]))
-      end
-    end
+    if snapshot["limitId"] not in [nil, "", "codex"],
+      do: [],
+      else: positioned(snapshot) ++ individual(snapshot["individualLimit"])
   end
 
   def windows(_), do: []
+
+  defp positioned(snapshot) do
+    monthly = snapshot["planType"] in ["free", "go"]
+
+    for {id, fallback} <- [
+          {"primary", if(monthly, do: @month, else: @session)},
+          {"secondary", @week}
+        ],
+        %{"usedPercent" => used} = window <- [snapshot[id]],
+        is_number(used) do
+      mins =
+        if is_number(window["windowDurationMins"]),
+          do: window["windowDurationMins"],
+          else: fallback
+
+      kind = kind(mins)
+
+      %{
+        "id" => id,
+        "kind" => kind,
+        "label" => label(kind),
+        "usedPercent" => Limits.clamp(used),
+        "windowDurationMins" => mins
+      }
+      |> Limits.put_present("resetsAt", Limits.iso_from_seconds(window["resetsAt"]))
+    end
+  end
+
+  defp individual(%{"remainingPercent" => left} = limit) when is_number(left) do
+    [
+      %{
+        "id" => "individual",
+        "kind" => "monthly",
+        "label" => "Monthly credit limit",
+        "usedPercent" => Limits.clamp(100 - left),
+        "windowDurationMins" => @month
+      }
+      |> Limits.put_present("resetsAt", Limits.iso_from_seconds(limit["resetsAt"]))
+    ]
+  end
+
+  defp individual(_), do: []
 
   @doc "The `account/rateLimits/read` response as `ServerProviderUsageLimits`."
   def limits(response, checked_at) do

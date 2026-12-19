@@ -24,13 +24,14 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   @id "cliproxyapi"
   @package Path.expand("../../../../../plugins/cliproxyapi", __DIR__)
   @binary Path.expand("../../support/fake_cli_proxy_api.sh", __DIR__)
-  @version "8.0.79"
+  @version "8.1.29"
 
   # --- background ------------------------------------------------------------------------
 
   step "a fake CLIProxyAPI", context do
     fake = Fake.start()
     Mc.ensure(HalC2.Plugins.ProviderRoutes)
+    Mc.ensure(HalC2.OAuthCallback)
     previous = Application.get_env(:hal_c2, :cliproxyapi)
 
     # No PATH lookup, so a cli-proxy-api on this machine is never run.
@@ -293,16 +294,16 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "CLIProxyAPI 8.1.0 is released", context do
-    Fake.update(context.fake, &%{&1 | latest: "v8.1.0"})
+  step "CLIProxyAPI 8.2.0 is released", context do
+    Fake.update(context.fake, &%{&1 | latest: "v8.2.0"})
     context
   end
 
-  step "the CLIProxyAPI 8.0.79 release for this machine, with its checksums", context do
+  step "the CLIProxyAPI 8.1.29 release for this machine, with its checksums", context do
     release(context, :match)
   end
 
-  step "the CLIProxyAPI 8.0.79 release for this machine, with a checksum that does not match it",
+  step "the CLIProxyAPI 8.1.29 release for this machine, with a checksum that does not match it",
        context do
     release(context, :mismatch)
   end
@@ -654,6 +655,65 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   step "the user tries to sign in to {string} from the page", %{args: [provider]} = context do
     {reply, context} = call(context, "signIn", %{"provider" => provider})
     Map.put(context, :reply, reply)
+  end
+
+  step "the fake CLIProxyAPI hands out a localhost callback sign-in address", context do
+    {:ok, sock} = :gen_tcp.listen(0, [{:ip, {127, 0, 0, 1}}, reuseaddr: true])
+    {:ok, port} = :inet.port(sock)
+    :gen_tcp.close(sock)
+
+    redirect_uri = "http://localhost:#{port}/callback"
+    key = "st-auto-#{port}"
+
+    url =
+      "https://example.invalid/oauth/claude?redirect_uri=#{URI.encode_www_form(redirect_uri)}&state=#{key}"
+
+    Fake.update(context.fake, fn st ->
+      %{
+        st
+        | oauth: Map.put(st.oauth, key, %{"status" => "wait", "provider" => "claude"}),
+          next:
+            Map.update(
+              st.next,
+              "GET /oauth/auth-url",
+              [{200, %{"status" => "ok", "url" => url, "state" => key}}],
+              &(&1 ++ [{200, %{"status" => "ok", "url" => url, "state" => key}}])
+            )
+      }
+    end)
+
+    Map.put(context, :callback_port, port)
+  end
+
+  step "the sign-in is listening for a localhost callback", context do
+    assert context.sign_in["callbackListening"] == true
+    assert view(context)["signIn"]["callbackListening"] == true
+    context
+  end
+
+  step "the browser opens the localhost callback with code {string}", %{args: [code]} = context do
+    port = context.callback_port
+    key = state(context)
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false], 5_000)
+
+    request =
+      "GET /callback?code=#{code}&state=#{key} HTTP/1.1\r\nHost: localhost:#{port}\r\nConnection: close\r\n\r\n"
+
+    :ok = :gen_tcp.send(socket, request)
+    response = recv_all_http(socket, <<>>)
+    :gen_tcp.close(socket)
+    Map.put(context, :callback_response, response)
+  end
+
+  step "the browser receives a signed-in confirmation page", context do
+    assert context.callback_response =~ "HTTP/1.1 200 OK"
+    assert context.callback_response =~ "Signed in"
+    context
+  end
+
+  step "the localhost callback port is free again", context do
+    await_port_free(context.callback_port, 50)
+    context
   end
 
   step "the user pastes the address the browser ended on", context do
@@ -1096,7 +1156,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
-  step "the page shows the proxy running CLIProxyAPI 8.0.79", context do
+  step "the page shows the proxy running CLIProxyAPI 8.1.29", context do
     assert %{"state" => "running", "version" => @version, "source" => "download"} =
              status(context)
 
@@ -1286,7 +1346,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   # hands, and the `refresh` after it answers once that drain has read it. A line
   # already there is read by the first drain.
   step "the page shows the proxy's own output in place of the log", context do
-    line = "CLIProxyAPI Version: 8.0.79 (fake)"
+    line = "CLIProxyAPI Version: 8.1.29 (fake)"
     proxy = Process.whereis(HalC2Plugins.CliProxyApi.Proxy)
     :erlang.trace(proxy, true, [:receive])
 
@@ -1660,6 +1720,28 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
         )
 
       World.put_client(context, "cliproxyapi", client)
+    end
+  end
+
+  defp recv_all_http(socket, acc) do
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, chunk} -> recv_all_http(socket, acc <> chunk)
+      {:error, :closed} -> acc
+    end
+  end
+
+  defp await_port_free(port, tries) do
+    case :gen_tcp.listen(port, [{:ip, {127, 0, 0, 1}}, reuseaddr: true]) do
+      {:ok, sock} ->
+        :gen_tcp.close(sock)
+        :ok
+
+      {:error, :eaddrinuse} when tries > 0 ->
+        Process.sleep(20)
+        await_port_free(port, tries - 1)
+
+      other ->
+        flunk("expected localhost callback port #{port} to be released, got: #{inspect(other)}")
     end
   end
 end

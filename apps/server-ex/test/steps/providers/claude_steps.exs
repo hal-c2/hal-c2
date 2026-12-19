@@ -7728,6 +7728,26 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Neither the runner's own Claude Code session nor anything else left its variables.
   step "the MC was started on its own", context do
+    on_its_own(context)
+  end
+
+  # In bubblewrap, where the check before the agent runs inside the sandbox
+  # (hal-c2/hal-c2#2887). The proxy's sockets go in a folder short enough for a socket path.
+  step "the MC was started on its own, with the project's agents in a sandbox", context do
+    sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(sockets) end)
+    World.put_app_env(:agent_sandbox_socket_dir, sockets)
+    Mc.ensure(HalC2.AgentSandbox.Proxy)
+    %{id: project} = World.project(context)
+
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{project => %{"agentSandbox" => "os"}}
+    })
+
+    on_its_own(context)
+  end
+
+  defp on_its_own(context) do
     for key <-
           ~w(CLAUDECODE CLAUDE_CODE_SESSION_ID CLAUDE_CODE_TOOL_USE_ID CLAUDE_CODE_CHILD_SESSION),
         do: World.put_os_env(key, nil)
@@ -10034,6 +10054,207 @@ defmodule HalC2.Steps.Providers.Claude do
   step "no goal named {string} is set", %{args: [_word]} = context do
     assert goal(context) == nil
     context
+  end
+
+  # --- how a Claude turn and its tools end (Upstream #33008, #26086, #34183, #29801) ----
+
+  @unreadable "Invalid settings: ~/.claude/settings.json is not valid JSON"
+
+  step "the user sent a message to a Claude thread", context do
+    context |> World.fake_providers() |> Map.put(:claude_message, "hello")
+  end
+
+  # The CLI gives its reason on stderr and exits before it answers the MC at all.
+  step "the Claude CLI exits before it sends anything", context do
+    World.put_env("FAKE_CLAUDE_EXIT_AT_START", @unreadable)
+    World.launch_on(context, @thread, "claudeAgent", context.claude_message)
+  end
+
+  step "the turn fails with the reason the CLI gave", context do
+    World.await_runs(context, @thread, ["failed"])
+    assert turn_failure(context) =~ @unreadable
+    context
+  end
+
+  step "the thread is no longer shown as working", context do
+    refute Enum.any?(
+             World.runs(context, @thread),
+             &(&1["status"] in ["preparing", "starting", "running", "waiting"])
+           )
+
+    World.await_row(World.thread_id(context, @thread), &(&1["activeRunId"] == nil))
+    context
+  end
+
+  # The fake exits with the code written beside its trace on SIGUSR1; a signal is sent to
+  # the pid its start traced.
+  step ~r/^the Claude process (?<ends>is killed with SIGABRT|exits with code 3)$/,
+       %{args: [ends]} = context do
+    trace = context.fakes.logs["claude"]
+
+    %{"pid" => pid} =
+      context
+      |> World.provider_log("claude")
+      |> Enum.filter(&(is_map_key(&1, "pid") and "stream-json" in (&1["argv"] || [])))
+      |> List.last()
+
+    signal =
+      case ends do
+        "is killed with SIGABRT" ->
+          "-ABRT"
+
+        "exits with code 3" ->
+          File.write!(trace <> ".exit", "3")
+          "-USR1"
+      end
+
+    {_, 0} = System.cmd("kill", [signal, to_string(pid)])
+    context
+  end
+
+  step ~r/^the turn fails saying (?<says>Claude (?:was terminated|exited) .+)$/,
+       %{args: [says]} = context do
+    World.await_runs(context, @thread, ["failed"])
+    assert String.starts_with?(turn_failure(context), says), turn_failure(context)
+    context
+  end
+
+  # The fake's turn calls Bash (tool-pending-1) and the call runs on until a steer, which
+  # Claude marks as interrupting it.
+  step "Claude is waiting in a long tool call", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait in a long tool call")
+
+    World.await_state(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "command_execution" and &1["status"] == "running")
+      )
+    end)
+
+    [run] = World.runs(context, @thread)
+    Map.merge(context, %{thread: @thread, active_run: run["id"]})
+  end
+
+  step "the user sends a message that steers the turn and Claude cancels the call", context do
+    World.send_turn(context, @thread, "Look at this instead", %{
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => context.active_run}
+    })
+
+    World.await_provider_log(context, "claude", &(get_in(&1, ["in", "priority"]) == "now"))
+    context
+  end
+
+  step "the call shows as stopped, not failed", context do
+    state =
+      World.await_state(context, @thread, fn state ->
+        Enum.any?(
+          StreamState.list(state, "turn-item"),
+          &(&1["type"] == "command_execution" and &1["status"] != "running")
+        )
+      end)
+
+    items = StreamState.list(state, "turn-item")
+    assert %{"status" => "interrupted"} = Enum.find(items, &(&1["type"] == "command_execution"))
+    context
+  end
+
+  # Two calls run when the user stops: Claude answers one as cut short by the Stop and
+  # the other with an error of its own.
+  step "a Claude turn or workflow member is running a foreground tool", context do
+    World.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+    context = running_turn(context)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-fg",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "fg-1",
+            "name" => "Bash",
+            "input" => %{"command" => "sleep 60"}
+          },
+          %{
+            "type" => "tool_use",
+            "id" => "fg-2",
+            "name" => "Bash",
+            "input" => %{"command" => "npm run lint"}
+          }
+        ]
+      }
+    })
+
+    World.await_value(context, @thread, &(length(command_items_in(&1)) == 2))
+    context
+  end
+
+  step "the user presses Stop and Claude returns an error tool result marked {string}",
+       %{args: [kind]} = context do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    World.await_provider_log(
+      context,
+      "claude",
+      &(get_in(&1, ["in", "request", "subtype"]) == "interrupt")
+    )
+
+    claude_says(context, tool_error("fg-1", [%{"id" => "fg-1", "non_execution_kind" => kind}]))
+    context
+  end
+
+  step "the work log records that tool as interrupted rather than failed", context do
+    assert tool_status(context, "sleep 60") == "interrupted"
+    context
+  end
+
+  step "a genuine unmarked tool error arriving after Stop still records as failed", context do
+    claude_says(context, tool_error("fg-2", nil))
+    assert tool_status(context, "npm run lint") == "failed"
+    context
+  end
+
+  defp tool_error(id, meta) do
+    content = [
+      %{
+        "type" => "tool_result",
+        "tool_use_id" => id,
+        "is_error" => true,
+        "content" => "Interrupted"
+      }
+    ]
+
+    message = %{"type" => "user", "message" => %{"role" => "user", "content" => content}}
+    if meta, do: Map.put(message, "tool_result_meta", meta), else: message
+  end
+
+  # The status the command running `command` settles on.
+  defp tool_status(context, command) do
+    item = &Enum.find(command_items_in(&1), fn item -> inspect(item) =~ command end)
+
+    context
+    |> World.await_state(@thread, &(item.(&1)["status"] not in [nil, "running"]))
+    |> item.()
+    |> Map.fetch!("status")
+  end
+
+  defp command_items_in(state),
+    do:
+      state |> StreamState.list("turn-item") |> Enum.filter(&(&1["type"] == "command_execution"))
+
+  # The failure the thread's failed run shows.
+  defp turn_failure(context) do
+    [%{"failure" => failure}] =
+      Enum.filter(World.runs(context, @thread), &(&1["status"] == "failed"))
+
+    failure
   end
 
   defp prompt_uuid(context) do
