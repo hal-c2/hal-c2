@@ -1649,7 +1649,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
-         env = subagents_off(instance, mcp, env),
+         env = opencode_permissions(instance, mcp, mode, env),
          {:ok, conn} <-
            Connection.start_link(
              Keyword.merge(
@@ -1735,14 +1735,25 @@ defmodule HalC2.Acp.ThreadRuntime do
       else: :ok
   end
 
-  # OpenCode's own subagents (its task tool) are denied while agents use HAL-C2's
-  # workers (`HalC2.Mcp.workers_only?/1`), in the config OpenCode starts with, so the
-  # choice holds for the session. The user's own `OPENCODE_CONFIG_CONTENT` is kept:
-  # the denial is merged into the value the finished launch environment carries,
-  # which may come from the instance's variables or the project's environment, and
-  # only then from the MC's own, the order they apply in (`HalC2.ProjectEnvironment`).
-  defp subagents_off(instance, mcp, env) do
-    if HalC2.Acp.driver(instance) == "opencode" and HalC2.Mcp.workers_only?(mcp) do
+  # OpenCode's own permission rules for a launch, in the config OpenCode starts with,
+  # so they hold for every session it opens, its subagents' included:
+  # - its own subagents (its task tool) are denied while agents use HAL-C2's workers
+  #   (`HalC2.Mcp.workers_only?/1`);
+  # - in Full access, work outside the project (`external_directory`) is allowed. A
+  #   subagent is asked about it by its own agent's rules, which do not inherit the
+  #   thread's mode (upstream #35401), and OpenCode 1 never forwards a subagent's ask
+  #   over ACP, so the subagent would wait on an answer forever. A new mode starts a
+  #   new process (`ensure_session/2`), so the rule ends with Full access. A rule of
+  #   the user's own other than "ask", for it or for every permission ("*"), is kept.
+  # The user's own `OPENCODE_CONFIG_CONTENT` is kept: the rules are merged into the
+  # value the finished launch environment carries, which may come from the instance's
+  # variables or the project's environment, and only then from the MC's own, the order
+  # they apply in (`HalC2.ProjectEnvironment`).
+  defp opencode_permissions(instance, mcp, mode, env) do
+    workers_only = HalC2.Mcp.workers_only?(mcp)
+    full_access = mode == "full-access"
+
+    if HalC2.Acp.driver(instance) == "opencode" and (workers_only or full_access) do
       config =
         case JSON.decode(opencode_config(env) || "") do
           {:ok, %{} = config} -> config
@@ -1751,9 +1762,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       permission =
         case config["permission"] do
-          %{} = permission -> Map.put(permission, "task", "deny")
-          _ -> %{"task" => "deny"}
+          %{} = permission -> permission
+          # OpenCode's shorthand for one rule over every permission.
+          all when is_binary(all) -> %{"*" => all}
+          _ -> %{}
         end
+        |> then(&if(workers_only, do: Map.put(&1, "task", "deny"), else: &1))
+        |> then(&if(full_access, do: allow_outside(&1), else: &1))
 
       merged =
         {"OPENCODE_CONFIG_CONTENT", JSON.encode!(Map.put(config, "permission", permission))}
@@ -1761,6 +1776,13 @@ defmodule HalC2.Acp.ThreadRuntime do
       Enum.reject(env, &(elem(&1, 0) == "OPENCODE_CONFIG_CONTENT")) ++ [merged]
     else
       env
+    end
+  end
+
+  defp allow_outside(permission) do
+    case Map.get(permission, "external_directory", Map.get(permission, "*", "ask")) do
+      "ask" -> Map.put(permission, "external_directory", "allow")
+      _own -> permission
     end
   end
 

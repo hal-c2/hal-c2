@@ -108,6 +108,19 @@ defmodule HalC2.Flows do
 
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
 
+  @doc """
+  Sets whether the flow `id`'s runs keep the raw values their triggers passed on in their
+  stored outputs and checkpoints (`HalC2.Flows.Run`). Absent, as on a flow made before
+  the setting, they are kept.
+  """
+  def set_keep_trigger_values(id, keep) when is_boolean(keep),
+    do: update_flow(id, &Map.put(&1, "keepTriggerValues", keep))
+
+  def set_keep_trigger_values(_id, _keep), do: invalid("keepTriggerValues is true or false.")
+
+  @doc "Whether the runs of `flow` keep its triggers' raw values."
+  def keeps_trigger_values?(flow), do: not is_map(flow) or flow["keepTriggerValues"] != false
+
   # A flow turned off watches nothing, so it has nothing to say about it. One turned
   # on from off is stamped with when, which its GitHub triggers hear from however late
   # its Live arms them, and an id new to this turning on, so two within one second are
@@ -780,6 +793,14 @@ defmodule HalC2.Flows do
         %{"type" => _, "value" => _} = value ->
           {:ok, value}
 
+        %{"kept" => false} ->
+          {:error,
+           %{
+             "_tag" => "FlowNotFound",
+             "message" =>
+               "This flow does not keep its trigger's values, so the run kept none here."
+           }}
+
         _ ->
           {:error,
            %{"_tag" => "FlowNotFound", "message" => "That run kept no value for that port."}}
@@ -970,29 +991,35 @@ defmodule HalC2.Flows do
         :ok
 
       armed ->
-        stream = Streams.state(thread_id)
-        thread = StreamState.get(stream, "thread")[thread_id] || %{}
-        run = StreamState.get(stream, "run")[run_id] || %{}
-        {origin_flow_ids, from_flow?} = run_flow_origin(stream, run, thread_id, :infinity)
-
-        event =
-          %{
-            "type" => "turn.finished",
-            "threadId" => thread_id,
-            "runId" => run_id,
-            "projectId" => thread["projectId"],
-            "threadTitle" => thread["title"],
-            "status" => status,
-            "text" => Keyword.get_lazy(opts, :answer, fn -> turn_answer(stream, run_id) end),
-            "finishedAt" => opts[:finished_at] || run["completedAt"] || Entities.now()
-          }
-          |> put_flow_origin(origin_flow_ids, from_flow?)
-
+        event = turn_event(Streams.state(thread_id), thread_id, run_id, status, opts)
         dispatch_turn_event(armed, event, thread_id, run_id)
     end
   end
 
   def turn_finished(_thread_id, _run_id, _status, _opts), do: :ok
+
+  @doc """
+  The event a turn trigger hears as run `run_id` of `thread_id` ends with `status`, read
+  from the thread's `stream` (`turn_finished/4`, and `HalC2.Flows.Nodes.Turn.reread/2`
+  again later). `opts` as `turn_finished/4` takes them.
+  """
+  def turn_event(stream, thread_id, run_id, status, opts \\ []) do
+    thread = StreamState.get(stream, "thread")[thread_id] || %{}
+    run = StreamState.get(stream, "run")[run_id] || %{}
+    {origin_flow_ids, from_flow?} = run_flow_origin(stream, run, thread_id, :infinity)
+
+    %{
+      "type" => "turn.finished",
+      "threadId" => thread_id,
+      "runId" => run_id,
+      "projectId" => thread["projectId"],
+      "threadTitle" => thread["title"],
+      "status" => status,
+      "text" => Keyword.get_lazy(opts, :answer, fn -> turn_answer(stream, run_id) end),
+      "finishedAt" => opts[:finished_at] || run["completedAt"] || Entities.now()
+    }
+    |> put_flow_origin(origin_flow_ids, from_flow?)
+  end
 
   @doc """
   Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`), of

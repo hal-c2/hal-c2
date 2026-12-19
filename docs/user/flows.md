@@ -82,6 +82,14 @@ A **Proposal** node stops the run until someone approves or rejects what it prop
 proposal shows under the flow's name, on the desktop and on a phone, with **Approve** and
 **Reject**. The run waits for as long as it takes, even across a restart, and only the first answer counts.
 
+A run keeps what each node produced, trigger values included: a turn's answer, a page's text, a
+comment or webhook body. To keep those out of storage, turn off **Keep trigger values** in the
+flow's menu (in the terminal, on the open flow). The run still passes them on, but its record
+shows them as **Not kept**. A run taken up again after a restart reads a turn's answer from the
+thread once more; a value it cannot read again fails the node that needs it, saying the flow
+does not keep its trigger's values. A proposal still keeps the text it shows, since that is what
+gets approved. The Memory plugin's flow ships with keeping off.
+
 ## In the terminal
 
 Press `Ctrl+X` and then `o`, or pick **Flows** from the command palette. The list shows

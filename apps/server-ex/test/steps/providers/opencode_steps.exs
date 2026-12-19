@@ -1481,7 +1481,7 @@ defmodule HalC2.Steps.Providers.Opencode do
   @latest "1.15.0"
 
   defp latest(context) do
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {HalC2.ProviderUpdates, "opencode"},
       {@latest, System.monotonic_time(:millisecond)}
     )
@@ -1642,7 +1642,8 @@ defmodule HalC2.Steps.Providers.Opencode do
     context =
       context
       |> FakeAcp.install("opencode", %{}, enabled: true)
-      |> FakeAcp.thread(@thread)
+      # Approval required: Full access adds a rule of its own to the config.
+      |> FakeAcp.thread(@thread, "approval-required")
       |> FakeAcp.send_message("hello")
 
     FakeAcp.await_run(context, "completed")
@@ -3968,6 +3969,77 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert context.asked["kind"] == "file-change"
     FakeAcp.respond(context, context.asked["id"], %{"decision" => "accept"})
     FakeAcp.await_runs(context, 1)
+    context
+  end
+
+  # --- a subagent outside the project (upstream #35401) ------------------------------------------------
+
+  # Where the subagent reads: a folder outside the project.
+  @outside "/srv/outside/notes.txt"
+
+  step "the user started OpenCode with Full access", context do
+    context
+    |> FakeAcp.install("opencode", %{}, enabled: true)
+    |> FakeAcp.thread(@thread, "full-access")
+    |> Map.put(:opencode, 1)
+  end
+
+  step "the user started OpenCode 2 with approval required", context do
+    context
+    |> opencode_2([])
+    |> FakeAcp.thread(@thread, "approval-required")
+    |> Map.put(:opencode, 2)
+  end
+
+  # A new subagent's read outside the project, inside the call that starts it. OpenCode asks
+  # about it only when its own `external_directory` rule says ask: OpenCode 1 on the
+  # subagent's session, which its ACP never forwards, OpenCode 2 on the thread's own session.
+  step "a new subagent reads a folder outside the project", context do
+    ask = %{"permission" => outside_read(), "rule" => "external_directory", "child" => true}
+
+    {opened, ended} =
+      case context.opencode do
+        1 -> Enum.split(task_call("task-1", "Read it."), 1)
+        2 -> Enum.split(finished_subagent("task-1", "Read it."), 2)
+      end
+
+    turn = %{
+      "match" => "read outside",
+      "steps" => opened ++ [ask | ended] ++ [%{"text" => "Done."}]
+    }
+
+    context
+    |> FakeAcp.configure(&Map.update(&1, "turns", [turn], fn turns -> [turn | turns] end))
+    |> FakeAcp.send_message("read outside")
+  end
+
+  defp outside_read do
+    child_permission(%{
+      "toolCallId" => "read-outside",
+      "name" => "read",
+      "title" => "read #{@outside}",
+      "kind" => "read",
+      "locations" => [%{"path" => @outside}],
+      "rawInput" => %{"filePath" => @outside}
+    })
+  end
+
+  step "the read proceeds without a permission prompt", context do
+    state = FakeAcp.await_run(context, "completed")
+    assert StreamState.list(state, "runtime-request") == []
+
+    assert [%{"external_directory" => "allow"}] =
+             for(%{"ruled" => r} <- FakeAcp.log(context), do: r)
+
+    context
+  end
+
+  step "the user is asked to approve the subagent's read in the parent thread", context do
+    asked = FakeAcp.await_request(context)
+    assert asked["kind"] == "file-read"
+    FakeAcp.respond(context, asked["id"], %{"decision" => "accept"})
+    FakeAcp.await_run(context, "completed")
+    assert [%{"result" => %{"outcome" => %{"optionId" => "once"}}}] = FakeAcp.answers(context)
     context
   end
 

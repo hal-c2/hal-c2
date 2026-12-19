@@ -95,6 +95,24 @@ defmodule HalC2.Flows.NodeTypes do
     end
   end
 
+  @doc "What a trigger of `type` reads its `outputs` again by (`HalC2.Flows.NodeType.ref/1`)."
+  def ref(type, outputs) do
+    module = module(type)
+    if module && function_exported?(module, :ref, 1), do: module.ref(outputs)
+  end
+
+  @doc """
+  A trigger of `type`'s outputs read again by `ref` (`HalC2.Flows.NodeType.reread/2`),
+  or `{:error, why}` for a type that cannot.
+  """
+  def reread(type, ref, config) do
+    module = module(type)
+
+    if module && function_exported?(module, :reread, 2),
+      do: module.reread(ref, config),
+      else: {:error, "A #{type} trigger cannot read its values again."}
+  end
+
   @doc """
   Runs node type `type` (`HalC2.Flows.NodeType.run/3`): one of these modules in the
   caller, or a running plugin's through `HalC2.Plugins.run_node/4`.

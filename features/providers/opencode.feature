@@ -1617,12 +1617,22 @@ Feature: OpenCode
     When an OpenCode 1.x turn reports its usage
     Then the thread shows used tokens against the model's limit
 
-  # Upstream #35401: Full access subagents start without approval prompts.
-  @backlog @shared @priority-high
+  # Upstream #35401: Full access subagents start without approval prompts. A subagent asks
+  # by its own agent's rules, not the thread's mode, and OpenCode 1 never forwards that ask
+  # over ACP, so the MC starts OpenCode in Full access with work outside the project allowed.
+  # The clients show nothing new: no prompt in Full access, the usual approval otherwise.
+  @priority-high
   Scenario: A Full access OpenCode child can work outside the project
     Given the user started OpenCode with Full access
     When a new subagent reads a folder outside the project
     Then the read proceeds without a permission prompt
+
+  # Full access is the only mode that lets a subagent leave the project unasked.
+  @priority-high
+  Scenario: An OpenCode child outside the project still asks when the thread is not in Full access
+    Given the user started OpenCode 2 with approval required
+    When a new subagent reads a folder outside the project
+    Then the user is asked to approve the subagent's read in the parent thread
 
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
   @backlog @shared @priority-high

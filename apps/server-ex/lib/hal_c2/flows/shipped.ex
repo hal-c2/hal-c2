@@ -104,6 +104,14 @@ defmodule HalC2.Flows.Shipped do
             now = StreamState.get(state, "flow")[id] || flow
             next = %{now | "owner" => owner, "updatedAt" => Entities.now()}
 
+            # A plugin that comes to not keep its triggers' values sets that on a flow
+            # whose user never chose.
+            next =
+              if Map.get(shipped, :keep_trigger_values, true) or
+                   Map.has_key?(now, "keepTriggerValues"),
+                 do: next,
+                 else: Map.put(next, "keepTriggerValues", false)
+
             case Patch.diff(now, next) do
               :unchanged -> {[], :ok}
               patch -> {[{"flow", id, patch}], :ok}
@@ -126,6 +134,12 @@ defmodule HalC2.Flows.Shipped do
       "createdAt" => at,
       "updatedAt" => at
     }
+
+    # Absent, as the plugin shipped before it said, its runs keep them.
+    flow =
+      if Map.get(shipped, :keep_trigger_values, true),
+        do: flow,
+        else: Map.put(flow, "keepTriggerValues", false)
 
     Streams.transact(Flows.index(), :flow, fn _ ->
       {[{"flow", id, Patch.diff(nil, flow)}], {:ok, flow}}
@@ -187,10 +201,14 @@ defmodule HalC2.Flows.Shipped do
 
   def reset_nodes(_input), do: {:error, "flowId and nodeIds are required."}
 
-  @doc "`flow.reset`: puts a plugin's flow back as the plugin ships it."
+  @doc """
+  `flow.reset`: puts a plugin's flow back as the plugin ships it, whether its runs keep
+  their triggers' values with it.
+  """
   def reset(%{"flowId" => flow_id}) do
     with {:ok, shipped} <- shipped(flow_id) do
       write(flow_id, fn _graph -> Overrides.reset(shipped.base) end)
+      Flows.set_keep_trigger_values(flow_id, Map.get(shipped, :keep_trigger_values, true))
       refresh()
       {:ok, %{}}
     end
@@ -326,11 +344,15 @@ defmodule HalC2.Flows.Shipped do
 
   @doc """
   `flow.duplicate`: a copy of the flow as it shows, turned off and the user's, so a
-  plugin's update never touches it. What the user hid is left out.
+  plugin's update never touches it. What the user hid is left out; whether its runs
+  keep their triggers' values is not.
   """
   def duplicate(%{"flowId" => flow_id, "name" => name}) do
-    with %{} <- Flows.get(flow_id) || Flows.not_found(flow_id),
+    with %{} = flow <- Flows.get(flow_id) || Flows.not_found(flow_id),
          {:ok, copy} <- Flows.create(name) do
+      if not Flows.keeps_trigger_values?(flow),
+        do: Flows.set_keep_trigger_values(copy["id"], false)
+
       graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
       mine = &Map.merge(&1, %{"origin" => "user", "hidden" => false})
 
