@@ -68,6 +68,36 @@ defmodule HalC2.Orchestration.UserFacingErrors do
 
   def sanitize_failure(failure), do: failure
 
+  @max_name 256
+
+  @doc """
+  A repository name or link the user gave, as a failure may name it: a URL in it
+  without its user name, password, query or fragment, each control character (a line
+  break, a tab) shown as a space, cut to its first #{@max_name} characters.
+  Ported from upstream T3 Code's `transportSafeSourceControlErrorValue`.
+  """
+  @spec safe_name(String.t()) :: String.t()
+  def safe_name(name) when is_binary(name) do
+    name
+    |> String.replace_invalid()
+    |> String.replace(~r/[\x00-\x1F\x7F]/, " ")
+    |> then(&Regex.replace(@url, &1, fn url -> redact_url(url) end))
+    |> String.slice(0, @max_name)
+  end
+
+  @doc """
+  A host's failure text that may echo `names` the user gave: each is shown as
+  `safe_name/1` shows it, then the whole is `sanitize_failure/1`'d.
+  """
+  @spec scrub_names(String.t(), [term]) :: String.t()
+  def scrub_names(text, names) when is_binary(text) do
+    case for(name <- names, is_binary(name), name != "", do: name) do
+      [] -> text
+      names -> String.replace(text, Enum.uniq(names), &safe_name/1)
+    end
+    |> sanitize_failure()
+  end
+
   # Local paths stay readable; other URLs keep their host and path, without the
   # user name, password, query or fragment, and one that cannot be parsed is dropped.
   defp redact_url(url) do

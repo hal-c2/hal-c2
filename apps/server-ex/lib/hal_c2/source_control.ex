@@ -10,6 +10,8 @@ defmodule HalC2.SourceControl do
   or `%{"_tag" => "None"}`.
   """
 
+  alias HalC2.Orchestration.UserFacingErrors
+
   @timeout 10_000
 
   @vcs [
@@ -316,18 +318,35 @@ defmodule HalC2.SourceControl do
   defp safe_repository?(_name), do: false
 
   @doc "`sourceControl.lookupRepository`: a repository's name and clone URLs."
-  def lookup(%{"provider" => provider, "repository" => repository} = input) do
-    repository = if provider == "github", do: github_repository_name(repository), else: repository
+  def lookup(%{"provider" => provider, "repository" => given} = input) do
+    repository = if provider == "github", do: github_repository_name(given), else: given
 
-    if not safe_repository?(repository) do
-      repository_error(provider, "lookupRepository", {:error, "invalid repository name"})
-    else
-      lookup_repository(provider, repository, input)
-    end
+    result =
+      if safe_repository?(repository),
+        do: lookup_repository(provider, repository, input),
+        else: repository_error(provider, "lookupRepository", {:error, "invalid repository name"})
+
+    naming(result, given, [given, repository])
   end
 
-  # A pasted GitHub address names its repository: the scheme, query and one
-  # trailing ".git" are not part of the name ("acme/web.git/" is
+  # A failure names the repository or link the user gave, and what the host said
+  # echoes it, only as `UserFacingErrors.safe_name/1` shows it: never its
+  # credentials, query or fragment, a control character, or more than its start.
+  defp naming({:error, %{"_tag" => "SourceControlRepositoryError"} = error}, given, names) do
+    said = UserFacingErrors.scrub_names(error["detail"], names)
+
+    detail =
+      if is_binary(given),
+        do: "Could not look up #{UserFacingErrors.safe_name(given)}: #{said}",
+        else: said
+
+    {:error, %{error | "detail" => detail, "message" => detail}}
+  end
+
+  defp naming(result, _given, _names), do: result
+
+  # A pasted GitHub address names its repository: the scheme, credentials, query
+  # and one trailing ".git" are not part of the name ("acme/web.git/" is
   # "acme/web", while "acme/web.git.git" is the repository "web.git").
   # Every host is kept, github.com included
   # ("https://github.com/acme/web.git?tab=readme" is
@@ -341,7 +360,7 @@ defmodule HalC2.SourceControl do
       |> String.split(["?", "#"], parts: 2)
       |> hd()
       |> String.trim_trailing("/")
-      |> String.replace(~r{^[a-z][a-z0-9+.-]*://}, "")
+      |> String.replace(~r{^[a-z][a-z0-9+.-]*://(?:[^/@]*@)?}, "")
 
     case String.split(path, "/", trim: true) do
       [host, owner, repo | _] when is_binary(host) ->
@@ -428,7 +447,7 @@ defmodule HalC2.SourceControl do
             repository_error(
               "bitbucket",
               "lookupRepository",
-              {:error, "Bitbucket repository #{repository} could not be read."}
+              {:error, "Bitbucket did not answer with the repository."}
             )
         end
 
@@ -502,6 +521,13 @@ defmodule HalC2.SourceControl do
 
     existed? = File.exists?(dest)
 
+    naming(clone_into(input, dest, existed?, timeout), nil, [
+      input["remoteUrl"],
+      input["repository"]
+    ])
+  end
+
+  defp clone_into(input, dest, existed?, timeout) do
     with {:ok, url, repository} <- remote(input),
          {:ok, _} <-
            HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
@@ -560,38 +586,41 @@ defmodule HalC2.SourceControl do
         {true, true, provider} -> create_on_host(provider, cwd, name, visibility)
       end
 
-    with {:ok, _, _} <- created,
-         {:ok, repository} <-
-           lookup(%{"provider" => provider, "repository" => name, "cwd" => cwd}),
-         url = if(protocol(input) == "ssh", do: repository["sshUrl"], else: repository["url"]),
-         {:ok, _} <- HalC2.Git.ok(cwd, ["remote", "add", "--", remote_name, url]) do
-      branch = HalC2.Git.current_branch(cwd)
+    published =
+      with {:ok, _, _} <- created,
+           {:ok, repository} <-
+             lookup(%{"provider" => provider, "repository" => name, "cwd" => cwd}),
+           url = if(protocol(input) == "ssh", do: repository["sshUrl"], else: repository["url"]),
+           {:ok, _} <- HalC2.Git.ok(cwd, ["remote", "add", "--", remote_name, url]) do
+        branch = HalC2.Git.current_branch(cwd)
 
-      pushed =
-        branch &&
-          match?({:ok, _}, HalC2.Git.ok(cwd, ["push", "-u", "--", remote_name, branch]))
+        pushed =
+          branch &&
+            match?({:ok, _}, HalC2.Git.ok(cwd, ["push", "-u", "--", remote_name, branch]))
 
-      {:ok,
-       %{
-         "repository" => repository,
-         "remoteName" => remote_name,
-         "remoteUrl" => url,
-         "branch" => branch || "main",
-         "status" => if(pushed, do: "pushed", else: "remote_added")
-       }
-       |> then(
-         &if(pushed, do: Map.put(&1, "upstreamBranch", "#{remote_name}/#{branch}"), else: &1)
-       )}
-    else
-      {:error, %{"_tag" => _} = error} ->
-        {:error, error}
+        {:ok,
+         %{
+           "repository" => repository,
+           "remoteName" => remote_name,
+           "remoteUrl" => url,
+           "branch" => branch || "main",
+           "status" => if(pushed, do: "pushed", else: "remote_added")
+         }
+         |> then(
+           &if(pushed, do: Map.put(&1, "upstreamBranch", "#{remote_name}/#{branch}"), else: &1)
+         )}
+      else
+        {:error, %{"_tag" => _} = error} ->
+          {:error, error}
 
-      {:error, {_status, detail}} ->
-        repository_error(provider, "publishRepository", {:error, detail})
+        {:error, {_status, detail}} ->
+          repository_error(provider, "publishRepository", {:error, detail})
 
-      error ->
-        repository_error(provider, "publishRepository", error)
-    end
+        error ->
+          repository_error(provider, "publishRepository", error)
+      end
+
+    naming(published, nil, [name])
   end
 
   defp create_on_host("github", cwd, name, visibility) do

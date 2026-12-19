@@ -1,7 +1,8 @@
 defmodule HalC2.Orchestration.UserFacingErrorsTest do
   use ExUnit.Case, async: true
 
-  import HalC2.Orchestration.UserFacingErrors, only: [sanitize_failure: 1]
+  import HalC2.Orchestration.UserFacingErrors,
+    only: [safe_name: 1, sanitize_failure: 1, scrub_names: 2]
 
   test "a key under a provider's prefix is redacted, its name kept" do
     assert sanitize_failure("OPENAI_API_KEY=sk-abc is invalid") ==
@@ -85,5 +86,26 @@ defmodule HalC2.Orchestration.UserFacingErrorsTest do
     cut = sanitize_failure(String.duplicate("a", 5_000))
     assert String.length(cut) == 4_096 and String.ends_with?(cut, "…")
     assert sanitize_failure(nil) == nil
+  end
+
+  test "a name the user gave is shown without credentials, query, fragment or control characters" do
+    assert safe_name("https://sam:s3cret@example.com/acme/shop.git?token=abc#top") ==
+             "https://example.com/acme/shop.git"
+
+    assert safe_name("acme/\nsh\top") == "acme/ sh op"
+    assert safe_name("acme/shop") == "acme/shop"
+    assert String.length(safe_name(String.duplicate("x", 1_000))) == 256
+  end
+
+  test "a host's words keep naming what the user gave, only as it may be shown" do
+    named = "https://sam:s3cret@example.com/acme/shop/pull/7?token=abc"
+
+    assert scrub_names("no pull request found for '#{named}'", [named]) ==
+             "no pull request found for 'https://example.com/acme/shop/pull/7'"
+
+    assert scrub_names("'#{String.duplicate("x", 300)}' not found", [String.duplicate("x", 300)]) ==
+             "'#{String.duplicate("x", 256)}' not found"
+
+    assert scrub_names("refused", [nil, ""]) == "refused"
   end
 end
