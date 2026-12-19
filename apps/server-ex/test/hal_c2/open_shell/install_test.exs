@@ -844,7 +844,11 @@ defmodule HalC2.OpenShell.InstallTest do
       assert status["version"] == "0.1.6"
 
       for {name, result} <- results,
-          do: assert({:error, "[busy]" <> _} = result, "#{name} was not busy: #{inspect(result)}")
+          do:
+            assert(
+              match?({:error, "[busy]" <> _}, result),
+              "#{name} was not busy: #{inspect(result)}"
+            )
 
       assert %{"version" => "0.1.7"} = OpenShell.state()
       assert File.read!(OpenShell.db_path()) == "the 0.1.6 database"
@@ -882,7 +886,11 @@ defmodule HalC2.OpenShell.InstallTest do
       assert_received {:contended, results}
 
       for {name, result} <- Keyword.delete(results, :status),
-          do: assert({:error, "[busy]" <> _} = result, "#{name} was not busy: #{inspect(result)}")
+          do:
+            assert(
+              match?({:error, "[busy]" <> _}, result),
+              "#{name} was not busy: #{inspect(result)}"
+            )
 
       assert File.read!(Path.join(OpenShell.pki_dir(), "ca.crt")) == old_ca
     end

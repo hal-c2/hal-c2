@@ -148,9 +148,23 @@ defmodule Cucumber.Discovery do
 
     case result do
       {:ok, _modules, diagnostics} -> diagnostics
-      {:error, errors, _diagnostics} -> raise "compile errors: #{inspect(errors, limit: 20)}"
+      {:error, errors, _diagnostics} -> raise compile_error(errors)
     end
   end
+
+  # The first error says where it broke, as `Code.require_file/1`'s CompileError did.
+  defp compile_error([%{file: file, position: position, message: message} | rest]) do
+    line = if is_tuple(position), do: elem(position, 0), else: position
+    more = if rest == [], do: "", else: " (and #{length(rest)} more)"
+
+    %CompileError{
+      file: to_string(file),
+      line: line,
+      description: String.trim_trailing(message) <> more
+    }
+  end
+
+  defp compile_error(errors), do: "compile errors: #{inspect(errors, limit: 20)}"
 
   defp load_support_files(patterns) do
     modules =
