@@ -10,6 +10,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   bucket takes each instance's own probed name, and a hot upgrade from the
   single-name state keeps that name for the built-in instance only. A cast
   in the pre-instance shape (queued across that upgrade) is the built-in's.
+  A turn's reading that arrives while a check is under way is newer than what
+  that check returns, so it lands on top of the check's windows (upstream #18723).
 
   A sandboxed review's agent (#1412) runs on its sandbox's API key: what its runtime
   hears of its quota, in a turn or between turns, changes no instance's windows.
@@ -258,6 +260,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
        {:call, __MODULE__, :legacy_claude_event,
         [oneof(~w(five_hour seven_day seven_day_overage_included)), integer(0, 100)]}},
       {2, {:call, __MODULE__, :probe, [oneof(@instances)]}},
+      {2,
+       {:call, __MODULE__, :claude_event_during_probe,
+        [oneof(@instances), oneof(@claude), oneof(~w(five_hour seven_day)), integer(0, 100)]}},
       {1, {:call, __MODULE__, :unsupported_probe, []}},
       {2, {:call, __MODULE__, :consume, [oneof(@codex), boolean()]}},
       {1, {:call, __MODULE__, :code_change_old, []}},
@@ -301,6 +306,17 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     do: next_state(state, result, {:call, mod, :claude_event, ["claudeAgent", type, percent]})
 
   def next_state(state, _result, {:call, _, :probe, [instance]}), do: probed(state, instance)
+
+  # The check returns first; the reading taken while it ran is the newer and stays.
+  def next_state(
+        state,
+        result,
+        {:call, mod, :claude_event_during_probe, [checked, instance, type, percent]}
+      ),
+      do:
+        state
+        |> probed(checked)
+        |> next_state(result, {:call, mod, :claude_event, [instance, type, percent]})
 
   def next_state(state, _result, {:call, _, :consume, [instance, true]}),
     do: Map.update!(state, :pending, &MapSet.put(&1, instance))
@@ -479,6 +495,21 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   end
 
   def probe(instance), do: Limits.refresh([instance])
+
+  # A check of `checked` is under way when a turn reports Claude's limits on `instance`.
+  def claude_event_during_probe(checked, instance, type, percent) do
+    request = :gen_server.send_request(Limits, {:refresh, [checked]})
+
+    Limits.claude_event(instance, %{
+      "rateLimitType" => type,
+      "utilization" => percent / 100,
+      "resetsAt" => 1_790_000_000
+    })
+
+    {:reply, reply} = :gen_server.wait_response(request, :infinity)
+    settle()
+    reply
+  end
 
   # An account a probe saw for @other, which no probe reads; answers how many times
   # plugins heard of it. The test process stands in for the plugin host, so every cast

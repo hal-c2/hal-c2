@@ -134,7 +134,7 @@ Feature: Subscription limits
     Then Codex, Claude and the hub are checked again
 
   # Upstream #18723: refreshing could replace newer live readings with an older probe's.
-  @mc @backlog
+  @mc
   Scenario: An older reading does not replace newer limits
     Given Claude's limits were read live at 10:05
     When a check that Claude started at 10:00 returns its limits
@@ -347,7 +347,7 @@ Feature: Subscription limits
 
   # Upstream #23435: reading Claude usage through CLIProxyAPI dropped the account's monthly spending
   # limit before it was mapped.
-  @mc @backlog @plugin-claude @plugin-cliproxyapi
+  @mc @plugin-claude @plugin-cliproxyapi
   Scenario: A hub's Claude account keeps its monthly spending limit
     Given a hub Claude account with a monthly spending limit, 40 percent used
     When the MC reads the hub
@@ -407,7 +407,7 @@ Feature: Subscription limits
 
   # Upstream #14657: a Codex Enterprise allowance with no session or weekly window was dropped; it
   # is now a monthly credit limit with the reset Codex reports.
-  @mc @backlog
+  @mc
   Scenario: A Codex Enterprise allowance shows as a monthly credit limit
     Given Codex is signed in to an Enterprise workspace that reports only its allowance, 99% left
     When the MC checks limits
@@ -452,7 +452,7 @@ Feature: Subscription limits
     When the MC checks limits
     Then Grok's limits are reported as not supported for this account
 
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Grok names its limits by the signed-in account's email
     Given Grok is signed in with a subscription as "dev@example.com"
     When the MC checks limits

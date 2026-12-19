@@ -836,6 +836,12 @@ for line in sys.stdin:
                 "secondary": {"usedPercent": 10.5, "resetsAt": 1790500000}}
         if usage_plan != "none":
             main["planType"] = usage_plan
+        # FAKE_CODEX_INDIVIDUAL_LIMIT is the percent left of an Enterprise member's allowance,
+        # reported in place of the session and weekly windows.
+        individual = os.environ.get("FAKE_CODEX_INDIVIDUAL_LIMIT")
+        if individual:
+            main = {"limitId": "codex", "planType": usage_plan,
+                    "individualLimit": {"remainingPercent": float(individual), "resetsAt": 1792000000}}
         send({"id": mid, "result": {
             "rateLimits": {"limitId": "codex_spark", "primary": {"usedPercent": 99}},
             "rateLimitsByLimitId": {"codex": main, "codex_spark": {"limitId": "codex_spark", "primary": {"usedPercent": 99}}},
