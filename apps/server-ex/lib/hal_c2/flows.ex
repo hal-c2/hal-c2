@@ -11,8 +11,22 @@ defmodule HalC2.Flows do
   run at a time; each run is a `HalC2.Flows.Run`.
   """
 
-  alias HalC2.Flows.{Graph, Grants, Live, Meter, NodeTypes, Overrides, Run, Shipped, State}
+  alias HalC2.Flows.{
+    Coordinator,
+    Graph,
+    Grants,
+    Live,
+    Meter,
+    NodeTypes,
+    Overrides,
+    Run,
+    Shipped,
+    State
+  }
+
   alias HalC2.Orchestration.Entities
+  require Logger
+
   alias HalC2.{Patch, StreamState, Streams}
 
   @index "flows"
@@ -840,13 +854,17 @@ defmodule HalC2.Flows do
   def slack_event(event) do
     for {flow_id, node_id, config} <- Live.armed(:slack),
         HalC2.Flows.Nodes.Slack.hears?(config, event) do
-      Live.fire(flow_id, %{
-        node_id: node_id,
-        payload: event,
-        key: "slack:#{event["channel"]}:#{event["ts"]}",
-        summary: "#{event["userName"] || event["user"] || "Someone"} in #{event["channel"]}",
-        coalesce: false
-      })
+      fire_claimed(
+        flow_id,
+        %{
+          node_id: node_id,
+          payload: event,
+          key: "slack:#{event["channel"]}:#{event["ts"]}",
+          summary: "#{event["userName"] || event["user"] || "Someone"} in #{event["channel"]}",
+          coalesce: false
+        },
+        :slack
+      )
     end
 
     :ok
@@ -863,19 +881,76 @@ defmodule HalC2.Flows do
     first = hd(due)
 
     for {flow_id, node_id, _config} <- Live.armed(:alert) do
-      Live.fire(flow_id, %{
-        node_id: node_id,
-        payload: event,
-        key: key,
-        summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
-        coalesce: false
-      })
+      fire_claimed(
+        flow_id,
+        %{
+          node_id: node_id,
+          payload: event,
+          key: key,
+          summary: "#{first["title"] || "An agent"} (#{first["kind"]})",
+          coalesce: false
+        },
+        :alert
+      )
     end
 
     :ok
   end
 
   def alert_event(_event), do: :ok
+
+  @doc false
+  def fire_claimed(flow_id, trigger, source, opts \\ []) do
+    peers = Keyword.get_lazy(opts, :peers, &Node.list/0)
+    fire_fn = Keyword.get(opts, :fire, &Live.fire/2)
+    claim_fn = Keyword.get(opts, :claim, &Coordinator.claim/2)
+    release_fn = Keyword.get(opts, :release, &Coordinator.release/1)
+
+    if peers == [] do
+      fire_fn.(flow_id, trigger)
+    else
+      claim_key = "flow:#{flow_id}:#{trigger.key}"
+
+      case claim_fn.(claim_key, %{
+             source: source,
+             flow_id: flow_id,
+             node_id: trigger.node_id
+           }) do
+        :ok ->
+          fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn)
+
+        {:error, {:already_claimed, _}} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "Could not coordinate #{source} trigger for flow #{flow_id} (#{trigger.key}): #{inspect(reason)}"
+          )
+
+          {:error, reason}
+      end
+    end
+  end
+
+  defp fire_claimed_live(flow_id, trigger, claim_key, fire_fn, release_fn) do
+    case fire_fn.(flow_id, trigger) do
+      {:ok, _} = ok ->
+        ok
+
+      other ->
+        release_fn.(claim_key)
+        other
+    end
+  catch
+    :exit, reason ->
+      release_fn.(claim_key)
+
+      Logger.warning(
+        "Flow #{flow_id} exited before taking trigger #{trigger.key}: #{Exception.format_exit(reason)}"
+      )
+
+      {:error, {:exit, reason}}
+  end
 
   @doc """
   The tools the flows that are on offer agents (`HalC2.Mcp`): one per name, the one
@@ -1010,25 +1085,47 @@ defmodule HalC2.Flows do
           {%{"firedAt" => Entities.now()}, "On schedule"}
       end
 
+    by_hand = String.ends_with?(fire_key, ":manual")
+
+    claim_key =
+      if Node.list() != [] do
+        schedule_claim_key(flow_id, node_id, task, fire_key, by_hand)
+      end
+
+    trigger = %{
+      node_id: node_id,
+      payload: payload,
+      key: "schedule:" <> fire_key,
+      summary: summary,
+      coalesce: true,
+      by_hand: by_hand
+    }
+
     with :ok <- started(),
          {:ok, flow} <- fetch(flow_id),
          :ok <- not_held(flow),
          {:ok, %{"status" => "completed"}, _answer} <-
-           Live.take(flow_id, %{
-             node_id: node_id,
-             payload: payload,
-             key: "schedule:" <> fire_key,
-             summary: summary,
-             coalesce: true,
-             by_hand: String.ends_with?(fire_key, ":manual")
-           }) do
+           take_claimed(claim_key, flow_id, node_id, trigger) do
       {:ok, flow_id}
     else
+      :already_claimed ->
+        {:ok, flow_id}
+
       # The key already started its run: a fire delivered twice answers that run.
-      {:ok, run_id} when is_binary(run_id) -> {:ok, flow_id}
-      {:ok, run, _answer} -> {:error, node_error(run) || "The flow's run #{run["status"]}."}
-      {:error, :not_started} -> {:error, :not_started}
-      {:error, %{"message" => message}} -> {:error, message}
+      {:ok, run_id} when is_binary(run_id) ->
+        {:ok, flow_id}
+
+      {:ok, run, _answer} ->
+        {:error, node_error(run) || "The flow's run #{run["status"]}."}
+
+      {:error, :not_started} ->
+        {:error, :not_started}
+
+      {:error, %{"message" => message}} ->
+        {:error, message}
+
+      {:error, {:cluster_claim, reason}} ->
+        {:error, "Could not coordinate scheduled run across cluster: #{inspect(reason)}"}
     end
   catch
     # The flows' supervisor of Lives went away between the check and the start of the
@@ -1037,6 +1134,107 @@ defmodule HalC2.Flows do
   end
 
   def scheduled(_task, _fire_key), do: {:error, "The task names no flow."}
+
+  @doc false
+  def schedule_claim_key(_flow_id, _node_id, _task, _fire_key, true), do: nil
+
+  def schedule_claim_key(flow_id, node_id, task, fire_key, false) do
+    webhook? =
+      is_binary(task["webhookPrompt"]) or
+        match?(%{"type" => "webhook"}, task["schedule"]) or
+        String.contains?(fire_key, ":webhook:")
+
+    if webhook? do
+      case task["webhookKey"] do
+        key when is_binary(key) and key != "" ->
+          "flow:#{flow_id}:webhook:#{node_id}:#{key}"
+
+        _ ->
+          nil
+      end
+    else
+      case schedule_slot(task) do
+        slot when is_binary(slot) -> "flow:#{flow_id}:schedule:#{node_id}:#{slot}"
+        nil -> nil
+      end
+    end
+  end
+
+  defp schedule_slot(task) do
+    raw =
+      task["nextRunAt"] ||
+        case task["schedule"] do
+          %{"type" => "once", "runAt" => run_at} -> run_at
+          _ -> nil
+        end
+
+    case parse_unix_ms(raw) do
+      nil -> nil
+      unix_ms -> format_schedule_slot(task["schedule"], unix_ms)
+    end
+  end
+
+  defp format_schedule_slot(schedule, unix_ms) do
+    case interval_schedule_ms(schedule) do
+      ms when is_integer(ms) and ms > 0 -> "interval:#{ms}:#{div(unix_ms, ms)}"
+      nil -> Integer.to_string(unix_ms)
+    end
+  end
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMs" => ms})
+       when is_integer(ms) and ms > 0,
+       do: ms
+
+  defp interval_schedule_ms(%{"type" => "interval", "everyMinutes" => mins})
+       when is_number(mins) and mins > 0 do
+    ms = round(mins * 60_000)
+    if ms > 0, do: ms
+  end
+
+  defp interval_schedule_ms(_), do: nil
+
+  defp parse_unix_ms(raw) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _offset} -> DateTime.to_unix(dt, :millisecond)
+      _ -> nil
+    end
+  end
+
+  defp parse_unix_ms(_), do: nil
+
+  @doc false
+  def take_claimed(nil, flow_id, _node_id, trigger), do: Live.take(flow_id, trigger)
+
+  def take_claimed(claim_key, flow_id, node_id, trigger) do
+    case Coordinator.claim(claim_key, %{source: :schedule, flow_id: flow_id, node_id: node_id}) do
+      :ok -> take_with_claim(claim_key, flow_id, trigger)
+      {:error, {:already_claimed, _}} -> :already_claimed
+      {:error, reason} -> {:error, {:cluster_claim, reason}}
+    end
+  end
+
+  defp take_with_claim(claim_key, flow_id, trigger) do
+    case Live.take(flow_id, trigger) do
+      {:error, :not_started} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      {:error, %{"message" => _}} = err ->
+        Coordinator.release(claim_key)
+        err
+
+      other ->
+        other
+    end
+  catch
+    :exit, {_reason, {GenServer, :call, [HalC2.Flows.Lives | _]}} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
+
+    :exit, {:not_started, _} = reason ->
+      Coordinator.release(claim_key)
+      exit(reason)
+  end
 
   # A run's failed node's own message, without the label the run's error
   # carries: a scheduled task's history reads the error's message, as it
@@ -1097,7 +1295,6 @@ defmodule HalC2.Flows do
   start — and are aimed — as the flows they now are.
   """
   def boot do
-    require Logger
     migrate_scheduled_tasks()
 
     # The plugins' scan ran before flows started, so it pruned nothing. With no plugin
