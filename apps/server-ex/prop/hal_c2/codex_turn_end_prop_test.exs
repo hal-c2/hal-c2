@@ -235,21 +235,25 @@ defmodule HalC2.CodexTurnEndPropTest do
   def command(state) do
     reports =
       if state.subs != [] and state.phase != :ended,
-        do: [
-          {3,
-           {:call, __MODULE__, :report,
-            [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}},
-          {2,
-           {:call, __MODULE__, :own_end,
-            [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@own_end))]}}
-        ],
+        do:
+          [
+            {3,
+             {:call, __MODULE__, :report,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}},
+            {2,
+             {:call, __MODULE__, :own_end,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@own_end))]}}
+          ] ++ live_own_end(state),
         else: []
 
     case state.phase do
       :running ->
         frequency(
           [
-            {3, {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
+            # The first subagent is drawn firmly: without one the fix's paths are
+            # never reached, and most cases end the turn within a command or two.
+            {if(state.subs == [], do: 12, else: 3),
+             {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
             {2, {:call, __MODULE__, :app, [length(state.apps) + 1, boolean()]}},
             {2, {:call, __MODULE__, :end_turn, [:completed]}},
             {2, {:call, __MODULE__, :end_turn, [:failed]}},
@@ -298,6 +302,20 @@ defmodule HalC2.CodexTurnEndPropTest do
 
       :ended ->
         {:call, __MODULE__, :observe, []}
+    end
+  end
+
+  # While a subagent is still running, its own thread's end is the fix's path
+  # (hal-c2#2988) and must be drawn often: heavily once the turn reported its end,
+  # when nothing else settles the subagent, and well in the running phase.
+  defp live_own_end(state) do
+    case for({"running", n} <- Enum.with_index(state.subs, 1), do: n) do
+      [] ->
+        []
+
+      live ->
+        weight = if state.phase == :reported, do: 12, else: 5
+        [{weight, {:call, __MODULE__, :own_end, [oneof(live), oneof(Map.keys(@own_end))]}}]
     end
   end
 
