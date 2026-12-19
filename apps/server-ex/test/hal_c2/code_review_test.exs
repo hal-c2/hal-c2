@@ -6661,7 +6661,7 @@ defmodule HalC2.CodeReviewTest do
 
     settle()
     assert %{"status" => "waiting", "publishError" => error} = review()
-    assert error =~ ~r/hal_c2_laptop429_\d+@127\.0\.0\.1 did not answer whether it posted/
+    assert error =~ ~r/hal_c2_laptop429_\d+_\d+@127\.0\.0\.1 did not answer whether it posted/
 
     # A look within the poll interval spends no retry.
     refresh()
@@ -7407,21 +7407,23 @@ defmodule HalC2.CodeReviewTest do
   # until released while it is `:hold`, and answers as a machine without the plugin
   # once released while it is `:absent`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
-  # for it too.
+  # for it too. Names carry the OS pid, as test runs in other checkouts share epmd, and
+  # a peer whose name is taken never boots (hal-c2/hal-c2#2948).
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
     unless alive? do
       {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_test#{System.unique_integer([:positive])}@127.0.0.1"
+      name = :"hal_c2_test#{System.pid()}_#{System.unique_integer([:positive])}@127.0.0.1"
       {:ok, _} = Node.start(name, :longnames)
     end
 
     {:ok, pid, node} =
       :peer.start_link(%{
-        name: :"#{prefix}#{System.unique_integer([:positive])}",
+        name: :"#{prefix}#{System.pid()}_#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
+        wait_boot: Wait.ms(),
         args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]
       })
 
@@ -7435,10 +7437,24 @@ defmodule HalC2.CodeReviewTest do
         :exit, _ -> :ok
       end
 
-      unless alive?, do: Node.stop()
+      unless alive?, do: stop_distribution()
     end)
 
     %{pid: pid, node: node}
+  end
+
+  # `Node.stop/0` can return while `auth` and `net_kernel` are still going: `kernel_sup`
+  # kills the distribution's supervisor once its second of shutdown is up, and the kill
+  # reaches them later. The next laptop then finds the node alive and asks a dying `auth`
+  # for the cookie (hal-c2/hal-c2#2948), so this waits for them to be gone.
+  defp stop_distribution do
+    refs =
+      for name <- [:net_kernel, :auth, :erl_epmd],
+          pid = Process.whereis(name),
+          do: Process.monitor(pid)
+
+    Node.stop()
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, Wait.ms())
   end
 
   defp stub do
