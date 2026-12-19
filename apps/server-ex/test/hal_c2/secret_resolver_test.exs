@@ -84,13 +84,47 @@ defmodule HalC2.SecretResolverTest do
   test "a check reads fresh, and its failure keeps the value held", %{op: op} do
     vault(op, [{"op://v/a/f", "one"}])
     save([{"A", ref("op://v/a/f")}])
-    assert SecretResolver.check(ref("op://v/a/f")) == :ok
+    assert SecretResolver.check(ref("op://v/a/f")) == {:ok, []}
     assert length(calls(op)) == 2
 
     File.touch!(Path.join(op, "locked"))
     assert {:error, message} = SecretResolver.check(ref("op://v/a/f"))
     assert message =~ "Unlock or fix it in Settings"
     assert SecretResolver.value(ref("op://v/a/f")) == "one"
+  end
+
+  test "a fresh read names only the instances whose values it changed", %{op: op} do
+    vault(op, [{"op://v/a/f", "one"}, {"op://v/b/f", "two"}])
+
+    :ok =
+      World.merge_settings(%{
+        "secretProviders" => %{"work" => @work},
+        "providerInstances" => %{
+          "claudeAgent" => %{
+            "driver" => "claudeAgent",
+            "environment" => [%{"name" => "A", "value" => "", "secret" => ref("op://v/a/f")}]
+          },
+          "codex" => %{
+            "driver" => "codex",
+            "environment" => [%{"name" => "B", "value" => "", "secret" => ref("op://v/b/f")}]
+          }
+        }
+      })
+
+    SecretResolver.await_idle()
+    assert SecretResolver.reload() == []
+
+    File.write!(Path.join(op, "vault"), "op://v/a/f\tone\nop://v/b/f\tnew\n")
+    assert SecretResolver.reload(["claudeAgent"]) == []
+    assert SecretResolver.check(ref("op://v/b/f")) == {:ok, ["codex"]}
+    assert SecretResolver.check(ref("op://v/b/f")) == {:ok, []}
+
+    File.write!(Path.join(op, "vault"), "op://v/a/f\tnew\nop://v/b/f\tnew\n")
+    assert SecretResolver.reload() == ["claudeAgent"]
+
+    # A read that fails changes nothing: the value that worked is kept.
+    File.touch!(Path.join(op, "locked"))
+    assert SecretResolver.reload() == []
   end
 
   test "a provider whose account changes is read anew; a dropped reference is forgotten", %{

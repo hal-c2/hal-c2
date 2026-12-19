@@ -1867,6 +1867,32 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
+  Releases (`release_session/2`) every thread whose live session runs on one of
+  `instances`, so the thread's next message starts the provider again with what
+  settings hold then. A thread mid-turn keeps its session. Returns the threads released.
+  """
+  def release_instances(instances, reason \\ nil) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
+        Enum.any?(instances, &live_on?(thread_id, &1)),
+        release_session(thread_id, reason) == :ok,
+        uniq: true,
+        do: thread_id
+  end
+
+  defp live_on?(thread_id, instance) do
+    match?(
+      %{"status" => status} when status != "stopped",
+      HalC2.Streams.get(
+        thread_id,
+        "provider-session",
+        Entities.provider_session_id(instance, thread_id)
+      )
+    )
+  end
+
+  @doc """
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since.

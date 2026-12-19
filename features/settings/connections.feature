@@ -1503,7 +1503,7 @@ Feature: Connections settings
       Then it reads both references in one 1Password call
       And usage polling, reconnects and model lists never ask 1Password again
 
-    @backlog @shared @mc
+    @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: Only refreshing a provider in Settings reads its secrets again
       Given the reference behind "ANTHROPIC_API_KEY" now holds a new value
       When the user refreshes the Claude provider in Settings
@@ -1596,7 +1596,7 @@ Feature: Connections settings
       Then the terminal keeps the "ANTHROPIC_API_KEY" it inherits instead of an empty one
 
     # Upstream #31723: a secret reference entered in Settings was only checked later when a provider started.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: Checking a secret reference validates it on the server and refreshes affected providers
       Given the user has saved a secret reference for a provider in Settings
       When the user checks that secret reference

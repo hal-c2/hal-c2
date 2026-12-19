@@ -1,14 +1,15 @@
 defmodule HalC2.SecretResolverPropTest do
   @moduledoc """
-  `HalC2.SecretResolver` holding two 1Password references one provider instance names,
-  against a model of what it read, with `test/support/fake_op.sh` as `op`: save the
+  `HalC2.SecretResolver` holding two 1Password references, each read by its own provider
+  instance, against a model of what it read, with `test/support/fake_op.sh` as `op`: save the
   references, change or remove a value in the vault, lock or unlock it, refresh, check
   one reference, and restart the resolver as the MC starting would.
 
   What is held changes only when it is read: the first read once settings name them, a
   refresh, a check, or a restart. A read gets the vault's value, or fails while the vault
   is locked or lacks it; a refresh or check that fails keeps a value that worked, and a
-  check answers whether its fresh read worked.
+  check answers whether its fresh read worked. A refresh or check names exactly the
+  instances that read a reference whose held value it changed, the ones to start again.
   """
 
   use ExUnit.Case, async: false
@@ -22,6 +23,8 @@ defmodule HalC2.SecretResolverPropTest do
 
   @refs ["op://v/a/f", "op://v/b/f"]
   @values ["one", "two words"]
+  # The instance that reads each reference.
+  @readers %{"op://v/a/f" => "instA", "op://v/b/f" => "instB"}
   @provider %{
     "kind" => "one_password",
     "label" => "Work",
@@ -120,10 +123,31 @@ defmodule HalC2.SecretResolverPropTest do
   end
 
   def postcondition(state, {:call, _, :check, [ref]} = call, result) do
-    result == :ok == match?({:ok, _}, read(state, ref)) and holds?(next_state(state, nil, call))
+    next = next_state(state, nil, call)
+
+    case result do
+      {:ok, changed} -> match?({:ok, _}, read(state, ref)) and changed?(state, next, changed)
+      {:error, _} -> read(state, ref) == :error and changed?(state, next, [])
+    end and holds?(next)
+  end
+
+  def postcondition(state, {:call, _, :reload, []} = call, changed) do
+    next = next_state(state, nil, call)
+    changed?(state, next, changed) and holds?(next)
   end
 
   def postcondition(state, call, _result), do: holds?(next_state(state, nil, call))
+
+  # `changed` names the readers of each reference whose handed-out value moved.
+  defp changed?(before, next, changed) do
+    expected =
+      for ref <- @refs, value(before.held[ref]) != value(next.held[ref]), do: @readers[ref]
+
+    Enum.sort(changed) == expected
+  end
+
+  defp value({:ok, value}), do: value
+  defp value(_held), do: nil
 
   defp holds?(state) do
     Enum.all?(@refs, fn ref ->
@@ -141,16 +165,16 @@ defmodule HalC2.SecretResolverPropTest do
   def save do
     {settings, version} = Settings.get()
 
-    environment =
-      for {ref, n} <- Enum.with_index(@refs),
-          do: %{"name" => "VAR#{n}", "value" => "", "secret" => ref(ref)}
+    instances =
+      Map.new(@readers, fn {ref, instance} ->
+        environment = [%{"name" => "VAR", "value" => "", "secret" => ref(ref)}]
+        {instance, %{"driver" => "claudeAgent", "environment" => environment}}
+      end)
 
     settings =
       settings
       |> Map.put("secretProviders", %{"work" => @provider})
-      |> Map.put("providerInstances", %{
-        "inst" => %{"driver" => "claudeAgent", "environment" => environment}
-      })
+      |> Map.put("providerInstances", instances)
 
     {:ok, _} = Settings.put(settings, version)
     SecretResolver.await_idle()
