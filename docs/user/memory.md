@@ -22,18 +22,27 @@ the **Flows** canvas, turned **off** by default. Turn it on when you want
 HAL-C2 to watch finished turns and suggest memories automatically:
 
 1. **When a turn ends** (`trigger.turn`) listens for completed turns (ignoring
-   threads started by flows themselves).
+   threads started by flows themselves). It is set not to pass on the turn's
+   text, so the flow's run history keeps none of it.
 2. **Extract memories** (`memory.extract`) looks for explicit markers
    (`Remember:`, `Memory:`, `Decision:`, `Convention:`, `Fact:`) or matching
    markdown sections (`## Remember`, `## Decisions`, `## Conventions`,
    `## Facts`), redacts secrets, and skips turns that have no candidates,
    came from a thread that took in outside content, or, with its `project`
-   scope, came from a thread in no project.
+   scope, came from a thread in no project. It also skips a turn when the
+   thread has started another conversation since.
 3. **Approve memories** (`proposal`) pauses and shows you the extracted
-   summary before anything is stored.
+   summary before anything is stored. What you see is what gets saved: when
+   the summary is too long to show, the facts left out are not saved either.
 4. **Save to memory** (`memory.save`) persists approved entries with
    `human-approved` trust and the original thread, provider and model
-   provenance, enforcing secret redaction again.
+   provenance, enforcing secret redaction again. A flow that saves without
+   you approving (a proposal set to apply without asking, say) marks what it
+   saves as saved by a flow instead. If memory cannot be written to disk, the
+   run fails saying so.
+
+**Forget all** on the Memory page also covers proposals this flow is still
+waiting on: approving one afterwards saves nothing to the forgotten scope.
 
 Because it is an ordinary flow, you can edit it on the canvas (for example,
 switch its scope to `user`, insert an LLM summarization step, or build other
@@ -89,7 +98,8 @@ On the **Memory** page, open a scope to see its entities and facts, each with
 the thread and provider that wrote it, how far it is trusted and when. You can
 **Edit** or **Delete** a fact, delete an entity or a relation, add a fact of
 your own, or **Forget all** to clear a scope, which also drops the changes
-waiting for it. A fact you edit, add or approve is marked as approved by you.
+waiting for it, here and in flows. A fact you edit, add or approve is marked as
+approved by you.
 With more than one machine running the plugin, pick the machine at the top.
 
 If the plugin cannot read its memory file, memory is held: agents can neither

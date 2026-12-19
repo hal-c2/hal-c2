@@ -53,13 +53,20 @@ a user enables it. It wires `trigger.turn` → `memory.extract` → core `propos
 → `memory.save`:
 
 - `memory.extract` (transform, branching): checks the plugin's synchronous taint
-  guard for the thread, extracts explicit candidate entities/observations from
-  completed turn text, redacts secrets through `Graph.check/2`, and emits
-  `candidate` (or `skipped` on tainted, unfollowed, non-completed or empty turns
-  so downstream nodes are skipped cleanly).
+  guard for the thread's finished run (a run of a conversation the plugin no
+  longer follows is skipped), extracts explicit candidate entities/observations
+  from completed turn text, redacts each marked line whole before splitting it,
+  and emits `candidate` (or `skipped` on tainted, unfollowed, non-completed or
+  empty turns so downstream nodes are skipped cleanly). With no text wired it
+  reads the run's answer itself, so the shipped flow's trigger keeps no turn
+  text in the run (`includeText: false`). The candidate holds only the
+  observations its summary shows within the proposal's 2 KiB.
 - `memory.save` (effect): validates and redacts approved candidates through
-  `Graph.check/2` and persists them with `tier: "human-approved"` and original
-  thread/provider/model provenance.
+  `Graph.check/2` and persists them with original thread/provider/model
+  provenance, `tier: "human-approved"` only when a person approved the proposal
+  feeding it (`ctx.approved?`), `"flow"` otherwise. A candidate read before its
+  scope was forgotten (the graph's `"forgotten"` marks) is refused, and a change
+  memory could not write to disk fails the node.
 - `memory.search` / `memory.read` (read): search or outline shared memory from
   any flow.
 

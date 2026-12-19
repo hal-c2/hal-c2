@@ -10,7 +10,8 @@ defmodule HalC2.MemoryPropTest do
   them), the feed going down and a new one taking its place, agents writing (with the turn feed caught up or not), the user
   approving, rejecting, editing, adding, deleting and forgetting on the page, the
   plugin restarting, and restarting over a file that is not memory, then reading it
-  again or starting afresh.
+  again or starting afresh. A turn-to-memory flow reads a finished run of a thread
+  into a candidate (`memory.extract`) and saves it later (`memory.save`, unapproved).
 
   After every step the graph holds exactly the model's facts, each with its trust
   tier, and the review queue exactly the model's proposals, in order: a write is kept
@@ -23,7 +24,10 @@ defmodule HalC2.MemoryPropTest do
   graph. Held memory refuses every change, the page's included, and starting afresh
   keeps the unreadable file it was given and never gives a proposal an id one had
   before. An approval or rejection a page sends for a proposal of memory set aside
-  does nothing.
+  does nothing. A flow reads only a run of the conversation the plugin follows now,
+  from a thread it may trust, and saves what it read as a flow's, unless the scope was
+  forgotten since: as the page's proposals for it are dropped, the flow's is refused,
+  over restarts too.
 
   Turn events reach the plugin from a feed process of the test's, as the MC's feed
   calls the plugin's `observe/2`, with the thread's earlier turns judged as the
@@ -71,6 +75,7 @@ defmodule HalC2.MemoryPropTest do
             Process.put(:unreadable, 0)
             Process.put(:kept, [])
             Process.put(:set_aside, [])
+            Process.put(:candidates, [])
             HalC2.Prop.start_services([{Memory, %{}}])
 
             {history, state, result} =
@@ -100,9 +105,16 @@ defmodule HalC2.MemoryPropTest do
   # over an unreadable file set aside; inherited: threads a thread that delegated them
   # passed outside content to; passed: threads whose conversation before a new one the
   # plugin did not follow was judged to have taken outside content in; unfollowed:
-  # threads tainted before the plugin heard them start.
+  # threads tainted before the plugin heard them start; runs: the runs of each thread's
+  # conversation the plugin follows, newest first; started: every {thread, run} that
+  # started, and seq the next run's number; candidates: what flows read, in order, as
+  # {scope, entity, content, live?}, live? false once its scope was forgotten since.
   def initial_state,
     do: %{
+      runs: %{},
+      started: [],
+      seq: 0,
+      candidates: [],
       threads: %{},
       facts: %{},
       pending: [],
@@ -125,7 +137,7 @@ defmodule HalC2.MemoryPropTest do
   def command(s) do
     frequency(
       [
-        {5, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean()]}},
+        {5, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean(), "r#{s.seq}"]}},
         {3, {:call, __MODULE__, :tool, [thread(), elements(Map.keys(@tools))]}},
         {1, {:call, __MODULE__, :dropped, [integer(0, 2)]}},
         {1, {:call, __MODULE__, :feed_restart, []}},
@@ -158,8 +170,30 @@ defmodule HalC2.MemoryPropTest do
         if(s.facts == %{},
           do: [],
           else: [{2, {:call, __MODULE__, :edit, [elements(Map.keys(s.facts)), text()]}}]
+        ) ++
+        if(s.started == [],
+          do: [],
+          else: [
+            {6,
+             {:call, __MODULE__, :extract,
+              [started_run(s), scope(), entity(), text(), frequency([{3, :ok}, {1, :busy}])]}}
+          ]
+        ) ++
+        if(s.candidates == [],
+          do: [],
+          else: [
+            {5, {:call, __MODULE__, :flow_save, [integer(0, length(s.candidates) - 1)]}}
+          ]
         )
     )
+  end
+
+  # A run that started, mostly the latest of a thread's conversation the plugin follows.
+  defp started_run(s) do
+    case for({t, [run | _]} <- s.runs, do: {t, run}) do
+      [] -> elements(s.started)
+      latest -> frequency([{3, elements(latest)}, {1, elements(s.started)}])
+    end
   end
 
   def precondition(s, {:call, _, name, [index]}) when name in [:approve, :reject],
@@ -167,6 +201,8 @@ defmodule HalC2.MemoryPropTest do
 
   def precondition(s, {:call, _, :stale, [_, index]}), do: index < s.set_aside
   def precondition(s, {:call, _, :edit, [at, _]}), do: Map.has_key?(s.facts, at)
+  def precondition(s, {:call, _, :extract, [run | _]}), do: run in s.started
+  def precondition(s, {:call, _, :flow_save, [index]}), do: index < length(s.candidates)
   def precondition(_s, _call), do: true
 
   def next_state(s, _result, {:call, _, name, args}), do: step(s, name, args) |> elem(0)
@@ -178,8 +214,18 @@ defmodule HalC2.MemoryPropTest do
   # new conversations. A new conversation of a thread the plugin does not follow has
   # the earlier one judged: its own writes start afresh, but the threads it delegated,
   # those it delegates later included, took in what it did.
-  defp step(s, :start_turn, [t, new?, outside_before?]) do
+  defp step(s, :start_turn, [t, new?, outside_before?, run]) do
     known = s.threads[t]
+    # A new conversation's runs, or one the plugin did not follow, start with this one.
+    runs = if new? or known == nil, do: [], else: s.runs[t] || []
+
+    s = %{
+      s
+      | runs: Map.put(s.runs, t, Enum.take([run | runs], 20)),
+        started: s.started ++ [{t, run}],
+        seq: s.seq + 1
+    }
+
     unsure? = s.unsure > 0
     unjudged? = known == nil or MapSet.member?(s.unfollowed, t)
     parent = @parents[t]
@@ -222,13 +268,39 @@ defmodule HalC2.MemoryPropTest do
   defp step(s, :feed_restart, []), do: {%{missed(s) | unsure: 0}, :ok}
 
   defp step(%{held: true} = s, name, _args)
-       when name in [:write, :add, :delete, :forget, :approve, :reject, :edit],
+       when name in [
+              :write,
+              :add,
+              :delete,
+              :forget,
+              :approve,
+              :reject,
+              :edit,
+              :extract,
+              :flow_save
+            ],
        do: {s, :error}
 
   defp step(s, :write, [t, scope, entity, text, fed]) do
     if fed == :ok and s.threads[t] == :clean and lineage_followed?(s, t),
       do: {remember(s, {scope, entity}, @kept[text], "agent"), :kept},
       else: {%{s | pending: s.pending ++ [{scope, entity, @kept[text]}]}, :pending}
+  end
+
+  # A flow reads a run as an agent's write is kept: from a thread the plugin may trust,
+  # and only a run of the conversation it follows now.
+  defp step(s, :extract, [{t, run}, scope, entity, text, fed]) do
+    if fed == :ok and s.threads[t] == :clean and lineage_followed?(s, t) and
+         run in (s.runs[t] || []),
+       do: {%{s | candidates: s.candidates ++ [{scope, entity, @kept[text], true}]}, :ok},
+       else: {s, :skip}
+  end
+
+  defp step(s, :flow_save, [index]) do
+    case Enum.at(s.candidates, index) do
+      {scope, entity, content, true} -> {remember(s, {scope, entity}, content, "flow"), :ok}
+      _forgotten -> {s, :error}
+    end
   end
 
   defp step(s, :add, [scope, entity, text]) do
@@ -243,13 +315,18 @@ defmodule HalC2.MemoryPropTest do
       else: {s, :error}
   end
 
-  # Nothing of a forgotten scope remains, what waits for it included.
+  # Nothing of a forgotten scope remains, what waits for it included, in flows too.
   defp step(s, :forget, [scope]),
     do:
       {%{
          s
          | facts: Map.reject(s.facts, fn {{key, _}, _} -> key == scope end),
-           pending: Enum.reject(s.pending, &(elem(&1, 0) == scope))
+           pending: Enum.reject(s.pending, &(elem(&1, 0) == scope)),
+           candidates:
+             Enum.map(s.candidates, fn
+               {^scope, entity, content, _live?} -> {scope, entity, content, false}
+               candidate -> candidate
+             end)
        }, :ok}
 
   defp step(s, :approve, [index]) do
@@ -270,6 +347,7 @@ defmodule HalC2.MemoryPropTest do
       {%{
          s
          | threads: %{},
+           runs: %{},
            unsure: 0,
            inherited: MapSet.new(),
            passed: MapSet.new(),
@@ -277,13 +355,30 @@ defmodule HalC2.MemoryPropTest do
        }, :ok}
 
   defp step(s, :restart_unreadable, []),
-    do: {%{initial_state() | held: true, set_aside: s.set_aside + length(s.pending)}, :ok}
+    do:
+      {%{
+         initial_state()
+         | held: true,
+           set_aside: s.set_aside + length(s.pending),
+           started: s.started,
+           seq: s.seq,
+           candidates: s.candidates
+       }, :ok}
 
   # Held or not, a proposal of memory set aside is no proposal here.
   defp step(s, :stale, [_action, _index]), do: {s, :error}
   defp step(%{held: true} = s, :read_again, []), do: {s, :error}
   defp step(s, :read_again, []), do: {s, :ok}
-  defp step(s, :start_afresh, []), do: {%{s | held: false}, :ok}
+  # Memory started afresh knows nothing of what the memory set aside forgot.
+  defp step(%{held: true} = s, :start_afresh, []),
+    do:
+      {%{
+         s
+         | held: false,
+           candidates: Enum.map(s.candidates, &put_elem(&1, 3, true))
+       }, :ok}
+
+  defp step(s, :start_afresh, []), do: {s, :ok}
 
   defp heard(s), do: %{s | unsure: max(s.unsure - 1, 0)}
 
@@ -362,6 +457,7 @@ defmodule HalC2.MemoryPropTest do
   defp answered?(:kept, {:ok, answer}), do: Map.has_key?(answer, "created")
   defp answered?(:pending, {:ok, answer}), do: is_binary(answer["pending"])
   defp answered?(:ok, result), do: result == :ok or match?({:ok, _}, result)
+  defp answered?(:skip, result), do: match?({:skip, reason} when is_binary(reason), result)
   defp answered?(:error, result), do: match?({:error, message} when is_binary(message), result)
   defp answered?(_outcome, _result), do: false
 
@@ -419,10 +515,11 @@ defmodule HalC2.MemoryPropTest do
 
   # As `Memory.observe/2` does in the feed, with the thread's earlier turns judged as
   # the command says.
-  def start_turn(t, new?, outside_before?) do
+  def start_turn(t, new?, outside_before?, run) do
     event = %{
       "type" => "turn.started",
       "threadId" => t,
+      "runId" => run,
       "provider" => "codex",
       "model" => "gpt-5.4",
       "newConversation" => new?
@@ -511,6 +608,32 @@ defmodule HalC2.MemoryPropTest do
     {:ok, input, _} = HalC2Plugins.Memory.Graph.check("create", change)
     by = %{"threadId" => t, "threadTitle" => t}
     GenServer.call(Memory, {:write, t, fed, scope, @titles[scope], "create", input, by})
+  end
+
+  # As `memory.extract` reads a finished run, with the turn feed caught up or not; what it
+  # read waits for `flow_save/1`.
+  def extract({t, run}, scope, entity, text, fed) do
+    case GenServer.call(Memory, {:inspect_thread, t, run, fed}) do
+      {:ok, info} ->
+        change = %{
+          "entities" => [%{"name" => entity, "type" => "service", "observations" => [text]}]
+        }
+
+        {:ok, input, _} = HalC2Plugins.Memory.Graph.check("create", change)
+        by = %{"threadId" => t, "provider" => info["provider"], "tier" => "flow"}
+        candidate = {scope, @titles[scope], input, by, info["mark"]}
+        Process.put(:candidates, Process.get(:candidates) ++ [candidate])
+        {:ok, info}
+
+      other ->
+        other
+    end
+  end
+
+  # As `memory.save` saves what a flow read, with no person's approval.
+  def flow_save(index) do
+    {scope, title, input, by, mark} = Enum.at(Process.get(:candidates), index)
+    Memory.flow_save(scope, title, "create", input, by, mark)
   end
 
   def add(scope, entity, text),

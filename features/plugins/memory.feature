@@ -5,6 +5,8 @@
 #   plugins/memory/mc/guard.ex (secrets redacted, tools that bring outside content in, project keys)
 #   plugins/memory/mc/nodes.ex (memory.extract, memory.save, memory.search, memory.read flow nodes)
 #   plugins/memory/flows/memory.json (shipped turn-to-memory flow, off by default)
+#   apps/server-ex/lib/hal_c2/flows/nodes/triggers.ex (trigger.turn's includeText)
+#   apps/server-ex/lib/hal_c2/flows/run.ex (ctx.approved?: a person approved the proposal)
 #   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
 #   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, projects/1 for plugins)
 #   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
@@ -350,11 +352,19 @@ Feature: Memory
   Rule: The plugin ships a turn-to-memory flow that asks before remembering
 
     @mc
-    Scenario: The shipped turn-to-memory flow is installed turned off and registers memory node types
+    Scenario: The shipped turn-to-memory flow is installed turned off
       When flows start for the memory plugin
       Then the memory plugin's turn-to-memory flow is installed and turned off
-      And the flow node catalog includes "memory.extract", "memory.save", "memory.search" and "memory.read"
-      And every input of the memory node types says whether it is optional
+
+    @mc
+    Scenario: The memory plugin registers its flow node types
+      When flows start for the memory plugin
+      Then the flow node catalog includes "memory.extract", "memory.save", "memory.search" and "memory.read"
+
+    @mc
+    Scenario: Every input of the memory node types says whether it is optional
+      When flows start for the memory plugin
+      Then every input of the memory node types says whether it is optional
 
     @mc
     Scenario: A memory save with nothing connected to its candidate fails saying so
@@ -373,6 +383,35 @@ Feature: Memory
       Then the turn-to-memory flow run completes
       And the agent in "Auth" finds "auth-service" holding "Issues JWTs that last 15 minutes"
       And that was written by the agent of "Auth" on "codex", trusted as "human-approved"
+
+    @mc
+    Scenario: The shipped flow's run keeps none of the turn's text
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs that last 15 minutes"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs that last 15 minutes"
+      And the turn-to-memory flow's run keeps none of the turn's text
+
+    @mc
+    Scenario: Forgetting a scope refuses the turn-to-memory proposal waiting for it
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      And the agent in "Auth" remembered that "billing" "Bills monthly"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs"
+      When the user forgets the memory of "acme/api" on the Memory page
+      And the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run fails with "That memory was forgotten after this change was proposed, so it is not saved."
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
+    Scenario: A turn-to-memory flow that saves without asking marks what it saves as saved by a flow
+      Given the memory plugin's turn-to-memory flow is on, set to apply its proposal without asking
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow run completes
+      And the agent in "Auth" finds "auth-service" holding "Issues JWTs"
+      And that was written by the agent of "Auth" on "codex", trusted as "flow"
 
     @mc
     Scenario: Rejecting the shipped flow's proposal saves nothing

@@ -7,18 +7,22 @@ defmodule HalC2Plugins.Memory.Graph do
         "scopes" => %{key => %{"title", "entities" => %{name => entity}, "relations" => [relation]}},
         "pending" => [proposal],
         "gen" => string,
-        "next" => integer
+        "next" => integer,
+        "forgotten" => %{key => integer}
       }
 
   Ids are `"<o|p><gen>-<next>"`: `gen` is drawn afresh for every new graph, so an id a
   page still shows from an earlier graph (one set aside by Start afresh, say) never
-  names something in this one, whatever the clock did in between.
+  names something in this one, whatever the clock did in between. `forgotten` holds,
+  for each scope forgotten (`forgotten/2`), the `next` it was forgotten at: a change
+  read from memory before then, a flow's waiting proposal say, is not saved to it.
 
   A scope's key is `"user"` or a project's (`HalC2Plugins.Memory.Guard.project_key/2`).
   An entity is `%{"name", "type", "observations" => [observation]}`, an observation
   `%{"id", "content", "tier", "threadId", "threadTitle", "provider", "model", "at"}`
   (`tier` `"human-approved"` for what the user wrote or approved, `"agent"` for what an
-  agent wrote, `"untrusted-external"` for what waits in a proposal), a relation `%{"from", "type", "to"}`
+  agent wrote, `"flow"` for what a flow saved with no person approving it,
+  `"untrusted-external"` for what waits in a proposal), a relation `%{"from", "type", "to"}`
   of two entities of its scope. A proposal is a change an agent asked for while its
   thread had taken in outside content: `%{"id", "scope", "op", "input", "by", "reason",
   "at"}`, held until the user approves (`approve/3`) or rejects it.
@@ -52,15 +56,32 @@ defmodule HalC2Plugins.Memory.Graph do
 
   defp gen, do: Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
 
+  @doc """
+  `graph` with scope `key` marked forgotten at its `next`, which moves on: a change read
+  while `next` was at most that is one from before the forgetting.
+  """
+  def forgotten(graph, key) do
+    graph
+    |> Map.put("forgotten", Map.put(graph["forgotten"] || %{}, key, graph["next"]))
+    |> Map.put("next", graph["next"] + 1)
+  end
+
   @doc "Whether `graph` has the shape this module keeps, as read back from a file."
   def valid?(%{"scopes" => scopes, "pending" => pending, "next" => next} = graph)
       when is_map(scopes) and is_list(pending) and is_integer(next) and
              (not is_map_key(graph, "gen") or is_binary(:erlang.map_get("gen", graph))) do
     Enum.all?(scopes, fn {key, scope} -> is_binary(key) and valid_scope?(scope) end) and
-      Enum.all?(pending, &valid_proposal?/1)
+      Enum.all?(pending, &valid_proposal?/1) and valid_forgotten?(graph["forgotten"])
   end
 
   def valid?(_graph), do: false
+
+  defp valid_forgotten?(nil), do: true
+
+  defp valid_forgotten?(forgotten) when is_map(forgotten),
+    do: Enum.all?(forgotten, fn {key, at} -> is_binary(key) and is_integer(at) end)
+
+  defp valid_forgotten?(_forgotten), do: false
 
   defp valid_scope?(%{"title" => title, "entities" => entities, "relations" => relations})
        when (is_binary(title) or is_nil(title)) and is_map(entities) and is_list(relations) do

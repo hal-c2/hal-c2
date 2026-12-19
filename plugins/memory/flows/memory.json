@@ -6,7 +6,8 @@
       "label": "When a turn ends",
       "config": {
         "statuses": ["completed"],
-        "ignoreFlowThreads": true
+        "ignoreFlowThreads": true,
+        "includeText": false
       },
       "position": { "x": 0, "y": 0 }
     },
@@ -43,11 +44,6 @@
       "id": "turn-thread",
       "from": { "nodeId": "turn", "port": "thread" },
       "to": { "nodeId": "extract", "port": "thread" }
-    },
-    {
-      "id": "turn-text",
-      "from": { "nodeId": "turn", "port": "text" },
-      "to": { "nodeId": "extract", "port": "text" }
     },
     {
       "id": "turn-status",

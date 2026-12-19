@@ -924,11 +924,14 @@ defmodule HalC2.MemoryServerTest do
   describe "flow nodes" do
     test "memory.extract emits redacted candidates for clean turns and skips tainted, empty or non-completed turns" do
       start_supervised!({Memory, %{}})
-      :ok = new_conversation("t1", %{"provider" => "codex", "model" => "gpt-5.4"})
+
+      :ok =
+        new_conversation("t1", %{"runId" => "r1", "provider" => "codex", "model" => "gpt-5.4"})
 
       assert {:ok, %{"candidate" => candidate}} =
                Extract.run(
                  %{
+                   "event" => %{"runId" => "r1"},
                    "thread" => %{"threadId" => "t1", "title" => "Auth"},
                    "status" => "completed",
                    "text" =>
@@ -949,6 +952,7 @@ defmodule HalC2.MemoryServerTest do
       assert {:ok, %{"skipped" => %{"reason" => "turn ended with status failed"}}} =
                Extract.run(
                  %{
+                   "event" => %{"runId" => "r1"},
                    "thread" => %{"threadId" => "t1"},
                    "status" => "failed",
                    "text" => "Remember: auth-service: Broken"
@@ -961,6 +965,7 @@ defmodule HalC2.MemoryServerTest do
       assert {:ok, %{"skipped" => %{"reason" => "no candidate memories found in turn"}}} =
                Extract.run(
                  %{
+                   "event" => %{"runId" => "r1"},
                    "thread" => %{"threadId" => "t1"},
                    "status" => "completed",
                    "text" => "All tests pass."
@@ -975,6 +980,7 @@ defmodule HalC2.MemoryServerTest do
       assert {:ok, %{"skipped" => %{"reason" => reason}}} =
                Extract.run(
                  %{
+                   "event" => %{"runId" => "r1"},
                    "thread" => %{"threadId" => "t1"},
                    "status" => "completed",
                    "text" => "Remember: auth-service: Untrusted fact"
@@ -988,9 +994,10 @@ defmodule HalC2.MemoryServerTest do
 
     test "memory.extract skips a turn whose thread has no project, and still refuses an unknown scope" do
       start_supervised!({Memory, %{}})
-      :ok = new_conversation("t1")
+      :ok = new_conversation("t1", %{"runId" => "r1"})
 
       turn = %{
+        "event" => %{"runId" => "r1"},
         "thread" => %{"threadId" => "t1"},
         "status" => "completed",
         "text" => "Remember: auth: Uses JWT"
@@ -1007,7 +1014,7 @@ defmodule HalC2.MemoryServerTest do
                Extract.run(turn, %{"scope" => "team"}, %{})
     end
 
-    test "memory.save enforces secret redaction, persists human-approved provenance, and memory.search/read read it back" do
+    test "memory.save enforces secret redaction, persists flow provenance, and memory.search/read read it back" do
       start_supervised!({Memory, %{}})
 
       raw_candidate = %{
@@ -1039,7 +1046,8 @@ defmodule HalC2.MemoryServerTest do
 
       assert obs["content"] == "Uses key [redacted]"
       refute obs["content"] =~ "AKIA"
-      assert obs["tier"] == "human-approved"
+      # No person approved it: nothing in ctx says a proposal fed it.
+      assert obs["tier"] == "flow"
       assert obs["threadTitle"] == "Deploy"
       assert obs["provider"] == "codex"
 
@@ -1055,6 +1063,199 @@ defmodule HalC2.MemoryServerTest do
       assert read_obs["content"] == "Uses key [redacted]"
     end
 
+    test "memory.extract redacts a marked note whole before splitting it, so a password's value never stands bare" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      text = """
+      Remember: password: hunter2xyz
+      Remember: password=hunter3xyz
+      Remember: auth-service (service): Uses JWT
+      Decision: billing: Invoices go out monthly
+      """
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "text" => text
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      kept = JSON.encode!(candidate)
+      refute kept =~ "hunter2"
+      refute kept =~ "hunter3"
+      assert candidate["redactions"] == 2
+      entities = Map.new(candidate["input"]["entities"], &{&1["name"], &1})
+      assert entities["auth-service"]["type"] == "service"
+      assert entities["auth-service"]["observations"] == ["Uses JWT"]
+      assert entities["billing"]["type"] == "decision"
+      assert entities["billing"]["observations"] == ["Invoices go out monthly"]
+    end
+
+    test "memory.extract skips a finished run once another conversation of its thread started" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "rA", "provider" => "codex", "model" => "m1"})
+      # Run B starts a new conversation before Extract inspects run A.
+      :ok = new_conversation("t1", %{"runId" => "rB", "provider" => "codex", "model" => "m2"})
+
+      turn = fn run_id ->
+        %{
+          "event" => %{"runId" => run_id},
+          "thread" => %{"threadId" => "t1"},
+          "text" => "Remember: auth: Uses JWT"
+        }
+      end
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(turn.("rA"), %{"scope" => "user"}, %{})
+
+      assert reason =~ "has not followed this run's conversation"
+
+      # A later run of the same conversation leaves B's own provider and model.
+      :ok = continued("t1", :clean, %{"runId" => "rC", "provider" => "claude", "model" => "m3"})
+
+      assert {:ok, %{"candidate" => %{"by" => %{"provider" => "codex", "model" => "m2"}}}} =
+               Extract.run(turn.("rB"), %{"scope" => "user"}, %{})
+
+      assert {:ok, %{"skipped" => %{"reason" => "turn names no run"}}} =
+               Extract.run(Map.delete(turn.("rB"), "event"), %{"scope" => "user"}, %{})
+    end
+
+    test "memory.extract keeps what the proposal shows and what approving saves the same" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      long_a = String.duplicate("a", 1_200)
+      long_b = String.duplicate("b", 1_200)
+
+      assert {:ok, %{"candidate" => candidate}} =
+               Extract.run(
+                 %{
+                   "event" => %{"runId" => "r1"},
+                   "thread" => %{"threadId" => "t1"},
+                   "text" =>
+                     "Remember: first (note): #{long_a}\nRemember: second (note): #{long_b}"
+                 },
+                 %{"scope" => "user"},
+                 %{}
+               )
+
+      summary = candidate["summary"]
+      assert byte_size(summary) <= 2 * 1024
+      # What the proposal node shows is the summary whole.
+      assert HalC2.Flows.State.cut(summary, 2 * 1024) == summary
+      assert summary =~ long_a
+      refute summary =~ long_b
+      assert summary =~ "1 more left out"
+      assert [%{"name" => "first", "observations" => [^long_a]}] = candidate["input"]["entities"]
+    end
+
+    test "memory.save trusts as human-approved only what a person approved in the run" do
+      start_supervised!({Memory, %{}})
+
+      candidate = %{
+        "scope" => "user",
+        "entities" => [%{"name" => "auth", "type" => "service", "observations" => ["Uses JWT"]}],
+        "by" => %{"threadId" => "t1", "provider" => "codex", "model" => "m1"}
+      }
+
+      approved = %{approved?: fn "candidate" -> true end}
+      {:ok, _} = Save.run(%{"candidate" => candidate}, %{}, approved)
+      applied = %{approved?: fn "candidate" -> false end}
+      other = put_in(candidate, ["entities", Access.at(0), "observations"], ["Signs with RS256"])
+      {:ok, _} = Save.run(%{"candidate" => other}, %{}, applied)
+
+      {:ok, %{"entities" => [%{"observations" => observations}]}} =
+        Memory.call("scope", %{"key" => "user"}, %{})
+
+      tiers = Map.new(observations, &{&1["content"], &1})
+      assert %{"tier" => "human-approved", "provider" => "codex"} = tiers["Uses JWT"]
+
+      assert %{"tier" => "flow", "threadId" => "t1", "provider" => "codex", "model" => "m1"} =
+               tiers["Signs with RS256"]
+    end
+
+    test "memory.save fails saying so when memory cannot be written to disk", %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      File.mkdir_p!(file <> ".tmp")
+
+      candidate = %{
+        "scope" => "user",
+        "entities" => [%{"name" => "auth", "observations" => ["Uses JWT"]}]
+      }
+
+      assert {:error, message} = Save.run(%{"candidate" => candidate}, %{}, %{})
+      assert message =~ "could not be saved"
+      assert message =~ "visible now but not durable"
+
+      assert {:ok, %{"entities" => [%{"name" => "auth"}]}} =
+               Search.run(%{"query" => "JWT"}, %{"scope" => "user"}, %{})
+
+      File.rmdir!(file <> ".tmp")
+      other = %{candidate | "entities" => [%{"name" => "auth", "observations" => ["Signs"]}]}
+
+      assert {:ok, %{"result" => %{"scope" => "user"}}} =
+               Save.run(%{"candidate" => other}, %{}, %{})
+    end
+
+    test "memory.save refuses a candidate read before its scope was forgotten, over a restart too" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      extract = fn ->
+        {:ok, %{"candidate" => candidate}} =
+          Extract.run(
+            %{
+              "event" => %{"runId" => "r1"},
+              "thread" => %{"threadId" => "t1"},
+              "text" => "Remember: auth: Uses JWT"
+            },
+            %{"scope" => "user"},
+            %{}
+          )
+
+        candidate
+      end
+
+      waiting = extract.()
+      {:ok, _} = Memory.call("forget", %{"key" => "user"}, %{})
+      stop_supervised!(Memory)
+      start_supervised!({Memory, %{}})
+
+      assert {:error,
+              "That memory was forgotten after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      assert {:ok, %{"entities" => []}} = Read.run(%{}, %{"scope" => "user"}, %{})
+
+      # A candidate read after the forgetting saves.
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      assert {:ok, %{"result" => %{"created" => ["auth"]}}} =
+               Save.run(%{"candidate" => extract.()}, %{}, %{})
+    end
+
+    test "memory.search and memory.read take a wired Thread's project from the thread, not the configured one" do
+      start_supervised!({Memory, %{}})
+      # The configured project resolves; the wired thread names no project and has none.
+      GenServer.cast(Memory, {:project, "pB", {"project:pB", "B"}})
+      config = %{"scope" => "project", "projectId" => "pB"}
+      thread = %{"thread" => %{"threadId" => "t-without-project"}}
+
+      assert {:error, "This thread has no project memory; give scope user."} =
+               Search.run(Map.put(thread, "query", "auth"), config, %{})
+
+      assert {:error, "This thread has no project memory; give scope user."} =
+               Read.run(thread, config, %{})
+
+      # With no Thread wired, the configured project is read.
+      assert {:ok, %{"result" => %{"scopes" => %{"project:pB" => "B"}}}} =
+               Read.run(%{}, config, %{})
+    end
+
     test "memory.save and memory.extract refuse while memory is held", %{memory_file: file} do
       File.write!(file, "not memory")
       start_supervised!({Memory, %{}})
@@ -1062,6 +1263,7 @@ defmodule HalC2.MemoryServerTest do
       assert {:error, "Memory is held: " <> _} =
                Extract.run(
                  %{
+                   "event" => %{"runId" => "r1"},
                    "thread" => %{"threadId" => "t1"},
                    "status" => "completed",
                    "text" => "Remember: auth: Uses JWT"

@@ -544,7 +544,7 @@ defmodule HalC2.Steps.Plugins.Memory do
       end)
 
     :ok = TurnWriter.abandon(thread_id, run_id, "completed", nil)
-    context
+    Map.put(context, :turn_text, text)
   end
 
   step "the turn-to-memory flow pauses on a proposal mentioning {string}",
@@ -573,6 +573,54 @@ defmodule HalC2.Steps.Plugins.Memory do
 
   step "the user rejects the turn-to-memory flow's proposal", context do
     decide_memory_proposal(context, "rejected")
+  end
+
+  step "the memory plugin's turn-to-memory flow is on, set to apply its proposal without asking",
+       context do
+    context = boot_memory_flow(context)
+
+    # The plugin's flow is listed before its nodes are written to the flow's stream.
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      Map.has_key?(StreamState.get(state, "flowNode"), "proposal")
+    end)
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @flow_id,
+        "nodeId" => "proposal",
+        "config" => %{"text" => "{{summary}}", "apply" => true}
+      })
+
+    {_, context} =
+      World.call!(context, "flow.setEnabled", %{"flowId" => @flow_id, "enabled" => true})
+
+    context
+  end
+
+  step "the turn-to-memory flow's run keeps none of the turn's text", context do
+    run_id = context.flow_run_id
+
+    kept =
+      JSON.encode!([
+        Flows.State.outputs(@flow_id, run_id),
+        Flows.State.checkpoint(@flow_id, run_id)
+      ])
+
+    assert kept =~ "auth-service", "expected the run to keep its candidate: #{kept}"
+    refute kept =~ context.turn_text, "the run kept the turn's text: #{kept}"
+    context
+  end
+
+  step "the turn-to-memory flow run fails with {string}", %{args: [message]} = context do
+    run =
+      World.await_stream(Flows.stream_id(@flow_id), fn state ->
+        run = StreamState.get(state, "flowRun")[context.flow_run_id]
+        if run && run["status"] in ~w(completed failed cancelled), do: run
+      end)
+
+    assert run["status"] == "failed", inspect(run)
+    assert get_in(run, ["nodes", "save", "error"]) == message, inspect(run)
+    context
   end
 
   step "the turn-to-memory flow run completes", context do
