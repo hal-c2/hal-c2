@@ -41,12 +41,13 @@ Feature: A plugin's sandbox that cannot start on this machine
     And once the user lists the plugins, "pure-probe" is not marked as unable to start its sandbox
 
   # The sandbox was refused as the plugin started, so the MC offers none of its node types
-  # until it boots: following the plugin list asks it to boot again.
+  # until it boots: following the plugin list asks it to boot again, at most once a minute
+  # so a machine that keeps refusing is not probed on every listing.
   @mc
   Scenario: Opening the plugin list on a machine the user fixed starts the plugin's sandbox
     Given this machine blocks unprivileged user namespaces
     And the package "pure-probe" whose pure node "escape" tries to get out is enabled
     When the user lets bubblewrap create user namespaces on this machine
-    And the user follows the plugin list
+    And a minute later the user follows the plugin list
     Then the plugin list is pushed with "pure-probe" no longer marked as unable to start its sandbox
     And a flow's node "pure-probe.sum" runs
