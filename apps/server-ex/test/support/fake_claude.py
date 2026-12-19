@@ -21,7 +21,9 @@
 # sign-in, form values, and input no schema describes. "which tools" names the MCP
 # servers the host handed over (mcp_set_servers), and "run env" runs `env` as a child
 # process, the way Claude runs a shell command, a hook or a local MCP server, and
-# answers with what it printed.
+# answers with what it printed. "compact, then wait" starts compacting the conversation
+# (status compacting) and stays open; a steer or an interrupt aborts the compaction,
+# which Claude reports as a failed one ("API Error: Request was aborted.").
 # Each turn's message text is appended to
 # $FAKE_CLAUDE_LOG when it is set.
 import json, os, re, subprocess, sys, threading, time, uuid
@@ -113,6 +115,16 @@ goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
+compacting = False  # a "compact, then wait" turn is compacting the conversation
+
+# Claude gives up the compaction it is at when the user steers or stops the turn, and
+# reports it as failed.
+def abort_compaction():
+    global compacting
+    if compacting:
+        send({"type": "system", "subtype": "status", "status": None, "compact_result": "failed",
+              "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
+        compacting = False
 
 def prompt_blocked(text):
     try:
@@ -319,6 +331,7 @@ for line in sys.stdin:
                 stopped["terminal_reason"] = stop_spec[1]
             send(stopped)
         elif sub == "interrupt" and not os.environ.get("FAKE_CLAUDE_HOLD_INTERRUPT"):
+            abort_compaction()
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session})
         # A stopped turn's elicitation is no longer waiting on its answer, nor its tool.
         if sub == "interrupt":
@@ -349,6 +362,7 @@ for line in sys.stdin:
         if steer_text.startswith("ask once"):
             ask_once()
             continue
+        abort_compaction()
         # A steer saying "fold" is folded into the running turn instead: no result
         # cuts that turn short, and the one result answers both.
         # Claude does not run the tool call a steer cuts off, and marks it so.
@@ -429,6 +443,12 @@ for line in sys.stdin:
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         lifecycle("completed")
+        continue
+    # "compact, then wait": Claude starts compacting the conversation and stays at it.
+    if text.endswith("compact, then wait"):
+        lifecycle("started")
+        compacting = True
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
         continue
     # "/goal OBJECTIVE": Claude Code's own goal command. It says "Goal set" in a synthetic
     # message, works on it, and its Stop hook finds it unmet once ("Stop hook feedback")
