@@ -2954,7 +2954,7 @@ Feature: Claude
   # for the rest of the session.
   Scenario: A Claude MCP request for input can be allowed for the session
     Given an MCP server asks for input through Claude
-    When the user answers "Always allow this session"
+    When the user chooses "Always allow this session"
     Then the request is accepted
     And the same server's later requests in that session are not asked again
 
