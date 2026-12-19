@@ -42,7 +42,8 @@ defmodule HalC2.ClaudeWakePropTest do
   conversation. A wake answers the runs whose commands it was told of (`originRunId`,
   and `originRunIds` for several); the work it starts is the first one's, even once the
   thread refused it; and what a refused wake ends leaves no origin behind for a later
-  wake (`:wake_origins`).
+  wake (`:wake_origins`). A wait on the thread (`hal_c2_thread_wait`) while a command
+  it awaits holds it ends with the run that ended the hold, never before it.
   """
 
   use ExUnit.Case, async: false
@@ -307,6 +308,12 @@ defmodule HalC2.ClaudeWakePropTest do
 
   def postcondition(_state, {:call, _, :awaited_command, _}, %{held: false}), do: false
 
+  # A wait on the thread started once the command held it ends with the run that ended
+  # the hold, not the one that launched the command (upstream #34696).
+  def postcondition(_state, {:call, _, :awaited_command, _}, %{waited: {run, latest}})
+      when run != latest,
+      do: false
+
   # The command ends as Claude reported it, whatever ended its hold.
   def postcondition(_state, {:call, _, :awaited_command, _}, %{ended: ended})
       when ended != {"completed", "Built"},
@@ -548,6 +555,7 @@ defmodule HalC2.ClaudeWakePropTest do
     claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
     settled(runs + 1)
     {:ok, [^task]} = HalC2.Claude.ThreadRuntime.await_background(@tid, [task], true)
+    wait = thread_wait()
 
     claude_says(%{
       "type" => "system",
@@ -591,7 +599,7 @@ defmodule HalC2.ClaudeWakePropTest do
         await(fn -> running_commands() == [] and :sys.get_state(runtime_pid()).session == nil end)
         Map.put(settled(runs + 1), :held, held)
     end
-    |> Map.put(:ended, ended(tool))
+    |> Map.merge(%{ended: ended(tool), waited: waited(wait)})
   end
 
   # Claude answers the commands one or two wake runs launched (awaited or not) in a
@@ -800,6 +808,23 @@ defmodule HalC2.ClaudeWakePropTest do
     end
 
     :ok
+  end
+
+  # `hal_c2_thread_wait` on the thread, as an agent outside any thread waits.
+  defp thread_wait do
+    :ok = HalC2.Streams.flush_shell(@tid)
+    caller = %{row: %{"id" => nil, "projectId" => nil}, max_wait_ms: @wait_ms}
+
+    Task.async(fn ->
+      HalC2.Mcp.Tools.run("hal_c2_thread_wait", %{"threadId" => @tid}, caller)
+    end)
+  end
+
+  # The run the wait ended with, timed out or not, and the thread's latest run.
+  defp waited(wait) do
+    {:ok, result} = Task.await(wait, @wait_ms + 5_000)
+    latest = HalC2.Projection.Shell.latest_run(StreamState.list(current(), "run"))
+    {if(result["timedOut"], do: :timed_out, else: result["runId"]), latest["id"]}
   end
 
   # A wake launching command `tool` in the background, which its run replays; the

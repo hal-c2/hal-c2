@@ -320,13 +320,14 @@ Feature: Launching a thread with its first message
     Then the command skips the dead server and reports that no server is running
 
   # Upstream #34696: "thread --wait" returned an interim reply in the gap after an awaited
-  # background task ended and before the resulting wake run started.
-  @backlog @mc @priority-high
-  Scenario: Thread --wait returns only after awaited background work and its wake turn finish
-    Given an operator launches a thread with "--wait"
-    And the agent starts a background command, awaits it, and ends its first turn
+  # background task ended and before the resulting wake run started. The MC's terminal
+  # waits with "hal-c2 thread wait" (hal_c2_thread_wait) on a thread it started.
+  @mc @priority-high
+  Scenario: Thread wait returns only after awaited background work and its wake turn finish
+    Given a Claude thread whose first turn ended while a background command it awaits runs
+    And the operator waits on that thread from the terminal with "hal-c2 thread wait"
     When the background command finishes and triggers the wake turn
-    Then "--wait" stays blocked through the gap and returns the wake turn's final reply
+    Then the wait stays blocked through the gap and prints the wake turn's final reply
 
   # Upstream #34812: threads launched in a project's main folder without an explicit branch left
   # their recorded branch empty instead of recording the folder's current git branch.

@@ -322,6 +322,9 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   };
   server.on("flow.rename", ({ flowId, name }) => change(flowId, { name }));
   server.on("flow.setEnabled", ({ flowId, enabled }) => change(flowId, { enabled }));
+  server.on("flow.setKeepTriggerValues", ({ flowId, keepTriggerValues }) =>
+    change(flowId, { keepTriggerValues }),
+  );
   server.on("flow.delete", ({ flowId }) => {
     flows.delete(flowId);
     changed();
