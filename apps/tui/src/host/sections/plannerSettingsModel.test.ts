@@ -247,3 +247,45 @@ describe("planner settings counts", () => {
     expect(w.model.refusal).toBe(COUNT_REFUSAL);
   });
 });
+
+describe("the board's date fields", () => {
+  test("a late answer for a board the user moved off is dropped", async () => {
+    const asked: Array<{
+      board: string;
+      answer: ReturnType<typeof deferred<{ dateFields: string[] }>>;
+    }> = [];
+    const model = plannerSettings({
+      readSettings: async () => ({ settings: { board: "acme/3" }, actions: {} }),
+      saveActions: async () => ({}),
+      saveSettings: async () => ({}),
+      boardFields: (board) => {
+        const answer = deferred<{ dateFields: string[] }>();
+        asked.push({ board, answer });
+        return answer.promise;
+      },
+    });
+    await model.load();
+    model.set("board", "acme/4");
+    expect(asked.map((each) => each.board)).toEqual(["acme/3", "acme/4"]);
+    asked[1]!.answer.resolve({ dateFields: ["Ends"] });
+    await tick();
+    asked[0]!.answer.resolve({ dateFields: ["Begins"] });
+    await tick();
+    expect(model.dateFields).toEqual(["Ends"]);
+  });
+
+  test("an unreadable board says why and leaves the fields to be typed", async () => {
+    const model = plannerSettings({
+      readSettings: async () => ({ settings: { board: "acme/9" }, actions: {} }),
+      saveActions: async () => ({}),
+      saveSettings: async () => ({}),
+      boardFields: async () => {
+        throw new Error("acme/9 was not found.");
+      },
+    });
+    await model.load();
+    await tick();
+    expect(model.dateFields).toEqual([]);
+    expect(model.dateFieldsProblem).toBe("acme/9 was not found.");
+  });
+});

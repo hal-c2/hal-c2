@@ -72,6 +72,13 @@ defmodule HalC2.FlowsPropTest do
   more requests billed than the budget; a run nobody asked for first bills no sooner
   than the interval after the node last began billing; and each run bills exactly as
   many requests as a model of the floor allows.
+
+  The ninth is an agent's wait in a process of its own (`AgentRun.await/4`), as a run
+  without a place to park waits on its turn, wrapped in a catch as callers wrap a node,
+  over its thread changing, its turn ending and the run's process stopping, for any
+  reason, in any order: it answers how its turn ended once it ended, unless its run
+  stopped first, and then it ends with the run's reason and nothing around it goes on
+  (hal-c2/hal-c2#2885).
   """
 
   use ExUnit.Case, async: false
@@ -2484,6 +2491,161 @@ defmodule HalC2.FlowsPropTest do
         end
     end
   end
+
+  property "an agent's wait answers how its turn ended, or ends with its run past any catch",
+    numtests: HalC2.Prop.numtests(40) do
+    forall {steps, wrap} <-
+             {resize(
+                8,
+                list(
+                  frequency([
+                    {3, :note},
+                    {1, {:finish, oneof(~w(completed failed interrupted))}},
+                    {1,
+                     {:stop, oneof([:shutdown, {:shutdown, :cancelled}, :boom, :kill, :normal])}}
+                  ])
+                )
+              ), oneof([:none, :catch_all, :catch_exit])} do
+      trap_exit do
+        home = HalC2.Prop.scratch_home("flows-wait")
+
+        HalC2.Prop.start_services([
+          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+          HalC2.Streams
+        ])
+
+        try do
+          {got, expected} = wait_case(steps, wrap)
+
+          (got == expected)
+          |> when_fail(IO.inspect(%{steps: steps, wrap: wrap, got: got, expected: expected}))
+          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # Runs `steps` against one wait up to the first that ends it (a run that never ends
+  # its wait is stopped at the end), answering what came of the wait and what should.
+  defp wait_case(steps, wrap) do
+    thread_id = "wait-#{System.unique_integer([:positive])}"
+    # The run's process, ended by the case or by the timeout should the case go wrong.
+    run =
+      spawn(fn ->
+        receive do
+          :end -> :ok
+        after
+          @wait * 6 -> :ok
+        end
+      end)
+
+    {waiter, ref} = waiter(thread_id, run, wrap)
+
+    # Linked to its run before the run can stop.
+    receive do
+      {:waiting, ^waiter} -> :ok
+    after
+      @wait -> :ok
+    end
+
+    ending =
+      Enum.find(steps, &(&1 != :note)) || {:stop, :shutdown}
+
+    for :note <- Enum.take_while(steps, &(&1 == :note)), do: wait_note(thread_id)
+    got = wait_end(ending, thread_id, run, waiter, ref)
+    Process.exit(run, :kill)
+    {got, wait_expected(ending)}
+  end
+
+  defp waiter(thread_id, run, wrap) do
+    test = self()
+
+    spawn_monitor(fn ->
+      Process.flag(:trap_exit, true)
+      Process.link(run)
+      :ok = Streams.watch(thread_id, self())
+      send(test, {:waiting, self()})
+      wait = fn -> HalC2.Flows.Nodes.AgentRun.await(thread_id, "m", :timer.minutes(10), run) end
+      send(test, {:went_on, self(), wrapped(wrap, wait)})
+    end)
+  end
+
+  defp wrapped(:none, wait), do: wait.()
+
+  defp wrapped(:catch_all, wait) do
+    wait.()
+  catch
+    kind, reason -> {:caught, kind, reason}
+  end
+
+  defp wrapped(:catch_exit, wait) do
+    wait.()
+  catch
+    :exit, reason -> {:caught, :exit, reason}
+  end
+
+  defp wait_note(thread_id) do
+    id = "msg-#{System.unique_integer([:positive])}"
+    now = DateTime.utc_now() |> DateTime.to_iso8601()
+    message = %{"id" => id, "role" => "assistant", "text" => "still working"}
+
+    {:ok, _} =
+      Streams.commit(thread_id, :thread, [
+        {"message", id, %{"s" => Map.merge(message, %{"createdAt" => now, "updatedAt" => now})}}
+      ])
+  end
+
+  defp wait_end({:finish, status}, thread_id, _run, waiter, ref) do
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        {[
+           HalC2.Orchestration.upsert(state, "run", "r", fn run ->
+             Map.merge(run || %{"id" => "r"}, %{"userMessageId" => "m", "status" => status})
+           end)
+         ], :ok}
+      end)
+
+    wait_down(waiter, ref)
+  end
+
+  # A run's process stops as its supervisor or a cancel stops it, or ends on its own.
+  defp wait_end({:stop, :normal}, _thread_id, run, waiter, ref) do
+    send(run, :end)
+    wait_down(waiter, ref)
+  end
+
+  defp wait_end({:stop, reason}, _thread_id, run, waiter, ref) do
+    Process.exit(run, reason)
+    wait_down(waiter, ref)
+  end
+
+  # What the waiter said before it ended (sent before its `:DOWN`, so here first), and
+  # how it ended.
+  defp wait_down(waiter, ref) do
+    receive do
+      {:DOWN, ^ref, :process, ^waiter, reason} ->
+        said =
+          receive do
+            {:went_on, ^waiter, result} -> result
+          after
+            0 -> nil
+          end
+
+        {said, reason}
+    after
+      @wait -> {:still_waiting, nil}
+    end
+  end
+
+  defp wait_expected({:finish, "completed"}), do: {{:ok, ""}, :normal}
+
+  defp wait_expected({:finish, status}),
+    do: {{:error, "The agent's turn ended #{status}."}, :normal}
+
+  defp wait_expected({:stop, :kill}), do: {nil, :killed}
+  defp wait_expected({:stop, reason}), do: {nil, reason}
 
   defp start do
     home = HalC2.Prop.scratch_home("flows")

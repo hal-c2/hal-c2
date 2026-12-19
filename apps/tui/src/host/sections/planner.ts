@@ -120,6 +120,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
     plannerSettings(
       {
         readSettings: () => settingsCall("settings", {}) as Promise<never>,
+        listBoards: () => settingsCall("boards", {}) as Promise<never>,
+        boardFields: (board) => settingsCall("boardFields", { board }) as Promise<never>,
         saveActions: (input) => settingsCall("saveActions", input),
         saveSettings: (values) =>
           host.track(
@@ -438,6 +440,42 @@ export function plannerSection(host: SectionHost): SettingsSection {
       ),
   });
 
+  const NONE = { value: "", label: "None" };
+  const OTHER = "\u0000typed";
+
+  /**
+   * A setting picked from a list the MC served, with None for no mapping. Without a list
+   * (or for a value the list lacks) the user types it in; a value not offered still shows.
+   */
+  const pickRow = (
+    key: string,
+    label: string,
+    offered: ReadonlyArray<{ value: string; label: string }>,
+    placeholder: string,
+    shown: (value: string) => string = (value) => value,
+  ): SectionItem => {
+    const value = String(settings.values[key] ?? "");
+    const typeIn = () =>
+      ask(label.toLowerCase(), value, placeholder, (text) => settings.set(key, text.trim()));
+    const known = offered.find((option) => option.value.toLowerCase() === value.toLowerCase());
+    return {
+      kind: "row",
+      id: `setting:${key}`,
+      label,
+      value: value === "" ? "None" : (known?.label ?? shown(value)),
+      run: () => {
+        if (offered.length === 0) return typeIn();
+        choose({
+          title: label,
+          options: [NONE, ...offered, { value: OTHER, label: "Type it in…" }],
+          chosen: (each) => (known ? each === known.value : each === value),
+          pick: (each) => (each === OTHER ? typeIn() : settings.set(key, each)),
+          from: `setting:${key}`,
+        });
+      },
+    };
+  };
+
   const settingsPage = (): SectionPage => {
     const title = machine === "" ? "Planner settings" : `Planner settings · ${machine}`;
     const items: SectionItem[] = [];
@@ -465,6 +503,48 @@ export function plannerSection(host: SectionHost): SettingsSection {
       textRow("defaultProject", "Default project", "a project's id, empty for none"),
       countRow("concurrency"),
       countRow("pollMinutes"),
+      { kind: "blank" },
+      { kind: "heading", text: "GitHub" },
+      pickRow(
+        "board",
+        "GitHub Project",
+        settings.boards.map((board) => ({
+          value: board.id,
+          label: `${board.title ?? board.id} (${board.id})`,
+        })),
+        "owner/number",
+      ),
+    );
+    if (settings.boardProblem)
+      items.push({ kind: "note", text: settings.boardProblem, tone: "error" });
+    const dates = settings.dateFields.map((name) => ({ value: name, label: name }));
+    items.push(
+      pickRow("startField", "Start date field", dates, "a date field's name"),
+      pickRow("targetField", "Target date field", dates, "a date field's name"),
+    );
+    if (settings.dateFieldsProblem)
+      items.push({
+        kind: "note",
+        text: `The board's date fields could not be read: ${settings.dateFieldsProblem}`,
+        tone: "error",
+      });
+    items.push({ kind: "blank" }, { kind: "heading", text: "Slack" });
+    if (!settings.read.slackConnected)
+      items.push({
+        kind: "note",
+        text: "Slack is not connected on this MC. Connect it in Settings → Integrations.",
+        tone: "error",
+      });
+    items.push(
+      pickRow(
+        "slackChannel",
+        "Post to Slack channel",
+        (settings.read.slackChannels ?? []).map((channel) => {
+          const name = `#${(channel as { name?: string }).name ?? ""}`;
+          return { value: name, label: name };
+        }),
+        "#channel or id",
+      ),
     );
     if (settings.refusal) items.push({ kind: "note", text: settings.refusal, tone: "error" });
     if (settings.dirty || settings.saving)

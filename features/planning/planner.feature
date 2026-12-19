@@ -1222,14 +1222,14 @@ Feature: Planner
       When the settings of "planner" list the boards
       Then they say gh needs the "project" scope
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The user picks the board and its date fields from lists in the settings
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       When the user opens the planner's settings
       And the user picks the board "Roadmap" with "Begins" and "Ends" as its dates
       Then "planner" is saved following "acme/3" with "Begins" and "Ends" as its dates
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings unmap a date field of the board
       Given "acme" has the board "acme/3" "Roadmap" with the date fields "Begins" and "Ends"
       And "planner" follows the board "acme/3" with "Begins" and "Ends" as its dates
@@ -1237,7 +1237,7 @@ Feature: Planner
       And the user picks None for the board's start date
       Then "planner" is saved with no field for its start date
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: The settings say why the board's date fields could not be read
       Given "planner" follows the board "acme/9" with "Begins" and "Ends" as its dates
       When the user opens the planner's settings
@@ -2117,7 +2117,7 @@ Feature: Planner
       Then the plan has the update "Docs slip a week"
       And the plugin reports that Slack is not connected
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The user picks the planner's Slack channel in its settings
       Given the MC is connected to Slack
       When the user opens the planner's settings

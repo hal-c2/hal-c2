@@ -29,4 +29,15 @@ defmodule HalC2.SubprocessExitedTest do
     sub = ended_program()
     assert Subprocess.stop(sub) == :exited
   end
+
+  # A program the MC keeps across its own stop reports its status in its folder, which
+  # the Claude turn names when the program dies (Upstream #26086).
+  @tag :tmp_dir
+  test "a kept program's exit status is the one it reported", %{tmp_dir: dir} do
+    sub = %Subprocess{proc: nil, reader: nil, durable: %{dir: dir}}
+    assert Subprocess.exited(sub, 0) == :unknown
+
+    File.write!(Path.join(dir, "status"), "134\n")
+    assert Subprocess.exited(sub, 0) == {:ok, 134}
+  end
 end

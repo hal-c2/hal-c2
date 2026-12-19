@@ -5004,6 +5004,64 @@ defmodule HalC2.OrchestrationTest do
       end
     end
 
+    # Feedback is text that declines; anything else is refused before it reaches the
+    # provider, so the client keeps the user's draft.
+    test "claudeAgent: feedback declines an approval and is kept with it" do
+      thread_id = launch("approve this", "claudeAgent")
+      request = await_request(thread_id)
+
+      respond = fn fields ->
+        Orchestration.dispatch(
+          Map.merge(
+            %{
+              "type" => "runtime-request.respond",
+              "threadId" => thread_id,
+              "requestId" => request["id"]
+            },
+            fields
+          )
+        )
+      end
+
+      assert {:error, _} = respond.(%{"feedback" => "  "})
+      assert {:error, _} = respond.(%{"decision" => "accept", "feedback" => "safer"})
+      assert {:ok, _} = respond.(%{"feedback" => " run it in a safer manner "})
+
+      state = await_run(thread_id, "completed")
+
+      assert [
+               %{
+                 "status" => "resolved",
+                 "decision" => "decline",
+                 "feedback" => "run it in a safer manner"
+               }
+             ] = StreamState.list(state, "runtime-request")
+
+      assert Enum.any?(
+               StreamState.list(state, "turn-item"),
+               &(&1["type"] == "approval_request" and
+                   &1["feedback"] == "run it in a safer manner")
+             )
+
+      assert {:error, _} = respond.(%{"feedback" => "again"})
+    end
+
+    test "codex: an approval refuses feedback and stays pending" do
+      thread_id = launch("approve this", "codex")
+      request = await_request(thread_id)
+
+      assert {:error, _} =
+               Orchestration.dispatch(%{
+                 "type" => "runtime-request.respond",
+                 "threadId" => thread_id,
+                 "requestId" => request["id"],
+                 "feedback" => "run it in a safer manner"
+               })
+
+      assert [%{"status" => "pending"}] =
+               thread_id |> current() |> StreamState.list("runtime-request")
+    end
+
     # Each fake says what it was told; Claude keys answers by question text.
     for {instance, question_id, told} <- [
           {"codex", "color", ~s(answered {"color": {"answers": ["Red"]}})},

@@ -1342,7 +1342,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -2224,10 +2224,12 @@ Feature: Claude
     Then the tool goes on with that request
     And the next request from that tool asks the user again
 
-  # Upstream #21903: requests the approval card cannot answer are declined without asking.
-  Scenario Outline: An MCP tool's request on Claude that needs more than a yes or no is declined
+  # Upstream #21903: requests the approval card cannot answer are not put to the user.
+  # Upstream #33575 superseded its decline: they are cancelled, so no refusal is put in
+  # the user's name.
+  Scenario Outline: An MCP tool's request on Claude that needs more than a yes or no is cancelled
     When an MCP tool on Claude asks the user for <request>
-    Then Claude declines it without asking the user
+    Then Claude cancels it without asking the user
 
     Examples:
       | request                        |
@@ -2252,7 +2254,7 @@ Feature: Claude
     And the running background work is untouched
     And Stop still allows the change
 
-  @backlog
+  @mc
   Scenario Outline: A Claude setting the running session can take is applied without ending background work
     Given Claude has a background agent or workflow still running
     When the user sends a message with <change>
@@ -2267,7 +2269,7 @@ Feature: Claude
 
   # Upstream #22272: changing only effort or Fast mode also resent the model, which overrode the
   # model a custom claude binary chose.
-  @backlog
+  @mc
   Scenario: Changing only Claude's effort keeps the model the session runs
     Given a running Claude thread whose session runs the model its claude binary chose
     When the user changes only the effort or fast mode and sends a message
@@ -2275,7 +2277,7 @@ Feature: Claude
     And the session's model is not set again
     And after a failed change the model is set again with the next change
 
-  @backlog
+  @mc
   Scenario Outline: A Claude change that needs a new session is still refused while background work runs
     Given Claude has a background agent or workflow still running
     When the user sends a message with <change>
@@ -2951,15 +2953,14 @@ Feature: Claude
     And no compaction failure or error is recorded
   # Upstream #33707: an MCP server's request for input through Claude offered no way to allow it
   # for the rest of the session.
-  @backlog
   Scenario: A Claude MCP request for input can be allowed for the session
     Given an MCP server asks for input through Claude
-    When the user answers "Always allow this session"
+    When the user chooses "Always allow this session"
     Then the request is accepted
     And the same server's later requests in that session are not asked again
 
   # Upstream #33008: a Claude CLI that exited before its first message left the turn running.
-  @backlog @priority-high
+  @priority-high
   Scenario: A Claude CLI that exits before answering fails the turn
     Given the user sent a message to a Claude thread
     When the Claude CLI exits before it sends anything
@@ -3017,7 +3018,6 @@ Feature: Claude
     And a turn sent at "Max" is shown as running at "xhigh"
 
   # Upstream #26086: a Claude process killed mid-turn left only "Provider turn failed".
-  @backlog
   Scenario Outline: A Claude process that dies mid-turn says how it ended
     Given a Claude turn is running
     When the Claude process <ends>
@@ -3054,14 +3054,14 @@ Feature: Claude
     And the notice asks the user to send it again if it is needed
 
   # Upstream #34563: an effort change waited for the next turn.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Changing Claude's effort applies to the running turn
     Given a Claude turn is running at high effort
     When the user switches the effort to extra high
     Then the running turn continues at extra high effort
 
   # Upstream #34564: a model change sent with a steer was not applied to the turn it joined.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A model change sent with a steer applies to the running turn
     Given a Claude turn is running on Claude Sonnet 5.5
     When the user switches to Claude Haiku 5.5 and steers with "what model are you?"
@@ -3076,7 +3076,7 @@ Feature: Claude
     Then the output shown starts on a whole character
 
   # Upstream #34183: a tool call Claude cancelled because the user steered showed as failed.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude tool call cut short by a steer shows as stopped
     Given Claude is waiting in a long tool call
     When the user sends a message that steers the turn and Claude cancels the call
@@ -3312,7 +3312,7 @@ Feature: Claude
     Then the account still shows its five-hour usage and omits the unmeasured window
 
   # Upstream #33575: Claude MCP elicitations T3 cannot show are cancelled, not declined.
-  @backlog @priority-high
+  @priority-high
   Scenario: An unsupported Claude MCP form is cancelled
     Given an MCP server asks Claude for a form the client cannot present
     When the MC handles the request
@@ -3414,7 +3414,7 @@ Feature: Claude
 
   # Upstream #29801: interrupting a Claude turn while a tool was running recorded the tool as
   # failed because Claude returned is_error with non_execution_kind "user-rejected".
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude tools interrupted by Stop are recorded as stopped rather than failed
     Given a Claude turn or workflow member is running a foreground tool
     When the user presses Stop and Claude returns an error tool result marked "user-rejected"

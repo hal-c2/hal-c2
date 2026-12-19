@@ -31,6 +31,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.Claude.Budget
+  alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
@@ -75,6 +76,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   @web_tools ~w(WebSearch WebFetch)
   # Claude's subagent tool; "Task" before Claude Code 2.1.
   @agent_tools ~w(Agent Task)
+  # What an MCP tool's elicitation card offers (`ask_elicitation/4`).
+  @elicitation_decisions ~w(accept acceptForSession decline cancel)
   # The turn item types of `tool_kind/2`'s kinds.
   @item_types %{
     command: "command_execution",
@@ -242,6 +245,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   @doc """
+  The thread's model selection changed. A running turn's session takes the model,
+  effort and fast mode at once (`HalC2.Claude.LiveSettings`), so the turn goes on with
+  them; a change that needs a new session waits for the next turn, which starts with
+  it. Sent without waiting, as `set_runtime_mode/2` is.
+  """
+  @spec apply_selection(String.t(), map) :: :ok
+  def apply_selection(thread_id, selection) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] -> send(pid, {:selection, selection})
+      [] -> :ok
+    end
+
+    :ok
+  end
+
+  @doc """
   Rewinds the conversation: drops the live session, so the next turn resumes the
   recorded session at the new head (`nativeConversationHeadRef`), or starts a new
   one when the rollback goes back to the thread's start.
@@ -325,6 +344,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # (`:once` for rules when Claude forbids remembering the answer) or
        # `{:question, control id, input}`.
        requests: %{},
+       # The MCP servers allowed for the session (`grant_elicitations/2`).
+       elicit_grants: nil,
        # The open tool approvals Claude asked only because of its permission mode,
        # which a switch to Full access approves (`allow_mode_asks/1`).
        mode_asks: MapSet.new(),
@@ -516,6 +537,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         finish(state, "failed", message)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
 
+      # The session kept, with what it now knows of its launch (`retune/2`).
+      {:error, {:refused, message, kept}} ->
+        unsent(kept, turn)
+        finish(kept, "failed", message)
+        {:reply, :ok, %{kept | turn: nil, last_ids: last_ids}}
+
       {:ok, state, turn} ->
         # A session Claude could not resume starts afresh with the whole thread, in a
         # conversation that holds no message of the old one: a turn stopped before
@@ -554,8 +581,15 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         Logger.warning("claude turn failed to start: #{inspect(reason)}")
         unsent(state, turn)
-        reason = if reason == {:shutdown, :cannot_start}, do: binary_hint(), else: reason
-        finish(state, "failed", start_failure("Claude", reason))
+
+        failure =
+          case reason do
+            {:shutdown, :cannot_start} -> start_failure("Claude", binary_hint())
+            {:shutdown, {:exited, _status, _stderr}} -> exit_failure(reason)
+            reason -> start_failure("Claude", reason)
+          end
+
+        finish(state, "failed", failure)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
     end
   end
@@ -642,6 +676,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # after it, which the thread takes as a wake.
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
+    # A steer sent on another model or effort is answered with it (Upstream #34564).
+    state = take_selection(state, Map.get(message, :selection))
     content = claude_content(Map.put(message, :launch, state.turn.launch))
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
@@ -748,19 +784,30 @@ defmodule HalC2.Claude.ThreadRuntime do
         state = resolve_request(%{state | requests: requests}, request_id, response, status)
         {:reply, :ok, state}
 
-      # An MCP tool's elicitation: the answer is for this one request, and no
-      # session or standing grant is written for the next one. A decision the card
-      # does not offer ("acceptForSession") declines.
+      # An MCP tool's elicitation: an approval is for this one request, and
+      # "acceptForSession" also lets the same server's later requests in this
+      # Claude session through without asking (`elicit_grants`). A decision the card
+      # does not offer ("acceptAlways") declines.
       {{:elicitation, control_id, params}, requests} ->
         decision =
           cond do
             response["dismissed"] -> "cancel"
-            response["decision"] in ["accept", "decline", "cancel"] -> response["decision"]
+            response["decision"] in @elicitation_decisions -> response["decision"]
             true -> "decline"
           end
 
-        answer = HalC2.Codex.Elicitation.response(params, decision)
+        answer =
+          HalC2.Codex.Elicitation.response(
+            params,
+            if(decision == "acceptForSession", do: "accept", else: decision)
+          )
+
         Session.answer_elicitation(state.session, control_id, answer)
+
+        state =
+          if decision == "acceptForSession",
+            do: grant_elicitations(state, params["serverName"]),
+            else: state
 
         state =
           resolve_request(
@@ -786,11 +833,17 @@ defmodule HalC2.Claude.ThreadRuntime do
           end
 
         cancelled? = decision == "cancel" or response["dismissed"] == true
+        feedback = if not cancelled? and decision == "decline", do: response["feedback"]
 
         answer =
           case decision do
             _ when cancelled? ->
               :cancel
+
+            # The user's own words go to whoever asked: the subagent, for a
+            # subagent's request.
+            _ when is_binary(feedback) ->
+              {:deny, "The user declined this and said: " <> feedback}
 
             "accept" ->
               :allow
@@ -808,7 +861,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           resolve_request(
             %{state | requests: requests},
             request_id,
-            decision,
+            if(feedback, do: %{"decision" => decision, "feedback" => feedback}, else: decision),
             if(cancelled?, do: "cancelled", else: "resolved")
           )
 
@@ -858,7 +911,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: {:noreply, Durable.save_due(state, &flush(&1, :timer))}
 
   def handle_info({:claude, _session, {:message, message}}, state) do
-    message = message |> result_meta() |> arrived()
+    message = message |> result_meta(state.turn != nil and state.interrupted) |> arrived()
     {:noreply, receive_message(message, budget(state, message))}
   end
 
@@ -973,15 +1026,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, state}
   end
 
+  # Nobody can be asked without a turn, so the request is cancelled rather than
+  # declined in the user's name (Upstream #33575).
   def handle_info({:claude, session, {:elicitation, id, _request}}, %{turn: nil} = state) do
-    Session.answer_elicitation(session, id, %{"action" => "decline"})
+    Session.answer_elicitation(session, id, %{"action" => "cancel"})
     {:noreply, state}
   end
 
   # An MCP tool asks the user to confirm before it goes on: an approval naming
-  # its server, offering only that one request's approve, decline or cancel.
-  # A request the card cannot answer (a web sign-in, form values it cannot
-  # fill, input it does not describe) is declined without asking.
+  # its server, offering approve, decline or cancel for that one request, or
+  # approving the server's requests for the rest of the session. A server the user
+  # allowed for this session is approved without asking. A request the card cannot
+  # answer (a web sign-in, form values it cannot fill, input it does not describe)
+  # is cancelled without asking: the user refused nothing (Upstream #33575).
   def handle_info({:claude, _session, {:elicitation, id, request}}, state) do
     params = %{
       "mode" => request["mode"],
@@ -994,25 +1051,18 @@ defmodule HalC2.Claude.ThreadRuntime do
       request["mode"] != "url" and is_map(request["requested_schema"]) and
         HalC2.Codex.Elicitation.response(params, "accept")["action"] == "accept"
 
-    if answerable? do
-      %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
-      options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+    cond do
+      not answerable? ->
+        Session.answer_elicitation(state.session, id, %{"action" => "cancel"})
+        {:noreply, state}
 
-      {state, request_id} =
-        open_request(
-          flush(state),
-          "mcp-elicitation:#{id}",
-          "mcp-elicitation",
-          request["message"],
-          options,
-          %{"appName" => app}
-        )
+      elicitations_granted?(state, params["serverName"]) ->
+        answer = HalC2.Codex.Elicitation.response(params, "accept")
+        Session.answer_elicitation(state.session, id, answer)
+        {:noreply, state}
 
-      request = {:elicitation, id, params}
-      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
-    else
-      Session.answer_elicitation(state.session, id, %{"action" => "decline"})
-      {:noreply, state}
+      true ->
+        ask_elicitation(state, id, request, params)
     end
   end
 
@@ -1082,7 +1132,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
-          end_turn(state, "failed", UserFacingErrors.turn_failure(:event_stream))
+          end_turn(state, "failed", exit_failure(reason))
 
         true ->
           end_work(state, "failed")
@@ -1108,6 +1158,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
+
+  # `apply_selection/2`.
+  def handle_info({:selection, selection}, %{turn: turn, session: session} = state)
+      when turn != nil and session != nil,
+      do: {:noreply, take_selection(state, selection)}
+
+  def handle_info({:selection, _selection}, state), do: {:noreply, state}
 
   # `set_runtime_mode/2`. The turn is judged again as it was at its start
   # (`bypass_policy/1`), so Full access where Claude's settings forbid bypassing runs as
@@ -1297,6 +1354,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
+       |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
@@ -1372,6 +1430,61 @@ defmodule HalC2.Claude.ThreadRuntime do
         ]
     end
   end
+
+  # The elicitation as an approval naming its server. Claude's own answer has no
+  # session grant, so "Always allow this session" is offered here and kept by the
+  # runtime (`grant_elicitations/2`).
+  defp ask_elicitation(state, id, request, params) do
+    %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
+    options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+
+    options =
+      if is_binary(params["serverName"]) do
+        {once, approve} = Enum.split(options, -1)
+
+        once ++
+          [%{"decision" => "acceptForSession", "label" => "Always allow this session"}] ++ approve
+      else
+        options
+      end
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        "mcp-elicitation:#{id}",
+        "mcp-elicitation",
+        request["message"],
+        options,
+        %{"appName" => app}
+      )
+
+    request = {:elicitation, id, params}
+    {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+  end
+
+  # The MCP servers whose requests the user allowed for one Claude session, kept as
+  # `{session_id, servers}`: a new session (a rollback, a release, a fork) asks again.
+  defp grant_elicitations(%{session_id: session_id} = state, server)
+       when is_binary(session_id) and is_binary(server) do
+    servers =
+      case state.elicit_grants do
+        {^session_id, servers} -> servers
+        _ -> MapSet.new()
+      end
+
+    %{state | elicit_grants: {session_id, MapSet.put(servers, server)}}
+  end
+
+  defp grant_elicitations(state, _server), do: state
+
+  defp elicitations_granted?(
+         %{session_id: session_id, elicit_grants: {session_id, servers}},
+         server
+       )
+       when is_binary(session_id),
+       do: MapSet.member?(servers, server)
+
+  defp elicitations_granted?(_state, _server), do: false
 
   # Before session approvals, a pending permission held only its control id.
   defp upgrade_requests(requests),
@@ -1941,42 +2054,61 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp semver(_text), do: nil
 
   # Fast mode left off launches as it does unset.
-  defp same_launch?(launch, other), do: plain_launch(launch) == plain_launch(other)
-
   defp plain_launch(%{settings: %{"fastMode" => false} = settings} = launch),
     do: %{launch | settings: Map.delete(settings, "fastMode")}
 
   defp plain_launch(launch), do: launch
 
   # A new process would end the background work Claude runs, so a turn on another model
-  # or other options waits until the user stops that work. Only what the user picks
-  # counts: a turn that needs a new process for anything else still gets one.
+  # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
+  # waits until the user stops that work, and so does one on the same selection after a
+  # change Claude may have half taken: only a new process sets the session sure again.
+  # A turn that needs a new process for the rest of the launch still gets one.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
-    if picked.(state.launch) != picked.(turn.launch) and
-         Enum.any?(state.work, fn {_, work} -> work.background end),
-       do:
-         "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+    cond do
+      not background?(state) or not LiveSettings.picked_restart?(state.launch, turn.launch) ->
+        nil
+
+      picked.(state.launch) != picked.(turn.launch) ->
+        "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+
+      true ->
+        "Claude may still run with options from a change it could not confirm, and only a new session, which would end the background work it is running, can set them. Stop that work first."
+    end
   end
 
   defp background_change(_state, _turn), do: nil
 
-  # The CLI takes its model, options and MCP server at launch, so a turn on others
-  # resumes the conversation in a new process.
+  defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
+
+  # The CLI takes its options and MCP server at launch, so a turn on others resumes the
+  # conversation in a new process. The model, effort and fast mode it takes live
+  # (`retune/2`); a change it fails to take is refused while background work runs, which
+  # a new process would end.
   defp ensure_session(%{session: session} = state, turn) when session != nil do
-    if same_launch?(state.launch, turn.launch) do
-      mode = permission_mode(turn)
+    case retune(state, turn.launch) do
+      {:ok, state} ->
+        mode = permission_mode(turn)
 
-      if state.permission_mode != mode do
-        _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
-      end
+        if state.permission_mode != mode do
+          _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
+        end
 
-      {:ok, %{state | permission_mode: mode}}
-    else
-      state = end_work(state, "interrupted")
-      GenServer.stop(session)
-      ensure_session(%{state | session: nil}, turn)
+        {:ok, %{state | permission_mode: mode}}
+
+      {:failed, state} ->
+        if background?(state),
+          do:
+            {:error,
+             {:refused,
+              "Claude could not take the change of model or options, and a new session would end the background work it is running. Stop it first, or send the message with the current selection.",
+              state}},
+          else: restart_session(state, turn)
+
+      :restart ->
+        restart_session(state, turn)
     end
   end
 
@@ -2008,6 +2140,88 @@ defmodule HalC2.Claude.ThreadRuntime do
               )
         end
     end
+  end
+
+  # The running turn's session takes the selection's model, effort and fast mode live
+  # (`retune/2`), and the turn goes on with them. A selection on another provider, one
+  # whose launch cannot be read, one on a model the CLI is too old for, or one that
+  # needs a new session is left to the next turn, which starts with it or says why not.
+  defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
+       when is_binary(model) do
+    instance = Entities.instance(turn.ids)
+
+    if selection["instanceId"] in [nil, instance] do
+      options =
+        for %{"id" => id, "value" => value} <- List.wrap(selection["options"]),
+            into: %{},
+            do: {id, value}
+
+      picked =
+        model
+        |> Provider.launch(options, instance)
+        |> auto_compact(instance)
+        |> with_launch_args(turn, instance)
+
+      wanted =
+        Map.merge(
+          turn.launch,
+          Map.take(picked, [:model, :effort, :settings, :prompt_effort, :context_window])
+        )
+
+      with nil <- picked[:launch_error],
+           nil <- too_old(%{turn | model: model}, instance),
+           {:ok, state} <- retune(state, wanted) do
+        %{state | turn: %{state.turn | launch: wanted}}
+      else
+        {:failed, state} -> state
+        _ -> state
+      end
+    else
+      state
+    end
+  end
+
+  defp take_selection(state, _selection), do: state
+
+  defp restart_session(state, turn) do
+    state = end_work(state, "interrupted")
+    GenServer.stop(state.session)
+    ensure_session(%{state | session: nil}, turn)
+  end
+
+  # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
+  # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
+  # so the next change sends the model, effort and toggles whole), `:restart` when it needs a
+  # new process.
+  defp retune(state, wanted) do
+    case LiveSettings.change(state.launch, wanted) do
+      :restart ->
+        :restart
+
+      {:live, flags} ->
+        case apply_flags(state, flags) do
+          :ok ->
+            {:ok, %{state | launch: LiveSettings.applied(state.launch, wanted)}}
+
+          {:error, reason} ->
+            Logger.warning("claude did not take #{inspect(flags)}: #{inspect(reason)}")
+            {:failed, %{state | launch: LiveSettings.unsure(state.launch)}}
+        end
+    end
+  end
+
+  defp apply_flags(_state, flags) when flags == %{}, do: :ok
+
+  defp apply_flags(state, flags) do
+    timeout = Application.get_env(:hal_c2, :claude_reattach_timeout_ms, 10_000)
+
+    case Session.control(state.session, "apply_flag_settings", %{"settings" => flags}, timeout) do
+      {:error, reason} -> {:error, reason}
+      # Answered, or held for a CLI still taking its MCP servers, which sends it next.
+      _ -> :ok
+    end
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
@@ -4253,11 +4467,23 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Claude marks a tool call it did not run, one an explicit steer cut short say, in the
   # message's `tool_result_meta`; each result carries its mark, and a call Claude did not
-  # run ends cancelled, not failed as a denied one does (Upstream #15892).
+  # run ends cancelled, not failed as a denied one does (Upstream #15892). One a steer
+  # cut short while it ran is marked interrupted (Upstream #34183), and one the user's
+  # Stop cut short reads "user-rejected", which only a stopped turn reads as interrupted:
+  # it also marks a call the user turned down (Upstream #29801). An unmarked error after
+  # a Stop is still the tool's own failure.
   defp result_meta(
-         %{"tool_result_meta" => [_ | _] = meta, "message" => %{"content" => [_ | _]}} = message
+         %{"tool_result_meta" => [_ | _] = meta, "message" => %{"content" => [_ | _]}} = message,
+         stopped
        ) do
-    kinds = Map.new(meta, &{&1["id"], &1["non_execution_kind"]})
+    kinds =
+      Map.new(meta, fn
+        %{"non_execution_kind" => "user-rejected"} = mark when stopped ->
+          {mark["id"], "interrupted"}
+
+        mark ->
+          {mark["id"], mark["non_execution_kind"]}
+      end)
 
     update_in(message, ["message", "content"], fn content ->
       Enum.map(content, fn
@@ -4270,9 +4496,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     end)
   end
 
-  defp result_meta(message), do: message
+  defp result_meta(message, _stopped), do: message
 
-  defp result_status(%{"non_execution_kind" => "cancelled"}), do: "cancelled"
+  defp result_status(%{"non_execution_kind" => kind}) when kind in ["cancelled", "interrupted"],
+    do: kind
+
   defp result_status(%{"is_error" => true}), do: "failed"
   defp result_status(_result), do: "completed"
 
@@ -4464,7 +4692,36 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The spawner could not exec the CLI (`HalC2.Claude.Session`): where to fix it.
   defp exit_failure({:shutdown, :cannot_start}), do: "Claude could not start: #{binary_hint()}"
 
+  # A CLI that ended on its own: how it ended, and what it said on stderr when it said
+  # nothing else (`HalC2.Claude.Session`), for the user to retry or fix.
+  defp exit_failure({:shutdown, {:exited, status, ""}}),
+    do:
+      "Claude #{exit_text(status)}. Retry the turn; if it keeps failing, check the provider and server logs."
+
+  defp exit_failure({:shutdown, {:exited, status, stderr}}),
+    do: "Claude #{exit_text(status)}: #{stderr}"
+
   defp exit_failure(_reason), do: UserFacingErrors.turn_failure(:event_stream)
+
+  # A program a signal ended exits with 128 plus the signal's number, as shells report it.
+  @signals %{
+    1 => "SIGHUP",
+    2 => "SIGINT",
+    3 => "SIGQUIT",
+    4 => "SIGILL",
+    6 => "SIGABRT",
+    8 => "SIGFPE",
+    9 => "SIGKILL",
+    11 => "SIGSEGV",
+    13 => "SIGPIPE",
+    14 => "SIGALRM",
+    15 => "SIGTERM"
+  }
+
+  defp exit_text(status) when status > 128 and status < 160,
+    do: "was terminated by #{Map.get(@signals, status - 128, "signal #{status - 128}")}"
+
+  defp exit_text(status), do: "exited with code #{status}"
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")
