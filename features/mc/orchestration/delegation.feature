@@ -1328,7 +1328,6 @@ Feature: Delegating tasks to subagents
       | ending                                                    | result                                             |
       | completes without an assistant message                    | Child task completed without an assistant result.  |
       | is interrupted without an assistant message               | Child task ended with status interrupted.          |
-      | fails with "Rate limit reached" after it already answered | Rate limit reached                                 |
 
   @mc
   Scenario: A task whose subagent is waiting on tasks of its own is not finished yet
@@ -1589,7 +1588,7 @@ Feature: Delegating tasks to subagents
     Then the parent still receives both children's results
 
   # Upstream #32815: cancelling one queued completion wake dropped the wakes of its siblings.
-  @backlog @mc
+  @mc
   Scenario: Cancelling one queued completion keeps its siblings' wakes
     Given the results of two finished children wait in the parent's queue
     When the user cancels the first
@@ -1614,12 +1613,13 @@ Feature: Delegating tasks to subagents
 
   # Upstream #21676: cancelling a task whose turn had ended but whose background work still ran
   # stopped the work while the task kept reading "completed" and the caller kept waiting.
-  @backlog @mc
-  Scenario: Cancelling a task with only background work left reports it interrupted
+  # Upstream's "interrupted" is what a cancelled task reads there; here it reads "cancelled".
+  @mc
+  Scenario: Cancelling a task with only background work left reports it cancelled
     Given the subagent of task "one" ended its turn and left a command running in the background
     When "parent" cancels task "one"
     Then the background command is stopped
-    And task "one" reads "interrupted"
+    And task "one" reads "cancelled"
     And "parent" is no longer waiting for it
   # Upstream #27387: a steer during a waiting delegate_task ended the wait without a task id, and
   # a result that landed while the caller's turn still ran was never delivered.
@@ -1687,7 +1687,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #34915: a failed delegated task returned only the final error even when the child had
   # already written a detailed assistant message before failing.
-  @backlog @mc
+  @mc
   Scenario: A failed delegated task includes the child's last assistant message alongside the error
     Given a delegated child task wrote an assistant message before failing with an error
     When the parent reads or receives the failed task outcome

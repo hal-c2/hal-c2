@@ -486,6 +486,38 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert %{"status" => "failed", "result" => "Out of quota"} = task()
     end
 
+    # A report the child wrote before its run failed still reaches the caller, after
+    # the failure (upstream #34915).
+    test "keeps the child's last answer after the failure" do
+      :ok = delegate("failed")
+
+      :ok =
+        HalC2.Streams.transact("c", :thread, fn state ->
+          {[
+             HalC2.Orchestration.upsert(
+               state,
+               "run",
+               "cr",
+               &Map.put(&1, "failure", "Out of quota")
+             ),
+             {"message", "m1",
+              %{
+                "s" => %{
+                  "id" => "m1",
+                  "runId" => "cr",
+                  "role" => "assistant",
+                  "text" => "half done"
+                }
+              }}
+           ], :ok}
+        end)
+
+      assert Delegation.reconcile("p") == 1
+
+      assert task()["result"] ==
+               "Out of quota\n\nLast assistant message before the task failed:\nhalf done"
+    end
+
     # The provider session's `lastError` outlives its runs: a later run that failed with
     # no failure of its own must not report the earlier run's.
     test "does not report an earlier run's error as its own" do

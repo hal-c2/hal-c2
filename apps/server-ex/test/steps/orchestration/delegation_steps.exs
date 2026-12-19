@@ -2189,6 +2189,120 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- cancelling one queued completion (upstream #32815) -----------------------------
+
+  # "one" is delegated from the caller's first turn and "two" from its second, so each
+  # has a wake of its own; both finish while that second turn still works, and both
+  # wakes wait in its queue. The fake Codex plays each wake turn from the task's title.
+  step "the results of two finished children wait in the parent's queue", context do
+    context =
+      delegate(context, "parent", %{"mode" => "async", "title" => "where are we with one"})
+
+    context =
+      context
+      |> put_in([:threads, "one"], context.threads["subagent"])
+      |> put_in([Access.key(:named_tasks, %{}), "one"], context.task_id)
+
+    World.send_turn(context, "parent", "say Carrying on")
+    World.await_runs(context, "parent", ["completed"])
+    World.send_turn(context, "parent", "wait for it")
+    World.await_runs(context, "parent", ["completed", "running"])
+
+    context =
+      delegate(context, "parent", %{"mode" => "async", "title" => "where are we with two"})
+
+    context =
+      context
+      |> put_in([:threads, "two"], context.threads["subagent"])
+      |> put_in([:named_tasks, "two"], context.task_id)
+      |> complete_named("one")
+      |> complete_named("two")
+
+    World.await_state(context, "parent", &(length(queued_wakes(&1)) == 2))
+    context
+  end
+
+  step "the user cancels the first", context do
+    one = context.named_tasks["one"]
+    state = World.state(context, "parent")
+    [{run, _message}] = Enum.filter(queued_wakes(state), fn {_, ids} -> ids == [one] end)
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "queued-run.cancel",
+               "threadId" => World.thread_id(context, "parent"),
+               "runId" => run["id"]
+             })
+
+    Map.put(context, :cancelled_wake, run["id"])
+  end
+
+  # The caller's turn ends, and the wake left in the queue runs next.
+  step "the parent is still woken with the second child's result", context do
+    World.send_turn(context, "parent", "say Carrying on")
+    [_wake] = await_wakes(context, "parent", ["two"])
+
+    state = World.state(context, "parent")
+    assert StreamState.get(state, "run")[context.cancelled_wake]["status"] == "cancelled"
+    tasks = StreamState.get(state, "subagent")
+    assert tasks[context.named_tasks["one"]]["completionDelivery"]["state"] == "disposed"
+    refute tasks[context.named_tasks["two"]]["completionDelivery"]["state"] == "disposed"
+    context
+  end
+
+  # --- cancelling a task that only waits on background work (upstream #21676) --------
+
+  step "the subagent of task {string} ended its turn and left a command running in the background",
+       %{args: [name]} = context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+
+    context
+    |> leave_background("The dev server is running.")
+    |> put_in([:threads, name], context.threads["subagent"])
+    |> put_in([Access.key(:named_tasks, %{}), name], context.task_id)
+  end
+
+  step "{string} cancels task {string}", %{args: [caller, name]} = context do
+    result =
+      World.mcp_tool(context, caller, "task_cancel", %{"taskId" => context.named_tasks[name]})
+
+    assert {:ok, %{}} = result
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the background command is stopped", context do
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] == []))
+    context
+  end
+
+  step "task {string} reads {string}", %{args: [name, status]} = context do
+    assert {:ok, %{"status" => ^status}} = context.mcp_result
+
+    assert {:ok, %{"status" => ^status, "workState" => "result_available"}} =
+             World.mcp_tool(context, context.task_parent, "task_status", %{
+               "taskId" => context.named_tasks[name]
+             })
+
+    context
+  end
+
+  # The task, its node and its turn item have ended, its result wakes no one, and the
+  # caller has no open task on the subagent.
+  step "{string} is no longer waiting for it", %{args: [parent]} = context do
+    task = task(context)
+    assert task["status"] in ~w(completed failed interrupted cancelled)
+    assert task["completionDelivery"]["state"] == "disposed"
+    assert_status(context, task["status"])
+
+    refute MapSet.member?(
+             Delegation.open_tasks(World.thread_id(context, parent)),
+             World.thread_id(context, "subagent")
+           )
+
+    context
+  end
+
   step "the subagent's command is stopped", context do
     World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] == []))
     context
@@ -5373,9 +5487,38 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end_child(context, "interrupted")
   end
 
-  step "the subagent's turn fails with {string} after it already answered",
-       %{args: [_message]} = context do
+  # --- a failed task keeps its subagent's last word (upstream #34915) -----------------
+
+  # The subagent answers "Answered", then its turn fails with "Rate limit reached".
+  step "a delegated child task wrote an assistant message before failing with an error",
+       context do
     end_child(context, "failed")
+  end
+
+  step "the parent reads or receives the failed task outcome", context do
+    Map.merge(context, %{
+      mcp_result: status(context),
+      failed_message: await_result_message(context, "parent")
+    })
+  end
+
+  step "the failure result includes both the error and the child's last non-empty assistant message",
+       context do
+    result = "Rate limit reached\n\nLast assistant message before the task failed:\nAnswered"
+    assert task(context)["result"] == result
+    assert {:ok, %{"status" => "failed", "summary" => ^result}} = context.mcp_result
+    assert context.failed_message["text"] =~ "\n#{result}\n</delegated_task_result>"
+    context
+  end
+
+  # A second task whose subagent fails at once, without a word.
+  step "if the child wrote no assistant message before failing, only the error is returned",
+       context do
+    context = delegate(context, "parent", %{"mode" => "async", "task" => "fail now"})
+    await_task(context, &(&1["status"] == "failed"))
+    assert task(context)["result"] == "the turn failed"
+    assert {:ok, %{"summary" => "the turn failed"}} = status(context)
+    context
   end
 
   # Codex's weekly window is used up and resets in two hours; the turn fails on it.
@@ -5815,6 +5958,17 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end)
 
     context
+  end
+
+  # The caller's queued runs that wake it with results, each with the tasks it carries.
+  defp queued_wakes(state) do
+    messages = StreamState.get(state, "message")
+
+    for run <- StreamState.list(state, "run"),
+        run["status"] == "queued",
+        ids = get_in(messages, [run["userMessageId"], "delegatedCompletion", "taskIds"]),
+        ids != nil,
+        do: {run, ids}
   end
 
   # The parent's finished runs that delivered the results of the tasks `names`, in that order.
