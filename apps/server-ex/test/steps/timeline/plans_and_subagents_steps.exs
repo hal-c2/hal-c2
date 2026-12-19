@@ -90,6 +90,60 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     Map.merge(context, %{delegated: task, waiting: waiting, mode: :wait})
   end
 
+  step "the subagent asks for approval", context do
+    child_request(context, :approval, "item/commandExecution/requestApproval", %{
+      "command" => "ls",
+      "reason" => "list it"
+    })
+  end
+
+  step "the subagent asks the user a question", context do
+    child_request(context, :question, "item/tool/requestUserInput", %{
+      "questions" => [
+        %{
+          "id" => "q1",
+          "header" => "Question",
+          "question" => "Which database?",
+          "options" => [%{"label" => "Postgres"}, %{"label" => "SQLite"}]
+        }
+      ]
+    })
+  end
+
+  step "the parent's timeline shows the subagent waiting on {word}", %{args: [kind]} = context do
+    assert %{"status" => "waiting", "waitingOn" => ^kind} =
+             await_subagent_item(context, &(&1["status"] == "waiting"))
+
+    context
+  end
+
+  step "the user answers the subagent", context do
+    answer =
+      case context.child_asked do
+        :question -> %{"answers" => %{"q1" => "Postgres"}}
+        :approval -> %{"decision" => "accept"}
+      end
+
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(
+               Map.merge(answer, %{
+                 "type" => "runtime-request.respond",
+                 "threadId" => context.delegated["childThreadId"],
+                 "requestId" => context.child_request,
+                 "commandId" => "cmd-answer-#{System.unique_integer([:positive])}"
+               })
+             )
+
+    context
+  end
+
+  step "the parent's timeline shows the subagent working again", context do
+    item = await_subagent_item(context, &(&1["status"] != "waiting"))
+    assert item["status"] == "running"
+    refute Map.has_key?(item, "waitingOn")
+    context
+  end
+
   step "the subagent finishes with {string}", %{args: [answer]} = context do
     finish(context, answer)
   end
@@ -609,6 +663,39 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     )
 
     context
+  end
+
+  # The child's provider asks the user (`kind` is :approval or :question), and its turn
+  # stops until it has an answer. The child is the scenario's "subagent" thread.
+  defp child_request(context, kind, method, params) do
+    HalC2.Test.Mc.ensure(HalC2.Orchestration.SubagentWaits)
+    context = put_in(context, [:threads, "subagent"], context.delegated["childThreadId"])
+    World.await_runs(context, "subagent", ["running"])
+    {pid, runtime} = World.codex_runtime(context, "subagent")
+    rpc = System.unique_integer([:positive])
+    item = "item-#{rpc}"
+    send(pid, {:json_rpc, runtime.conn, {:request, rpc, method, Map.put(params, "itemId", item)}})
+    request = "runtime-request:codex:#{item}"
+
+    World.await_state(context, "subagent", fn state ->
+      get_in(StreamState.get(state, "runtime-request"), [request, "status"]) == "pending"
+    end)
+
+    Map.merge(context, %{child_request: request, child_asked: kind})
+  end
+
+  # The task's item in the parent once `fun` holds for it. The item follows the child's
+  # sidebar row, so the row is flushed first.
+  defp await_subagent_item(context, fun) do
+    :ok = HalC2.Streams.flush_shell(context.delegated["childThreadId"])
+    item_id = "turn-item:subagent:" <> context.delegated["taskId"]
+
+    state =
+      await(World.thread_id(context, World.current(context)), fn state ->
+        (item = StreamState.get(state, "turn-item")[item_id]) && fun.(item)
+      end)
+
+    StreamState.get(state, "turn-item")[item_id]
   end
 
   # Ends the parent's turn as the agent ending it does (a steer it answers), not

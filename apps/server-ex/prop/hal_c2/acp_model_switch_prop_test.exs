@@ -464,7 +464,8 @@ defmodule HalC2.AcpOpencodeVariantPropTest do
 
   defp log do
     case File.read(Path.join(Process.get(:fake_dir), "log.jsonl")) do
-      {:ok, body} -> for line <- String.split(body, "\n", trim: true), do: JSON.decode!(line)
+      # A last line without its newline is one the fake is still writing.
+      {:ok, body} -> HalC2.Test.Jsonl.decode(body)
       {:error, :enoent} -> []
     end
   end

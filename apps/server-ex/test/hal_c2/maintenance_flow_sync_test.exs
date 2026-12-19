@@ -831,6 +831,65 @@ defmodule HalC2.MaintenanceFlowSyncTest do
     assert %{"schedule" => "custom"} = GenServer.call(pid, :snapshot)["schedule"]
   end
 
+  # #3020: with `manual` saved, the plugin took a node whose config was what it last
+  # saw for the node the settings leave alone, so a canvas edit undone before the
+  # plugin read the node went unseen. The user touched the canvas: its schedule wins.
+  test "sees a canvas edit undone before it reads the node, with manual settings" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    pid = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(pid).flow_synced, do: true end)
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "manual"}
+             })
+
+    settle(pid)
+    assert %{"schedule" => "manual"} = GenServer.call(pid, :snapshot)["schedule"]
+
+    # Both edits land before the plugin reads the node for either.
+    :sys.suspend(pid)
+    edit_schedule_node!(%{"timeOfDay" => "07:30", "weekdays" => []})
+    edit_schedule_node!(%{"timeOfDay" => "06:00", "weekdays" => [1]})
+    :sys.resume(pid)
+    settle(pid)
+
+    assert schedule_node()["config"] == %{"timeOfDay" => "06:00", "weekdays" => [1]}
+
+    assert %{"schedule" => "weekly", "weekday" => "monday", "time" => "06:00"} =
+             GenServer.call(pid, :snapshot)["schedule"]
+  end
+
+  # #3020, across a restart: the start-up sync took a node whose config was what the
+  # plugin last saw for the node the settings leave alone.
+  test "sees a canvas edit undone while it was off, with manual settings" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    pid = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(pid).flow_synced, do: true end)
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "manual"}
+             })
+
+    settle(pid)
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "maintenance"})
+    edit_schedule_node!(%{"timeOfDay" => "07:30", "weekdays" => []})
+    edit_schedule_node!(%{"timeOfDay" => "06:00", "weekdays" => [1]})
+    enable_maintenance!()
+
+    pid = await_until!(fn -> Process.whereis(HalC2Plugins.Maintenance) end)
+    await_until!(fn -> if :sys.get_state(pid).flow_synced, do: true end)
+    settle(pid)
+
+    assert %{"schedule" => "weekly", "weekday" => "monday", "time" => "06:00"} =
+             GenServer.call(pid, :snapshot)["schedule"]
+  end
+
   test "does not start a repository twice concurrently while it is still pending under overlapping custom triggers" do
     enable_maintenance!()
     await_flow_loaded!()
@@ -1036,6 +1095,15 @@ defmodule HalC2.MaintenanceFlowSyncTest do
 
   defp schedule_node do
     StreamState.get(Streams.state(Flows.stream_id(@flow_id)), "flowNode")["schedule"]
+  end
+
+  defp edit_schedule_node!(config) do
+    assert {:ok, _} =
+             Flows.update_node(%{
+               "flowId" => @flow_id,
+               "nodeId" => "schedule",
+               "config" => config
+             })
   end
 
   defp await_schedule_node!(predicate) do

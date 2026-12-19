@@ -525,6 +525,11 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     write_saved_slot(context, repository, "2020-01-06T06:00:00Z")
   end
 
+  step "the maintenance plugin is turned off", context do
+    {_, context} = World.call!(context, "plugins.disable", %{"id" => @id})
+    Map.put(context, :stopped, true)
+  end
+
   step "the plugin starts again", context do
     {_, context} =
       if context[:stopped] do
