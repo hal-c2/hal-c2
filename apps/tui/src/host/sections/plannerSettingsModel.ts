@@ -29,7 +29,16 @@ export interface SettingsRead {
   readonly slackConnected?: boolean;
 }
 
+export interface Board {
+  readonly id: string;
+  readonly title?: string;
+}
+
 export interface SettingsPort {
+  /** The open GitHub boards, and why some could not be listed. */
+  listBoards?(): Promise<{ boards?: ReadonlyArray<Board>; problems?: ReadonlyArray<string> }>;
+  /** The names of a board's date fields; rejects with the MC's reason. */
+  boardFields?(board: string): Promise<{ dateFields?: ReadonlyArray<string> }>;
   readSettings(): Promise<SettingsRead>;
   saveActions(input: {
     actions: Record<string, Partial<SettingsAction> | null>;
@@ -114,10 +123,52 @@ export function plannerSettings(port: SettingsPort, onChange: () => void = () =>
   let loaded = false;
   let refusal = "";
   let problem = "";
+  let boards: ReadonlyArray<Board> = [];
+  let boardProblem = "";
+  let listed = false;
+  let dateFields: ReadonlyArray<string> = [];
+  let dateFieldsProblem = "";
+  // The board the date fields were asked for, so a late answer for another is dropped.
+  let fieldsFor: string | null = null;
+
+  const BOARD = /^[^/\s]+\/\d+$/;
+  const text = (key: string) => String(values[key] ?? "").trim();
+
+  /** The chosen board's date fields: none (typed in) until read, and none with the reason when unreadable. */
+  const readDateFields = async (): Promise<void> => {
+    const board = text("board");
+    fieldsFor = board;
+    dateFields = [];
+    dateFieldsProblem = "";
+    if (!BOARD.test(board) || !port.boardFields) return onChange();
+    try {
+      const result = await port.boardFields(board);
+      if (fieldsFor !== board) return;
+      dateFields = result.dateFields ?? [];
+    } catch (error) {
+      if (fieldsFor !== board) return;
+      dateFieldsProblem = message(error);
+    }
+    onChange();
+  };
+
+  const listBoards = async (): Promise<void> => {
+    listed = true;
+    if (!port.listBoards) return;
+    try {
+      const result = await port.listBoards();
+      boards = result.boards ?? [];
+      boardProblem = (result.problems ?? []).join(" ");
+    } catch (error) {
+      boardProblem = message(error);
+    }
+    onChange();
+  };
 
   const set = (key: string, value: unknown) => {
     values = { ...values, [key]: value };
     onChange();
+    if (key === "board") void readDateFields();
   };
   const actions = (): Actions => values.actions ?? {};
 
@@ -156,6 +207,8 @@ export function plannerSettings(port: SettingsPort, onChange: () => void = () =>
     resets = kept;
     refusal = "";
     onChange();
+    if (!listed) void listBoards();
+    if (text("board") !== fieldsFor) void readDateFields();
   };
 
   /** Returns a built-in action to the plugin's, unsaved; saving resets its node on the canvas too. */
@@ -279,6 +332,18 @@ export function plannerSettings(port: SettingsPort, onChange: () => void = () =>
     },
     get problem() {
       return problem;
+    },
+    get boards() {
+      return boards;
+    },
+    get boardProblem() {
+      return boardProblem;
+    },
+    get dateFields() {
+      return dateFields;
+    },
+    get dateFieldsProblem() {
+      return dateFieldsProblem;
     },
     get dirty() {
       return Object.keys(changes()).length > 0 || resets.length > 0;
