@@ -2007,12 +2007,16 @@ defmodule HalC2.Claude.ThreadRuntime do
     with {:ok, state} <- ensure_session(state, turn), do: {:ok, state, turn}
   end
 
-  defp opened?(session) do
+  defp opened?(session), do: opening(session) == :ok
+
+  # `:ok` once Claude answers `initialize` (or has not ended by the deadline), or
+  # `{:ended, reason}` for a process that ended first.
+  defp opening(session) do
     receive do
-      {:claude, ^session, {:initialized, _reply}} -> true
-      {:EXIT, ^session, _reason} -> false
+      {:claude, ^session, {:initialized, _reply}} -> :ok
+      {:EXIT, ^session, reason} -> {:ended, reason}
     after
-      20_000 -> true
+      20_000 -> :ok
     end
   end
 
@@ -2169,9 +2173,12 @@ defmodule HalC2.Claude.ThreadRuntime do
   # a prompt and Claude went down before writing it (Upstream #19637): it exits, and
   # every later turn would too. Such a session is replaced by a new one, handed the
   # whole thread (`HalC2.Orchestration.Handoff.fresh_start/2`). Its transcript tells,
-  # where this instance keeps them. Any other session is opened, and replaced if
-  # Claude ends before it answers: its transcript may not be found here, or hold no
-  # message to resume at where the turn asks (a subagent's).
+  # where this instance keeps them. Any other session is opened, and replaced the same
+  # way if Claude ends before it answers saying it has no such conversation (its
+  # transcript is not where this instance looks) or no message to resume at where the
+  # turn asks (a subagent's). Ending for any other reason, the prompt never reached
+  # Claude and the session may well be there: the turn fails and the thread keeps it,
+  # for the next turn to resume (Upstream #34762).
   defp ensure_session(state, turn) do
     Process.flag(:trap_exit, true)
 
@@ -2184,16 +2191,29 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       :resume ->
         with {:ok, state} <- start_session(state, turn) do
-          if opened?(state.session),
-            do: {:ok, state},
-            else:
-              start_session(
-                Map.put(%{state | session: nil}, :fresh_start, true),
-                new_conversation(turn)
-              )
+          case opening(state.session) do
+            :ok ->
+              {:ok, state}
+
+            {:ended, reason} ->
+              if resume_gone?(reason),
+                do:
+                  start_session(
+                    Map.put(%{state | session: nil}, :fresh_start, true),
+                    new_conversation(turn)
+                  ),
+                else: {:error, reason}
+          end
         end
     end
   end
+
+  # Claude Code's account of a resume it cannot make at all: the session, or the
+  # message to resume it at, is not in its transcripts.
+  defp resume_gone?({:shutdown, {:exited, _status, stderr}}) when is_binary(stderr),
+    do: stderr =~ "No conversation found" or stderr =~ "No message found"
+
+  defp resume_gone?(_reason), do: false
 
   # The running turn's session takes the selection's model, effort and fast mode live
   # (`retune/2`), and the turn goes on with them. A selection on another provider, one
