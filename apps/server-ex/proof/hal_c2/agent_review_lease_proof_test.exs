@@ -23,11 +23,13 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         ~w(prepare prepare-refused spec open-fails commit commit-refused),
       "HalC2.ReviewSandbox.close/3" => ~w(stop close stopped),
       "HalC2.ReviewSandbox.spent/3" => "spent",
+      "HalC2.ReviewSandbox.charged/2" => "spent",
       "HalC2.ReviewSandbox.binding/1" => ~w(launch launch-refused),
       "HalC2.ReviewSandbox handle_call {:prepare, _, _}" => ~w(prepare prepare-refused),
       "HalC2.ReviewSandbox handle_call {:commit, _, _, _, _}" => ~w(commit commit-refused),
       "HalC2.ReviewSandbox handle_call {:close, _, _, _}" => ~w(stop close stopped),
       "HalC2.ReviewSandbox handle_cast {:spent, _, _, _}" => "spent",
+      "HalC2.ReviewSandbox handle_cast {:charged, _, _}" => "spent",
       "HalC2.ReviewSandbox handle_info {:expire, _}" => "deadline",
       "HalC2.ReviewSandbox state :timers" => ~w(commit deadline close lose),
       "HalC2.ReviewSandbox state :spent" => ~w(spent lose)

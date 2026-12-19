@@ -19,6 +19,9 @@ mod AGENT-REVIEW-LEASE is
   protecting NAT .
   protecting BOOL .
 
+  --- A listener stands for the proxy's listener and every connection through it:
+  --- close_thread/1 returns once both are gone, and a thread's connections end with the
+  --- proxy that tracks them.
   sorts Stage Mc Item Conf Sys .
   subsort Item < Conf .
 

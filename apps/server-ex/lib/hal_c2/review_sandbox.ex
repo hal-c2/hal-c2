@@ -44,6 +44,8 @@ defmodule HalC2.ReviewSandbox do
   alias HalC2.AgentSandbox.Proxy
 
   @table __MODULE__
+  # The `spent` key of the tokens the gateway charged (`charged/2`); a runtime's keys are its sessions'.
+  @calls {__MODULE__, :calls}
   @forget_ms :timer.hours(1)
 
   # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`).
@@ -332,27 +334,39 @@ defmodule HalC2.ReviewSandbox do
 
   @doc """
   Records the tokens `thread_id` has spent under `key` (a session, subagent or result),
-  replacing that key's last count, zero included, as `HalC2.OpenShell.Review.spent/3`
-  does. If the keys' sum exceeds the sandbox's `sandboxTokens` budget, closes the
-  sandbox with `"tokens"`. No-op for threads without an active AgentSandbox review binding.
+  as its runtime counts them, replacing that key's last count, zero included, as
+  `HalC2.OpenShell.Review.spent/3` does. The review has spent the keys' sum, or what its
+  model calls were charged (`charged/2`) when that is more; past the sandbox's
+  `sandboxTokens` budget, closes the sandbox with `"tokens"`. No-op for threads without
+  an active AgentSandbox review binding.
   """
   @spec spent(String.t(), term, number) :: :ok
   def spent(thread_id, key, count)
       when is_binary(thread_id) and is_number(count) and count >= 0 do
-    case binding(thread_id) do
-      %{tokens: limit} when limit > 0 ->
-        if server = Process.whereis(__MODULE__) do
-          GenServer.cast(server, {:spent, thread_id, key, trunc(count)})
-        end
-
-        :ok
-
-      _ ->
-        :ok
-    end
+    budgeted(thread_id, {:spent, thread_id, key, trunc(count)})
   end
 
   def spent(_thread_id, _key, _count), do: :ok
+
+  @doc """
+  Adds `tokens` to what `thread_id`'s model calls cost, as CLIProxyAPI reported them
+  through `HalC2.ReviewSandbox.Gateway`. Unlike a runtime's count of its context, it
+  counts every call in full, a context read again included. Closes the sandbox as
+  `spent/3` does.
+  """
+  @spec charged(String.t(), non_neg_integer) :: :ok
+  def charged(thread_id, tokens) when is_binary(thread_id) and is_integer(tokens) and tokens > 0,
+    do: budgeted(thread_id, {:charged, thread_id, tokens})
+
+  def charged(_thread_id, _tokens), do: :ok
+
+  defp budgeted(thread_id, message) do
+    with %{tokens: limit} when limit > 0 <- binding(thread_id),
+         server when is_pid(server) <- Process.whereis(__MODULE__),
+         do: GenServer.cast(server, message)
+
+    :ok
+  end
 
   @doc """
   The count `spent/3` takes from a runtime that reports how full its context is
@@ -887,22 +901,26 @@ defmodule HalC2.ReviewSandbox do
   end
 
   @impl true
-  def handle_cast({:spent, thread_id, key, count}, state) do
+  def handle_cast({:spent, thread_id, key, count}, state),
+    do: {:noreply, spend(state, thread_id, &Map.put(&1, key, count))}
+
+  def handle_cast({:charged, thread_id, tokens}, state),
+    do:
+      {:noreply, spend(state, thread_id, &Map.update(&1, @calls, tokens, fn n -> n + tokens end))}
+
+  defp spend(state, thread_id, update) do
     case binding(thread_id) do
       %{tokens: limit, owner: owner} when limit > 0 ->
-        prev = Map.get(state.spent, thread_id, %{})
-        next = Map.put(prev, key, count)
-        total = next |> Map.values() |> Enum.sum()
+        next = update.(Map.get(state.spent, thread_id, %{}))
         state = %{state | spent: Map.put(state.spent, thread_id, next)}
+        {calls, counts} = Map.pop(next, @calls, 0)
 
-        if total > limit do
-          {:noreply, do_close(state, thread_id, "tokens", owner)}
-        else
-          {:noreply, state}
-        end
+        if max(calls, counts |> Map.values() |> Enum.sum()) > limit,
+          do: do_close(state, thread_id, "tokens", owner),
+          else: state
 
       _ ->
-        {:noreply, state}
+        state
     end
   end
 

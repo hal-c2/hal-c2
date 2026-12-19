@@ -124,6 +124,69 @@ defmodule HalC2.AgentSandboxTest do
     end
   end
 
+  describe "a thread's tunnels" do
+    setup %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :home, dir)
+
+      sockets =
+        Path.join(
+          System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
+          "p#{System.unique_integer([:positive])}"
+        )
+
+      Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+        Application.delete_env(:hal_c2, :home)
+        File.rm_rf!(sockets)
+      end)
+
+      start_supervised!(Proxy)
+      {:ok, upstream} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(upstream)
+      on_exit(fn -> :gen_tcp.close(upstream) end)
+      %{upstream: upstream, port: port}
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "are gone when close_thread returns", %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-close", upstream, port)
+
+      :ok = Proxy.close_thread("t-close")
+
+      # Both ends see the tunnel closed; nothing more crosses it.
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "end with the proxy that tracks them", %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-crash", upstream, port)
+
+      :ok = stop_supervised(Proxy)
+
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+  end
+
+  # A tunnel through `thread_id`'s listener to the `upstream` server on `port`, shown
+  # relaying both ways: {the agent's end, the server's end}.
+  defp tunnel(thread_id, upstream, port) do
+    {:ok, %{socket: path}} = Proxy.listen(["127.0.0.1:#{port}"], thread_id)
+    {:ok, client} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
+    :ok = :gen_tcp.send(client, "CONNECT 127.0.0.1:#{port} HTTP/1.1\r\n\r\n")
+    {:ok, server} = :gen_tcp.accept(upstream, 5_000)
+    assert {:ok, "HTTP/1.1 200" <> _} = :gen_tcp.recv(client, 0, 5_000)
+
+    :ok = :gen_tcp.send(client, "ping")
+    assert :gen_tcp.recv(server, 4, 5_000) == {:ok, "ping"}
+    :ok = :gen_tcp.send(server, "pong")
+    assert :gen_tcp.recv(client, 4, 5_000) == {:ok, "pong"}
+    {client, server}
+  end
+
   # Whether the listener at `path` answers a CONNECT to `target` with a 403.
   defp refused?(path, target) do
     {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)

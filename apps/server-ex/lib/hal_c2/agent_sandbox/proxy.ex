@@ -86,7 +86,9 @@ defmodule HalC2.AgentSandbox.Proxy do
   @doc """
   Immediately closes every egress listener owned by `thread_id` and deletes its folder.
   Used when a review sandbox closes (deadline, token budget, or report) so any running
-  process loses outbound access at once.
+  process loses outbound access at once: when it returns, the listeners and every
+  connection through them are gone. With no proxy running there is nothing to close: a
+  thread's connections end with the proxy that tracked them.
   """
   @spec close_thread(String.t()) :: :ok
   def close_thread(thread_id) when is_binary(thread_id) do
@@ -394,17 +396,10 @@ defmodule HalC2.AgentSandbox.Proxy do
 
       {%{acceptor: acceptor, socket: socket}, listeners} ->
         # The acceptor is gone before its workers are killed, so none it was handing a
-        # connection to outlives the close.
-        ref = Process.monitor(acceptor)
+        # connection to outlives the close, and every worker is gone before this returns.
+        # A `:kill` cannot be trapped, so each `:DOWN` comes.
         Process.unlink(acceptor)
-        Process.exit(acceptor, :kill)
-
-        receive do
-          {:DOWN, ^ref, :process, _, _} -> :ok
-        after
-          1_000 -> Process.demonitor(ref, [:flush])
-        end
-
+        kill_and_wait(acceptor)
         kill_workers(key)
         :gen_tcp.close(socket)
         _ = File.rm_rf(Path.join(state.base, key))
@@ -567,8 +562,12 @@ defmodule HalC2.AgentSandbox.Proxy do
     do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
 
   def step({:serve, policy} = state, :start) do
-    if is_map(policy) and Map.has_key?(policy, :key),
-      do: Process.put(:proxy_listener_key, policy.key)
+    # A thread's connection ends with the proxy that tracks it: one the proxy no longer
+    # knows of could not be closed with its thread's listener.
+    if is_map(policy) and Map.has_key?(policy, :key) do
+      Process.put(:proxy_listener_key, policy.key)
+      Process.monitor(__MODULE__)
+    end
 
     {:receive, %{client: true}, 5_000, state}
   end
@@ -625,9 +624,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   def step({:relay, client, upstream}, {:message, _closed_or_error}),
     do: close([client, upstream])
 
+  # A `:DOWN` is the proxy's (`{:serve, ...}`): the relay closes.
   defp relay(client, upstream),
     do:
-      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true}, :infinity,
+      {:receive, %{tcp: true, tcp_closed: true, tcp_error: true, DOWN: true}, :infinity,
        {:relay, client, upstream}}
 
   # The head read so far is `acc`: once whole, the connection is let through or refused.
@@ -685,8 +685,8 @@ defmodule HalC2.AgentSandbox.Proxy do
   end
 
   defp close(sockets) do
-    unregister_self()
     Enum.each(sockets, &:gen_tcp.close/1)
+    unregister_self()
     {:done, :ok}
   end
 
@@ -716,12 +716,22 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   defp kill_workers(key) do
     if :ets.whereis(@workers) != :undefined do
-      for {^key, pid} <- :ets.take(@workers, key) do
-        Process.exit(pid, :kill)
-      end
+      for {^key, pid} <- :ets.take(@workers, key), do: kill_and_wait(pid)
     end
 
     :ok
+  end
+
+  # `:kill` cannot be trapped, so the DOWN comes at once; the bound only satisfies HC001.
+  defp kill_and_wait(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    after
+      5_000 -> :ok
+    end
   end
 
   @doc false

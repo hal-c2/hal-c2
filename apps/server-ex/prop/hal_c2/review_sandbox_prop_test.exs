@@ -3,7 +3,8 @@ defmodule HalC2.ReviewSandboxPropTest do
   `HalC2.ReviewSandbox` as a state machine: review sandboxes are opened for threads by
   owning plugins (across built-in and `acpRegistry` drivers), queried by turns
   (`for_turn/1`) and by the CLIProxyAPI reverse proxy (`lookup_gateway/1`), spend tokens
-  across main and subagent keys (`spent/3`), and are closed explicitly or before opening.
+  across main and subagent keys (`spent/3`) and model calls (`charged/2`), and are closed
+  explicitly or before opening.
 
   After every step:
 
@@ -18,8 +19,9 @@ defmodule HalC2.ReviewSandboxPropTest do
     immediately;
   - closing a thread before it is opened latches it closed so a later `open/1` fails;
   - `spent/3` replaces each key's count, zero included (a late subagent count lowers a
-    result's remainder), and closes the sandbox with reason `"tokens"` as soon as the
-    sum exceeds the thread's token budget.
+    result's remainder), `charged/2` adds up the gateway's calls, and the sandbox closes
+    with reason `"tokens"` as soon as the keys' sum, or the calls' when more, exceeds the
+    thread's token budget.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -95,6 +97,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_lookup_gateway, [oneof(@threads)]},
       {:call, __MODULE__, :do_spent,
        [oneof(@threads), oneof(@spend_keys), oneof([0, 100, 300, 600, 1_000])]},
+      {:call, __MODULE__, :do_charged, [oneof(@threads), oneof([0, 100, 300, 600])]},
       {:call, __MODULE__, :do_close,
        [oneof(@threads), oneof([nil, "done", "time"]), oneof(@owners)]}
     ])
@@ -128,23 +131,23 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  def next_state(state, _res, {:call, _, :do_spent, [thread, key, count]}) do
+  def next_state(state, _res, {:call, _, spend, [thread | _]} = call)
+      when spend in [:do_spent, :do_charged] do
     t = thread_state(state, thread)
 
-    if t.status == :open and t.tokens > 0 do
-      spent = Map.put(t.spent, key, count)
-      total = spent |> Map.values() |> Enum.sum()
+    case spending(t, call) do
+      nil ->
+        state
 
-      next_t =
-        if total > t.tokens do
-          %{t | status: :closed, spent: %{}, ended: t.ended || "tokens"}
-        else
-          %{t | spent: spent}
-        end
+      spent ->
+        next_t =
+          if total(spent) > t.tokens do
+            %{t | status: :closed, spent: %{}, ended: t.ended || "tokens"}
+          else
+            %{t | spent: spent}
+          end
 
-      %{state | threads: Map.put(state.threads, thread, next_t)}
-    else
-      state
+        %{state | threads: Map.put(state.threads, thread, next_t)}
     end
   end
 
@@ -170,6 +173,22 @@ defmodule HalC2.ReviewSandboxPropTest do
   end
 
   def next_state(state, _res, _call), do: state
+
+  # What an open, budgeted thread has spent after `call`, or nil when it counts nothing.
+  defp spending(%{status: :open, tokens: limit} = t, call) when limit > 0 do
+    case call do
+      {:call, _, :do_spent, [_thread, key, count]} -> Map.put(t.spent, key, count)
+      {:call, _, :do_charged, [_thread, 0]} -> nil
+      {:call, _, :do_charged, [_thread, n]} -> Map.update(t.spent, :calls, n, &(&1 + n))
+    end
+  end
+
+  defp spending(_t, _call), do: nil
+
+  defp total(spent) do
+    {calls, counts} = Map.pop(spent, :calls, 0)
+    max(calls, counts |> Map.values() |> Enum.sum())
+  end
 
   # -- Postconditions ------------------------------------------------------------
 
@@ -224,20 +243,20 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :do_spent, [thread, key, count]}, ended_after) do
+  def postcondition(state, {:call, _, spend, [thread | _]} = call, ended_after)
+      when spend in [:do_spent, :do_charged] do
     t = thread_state(state, thread)
 
-    if t.status == :open and t.tokens > 0 do
-      spent = Map.put(t.spent, key, count)
-      total = spent |> Map.values() |> Enum.sum()
+    case spending(t, call) do
+      nil ->
+        true
 
-      if total > t.tokens do
-        ended_after == (t.ended || "tokens") and ReviewSandbox.binding(tid(thread)) == nil
-      else
-        ended_after == t.ended and ReviewSandbox.binding(tid(thread)) != nil
-      end
-    else
-      true
+      spent ->
+        if total(spent) > t.tokens do
+          ended_after == (t.ended || "tokens") and ReviewSandbox.binding(tid(thread)) == nil
+        else
+          ended_after == t.ended and ReviewSandbox.binding(tid(thread)) != nil
+        end
     end
   end
 
@@ -301,6 +320,12 @@ defmodule HalC2.ReviewSandboxPropTest do
   def do_spent(thread, key, count) do
     thread_id = tid(thread)
     :ok = ReviewSandbox.spent(thread_id, key, count)
+    ReviewSandbox.ended_settled(thread_id)
+  end
+
+  def do_charged(thread, tokens) do
+    thread_id = tid(thread)
+    :ok = ReviewSandbox.charged(thread_id, tokens)
     ReviewSandbox.ended_settled(thread_id)
   end
 

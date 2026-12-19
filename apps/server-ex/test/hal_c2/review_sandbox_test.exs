@@ -6,6 +6,24 @@ defmodule HalC2.ReviewSandboxTest do
   alias HalC2.AgentSandbox.{Bubblewrap, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
 
+  # A stand-in CLIProxyAPI: answers an Anthropic message whose input is the request's `input`.
+  defmodule Usage do
+    @behaviour Plug
+    import Plug.Conn
+
+    def init(opts), do: opts
+
+    def call(conn, _opts) do
+      {:ok, body, conn} = read_body(conn)
+      %{"input" => input} = JSON.decode!(body)
+      usage = %{"input_tokens" => input, "output_tokens" => 0}
+
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, JSON.encode!(%{"type" => "message", "usage" => usage}))
+    end
+  end
+
   setup do
     if Process.whereis(Proxy) == nil, do: start_supervised!(Proxy)
     if Process.whereis(ReviewSandbox) == nil, do: start_supervised!(ReviewSandbox)
@@ -111,7 +129,12 @@ defmodule HalC2.ReviewSandboxTest do
         "GH_TOKEN" => "ghp_secret",
         "GITHUB_TOKEN" => "ghp_secret2",
         "FORGEJO_TOKEN" => "fj_secret",
-        "GITLAB_TOKEN" => "glpat_secret"
+        "GITLAB_TOKEN" => "glpat_secret",
+        # An SSH command the MC itself runs with must not reach the review.
+        "GIT_SSH_COMMAND" => "ssh -i /home/me/.ssh/id_ed25519",
+        "GIT_SSH" => "/usr/bin/ssh",
+        "GIT_ASKPASS" => "/usr/bin/askpass",
+        "SSH_ASKPASS" => "/usr/bin/ssh-askpass"
       }
 
       sanitized = base_env |> Enum.to_list() |> AgentSandbox.env(spec) |> Map.new()
@@ -121,7 +144,10 @@ defmodule HalC2.ReviewSandboxTest do
       assert sanitized["GITHUB_TOKEN"] in [nil, ""]
       assert sanitized["FORGEJO_TOKEN"] in [nil, ""]
       assert sanitized["GITLAB_TOKEN"] in [nil, ""]
-      assert sanitized["GIT_SSH_COMMAND"] in [nil, ""]
+
+      for name <- ~w(GIT_SSH_COMMAND GIT_SSH GIT_ASKPASS SSH_ASKPASS),
+          do: assert(sanitized[name] in [nil, ""], "#{name} must not reach the review")
+
       assert sanitized["GIT_CONFIG_NOSYSTEM"] == "1"
       assert sanitized["GIT_CONFIG_GLOBAL"] == "/dev/null"
       assert sanitized["GIT_TERMINAL_PROMPT"] == "0"
@@ -137,7 +163,7 @@ defmodule HalC2.ReviewSandboxTest do
       unset = MapSet.new(unset, fn [_, name] -> name end)
 
       for name <-
-            ~w(GITHUB_TOKEN GH_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID GIT_SSH_COMMAND GIT_ASKPASS),
+            ~w(GITHUB_TOKEN GH_TOKEN SSH_AUTH_SOCK SSH_AGENT_PID GIT_SSH_COMMAND GIT_SSH GIT_ASKPASS SSH_ASKPASS),
           do: assert(name in unset, "#{name} must be unset in the review sandbox")
 
       refute "/tmp/agent.sock" in argv
@@ -161,10 +187,7 @@ defmodule HalC2.ReviewSandboxTest do
       assert profile =~ ~s[(remote ip "localhost:49123")]
     end
 
-    test "a review hides the MC's folders that sit outside the home folder", %{
-      checkout: checkout,
-      tmp: tmp
-    } do
+    test "a review hides the MC's folders that sit outside the home folder", %{tmp: tmp} do
       thread_id = "review-hidden-#{System.unique_integer([:positive])}"
       on_exit(fn -> Proxy.close_thread(thread_id) end)
 
@@ -183,20 +206,76 @@ defmodule HalC2.ReviewSandboxTest do
       File.mkdir_p!(data)
       assert data in Paths.hidden_for_review()
 
+      # What the review must still reach sits inside the hidden folder, as the code-review
+      # plugin's clones and worktrees do.
+      inside = Path.join(data, "review-hidden-test-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(inside) end)
+
+      [checkout, clone, review_home] =
+        for dir <- ~w(checkout clone.git review-home), do: Path.join(inside, dir)
+
+      Enum.each([checkout, clone, review_home], &File.mkdir_p!/1)
+
       assert {:ok, spec} =
                AgentSandbox.review_spec(%{
                  thread_id: thread_id,
                  tier: "os",
                  provider: "claudeAgent",
-                 workspace: checkout
+                 workspace: checkout,
+                 clone: clone,
+                 review_home: review_home
                })
 
+      # Bubblewrap: the tmpfs over the folder comes first, and each bind that shows a
+      # path inside it after, so the bind wins.
       argv = Bubblewrap.arguments(["claude"], [{"HOME", home}], spec)
-      assert ["--tmpfs", data] in Enum.chunk_every(argv, 2, 1, :discard)
+      pairs = Enum.chunk_every(argv, 2, 1, :discard)
+      hide = Enum.find_index(pairs, &(&1 == ["--tmpfs", data]))
+      assert hide
 
-      # An agent sandbox that is not a review keeps today's mounts.
-      plain = Bubblewrap.arguments(["claude"], [{"HOME", home}], %{spec | review: false})
-      refute ["--tmpfs", data] in Enum.chunk_every(plain, 2, 1, :discard)
+      for {path, flag} <- [
+            {checkout, "--bind-try"},
+            {review_home, "--bind-try"},
+            {clone, "--ro-bind-try"}
+          ] do
+        shown = Enum.find_index(pairs, &(&1 == [flag, path]))
+        assert shown, "#{path} must be bound with #{flag}"
+        assert shown > hide, "#{path} must be bound after the tmpfs that hides #{data}"
+      end
+
+      # Seatbelt: the last matching rule wins, so the reads it allows come after the
+      # read it denies, and the checkout and review home are writable.
+      # (On macOS the egress listener is a loopback port, not a socket.)
+      macos_spec = %{spec | endpoint: %{port: 49_123}}
+      profile = Seatbelt.profile(["claude"], [{"HOME", home}], macos_spec)
+      lines = String.split(profile, "\n")
+      deny = Enum.find_index(lines, &String.starts_with?(&1, "(deny file-read*"))
+      allow = Enum.find_index(lines, &String.starts_with?(&1, "(allow file-read*"))
+      write = Enum.find(lines, &String.starts_with?(&1, "(allow file-write*"))
+      assert Enum.at(lines, deny) =~ ~s[(subpath "#{data}")]
+      assert allow > deny
+
+      for path <- [checkout, clone, review_home],
+          do: assert(Enum.at(lines, allow) =~ ~s[(subpath "#{path}")])
+
+      assert write =~ ~s[(subpath "#{checkout}")]
+      assert write =~ ~s[(subpath "#{review_home}")]
+      refute write =~ ~s[(subpath "#{clone}")]
+
+      # An agent sandbox that is not a review keeps today's mounts and reads.
+      plain = %{spec | review: false}
+
+      refute ["--tmpfs", data] in Enum.chunk_every(
+               Bubblewrap.arguments(["claude"], [{"HOME", home}], plain),
+               2,
+               1,
+               :discard
+             )
+
+      refute Seatbelt.profile(["claude"], [{"HOME", home}], %{macos_spec | review: false})
+             |> String.split("\n")
+             |> Enum.find(&String.starts_with?(&1, "(deny file-read*"))
+             |> String.contains?(~s[(subpath "#{data}")])
     end
 
     test "microvm reviews bridge loopback ports like the OS tier", %{
@@ -422,6 +501,52 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.ended_settled(thread_id) == nil
 
       assert :ok = ReviewSandbox.spent(thread_id, "main", 1)
+      assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+    end
+
+    test "each model call through the gateway counts in full, a context read again included",
+         %{checkout: checkout, clone: clone} do
+      # A CLIProxyAPI that answers each call with the usage the request asks for.
+      server = start_supervised!({Bandit, plug: __MODULE__.Usage, port: 0, ip: :loopback})
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
+
+      thread_id = "review-calls-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      call = fn input ->
+        Plug.Test.conn(
+          :post,
+          "/review-proxy/#{token}/v1/messages",
+          JSON.encode!(%{"input" => input})
+        )
+        |> HalC2.ReviewSandbox.Gateway.call(token, ["v1", "messages"])
+      end
+
+      # The agent's context holds 910 tokens at most, so its own count stays in budget.
+      assert call.(900).status == 200
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 900)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+
+      # The second call reads the first's 900 again: 1,810 tokens.
+      assert call.(910).status == 200
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 910)
+      assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+    end
+
+    test "a runtime's count and the gateway's charges are one spend, not two", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-both-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+
+      assert :ok = ReviewSandbox.charged(thread_id, 600)
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+
+      assert :ok = ReviewSandbox.charged(thread_id, 401)
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 

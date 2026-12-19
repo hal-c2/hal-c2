@@ -15,9 +15,13 @@ defmodule HalC2.ReviewSandbox.Gateway do
     is rejected with `403`.
   - Revoking or closing the review sandbox deletes the token in ETS immediately,
     cutting off both new requests and in-flight streaming responses.
+  - Each response's reported usage is charged to the review's token budget as it
+    streams (`HalC2.ReviewSandbox.Meter`).
   """
 
   import Plug.Conn
+
+  alias HalC2.ReviewSandbox.Meter
 
   @max_body_bytes 32 * 1024 * 1024
   @connect_timeout_ms 15_000
@@ -152,7 +156,15 @@ defmodule HalC2.ReviewSandbox.Gateway do
       case connect_upstream(target) do
         {:ok, mint} ->
           try do
-            stream_request(conn, token, mint, conn.method, target.path_and_query, headers, body)
+            stream_request(
+              conn,
+              {token, entry.thread_id},
+              mint,
+              conn.method,
+              target,
+              headers,
+              body
+            )
           after
             _ = Mint.HTTP.close(mint)
           end
@@ -300,10 +312,11 @@ defmodule HalC2.ReviewSandbox.Gateway do
     )
   end
 
-  defp stream_request(conn, token, mint, method, path_and_query, headers, body) do
-    case Mint.HTTP.request(mint, method, path_and_query, headers, body) do
+  defp stream_request(conn, {token, thread_id}, mint, method, target, headers, body) do
+    case Mint.HTTP.request(mint, method, target.path_and_query, headers, body) do
       {:ok, mint, ref} ->
-        loop_response(conn, token, mint, ref, %{status: nil, headers: [], started: false})
+        acc = %{status: nil, headers: [], started: false, thread_id: thread_id, meter: nil}
+        loop_response(conn, token, mint, ref, acc)
 
       {:error, _mint, reason} ->
         json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
@@ -360,14 +373,9 @@ defmodule HalC2.ReviewSandbox.Gateway do
           |> merge_resp_headers(filtered)
           |> send_chunked(acc.status || 200)
 
-        handle_responses(
-          conn,
-          token,
-          mint,
-          ref,
-          %{acc | headers: filtered, started: true},
-          rest
-        )
+        meter = filtered |> List.keyfind("content-type", 0, {nil, nil}) |> elem(1) |> Meter.new()
+        acc = %{acc | headers: filtered, started: true, meter: meter}
+        handle_responses(conn, token, mint, ref, acc, rest)
 
       {:data, ^ref, data} ->
         if HalC2.ReviewSandbox.gateway_active?(token) do
@@ -377,6 +385,8 @@ defmodule HalC2.ReviewSandbox.Gateway do
             else
               send_chunked(conn, acc.status || 200)
             end
+
+          acc = metered(acc, data)
 
           case Plug.Conn.chunk(conn, data) do
             {:ok, conn} ->
@@ -391,6 +401,7 @@ defmodule HalC2.ReviewSandbox.Gateway do
         end
 
       {:done, ^ref} ->
+        if acc.meter, do: HalC2.ReviewSandbox.charged(acc.thread_id, Meter.finish(acc.meter))
         if acc.started, do: conn, else: send_resp(conn, acc.status || 200, "")
 
       {:error, ^ref, reason} ->
@@ -401,6 +412,16 @@ defmodule HalC2.ReviewSandbox.Gateway do
       _other ->
         handle_responses(conn, token, mint, ref, acc, rest)
     end
+  end
+
+  # Charges what `data` reports to the review as it streams, so a long answer counts
+  # before it ends. Data before any headers has no meter.
+  defp metered(%{meter: nil} = acc, _data), do: acc
+
+  defp metered(acc, data) do
+    {meter, tokens} = Meter.feed(acc.meter, data)
+    HalC2.ReviewSandbox.charged(acc.thread_id, tokens)
+    %{acc | meter: meter}
   end
 
   defp json_error(conn, status, message) do
