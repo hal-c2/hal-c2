@@ -2414,6 +2414,141 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- a follow-up waits for what its child still awaits (upstream #34958, #36411) -----
+
+  # Its delegate's result wakes it in a turn titled "wait", so that turn holds.
+  step "a finished subagent starts another delegate during a follow-up", context do
+    context = follow_up(context, "wait for the review notes")
+
+    assert {:ok, %{"taskId" => task_id, "childThreadId" => child}} =
+             World.mcp_tool(context, "subagent", "delegate_task", %{
+               "task" => "wait for it",
+               "title" => "wait here",
+               "mode" => "async"
+             })
+
+    World.await_row(child, & &1)
+    Map.merge(context, %{own_task: task_id, own_child: child})
+  end
+
+  step "the subagent ends its turn with an interim answer", context do
+    World.await_stream(context.own_child, fn state ->
+      Enum.map(StreamState.list(state, "run"), & &1["status"]) == ["running"]
+    end)
+
+    end_turn(context, "Interim: my reviewer is still at it.")
+    World.await_runs(context, "subagent", ["completed", "completed"])
+    World.await_row(World.thread_id(context, "subagent"), &(&1["pendingBackgroundTasks"] != []))
+    context
+  end
+
+  # The delegate answers, its result wakes the subagent (titled "wait", so that turn
+  # holds), and the subagent ends that turn with its final answer.
+  step "the follow-up stays open until the subagent processes the delegate's result", context do
+    assert task(context)["status"] == "running"
+    own = Map.update!(context, :threads, &Map.put(&1, "own", context.own_child))
+    World.send_turn(own, "own", "say Found it")
+    World.await_state(context, "subagent", &own_settled?(&1, context))
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    assert task(context)["status"] == "running"
+    end_turn(context, "Final: the review found 2 issues.")
+    await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the parent receives only the final answer", context do
+    assert task(context)["result"] == "Final: the review found 2 issues."
+    [result] = Enum.filter(result_messages(context, "parent"), &(&1["text"] =~ context.task_id))
+    assert result["text"] =~ "Final: the review found 2 issues."
+    refute Enum.any?(result_messages(context, "parent"), &(&1["text"] =~ "Interim"))
+    context
+  end
+
+  step "a delegated child starts a background command during a follow-up", context do
+    follow_up(context, "wait for the build")
+  end
+
+  step "its turn ends while it awaits the command", context do
+    follow_up_background(context)
+  end
+
+  # The command ends and Codex wakes the child for it; the command's output holds that
+  # turn open (it says "wait") until the child ends it with its final answer.
+  step "the follow-up stays open through the child's wake and delivers the final answer",
+       context do
+    assert task(context)["status"] == "running"
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+
+    World.codex_notify(context, "subagent", "item/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => context.follow_up_turn,
+      "item" => %{
+        "type" => "commandExecution",
+        "id" => "cmd-bg",
+        "command" => "npm run dev",
+        "status" => "completed",
+        "aggregatedOutput" => "wait for it",
+        "exitCode" => 0
+      }
+    })
+
+    World.await_runs(context, "subagent", ["completed", "completed", "running"])
+    assert task(context)["status"] == "running"
+    end_turn(context, "Final: the build passed.")
+    await_task(context, &(&1["status"] == "completed"))
+    assert task(context)["result"] == "Final: the build passed."
+    [result] = Enum.filter(result_messages(context, "parent"), &(&1["text"] =~ context.task_id))
+    assert result["text"] =~ "Final: the build passed."
+    refute Enum.any?(result_messages(context, "parent"), &(&1["text"] =~ "Interim"))
+    context
+  end
+
+  step "the child's follow-up turn ended while waiting for a background command", context do
+    context |> follow_up("wait for the build") |> follow_up_background()
+  end
+
+  step "the parent cancels the follow-up", context do
+    result = World.mcp_tool(context, "parent", "task_cancel", %{"taskId" => context.task_id})
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the command stops and the follow-up reports cancellation", context do
+    assert {:ok, %{"taskId" => id, "status" => "cancelled"}} = context.mcp_result
+    assert id == context.task_id
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] == []))
+    assert {:ok, %{"status" => "cancelled"}} = status(context)
+    assert task(context)["completionDelivery"]["state"] == "disposed"
+    context
+  end
+
+  # "parent" delegated a task its subagent finished, read its result, then sends that
+  # subagent `message` from its turn: a task of its own, which the context then tracks.
+  defp follow_up(context, message) do
+    context = context |> delegate("parent", %{"mode" => "async"}) |> complete("First pass done.")
+    assert {:ok, %{"status" => "completed"}} = status(context)
+    World.await_runs(context, "subagent", ["completed"])
+
+    assert {:ok, %{"taskId" => follow_up}} =
+             World.mcp_tool(context, "parent", "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, "subagent"),
+               "message" => message
+             })
+
+    refute follow_up == context.task_id
+    World.await_runs(context, "subagent", ["completed", "running"])
+    Map.merge(context, %{task_id: follow_up, first_task: context.task_id})
+  end
+
+  # The follow-up's turn ends with an interim answer while the command it started runs on.
+  defp follow_up_background(context) do
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    context = Map.put(context, :follow_up_turn, runtime.turn.native_turn_id)
+    context = leave_background(context, "Interim: the build is running.")
+    World.await_runs(context, "subagent", ["completed", "completed"])
+    assert task(context)["status"] == "running"
+    context
+  end
+
   step "the subagent answered {string} while a command it started was running in the background",
        %{args: [answer]} = context do
     World.await_runs(context, "subagent", ["running"])

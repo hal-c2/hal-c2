@@ -257,15 +257,16 @@ Feature: RPC parity with the TypeScript server
     Then the MC answers with <result>
 
     Examples: MC-only methods behind aligned contract methods
-      | method                    | result                                                        |
-      | hal-c2.readSettings       | the settings document with its version                        |
-      | hal-c2.writeSettings      | the new version, or a stale-settings error for an old version |
-      | hal-c2.threadRows         | one thread's stream rows with their offset and time           |
-      | hal-c2.threadHistory      | a bounded page of a thread, newest user turns first, with a cursor |
-      | hal-c2.threadFamily       | a thread's family as shell rows, its lineage and subagent tree     |
-      | hal-c2.upsertKeybinding   | the keybindings after the change                              |
-      | hal-c2.removeKeybinding   | the keybindings after the removal                             |
-      | hal-c2.deleteStorageNow   | the sweep's results and the space it recovered                |
+      | method                     | result                                                             |
+      | hal-c2.readSettings        | the settings document with its version                             |
+      | hal-c2.writeSettings       | the new version, or a stale-settings error for an old version      |
+      | hal-c2.addProviderInstance | the added instance's id and the settings version                   |
+      | hal-c2.threadRows          | one thread's stream rows with their offset and time                |
+      | hal-c2.threadHistory       | a bounded page of a thread, newest user turns first, with a cursor |
+      | hal-c2.threadFamily        | a thread's family as shell rows, its lineage and subagent tree     |
+      | hal-c2.upsertKeybinding    | the keybindings after the change                                   |
+      | hal-c2.removeKeybinding    | the keybindings after the removal                                  |
+      | hal-c2.deleteStorageNow    | the sweep's results and the space it recovered                     |
 
     # The socket twins of the environment HTTP API's /api/auth/* routes (environmentHttp.ts),
     # which has no RPC contract; replies are the routes' bodies.
