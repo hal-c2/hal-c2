@@ -362,7 +362,8 @@ defmodule HalC2.Flows.Nodes.GitHub do
   @behaviour HalC2.Flows.NodeType
   import HalC2.Flows.NodeType
 
-  @events ~w(opened labelled commented)
+  @default_events ~w(opened labelled commented)
+  @events ~w(opened labelled commented pushed)
   @part ~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/
   @host ~r/^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9.-]+$/
 
@@ -372,7 +373,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
       "type" => "trigger.github",
       "label" => "GitHub",
       "description" =>
-        "Starts the flow when an issue or pull request in a GitHub repository is opened, gains a label, or gets a new comment.",
+        "Starts the flow when an issue or pull request in a GitHub repository is opened, pushed to, gains a label, or gets a new comment.",
       "category" => "trigger",
       "role" => "source",
       "outputs" => [
@@ -389,7 +390,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
         }),
         setting("events", "Events", "list", %{
           "description" =>
-            "Which of opened, labelled and commented start the flow. Empty is all three."
+            "Which of opened, pushed, labelled and commented start the flow. Empty is opened, labelled and commented."
         }),
         setting("label", "Label", "text", %{
           "description" => "Only issues and pull requests with this label. Empty is any."
@@ -448,9 +449,9 @@ defmodule HalC2.Flows.Nodes.GitHub do
   def hears?(_config, _event), do: false
 
   @doc """
-  Whether the node hears events of `kind` at all ("opened", "labelled" or
-  "commented"), before its label is looked at: the poller asks GitHub for a
-  comment's item only when some node would.
+  Whether the node hears events of `kind` at all ("opened", "pushed", "labelled"
+  or "commented"), before its label is looked at: the poller asks GitHub for a
+  comment's item, label events or pull request head only when some node would.
   """
   def hears_kind?(config, kind), do: kind in events(config)
 
@@ -458,12 +459,12 @@ defmodule HalC2.Flows.Nodes.GitHub do
     case config["events"] do
       list when is_list(list) ->
         case Enum.filter(list, &(&1 in @events)) do
-          [] -> @events
+          [] -> @default_events
           found -> found
         end
 
       _ ->
-        @events
+        @default_events
     end
   end
 
@@ -491,7 +492,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
 
       config["events"] != nil and
           not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
-        {:error, "The events are opened, labelled and commented."}
+        {:error, "The events are opened, pushed, labelled and commented."}
 
       is_number(config["everyMinutes"]) and config["everyMinutes"] < 1 ->
         {:error, "GitHub can be looked at at most every minute."}
@@ -514,6 +515,7 @@ defmodule HalC2.Flows.Nodes.GitHub do
       case kind do
         "commented" -> event["comment"]["id"]
         "labelled" -> event["id"]
+        "pushed" -> event["headSha"] || event["at"]
         _ -> nil
       end
 
@@ -528,6 +530,9 @@ defmodule HalC2.Flows.Nodes.GitHub do
     case kind do
       "opened" ->
         "#{String.capitalize(what)} ##{item["number"]} opened in #{where}: #{item["title"]}"
+
+      "pushed" ->
+        "New commits pushed to #{what} ##{item["number"]} in #{where}: #{item["title"]}"
 
       "labelled" ->
         "#{String.capitalize(what)} ##{item["number"]} in #{where} gained the label #{event["label"]}: #{item["title"]}"

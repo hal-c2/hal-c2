@@ -32,7 +32,11 @@ defmodule HalC2.Import.V1Thread do
   def new(thread_id),
     do: %{id: thread_id, thread: nil, messages: %{}, turns: %{}, ordinal: 0}
 
-  @spec apply(map, String.t(), map, String.t()) :: {map, [change]}
+  # A payload that is not an object (a damaged or hand-edited log) is skipped like any
+  # other unreadable event.
+  @spec apply(map, String.t(), term, String.t()) :: {map, [change]}
+  def apply(state, _type, payload, _at) when not is_map(payload), do: {state, []}
+
   def apply(state, "thread.created", payload, _at) do
     removed = for id <- Map.keys(state.messages), change <- message_changes(id, nil), do: change
     thread = payload |> created() |> clean()

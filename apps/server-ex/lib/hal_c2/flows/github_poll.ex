@@ -162,12 +162,18 @@ defmodule HalC2.Flows.GitHubPoll do
             Nodes.GitHub.hears_kind?(config, "commented")
           end)
 
+        hears_pushed =
+          Enum.any?(watching, fn {_, _, config, _} ->
+            Nodes.GitHub.hears_kind?(config, "pushed")
+          end)
+
         {key,
          %{
            floor: floor,
            every_ms: interval(found),
            hears_labelled: hears_labelled,
-           hears_comments: hears_comments
+           hears_comments: hears_comments,
+           hears_pushed: hears_pushed
          }}
       end)
     else
@@ -486,31 +492,16 @@ defmodule HalC2.Flows.GitHubPoll do
   # `{flowId, nodeId, repositoryKey, record}`. An off flow's record left by a Live that
   # could not drop it holds back nothing; its flow's next Live drops it.
   defp arms do
-    on = for flow <- Flows.list(), flow["enabled"] == true, into: MapSet.new(), do: flow["id"]
-
-    for {meta, text} <- Store.metas(Store.path(), "flow-github-arm:"),
-        {:ok, flow_id, node_id} <- [parse_arm_meta(meta)],
-        flow_id in on,
+    for flow <- Flows.list(),
+        flow["enabled"] == true,
+        flow_id = flow["id"],
+        prefix = Live.arm_prefix(flow_id),
+        {meta, text} <- Store.metas(Store.path(), prefix),
+        node_id = String.replace_prefix(meta, prefix, ""),
+        node_id != "",
         {:ok, %{"key" => key} = arm} <- [JSON.decode(text)],
         do: {flow_id, node_id, key, arm}
   end
-
-  # A shipped flow id holds colons (`plugin:<pluginId>:<flowId>`), so split off only
-  # the fixed prefix and the trailing `:<nodeId>`.
-  defp parse_arm_meta("flow-github-arm:" <> rest) do
-    case Enum.split(String.split(rest, ":"), -1) do
-      {[_ | _] = flow_parts, [node_id]} when node_id != "" ->
-        case Enum.join(flow_parts, ":") do
-          "" -> :error
-          flow_id -> {:ok, flow_id, node_id}
-        end
-
-      _ ->
-        :error
-    end
-  end
-
-  defp parse_arm_meta(_meta), do: :error
 
   # Every flow that is on with no Live (the flows still starting, a Live that crashed
   # or could not start) is started: it arms its triggers, the GitHub ones from their
@@ -584,6 +575,7 @@ defmodule HalC2.Flows.GitHubPoll do
     peer_nodes = Enum.map(repo_peers, &elem(&1, 0))
     peer_hears_labelled? = Enum.any?(repo_peers, fn {_p, m} -> m[:hears_labelled] == true end)
     peer_hears_comments? = Enum.any?(repo_peers, fn {_p, m} -> m[:hears_comments] == true end)
+    peer_hears_pushed? = Enum.any?(repo_peers, fn {_p, m} -> m[:hears_pushed] == true end)
 
     repository = repo["owner"] <> "/" <> repo["name"]
 
@@ -594,6 +586,9 @@ defmodule HalC2.Flows.GitHubPoll do
          listeners = (watchers()[key] || %{watching: []}).watching,
          {labels, issues, missed} =
            labels(repo, repository, listeners, read["issues"], peer_hears_labelled?),
+         {pushes, issues, push_missed} =
+           pushes(repo, repository, listeners, issues, peer_hears_pushed?),
+         missed = missed || push_missed,
          read = %{read | "issues" => issues},
          comments = read["comments"],
          events =
@@ -605,7 +600,8 @@ defmodule HalC2.Flows.GitHubPoll do
                do: GitHubEvents.comment(row, repository)
              ),
              labels,
-             Enum.map(issues.rows, &item(&1, repository))
+             Enum.map(issues.rows, &item(&1, repository)),
+             pushes
            ),
          {:ok, enriched_events} <-
            deliver(repo, listeners, events, peer_hears_comments?, peer_hears_labelled?) do
@@ -719,7 +715,12 @@ defmodule HalC2.Flows.GitHubPoll do
   # included, less `@overlap_s` again for GitHub's clock and the MC's to differ.
   defp past(%{"at" => at} = feed) when is_integer(at) do
     from = if is_integer(feed["from"]), do: feed["from"], else: at - @overlap_s
-    Enum.min([from | for([_, _, floor] <- feed["pending"] || [], do: floor)]) - @overlap_s
+
+    floors =
+      for([_, _, floor] <- feed["pending"] || [], do: floor) ++
+        for([_, floor] <- feed["pushPending"] || [], do: floor)
+
+    Enum.min([from | floors]) - @overlap_s
   end
 
   defp past(_feed), do: nil
@@ -1059,6 +1060,186 @@ defmodule HalC2.Flows.GitHubPoll do
   end
 
   defp put(issues, fields), do: %{issues | next: Map.merge(issues.next, fields)}
+
+  # Pull request head commits that moved since the last look, when some node here or
+  # on a peer hears `pushed`: `{pushes, issues, first failure or nil}`. The heads of the
+  # pull requests open when `pushed` came to be heard are read first (`baseline/4`),
+  # so a later comment or label on one is not taken for a push: a pull request with
+  # no head saved was opened since, and its first head is recorded without firing.
+  # Only pull requests changed since the cursor (and any waiting retry in
+  # `pushPending`) are read, bounded to `@event_pages` reads per look, the baseline's
+  # pages included; a closed pull request drops its saved head.
+  defp pushes(repo, repository, listeners, issues, peer_hears_pushed?) do
+    if peer_hears_pushed? or
+         Enum.any?(listeners, fn {_, _, config, _} ->
+           Nodes.GitHub.hears_kind?(config, "pushed")
+         end) do
+      feed = issues.feed.feed
+      pending = feed["pushPending"] || []
+      waiting = MapSet.new(pending, &hd/1)
+      by_number = Map.new(issues.rows, &{&1["number"], item(&1, repository)})
+
+      new_prs =
+        for row <- issues.new,
+            is_map(row["pull_request"]),
+            uniq: true,
+            do: row["number"]
+
+      todo = pending ++ for(n <- new_prs, n not in waiting, do: [n, issues.low])
+
+      {heads, page, left, base_missed} =
+        baseline(repo, feed["heads"], feed["headsPage"], @event_pages)
+
+      {found, heads, kept, missed} =
+        scan_pushes(repo, repository, by_number, todo, left, {[], heads, [], nil})
+
+      next =
+        issues.next
+        |> Map.put("heads", heads)
+        |> put_or_drop("headsPage", page, page == nil)
+        |> put_or_drop("pushPending", kept, kept == [])
+
+      {Enum.reverse(found), %{issues | next: next}, base_missed || missed}
+    else
+      {[], %{issues | next: Map.drop(issues.next, ["heads", "headsPage", "pushPending"])}, nil}
+    end
+  end
+
+  # The saved heads once the open pull requests' are read in: `{heads, page or nil,
+  # reads left, failure or nil}`. Read once, when no heads are saved, a page of open
+  # pull requests a read; a baseline cut short by `left` or a read GitHub refused goes
+  # on from its `page` on the next look.
+  defp baseline(_repo, heads, nil, left) when is_map(heads), do: {heads, nil, left, nil}
+  defp baseline(repo, heads, page, left), do: base_pages(repo, heads || %{}, page || 1, left)
+
+  defp base_pages(_repo, heads, page, left) when left <= 0, do: {heads, page, left, nil}
+
+  defp base_pages(repo, heads, page, left) do
+    endpoint =
+      "repos/#{repo["owner"]}/#{repo["name"]}/pulls?state=open&sort=created&direction=asc" <>
+        "&per_page=#{per_page()}" <> if(page > 1, do: "&page=#{page}", else: "")
+
+    case api(repo, endpoint, nil) do
+      {:ok, pulls, _tag} when is_list(pulls) ->
+        read =
+          for %{"number" => number, "head" => %{"sha" => sha}} <- pulls,
+              is_integer(number) and is_binary(sha) and sha != "",
+              into: %{},
+              do: {Integer.to_string(number), sha}
+
+        # A head a look recorded while the baseline was cut short stays: one read
+        # later in its place would swallow the push between the two.
+        heads = Map.merge(read, heads)
+
+        if length(pulls) < per_page(),
+          do: {heads, nil, left - 1, nil},
+          else: base_pages(repo, heads, page + 1, left - 1)
+
+      other ->
+        reason = with {:error, reason} <- other, do: reason, else: (_ -> @unreadable)
+
+        {heads, page, left - 1,
+         "Could not read the open pull requests of #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"}
+    end
+  end
+
+  defp put_or_drop(map, key, _value, true), do: Map.delete(map, key)
+  defp put_or_drop(map, key, value, false), do: Map.put(map, key, value)
+
+  defp scan_pushes(
+         _repo,
+         _repository,
+         _by_number,
+         todo,
+         left,
+         {found, heads, kept, missed}
+       )
+       when todo == [] or left <= 0,
+       do: {found, heads, kept ++ todo, missed}
+
+  defp scan_pushes(
+         repo,
+         repository,
+         by_number,
+         [[number, _floor] = entry | rest],
+         left,
+         {found, heads, kept, missed}
+       ) do
+    key = Integer.to_string(number)
+
+    case api(repo, "repos/#{repo["owner"]}/#{repo["name"]}/pulls/#{number}", nil) do
+      {:ok, %{} = pr, _etag} ->
+        sha = get_in(pr, ["head", "sha"])
+        prev = heads[key]
+
+        item =
+          by_number[number] || GitHubEvents.item(Map.put(pr, "pull_request", %{}), repository)
+
+        heads =
+          cond do
+            pr["state"] != "open" -> Map.delete(heads, key)
+            is_binary(sha) and sha != "" -> Map.put(heads, key, sha)
+            true -> heads
+          end
+
+        push =
+          if pr["state"] == "open" and is_binary(prev) and is_binary(sha) and sha != "" and
+               sha != prev do
+            GitHubEvents.pushed(pr, item)
+          end
+
+        found = if push, do: [push | found], else: found
+
+        scan_pushes(
+          repo,
+          repository,
+          by_number,
+          rest,
+          left - 1,
+          {found, heads, kept, missed}
+        )
+
+      {:error, reason} ->
+        if reason == @not_found and
+             match?({:ok, %{}, _}, api(repo, "repos/#{repo["owner"]}/#{repo["name"]}", nil)) do
+          scan_pushes(
+            repo,
+            repository,
+            by_number,
+            rest,
+            left - 2,
+            {found, Map.delete(heads, key), kept, missed}
+          )
+        else
+          missed =
+            missed ||
+              "Could not read pull request ##{number} in #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"
+
+          scan_pushes(
+            repo,
+            repository,
+            by_number,
+            rest,
+            left - 1,
+            {found, heads, kept ++ [entry], missed}
+          )
+        end
+
+      _other ->
+        missed =
+          missed ||
+            "Could not read pull request ##{number} in #{repo["owner"]}/#{repo["name"]} on GitHub: #{@unreadable}"
+
+        scan_pushes(
+          repo,
+          repository,
+          by_number,
+          rest,
+          left - 1,
+          {found, heads, kept ++ [entry], missed}
+        )
+    end
+  end
 
   # The pending items' labels at or after each one's floor, until the pages run out:
   # `{labels, what is left, the first failure}` (`labels/4`). GitHub answers an item
