@@ -4,14 +4,11 @@
 import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
-import { settle } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 import {
   chooseRow,
-  connected,
   documentOf,
   fillField,
-  fixture,
   pageText,
   sectionState,
   type SettingsWorld,
@@ -19,20 +16,12 @@ import {
 
 const words = (text: string) => text.replace(/\s+/g, " ");
 
-async function openAutoSettle(ctx: SettingsWorld): Promise<void> {
-  fixture(ctx).projects.push("api");
-  await connected(ctx);
-  await runPaletteCommand(ctx, "Auto-settle threads");
-  expect(sectionState(ctx).id).toBe("autoSettle");
-}
-
-step("the user has opened the General settings", openAutoSettle);
-
+// The Background connected the client (settings-general-background.steps.ts); the page
+// opens here, after the MC's settings are what the scenario says.
 step('"Auto-settle inactive threads" is off', async (ctx: SettingsWorld) => {
   documentOf(ctx).settings = { sidebarAutoSettleAfterDays: null };
-  // The page read the MC's settings before this scenario changed them.
-  ctx.host!.dispatch("section.open", { id: "autoSettle" });
-  await settle(ctx);
+  await runPaletteCommand(ctx, "Auto-settle threads");
+  expect(sectionState(ctx).id).toBe("autoSettle");
   expect(words(pageText(ctx))).toContain("Auto-settle inactive threads Off");
 });
 
