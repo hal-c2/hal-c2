@@ -953,6 +953,31 @@ defmodule HalC2.PullRequestSyncTest do
              thread(id)
   end
 
+  # Upstream #26395: a close the agent was not told of yet holds its thread while the
+  # wakes are on. Turned off, nobody will tell it, so the thread settles as the setting
+  # changes, not at the next minute's sweep.
+  test "turning the wakes off settles a thread held for a close it was not told of" do
+    start_supervised!(HalC2.Settings)
+    id = thread!("t-untold-close")
+    {:ok, _} = link(id, 5, "created")
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR 5"}, nil)
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+    # The wakes hear it open: the baseline the close is news against.
+    assert :quiet = HalC2.PullRequests.Wakes.check(id)
+
+    closed = %{"state" => "closed", "title" => "PR 5", "closedAt" => Entities.now()}
+    {:ok, _} = sync_link(id, 5, closed, nil)
+    await_row(id, &match?([%{"snapshot" => %{"state" => "closed"}}], &1["pullRequests"]))
+
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert thread(id)["settledOverride"] == nil
+
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "pullRequestWakesEnabled", false), version)
+    await_row(id, &(&1["settledOverride"] == "settled"))
+  end
+
   # Found by `HalC2.PullRequestDiscoveryPropTest`: the branch's held answer, from before
   # the merge, showed the thread's own pull request open, and was taken for the branch
   # being used again until it expired.

@@ -2163,7 +2163,15 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
     context
   end
 
+  # A turn the scenario only recorded, with no provider behind it
+  # (`threads/settle.feature`), ends as its provider would end it; a live one is stopped.
   step "the agent's turn ends", context do
+    if run = context[:recorded_turn],
+      do: World.end_run(context, context.thread, run),
+      else: stop_turn(context)
+  end
+
+  defp stop_turn(context) do
     title = context.thread
     running = Enum.find(World.runs(context, title), &(&1["status"] == "running"))
 

@@ -219,7 +219,90 @@ defmodule HalC2.Steps.Threads do
   end
 
   step "{string} stays active", %{args: [thread]} = context do
+    if Process.whereis(Settlement), do: drain_settlement(World.thread_id(context, thread))
     assert World.row(context, thread)["settledOverride"] in [nil, "active"]
+    context
+  end
+
+  # The user asked for the turn a minute ago; in it the agent linked its pull request,
+  # which wakes the thread for every kind of news, and the wakes heard its first
+  # snapshot: open, checks pending. Settlement and the wakes run on their own from here.
+  step "the agent in {string} is watching its pull request with checks pending",
+       %{args: [thread]} = context do
+    context = settings(context)
+    Mc.ensure(HalC2.PullRequests.Wakes)
+    run = "run-#{System.unique_integer([:positive])}"
+
+    context =
+      context
+      |> World.add_message(thread, "user", "Open the PR", World.iso_from_now(-60_000))
+      |> World.add_run(thread, "running", World.iso_from_now(-59_000), %{"id" => run})
+      |> link(thread, 5)
+      |> sync(thread, 5, %{"state" => "open", "checksState" => "pending"})
+
+    assert :quiet = HalC2.PullRequests.Wakes.check(World.thread_id(context, thread))
+    assert [%{"heard" => %{"state" => "open"}}] = pull_requests(context, thread)
+    # `the agent's turn ends` ends this run as its provider would.
+    Map.merge(context, %{thread: thread, recorded_turn: run})
+  end
+
+  step ~r/^the pull request (?<state>merged during the turn|was closed without merging|merged and the agent waits on CI after it)$/,
+       %{args: [state]} = context do
+    thread = "Ship checkout"
+    now = World.iso_from_now(0)
+
+    case state do
+      "was closed without merging" ->
+        sync(context, thread, 5, %{
+          "state" => "closed",
+          "closedAt" => now,
+          "checksState" => "pending"
+        })
+
+      merged ->
+        context =
+          sync(context, thread, 5, %{
+            "state" => "merged",
+            "mergedAt" => now,
+            "checksState" => "pending"
+          })
+
+        if merged =~ "waits on CI",
+          do: wait_on_ci(context, thread),
+          else: context
+    end
+  end
+
+  step "{string} is settled right away", %{args: [thread]} = context do
+    World.await_row(World.thread_id(context, thread), &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  # The wakes tell the agent of the close before anything settles the thread: the
+  # first commit that shows either must show the wake, and the thread active. Its turn
+  # for the close ends before the scenario does.
+  step "{string} stays active for the agent", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+
+    woken? = fn state ->
+      Enum.any?(
+        HalC2.StreamState.list(state, "message"),
+        &(get_in(&1, ["notification", "source", "kind"]) == "pull_request")
+      )
+    end
+
+    settled? = &(HalC2.StreamState.get(&1, "thread")[id]["settledOverride"] == "settled")
+    state = World.await_thread(context, thread, &(woken?.(&1) or settled?.(&1)))
+    assert woken?.(state), "the thread settled without telling its agent of the close"
+    refute settled?.(state)
+
+    World.await_thread(context, thread, fn state ->
+      not Enum.any?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] in ~w(preparing starting running queued))
+      )
+    end)
+
     context
   end
 
@@ -5188,6 +5271,38 @@ defmodule HalC2.Steps.Threads do
     :ok = Settlement.sweep()
     World.await_row(World.thread_id(context, thread), &(&1["settledOverride"] == "settled"))
     context
+  end
+
+  defp pull_requests(context, thread),
+    do: HalC2.Projection.PullRequests.of(World.thread(context, thread))
+
+  # The agent watches CI on the base branch after the merge, and marked the watch as
+  # work it waits on (`hal_c2_background_wait`), so it outlives the turn.
+  defp wait_on_ci(context, thread) do
+    id = "item-#{System.unique_integer([:positive])}"
+
+    World.put_entity(context, thread, "turn-item", id, %{
+      "s" => %{
+        "id" => id,
+        "threadId" => World.thread_id(context, thread),
+        "runId" => context.recorded_turn,
+        "type" => "command_execution",
+        "status" => "running",
+        "input" => "gh run watch --exit-status",
+        "awaited" => true
+      }
+    })
+  end
+
+  # Until Settlement has acted on every row the shell has sent it, and the row shows
+  # what it did: the rows reach it before the first call, which a row change answers
+  # with a `:run` to itself that the second waits behind.
+  defp drain_settlement(id) do
+    :ok = GenServer.call(HalC2.Shell, :sync)
+    _ = :sys.get_state(Settlement)
+    _ = :sys.get_state(Settlement)
+    :ok = HalC2.Streams.flush_shell(id)
+    :ok = GenServer.call(HalC2.Shell, :sync)
   end
 
   # The settlement service reads settings and sweeps only when asked.
