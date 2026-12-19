@@ -26,8 +26,9 @@ HAL-C2 to watch finished turns and suggest memories automatically:
 2. **Extract memories** (`memory.extract`) looks for explicit markers
    (`Remember:`, `Memory:`, `Decision:`, `Convention:`, `Fact:`) or matching
    markdown sections (`## Remember`, `## Decisions`, `## Conventions`,
-   `## Facts`), redacts secrets, and skips turns that have no candidates or
-   came from a thread that took in outside content.
+   `## Facts`), redacts secrets, and skips turns that have no candidates,
+   came from a thread that took in outside content, or, with its `project`
+   scope, came from a thread in no project.
 3. **Approve memories** (`proposal`) pauses and shows you the extracted
    summary before anything is stored.
 4. **Save to memory** (`memory.save`) persists approved entries with

@@ -354,6 +354,13 @@ Feature: Memory
       When flows start for the memory plugin
       Then the memory plugin's turn-to-memory flow is installed and turned off
       And the flow node catalog includes "memory.extract", "memory.save", "memory.search" and "memory.read"
+      And every input of the memory node types says whether it is optional
+
+    @mc
+    Scenario: A memory save with nothing connected to its candidate fails saying so
+      Given flows start for the memory plugin
+      When the user runs a flow whose "memory.save" node has nothing connected
+      Then the run of that flow fails with "Nothing is connected to Candidate."
 
     @mc
     Scenario: Approving the shipped flow's proposal saves extracted memories with provenance
@@ -392,6 +399,13 @@ Feature: Memory
       When the turn in "Auth" finishes with "All tests pass."
       Then the turn-to-memory flow run completes with the proposal skipped
       And the agent in "Auth" searches memory and finds it empty
+
+    @mc
+    Scenario: A turn in a thread with no project is skipped without pausing
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Chat" that belongs to no project
+      When the turn in "Chat" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory
 
     @mc
     Scenario: Secrets in extracted memories are redacted in both the proposal and saved memory

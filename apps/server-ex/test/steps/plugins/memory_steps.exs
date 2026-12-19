@@ -415,6 +415,78 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
+  # The engine and the FlowInputPort contract read `optional`; a port without it is
+  # never required, so a memory.save with no candidate wired would run.
+  step "every input of the memory node types says whether it is optional", context do
+    {%{"nodeTypes" => types}, context} = World.call!(context, "flow.nodeTypes", %{})
+    memory = Enum.filter(types, &(&1["pluginId"] == @id))
+    assert memory != []
+
+    for type <- memory, port <- type["inputs"] do
+      assert is_boolean(port["optional"]), "#{type["type"]}.#{port["id"]}: #{inspect(port)}"
+    end
+
+    save = Enum.find(memory, &(&1["type"] == "memory.save"))
+    assert [%{"id" => "candidate", "optional" => false}] = save["inputs"]
+    context
+  end
+
+  step "the user runs a flow whose {string} node has nothing connected",
+       %{args: [type]} = context do
+    {%{"flowId" => flow_id}, context} = World.call!(context, "flow.create", %{"name" => "Loose"})
+
+    for node_type <- ["trigger.manual", type] do
+      World.call!(context, "flow.node.add", %{
+        "flowId" => flow_id,
+        "type" => node_type,
+        "position" => %{"x" => 0, "y" => 0}
+      })
+    end
+
+    {%{"runId" => run_id}, context} = World.call!(context, "flow.runNow", %{"flowId" => flow_id})
+    Map.merge(context, %{loose_flow: flow_id, flow_run_id: run_id})
+  end
+
+  step "the run of that flow fails with {string}", %{args: [message]} = context do
+    run =
+      World.await_stream(Flows.stream_id(context.loose_flow), fn state ->
+        run = StreamState.get(state, "flowRun")[context.flow_run_id]
+        if run && run["status"] in ~w(completed failed cancelled), do: run
+      end)
+
+    assert run["status"] == "failed"
+    assert Enum.any?(Map.values(run["nodes"]), &(&1["error"] == message)), inspect(run)
+    context
+  end
+
+  step "a Codex thread {string} that belongs to no project", %{args: [title]} = context do
+    # A thread is made in a project; this one then names none, as an older row may.
+    context = started(context, title, "api", "codex")
+    thread_id = World.thread_id(context, title)
+
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        thread = StreamState.get(state, "thread")[thread_id]
+
+        {[
+           Orchestration.upsert(state, "thread", thread_id, fn _ ->
+             Map.delete(thread, "projectId")
+           end)
+         ], :ok}
+      end)
+
+    context
+  end
+
+  step "the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory",
+       context do
+    run = await_completed_run(context[:flow_run_id])
+    assert get_in(run, ["nodes", "proposal", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "save", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "extract", "preview"]) =~ "no project memory"
+    context
+  end
+
   step "the memory plugin's turn-to-memory flow is on", context do
     context = boot_memory_flow(context)
 

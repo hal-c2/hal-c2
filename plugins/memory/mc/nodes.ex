@@ -6,8 +6,8 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
   and emits a `candidate` payload for the core `proposal` node.
 
   Turns that did not complete, have no extractable candidates, or came from a thread
-  the memory plugin has not cleanly followed (or that took in outside content) are
-  skipped on the `skipped` branch without emitting `candidate`, so downstream
+  the memory plugin has not cleanly followed (or that took in outside content), or whose
+  thread has no project when the scope is project, are skipped on the `skipped` branch without emitting `candidate`, so downstream
   `proposal` and `memory.save` nodes are skipped cleanly.
   """
 
@@ -38,10 +38,10 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
       "role" => "step",
       "pluginId" => nil,
       "inputs" => [
-        %{"id" => "thread", "label" => "Thread", "type" => "thread", "required" => false},
-        %{"id" => "text", "label" => "Text", "type" => "text", "required" => false},
-        %{"id" => "status", "label" => "Status", "type" => "text", "required" => false},
-        %{"id" => "event", "label" => "Event", "type" => "event", "required" => false}
+        %{"id" => "thread", "label" => "Thread", "type" => "thread", "optional" => true},
+        %{"id" => "text", "label" => "Text", "type" => "text", "optional" => true},
+        %{"id" => "status", "label" => "Status", "type" => "text", "optional" => true},
+        %{"id" => "event", "label" => "Event", "type" => "event", "optional" => true}
       ],
       "outputs" => [
         %{"id" => "candidate", "label" => "Candidate", "type" => "json"},
@@ -124,7 +124,7 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
   defp build_candidate(entities, scope, project_id, thread_id, thread_title, agent_info) do
     with {:ok, checked, redactions} <-
            Graph.check("create", %{"entities" => entities, "relations" => []}),
-         {:ok, scope_key, scope_title} <- Memory.resolve_scope(scope, project_id, thread_id) do
+         {:ok, scope_key, scope_title} <- candidate_scope(scope, project_id, thread_id) do
       by = %{
         "threadId" => thread_id,
         "threadTitle" => thread_title,
@@ -147,8 +147,24 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
            "summary" => summary
          }
        }}
+    else
+      {:skip, reason} -> skip(reason)
+      error -> error
     end
   end
+
+  # A turn whose thread has no project has no project memory to propose to: that skips,
+  # as an empty or tainted turn does, rather than failing the run. A scope that is not
+  # user or project is still the node's error.
+  defp candidate_scope(scope, project_id, thread_id) when scope in [nil, "", "project"] do
+    case Memory.resolve_scope(scope, project_id, thread_id) do
+      {:ok, key, title} -> {:ok, key, title}
+      {:error, _} -> {:skip, "turn's thread has no project memory; set scope to user to keep it"}
+    end
+  end
+
+  defp candidate_scope(scope, project_id, thread_id),
+    do: Memory.resolve_scope(scope, project_id, thread_id)
 
   @doc """
   Extracts candidate entities and observations from turn `text` using explicit memory
@@ -357,7 +373,7 @@ defmodule HalC2Plugins.Memory.Nodes.Save do
       "role" => "sink",
       "pluginId" => nil,
       "inputs" => [
-        %{"id" => "candidate", "label" => "Candidate", "type" => "any", "required" => true}
+        %{"id" => "candidate", "label" => "Candidate", "type" => "any", "optional" => false}
       ],
       "outputs" => [
         %{"id" => "result", "label" => "Result", "type" => "json"}
@@ -488,8 +504,8 @@ defmodule HalC2Plugins.Memory.Nodes.Search do
       "role" => "step",
       "pluginId" => nil,
       "inputs" => [
-        %{"id" => "query", "label" => "Query", "type" => "text", "required" => false},
-        %{"id" => "thread", "label" => "Thread", "type" => "thread", "required" => false}
+        %{"id" => "query", "label" => "Query", "type" => "text", "optional" => true},
+        %{"id" => "thread", "label" => "Thread", "type" => "thread", "optional" => true}
       ],
       "outputs" => [
         %{"id" => "entities", "label" => "Entities", "type" => "list"},
@@ -570,7 +586,7 @@ defmodule HalC2Plugins.Memory.Nodes.Read do
       "role" => "step",
       "pluginId" => nil,
       "inputs" => [
-        %{"id" => "thread", "label" => "Thread", "type" => "thread", "required" => false}
+        %{"id" => "thread", "label" => "Thread", "type" => "thread", "optional" => true}
       ],
       "outputs" => [
         %{"id" => "entities", "label" => "Entities", "type" => "list"},

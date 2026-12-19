@@ -986,6 +986,27 @@ defmodule HalC2.MemoryServerTest do
       assert reason =~ "WebFetch"
     end
 
+    test "memory.extract skips a turn whose thread has no project, and still refuses an unknown scope" do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1")
+
+      turn = %{
+        "thread" => %{"threadId" => "t1"},
+        "status" => "completed",
+        "text" => "Remember: auth: Uses JWT"
+      }
+
+      assert {:ok, %{"skipped" => %{"reason" => reason}}} =
+               Extract.run(turn, %{"scope" => "project"}, %{})
+
+      assert reason =~ "no project memory"
+
+      assert {:ok, %{"skipped" => %{"reason" => ^reason}}} = Extract.run(turn, %{}, %{})
+
+      assert {:error, "scope is user or project, not \"team\"."} =
+               Extract.run(turn, %{"scope" => "team"}, %{})
+    end
+
     test "memory.save enforces secret redaction, persists human-approved provenance, and memory.search/read read it back" do
       start_supervised!({Memory, %{}})
 
