@@ -619,6 +619,37 @@ defmodule HalC2.Store do
   @doc "The store schema version this MC writes; stores with a newer one are refused."
   def schema_version, do: @schema_version
 
+  # What SQLite says of a file that is not a database (SQLITE_NOTADB) or one whose pages
+  # are damaged (SQLITE_CORRUPT).
+  @damaged ["file is not a database", "database disk image is malformed"]
+
+  @doc """
+  Reads the store at `path` once, read-only, before the MC starts on it: `{:error,
+  message}` when the file is damaged or not an SQLite database, the message naming
+  it and how to recover, and `:ok` otherwise. Any other failure (no file yet, one it
+  cannot open) is left to the store's own start. The file is never written.
+  """
+  @spec check_file(String.t()) :: :ok | {:error, String.t()}
+  def check_file(path) do
+    result =
+      with {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
+        read = Sqlite3.execute(db, "SELECT count(*) FROM sqlite_schema")
+        Sqlite3.close(db)
+        read
+      end
+
+    case result do
+      {:error, reason} when reason in @damaged -> {:error, damaged(Path.expand(path), reason)}
+      _ -> :ok
+    end
+  end
+
+  defp damaged(path, reason) do
+    "The MC's state database #{path} is damaged or is not an SQLite database (#{reason}). " <>
+      "Quit HAL-C2, then move #{path} and its -wal and -shm files aside, " <>
+      "or restore them from a backup, and start HAL-C2 again."
+  end
+
   @doc """
   The file a store on this node writes. Read without a call to the store, so a
   reader opening its own connection never waits behind queued writes.

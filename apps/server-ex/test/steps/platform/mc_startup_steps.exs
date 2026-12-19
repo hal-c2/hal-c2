@@ -351,6 +351,85 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     assert_receive {^port, {:exit_status, _}}, 5_000
   end
 
+  # --- a damaged state database ------------------------------------------------------------
+
+  # A home of the scenario's own (`{:mc, dir}`, as `HAL_C2_MC_HOME` gives one) whose
+  # database is a few bytes of something else. "the MC starts" (common_steps.exs)
+  # boots a whole MC on it with `boot_damaged/1`.
+  @not_a_database "this is not an SQLite database"
+
+  step "the MC's state database file is damaged or not a valid SQLite database", context do
+    home = Mc.tmp_dir(context.mc, "damaged")
+    database = Path.join([home, "data", "hal-c2.sqlite"])
+    File.mkdir_p!(Path.dirname(database))
+    File.write!(database, @not_a_database)
+    Map.put(context, :damaged, %{home: home, database: database})
+  end
+
+  step "startup fails cleanly with an error naming the database file path", context do
+    %{damaged: %{home: home, database: database}, damaged_boot: {output, status}} = context
+    assert status == 65, output
+    assert output =~ "The MC's state database #{database} is damaged"
+    # That one line, not the store's crash or the application's.
+    refute output =~ ~r/failed_to_start_child|Kernel pid terminated|\*\* \(|started: /
+    assert File.read!(Path.join([home, "state", "logs", "server.log"])) =~ database
+    # The user's file is left as it was.
+    assert File.read!(database) == @not_a_database
+    refute File.exists?(database <> "-wal")
+    context
+  end
+
+  step "the error tells the user to quit HAL-C2 and move the database and its -wal\\/-shm files aside or restore a backup",
+       context do
+    {output, _status} = context.damaged_boot
+
+    assert output =~
+             "Quit HAL-C2, then move #{context.damaged.database} and its -wal and -shm files aside, " <>
+               "or restore them from a backup"
+
+    context
+  end
+
+  @doc """
+  Starts the MC on `context.damaged.home` in a VM of its own, as a release starts it,
+  since the MC halts that VM: `context.damaged_boot` is its output and exit status. It
+  runs with the tests' config, and with HOME and the XDG directories in the scenario's
+  folder, so nothing it does reaches the user's own.
+  """
+  def boot_damaged(%{damaged: %{home: home}} = context) do
+    user = home <> "-user"
+    env_file = Path.join(user, "app-env")
+    File.mkdir_p!(user)
+
+    app_env =
+      HalC2.Test.PeerEnv.app_env(start_mc: true, home: {:mc, home}, port: 0, migrate: false)
+
+    File.write!(env_file, :erlang.term_to_binary(app_env))
+
+    expr = """
+    for {key, value} <- :erlang.binary_to_term(File.read!(#{inspect(env_file)})),
+      do: Application.put_env(:hal_c2, key, value)
+    IO.inspect(Application.ensure_all_started(:hal_c2), label: "started")
+    System.halt(0)
+    """
+
+    xdg =
+      for kind <- ~w(config data state cache),
+          do: {"XDG_#{String.upcase(kind)}_HOME", Path.join(user, kind)}
+
+    unset =
+      for name <- ~w(NOTIFY_SOCKET HAL_C2_SERVICE HAL_C2_WAIT_FOR_HOME HAL_C2_BOOTSTRAP_STDIN
+                     HAL_C2_HOME HAL_C2_MC_HOME RELEASE_ROOT),
+          do: {name, nil}
+
+    env = [{"HOME", user} | xdg] ++ unset
+
+    args = Enum.flat_map(:code.get_path(), &["-pa", to_string(&1)]) ++ ["-e", expr]
+    elixir = System.find_executable("elixir") || flunk("these steps need elixir")
+    boot = System.cmd("timeout", ["120", elixir | args], stderr_to_stdout: true, env: env)
+    Map.put(context, :damaged_boot, boot)
+  end
+
   # --- the runtime record -----------------------------------------------------------------
 
   # The scenario's MC is up once its listener is bound (`HalC2.Test.Mc.start/3`).
