@@ -89,6 +89,7 @@ Feature: Flows across a cluster
       When the machine "studio" comes back
       Then the flow "There" is listed on "studio" as available
 
+  # The TUI still follows only the paired MC's flows: hal-c2/hal-c2#3133.
   @tui @backlog
   Rule: The TUI's Flows section lists every member's flows
 
