@@ -130,6 +130,77 @@ defmodule HalC2.TurnLifecycleTest do
     assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
   end
 
+  # A script whose `#!` interpreter is gone cannot be exec'd either. An MC started
+  # from inside a Claude Code session runs `claude` through `env -u` (so it does not
+  # join that session), and the check looks past `env` to `claude`: `env` failing to
+  # exec it exits 127 with no spawner line (hal-c2/hal-c2#2794).
+  test "a Claude turn whose binary's interpreter is missing says where to fix it", %{
+    work: work,
+    dir: dir
+  } do
+    previous = System.get_env("CLAUDECODE")
+    System.put_env("CLAUDECODE", "1")
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("CLAUDECODE", previous),
+        else: System.delete_env("CLAUDECODE")
+    end)
+
+    claude = Path.join(dir, "orphaned-claude")
+    File.write!(claude, "#!/nonexistent/interp\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    assert ["env" | _] = HalC2.Claude.Provider.scrubbed_command([claude])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+  end
+
+  # In the agent sandbox the nice prelude outside sees only bubblewrap, which starts;
+  # the check inside, before the agent, reports the missing interpreter the same way
+  # (hal-c2/hal-c2#2887).
+  @bwrap (case HalC2.AgentSandbox.Bubblewrap.check() do
+            :ok -> false
+            {:error, why} -> why
+          end)
+  @tag skip: @bwrap
+  test "a sandboxed Claude turn whose binary's interpreter is missing says where to fix it",
+       %{work: work, dir: dir} do
+    sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
+    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+      File.rm_rf!(sockets)
+    end)
+
+    start_supervised!(HalC2.AgentSandbox.Proxy)
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.put(settings, "projectSettingsOverrides", %{
+          "project-1" => %{"agentSandbox" => "os"}
+        }),
+        version
+      )
+
+    claude = Path.join(dir, "orphaned-claude")
+    File.write!(claude, "#!/nonexistent/interp\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+  end
+
   # The same for the agents that speak ACP and for Pi: a binary the spawner cannot exec
   # ends the program at once (exit 125), and the run names where to fix the path.
   test "an ACP turn whose binary is not executable says where to fix it", %{work: work, dir: dir} do
@@ -150,6 +221,38 @@ defmodule HalC2.TurnLifecycleTest do
   test "a Pi turn whose binary is not executable says where to fix it", %{work: work, dir: dir} do
     pi = Path.join([dir, "bin", "pi"])
     File.chmod!(pi, 0o644)
+    thread_id = create_thread(work, "pi", "default")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Pi could not start"
+    assert run["failure"] =~ "Settings → Providers → Pi → Binary path"
+  end
+
+  # The ACP agents and Pi read the spawner's exit 125, which a script whose
+  # interpreter is gone now ends with too.
+  test "an ACP turn whose binary's interpreter is missing says where to fix it", %{
+    work: work,
+    dir: dir
+  } do
+    agent = Path.join(dir, "orphaned-acp")
+    File.write!(agent, "#!/nonexistent/interp\n")
+    File.chmod!(agent, 0o755)
+    Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "could not start"
+    assert run["failure"] =~ "Binary path"
+    refute run["failure"] =~ "exited with code"
+  end
+
+  test "a Pi turn whose binary's interpreter is missing says where to fix it", %{
+    work: work,
+    dir: dir
+  } do
+    File.write!(Path.join([dir, "bin", "pi"]), "#!/nonexistent/interp\n")
     thread_id = create_thread(work, "pi", "default")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     [run] = await_statuses(thread_id, ["failed"])

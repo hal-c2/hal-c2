@@ -20,12 +20,16 @@ plugin API: copy the folder into an MC's `plugins` folder to install it.
 ## The package
 
 - `plugin.json`: the name, description, the permissions it asks for and why,
-  its settings and what it adds to the clients.
-- `mc/`: the MC part. `maintenance.ex` starts runs as threads, keeps the
-  schedule, takes the agent's report and opens pull requests; `runs.ex` is how a
-  run moves, `report.ex` what a report must hold, how it is redacted and the
-  pull request body made of it, and `schedule.ex` when a run is due, all as
-  plain functions.
+  its settings and what it adds to the clients, plus the shipped `maintenance`
+  flow and `maintenance.runDue` node type.
+- `flows/maintenance.json`: the shipped flow, `trigger.schedule` into
+  `maintenance.runDue`. It starts turned off until the user enables it.
+- `mc/`: the MC part. `maintenance.ex` starts runs as threads, syncs the
+  schedule with the shipped flow, takes the agent's report and opens pull
+  requests; `run_due_node.ex` is the `maintenance.runDue` flow step; `runs.ex`
+  is how a run moves, `report.ex` what a report must hold, how it is redacted
+  and the pull request body made of it, and `schedule.ex` when a run is due and
+  how schedule settings map to `trigger.schedule`, all as plain functions.
 - `ui/`: one QML file per part. `MaintenancePage.qml` is the **Maintenance**
   page, `MaintenanceSettings.qml` its settings page, and `MaintenanceHeader.ljos`
   and `MaintenanceRowMark.ljos` show a run above and beside its thread.
@@ -50,6 +54,12 @@ each run by its thread. The UI acts through the calls `run`, `cancel`,
 `dismiss` and `publish`; the settings page asks `settings` for the agents and
 the repositories of the MC's GitHub projects to pick from. A run's agent reports with the `maintenance_report`
 tool, offered only to threads this plugin started.
+
+Scheduled ticks come from the shipped `maintenance` flow's `trigger.schedule`
+node rather than a private timer in the plugin. Saving a daily or weekly
+schedule in the plugin's settings updates that node, and edits to the node on
+the flow canvas are followed back by the plugin. Missed-on-boot catch-up still
+runs once when the plugin starts.
 
 The MC's plugin API has no way to push a branch or open a pull request, so
 `publish` runs `git push` and `gh pr create` in the run's worktree itself,

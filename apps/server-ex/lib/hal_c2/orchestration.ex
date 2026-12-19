@@ -6808,11 +6808,11 @@ defmodule HalC2.Orchestration do
   defp queued_selection(%{"selectionPicked" => false}), do: %{}
   defp queued_selection(queued), do: Map.take(queued, ["modelSelection"])
 
-  # Whether a queued user message's model is the user's pick, which
+  # Whether a queued message's model is an explicit pick, which
   # `HalC2.Orchestration.Selection` lets give way to a later change of the thread's.
-  # The MC's own messages and scheduled prompts keep what they name.
+  # The MC's own messages keep what they name.
   defp queued_pick(command) do
-    if agent_message?(command) or command["scheduledTaskId"] != nil,
+    if agent_message?(command),
       do: %{},
       else: %{"selectionPicked" => is_map(command["modelSelection"])}
   end

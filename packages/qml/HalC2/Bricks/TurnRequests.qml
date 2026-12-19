@@ -515,6 +515,7 @@ Item {
             // A click on the card, off its controls, takes the keyboard to it.
             // Beneath them, so a button or field keeps its own clicks.
             MouseArea {
+                Accessible.ignored: true
                 anchors.fill: parent
                 onPressed: questionCard.forceActiveFocus(Qt.MouseFocusReason)
             }

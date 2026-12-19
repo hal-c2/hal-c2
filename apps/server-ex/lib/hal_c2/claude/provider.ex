@@ -33,6 +33,8 @@ defmodule HalC2.Claude.Provider do
   # next check reads it again; a refresh by hand always reads afresh.
   @capabilities_ttl_ms 300_000
 
+  @effort_order ~w(low medium high xhigh max)
+
   @effort_labels %{
     "low" => "Low",
     "medium" => "Medium",
@@ -331,10 +333,9 @@ defmodule HalC2.Claude.Provider do
           not Map.has_key?(own, key),
           do: key
 
-    # A command that is not there stays unwrapped, so the spawn itself reports
-    # it missing instead of `env` exiting 127 in its name.
-    if unset == [] or elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32 or
-         System.find_executable(List.first(command) || "") == nil do
+    # A missing command is still reported as one: the start check looks past `env`
+    # (`HalC2.Subprocess.Priority`).
+    if unset == [] or elem(Application.get_env(:hal_c2, :os_type, :os.type()), 0) == :win32 do
       command
     else
       ["env"] ++ Enum.flat_map(unset, &["-u", &1]) ++ command
@@ -723,8 +724,11 @@ defmodule HalC2.Claude.Provider do
   models goes back to the manifest; a CLI that does not answer keeps what was read
   before. Clients read the provider list again when a list changed.
   """
-  @spec load([String.t()]) :: :ok
-  def load(ids \\ instances()) do
+  @spec load(String.t() | [String.t()]) :: :ok
+  def load(ids \\ instances())
+  def load(id) when is_binary(id), do: load([id])
+
+  def load(ids) when is_list(ids) do
     reads =
       for id <- ids, path = executable(id), do: {{id, path}, id}
 
@@ -760,6 +764,10 @@ defmodule HalC2.Claude.Provider do
 
     :ok
   end
+
+  @doc "Re-reads the CLI models for a single Claude instance."
+  @spec load_instance(String.t()) :: :ok
+  def load_instance(id) when is_binary(id), do: load([id])
 
   defp read_models(id) do
     case capabilities(id, executable(id), true) do
@@ -887,11 +895,129 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
+  @doc false
+  def installed?(id \\ "claudeAgent"), do: executable(id) != nil
+
+  @doc false
+  # Capabilities for a Claude custom model slug: manifest capabilities by exact
+  # or longest slug/alias prefix (dropping `contextWindow` when the slug already
+  # carries a `[...]` suffix), otherwise only the CLI effort levels that
+  # `launch/3`'s unknown-model branch actually honors.
+  def custom_model_capabilities(slug) when is_binary(slug) do
+    trimmed = String.trim(slug)
+
+    case match_manifest_entry(trimmed) do
+      {_kind, entry} ->
+        caps = manifest_profile(entry)["capabilities"]
+        if suffixed?(trimmed), do: drop_context_window(caps), else: caps
+
+      nil ->
+        fallback_custom_capabilities()
+    end
+  end
+
+  def custom_model_capabilities(_slug), do: nil
+
+  defp fallback_custom_capabilities do
+    %{
+      "optionDescriptors" => [
+        %{
+          "id" => "effort",
+          "label" => "Reasoning",
+          "type" => "select",
+          "options" =>
+            Enum.map(@effort_order, &%{"id" => &1, "label" => Map.fetch!(@effort_labels, &1)})
+        }
+      ]
+    }
+  end
+
+  defp drop_context_window(%{"optionDescriptors" => descriptors} = caps)
+       when is_list(descriptors) do
+    Map.put(caps, "optionDescriptors", Enum.reject(descriptors, &(&1["id"] == "contextWindow")))
+  end
+
+  defp drop_context_window(caps), do: caps
+
+  defp match_manifest_entry(slug) when is_binary(slug) do
+    base = String.replace(String.downcase(String.trim(slug)), ~r/\[[^\]]*\]$/, "")
+
+    case find(base) do
+      %{} = exact ->
+        {:exact, exact}
+
+      nil ->
+        catalog()["models"]
+        |> Enum.flat_map(fn model ->
+          for key <- [model["slug"] | model["aliases"] || []],
+              is_binary(key),
+              down = String.downcase(key),
+              String.starts_with?(base, down <> "-") or String.starts_with?(base, down <> ".") do
+            {String.length(down), model}
+          end
+        end)
+        |> Enum.max_by(&elem(&1, 0), fn -> nil end)
+        |> case do
+          {_len, model} -> {:prefix, model}
+          nil -> nil
+        end
+    end
+  end
+
+  defp match_manifest_entry(_slug), do: nil
+
+  defp custom_endpoint?(id) do
+    HalC2.Plugins.ProviderRoutes.get(id) != nil or
+      case effective_env(id)["ANTHROPIC_BASE_URL"] do
+        url when is_binary(url) -> String.trim(url) != ""
+        _ -> false
+      end
+  end
+
   defp models(id, path) do
     case reported(id) do
-      nil -> manifest_models(version(path))
-      reported -> for model <- cli_models(reported), do: Map.delete(model, "adapter")
+      nil ->
+        manifest_models(version(path))
+
+      reported ->
+        custom? = custom_endpoint?(id)
+
+        from_cli =
+          for model <- cli_models(reported, custom_endpoint?: custom?),
+              do: Map.delete(model, "adapter")
+
+        if custom? do
+          merge_manifest_models(from_cli, manifest_models(version(path)))
+        else
+          from_cli
+        end
     end
+  end
+
+  defp merge_manifest_models(from_cli, manifest) do
+    covered =
+      for model <- from_cli,
+          key <- [model["slug"] | model["aliases"] || []],
+          is_binary(key),
+          into: MapSet.new() do
+        key |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
+      end
+
+    has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
+
+    extra =
+      for model <- manifest,
+          keys =
+            for(
+              k <- [model["slug"] | model["aliases"] || []],
+              is_binary(k),
+              do: k |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
+            ),
+          not Enum.any?(keys, &MapSet.member?(covered, &1)) do
+        if has_default?, do: Map.put(model, "isDefault", false), else: model
+      end
+
+    from_cli ++ extra
   end
 
   @doc false
@@ -900,7 +1026,7 @@ defmodule HalC2.Claude.Provider do
   # `resolvedModel` an alias, so a thread saved under the canonical id finds the row
   # that covers it. The `default` row names the CLI's default: the row it resolves to
   # is marked default and takes `default` as an alias, or it stays as a model of its own.
-  def cli_models(reported) do
+  def cli_models(reported, opts \\ []) do
     rows =
       for %{"value" => value} = row <- reported, is_binary(value) and value != "", do: row
 
@@ -929,7 +1055,7 @@ defmodule HalC2.Claude.Provider do
           "isCustom" => false,
           "isDefault" => row["value"] == default_value,
           "isLegacy" => false,
-          "capabilities" => cli_capabilities(row, profile),
+          "capabilities" => cli_capabilities(row, profile, opts),
           "adapter" => cli_adapter(row, profile)
         }
 
@@ -957,16 +1083,40 @@ defmodule HalC2.Claude.Provider do
   # efforts it knows how to run otherwise (ultracode as xhigh, ultrathink in the
   # prompt). Fast mode is offered when the CLI says the model has it; the context
   # window is not when the row's id already names one.
-  defp cli_capabilities(row, profile) do
+  defp cli_capabilities(row, profile, opts) do
     known = get_in(profile, ["capabilities", "optionDescriptors"]) || []
     effort_map = get_in(profile, ["adapter", "claudeCode", "effortMap"]) || %{}
+    custom_endpoint? = Keyword.get(opts, :custom_endpoint?, false)
     levels = for level <- List.wrap(row["supportedEffortLevels"]), is_binary(level), do: level
 
+    effort_desc =
+      cond do
+        levels != [] ->
+          effort(levels, descriptor(known, "effort"), effort_map)
+
+        row["supportsEffort"] == false ->
+          nil
+
+        not custom_endpoint? and Map.has_key?(row, "supportedEffortLevels") and
+            row["supportedEffortLevels"] == [] ->
+          nil
+
+        true ->
+          descriptor(known, "effort")
+      end
+
     fast =
-      if row["supportsFastMode"] == true,
-        do:
+      cond do
+        row["supportsFastMode"] == true ->
           descriptor(known, "fastMode") ||
             %{"id" => "fastMode", "label" => "Fast Mode", "type" => "boolean"}
+
+        row["supportsFastMode"] == nil and custom_endpoint? ->
+          descriptor(known, "fastMode")
+
+        true ->
+          nil
+      end
 
     others =
       for %{"id" => id} = descriptor <- known,
@@ -974,16 +1124,11 @@ defmodule HalC2.Claude.Provider do
           not (id == "contextWindow" and (suffixed?(row["value"]) or claude_5?(resolved_id(row)))),
           do: descriptor
 
-    case Enum.reject(
-           [effort(levels, descriptor(known, "effort"), effort_map), fast | others],
-           &is_nil/1
-         ) do
+    case Enum.reject([effort_desc, fast | others], &is_nil/1) do
       [] -> nil
       descriptors -> %{"optionDescriptors" => descriptors}
     end
   end
-
-  defp effort([], _known, _effort_map), do: nil
 
   defp effort(levels, known, effort_map) do
     known_options = (known || %{})["options"] || []
@@ -1068,7 +1213,8 @@ defmodule HalC2.Claude.Provider do
     end
   end
 
-  defp suffixed?(value), do: String.ends_with?(value, "]")
+  defp suffixed?(value) when is_binary(value), do: String.ends_with?(value, "]")
+  defp suffixed?(_), do: false
 
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
@@ -1272,11 +1418,24 @@ defmodule HalC2.Claude.Provider do
   """
   @spec launch_args(String.t()) :: {:ok, [String.t()]} | {:error, String.t()}
   def launch_args(instance \\ "claudeAgent") do
-    {:ok, OptionParser.split(HalC2.Settings.instance_setting(instance, "launchArgs") || "")}
+    args = OptionParser.split(HalC2.Settings.instance_setting(instance, "launchArgs") || "")
+    {:ok, apply_route_args(instance, args)}
   rescue
     RuntimeError ->
       {:error, "the launch arguments in settings have a quote that is never closed"}
   end
+
+  defp apply_route_args(instance, args) when is_binary(instance) do
+    case HalC2.Plugins.ProviderRoutes.get(instance) do
+      %{route: route} ->
+        (route["prependLaunchArgs"] || []) ++ args ++ (route["appendLaunchArgs"] || [])
+
+      nil ->
+        args
+    end
+  end
+
+  defp apply_route_args(_instance, args), do: args
 
   @doc """
   Whether Claude Code listed `model` on `instance` or the manifest knows it, so
@@ -1290,14 +1449,45 @@ defmodule HalC2.Claude.Provider do
   defp spec(model, instance) do
     case listed(model, instance) do
       nil ->
-        with %{} = entry <- find(model) do
-          profile = manifest_profile(entry)
+        case match_manifest_entry(model) do
+          {:exact, entry} ->
+            profile = manifest_profile(entry)
+            adapter = get_in(profile, ["adapter", "claudeCode"]) || %{}
 
-          %{
-            "slug" => entry["slug"],
-            "capabilities" => profile["capabilities"],
-            "adapter" => get_in(profile, ["adapter", "claudeCode"]) || %{}
-          }
+            if suffixed?(model) do
+              %{
+                "slug" => model,
+                "capabilities" => drop_context_window(profile["capabilities"]),
+                "adapter" => Map.drop(adapter, ["modelId", "modelSuffixes", "fixedModelSuffix"])
+              }
+            else
+              %{
+                "slug" => entry["slug"],
+                "capabilities" => profile["capabilities"],
+                "adapter" => adapter
+              }
+            end
+
+          {:prefix, entry} ->
+            profile = manifest_profile(entry)
+            adapter = (get_in(profile, ["adapter", "claudeCode"]) || %{}) |> Map.delete("modelId")
+
+            if suffixed?(model) do
+              %{
+                "slug" => model,
+                "capabilities" => drop_context_window(profile["capabilities"]),
+                "adapter" => Map.drop(adapter, ["modelSuffixes", "fixedModelSuffix"])
+              }
+            else
+              %{
+                "slug" => model,
+                "capabilities" => profile["capabilities"],
+                "adapter" => adapter
+              }
+            end
+
+          nil ->
+            nil
         end
 
       row ->
@@ -1309,9 +1499,12 @@ defmodule HalC2.Claude.Provider do
   defp listed(model, instance) when is_binary(model) do
     name = String.downcase(model)
 
-    Enum.find(cli_models(reported(instance) || []), fn row ->
-      Enum.any?([row["slug"] | row["aliases"]], &(String.downcase(&1) == name))
-    end)
+    Enum.find(
+      cli_models(reported(instance) || [], custom_endpoint?: custom_endpoint?(instance)),
+      fn row ->
+        Enum.any?([row["slug"] | row["aliases"]], &(String.downcase(&1) == name))
+      end
+    )
   end
 
   defp listed(_model, _instance), do: nil

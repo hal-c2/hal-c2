@@ -1399,6 +1399,22 @@ Feature: Claude
       | the API was overloaded                            | Claude API is overloaded (529). Try again shortly.                               |
       | the API rate limit was reached                    | Claude API rate limit reached. Try again later.                                  |
 
+  # A claude script whose `#!` interpreter is not installed cannot be started any more
+  # than a missing claude, also when the MC runs claude through `env` to leave the
+  # Claude Code session it was itself started from (hal-c2/hal-c2#2794). In the agent
+  # sandbox too: settings/agent-sandbox.feature (hal-c2/hal-c2#2887).
+  @mc
+  Scenario Outline: A Claude binary whose interpreter is missing says where its path is set
+    Given the claude command is a script whose interpreter is not installed
+    And the MC was started <how>
+    When the user sends Claude a message
+    Then the turn fails saying Claude could not start and where its binary path is set
+
+    Examples:
+      | how                               |
+      | on its own                        |
+      | from inside a Claude Code session |
+
   @mc
   Scenario: A failed Claude turn does not show Claude's internal diagnostics
     When Claude ends a turn with an error and a diagnostic record of its own

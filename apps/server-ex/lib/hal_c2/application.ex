@@ -158,6 +158,8 @@ defmodule HalC2.Application do
       HalC2.OpenShell.Operations,
       # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).
       {Registry, keys: :unique, name: HalC2.Plugins.Sandbox.Registry},
+      # Ephemeral in-memory provider routing overrides owned by running plugins.
+      HalC2.Plugins.ProviderRoutes,
       HalC2.Plugins,
       # The Slack connection plugins borrow, made again from the stored tokens.
       HalC2.Slack,

@@ -115,7 +115,8 @@ defmodule HalC2.AgentMicroVMTest do
 
       request = path |> File.read!() |> JSON.decode!()
       File.rm_rf!(Path.dirname(path))
-      assert request["argv"] == [guest]
+      # Behind the guest's own start check.
+      assert ["/bin/sh", "-c", _check, "agent-start", ^guest] = request["argv"]
 
       assert request["env"]["PATH"] ==
                "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/host/tools:/usr/bin"

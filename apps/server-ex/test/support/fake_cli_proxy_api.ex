@@ -29,6 +29,11 @@ defmodule HalC2.Test.FakeCliProxyApi do
           logs: [],
           credentials: [],
           oauth: %{},
+          plugins: [],
+          device_providers: MapSet.new(["kimi", "kimi-ai", "xai", "meta"]),
+          in_flight: [],
+          routing_strategy: "round-robin",
+          config: %{},
           keys: %{},
           access: [],
           version: 1,
@@ -50,6 +55,31 @@ defmodule HalC2.Test.FakeCliProxyApi do
 
   def update(%{agent: agent}, fun), do: Agent.update(agent, fun)
   def get(%{agent: agent}), do: Agent.get(agent, & &1)
+
+  def approve(%{agent: agent}, key) do
+    Agent.update(agent, fn state ->
+      provider =
+        case state.oauth[key] do
+          %{"provider" => provider} -> provider
+          _ -> "kimi"
+        end
+
+      account = %{
+        "id" => "#{provider}-user@example.com.json",
+        "name" => "#{provider}-user@example.com.json",
+        "provider" => provider,
+        "email" => "user@example.com",
+        "status" => "active",
+        "disabled" => false
+      }
+
+      %{
+        state
+        | oauth: Map.put(state.oauth, key, "ok"),
+          credentials: state.credentials ++ [account]
+      }
+    end)
+  end
 
   @doc "What it was asked, oldest first: `%{method, path, query, authorization, body}`."
   def requests(fake), do: Enum.reverse(get(fake).requests)
@@ -211,6 +241,33 @@ defmodule HalC2.Test.FakeCliProxyApi do
     {200, %{"status" => "ok"}, %{state | credentials: credentials}}
   end
 
+  defp management("POST", "/credentials/verify", _query, body, _match, state),
+    do:
+      {200, %{"status" => "ok", "verified" => true},
+       update_credential(state, body, fn account ->
+         account
+         |> Map.put("inference_verified", true)
+         |> Map.put("status_message", "Inference verified")
+       end)}
+
+  defp management("POST", "/credentials/refresh", _query, body, _match, state),
+    do:
+      {200, %{"status" => "ok"},
+       update_credential(state, body, fn account ->
+         account
+         |> Map.put("requires_sign_in", false)
+         |> Map.put("status", "active")
+       end)}
+
+  defp management("POST", "/routing/cooldown/reset", _query, body, _match, state),
+    do:
+      {200, %{"status" => "ok"},
+       update_credential(state, body, fn account ->
+         account
+         |> Map.put("unavailable", false)
+         |> Map.put("next_retry_after", 0)
+       end)}
+
   defp management("DELETE", "/credentials", %{"name" => name}, _body, _match, state),
     do:
       {200, %{"status" => "ok"},
@@ -229,19 +286,41 @@ defmodule HalC2.Test.FakeCliProxyApi do
     url =
       "https://example.invalid/oauth/#{provider}?state=#{key}#{if query["is_webui"], do: "&webui=1"}"
 
-    {200, %{"status" => "ok", "url" => url, "state" => key}, put_in(state.oauth[key], "wait")}
+    body =
+      if MapSet.member?(state.device_providers, provider) do
+        %{
+          "status" => "ok",
+          "flow" => "device",
+          "user_code" => "ABCD-1234",
+          "expires_in" => 900,
+          "url" => url,
+          "state" => key
+        }
+      else
+        %{"status" => "ok", "url" => url, "state" => key}
+      end
+
+    session = %{"status" => "wait", "provider" => provider}
+    {200, body, put_in(state.oauth[key], session)}
   end
 
   defp management("GET", "/oauth/status", %{"state" => key}, _body, _match, state) do
     case state.oauth[key] do
       nil -> {200, %{"status" => "error", "error" => "unknown or expired state"}, state}
       {"error", error} -> {200, %{"status" => "error", "error" => error}, state}
+      %{"status" => status} -> {200, %{"status" => status}, state}
       status -> {200, %{"status" => status}, state}
     end
   end
 
   defp management("DELETE", "/oauth/session", %{"state" => key}, _body, _match, state),
     do: {200, %{"status" => "ok"}, %{state | oauth: Map.delete(state.oauth, key)}}
+
+  defp management("GET", "/observability/requests/in-flight", _query, _body, _match, state),
+    do: {200, %{"requests" => state.in_flight}, state}
+
+  defp management("GET", "/plugins", _query, _body, _match, state),
+    do: {200, %{"plugins" => state.plugins}, state}
 
   defp management("GET", "/server/latest-version", _query, _body, _match, state),
     do: {200, %{"latest-version" => state.latest}, state}
@@ -278,8 +357,54 @@ defmodule HalC2.Test.FakeCliProxyApi do
       else: saved(%{state | access: keys})
   end
 
+  defp management("GET", "/config/routing/strategy", _query, _body, _match, state),
+    do: {200, state.routing_strategy, [etag(state)], state}
+
+  defp management("PUT", "/config/routing/strategy", _query, body, match, state) do
+    strategy = if is_map(body), do: body["strategy"], else: body
+
+    cond do
+      stale?(match, state) ->
+        {412, %{"error" => "precondition_failed"}, state}
+
+      strategy not in ["round-robin", "weighted-round-robin", "fill-first"] ->
+        {400, %{"error" => "invalid routing strategy"}, state}
+
+      true ->
+        config =
+          Map.update(state.config, "routing", %{"strategy" => strategy}, fn routing ->
+            Map.put(routing, "strategy", strategy)
+          end)
+
+        saved(%{state | routing_strategy: strategy, config: config})
+    end
+  end
+
+  defp management("GET", "/config/" <> section, _query, _body, _match, state) do
+    case state.config[section] do
+      nil -> {404, %{"error" => "not_found"}, state}
+      value -> {200, value, [etag(state)], state}
+    end
+  end
+
   defp management(_method, _path, _query, _body, _match, state),
     do: {404, %{"error" => "not_found"}, state}
+
+  defp update_credential(state, selector, fun) do
+    credentials =
+      Enum.map(state.credentials, fn account ->
+        named = is_binary(selector["name"]) and account["name"] == selector["name"]
+
+        indexed =
+          selector["auth_index"] != nil and
+            to_string(account["auth_index"] || account["index"]) ==
+              to_string(selector["auth_index"])
+
+        if named or indexed, do: fun.(account), else: account
+      end)
+
+    %{state | credentials: credentials}
+  end
 
   defp saved(state) do
     state = %{state | version: state.version + 1}

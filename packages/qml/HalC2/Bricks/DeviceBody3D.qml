@@ -189,6 +189,8 @@ Item {
     property alias settle: settleYaw
 
     MouseArea {
+        Accessible.role: Accessible.Grip
+        Accessible.name: qsTr("Turn the device")
         anchors.fill: parent
         property real lastX: 0
         property real lastY: 0

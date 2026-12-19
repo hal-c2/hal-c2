@@ -20,6 +20,17 @@ The **Maintenance** page lists the repositories with when each runs next.
 **Run now** starts a run at once. A run missed while the MC was off starts
 once when it is back.
 
+## The shipped flow
+
+Maintenance ships a **Maintenance** flow (`trigger.schedule` → **Run due
+maintenance**), turned off at first. Turn it on in **Flows** to run scheduled
+maintenance on the MC's schedule trigger, or edit it on the canvas to adjust
+the schedule or wire extra steps around it. Saving a daily or weekly schedule
+in Maintenance's settings updates the flow's schedule node, and edits to that
+node on the canvas update when Maintenance runs next without starting a run at
+once. Per-repository slots, open pull request holds and the concurrency limit
+stay enforced by the **Run due maintenance** step.
+
 ## What a run does
 
 Each run is a thread of the agent you chose, marked as maintenance in the

@@ -283,14 +283,18 @@ defmodule HalC2.ClaudeProviderTest do
     assert Provider.entrypoint() == "hal-c2"
   end
 
-  test "a missing Claude stays unwrapped, so the spawn reports it missing", %{tmp_dir: dir} do
+  # A missing one too: the start check looks past `env` (hal-c2/hal-c2#2887).
+  test "Claude runs through env -u when the MC was started inside a Claude Code session", %{
+    tmp_dir: dir
+  } do
     with_env("CLAUDECODE", "1")
     with_env("CLAUDE_CODE_SESSION_ID", nil)
     with_env("CLAUDE_CODE_TOOL_USE_ID", nil)
     with_env("CLAUDE_CODE_CHILD_SESSION", nil)
     missing = Path.join(dir, "no-such-claude")
 
-    assert Provider.scrubbed_command([missing, "--version"]) == [missing, "--version"]
+    assert Provider.scrubbed_command([missing, "--version"]) ==
+             ["env", "-u", "CLAUDECODE", missing, "--version"]
 
     assert Provider.scrubbed_command(["python3", "-u", "x"]) == [
              "env",
@@ -359,5 +363,137 @@ defmodule HalC2.ClaudeProviderTest do
       refute "leaked" in names.(nil)
       assert "leaked" in names.(dir)
     end)
+  end
+
+  test "cli_models falls back to manifest effort and fastMode on custom endpoints without overriding explicit false" do
+    minimal = [
+      %{
+        "value" => "opus",
+        "displayName" => "Opus",
+        "resolvedModel" => "claude-opus-4-6"
+      },
+      %{
+        "value" => "sonnet",
+        "displayName" => "Sonnet",
+        "resolvedModel" => "claude-sonnet-4-6",
+        "supportedEffortLevels" => [],
+        "supportsFastMode" => false
+      },
+      %{
+        "value" => "no-effort",
+        "displayName" => "No Effort",
+        "resolvedModel" => "claude-opus-4-6",
+        "supportsEffort" => false,
+        "supportsFastMode" => false
+      }
+    ]
+
+    models = Provider.cli_models(minimal, custom_endpoint?: true)
+    by_slug = Map.new(models, &{&1["slug"], &1})
+
+    opus_ids = Enum.map(by_slug["opus"]["capabilities"]["optionDescriptors"], & &1["id"])
+    assert "effort" in opus_ids
+    assert "fastMode" in opus_ids
+
+    sonnet_ids = Enum.map(by_slug["sonnet"]["capabilities"]["optionDescriptors"], & &1["id"])
+    assert "effort" in sonnet_ids
+    refute "fastMode" in sonnet_ids
+
+    no_effort_ids =
+      Enum.map(by_slug["no-effort"]["capabilities"]["optionDescriptors"], & &1["id"])
+
+    refute "effort" in no_effort_ids
+    refute "fastMode" in no_effort_ids
+  end
+
+  test "custom-endpoint instance merges missing manifest models and keeps effort/fastMode launch parity",
+       %{tmp_dir: dir} do
+    # Wrap the repo's fake_claude.py in an executable script so `binaryPath` can run it directly
+    wrapper = Path.join(dir, "fake-claude-proxy")
+    File.write!(wrapper, "#!/bin/sh\nexec python3 \"#{@fake_claude}\" \"$@\"\n")
+    File.chmod!(wrapper, 0o755)
+
+    reports([
+      %{"value" => "default", "displayName" => "Default", "resolvedModel" => "claude-opus-4-6"},
+      %{"value" => "sonnet", "displayName" => "Sonnet", "resolvedModel" => "claude-sonnet-4-6"}
+    ])
+
+    on_exit(fn ->
+      HalC2.Settings.update(&Map.delete(&1, "providerInstances"))
+    end)
+
+    assert {:ok, _} =
+             HalC2.Settings.update(fn settings ->
+               Map.put(settings, "providerInstances", %{
+                 "claude-proxy" => %{
+                   "driver" => "claudeAgent",
+                   "displayName" => "Claude Proxy",
+                   "enabled" => true,
+                   "environment" => [
+                     %{"name" => "ANTHROPIC_BASE_URL", "value" => "http://127.0.0.1:8317"},
+                     %{"name" => "ANTHROPIC_AUTH_TOKEN", "value" => "tok"}
+                   ],
+                   "config" => %{
+                     "binaryPath" => wrapper
+                   }
+                 }
+               })
+             end)
+
+    assert :ok = Provider.load("claude-proxy")
+
+    entry = Provider.entry("claude-proxy")
+    slugs = Enum.map(entry["models"], & &1["slug"])
+
+    # CLI-reported models stay first, and missing manifest models are appended
+    assert Enum.take(slugs, 2) == ["default", "sonnet"]
+    assert length(slugs) > 2
+    assert Enum.count(entry["models"], &(&1["isDefault"] == true)) == 1
+
+    # CLI-reported default (claude-opus-4-6) gets effort + fastMode fallback
+    default_model = Enum.find(entry["models"], &(&1["slug"] == "default"))
+    default_ids = Enum.map(default_model["capabilities"]["optionDescriptors"], & &1["id"])
+    assert "effort" in default_ids
+    assert "fastMode" in default_ids
+
+    # launch/3 and offers_option?/3 match the capabilities exposed on the custom endpoint
+    assert Provider.offers_option?("default", "effort", "claude-proxy")
+    assert Provider.offers_option?("default", "fastMode", "claude-proxy")
+
+    launched =
+      Provider.launch("default", %{"effort" => "high", "fastMode" => true}, "claude-proxy")
+
+    assert launched.effort == "high"
+    assert launched.settings["fastMode"] == true
+
+    # Custom model capabilities helper matches exact and prefix slugs
+    caps = Provider.custom_model_capabilities("claude-opus-4-6-proxy")
+    assert is_map(caps)
+    assert Enum.any?(caps["optionDescriptors"], &(&1["id"] == "effort"))
+
+    # launch/3 on a custom prefix-matched Claude slug preserves the custom model name
+    # while forwarding manifest capabilities (fastMode, thinking, contextWindow, effort)
+    custom_launch =
+      Provider.launch(
+        "claude-opus-4-6-proxy",
+        %{
+          "effort" => "max",
+          "fastMode" => true,
+          "contextWindow" => "1m"
+        },
+        "claude-proxy"
+      )
+
+    assert custom_launch.model == "claude-opus-4-6-proxy[1m]"
+    assert custom_launch.effort == "max"
+    assert custom_launch.settings["fastMode"] == true
+    assert custom_launch.context_window == 1_000_000
+
+    # Legacy thinking-toggle custom slug forwards alwaysThinkingEnabled
+    thinking_launch =
+      Provider.launch("claude-haiku-4-5-proxy", %{"thinking" => true}, "claude-proxy")
+
+    assert thinking_launch.model == "claude-haiku-4-5-proxy"
+    assert thinking_launch.settings["alwaysThinkingEnabled"] == true
   end
 end

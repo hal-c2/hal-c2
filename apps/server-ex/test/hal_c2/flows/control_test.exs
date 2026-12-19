@@ -238,6 +238,67 @@ defmodule HalC2.Flows.ControlTest do
       send(held, :let_go)
       assert await(second.flow, other, &(&1["status"] == "completed"))
     end
+
+    test "classifies absent peer RPC errors as nil and timeouts/unexpected errors as failures" do
+      pid = self()
+
+      # Expected peer-absent errors are treated as no holder / not waiting.
+      assert Lock.classify_remote_holders([
+               {:ok, nil},
+               {:error, {:erpc, :noconnection}},
+               {:error, {:exception, :undef, []}},
+               {:exit, {:exception, :noproc}},
+               {:error, {:erpc, :noproc}}
+             ]) == {:ok, nil}
+
+      # Timeouts and unexpected errors fail closed unless another peer holds the key.
+      assert Lock.classify_remote_holders([{:error, {:erpc, :timeout}}, {:ok, nil}]) ==
+               {:error, {:erpc, :timeout}}
+
+      assert Lock.classify_remote_holders([{:error, {:erpc, :timeout}}, {:ok, pid}]) == {:ok, pid}
+
+      assert Lock.classify_waits_error(:error, {:erpc, :noconnection}) == {:ok, nil}
+      assert Lock.classify_waits_error(:error, {:exception, :undef, []}) == {:ok, nil}
+      assert Lock.classify_waits_error(:exit, {:exception, :noproc}) == {:ok, nil}
+      assert Lock.classify_waits_error(:error, {:erpc, :noproc}) == {:ok, nil}
+      assert Lock.classify_waits_error(:exit, :noproc) == {:ok, nil}
+
+      assert Lock.classify_waits_error(:error, {:erpc, :timeout}) == {:error, {:erpc, :timeout}}
+      assert Lock.classify_waits_error(:error, :badarg) == {:error, :badarg}
+    end
+
+    test "fails closed without granting the lock or leaking wait state on RPC timeout" do
+      # 1. Timeout checking remote_holder must NOT grant the lock locally.
+      rpc_holder_timeout = %{
+        peers: fn -> [:peer@host] end,
+        remote_holder: fn _key, _peers -> {:error, {:erpc, :timeout}} end,
+        waits_for: fn _pid -> {:ok, nil} end
+      }
+
+      assert {:error, message} =
+               Lock.acquire_or_wait_cluster("fail-closed-1", [], rpc_holder_timeout)
+
+      assert message =~ "Could not verify cluster lock for fail-closed-1"
+      assert Lock.local_holder("fail-closed-1") == nil
+      assert Lock.local_waits(self()) == nil
+
+      # 2. Timeout checking waits_for during deadlock detection must fail closed and clear waits.
+      holder = holding(["fail-closed-2"])
+
+      rpc_waits_timeout = %{
+        peers: fn -> [:peer@host] end,
+        remote_holder: fn _key, _peers -> {:ok, nil} end,
+        waits_for: fn ^holder -> {:error, {:erpc, :timeout}} end
+      }
+
+      assert {:error, message} =
+               Lock.acquire_or_wait_cluster("fail-closed-2", [], rpc_waits_timeout)
+
+      assert message =~ "Could not verify cluster lock for fail-closed-2"
+      assert Lock.local_holder("fail-closed-2") == holder
+      assert Lock.local_waits(self()) == nil
+      Process.exit(holder, :kill)
+    end
   end
 
   describe "lock keys" do

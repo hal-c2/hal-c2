@@ -1,11 +1,12 @@
-// Run from a hal-c2 checkout:
-//   ljos test --import apps/desktop/shell/tests/imports --import packages/qml \
-//     plugins/cliproxyapi/test/tst_CliProxyApiPage.qml
-// and with Qt 6, with QT_QPA_PLATFORM=offscreen:
-//   "$(qmake6 -query QT_INSTALL_BINS)/qmltestrunner" -import apps/desktop/shell/tests/imports -import packages/qml \
-//     -input plugins/cliproxyapi/test/tst_CliProxyApiPage.qml
+// Run from a hal-c2 checkout with the Ljós CLI:
+//   mise run desktop:cli -- test \
+//     --import "$PWD/apps/desktop/shell/tests/imports" \
+//     --import "$PWD/packages/qml" \
+//     "$PWD/plugins/cliproxyapi/test/tst_CliProxyApiPage.qml"
 import QtQuick
 import QtTest
+import HalC2.Shell
+import "../ui" as Parts
 
 // A TestCase is never visible, so what it clicks lives beside it.
 Item {
@@ -130,11 +131,22 @@ Item {
         }
     }
 
-    Loader {
+    Item {
         id: loader
+
+        property Item item: null
 
         width: test.width
         height: test.height
+    }
+
+    Component {
+        id: pageComponent
+
+        Parts.CliProxyApiPage {
+            width: loader.width
+            height: loader.height
+        }
     }
 
     TestCase {
@@ -143,6 +155,18 @@ Item {
 
         function find(name) {
             return findChild(loader.item, name);
+        }
+
+        function collectTexts(item) {
+            if (!item)
+                return [];
+            let out = [];
+            if (typeof item.text === "string" && item.text.length > 0)
+                out.push(item.text);
+            const kids = item.children || [];
+            for (let i = 0; i < kids.length; i++)
+                out = out.concat(collectTexts(kids[i]));
+            return out;
         }
 
         function asked() {
@@ -157,11 +181,14 @@ Item {
             plugin.hold = false;
             plugin.held = null;
             plugin.environments = ["local"];
-            loader.source = "";
-            loader.setSource(Qt.resolvedUrl("../ui/CliProxyApiPage.qml"), {
+            if (loader.item !== null) {
+                loader.item.destroy();
+                loader.item = null;
+            }
+            loader.item = pageComponent.createObject(loader, {
                 plugin: plugin
             });
-            tryVerify(() => loader.status === Loader.Ready && plugin.watchers["local/logs"] !== undefined);
+            tryVerify(() => loader.item !== null && plugin.watchers["local/logs"] !== undefined);
             waitForRendering(loader.item);
         }
 
@@ -603,6 +630,695 @@ Item {
             plugin.refusal = "the proxy said: auth file not found";
             mouseClick(find("cliproxyapiRemove:claude-user@example.com.json"));
             compare(find("cliproxyapiProblem").text, plugin.refusal);
+        }
+
+        function test_kpi_tiles_summarise_the_proxy() {
+            compare(find("cliproxyapiKpiAccounts").value, "1/1");
+            compare(find("cliproxyapiKpiRequests").title, "Requests (7d)");
+            compare(find("cliproxyapiKpiTokens").title, "Tokens (7d)");
+            verify(find("cliproxyapiKpiRequests").value.indexOf("3") >= 0);
+            verify(find("cliproxyapiKpiRequests").value.indexOf("67%") >= 0);
+            compare(find("cliproxyapiKpiTokens").value, "1.5k");
+            verify(find("cliproxyapiKpiTokens").sub.indexOf("no cost tracked") >= 0);
+            verify(find("cliproxyapiKpiLatency").sub.indexOf("0 in flight") >= 0);
+        }
+
+        function test_kpi_tiles_use_the_requests_summary_when_given() {
+            plugin.publish("requests", {
+                summary: {
+                    requests: 40,
+                    failed: 2,
+                    successRate: 95,
+                    tokens: 1234567,
+                    inputTokens: 1000000,
+                    outputTokens: 200000,
+                    reasoningTokens: 30000,
+                    cachedTokens: 4567,
+                    avgLatencyMs: 420,
+                    p95LatencyMs: 1200,
+                    avgTtftMs: 120,
+                    estimatedCostUsd: 1.23,
+                    inFlight: 2
+                },
+                items: []
+            });
+            tryVerify(() => find("cliproxyapiKpiTokens").value === "1.2M");
+            compare(find("cliproxyapiKpiRequests").title, "Recent requests");
+            compare(find("cliproxyapiKpiTokens").title, "Recent tokens");
+            verify(find("cliproxyapiKpiRequests").value.indexOf("95%") >= 0);
+            verify(find("cliproxyapiKpiTokens").sub.indexOf("cached") >= 0);
+            verify(find("cliproxyapiKpiTokens").sub.indexOf("$1.23") >= 0);
+            verify(find("cliproxyapiKpiLatency").value.indexOf("420") >= 0);
+            verify(find("cliproxyapiKpiLatency").sub.indexOf("2 in flight") >= 0);
+        }
+
+        function test_the_takeover_switch_calls_set_take_over() {
+            verify(find("cliproxyapiTakeOverSwitch") !== null);
+            compare(find("cliproxyapiTakeOverSwitch").checked, false);
+            compare(find("cliproxyapiInstanceBadge:claude").text, "Added");
+            mouseClick(find("cliproxyapiTakeOverSwitch"));
+            compare(asked(), [
+                {
+                    method: "setTakeOver",
+                    input: {
+                        enabled: true
+                    }
+                }
+            ]);
+        }
+
+        function test_taken_over_instances_say_routed() {
+            plugin.publish("status", test.status({
+                takeOverLocalProviders: true,
+                instances: [
+                    {
+                        name: "claude",
+                        instanceId: "claudeAgent",
+                        label: "Claude Code",
+                        state: "routed"
+                    },
+                    {
+                        name: "codex",
+                        instanceId: "plugin_cliproxyapi_codex",
+                        label: "Codex via CLIProxyAPI",
+                        state: "added"
+                    }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiInstanceBadge:claude").text === "Routed");
+            compare(find("cliproxyapiInstanceBadge:claude").color, "primary");
+            // A standalone "added" instance stays "Added" even while takeover is enabled.
+            compare(find("cliproxyapiInstanceBadge:codex").text, "Added");
+            compare(find("cliproxyapiInstanceBadge:codex").color, "success");
+        }
+
+        function test_takeover_switch_reverts_when_set_take_over_fails() {
+            plugin.refusal = "cannot update settings";
+            compare(find("cliproxyapiTakeOverSwitch").checked, false);
+            mouseClick(find("cliproxyapiTakeOverSwitch"));
+            tryVerify(() => find("cliproxyapiProblem").text === "cannot update settings");
+            compare(find("cliproxyapiTakeOverSwitch").checked, false);
+        }
+
+        function test_routing_select_syncs_with_status_and_reverts_on_error() {
+            compare(find("cliproxyapiRoutingStrategy").currentIndex, 0);
+            plugin.refusal = "proxy refused strategy";
+            find("cliproxyapiRoutingStrategy").currentIndex = 2;
+            find("cliproxyapiRoutingStrategy").activated(2);
+            tryVerify(() => find("cliproxyapiProblem").text === "proxy refused strategy");
+            compare(find("cliproxyapiRoutingStrategy").currentIndex, 0);
+            plugin.refusal = "";
+            plugin.publish("status", test.status({
+                routingStrategy: "weighted-round-robin"
+            }));
+            tryVerify(() => find("cliproxyapiRoutingStrategy").currentIndex === 1);
+        }
+
+        function test_zero_live_requests_falls_back_to_usage_and_empty_shows_zero() {
+            plugin.publish("requests", {
+                summary: {
+                    requests: 0,
+                    failed: 0,
+                    successRate: null,
+                    tokens: 0,
+                    cachedTokens: 0
+                },
+                items: []
+            });
+            // Falls back to 7d usage (3 requests, 1 failed => 67%)
+            tryVerify(() => find("cliproxyapiKpiRequests").value === "3 · 67%");
+            plugin.publish("usage", {
+                rows: [],
+                note: ""
+            });
+            tryVerify(() => find("cliproxyapiKpiRequests").value === "0");
+            compare(find("cliproxyapiKpiRequests").description, "no requests yet");
+        }
+
+        function test_the_routing_strategy_calls_set_routing() {
+            compare(find("cliproxyapiRoutingStrategy").currentIndex, 0);
+            plugin.publish("status", test.status({
+                routingStrategy: "fill-first"
+            }));
+            tryVerify(() => find("cliproxyapiRoutingStrategy").currentIndex === 2);
+            find("cliproxyapiRoutingStrategy").activated(2);
+            compare(asked(), [
+                {
+                    method: "setRouting",
+                    input: {
+                        strategy: "fill-first"
+                    }
+                }
+            ]);
+        }
+
+        function test_signing_in_to_another_provider_uses_its_button() {
+            plugin.publish("status", test.status({
+                oauthProviders: [
+                    {
+                        id: "claude",
+                        label: "Claude"
+                    },
+                    {
+                        id: "kimi",
+                        label: "Kimi"
+                    }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiSignIn:kimi") !== null);
+            compare(find("cliproxyapiSignIn:kimi").text, "Sign in to Kimi");
+            mouseClick(find("cliproxyapiSignIn:kimi"));
+            compare(asked(), [
+                {
+                    method: "signIn",
+                    input: {
+                        provider: "kimi"
+                    }
+                }
+            ]);
+        }
+
+        function test_a_device_code_sign_in_shows_the_code_to_copy() {
+            plugin.publish("accounts", {
+                accounts: [],
+                signIn: {
+                    provider: "kimi",
+                    label: "Kimi",
+                    flow: "device",
+                    url: "https://www.kimi.com/oauth/device",
+                    state: "st-9",
+                    userCode: "ABCD-1234",
+                    expiresIn: 354,
+                    status: "wait",
+                    error: null
+                }
+            });
+            tryVerify(() => find("cliproxyapiDeviceCode") !== null);
+            compare(find("cliproxyapiDeviceCode").text, "ABCD-1234");
+            verify(find("cliproxyapiSignInHelp").text.indexOf("enter the code") >= 0);
+            compare(find("cliproxyapiDeviceHint").text, "Code valid for 5:54");
+            verify(!find("cliproxyapiSignInAddress").parent.visible);
+            compare(find("cliproxyapiCancelSignIn").text, "Cancel");
+            mouseClick(find("cliproxyapiCopyDeviceCode"));
+            compare(Shell.clipboard, "ABCD-1234");
+            mouseClick(find("cliproxyapiCancelSignIn"));
+            compare(asked(), [
+                {
+                    method: "cancelSignIn",
+                    input: {}
+                }
+            ]);
+        }
+
+        function test_an_account_is_verified_and_its_cooldown_reset() {
+            plugin.publish("accounts", {
+                accounts: [
+                    {
+                        id: "claude-a@example.com.json",
+                        name: "claude-a@example.com.json",
+                        provider: "claude",
+                        email: "a@example.com",
+                        label: "Work Claude",
+                        status: "active",
+                        statusMessage: "rate limited",
+                        message: "",
+                        disabled: false,
+                        unavailable: true,
+                        authIndex: 2,
+                        priority: 5,
+                        weight: 2,
+                        note: "team account",
+                        success: 12,
+                        failed: 3,
+                        nextRetryAfter: 120
+                    }
+                ],
+                signIn: null
+            });
+            tryVerify(() => find("cliproxyapiVerify:claude-a@example.com.json") !== null);
+            const accountCard = find("cliproxyapiAccount:claude-a@example.com.json");
+            verify(accountCard !== null);
+            verify(collectTexts(accountCard).some(t => t.indexOf("rate limited") >= 0 && t.indexOf("team account") >= 0));
+            verify(find("cliproxyapiResetCooldown:claude-a@example.com.json").visible);
+            mouseClick(find("cliproxyapiVerify:claude-a@example.com.json"));
+            mouseClick(find("cliproxyapiResetCooldown:claude-a@example.com.json"));
+            compare(asked(), [
+                {
+                    method: "verifyAccount",
+                    input: {
+                        name: "claude-a@example.com.json",
+                        authIndex: 2
+                    }
+                },
+                {
+                    method: "resetCooldown",
+                    input: {
+                        authIndex: 2
+                    }
+                }
+            ]);
+        }
+
+        function test_an_openai_compatible_key_shows_its_group_field() {
+            plugin.publish("status", test.status({
+                keyProviders: [
+                    {
+                        id: "claude",
+                        label: "Claude"
+                    },
+                    {
+                        id: "openai-compatibility",
+                        label: "OpenAI-compatible"
+                    }
+                ]
+            }));
+            tryVerify(() => find("cliproxyapiKeyProvider") !== null);
+            verify(!find("cliproxyapiKeyGroup").visible);
+            find("cliproxyapiKeyProvider").currentIndex = 1;
+            tryVerify(() => find("cliproxyapiKeyGroup").visible);
+            find("cliproxyapiKeyValue").text = "sk-new";
+            find("cliproxyapiKeyGroup").text = "team";
+            mouseClick(find("cliproxyapiAddKey"));
+            compare(asked(), [
+                {
+                    method: "addKey",
+                    input: {
+                        provider: "openai-compatibility",
+                        apiKey: "sk-new",
+                        baseUrl: "",
+                        groupName: "team"
+                    }
+                }
+            ]);
+            compare(find("cliproxyapiKeyValue").text, "");
+        }
+
+        function test_new_key_shapes_render_with_their_badges() {
+            plugin.publish("keys", {
+                keys: [
+                    {
+                        provider: "gemini",
+                        id: "g1",
+                        masked: "AIza…xyz",
+                        baseUrl: "https://gateway.example",
+                        groupName: "team",
+                        priority: 3,
+                        disabled: false,
+                        models: [
+                            {
+                                name: "gemini-3-flash",
+                                alias: "flash"
+                            }
+                        ]
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiKey:gemini:0") !== null);
+            verify(find("cliproxyapiKey:gemini:0").children[1].children[0].text.indexOf("AIza…xyz") >= 0);
+            compare(find("cliproxyapiRemoveKey:gemini:g1").text, "Remove");
+            plugin.publish("keys", {
+                keys: [
+                    {
+                        provider: "openai-compatibility",
+                        id: "oa1",
+                        masked: "sk-a…1111",
+                        keys: ["sk-a…1111", "sk-b…2222"],
+                        name: "team-gateway",
+                        baseUrl: "https://gateway.example"
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiKey:openai-compatibility:0") !== null);
+            const groupHeadline = find("cliproxyapiKey:openai-compatibility:0").children[1].children[0].text;
+            verify(groupHeadline.indexOf("sk-a…1111") >= 0);
+            verify(groupHeadline.indexOf("sk-b…2222") >= 0);
+            compare(find("cliproxyapiRemoveKey:openai-compatibility:oa1").text, "Remove group (2)");
+            mouseClick(find("cliproxyapiRemoveKey:openai-compatibility:oa1"));
+            compare(asked(), [
+                {
+                    method: "removeKey",
+                    input: {
+                        provider: "openai-compatibility",
+                        id: "oa1"
+                    }
+                }
+            ]);
+            plugin.calls = [];
+            plugin.publish("keys", {
+                keys: [
+                    {
+                        provider: "gemini",
+                        id: "g1",
+                        masked: "AIza…xyz",
+                        baseUrl: "https://gateway.example",
+                        groupName: "team",
+                        priority: 3,
+                        disabled: false,
+                        models: [
+                            {
+                                name: "gemini-3-flash",
+                                alias: "flash"
+                            }
+                        ]
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiKey:gemini:0") !== null);
+            mouseClick(find("cliproxyapiRemoveKey:gemini:g1"));
+            compare(asked(), [
+                {
+                    method: "removeKey",
+                    input: {
+                        provider: "gemini",
+                        id: "g1"
+                    }
+                }
+            ]);
+        }
+
+        function test_recent_requests_show_and_filter() {
+            plugin.publish("requests", {
+                summary: {
+                    requests: 2,
+                    failed: 1,
+                    successRate: 50,
+                    tokens: 3000,
+                    inputTokens: 2000,
+                    outputTokens: 1000,
+                    reasoningTokens: 0,
+                    cachedTokens: 0,
+                    avgLatencyMs: 420,
+                    p95LatencyMs: 900,
+                    avgTtftMs: 120,
+                    estimatedCostUsd: 0.02,
+                    inFlight: 0
+                },
+                items: [
+                    {
+                        id: "r1",
+                        provider: "claude",
+                        model: "claude-opus-5-5",
+                        account: "user@example.com",
+                        failed: false,
+                        statusCode: 200,
+                        latencyMs: 420,
+                        ttftMs: 120,
+                        tokens: 1500,
+                        reasoningEffort: "high",
+                        serviceTier: "priority",
+                        error: ""
+                    },
+                    {
+                        id: "r2",
+                        provider: "codex",
+                        model: "gpt-5",
+                        account: "user@example.com",
+                        failed: true,
+                        statusCode: 429,
+                        latencyMs: 900,
+                        ttftMs: null,
+                        tokens: 1500,
+                        reasoningEffort: "",
+                        serviceTier: "",
+                        error: "rate limited\nretry after 60s"
+                    }
+                ]
+            });
+            tryVerify(() => find("cliproxyapiRequest:r1") !== null);
+            verify(find("cliproxyapiRequest:r2") !== null);
+            verify(find("cliproxyapiRequest:r1").visible);
+            mouseClick(find("cliproxyapiRequestsFailed"));
+            tryVerify(() => find("cliproxyapiRequest:r1") === null);
+            verify(find("cliproxyapiRequest:r2") !== null);
+            verify(find("cliproxyapiRequest:r2").children[0].children[2].text.indexOf("\n") < 0);
+        }
+
+        function test_the_log_filter_narrows_the_console() {
+            plugin.publish("logs", {
+                lines: ["GET /v1/models 200", "POST /v1/messages 429"]
+            });
+            tryVerify(() => find("cliproxyapiLog").text.indexOf("GET /v1/models 200") >= 0);
+            find("cliproxyapiLogFilter").text = "429";
+            tryVerify(() => find("cliproxyapiLog").text.indexOf("GET /v1/models 200") < 0);
+            compare(find("cliproxyapiLog").text, "POST /v1/messages 429");
+            find("cliproxyapiLogFilter").text = "";
+            tryVerify(() => find("cliproxyapiLog").text.indexOf("GET /v1/models 200") >= 0);
+        }
+
+        function test_usage_chart_shows_daily_requests_and_failures() {
+            const chart = find("cliproxyapiUsageChart");
+            verify(chart !== null);
+            verify(chart.visible);
+
+            plugin.publish("usage", {
+                rows: [
+                    {
+                        day: "2026-11-18",
+                        account: "alice@example.com",
+                        model: "claude-sonnet-4",
+                        requests: 3,
+                        failed: 1,
+                        totalTokens: 1200
+                    },
+                    {
+                        day: "2026-11-19",
+                        account: "alice@example.com",
+                        model: "claude-sonnet-4",
+                        requests: 5,
+                        failed: 1,
+                        totalTokens: 2500
+                    },
+                    {
+                        day: "2026-11-19",
+                        account: "bob@example.com",
+                        model: "gpt-5",
+                        requests: 2,
+                        failed: 1,
+                        totalTokens: 800
+                    }
+                ]
+            });
+
+            tryVerify(() => chart.visible);
+            compare(loader.item.usageChartDays, ["11-18", "11-19"]);
+            compare(loader.item.usageChartRequests, [3, 7]);
+            compare(loader.item.usageChartFailed, [1, 2]);
+
+            plugin.publish("usage", { rows: [] });
+            tryVerify(() => !chart.visible);
+        }
+
+        function test_kpi_strip_reflects_accounts_usage_and_latency() {
+            verify(find("cliproxyapiKpiStrip") !== null);
+            compare(find("cliproxyapiKpiAccounts").value, "1/1");
+
+            plugin.publish("accounts", {
+                accounts: [
+                    { name: "claude-a.json", provider: "claude", email: "a@example.com", status: "active", disabled: false },
+                    { name: "codex-b.json", provider: "codex", email: "b@example.com", status: "disabled", disabled: true }
+                ]
+            });
+            plugin.publish("usage", {
+                rows: [
+                    {
+                        day: "2026-11-19",
+                        account: "a@example.com",
+                        model: "claude-sonnet-4",
+                        requests: 10,
+                        failed: 2,
+                        totalTokens: 12500
+                    }
+                ]
+            });
+            plugin.publish("requests", {
+                summary: { avgLatencyMs: 500, p95LatencyMs: 600 },
+                items: [
+                    { id: "r1", provider: "claude", model: "claude-sonnet-4", account: "a@example.com", failed: false, statusCode: 200, latencyMs: 400, ttftMs: 100, tokens: 500, error: "" },
+                    { id: "r2", provider: "claude", model: "claude-sonnet-4", account: "a@example.com", failed: false, statusCode: 200, latencyMs: 600, ttftMs: 140, tokens: 700, error: "" }
+                ]
+            });
+
+            tryVerify(() => find("cliproxyapiKpiAccounts").value === "1/2");
+            compare(find("cliproxyapiKpiRequests").value, "10 · 80%");
+            compare(find("cliproxyapiKpiTokens").value, "12.5k");
+            compare(find("cliproxyapiKpiLatency").value, "500 ms");
+        }
+
+        function test_takeover_route_states_render_badges_and_messages() {
+            plugin.publish("status", test.status({
+                takeOverLocalProviders: true,
+                instances: [
+                    { name: "claude", label: "Claude", state: "routed", message: null },
+                    { name: "codex", label: "Codex", state: "conflict", message: "Routed by another plugin" },
+                    { name: "gemini", label: "Gemini", state: "not_installed", message: null },
+                    { name: "opencode", label: "OpenCode", state: "disabled", message: null }
+                ]
+            }));
+
+            tryVerify(() => find("cliproxyapiInstanceBadge:claude").text === "Routed");
+            compare(find("cliproxyapiInstanceText:claude").text, "Claude · routed through CLIProxyAPI");
+            compare(find("cliproxyapiInstanceBadge:codex").text, "Conflict");
+            compare(find("cliproxyapiInstanceText:codex").text, "Codex · route conflict: Routed by another plugin");
+            compare(find("cliproxyapiInstanceBadge:gemini").text, "Not installed");
+            compare(find("cliproxyapiInstanceBadge:opencode").text, "Disabled");
+        }
+
+        function test_account_refresh_and_cooldown_reset_without_auth_index() {
+            plugin.publish("accounts", {
+                accounts: [
+                    {
+                        name: "kimi-a.json",
+                        provider: "kimi",
+                        email: "k@example.com",
+                        status: "active",
+                        disabled: false,
+                        unavailable: true
+                    }
+                ],
+                signIn: null
+            });
+
+            tryVerify(() => find("cliproxyapiRefreshAccount:kimi-a.json") !== null);
+            mouseClick(find("cliproxyapiRefreshAccount:kimi-a.json"));
+            mouseClick(find("cliproxyapiResetCooldown:kimi-a.json"));
+
+            compare(asked(), [
+                { method: "refreshAccount", input: { name: "kimi-a.json" } },
+                { method: "resetCooldown", input: { name: "kimi-a.json" } }
+            ]);
+        }
+
+        function test_kpi_tokens_sub_falls_back_to_7d_usage_cost_when_live_requests_empty() {
+            plugin.publish("requests", {
+                items: [],
+                summary: {
+                    requests: 0,
+                    failed: 0,
+                    successRate: null,
+                    tokens: 0,
+                    cachedTokens: 0,
+                    estimatedCostUsd: 0,
+                    inFlight: 0
+                }
+            });
+            plugin.publish("usage", {
+                rows: [
+                    {
+                        day: "2026-12-16",
+                        account: "a",
+                        model: "claude-opus-4-6",
+                        requests: 5,
+                        failed: 0,
+                        totalTokens: 10000,
+                        cachedTokens: 2000,
+                        estimatedCostUsd: 0.42
+                    },
+                    {
+                        day: "2026-12-17",
+                        account: "b",
+                        model: "gpt-5.4",
+                        requests: 3,
+                        failed: 0,
+                        totalTokens: 5000,
+                        cachedTokens: 1000,
+                        estimatedCostUsd: 0.58
+                    }
+                ]
+            });
+
+            tryVerify(() => loader.item.kpiTokensSub.indexOf("$1.00") >= 0);
+            compare(loader.item.kpiTotalTokens, 15000);
+            verify(loader.item.kpiTokensSub.indexOf("3.0k cached") >= 0);
+            verify(loader.item.kpiTokensSub.indexOf("no cost tracked") < 0);
+        }
+
+        function test_environment_select_resyncs_after_user_activation_and_disconnect() {
+            Shell.state.mcPlugins = {
+                environments: [
+                    { id: "local", label: "Local" },
+                    { id: "remote-a", label: "Remote A" },
+                    { id: "remote-b", label: "Remote B" }
+                ]
+            };
+            plugin.environments = ["local", "remote-a"];
+            const envSelect = find("cliproxyapiEnvironmentSelect");
+            verify(envSelect !== null);
+            compare(envSelect.currentIndex, 0);
+
+            // Simulate user picking "remote-a" (which breaks declarative currentIndex binding).
+            envSelect.currentIndex = 1;
+            envSelect.activated(1);
+            compare(loader.item.environment, "remote-a");
+            compare(envSelect.currentIndex, 1);
+
+            // Label-only update to Shell.state.mcPlugins.environments re-evaluates model
+            // without firing plugin.onEnvironmentsChanged; currentIndex must stay on "remote-a".
+            Shell.state.mcPlugins = {
+                environments: [
+                    { id: "local", label: "This Machine" },
+                    { id: "remote-a", label: "Remote A (Renamed)" },
+                    { id: "remote-b", label: "Remote B" }
+                ]
+            };
+            compare(loader.item.environment, "remote-a");
+            compare(envSelect.currentIndex, 1);
+
+            // Programmatic fallback when "remote-a" disconnects must resync the dropdown.
+            plugin.environments = ["local", "remote-b"];
+            compare(loader.item.environment, "local");
+            compare(envSelect.currentIndex, 0);
+        }
+
+        function test_key_provider_select_preserves_selection_across_status_pushes() {
+            const initialProviders = [
+                { id: "claude", label: "Claude" },
+                { id: "openai-compatibility", label: "OpenAI-compatible" }
+            ];
+            plugin.publish("status", test.status({
+                inFlight: 0,
+                keyProviders: initialProviders
+            }));
+            tryVerify(() => find("cliproxyapiKeyProvider") !== null);
+
+            const select = find("cliproxyapiKeyProvider");
+            select.currentIndex = 1;
+            tryVerify(() => find("cliproxyapiKeyGroup").visible);
+
+            // Live status push with unchanged keyProviders must NOT reset selection to index 0.
+            plugin.publish("status", test.status({
+                inFlight: 3,
+                keyProviders: [
+                    { id: "claude", label: "Claude" },
+                    { id: "openai-compatibility", label: "OpenAI-compatible" }
+                ]
+            }));
+            compare(select.currentIndex, 1);
+            compare(loader.item.selectedKeyProviderId, "openai-compatibility");
+            verify(find("cliproxyapiKeyGroup").visible);
+
+            // Reordered/expanded keyProviders must keep the previously selected provider id.
+            plugin.publish("status", test.status({
+                inFlight: 1,
+                keyProviders: [
+                    { id: "claude", label: "Claude" },
+                    { id: "gemini", label: "Gemini" },
+                    { id: "openai-compatibility", label: "OpenAI-compatible" }
+                ]
+            }));
+            compare(select.currentIndex, 2);
+            compare(loader.item.selectedKeyProviderId, "openai-compatibility");
+            verify(find("cliproxyapiKeyGroup").visible);
+
+            // Removing the selected provider falls back cleanly to index 0.
+            plugin.publish("status", test.status({
+                inFlight: 0,
+                keyProviders: [
+                    { id: "claude", label: "Claude" },
+                    { id: "codex", label: "Codex" }
+                ]
+            }));
+            compare(select.currentIndex, 0);
+            compare(loader.item.selectedKeyProviderId, "claude");
         }
     }
 }

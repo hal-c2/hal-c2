@@ -1,15 +1,16 @@
 defmodule HalC2Plugins.CliProxyApi do
   @moduledoc """
   CLIProxyAPI on this MC: runs `cli-proxy-api` (or connects to one already running),
-  keeps "Claude via CLIProxyAPI" and "Codex via CLIProxyAPI" in Settings → Providers
-  pointed at it, and drains what its page shows into topics.
+  keeps standalone provider instances pointed at it or attaches ephemeral routes to
+  local providers, and drains what its page shows into topics.
 
   The plugin is a supervisor of three processes: an Agent holding the settings saved
   last, `Proxy` (the Port) and this server, which a crash restarts with those settings.
   This server reads the proxy's management API on one timer (`@drain_ms`): the usage
-  queue (summed by `Usage`), new log lines, the accounts, a sign-in waiting on the
-  user and, every few hours, whether a newer release is out. It publishes a topic
-  only when what it holds changed, so the page subscribes and never polls.
+  queue (summed by `Usage` and sanitized into `Requests`), in-flight requests, OAuth
+  providers, routing strategy, new log lines, accounts, a waiting sign-in and,
+  occasionally, the latest release. It publishes a topic only when what it holds
+  changed, so the page subscribes and never polls.
 
   A management key the proxy refuses blocks every call until the settings change or
   the user asks to retry: the proxy bans an address after five refusals.
@@ -34,7 +35,19 @@ defmodule HalC2Plugins.CliProxyApi do
   @behaviour HalC2.Plugins.UsageLimitSource.Own
 
   alias HalC2.Plugins.Host
-  alias HalC2Plugins.CliProxyApi.{Api, Hubs, Instances, Proxy, Release, Usage, UsageLimits}
+
+  alias HalC2Plugins.CliProxyApi.{
+    Api,
+    Config,
+    Hubs,
+    Instances,
+    OAuth,
+    Proxy,
+    Release,
+    Requests,
+    Usage,
+    UsageLimits
+  }
 
   @id "cliproxyapi"
   @drain_ms 15_000
@@ -42,8 +55,19 @@ defmodule HalC2Plugins.CliProxyApi do
   @usage_days 7
   @log_lines 100
   @queue_batch 500
-  @key_providers ~w(claude codex gemini)
-  @sign_in_providers ~w(claude codex)
+  @key_providers ~w(claude codex gemini vertex xai meta interactions openai-compatibility)
+  @key_provider_labels %{
+    "claude" => "Claude",
+    "codex" => "Codex",
+    "gemini" => "Gemini",
+    "vertex" => "Vertex",
+    "xai" => "xAI",
+    "meta" => "Meta / Muse",
+    "interactions" => "Interactions",
+    "openai-compatibility" => "OpenAI-compatible"
+  }
+  @routing_strategies ~w(round-robin weighted-round-robin fill-first)
+  @config_sections ~w(routing requests observability oauth upstream)
 
   @settings Module.concat(__MODULE__, Settings)
 
@@ -94,14 +118,42 @@ defmodule HalC2Plugins.CliProxyApi do
       settings["mode"] == "connect" and String.trim(settings["managementKey"] || "") == "" ->
         {:error, "Connect needs the proxy's management key."}
 
+      not is_boolean(Map.get(settings, "takeOverLocalProviders", false)) ->
+        {:error, "Route local providers is true or false."}
+
+      not valid_takeover_providers?(Map.get(settings, "takeOverProviders", Instances.providers())) ->
+        {:error,
+         "Local providers to route is a list containing claude, codex, gemini, opencode, pi, kimi or qwen."}
+
       true ->
         :ok
     end
   end
 
   @impl HalC2.Plugins.Extension.Own
+  def call("setTakeOver", input, _context) do
+    input = if is_map(input), do: input, else: %{}
+
+    case takeover_patch(input) do
+      {:ok, patch} ->
+        # Save settings from the caller process, outside this GenServer, so a
+        # concurrent plugin stop/reload from HalC2.Plugins cannot ABBA-deadlock.
+        case HalC2.Plugins.handle("saveSettings", %{"id" => @id, "settings" => patch}, :all) do
+          {:ok, _entry} ->
+            GenServer.call(__MODULE__, {:apply_takeover, patch}, 30_000)
+
+          {:error, error} ->
+            {:error, host_error_message(error)}
+        end
+
+      {:error, message} ->
+        {:error, message}
+    end
+  end
+
   def call(method, input, _context),
-    do: GenServer.call(__MODULE__, {:call, method, input || %{}}, 30_000)
+    do:
+      GenServer.call(__MODULE__, {:call, method, if(is_map(input), do: input, else: %{})}, 30_000)
 
   # The hubs' pooled accounts, read from the plugin's own ledger each time:
   # the aggregator calls this in its process, not through this server, and
@@ -165,7 +217,12 @@ defmodule HalC2Plugins.CliProxyApi do
       latest_at: nil,
       accounts: [],
       sign_in: nil,
+      oauth_providers: [],
       keys: [],
+      requests: [],
+      in_flight: 0,
+      routing_strategy: nil,
+      routes: %{},
       logs: [],
       cursor: nil,
       published: %{},
@@ -183,8 +240,11 @@ defmodule HalC2Plugins.CliProxyApi do
   # another proxy, or with another key, is that proxy's.
   @impl GenServer
   def handle_cast({:settings, settings}, state) do
+    changed = %{state | settings: settings}
+    conn_changed = conn(changed) != conn(state)
+    state = if conn_changed, do: snapshot_config(state), else: state
     next = %{state | settings: settings, blocked: nil, failure: nil, repicked: false}
-    next = if conn(next) == conn(state), do: next, else: %{next | sign_in: nil}
+    next = if conn_changed, do: %{next | sign_in: nil, answering: false}, else: next
 
     # A cursor and its lines are the proxy's at that address; another address starts
     # its log over, where an unrelated edit leaves them alone.
@@ -193,11 +253,29 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   @impl GenServer
+  def handle_call({:apply_takeover, patch}, _from, state) do
+    state = sync(%{state | settings: Map.merge(state.settings, patch)})
+    {:reply, {:ok, view(state)}, publish(state)}
+  end
+
   def handle_call({:call, method, input}, _from, state) do
     case handle(method, input, state) do
       {:ok, reply, state} -> {:reply, {:ok, reply}, publish(state)}
       {:error, message, state} -> {:reply, {:error, message}, publish(state)}
     end
+  end
+
+  @impl GenServer
+  def terminate(_reason, state) do
+    if mode(state) == "run" do
+      try do
+        snapshot_config(state)
+      rescue
+        _ -> :ok
+      end
+    end
+
+    :ok
   end
 
   @impl GenServer
@@ -265,48 +343,43 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   defp handle("addInstance", %{"name" => name}, state) do
-    if name in Instances.names() do
+    if name in Instances.providers() do
       # Written before the put: one the host refuses must not come back dismissed.
-      state = %{state | ledger: Map.delete(state.ledger, name)} |> save_ledger() |> sync()
+      state = %{state | ledger: Map.put(state.ledger, name, nil)} |> save_ledger() |> sync()
       {:ok, view(state), state}
     else
-      {:error, "#{inspect(name)} is not one of the plugin's instances.", state}
+      {:error, "#{inspect(name)} is not one of the plugin's providers.", state}
     end
   end
 
-  defp handle("signIn", %{"provider" => provider}, state) when provider in @sign_in_providers do
-    with {:ok, conn} <- usable(state),
-         {:ok, %{"url" => url, "state" => key}, _} when is_binary(url) <-
-           api(state, Api.get(conn, "/oauth/auth-url", provider: provider)),
-         true <- address?(url) || :not_web do
-      sign_in = %{
-        "provider" => provider,
-        "state" => key,
-        "url" => url,
-        "status" => "wait",
-        "error" => nil
-      }
-
-      {:ok, %{"url" => url}, %{state | sign_in: sign_in}}
+  defp handle("signIn", %{"provider" => provider} = input, state) when is_binary(provider) do
+    with {:ok, _spec} <- known_oauth_provider(provider, state.oauth_providers),
+         {:ok, conn} <- usable(state),
+         {:ok, body, _} <- api(state, Api.get(conn, "/oauth/auth-url", OAuth.query(input))),
+         {:ok, sign_in} <- OAuth.start(provider, body, state.oauth_providers),
+         true <- address?(sign_in["url"]) || :not_web do
+      {:ok, sign_in, %{state | sign_in: sign_in}}
     else
       :not_web ->
         {:error, "The proxy returned a sign-in address that is not http or https.", state}
 
-      {:ok, body, _} ->
-        {:error, "The proxy did not start a sign-in: #{inspect(body)}", state}
-
       {:error, message, state} ->
+        {:error, message, state}
+
+      {:error, message} ->
         {:error, message, state}
     end
   end
 
-  defp handle("signIn", _input, state), do: {:error, "Sign in to Claude or Codex.", state}
+  defp handle("signIn", _input, state),
+    do: {:error, "Choose one of the OAuth providers the proxy offers.", state}
 
   defp handle(
          "finishSignIn",
          %{"address" => address},
          %{sign_in: %{"status" => "wait"} = sign_in} = state
-       ) do
+       )
+       when is_binary(address) do
     body = %{
       "provider" => sign_in["provider"],
       "redirect_url" => String.trim(address),
@@ -339,8 +412,11 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
+  defp handle("removeAccount", _input, state),
+    do: {:error, "Choose an account name to remove.", state}
+
   defp handle("toggleAccount", %{"name" => name, "disabled" => disabled}, state)
-       when is_boolean(disabled) do
+       when is_binary(name) and is_boolean(disabled) do
     with {:ok, conn} <- usable(state),
          {:ok, _, _} <-
            api(
@@ -351,21 +427,73 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
+  defp handle("toggleAccount", _input, state),
+    do: {:error, "Provide an account name and whether it is disabled.", state}
+
+  defp handle("verifyAccount", input, state),
+    do: credential_action(state, input, "/credentials/verify")
+
+  defp handle("refreshAccount", input, state),
+    do: credential_action(state, input, "/credentials/refresh")
+
+  defp handle("resetCooldown", input, state),
+    do: credential_action(state, input, "/routing/cooldown/reset")
+
+  defp handle("setRouting", %{"strategy" => strategy}, state)
+       when strategy in @routing_strategies do
+    with {:ok, conn} <- usable(state),
+         {:ok, _current, headers} <- api(state, Api.get(conn, "/config/routing/strategy")),
+         {:ok, _, _} <-
+           api(state, Api.put(conn, "/config/routing/strategy", strategy, Api.etag(headers))) do
+      if mode(state) == "run", do: keep_routing_strategy(state, strategy)
+      state = %{state | routing_strategy: strategy}
+      {:ok, Map.put(view(state), "routingStrategy", strategy), state}
+    end
+  end
+
+  defp handle("setRouting", _input, state),
+    do: {:error, "Routing strategy is round-robin, weighted-round-robin or fill-first.", state}
+
   defp handle("addKey", %{"provider" => provider, "apiKey" => key} = input, state)
        when provider in @key_providers and is_binary(key) do
-    key = String.trim(key)
-    base = String.trim(input["baseUrl"] || "")
+    raw_base = Map.get(input, "baseUrl")
+    raw_group = Map.get(input, "groupName")
+    priority = input["priority"]
+    models = input["models"]
 
     cond do
-      key == "" ->
-        {:error, "The API key is empty.", state}
-
-      base != "" and not address?(base) ->
+      raw_base != nil and not is_binary(raw_base) ->
         {:error, "The base URL is an http or https address.", state}
 
+      raw_group != nil and not is_binary(raw_group) ->
+        {:error, "The group name is text.", state}
+
+      String.trim(key) == "" ->
+        {:error, "The API key is empty.", state}
+
+      String.trim(raw_base || "") != "" and not address?(String.trim(raw_base || "")) ->
+        {:error, "The base URL is an http or https address.", state}
+
+      priority != nil and not is_integer(priority) ->
+        {:error, "Priority is a whole number.", state}
+
+      not valid_key_models?(models) ->
+        {:error, "Models are a list of objects with a name and an optional alias.", state}
+
       true ->
+        key = String.trim(key)
+        base = String.trim(raw_base || "")
+        group_name = String.trim(raw_group || "")
         group = %{"keys" => [%{"api-key" => key}]}
         group = if base == "", do: group, else: Map.put(group, "base-url", base)
+        group = if group_name == "", do: group, else: Map.put(group, "name", group_name)
+        group = if priority == nil, do: group, else: Map.put(group, "priority", priority)
+
+        group =
+          if models == nil,
+            do: group,
+            else: Map.put(group, "models", Enum.map(models, &Map.take(&1, ["name", "alias"])))
+
         edit_keys(state, provider, &(&1 ++ [group]))
     end
   end
@@ -406,12 +534,88 @@ defmodule HalC2Plugins.CliProxyApi do
   defp handle("clearLogs", _input, state) do
     with {:ok, conn} <- usable(state),
          {:ok, _, _} <- api(state, Api.delete(conn, "/observability/logs")) do
-      {:ok, %{}, %{state | logs: []}}
+      {:ok, %{}, %{state | logs: [], cursor: nil}}
     end
   end
 
   defp handle(method, _input, state),
     do: {:error, "CLIProxyAPI has no method #{method} taking that input.", state}
+
+  defp credential_action(state, input, path) do
+    body = Map.take(input, ["name", "provider"])
+    auth_index = input["authIndex"] || input["auth_index"]
+    body = if auth_index == nil, do: body, else: Map.put(body, "auth_index", auth_index)
+
+    if map_size(body) == 0 do
+      {:error, "Name the credential by name or authIndex.", state}
+    else
+      with {:ok, conn} <- usable(state),
+           {:ok, _, _} <- api(state, Api.post(conn, path, body)) do
+        state = accounts(state, conn)
+        {:ok, %{"accounts" => state.accounts}, state}
+      end
+    end
+  end
+
+  defp known_oauth_provider(provider, extra) do
+    case OAuth.provider(provider, extra) do
+      nil -> {:error, "Choose one of the OAuth providers the proxy offers."}
+      spec -> {:ok, spec}
+    end
+  end
+
+  defp host_error_message(%{"message" => message}) when is_binary(message) and message != "",
+    do: message
+
+  defp host_error_message(message) when is_binary(message) and message != "", do: message
+  defp host_error_message(error), do: inspect(error)
+
+  defp takeover_patch(input) do
+    enabled =
+      if Map.has_key?(input, "enabled"),
+        do: input["enabled"],
+        else: input["takeOverLocalProviders"]
+
+    providers = input["providers"] || input["takeOverProviders"]
+
+    cond do
+      enabled != nil and not is_boolean(enabled) ->
+        {:error, "Takeover enabled is true or false."}
+
+      providers != nil and not valid_takeover_providers?(providers) ->
+        {:error,
+         "Providers is a list containing claude, codex, gemini, opencode, pi, kimi or qwen."}
+
+      enabled == nil and providers == nil ->
+        {:error, "Set enabled or providers for takeover."}
+
+      true ->
+        patch = if enabled == nil, do: %{}, else: %{"takeOverLocalProviders" => enabled}
+
+        {:ok,
+         if(providers == nil,
+           do: patch,
+           else: Map.put(patch, "takeOverProviders", Enum.uniq(providers))
+         )}
+    end
+  end
+
+  defp valid_takeover_providers?(providers),
+    do: is_list(providers) and Enum.all?(providers, &(&1 in Instances.providers()))
+
+  defp valid_key_models?(nil), do: true
+
+  defp valid_key_models?(models),
+    do:
+      is_list(models) and
+        Enum.all?(models, fn
+          %{"name" => name} = model ->
+            is_binary(name) and name != "" and
+              (model["alias"] == nil or is_binary(model["alias"]))
+
+          _ ->
+            false
+        end)
 
   # The ledger is the state; Limits reads it again now rather than at the
   # next health check.
@@ -465,7 +669,7 @@ defmodule HalC2Plugins.CliProxyApi do
         if spec == state.spec and state.proxy["state"] in ["running", "restarting"] do
           state
         else
-          state = snapshot_keys(state)
+          state = snapshot_config(state)
           write_config(state)
           proxy = Proxy.run(spec)
           %{state | spec: spec, proxy: proxy, binary: binary, source: source, answering: false}
@@ -499,9 +703,9 @@ defmodule HalC2Plugins.CliProxyApi do
 
   # JSON is YAML, so the proxy reads this as its config.yaml. It writes the file
   # back as YAML when its API edits the config; the next start writes it again from
-  # these values and the upstream keys it last held.
-  defp config(state) do
-    %{
+  # these values and the user config sections the management API last returned.
+  defp config(state, preserved \\ %{}) do
+    Config.merge(preserved, %{
       "config-version" => 8,
       "server" => %{"host" => "127.0.0.1", "port" => port(state)},
       "management" => %{
@@ -518,33 +722,85 @@ defmodule HalC2Plugins.CliProxyApi do
           "redis-usage-queue-retention-seconds" => 300
         }
       }
-    }
+    })
   end
 
   defp write_config(state) do
     File.mkdir_p!(Path.join(state.dir, "auths"))
+
+    preserved =
+      case read_json(state.dir, "config-sections.json", %{}) do
+        %{} = sections -> sections
+        _ -> %{}
+      end
+
     upstream = read_json(state.dir, "upstream-keys.json", %{})
-
-    config =
-      if upstream == %{}, do: config(state), else: Map.put(config(state), "api-keys", upstream)
-
-    private(config_path(state), JSON.encode!(config))
+    preserved = if upstream == %{}, do: preserved, else: Map.put(preserved, "api-keys", upstream)
+    private(config_path(state), JSON.encode!(config(state, preserved)))
   end
 
-  # The proxy's own copy of the upstream keys, kept for the next start.
-  defp snapshot_keys(%{answering: true, spec: spec} = state) when spec != nil do
-    case Api.get(conn(state), "/config/api-keys") do
+  # The proxy's own copy of user-managed sections, kept for the next start. Each
+  # read is best-effort within a tight total budget: stop immediately on an auth
+  # refusal (so five refusals never trip the proxy's ban) or a dropped proxy, and
+  # only replace the cached sections when every section read completes.
+  defp snapshot_config(%{answering: true, blocked: nil, spec: spec} = state) when spec != nil do
+    conn = conn(state)
+    deadline = System.monotonic_time(:millisecond) + 4_000
+
+    case Api.get(Map.put(conn, :timeout, 4_000), "/config/api-keys") do
       {:ok, %{} = keys, _} ->
         private(Path.join(state.dir, "upstream-keys.json"), JSON.encode!(keys))
+        snapshot_sections(state, conn, deadline)
+
+      {:error, :auth, message} ->
+        refused(state, :auth, message)
+
+      {:error, :down, _message} ->
+        state
 
       _ ->
-        :ok
+        snapshot_sections(state, conn, deadline)
     end
-
-    state
   end
 
-  defp snapshot_keys(state), do: state
+  defp snapshot_config(state), do: state
+
+  defp snapshot_sections(state, conn, deadline) do
+    existing =
+      case read_json(state.dir, "config-sections.json", %{}) do
+        %{} = sections -> sections
+        _ -> %{}
+      end
+
+    result =
+      Enum.reduce_while(@config_sections, {:ok, existing}, fn section, {:ok, kept} ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+
+        if remaining <= 0 do
+          {:halt, :timeout}
+        else
+          case Api.get(Map.put(conn, :timeout, remaining), "/config/" <> section) do
+            {:ok, nil, _} -> {:cont, {:ok, kept}}
+            {:ok, value, _} -> {:cont, {:ok, Map.put(kept, section, value)}}
+            {:error, :auth, message} -> {:halt, {:auth, message}}
+            {:error, :down, _message} -> {:halt, :down}
+            _ -> {:cont, {:ok, kept}}
+          end
+        end
+      end)
+
+    case result do
+      {:ok, sections} ->
+        private(Path.join(state.dir, "config-sections.json"), JSON.encode!(sections))
+        state
+
+      {:auth, message} ->
+        refused(state, :auth, message)
+
+      _ ->
+        state
+    end
+  end
 
   # In Connect the proxy is someone else's: the plugin's client key is added to its
   # access keys, without touching the others, and tried again each drain until it is.
@@ -596,6 +852,9 @@ defmodule HalC2Plugins.CliProxyApi do
             [
               &if(mode(&1) == "connect", do: allow_client(&1), else: &1),
               &if(was, do: &1, else: keys(&1, conn)),
+              &in_flight(&1, conn),
+              &oauth_providers(&1, conn),
+              &routing_strategy(&1, conn),
               &logs(&1, conn),
               &accounts(&1, conn),
               &check_sign_in(&1, conn),
@@ -618,19 +877,74 @@ defmodule HalC2Plugins.CliProxyApi do
   defp usage(state, conn) do
     case Api.get(conn, "/observability/usage/queue", count: @queue_batch) do
       {:ok, records, _} ->
-        usage =
-          Usage.add(state.usage, if(is_list(records), do: records, else: []), Date.utc_today())
+        records = if is_list(records), do: records, else: []
+        usage = Usage.add(state.usage, records, Date.utc_today())
 
         if usage != state.usage,
           do: private(Path.join(state.dir, "usage.json"), JSON.encode!(Usage.dump(usage)))
 
-        {:ok, %{state | usage: usage, usage_note: nil}}
+        {:ok,
+         %{state | usage: usage, requests: Requests.add(state.requests, records), usage_note: nil}}
 
       {:error, kind, message} when kind in [:http, :missing] ->
         {:ok, %{state | usage_note: message}}
 
       {:error, kind, message} ->
         {:error, kind, message}
+    end
+  end
+
+  defp in_flight(state, conn) do
+    case Api.get(conn, "/observability/requests/in-flight") do
+      {:ok, body, _} ->
+        case in_flight_count(body) do
+          nil -> state
+          count -> %{state | in_flight: count}
+        end
+
+      {:error, kind, _message} when kind in [:http, :missing] ->
+        state
+
+      {:error, kind, message} ->
+        refused(state, kind, message)
+    end
+  end
+
+  defp in_flight_count(count) when is_integer(count) and count >= 0, do: count
+  defp in_flight_count(items) when is_list(items), do: length(items)
+
+  defp in_flight_count(%{} = body) do
+    Enum.find_value(["inFlight", "in-flight", "in_flight", "requests", "items"], fn key ->
+      in_flight_count(body[key])
+    end)
+  end
+
+  defp in_flight_count(_body), do: nil
+
+  defp oauth_providers(state, conn) do
+    case Api.get(conn, "/plugins") do
+      {:ok, body, _} -> %{state | oauth_providers: OAuth.discover(body)}
+      {:error, kind, _message} when kind in [:http, :missing] -> state
+      {:error, kind, message} -> refused(state, kind, message)
+    end
+  end
+
+  defp routing_strategy(state, conn) do
+    case Api.get(conn, "/config/routing/strategy") do
+      {:ok, strategy, _} when is_binary(strategy) and strategy in @routing_strategies ->
+        %{state | routing_strategy: strategy}
+
+      {:ok, %{"strategy" => strategy}, _} when strategy in @routing_strategies ->
+        %{state | routing_strategy: strategy}
+
+      {:ok, _, _} ->
+        state
+
+      {:error, kind, _message} when kind in [:http, :missing] ->
+        state
+
+      {:error, kind, message} ->
+        refused(state, kind, message)
     end
   end
 
@@ -658,21 +972,7 @@ defmodule HalC2Plugins.CliProxyApi do
   defp accounts(state, conn) do
     case Api.get(conn, "/credentials") do
       {:ok, %{"files" => files}, _} when is_list(files) ->
-        accounts =
-          for %{} = file <- files do
-            %{
-              "id" => file["id"] || file["name"],
-              "name" => file["name"],
-              "provider" => file["provider"] || file["type"],
-              "email" => file["email"] || file["account"],
-              "status" => file["status"],
-              "message" => file["status_message"],
-              "disabled" => file["disabled"] == true,
-              "unavailable" => file["unavailable"] == true
-            }
-          end
-
-        %{state | accounts: accounts}
+        %{state | accounts: for(%{} = file <- files, do: account(file))}
 
       {:ok, _, _} ->
         state
@@ -682,23 +982,60 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
+  defp account(file) do
+    status_message = credential_field(file, "status_message", "statusMessage")
+
+    %{
+      "id" => file["id"] || file["name"],
+      "name" => file["name"],
+      "provider" => file["provider"] || file["type"],
+      "email" => file["email"] || file["account"],
+      "label" => file["label"],
+      "account" => file["account"],
+      "status" => file["status"],
+      "message" => status_message,
+      "statusMessage" => status_message,
+      "disabled" => file["disabled"] == true,
+      "unavailable" => file["unavailable"] == true,
+      "authIndex" => credential_field(file, "auth_index", "authIndex"),
+      "index" => file["index"],
+      "priority" => file["priority"],
+      "weight" => file["weight"],
+      "note" => file["note"],
+      "success" => file["success"],
+      "failed" => file["failed"],
+      "recentRequests" => credential_field(file, "recent_requests", "recentRequests"),
+      "nextRetryAfter" => credential_field(file, "next_retry_after", "nextRetryAfter"),
+      "requiresSignIn" => credential_field(file, "requires_sign_in", "requiresSignIn") == true,
+      "inferenceVerified" =>
+        credential_field(file, "inference_verified", "inferenceVerified") == true,
+      "quota" => sanitize_quota(file["quota"])
+    }
+  end
+
+  defp credential_field(file, snake, camel), do: Map.get(file, snake, Map.get(file, camel))
+
+  # Quota is an allowlist of display fields, not an arbitrary credential object.
+  defp sanitize_quota(%{} = quota) do
+    quota
+    |> Map.take(
+      ~w(label used remaining limit total unit window period percent percentage resetAt reset_at nextResetAt next_reset_at)
+    )
+    |> Map.new(fn {key, value} -> {key, sanitize_quota(value)} end)
+  end
+
+  defp sanitize_quota(quota) when is_number(quota) or is_boolean(quota), do: quota
+  defp sanitize_quota(quota) when is_binary(quota), do: String.slice(quota, 0, 300)
+  defp sanitize_quota(_quota), do: nil
+
   defp check_sign_in(%{sign_in: %{"status" => "wait", "state" => key}} = state, conn) do
     case Api.get(conn, "/oauth/status", state: key) do
-      {:ok, %{"status" => "ok"}, _} ->
-        accounts(%{state | sign_in: nil}, conn)
-
-      {:ok, %{"status" => "error"} = body, _} ->
-        %{
-          state
-          | sign_in: %{
-              state.sign_in
-              | "status" => "error",
-                "error" => body["error"] || "The sign-in failed."
-            }
-        }
-
-      {:ok, _, _} ->
-        state
+      {:ok, body, _} ->
+        case OAuth.update(state.sign_in, body) do
+          {:complete, sign_in} -> accounts(%{state | sign_in: sign_in}, conn)
+          {:error, sign_in} -> %{state | sign_in: sign_in}
+          {:waiting, sign_in} -> %{state | sign_in: sign_in}
+        end
 
       {:error, kind, message} when kind in [:http, :missing] ->
         %{state | sign_in: %{state.sign_in | "status" => "error", "error" => message}}
@@ -788,12 +1125,36 @@ defmodule HalC2Plugins.CliProxyApi do
     )
   end
 
+  defp keep_routing_strategy(state, strategy) do
+    sections =
+      case read_json(state.dir, "config-sections.json", %{}) do
+        %{} = map -> map
+        _ -> %{}
+      end
+
+    routing =
+      case sections["routing"] do
+        %{} = map -> Map.put(map, "strategy", strategy)
+        _ -> %{"strategy" => strategy}
+      end
+
+    private(
+      Path.join(state.dir, "config-sections.json"),
+      JSON.encode!(Map.put(sections, "routing", routing))
+    )
+  end
+
   defp mask_keys(state, keys) do
     for provider <- @key_providers,
         group <- List.wrap(keys[provider]),
         is_map(group),
+        masked = mask_group(group),
         do:
-          Map.merge(mask_group(group), %{"provider" => provider, "id" => group_id(state, group)})
+          Map.merge(masked, %{
+            "provider" => provider,
+            "id" => group_id(state, group),
+            "masked" => List.first(masked["keys"])
+          })
   end
 
   # Names a key group for `removeKey` without showing its keys: keyed by the client key,
@@ -807,7 +1168,16 @@ defmodule HalC2Plugins.CliProxyApi do
   defp mask_group(group) do
     %{
       "name" => group["name"],
+      "groupName" => group["name"],
       "baseUrl" => group["base-url"],
+      "priority" => group["priority"],
+      "disabled" => group["disabled"] == true,
+      "models" =>
+        for(
+          %{} = model <- List.wrap(group["models"]),
+          is_binary(model["name"]),
+          do: Map.take(model, ["name", "alias"])
+        ),
       "keys" =>
         for(%{"api-key" => key} <- List.wrap(group["keys"]), is_binary(key), do: mask(key))
     }
@@ -896,6 +1266,8 @@ defmodule HalC2Plugins.CliProxyApi do
   # the check meant to keep them from: the plugin's instances leave until the settings
   # validate, and are put as new then. Those the user deleted stay deleted.
   defp sync(%{invalid: invalid} = state) when invalid != nil do
+    state = clear_routes(state)
+
     case Host.provider_instances(@id, "list", %{}) do
       {:ok, %{"instances" => listed} = reply} ->
         present = MapSet.new(listed, & &1["name"])
@@ -916,7 +1288,7 @@ defmodule HalC2Plugins.CliProxyApi do
         ledger =
           Enum.reduce(state.ledger, %{}, fn {name, entry}, ledger ->
             cond do
-              entry["state"] == "dismissed" ->
+              entry["state"] in ["dismissed", "suspended", "suspending"] ->
                 Map.put(ledger, name, entry)
 
               Map.has_key?(failed, name) ->
@@ -948,13 +1320,33 @@ defmodule HalC2Plugins.CliProxyApi do
   end
 
   defp sync(state) do
+    if takeover?(state) do
+      selected = takeover_providers(state)
+      state = sync_takeover(state, selected)
+
+      routed =
+        for {name, %{"state" => "routed"}} <- state.routes,
+            do: name
+
+      state
+      |> suspend_taken_over(routed)
+      |> sync_standalone(Instances.standalone_names(state.ledger) -- routed)
+    else
+      state
+      |> clear_routes()
+      |> sync_standalone(Instances.standalone_names(state.ledger))
+    end
+  end
+
+  defp sync_standalone(state, names) do
     case Host.provider_instances(@id, "list", %{}) do
       {:ok, %{"instances" => listed} = reply} ->
         current = Map.new(listed, &{&1["name"], &1["instance"]})
         released = reply["released"] || []
 
         {ledger, taken} =
-          Enum.reduce(Instances.names(), {state.ledger, state.taken}, fn name, {ledger, taken} ->
+          Enum.reduce(names, {state.ledger, Map.take(state.taken, names)}, fn name,
+                                                                              {ledger, taken} ->
             desired =
               Instances.desired(name, base(state), state.client, Path.join(state.dir, "claude"))
 
@@ -986,6 +1378,128 @@ defmodule HalC2Plugins.CliProxyApi do
     end
   end
 
+  defp sync_takeover(state, selected) do
+    case Host.provider_routes(@id, "targets", %{}) do
+      {:ok, %{"targets" => targets}} ->
+        plans = Enum.map(selected, &{&1, pick_target(&1, targets)})
+
+        routes =
+          for {name, %{} = target} <- plans,
+              target["installed"] == true and target["enabled"] != false,
+              into: %{} do
+            {target["instanceId"], Instances.route(name, base(state), state.client)}
+          end
+
+        case Host.provider_routes(@id, "put", %{"routes" => routes}) do
+          {:ok, result} ->
+            rows = takeover_rows(plans, result)
+            %{state | routes: rows, error: nil}
+
+          {:error, message} ->
+            %{state | routes: %{}, error: message}
+        end
+
+      {:error, message} ->
+        %{state | routes: %{}, error: message}
+    end
+  end
+
+  defp takeover_rows(plans, result) do
+    Map.new(plans, fn {name, target} ->
+      id = if target, do: target["instanceId"], else: name
+      conflict = if id, do: (result["conflicts"] || %{})[id]
+
+      {state, message} =
+        cond do
+          conflict -> {"conflict", conflict}
+          is_nil(target) or target["installed"] != true -> {"not_installed", nil}
+          target["enabled"] == false -> {"disabled", nil}
+          id in (result["routed"] || []) -> {"routed", nil}
+          true -> {"unknown", nil}
+        end
+
+      row = %{
+        "name" => name,
+        "instanceId" => id,
+        "localInstanceId" => id,
+        "driver" => if(target, do: target["driver"]),
+        "label" => if(target, do: target["displayName"]) || Instances.label(name),
+        "state" => state,
+        "status" => state,
+        "message" => message
+      }
+
+      {name, row}
+    end)
+  end
+
+  defp pick_target(name, targets) do
+    matches = Enum.filter(targets, &Instances.target?(name, &1))
+
+    Enum.find(matches, fn target ->
+      target["installed"] == true and target["enabled"] != false
+    end) || List.first(matches)
+  end
+
+  # Removing a duplicate is not a user's dismissal. Write a durable `suspending`
+  # record with the instance's user-owned settings before removing it from the
+  # host so a crash mid-removal still restores those settings when takeover ends.
+  defp suspend_taken_over(state, names) do
+    case Host.provider_instances(@id, "list", %{}) do
+      {:ok, %{"instances" => listed}} ->
+        present = Map.new(listed, &{&1["name"], &1["instance"]})
+        state = %{state | unlisted: nil}
+
+        Enum.reduce(names, state, fn name, state ->
+          prior = state.ledger[name]
+
+          if not Map.has_key?(present, name) or prior["state"] == "dismissed" do
+            state
+          else
+            suspending =
+              (prior || %{})
+              |> Map.put("state", "suspending")
+              |> Map.put("saved", present[name])
+
+            state = save_ledger(%{state | ledger: Map.put(state.ledger, name, suspending)})
+
+            case Host.provider_instances(@id, "remove", %{"name" => name}) do
+              {:ok, _} ->
+                suspended = Map.put(suspending, "state", "suspended")
+
+                save_ledger(%{
+                  state
+                  | ledger: Map.put(state.ledger, name, suspended),
+                    taken: Map.delete(state.taken, name)
+                })
+
+              {:error, message} ->
+                restored_ledger =
+                  if prior,
+                    do: Map.put(state.ledger, name, prior),
+                    else: Map.delete(state.ledger, name)
+
+                save_ledger(%{
+                  state
+                  | ledger: restored_ledger,
+                    taken: Map.put(state.taken, name, message)
+                })
+            end
+          end
+        end)
+
+      {:error, message} ->
+        %{state | error: message, unlisted: message}
+    end
+  end
+
+  defp clear_routes(state) do
+    case Host.provider_routes(@id, "clear", %{}) do
+      {:ok, _} -> %{state | routes: %{}}
+      {:error, message} -> %{state | error: message, routes: %{}}
+    end
+  end
+
   # --- topics ---
 
   defp publish(state) do
@@ -993,6 +1507,7 @@ defmodule HalC2Plugins.CliProxyApi do
       "status" => status(state),
       "accounts" => %{"accounts" => state.accounts, "signIn" => state.sign_in},
       "usage" => %{"rows" => usage_rows(state), "days" => @usage_days, "note" => state.usage_note},
+      "requests" => requests_view(state),
       "logs" => %{"lines" => state.logs},
       "keys" => %{"keys" => state.keys},
       "hubs" => %{"hubs" => hub_rows(state)}
@@ -1015,11 +1530,18 @@ defmodule HalC2Plugins.CliProxyApi do
       "signIn" => state.sign_in,
       "usage" => usage_rows(state),
       "usageNote" => state.usage_note,
+      "requests" => requests_view(state),
       "logs" => state.logs,
       "keys" => state.keys,
       "hubs" => hub_rows(state)
     }
   end
+
+  defp requests_view(state),
+    do: %{
+      "summary" => Requests.summary(state.requests, state.in_flight),
+      "items" => state.requests
+    }
 
   # What the page lists: the display label is the one Limits shows, and no
   # key ever crosses to a client.
@@ -1058,19 +1580,57 @@ defmodule HalC2Plugins.CliProxyApi do
       "source" => state.source,
       "address" => base(state),
       "error" => state.error,
-      "instances" =>
-        for name <- Instances.names() do
-          {instance_state, message} = instance_status(state, name)
-
-          %{
-            "name" => name,
-            "instanceId" => "plugin_#{@id}_#{name}",
-            "label" => Instances.label(name),
-            "state" => instance_state,
-            "message" => message
-          }
-        end
+      "takeOverLocalProviders" => takeover?(state),
+      "takeOverProviders" => takeover_providers(state),
+      "oauthProviders" => OAuth.merge(state.oauth_providers),
+      "keyProviders" =>
+        for(id <- @key_providers, do: %{"id" => id, "label" => @key_provider_labels[id]}),
+      "routingStrategy" => state.routing_strategy,
+      "signIn" => state.sign_in,
+      "inFlight" => state.in_flight,
+      "instances" => instance_rows(state)
     }
+  end
+
+  defp instance_rows(state) do
+    standalone = standalone_rows(state)
+
+    if takeover?(state) do
+      selected = takeover_providers(state)
+
+      routed =
+        Enum.map(selected, fn name ->
+          state.routes[name] ||
+            %{
+              "name" => name,
+              "instanceId" => name,
+              "localInstanceId" => name,
+              "label" => Instances.label(name),
+              "state" => "unknown",
+              "status" => "unknown",
+              "message" => state.error
+            }
+        end)
+
+      Enum.reject(standalone, &(&1["name"] in selected)) ++ routed
+    else
+      standalone
+    end
+  end
+
+  defp standalone_rows(state) do
+    for name <- Instances.standalone_names(state.ledger) do
+      {instance_state, message} = instance_status(state, name)
+
+      %{
+        "name" => name,
+        "instanceId" => "plugin_#{@id}_#{name}",
+        "label" => Instances.label(name),
+        "state" => instance_state,
+        "status" => instance_state,
+        "message" => message
+      }
+    end
   end
 
   # One instance's state for the page, with why. Under Connect settings that do not
@@ -1178,6 +1738,18 @@ defmodule HalC2Plugins.CliProxyApi do
 
   defp mode(state), do: if(state.settings["mode"] == "connect", do: "connect", else: "run")
   defp port(state), do: state.settings["port"] || state.auto_port
+
+  defp takeover?(state), do: state.settings["takeOverLocalProviders"] == true
+
+  defp takeover_providers(state) do
+    case state.settings["takeOverProviders"] || state.settings["providers"] do
+      providers when is_list(providers) ->
+        providers |> Enum.filter(&(&1 in Instances.providers())) |> Enum.uniq()
+
+      _ ->
+        Instances.providers()
+    end
+  end
 
   # The port when the settings name none, kept in `port` so the instances' address stays
   # put across restarts: free when picked, so no other MC's proxy has it. An install
