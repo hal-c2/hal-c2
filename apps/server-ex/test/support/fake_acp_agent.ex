@@ -270,6 +270,7 @@ defmodule HalC2.Test.FakeAcp do
 
     Mc.ensure(HalC2.Acp.UrlAuth)
     Mc.ensure(HalC2.Orchestration.TurnWatch)
+    Mc.ensure(HalC2.Orchestration.IdleSessions)
     :ok
   end
 
