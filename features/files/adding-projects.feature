@@ -877,7 +877,7 @@ Feature: Adding projects
       And a failure's message has the credentials removed
 
     # Upstream #24698: git repeats the clone URL, query string included, in its error.
-    @mc @backlog @priority-high
+    @mc @priority-high
     Scenario: A token in a clone address's query never reaches clients in a failure
       When a client starts cloning "https://example.com/acme/shop.git?access_token=s3cret" into "/home/sam/shop"
       And git fails, repeating the address in its error

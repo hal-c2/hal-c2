@@ -616,6 +616,33 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "git fails, repeating the address in its error", context do
+    # As git words a host refusing it.
+    CloneGate.release(
+      context.gate,
+      "unable to access '#{context.clone.url}': The requested URL returned error: 403"
+    )
+
+    await_clone(context, &(&1["phase"] == "failed"), 15_000)
+  end
+
+  step "the failure every client sees names {string} without its query",
+       %{args: [url]} = context do
+    error = context.clone_snapshot["error"]
+    assert error =~ "'#{url}'"
+    refute error =~ "s3cret"
+    refute error =~ "access_token"
+    context
+  end
+
+  step "the rest of git's message is kept", context do
+    error = context.clone_snapshot["error"]
+    assert error =~ "unable to access '"
+    assert error =~ "': The requested URL returned error: 403"
+
+    context
+  end
+
   step "a clone of {string} is running for the project {string}",
        %{args: [repository, _title]} = context do
     context =
