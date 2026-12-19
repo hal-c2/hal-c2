@@ -314,7 +314,7 @@ defmodule HalC2.Usage do
   defp home("grok", _config, variables),
     do: expand_home(trim(env(variables)["GROK_HOME"]), ".grok")
 
-  # `$HOME` (`HalC2.Paths.user_home/1`), as the provider CLIs read it, not the home the VM
+  # `$HOME` (`HalC2.Paths.user_home/0`), as the provider CLIs read it, not the home the VM
   # started with.
   defp expand_home("", default), do: Path.join(HalC2.Paths.user_home(), default)
   defp expand_home("~", _default), do: HalC2.Paths.user_home()
