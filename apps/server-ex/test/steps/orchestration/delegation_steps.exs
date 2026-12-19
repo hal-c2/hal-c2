@@ -5065,6 +5065,72 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end_child(context, "failed")
   end
 
+  # Codex's weekly window is used up and resets in two hours; the turn fails on it.
+  step "the subagent's turn stops on a usage limit that resets in two hours", context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    reset = DateTime.utc_now() |> DateTime.add(2 * 3600, :second) |> DateTime.to_unix()
+
+    World.codex_notify(context, "subagent", "account/rateLimits/updated", %{
+      "rateLimits" => %{
+        "limitId" => "codex",
+        "primary" => %{"usedPercent" => 40, "windowDurationMins" => 300},
+        "secondary" => %{
+          "usedPercent" => 100,
+          "windowDurationMins" => 10_080,
+          "resetsAt" => reset
+        }
+      }
+    })
+
+    World.codex_notify(context, "subagent", "error", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "willRetry" => false,
+      "error" => %{
+        "message" => "You've hit your usage limit.",
+        "codexErrorInfo" => "usageLimitExceeded"
+      }
+    })
+
+    World.codex_notify(context, "subagent", "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{
+        "id" => runtime.turn.native_turn_id,
+        "status" => "failed",
+        "error" => %{"message" => "You've hit your usage limit."}
+      }
+    })
+
+    await_task(context, &(&1["status"] == "failed"))
+    context
+  end
+
+  step "the task's result says the usage limit was reached and when it resets", context do
+    %{"resetAt" => reset} =
+      context
+      |> World.entities("subagent", "turn-item")
+      |> Enum.find(&(&1["type"] == "error"))
+      |> Map.fetch!("failure")
+
+    assert is_binary(reset)
+    result = task(context)["result"]
+
+    assert result =~
+             ~r/^Usage limit reached: Codex usage limit reached\. The weekly limit resets in /
+
+    assert String.ends_with?(result, "(resets at #{reset})")
+    assert await_result_message(context, "parent")["text"] =~ result
+    Map.put(context, :limit_result, result)
+  end
+
+  step "so does the task's status", context do
+    assert {:ok, %{"summary" => summary}} = status(context)
+    assert summary == context.limit_result
+    context
+  end
+
   step "the task's result reads {string}", %{args: [result]} = context do
     assert task(context)["result"] == result
     context

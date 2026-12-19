@@ -3481,6 +3481,43 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :error_text, text)
   end
 
+  # The refused answer, with no rate-limit event before it (Claude already knew the
+  # window was spent), then a result giving up on it as an API error.
+  step ~r/^Claude refuses a turn saying "(?<text>[^"]+)" and gives up on it as an API error (?<result>that repeats it in its result|with nothing in its result)$/,
+       %{args: [text, result]} = context do
+    context = running_turn(context)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "error" => "rate_limit",
+      "message" => %{
+        "id" => "m-weekly-limit",
+        "model" => "<synthetic>",
+        "content" => [%{"type" => "text", "text" => text}]
+      }
+    })
+
+    claude_says(context, %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "terminal_reason" => "api_error",
+      "result" => if(result == "that repeats it in its result", do: text, else: "")
+    })
+
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "the turn fails on a usage limit saying {string}", %{args: [text]} = context do
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit", "message" => ^text}} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    context
+  end
+
   # The failure is Claude's text, cut to 500 characters.
   step "the thread's failure reads {string}", %{args: [text]} = context do
     items = StreamState.list(World.stream(context, @thread), "turn-item")

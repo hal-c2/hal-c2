@@ -2658,11 +2658,16 @@ defmodule HalC2.Claude.ThreadRuntime do
          do: put_in(state.turn[:auth_failure], signed_out_message(state.turn)),
          else: state
 
-    # An answer Claude could not give for a usage limit ends the turn as one.
+    # An answer Claude could not give for a usage limit ends the turn as one, in
+    # its words ("You've hit your weekly limit · resets …").
     state =
       if message["error"] == "rate_limit" and message["parent_tool_use_id"] == nil and
            state.turn != nil,
-         do: state |> put_in([:turn, :rate_limited], true) |> embedded_limit(message),
+         do:
+           state
+           |> put_in([:turn, :rate_limited], true)
+           |> put_in([:turn, :limit_text], answer_text(content))
+           |> embedded_limit(message),
          else: state
 
     # An answer after a retry means the request went through; the `<synthetic>` answer
@@ -3631,10 +3636,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     if limited? do
       resets = Map.values(limits)
 
+      # Claude's own words name the window and its reset; the generic line about repeated
+      # API errors is for failures that are not a limit (hal-c2/hal-c2#2909).
       %{
         "class" => "usage_limit",
         "message" =>
-          shown || if(reason != "blocking_limit", do: structured) ||
+          shown || limit_text(result, turn) ||
+            if(reason not in ["blocking_limit", "api_error"], do: structured) ||
             api_status_message(api_status) ||
             "Claude usage limit reached. Send the message again once the limit resets.",
         "code" =>
@@ -3689,6 +3697,31 @@ defmodule HalC2.Claude.ThreadRuntime do
       String.to_integer(n) * %{"h" => 3600, "m" => 60, "s" => 1}[unit]
     end)
   end
+
+  # What Claude said about the limit that stopped the turn: its result, or the answer
+  # it could not give.
+  defp limit_text(result, turn) do
+    case String.trim(if(is_binary(result["result"]), do: result["result"], else: "")) do
+      "" -> turn[:limit_text]
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(content) when is_list(content) do
+    content
+    |> Enum.flat_map(fn
+      %{"type" => "text", "text" => text} when is_binary(text) -> [text]
+      _ -> []
+    end)
+    |> Enum.join("\n")
+    |> String.trim()
+    |> case do
+      "" -> nil
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(_content), do: nil
 
   defp api_status_message(529), do: "Claude API is overloaded (529). Try again shortly."
   defp api_status_message(429), do: "Claude API rate limit reached. Try again later."

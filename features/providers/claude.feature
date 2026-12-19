@@ -1503,6 +1503,20 @@ Feature: Claude
     Then the run fails with "Claude usage limit reached. Send the message again once the limit resets."
     And the thread's reset time is 18:00
 
+  # hal-c2/hal-c2#2909: a turn Claude's weekly limit refused ended as an API error, and its
+  # failure said only that Claude gave up after repeated API errors, hiding the limit and
+  # when it resets from the thread and from a caller that delegated the turn.
+  @mc
+  Scenario Outline: A Claude turn refused by a usage limit fails in Claude's words
+    When Claude refuses a turn saying "You've hit your weekly limit · resets Dec 18, 7am (Europe/Amsterdam)" and gives up on it as an API error <result>
+    Then the turn fails on a usage limit saying "You've hit your weekly limit · resets Dec 18, 7am (Europe/Amsterdam)"
+    And not a generic message about repeated API errors
+
+    Examples:
+      | result                        |
+      | that repeats it in its result |
+      | with nothing in its result    |
+
   @mc
   Scenario: A Claude usage limit with an unknown reset records no reset time
     When Claude ends a turn refused by a limit that resets at 14:00 and another with no reset time
