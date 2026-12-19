@@ -741,43 +741,10 @@ defmodule HalC2.Orchestration do
   # Cancelling a delegated result's wake gives up waking the agent for its tasks: they
   # are not woken for again, and their results stay readable from their status.
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
-    queue_change(thread_id, fn state ->
-      at = Entities.now()
-      run = StreamState.get(state, "run")[run_id]
-
-      # A run that already started is not the queue's to cancel.
-      if run["status"] == "queued" do
-        message = StreamState.get(state, "message")[run["userMessageId"]] || %{}
-
-        disposed =
-          for task_id <- get_in(message, ["delegatedCompletion", "taskIds"]) || [],
-              do:
-                upsert(state, "subagent", task_id, fn
-                  # One the caller already acknowledged keeps the run that saw it.
-                  %{"completionDelivery" => %{"state" => waiting}} = task
-                  when waiting in ["pending", "delivered"] ->
-                    Map.merge(task, %{
-                      "completionDelivery" => %{"state" => "disposed", "observedByRunId" => nil},
-                      "updatedAt" => at
-                    })
-
-                  _ ->
-                    nil
-                end)
-
-        [
-          upsert(
-            state,
-            "run",
-            run_id,
-            &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
-          )
-          | disposed
-        ]
-      else
-        []
-      end
-    end)
+    with {:ok, _} = reply <- cancel_queued(thread_id, run_id) do
+      queued_run_cancelled(thread_id, run_id)
+      reply
+    end
   end
 
   def dispatch(
@@ -6524,6 +6491,58 @@ defmodule HalC2.Orchestration do
       HalC2.Streams.transact(thread_id, :thread, fn state -> {renumber(state), :ok} end)
       {:ok, %{"sequence" => sequence(thread_id)}}
     end
+  end
+
+  defp cancel_queued(thread_id, run_id) do
+    queue_change(thread_id, fn state ->
+      at = Entities.now()
+      run = StreamState.get(state, "run")[run_id]
+
+      # A run that already started is not the queue's to cancel.
+      if run["status"] == "queued" do
+        message = StreamState.get(state, "message")[run["userMessageId"]] || %{}
+
+        disposed =
+          for task_id <- get_in(message, ["delegatedCompletion", "taskIds"]) || [],
+              do:
+                upsert(state, "subagent", task_id, fn
+                  # One the caller already acknowledged keeps the run that saw it.
+                  %{"completionDelivery" => %{"state" => waiting}} = task
+                  when waiting in ["pending", "delivered"] ->
+                    Map.merge(task, %{
+                      "completionDelivery" => %{"state" => "disposed", "observedByRunId" => nil},
+                      "updatedAt" => at
+                    })
+
+                  _ ->
+                    nil
+                end)
+
+        [
+          upsert(
+            state,
+            "run",
+            run_id,
+            &Map.merge(&1, %{"status" => "cancelled", "queuePosition" => nil, "completedAt" => at})
+          )
+          | disposed
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  # A provider's wake waits in its runtime for the run the queue just cancelled: the
+  # runtime hears so, or it holds the wake with no run to tell it (Upstream #30114).
+  defp queued_run_cancelled(thread_id, run_id) do
+    state = HalC2.Streams.state(thread_id)
+
+    with %{"status" => "cancelled", "userMessageId" => id} = run <-
+           StreamState.fetch(state, "run", run_id),
+         nil <- run["startedAt"],
+         %{"providerWake" => true} <- StreamState.fetch(state, "message", id),
+         do: HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
   end
 
   # The queue in the order it starts, by position: the order runs were queued in, with the

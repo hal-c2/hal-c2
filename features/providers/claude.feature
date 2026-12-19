@@ -3132,6 +3132,14 @@ Feature: Claude
     When another background-task wake arrives for that Claude thread
     Then the later wake still dispatches instead of being silently dropped
 
+  # #3108: a wake waiting for its run when the MC stopped lost the delivery asking for it,
+  # and every later wake joined it.
+  @mc @plugin-claude @priority-high
+  Scenario: A Claude wake waiting for its run across an MC restart still gets one
+    Given a Claude background-task wake was waiting for its run when the MC restarted
+    When another background-task wake arrives for that Claude thread
+    Then both wakes ran, each in a run of its own
+
   # Upstream #30166: slow Claude CLI boot on a busy host consumed the 90-second MCP registration deadline.
   @backlog @mc @plugin-claude
   Scenario: Claude turns on busy hosts start the MCP registration deadline after CLI boot
@@ -3154,7 +3162,7 @@ Feature: Claude
     Then it skips writing to the closed transport without raising an error
   # Upstream #30114: cancelling a queued continuation before it ran left the continuation latch set,
   # dropping later background wakes.
-  @backlog @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: Cancelling a queued Claude continuation does not drop later wakes
     Given a Claude thread has a queued continuation waiting for the active turn
     When that queued continuation is cancelled before it starts
