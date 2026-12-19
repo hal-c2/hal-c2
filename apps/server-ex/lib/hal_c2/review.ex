@@ -371,7 +371,8 @@ defmodule HalC2.Review do
     path = Path.expand(input["newPath"], root)
 
     cond do
-      not inside?(path, root) ->
+      # The MC's own files are no part of a review, even in a repository around them.
+      not inside?(path, root) or HalC2.Workspace.mc_protected?(path) ->
         {:error,
          git_error(
            input,
