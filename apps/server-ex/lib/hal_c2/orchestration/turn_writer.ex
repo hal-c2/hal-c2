@@ -1436,8 +1436,13 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
 
+    # Either way, a session whose secrets changed during the turn stops now
+    # (`HalC2.Orchestration.release_marked/1`).
     HalC2.Streams.Tasks.start(fn ->
-      if queue?, do: Orchestration.start_next(thread_id)
+      if queue?,
+        do: Orchestration.start_next(thread_id),
+        else: Orchestration.release_marked(thread_id)
+
       # Notification channels hear about turns nobody was watching end.
       HalC2.Plugins.turn_finished(thread_id, status, failure)
     end)

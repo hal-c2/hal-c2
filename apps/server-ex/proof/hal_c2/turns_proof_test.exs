@@ -57,6 +57,9 @@ defmodule HalC2.TurnsProofTest do
         ~w(release-session release-idle keep-turn archive-release archive-idle archive-keep),
       # release_session/2 of each thread whose live session runs on the instances named.
       "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
+      # release_session/2 at a turn's end of a thread release_instances/2 found mid-turn,
+      # unless its session stopped since.
+      "HalC2.Orchestration.release_marked/1" => ~w(release-session release-idle keep-turn),
       # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
       "HalC2.Orchestration.stop_plugin_thread/3" =>
@@ -251,6 +254,12 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch.start_link/1" =>
         "starts the process TurnWatch's rules run in",
       "HalC2.Orchestration.IdleSessions.start_link/1" => "starts the timer the idle rules run on",
+      "HalC2.Orchestration.IdleSessions.mark/3" =>
+        "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
+      "HalC2.Orchestration.IdleSessions.unmark/1" =>
+        "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
+      "HalC2.Orchestration.IdleSessions.take_mark/1" =>
+        "records which runtimes to release at the turn's end; it changes no run, and the release is release_marked/1",
       "HalC2.Orchestration.IdleSessions.settle_quiet_tasks/0" =>
         "the periodic check's settling of delegated tasks, public for the delegation property; it ends no run and releases no session, and proof/models/delegation.maude has it as sweep",
       "HalC2.Orchestration.Recovery.leaving/1" =>
