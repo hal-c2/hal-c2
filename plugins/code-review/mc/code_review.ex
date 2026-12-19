@@ -3916,8 +3916,9 @@ defmodule HalC2Plugins.CodeReview do
       try do
         sweep_out(checkout)
       catch
-        # One that cannot go now is left for the next sweep.
-        _kind, _reason -> :ok
+        # One that cannot go now is left for the next sweep. A stop that came during its
+        # git ends the sweep, not just this checkout.
+        _kind, _reason -> HalC2.Git.exit_if_stopped()
       end
     end
 
