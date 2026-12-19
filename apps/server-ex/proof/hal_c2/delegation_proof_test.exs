@@ -121,7 +121,7 @@ defmodule HalC2.DelegationProofTest do
       "child-start" => "the user rolls back and asks again, so the child works again",
       "bg-start" => "a run of the child leaves a command running in the background",
       "bg-end" =>
-        "the command ends; Codex is woken with a run about it, Grok's runtime checks the child",
+        "the command ends; Codex is woken with a run about it, Grok's runtime checks the child, as the Codex runtime does when a subagent it spawned for a delegated child ends (hal-c2#2988)",
       "wake-run" => "the Codex runtime queues its run about the command (a Claude CLI its own)",
       "crash" => "the MC stops: its calls, reports and waits die; its store stays",
       "restart" => "the MC starts again and boots",

@@ -2434,8 +2434,18 @@ defmodule HalC2.Codex.ThreadRuntime do
     "imageGeneration" => {"image_generation", "image_generation"}
   }
 
+  # How a subagent's own turn ended, as the state Codex gives its agent then.
+  @turn_agent_status %{
+    "completed" => "completed",
+    "interrupted" => "interrupted",
+    "failed" => "errored"
+  }
+
   # A subagent's own thread reports under its thread id: its answer goes to its child
-  # thread, and nothing it says (its `turn/completed` least of all) is this turn's.
+  # thread, and nothing it says (its `turn/completed` least of all) is this turn's. Its
+  # `turn/completed` ends the subagent, as Codex's own state of the agent then does: once
+  # this thread's turn is over, no wait of it asks after the subagent again
+  # (hal-c2#2988).
   defp notification(method, %{"threadId" => thread} = params, %{subagents: subagents} = state)
        when is_map_key(subagents, thread) do
     entry =
@@ -2584,7 +2594,16 @@ defmodule HalC2.Codex.ThreadRuntime do
           entry
       end
 
-    %{state | subagents: Map.put(subagents, thread, entry)}
+    state = %{state | subagents: Map.put(subagents, thread, entry)}
+
+    case {method, params} do
+      {"turn/completed", %{"turn" => %{"status" => status}}} when not entry.done ->
+        agent = %{"status" => Map.get(@turn_agent_status, status, "completed")}
+        subagent_states(state, %{"agentsStates" => %{thread => agent}})
+
+      _ ->
+        state
+    end
   end
 
   # The app-server can carry conversations besides the thread's own (a reviewer's, or
@@ -4676,14 +4695,14 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Where each agent of a collab tool call stands; one that ended ends its subagent
   # with what it said last, and a late older report does not reopen it.
   defp subagent_states(state, item) do
-    {subagents, finished} =
-      for {thread, agent} <- item["agentsStates"] || %{}, reduce: {state.subagents, []} do
-        {subagents, finished} ->
+    {subagents, finished, ended} =
+      for {thread, agent} <- item["agentsStates"] || %{}, reduce: {state.subagents, [], false} do
+        {subagents, finished, ended} ->
           with %{done: false, sub: sub} = entry <- subagents[thread],
                status when is_binary(status) <- @agent_status[agent["status"]] do
             if status in ["pending", "running"] do
               sub = HalC2.Orchestration.NativeSubagent.show(sub, status)
-              {Map.put(subagents, thread, %{entry | sub: sub}), finished}
+              {Map.put(subagents, thread, %{entry | sub: sub}), finished, ended}
             else
               sub =
                 HalC2.Orchestration.NativeSubagent.finish(
@@ -4703,15 +4722,33 @@ defmodule HalC2.Codex.ThreadRuntime do
                 entry
                 |> Map.merge(%{sub: sub, done: true, mcp_calls: %{}})
 
-              {Map.put(subagents, thread, ended_entry), finished}
+              {Map.put(subagents, thread, ended_entry), finished, true}
             end
           else
-            _ -> {subagents, finished}
+            _ -> {subagents, finished, ended}
           end
       end
 
-    %{state | subagents: subagents} |> wake_finished_subagents(finished)
+    state = %{state | subagents: subagents}
+    if ended, do: settle_finished_subagents(state, finished), else: state
   end
+
+  # A subagent that ended between turns was work this thread left running: unless it
+  # wakes the thread, a run of which reports its own end, it may have been the last
+  # thing a delegated task of this thread waited on (hal-c2#2988), as Grok's
+  # background work is (`HalC2.Acp.ThreadRuntime`).
+  defp settle_finished_subagents(%{turn: nil} = state, finished) do
+    if finished != [] and wakes?(state) do
+      wake_finished_subagents(state, finished)
+    else
+      thread_id = state.thread_id
+      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
+      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      state
+    end
+  end
+
+  defp settle_finished_subagents(state, _finished), do: state
 
   # A tool call Codex started, as `claim_mcp_call/3` matches requests to it.
   defp mcp_call(item),
@@ -4894,26 +4931,26 @@ defmodule HalC2.Codex.ThreadRuntime do
   # otherwise sit unseen. Not after a stop or a failure, not while a turn is
   # already running (the result is that turn's), and not into a thread that is
   # itself a subagent (its own parent is told through its states).
-  defp wake_finished_subagents(state, []), do: state
-
   defp wake_finished_subagents(state, finished) do
-    if state.turn == nil and Map.get(state, :last_turn_status) == "completed" and
-         not Map.get(state, :stopped) and not native_subagent_thread?(state) do
-      for {result, origin_run_id} <- finished do
-        text =
-          if result in [nil, ""],
-            do: "A subagent finished.",
-            else: "A subagent finished. Its result:\n\n#{result}"
+    for {result, origin_run_id} <- finished do
+      text =
+        if result in [nil, ""],
+          do: "A subagent finished.",
+          else: "A subagent finished. Its result:\n\n#{result}"
 
-        HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
-          instance: state.conn_instance,
-          origin_run_id: origin_run_id || Map.get(state, :last_run)
-        )
-      end
+      HalC2.Orchestration.Wake.deliver(state.thread_id, %{"text" => text},
+        instance: state.conn_instance,
+        origin_run_id: origin_run_id || Map.get(state, :last_run)
+      )
     end
 
     state
   end
+
+  defp wakes?(state),
+    do:
+      Map.get(state, :last_turn_status) == "completed" and not Map.get(state, :stopped) and
+        not native_subagent_thread?(state)
 
   defp native_subagent_thread?(state) do
     thread =
