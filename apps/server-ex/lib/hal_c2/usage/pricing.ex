@@ -5,8 +5,9 @@ defmodule HalC2.Usage.Pricing do
   Rates come from LiteLLM's `model_prices_and_context_window.json` (the table
   `ccusage` prices against), fetched at most daily and kept in
   `<home>/usage-model-rates.json` so the page still prices offline. A rate is
-  `{input, output, cache_read, cache_creation}` in USD per token, at the base tier:
-  transcripts do not record which tier served a request. The table URL is
+  `{input, output, cache_read, cache_creation}` in USD per token; a table entry is
+  `%{standard: rate, fast: rate | nil, ultrafast: rate | nil}`, the tiers a record's
+  speed (`HalC2.Usage.Transcripts`) is priced at. The table URL is
   `config :hal_c2, :usage_rates_url`; a value that is not an http(s) URL is read as a file.
   """
 
@@ -105,7 +106,7 @@ defmodule HalC2.Usage.Pricing do
   end
 
   @doc """
-  Projects a LiteLLM document into `%{normalized_name => rate}`. Entries without both
+  Projects a LiteLLM document into `%{normalized_name => entry}`. Entries without both
   an input and an output rate are dropped (half-pricing would under-report). A bare
   name (`gpt-5` for `openai/gpt-5`) is added when no entry has it: at the model maker's
   rate when a maker lists it (a reseller's markup does not count), else at the rate
@@ -119,9 +120,21 @@ defmodule HalC2.Usage.Pricing do
           key = normalize(name),
           key != "",
           into: %{} do
+        standard = tier_rate(entry, "")
+
+        # Claude's fast mode bills a multiple of every rate; OpenAI's Fast tier is its
+        # priority rates.
+        fast =
+          case entry["provider_specific_entry"] do
+            %{"fast" => multiple} when is_number(multiple) and multiple > 0 ->
+              standard |> Tuple.to_list() |> Enum.map(&(&1 * multiple)) |> List.to_tuple()
+
+            _ ->
+              tier_rate(entry, "_priority", standard)
+          end
+
         {key,
-         {input, output, number(entry["cache_read_input_token_cost"], input),
-          number(entry["cache_creation_input_token_cost"], input)}}
+         %{standard: standard, fast: fast, ultrafast: tier_rate(entry, "_ultrafast", standard)}}
       end
 
     aliases =
@@ -144,6 +157,27 @@ defmodule HalC2.Usage.Pricing do
   end
 
   def parse(_), do: %{}
+
+  # A tier's rate from the entry's fields ending in `suffix`, nil without both an input
+  # and an output rate. A cache rate the tier leaves out keeps the standard tier's ratio
+  # to input.
+  defp tier_rate(entry, suffix, standard \\ nil) do
+    input = entry["input_cost_per_token" <> suffix]
+    output = entry["output_cost_per_token" <> suffix]
+
+    if is_number(input) and is_number(output) do
+      cache = fn field, at ->
+        case {entry[field <> suffix], standard} do
+          {rate, _} when is_number(rate) -> rate
+          {_, {base, _, _, _}} when base > 0 -> elem(standard, at) / base * input
+          _ -> input
+        end
+      end
+
+      {input, output, cache.("cache_read_input_token_cost", 2),
+       cache.("cache_creation_input_token_cost", 3)}
+    end
+  end
 
   defp number(value, _default) when is_number(value), do: value
   defp number(_, default), do: default
@@ -170,13 +204,26 @@ defmodule HalC2.Usage.Pricing do
   end
 
   @doc """
-  `{cost_usd, cost_source, cache_savings_usd}` for one record. A reported cost wins
-  unless the model has a custom price; reasoning is inside output, so it is not
-  charged again.
+  `{cost_usd, cost_source, cache_savings_usd}` for one record at `speed` ("fast" or
+  "ultrafast"; anything else is the standard tier, as is a tier the model has no rate
+  for). A reported cost wins unless the model has a custom price, which applies as
+  entered at every speed; reasoning is inside output, so it is not charged again.
   """
-  def price(table, overrides, model, {uncached, cached, creation, output, _}, reported) do
+  def price(table, overrides, model, {uncached, cached, creation, output, _}, reported, speed) do
     override = Map.get(overrides, String.trim(model))
-    rate = override || lookup(table, model)
+
+    rate =
+      case override || lookup(table, model) do
+        %{standard: standard, fast: fast, ultrafast: ultrafast} ->
+          case speed do
+            "fast" -> fast
+            "ultrafast" -> ultrafast
+            _ -> nil
+          end || standard
+
+        rate ->
+          rate
+      end
 
     savings =
       case rate do

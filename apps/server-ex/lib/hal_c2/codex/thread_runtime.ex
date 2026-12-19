@@ -1292,6 +1292,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     turn = %{turn | ids: ids} |> Map.put(:native_turn_id, native_turn)
     # As `started/1` does, with Codex's native turn and thread.
     TurnWatch.claim(state.thread_id, ids.run)
+    # Codex can leave the turn's tier out of its rollout; Usage prices it at this. Codex
+    # took the prompt, so the turn runs whatever happens to the run below. Kept before
+    # the run shows as running, so a Usage scan that sees it running prices it; the
+    # call never raises or waits on a missing store, so it cannot keep the commit below
+    # from landing.
+    if tier = service_tier(turn), do: HalC2.Usage.asked_codex_tier(native_turn, tier)
 
     commit_active(state, ids.run, fn stream ->
       [
@@ -4096,7 +4102,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # neither is named, and Codex runs on its own config.
   defp selected_options(state, turn) do
     options = Map.get(turn, :options, %{})
-    tier = options["serviceTier"] || if(options["fastMode"] == true, do: "fast")
+    tier = service_tier(turn)
     sent = Map.get(state, :sent_options, %{})
 
     picked =
@@ -4131,6 +4137,12 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     options = Map.merge(reset, picked)
     {options, Map.put(state, :sent_options, Map.merge(sent, options))}
+  end
+
+  # The service tier the user picked for `turn`, if any.
+  defp service_tier(turn) do
+    options = Map.get(turn, :options, %{})
+    options["serviceTier"] || if(options["fastMode"] == true, do: "fast")
   end
 
   defp error_code(code) when is_binary(code), do: code

@@ -11,6 +11,10 @@ defmodule HalC2.CodexGivenUpStartPropTest do
   (a handoff then counts what it may have missed). A conversation Codex opened for
   such a run has an id the MC never learnt.
 
+  Each command's messages ask for the Fast tier or for none, and every turn Codex took
+  on Fast keeps that tier for Usage to price (`HalC2.Usage.asked_codex_tier/2`), the
+  given-up ones included, while its run still commits as above.
+
   The turns run on the fake app-server in `test/support/fake_codex.py` with its
   sessions on, so each new conversation has an id of its own; a turn saying "wait"
   stays open, any other is answered at once.
@@ -28,7 +32,7 @@ defmodule HalC2.CodexGivenUpStartPropTest do
   @tid "codex-thread"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @wait_ms 10_000
-  @env ~w(CODEX_HOME FAKE_SESSIONS FAKE_CODEX_LOG)
+  @env ~w(CODEX_HOME FAKE_SESSIONS FAKE_CODEX_LOG FAKE_CODEX_PROCESS_TURN_IDS)
 
   setup_all do
     HalC2.Prop.trap_real_clis(codex_command: ["python3", "-u", @fake_codex])
@@ -68,6 +72,8 @@ defmodule HalC2.CodexGivenUpStartPropTest do
     Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
     System.put_env("CODEX_HOME", Path.join(home, "codex"))
     System.put_env("FAKE_SESSIONS", "1")
+    # Turn ids that never repeat across app-servers, so each taken turn keeps its own tier.
+    System.put_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
     System.put_env("FAKE_CODEX_LOG", Path.join(home, "codex-requests.log"))
     Process.put(:log, Path.join(home, "codex-requests.log"))
 
@@ -110,35 +116,45 @@ defmodule HalC2.CodexGivenUpStartPropTest do
 
   # turns: each command's observed result, in order, from which the postcondition
   # reads which conversations the MC knew and which a given-up start left behind.
-  def initial_state, do: %{turns: []}
+  # fast: how many turns Codex took on the Fast tier so far.
+  def initial_state, do: %{turns: [], fast: 0}
 
   def command(state) do
     n = length(state.turns) + 1
+    tier = oneof([nil, "fast"])
 
     frequency([
-      {2, {:call, __MODULE__, :answer, [n]}},
-      {2, {:call, __MODULE__, :give_up, [n, boolean()]}}
+      {2, {:call, __MODULE__, :answer, [n, tier]}},
+      {2, {:call, __MODULE__, :give_up, [n, boolean(), tier]}}
     ])
   end
 
   def precondition(state, {:call, _, _, [n | _]}), do: n == length(state.turns) + 1
 
-  def next_state(state, result, {:call, _, kind, _}),
-    do: %{state | turns: state.turns ++ [{kind, result}]}
+  def next_state(state, result, {:call, _, kind, args}),
+    do: %{state | turns: state.turns ++ [{kind, result}], fast: state.fast + fast(kind, args)}
 
-  def postcondition(state, {:call, _, :answer, _}, seen) do
+  def postcondition(state, {:call, _, :answer, args}, seen) do
     {_known, left} = conversations(state.turns)
-    seen.status == "completed" and seen.thread not in left
+
+    seen.status == "completed" and seen.thread not in left and
+      seen.kept == state.fast + fast(:answer, args)
   end
 
-  def postcondition(state, {:call, _, :give_up, [_, queued]}, seen) do
+  def postcondition(state, {:call, _, :give_up, [_, queued, _] = args}, seen) do
     {known, left} = conversations(state.turns)
     # The given-up turn goes on where the MC knew the conversation, or opens one.
     left = if seen.wait_thread == known, do: left, else: [seen.wait_thread | left]
 
-    seen.first == "failed" and
+    seen.first == "failed" and seen.kept == state.fast + fast(:give_up, args) and
       if(queued, do: seen.second == "completed" and seen.queued_thread not in left, else: true)
   end
+
+  # The turns a command had Codex take on Fast: Codex takes each of its messages, a
+  # given-up start's too, as one turn each.
+  defp fast(:answer, [_, "fast"]), do: 1
+  defp fast(:give_up, [_, queued, "fast"]), do: if(queued, do: 2, else: 1)
+  defp fast(_kind, _args), do: 0
 
   # The conversation the MC last learnt and those given-up starts left behind.
   defp conversations(turns) do
@@ -154,24 +170,25 @@ defmodule HalC2.CodexGivenUpStartPropTest do
 
   # --- commands ------------------------------------------------------------------
 
-  # The user sends "hello n", which Codex answers.
-  def answer(n) do
+  # The user sends "hello n", on `tier`, which Codex answers.
+  def answer(n, tier) do
     text = "hello #{n}"
-    {:ok, _} = Orchestration.dispatch(message(text))
+    {:ok, _} = Orchestration.dispatch(message(text, tier))
     run = await_run(text, &(&1["status"] in ~w(completed failed interrupted cancelled)))
     settle_runtime()
-    %{status: run["status"], thread: turn_thread(text)}
+    %{status: run["status"], thread: turn_thread(text), kept: kept_tiers()}
   end
 
   # The start of "wait n" gives up while the runtime waits to claim its run, with
-  # "hello n" queued behind it when `queued`; then Codex runs "wait n" anyway.
-  def give_up(n, queued) do
+  # "hello n" queued behind it when `queued`, both on `tier`; then Codex runs "wait n"
+  # anyway.
+  def give_up(n, queued, tier) do
     {wait, hello} = {"wait #{n}", "hello #{n}"}
     watch = Process.whereis(HalC2.Orchestration.TurnWatch)
     :ok = :sys.suspend(watch)
     :erlang.trace(watch, true, [:receive])
     test = self()
-    spawn(fn -> send(test, {:sent, Orchestration.dispatch(message(wait))}) end)
+    spawn(fn -> send(test, {:sent, Orchestration.dispatch(message(wait, tier))}) end)
 
     receive do
       {:trace, ^watch, :receive, {:"$gen_call", _, {:claim, _, _, _}}} -> :ok
@@ -181,7 +198,7 @@ defmodule HalC2.CodexGivenUpStartPropTest do
 
     :erlang.trace(watch, false, [:receive])
     first = await_run(wait, &(&1["status"] == "starting"))
-    if queued, do: {:ok, _} = Orchestration.dispatch(message(hello))
+    if queued, do: {:ok, _} = Orchestration.dispatch(message(hello, tier))
     failure = Orchestration.TurnWriter.start_failure(nil, :closed)
     Orchestration.TurnWriter.abandon(@tid, first["id"], "failed", failure)
     :ok = :sys.resume(watch)
@@ -206,22 +223,31 @@ defmodule HalC2.CodexGivenUpStartPropTest do
       first: first["status"],
       wait_thread: turn_thread(wait),
       second: second["status"],
-      queued_thread: if(queued, do: turn_thread(hello))
+      queued_thread: if(queued, do: turn_thread(hello)),
+      kept: kept_tiers()
     }
   end
 
   # --- the real side ---------------------------------------------------------------
 
-  defp selection, do: %{"instanceId" => "codex", "model" => "gpt-5.4"}
+  defp selection(tier \\ nil)
+  defp selection(nil), do: %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
-  defp message(text),
+  defp selection(tier),
+    do: Map.put(selection(), "options", [%{"id" => "serviceTier", "value" => tier}])
+
+  # The Codex turns kept as asked for a tier, for Usage to price.
+  defp kept_tiers,
+    do: map_size(HalC2.Store.metas(HalC2.Store.path(), "usage.codexTier:"))
+
+  defp message(text, tier),
     do: %{
       "type" => "message.dispatch",
       "threadId" => @tid,
       "messageId" => "message:#{text}",
       "text" => text,
       "attachments" => [],
-      "modelSelection" => selection(),
+      "modelSelection" => selection(tier),
       "dispatchMode" => %{"type" => "queue_after_active"}
     }
 
