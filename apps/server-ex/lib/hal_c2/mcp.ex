@@ -467,38 +467,124 @@ defmodule HalC2.Mcp do
   end
 
   @doc """
+  Serves `POST /mcp` on `HalC2.Pump`, so a waiting tool call (`delegate_task` with
+  `mode: "wait"`, `hal_c2_thread_wait`, or a flow-offered MCP tool) waits in frozen
+  pump code with no frames of `HalC2.Web.Entry`, `HalC2.Web.Router`, `HalC2.Mcp`,
+  `HalC2.Mcp.Tools`, `HalC2.Orchestration.Delegation`, `HalC2.Flows` or
+  `HalC2.Flows.Live` on the connection process's stack.
+  """
+  def serve(conn), do: HalC2.Pump.run(__MODULE__, {:http, conn})
+
+  @doc """
   `handle/2` with the request's headers in and the answer's out:
   `{status, headers, body}`. An `initialize` answer carries the new
   `mcp-session-id`; a refused credential asks for a Bearer [REDACTED] and
   forbids storing the answer.
   """
-  def handle_request(authorization, headers, body) do
+  def handle_request(authorization, headers, body),
+    do: HalC2.Pump.run(__MODULE__, {:direct, authorization, headers, body})
+
+  @doc false
+  def step({:http, conn}, :start) do
+    {:ok, body, conn} = Plug.Conn.read_body(conn, length: 10_000_000)
+    authorization = conn |> Plug.Conn.get_req_header("authorization") |> List.first()
+
+    headers =
+      Map.new(
+        ~w(mcp-session-id mcp-protocol-version),
+        &{&1, conn |> Plug.Conn.get_req_header(&1) |> List.first()}
+      )
+
+    case begin_request(authorization, headers, body) do
+      {:done, response} ->
+        {:done, send_http(conn, response)}
+
+      {:receive, tags, timeout, wait} ->
+        {:receive, tags, timeout, {:http_wait, conn, wait}}
+    end
+  end
+
+  def step({:direct, authorization, headers, body}, :start) do
+    case begin_request(authorization, headers, body) do
+      {:done, response} ->
+        {:done, response}
+
+      {:receive, tags, timeout, wait} ->
+        {:receive, tags, timeout, {:direct_wait, wait}}
+    end
+  end
+
+  def step({:http_wait, conn, wait}, event) do
+    case step_wait(wait, event) do
+      {:done, response} ->
+        {:done, send_http(conn, response)}
+
+      {:receive, tags, timeout, next} ->
+        {:receive, tags, timeout, {:http_wait, conn, next}}
+    end
+  end
+
+  def step({:direct_wait, wait}, event) do
+    case step_wait(wait, event) do
+      {:done, response} ->
+        {:done, response}
+
+      {:receive, tags, timeout, next} ->
+        {:receive, tags, timeout, {:direct_wait, next}}
+    end
+  end
+
+  defp send_http(conn, {status, reply_headers, reply}) do
+    conn =
+      Enum.reduce(reply_headers, conn, fn {k, v}, c -> Plug.Conn.put_resp_header(c, k, v) end)
+
+    case reply do
+      nil ->
+        Plug.Conn.send_resp(conn, status, "")
+
+      reply ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.put_resp_header("cache-control", "no-store")
+        |> Plug.Conn.send_resp(
+          status,
+          HalC2.TextJSON.encode_to_iodata!(reply, "#{conn.request_path} answer")
+        )
+    end
+  end
+
+  defp begin_request(authorization, headers, body) do
     with {:ok, token} <- mcp_bearer(authorization),
          [{_, caller, last_alive}] <- :ets.lookup(@table, token),
          :ok <- alive(token, caller, last_alive),
          {:ok, caller} <- scoped(token, caller) do
       case JSON.decode(body) do
-        {:ok, %{"method" => method} = request} -> answered(request, method, caller, headers)
-        _ -> {400, %{}, rpc_error(nil, -32700, "Parse error")}
+        {:ok, %{"method" => method} = request} ->
+          answered(request, method, caller, headers)
+
+        _ ->
+          {:done, {400, %{}, rpc_error(nil, -32700, "Parse error")}}
       end
     else
       :unreadable ->
         Logger.warning("refused an MCP request whose thread could not be read to scope it")
 
-        {503, %{"retry-after" => "1", "cache-control" => "no-store"},
-         rpc_error(nil, -32603, "HAL-C2 cannot read this thread right now; try again.")}
+        {:done,
+         {503, %{"retry-after" => "1", "cache-control" => "no-store"},
+          rpc_error(nil, -32603, "HAL-C2 cannot read this thread right now; try again.")}}
 
       refused ->
         # Which part was wrong, never the credential itself (upstream #23782).
         reason = if is_binary(refused), do: refused, else: "unknown_or_expired_token"
         Logger.warning("rejected MCP request with an unusable credential: #{reason}")
 
-        {401, %{"www-authenticate" => "Bearer", "cache-control" => "no-store"},
-         %{
-           "error" => "invalid_mcp_credential",
-           "reason" => reason,
-           "message" => "A valid provider-scoped MCP bearer credential is required."
-         }}
+        {:done,
+         {401, %{"www-authenticate" => "Bearer", "cache-control" => "no-store"},
+          %{
+            "error" => "invalid_mcp_credential",
+            "reason" => reason,
+            "message" => "A valid provider-scoped MCP bearer credential is required."
+          }}}
     end
   end
 
@@ -606,40 +692,76 @@ defmodule HalC2.Mcp do
     answer(request, method, caller, headers)
   catch
     kind, reason ->
-      request_id = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
-      tool = if method == "tools/call", do: get_in(request, ["params", "name"])
+      {:done, failed_request(request, method, caller, kind, reason, __STACKTRACE__)}
+  end
 
-      Logger.error(
-        "MCP #{method}#{if is_binary(tool), do: " #{tool}"} failed (request #{request_id}) " <>
-          "for thread #{caller.thread_id}: " <> Exception.format(kind, reason, __STACKTRACE__)
-      )
+  defp step_wait(
+         %{request: request, caller: caller, name: name, tool_state: tool_state} = wait,
+         event
+       ) do
+    case HalC2.Mcp.Tools.step(tool_state, event) do
+      {:done, answer} ->
+        {:done, {200, %{}, result(request["id"], content(answer, name))}}
 
-      message =
-        "HAL-C2 failed while answering this request (request #{request_id}). " <>
-          "Try again; if it keeps failing, report the request id."
+      {:receive, tags, timeout, next_tool_state} ->
+        {:receive, tags, timeout, %{wait | tool_state: next_tool_state}}
+    end
+  catch
+    kind, reason ->
+      {:done, failed_request(request, "tools/call", caller, kind, reason, __STACKTRACE__)}
+  end
 
-      cond do
-        not is_map_key(request, "id") ->
-          {202, %{}, nil}
+  defp step_wait(
+         %{request: request, caller: caller, name: name, flow_state: flow_state} = wait,
+         event
+       ) do
+    case HalC2.Flows.step_call_tool(flow_state, event) do
+      {:done, answer} ->
+        {:done, {200, %{}, result(request["id"], content(answer, name))}}
 
-        method == "tools/call" ->
-          {200, %{},
-           result(
-             request["id"],
-             failure_result("internal_error", message, %{"requestId" => request_id})
-           )}
+      {:receive, tags, timeout, next_flow_state} ->
+        {:receive, tags, timeout, %{wait | flow_state: next_flow_state}}
+    end
+  catch
+    kind, reason ->
+      {:done, failed_request(request, "tools/call", caller, kind, reason, __STACKTRACE__)}
+  end
 
-        true ->
-          {200, %{},
-           request["id"]
-           |> rpc_error(-32603, message)
-           |> put_in(["error", "data"], %{"requestId" => request_id})}
-      end
+  defp failed_request(request, method, caller, kind, reason, stacktrace) do
+    request_id = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+    tool = if method == "tools/call", do: get_in(request, ["params", "name"])
+
+    Logger.error(
+      "MCP #{method}#{if is_binary(tool), do: " #{tool}"} failed (request #{request_id}) " <>
+        "for thread #{caller.thread_id}: " <> Exception.format(kind, reason, stacktrace)
+    )
+
+    message =
+      "HAL-C2 failed while answering this request (request #{request_id}). " <>
+        "Try again; if it keeps failing, report the request id."
+
+    cond do
+      not is_map_key(request, "id") ->
+        {202, %{}, nil}
+
+      method == "tools/call" ->
+        {200, %{},
+         result(
+           request["id"],
+           failure_result("internal_error", message, %{"requestId" => request_id})
+         )}
+
+      true ->
+        {200, %{},
+         request["id"]
+         |> rpc_error(-32603, message)
+         |> put_in(["error", "data"], %{"requestId" => request_id})}
+    end
   end
 
   # Notifications have no id and get no answer.
   defp answer(request, _method, _caller, _headers) when not is_map_key(request, "id"),
-    do: {202, %{}, nil}
+    do: {:done, {202, %{}, nil}}
 
   defp answer(%{"id" => id} = request, method, caller, _headers) do
     case method do
@@ -651,27 +773,28 @@ defmodule HalC2.Mcp do
         if :ets.whereis(@sessions) != :undefined,
           do: :ets.insert(@sessions, {session_id, caller})
 
-        {200, %{"mcp-session-id" => session_id},
-         result(id, %{
-           "protocolVersion" => get_in(request, ["params", "protocolVersion"]) || @protocol,
-           "capabilities" => %{"tools" => %{"listChanged" => false}},
-           "serverInfo" => %{"name" => "hal-c2", "version" => "0.1.0"},
-           "instructions" => instructions_for(caller)
-         })}
+        {:done,
+         {200, %{"mcp-session-id" => session_id},
+          result(id, %{
+            "protocolVersion" => get_in(request, ["params", "protocolVersion"]) || @protocol,
+            "capabilities" => %{"tools" => %{"listChanged" => false}},
+            "serverInfo" => %{"name" => "hal-c2", "version" => "0.1.0"},
+            "instructions" => instructions_for(caller)
+          })}}
 
       "ping" ->
-        {200, %{}, result(id, %{})}
+        {:done, {200, %{}, result(id, %{})}}
 
       "tools/list" ->
-        {200, %{}, result(id, %{"tools" => listed(caller)})}
+        {:done, {200, %{}, result(id, %{"tools" => listed(caller)})}}
 
       "tools/call" ->
         %{"name" => name} = params = request["params"] || %{}
         tool_use = get_in(params, ["_meta", "claudecode/toolUseId"])
-        {200, %{}, result(id, call(name, params["arguments"] || %{}, caller, tool_use))}
+        begin_call(request, name, params["arguments"] || %{}, caller, tool_use)
 
       _ ->
-        {200, %{}, rpc_error(id, -32601, "Method not found: #{method}")}
+        {:done, {200, %{}, rpc_error(id, -32601, "Method not found: #{method}")}}
     end
   end
 
@@ -706,36 +829,67 @@ defmodule HalC2.Mcp do
 
   # A tool's answer as MCP content; a failure is an error result the agent can read.
   # `tool_use` is the provider's id for the call, which Claude sends.
-  defp call(name, arguments, %{plugin: plugin} = caller, _tool_use) when is_binary(plugin) do
+  defp begin_call(request, name, arguments, %{plugin: plugin} = caller, _tool_use)
+       when is_binary(plugin) do
     answer =
       HalC2.Plugins.call_tool_of(plugin, name, arguments, caller.thread_id) ||
         {:error, "capability_denied",
          "This thread has only the tools of the plugin that started it, and #{name} is not one."}
 
-    content(answer, name)
+    {:done, {200, %{}, result(request["id"], content(answer, name))}}
   end
 
-  defp call(name, arguments, caller, tool_use) do
+  defp begin_call(request, name, arguments, caller, tool_use) do
     valid = validate(name, arguments)
 
-    answer =
-      cond do
-        match?({:error, _}, valid) ->
-          {:error, "invalid_request", elem(valid, 1)}
+    cond do
+      match?({:error, _}, valid) ->
+        {:done,
+         {200, %{},
+          result(request["id"], content({:error, "invalid_request", elem(valid, 1)}, name))}}
 
-        name == "delegate_task" and native_subagent?(caller, tool_use) ->
-          {:error, "capability_denied", @subagent_delegation}
+      name == "delegate_task" and native_subagent?(caller, tool_use) ->
+        {:done,
+         {200, %{},
+          result(
+            request["id"],
+            content({:error, "capability_denied", @subagent_delegation}, name)
+          )}}
 
-        Enum.any?(HalC2.Mcp.Tools.list(), &(&1["name"] == name)) ->
-          HalC2.Mcp.Tools.call(name, arguments, caller)
+      Enum.any?(HalC2.Mcp.Tools.list(), &(&1["name"] == name)) ->
+        case HalC2.Mcp.Tools.begin_call(name, arguments, caller) do
+          {:done, answer} ->
+            {:done, {200, %{}, result(request["id"], content(answer, name))}}
 
-        true ->
-          HalC2.Plugins.call_tool(name, arguments, caller.thread_id) ||
-            HalC2.Flows.call_tool(name, arguments) ||
-            HalC2.Mcp.Tools.call(name, arguments, caller)
-      end
+          {:receive, tags, timeout, tool_state} ->
+            {:receive, tags, timeout,
+             %{request: request, caller: caller, name: name, tool_state: tool_state}}
+        end
 
-    content(answer, name)
+      true ->
+        begin_external_call(request, name, arguments, caller)
+    end
+  end
+
+  defp begin_external_call(request, name, arguments, caller) do
+    case HalC2.Plugins.call_tool(name, arguments, caller.thread_id) do
+      nil ->
+        case HalC2.Flows.begin_call_tool(name, arguments) do
+          nil ->
+            answer = HalC2.Mcp.Tools.call(name, arguments, caller)
+            {:done, {200, %{}, result(request["id"], content(answer, name))}}
+
+          {:done, answer} ->
+            {:done, {200, %{}, result(request["id"], content(answer, name))}}
+
+          {:receive, tags, timeout, flow_state} ->
+            {:receive, tags, timeout,
+             %{request: request, caller: caller, name: name, flow_state: flow_state}}
+        end
+
+      answer ->
+        {:done, {200, %{}, result(request["id"], content(answer, name))}}
+    end
   end
 
   # Text that is not UTF-8 in an answer is repaired, never a failed request

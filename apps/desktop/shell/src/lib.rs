@@ -165,6 +165,8 @@ pub fn register(engine: &Engine) {
     // Qt.labs.lottieqt, for a user shell's LottieAnimation (the dashboard
     // example's cat); the bricks have none of their own.
     ljos_lottie::register(engine);
+    // Ljos.Charts, for native charts in pages and plugins.
+    ljos_charts::register(engine);
     device::register(engine);
     device_screen::register(engine);
     local_transcriber::register(engine);

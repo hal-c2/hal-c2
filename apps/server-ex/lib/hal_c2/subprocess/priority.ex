@@ -17,8 +17,10 @@ defmodule HalC2.Subprocess.Priority do
   does (its line on stderr, exit 125), since a failed `exec` would otherwise end
   the shell with `nice`'s or `sh`'s own report, which no caller recognises. A
   missing program, one that is not an executable file, and a script whose
-  interpreter is gone all fail this way; what `env` runs past a script's own
-  interpreter is its run to fail.
+  interpreter is gone all fail this way. Through `env`, as a command (`env -u`, how
+  adapters take an inherited variable away) or a script's `#!/usr/bin/env node`, the
+  check is of the program `env` runs: `env` failing to exec it would exit 127 with its
+  own report (hal-c2/hal-c2#2794).
 
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
@@ -63,44 +65,59 @@ defmodule HalC2.Subprocess.Priority do
     probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
 
     """
-    c=$1
-    case $c in
-      */*) p=$c ;;
-      *)
-        # Looked up on PATH the way execvp looks it up: `command -v` would
-        # name a builtin or a function instead, which no `exec` runs. An empty
-        # entry is the current directory, and an unset PATH the usual default.
-        p=$(path=${PATH-/bin:/usr/bin}; IFS=:
+    # The program `env` runs, past the options that set its environment (`env -u`, as
+    # adapters take an inherited variable away), else `env` itself: for an option
+    # this does not know, a PATH it sets (which would look the program up elsewhere),
+    # or none left to run.
+    through_env() {
+      case $1 in env|*/env) ;; *) printf '%s' "$1"; return ;; esac
+      e=$1; shift
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --) shift; break ;;
+          -u|--unset) [ $# -gt 1 ] || { printf '%s' "$e"; return; }; shift 2 ;;
+          -u?*|--unset=*|-i|--ignore-environment|-) shift ;;
+          -*|PATH=*) printf '%s' "$e"; return ;;
+          *=*) shift ;;
+          *) break ;;
+        esac
+      done
+      printf '%s' "${1-$e}"
+    }
+    # Where execvp finds `$1`, if anywhere: looked up on PATH the way it looks,
+    # since `command -v` would name a builtin or a function instead, which no
+    # `exec` runs. An empty entry is the current directory, and an unset PATH the
+    # usual default.
+    resolve() (
+      case $1 in
+        */*) printf '%s' "$1" ;;
+        *)
+          path=${PATH-/bin:/usr/bin}; IFS=:
           for d in $path; do
             if [ -z "$d" ]; then d=.; fi
-            if [ -f "$d/$c" ] && [ -x "$d/$c" ]; then printf '%s' "$d/$c"; break; fi
-          done)
-        ;;
-    esac
-    startable=1
-    case $p in
-      */*) [ -f "$p" ] && [ -x "$p" ] || startable=0 ;;
-      "") startable=0 ;;
-    esac
-    # A script names its interpreter after `#!`: when that is not there to run,
-    # the exec fails, not the run. The kernel looks a bare name up beside its
-    # caller, as `[ -x ]` does; what `env` runs past it is env's run to fail.
-    if [ "$startable" = 1 ]; then
-      case $p in
-        */*)
-          if IFS= read -r line < "$p" 2>/dev/null; then
-            case $line in
-              '#!'*)
-                line=${line#'#!'}
-                (set -f; set -- $line; [ $# -gt 0 ] && [ -f "$1" ] && [ -x "$1" ]) ||
-                  startable=0
-                ;;
-            esac
-          fi
+            if [ -f "$d/$1" ] && [ -x "$d/$1" ]; then printf '%s' "$d/$1"; break; fi
+          done
           ;;
       esac
-    fi
-    if [ "$startable" = 0 ]; then
+    )
+    # Whether `$1` can be exec'd: an executable file and, for a script, an
+    # interpreter after `#!` that is there to run (the kernel looks a bare name up
+    # beside its caller, as `[ -x ]` does) and, when that is `env`, the program it
+    # runs. `$2` bounds how many scripts deep that goes.
+    startable() (
+      n=$2
+      p=$(resolve "$1")
+      [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] || exit 1
+      line=
+      IFS= read -r line < "$p" 2>/dev/null
+      case $line in '#!'*) ;; *) exit 0 ;; esac
+      set -f; set -- ${line#'#!'}
+      [ $# -gt 0 ] && [ -f "$1" ] && [ -x "$1" ] || exit 1
+      r=$(through_env "$@")
+      [ "$r" = "$1" ] || [ "$n" -le 0 ] || startable "$r" $((n - 1))
+    )
+    c=$(through_env "$@")
+    if ! startable "$c" 4; then
       printf '%s\\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
       exit 125
     fi

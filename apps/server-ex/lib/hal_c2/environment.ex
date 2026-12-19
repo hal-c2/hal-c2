@@ -356,7 +356,8 @@ defmodule HalC2.Environment do
         |> with_custom_models()
         |> HalC2.ProviderCompatibility.put()
         |> HalC2.ProviderUsageLimits.put()
-        |> with_secrets(settings))
+        |> with_secrets(settings)
+        |> with_route())
     )
   end
 
@@ -374,6 +375,35 @@ defmodule HalC2.Environment do
   end
 
   defp with_secrets(entry, _settings), do: entry
+
+  # Non-sensitive metadata when an active plugin route redirects this instance
+  # (`HalC2.Plugins.ProviderRoutes`). Never exposes env or launchArgs.
+  defp with_route(%{"instanceId" => id} = entry) do
+    case HalC2.Plugins.ProviderRoutes.get(id) do
+      %{plugin_id: plugin_id, route: route} ->
+        meta =
+          %{"pluginId" => plugin_id}
+          |> then(
+            &if(is_binary(route["label"]) and route["label"] != "",
+              do: Map.put(&1, "label", route["label"]),
+              else: &1
+            )
+          )
+          |> then(
+            &if(is_binary(route["proxyBase"]) and route["proxyBase"] != "",
+              do: Map.put(&1, "proxyBase", route["proxyBase"]),
+              else: &1
+            )
+          )
+
+        Map.put(entry, "routedBy", meta)
+
+      nil ->
+        entry
+    end
+  end
+
+  defp with_route(entry), do: entry
 
   # The name and accent colour the user gave an instance in settings, which every
   # picker shows it by.
@@ -422,8 +452,9 @@ defmodule HalC2.Environment do
   # `{slug, name, capabilities}`) follow the provider's own models; one it already
   # lists is skipped. Codex's and Claude's are their instance's `config`, else the
   # driver's `providers` entry, as for an ACP agent. One without options of its own
-  # takes Codex's first model's, as Codex reads them for any model, or Muse's usual
-  # efforts, as Muse describes each model apart; Claude's has none.
+  # takes Codex's first model's, as Codex reads them for any model, Muse's usual
+  # efforts, as Muse describes each model apart, or Claude's manifest capabilities
+  # (by exact or prefix match, else only the CLI effort levels `launch/3` honors).
   defp with_custom_models(%{"instanceId" => id, "driver" => driver} = entry) do
     settings = HalC2.Settings.settings()
 
@@ -438,14 +469,19 @@ defmodule HalC2.Environment do
 
     fallback =
       case driver do
-        "codex" -> Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
-        "muse" -> HalC2.Muse.capabilities()
-        _ -> nil
+        "codex" ->
+          Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
+
+        "muse" ->
+          HalC2.Muse.capabilities()
+
+        _ ->
+          nil
       end
 
     added =
       for setting <- List.wrap(custom),
-          %{"slug" => slug} = model <- [custom_model(setting, fallback)],
+          %{"slug" => slug} = model <- [custom_model(setting, driver, fallback)],
           reduce: [] do
         added ->
           if Enum.any?(models ++ added, &(&1["slug"] == slug)), do: added, else: added ++ [model]
@@ -456,10 +492,10 @@ defmodule HalC2.Environment do
 
   defp with_custom_models(entry), do: entry
 
-  defp custom_model(slug, fallback) when is_binary(slug),
-    do: custom_model(%{"slug" => slug}, fallback)
+  defp custom_model(slug, driver, fallback) when is_binary(slug),
+    do: custom_model(%{"slug" => slug}, driver, fallback)
 
-  defp custom_model(%{"slug" => slug} = setting, fallback) when is_binary(slug) do
+  defp custom_model(%{"slug" => slug} = setting, driver, fallback) when is_binary(slug) do
     case String.trim(slug) do
       "" ->
         nil
@@ -467,16 +503,22 @@ defmodule HalC2.Environment do
       slug ->
         name = if is_binary(setting["name"]), do: String.trim(setting["name"]), else: ""
 
+        manifest_caps =
+          if driver == "claudeAgent",
+            do: HalC2.Claude.Provider.custom_model_capabilities(slug),
+            else: nil
+
         %{
           "slug" => slug,
           "name" => if(name == "", do: slug, else: name),
           "isCustom" => true,
-          "capabilities" => setting["capabilities"] || fallback || %{"optionDescriptors" => []}
+          "capabilities" =>
+            setting["capabilities"] || manifest_caps || fallback || %{"optionDescriptors" => []}
         }
     end
   end
 
-  defp custom_model(_, _), do: nil
+  defp custom_model(_, _, _), do: nil
 
   @spec id() :: String.t()
   def id do
