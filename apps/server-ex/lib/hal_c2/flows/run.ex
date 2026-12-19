@@ -48,7 +48,8 @@ defmodule HalC2.Flows.Run do
   checkpoint names them with the trigger output each carries. A parked run holds them
   in its process and has them back as it wakes; one resumed after a restart reads them
   again from where they came from (`c:HalC2.Flows.NodeType.reread/2`), and where its
-  trigger cannot, a node that reads one fails saying the flow does not keep them.
+  trigger cannot, a node that reads one fails saying the flow does not keep them, as
+  does a tool answer that answered with one, rather than answer its caller empty.
   """
 
   alias HalC2.Flows
@@ -186,7 +187,8 @@ defmodule HalC2.Flows.Run do
       %{"trigger" => %{"nodeId" => fired}} = run ->
         {graph, walk, outputs} = restore(flow_id, run_id, held)
         walk = %{walk | pending: pending}
-        walked = hold_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
+        walked = answer_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
+        walked = hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -276,6 +278,22 @@ defmodule HalC2.Flows.Run do
   end
 
   defp reread(_graph, _trigger), do: %{}
+
+  # The tool answer a resumed run answers with, which `refill/5` could not get back
+  # when it was a trigger value the run did not keep: its tool answer fails, as a node
+  # that reads a value lost so does (`step/6`), so the caller is not answered empty.
+  # The one that answered is the last of them to complete, as `put_answer/4` keeps.
+  defp answer_again(flow_id, run_id, graph, acc) do
+    answered =
+      if MapSet.member?(acc.lost, :answer) do
+        graph.nodes
+        |> Map.values()
+        |> Enum.filter(&(&1["type"] == "tool.answer" and acc.status[&1["id"]] == "completed"))
+        |> Enum.max_by(&acc.rank[&1["id"]], fn -> nil end)
+      end
+
+    if answered, do: fail(flow_id, run_id, answered, @not_kept, acc), else: acc
+  end
 
   # What the run's nodes did before it stopped, as a walk. The outputs of a lock that
   # completed and then failed or was skipped as a resumed run took its keys again stay

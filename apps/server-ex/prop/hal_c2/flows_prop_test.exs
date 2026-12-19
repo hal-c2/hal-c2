@@ -57,7 +57,8 @@ defmodule HalC2.FlowsPropTest do
   has the trigger's value in its run's outputs, checkpoint or receipt. Its run goes on
   with the value whole while its process holds it; once a restart, crash or kill took
   the process, it ends failed at the proposal, saying the flow does not keep its
-  trigger's values, and what did not need the value runs either way. A flow that keeps
+  trigger's values, as does the tool answer that answered with the value before the
+  run waited, and what did not need the value runs either way. A flow that keeps
   them waits on as the fifth does.
 
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
@@ -1395,16 +1396,16 @@ defmodule HalC2.FlowsPropTest do
     run = receipt(flow.id, run_id)
     proposal = run["nodes"][flow.proposal]
 
+    answer = run["nodes"][flow.answer]
+
     {status, expected, node_ok?} =
       case state do
         {:decided, choice} ->
           {"completed", [{choice, @secret}, {"below", "Fix 12"}],
-           proposal["status"] == "completed"}
+           proposal["status"] == "completed" and answer["status"] == "completed"}
 
         :lost ->
-          {"failed", [{"below", "Fix 12"}],
-           proposal["status"] == "failed" and
-             proposal["error"] =~ "does not keep its trigger's values"}
+          {"failed", [{"below", "Fix 12"}], not_kept?(proposal) and not_kept?(answer)}
       end
 
     ran = ran()
@@ -1413,17 +1414,25 @@ defmodule HalC2.FlowsPropTest do
       broke ++
         if(ran == expected, do: [], else: [{:ran, ran}]) ++
         if(run["status"] == status, do: [], else: [{:run, run["status"]}]) ++
-        if(node_ok?, do: [], else: [{:proposal, Map.take(proposal, ~w(status error))}])
+        if(node_ok?,
+          do: [],
+          else: [
+            {:nodes, Map.take(proposal, ~w(status error)), Map.take(answer, ~w(status error))}
+          ]
+        )
 
     (broke == [])
     |> when_fail(IO.inspect(%{keep: keep, broke: broke}, limit: :infinity))
     |> aggregate([{:keep, keep} | Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1))])
   end
 
+  defp not_kept?(entry),
+    do: entry["status"] == "failed" and entry["error"] =~ "does not keep its trigger's values"
+
   # A flow that is on, keeping its trigger's values or not: a manual trigger feeds a
-  # lock, which passes the value on to a proposal whose "approved" and "rejected"
-  # outputs each feed a probe, and a template that feeds a probe "below", which waits
-  # its turn after the proposal.
+  # tool answer, which answers with it before the run waits; a lock, which passes the
+  # value on to a proposal whose "approved" and "rejected" outputs each feed a probe;
+  # and a template that feeds a probe "below", which waits its turn after the proposal.
   defp keep_run(keep) do
     {:ok, %{"id" => flow_id}} = Flows.create("Keep")
     Process.put({__MODULE__, :flow}, flow_id)
@@ -1451,6 +1460,7 @@ defmodule HalC2.FlowsPropTest do
     end
 
     trigger = add.("trigger.manual", %{}, 0)
+    answer = add.("tool.answer", %{}, 1)
     lock = add.("lock", %{"key" => "prop-keep-{{n}}"}, 1)
     template = add.("text.template", %{"template" => "Fix {{n}}"}, 2)
     proposal = add.("proposal", %{"text" => "Close issue 12"}, 3)
@@ -1460,6 +1470,7 @@ defmodule HalC2.FlowsPropTest do
         probe = add.("prop.probe", %{"branch" => branch}, 4),
         do: wire.(proposal, branch, probe, "value")
 
+    wire.(trigger, "event", answer, "value")
     wire.(trigger, "event", lock, "value")
     wire.(lock, "value", proposal, "value")
     wire.(trigger, "event", template, "variables")
@@ -1467,7 +1478,7 @@ defmodule HalC2.FlowsPropTest do
 
     {:ok, _} = Flows.set_enabled(flow_id, true)
     {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @secret})
-    flow = %{id: flow_id, proposal: proposal}
+    flow = %{id: flow_id, proposal: proposal, answer: answer}
     {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
   end
 

@@ -438,6 +438,56 @@ defmodule HalC2.Flows.ProposalTest do
     end
   end
 
+  # A tool answer that answered with the trigger's value, before its run waited, has
+  # nothing to answer with once a restart took the value it did not keep: it fails as
+  # any node that reads a lost value does, rather than the run answering empty. Its
+  # proposal read only kept values, so the run would complete but for it.
+  test "a run taken up after a restart fails a tool answer whose value it did not keep" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Secret answer")
+    {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+
+    # Placed top to bottom, so the tool answer runs before the proposal waits.
+    add = fn type, config, y ->
+      {:ok, node} =
+        Flows.add_node(%{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => 0, "y" => y},
+          "config" => config
+        })
+
+      node["id"]
+    end
+
+    trigger = add.("trigger.manual", %{}, 0)
+    answer = add.("tool.answer", %{}, 1)
+    template = add.("text.template", %{"template" => "Fix it"}, 2)
+    proposal = add.("proposal", %{"text" => "Fix it?"}, 3)
+    probe = add.("test.probe", %{}, 4)
+    wire(flow_id, trigger, "event", answer, "value")
+    wire(flow_id, trigger, "event", template, "variables")
+    wire(flow_id, template, "text", proposal, "value")
+    wire(flow_id, proposal, "approved", probe, "value")
+
+    event = %{"body" => "our launch date is secret"}
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => event})
+    await(flow_id, run_id, &Run.proposal_waits?/1)
+    checkpoint = State.checkpoint(flow_id, run_id)
+    assert checkpoint["answer"] == nil
+    refute JSON.encode!(checkpoint) =~ "launch date"
+
+    :ok = stop_supervised(Flows.Supervisor)
+    assert {:ok, _} = Run.decide(flow_id, run_id, proposal, "approved")
+    start_supervised!(Flows.Supervisor)
+
+    run = ended(flow_id, run_id)
+    assert run["status"] == "failed"
+    assert run["nodes"][answer]["status"] == "failed"
+    assert run["nodes"][answer]["error"] =~ "does not keep its trigger's values"
+    assert run["nodes"][proposal]["status"] == "completed"
+    assert_receive {:probed, "Fix it"}, @wait
+  end
+
   # Regression guard: with no Live (an off flow's, gone while its run waited), a cancel
   # answered ok and changed nothing, so the next boot or decision took the run up again.
   test "a run waiting on a proposal, cancelled while its flow has no Live, stays cancelled" do
