@@ -829,7 +829,14 @@ defmodule HalC2Plugins.CodeReview do
 
     state =
       if settings["host"] != old["host"] do
-        reviews = Map.reject(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
+        {dropped, reviews} =
+          Map.split_with(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
+
+        # One the limits held back may still keep the checkout its last run made for
+        # its agent: it goes with the review, as a discard's does.
+        for {_key, %{"checkout" => checkout} = review} <- dropped,
+            is_binary(checkout),
+            do: spawn_link(fn -> retire(review) end)
 
         %{forget(state, reviews) | looked: System.monotonic_time(), poll_until: nil}
         |> look_again()
