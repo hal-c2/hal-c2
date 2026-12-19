@@ -408,4 +408,60 @@ defmodule HalC2.Orchestration.TurnWriterTest do
              )
     end
   end
+
+  describe "a run nothing drives" do
+    setup %{tmp_dir: dir} do
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+      :ok
+    end
+
+    defp item(id),
+      do: StreamState.get(HalC2.Streams.state("t1"), "turn-item")[id]
+
+    # hal-c2#2935: a run nothing drives any more (`TurnWatch`) ended its open retry entry
+    # but kept its "Provider retry" title, as if the turn were still retrying.
+    for {status, title} <- [
+          {"failed", "Provider error"},
+          {"interrupted", "Provider retry stopped"}
+        ] do
+      test "an abandoned run's open retry entry is retitled as it ended (#{status})" do
+        retry = %{"attempt" => 2, "maxAttempts" => 5, "retryDelayMs" => 4_000}
+        run = "run-#{unquote(status)}"
+
+        {:ok, _} =
+          HalC2.Streams.commit("t1", :thread, [
+            {"run", run,
+             %{
+               "s" => %{
+                 "id" => run,
+                 "threadId" => "t1",
+                 "status" => "running",
+                 "ordinal" => 1,
+                 "providerInstanceId" => "codex",
+                 "rootNodeId" => "node-root"
+               }
+             }},
+            {"node", "n4", %{"s" => %{"id" => "n4", "runId" => run, "status" => "running"}}},
+            {"turn-item", "i4",
+             %{
+               "s" => %{
+                 "id" => "i4",
+                 "runId" => run,
+                 "nodeId" => "n4",
+                 "type" => "error",
+                 "ordinal" => 0,
+                 "status" => "running",
+                 "title" => "Provider retry",
+                 "retry" => retry
+               }
+             }}
+          ])
+
+        assert :ok = TurnWriter.abandon("t1", run, unquote(status), "The runtime went")
+        assert %{"status" => unquote(status), "title" => unquote(title)} = item("i4")
+        assert item("i4")["retry"] == retry
+      end
+    end
+  end
 end
