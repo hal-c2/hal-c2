@@ -418,6 +418,8 @@ defmodule HalC2.GitActions do
   # Stages the chosen files (or everything) and writes the message; nil when
   # nothing is staged.
   defp suggestion(cwd, branch, input, include_branch) do
+    refuse_conflict_markers!(cwd, input["filePaths"])
+
     case input["filePaths"] do
       [_ | _] = paths ->
         # A reset that fails (another git holds the index lock) stops the commit:
@@ -469,6 +471,86 @@ defmodule HalC2.GitActions do
       end
     end
   end
+
+  # Staging marks an unmerged path resolved, so a file still holding a conflict would
+  # be committed as it is and git's own refusal never fires. Checked before the
+  # staging (and before the reset of a picked-files commit, which would drop the
+  # unmerged state), for the paths being committed.
+  defp refuse_conflict_markers!(cwd, paths) do
+    pathspec =
+      case paths do
+        [_ | _] ->
+          ["--literal-pathspecs", "diff", "--name-only", "-z", "--diff-filter=U", "--"] ++ paths
+
+        _ ->
+          ~w(diff --name-only -z --diff-filter=U)
+      end
+
+    with {:ok, out} when out != "" <- Git.ok(cwd, pathspec),
+         {:ok, top} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+      top = String.trim(top)
+
+      unresolved =
+        out
+        |> String.split(<<0>>, trim: true)
+        |> Enum.uniq()
+        |> Enum.filter(&unresolved?(Path.join(top, &1)))
+
+      if unresolved != [],
+        do:
+          fail!(
+            "Cannot commit: #{Enum.join(unresolved, ", ")} still #{if match?([_], unresolved), do: "has", else: "have"} unresolved conflict markers. Resolve the conflicts first."
+          )
+    end
+  end
+
+  # The path is one git lists as unmerged in the repository the user is committing.
+  # Read in chunks so a large file costs one chunk of memory, not its size, while
+  # every line of it is still looked at.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unresolved?(path) do
+    path |> File.stream!(64 * 1024) |> conflict_markers?()
+  rescue
+    # Deleted on one side and not restored: nothing to read.
+    File.Error -> false
+  end
+
+  @doc """
+  Whether `text` (a binary, or an enumerable of chunks of one) holds a conflict
+  block git left: an opening `<<<<<<<` line and a closing `>>>>>>>` line after it.
+  A lone `=======` line, as under a Markdown heading, is not one. Stops at the
+  closing line, and keeps no more than a line's first bytes between chunks.
+  """
+  def conflict_markers?(text) when is_binary(text), do: conflict_markers?([text])
+
+  def conflict_markers?(chunks) do
+    chunks
+    |> Stream.concat([:eof])
+    |> Enum.reduce_while({"", :opening}, fn
+      :eof, {rest, want} -> {:halt, want == :closing and marker_line(rest) == :closing}
+      chunk, {rest, want} -> scan_lines(:binary.split(rest <> chunk, "\n", [:global]), want)
+    end)
+  end
+
+  # The last piece has no newline yet; it carries over to the next chunk.
+  defp scan_lines([rest], want),
+    do: {:cont, {binary_part(rest, 0, min(byte_size(rest), 9)), want}}
+
+  defp scan_lines([line | lines], want) do
+    case {want, marker_line(line)} do
+      {:opening, :opening} -> scan_lines(lines, :closing)
+      {:closing, :closing} -> {:halt, true}
+      _ -> scan_lines(lines, want)
+    end
+  end
+
+  # Seven marker characters, then a space, the line's end, or a CR ending it. The
+  # first nine bytes decide, which is all a carried-over line keeps.
+  defp marker_line(<<"<<<<<<<", tail::binary>>), do: if(marker_tail?(tail), do: :opening)
+  defp marker_line(<<">>>>>>>", tail::binary>>), do: if(marker_tail?(tail), do: :closing)
+  defp marker_line(_), do: nil
+
+  defp marker_tail?(tail), do: tail in ["", "\r"] or match?(<<" ", _::binary>>, tail)
 
   defp custom_message(nil), do: nil
 

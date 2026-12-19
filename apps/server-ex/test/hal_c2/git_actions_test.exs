@@ -1111,6 +1111,90 @@ defmodule HalC2.GitActionsTest do
     assert GitActions.feature_branch_name("...") == "feature/update"
   end
 
+  describe "conflict_markers?/1" do
+    test "an opening and a closing marker line are a conflict" do
+      assert GitActions.conflict_markers?(
+               "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n"
+             )
+
+      assert GitActions.conflict_markers?("<<<<<<< HEAD\r\nours\r\n>>>>>>> other\r\n")
+    end
+
+    test "a lone separator line, as under a Markdown heading, is not" do
+      refute GitActions.conflict_markers?("Title\n=======\n\nText\n")
+    end
+
+    test "an opening line without a closing one, or markers inside a line, are not" do
+      refute GitActions.conflict_markers?("<<<<<<< HEAD\nours\n")
+      refute GitActions.conflict_markers?("x <<<<<<< y\nx >>>>>>> y\n")
+      refute GitActions.conflict_markers?(">>>>>>> other\n<<<<<<< HEAD\n")
+    end
+
+    test "a marker line split across chunks is still seen, a long line still is not one" do
+      assert GitActions.conflict_markers?(["x\n<<<", "<<<< HEAD\nours\n>>>>>>", ">"])
+      assert GitActions.conflict_markers?(["<<<<<<<", "\r\n>>>>>>> o", "ther\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<\r", "x\n>>>>>>> other\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<", String.duplicate("x", 100), "\n>>>>>>>"])
+    end
+  end
+
+  # Only unmerged paths are checked: markers in a file git does not list as
+  # conflicted are the user's text.
+  test "markers in a file outside a merge are committed", %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "<<<<<<< ours\nx\n>>>>>>> theirs\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Quote markers"})
+  end
+
+  test "a picked unmerged file with markers is refused before the index is touched", %{
+    repo: repo
+  } do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+
+    {{:error, message}, events} =
+      run(%{
+        "cwd" => repo,
+        "action" => "commit",
+        "commitMessage" => "Merge",
+        "filePaths" => ["a.txt"]
+      })
+
+    assert message =~ "a.txt"
+    assert message =~ "conflict markers"
+    assert %{"kind" => "action_failed"} = List.last(events)
+    # Still unmerged: neither the reset nor the staging ran.
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
+  end
+
+  # The file is read in 64 KiB chunks: a marker past the first one still counts.
+  test "an unmerged file with markers past its first 64 KiB is refused", %{repo: repo} do
+    padding = String.duplicate("line of text\n", 10_000)
+    File.write!(Path.join(repo, "a.txt"), padding <> "base\n")
+    git!(repo, ~w(commit -q -am base))
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), padding <> "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), padding <> "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+    assert File.read!(Path.join(repo, "a.txt")) |> :binary.match("<<<<<<<") |> elem(0) > 64 * 1024
+
+    {{:error, message}, _events} =
+      run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge"})
+
+    assert message =~ "a.txt"
+    assert message =~ "conflict markers"
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
+  end
+
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     out
