@@ -703,7 +703,7 @@ Feature: Usage and limits
 
     # Upstream #17055: a Codex that needs signing in lost its "codex login" guidance and said
     # only that limits could not be read.
-    @mc @shared @backlog
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: Limits of a Codex that needs signing in say how to sign in
       Given Codex is not signed in
       When the user views limits
