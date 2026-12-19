@@ -9,6 +9,9 @@ defmodule HalC2.RotatedSessionsPropTest do
   - a session mid-turn goes on in the same runtime, and stops once that turn ends, so
     the thread's next turn starts afresh; a second change while the turn still runs
     stops it once, not twice;
+  - a message queued behind that turn starts in a new runtime when the turn ends, not
+    in the old one (`Orchestration.start_next/1`), and one queued behind a turn whose
+    secrets did not change goes on in the same runtime;
   - a session mid-turn that stops for another reason first (its runtime crashes) needs
     nothing more: the thread's next session is not stopped at the end of its turn;
   - the idle release (`Orchestration.release_session/2`) stops an idle session and
@@ -16,11 +19,13 @@ defmodule HalC2.RotatedSessionsPropTest do
   - a change on the other instance touches neither the thread nor its mark.
 
   Turns run on the fake Codex app-server in `test/support/fake_codex.py`, through the
-  bundled Codex plugin. Every message says "wait", so its turn runs until it is
-  interrupted. After each command the test waits on the threads' streams (and, for a
+  bundled Codex plugin. Every message waits for a gate file of its own, so its turn runs
+  until the test opens that gate (the turn completes) or interrupts it; a thread holds
+  at most one queued message, and is interrupted only with none, since a stop holds the
+  queue for the user. After each command the test waits on the threads' streams (and, for a
   session it stops, the runtime's exit), then compares each thread with the model: its
   runtime alive or not, the same runtime as before or a new one, a turn running or not,
-  and a mark held for it or not.
+  a mark held for it or not, and a message queued or not.
   """
 
   use ExUnit.Case, async: false
@@ -69,6 +74,9 @@ defmodule HalC2.RotatedSessionsPropTest do
     work = Path.join(home, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+    gate = Path.join(home, "codex-gate")
+    File.mkdir_p!(gate)
+    HalC2.Prop.put_system_env("FAKE_CODEX_GATE", gate)
     Process.put(:work, work)
     Process.put(:runtimes, %{})
     Process.put(:sent, 0)
@@ -117,17 +125,18 @@ defmodule HalC2.RotatedSessionsPropTest do
   #
   # Per thread: `session`, the generation of its runtime (nil while none runs; a new
   # runtime is the next generation), `busy`, a turn running, and `marked`, its session
-  # is to stop once that turn ends.
+  # is to stop once that turn ends, and `queued`, a message waits for that turn's end.
 
   def initial_state,
     do:
       Map.new(@threads, fn {tid, _} ->
-        {tid, %{session: nil, gen: 0, busy: false, marked: false}}
+        {tid, %{session: nil, gen: 0, busy: false, marked: false, queued: false}}
       end)
 
   def command(state) do
     tid = oneof(Map.keys(@threads))
     busy = for {t, %{busy: true}} <- state, do: t
+    unqueued = for {t, %{busy: true, queued: false}} <- state, do: t
 
     frequency(
       [
@@ -139,8 +148,15 @@ defmodule HalC2.RotatedSessionsPropTest do
         if(busy == [],
           do: [],
           else: [
-            {3, {:call, __MODULE__, :finish, [oneof(busy)]}},
-            {1, {:call, __MODULE__, :crash, [oneof(busy)]}}
+            {3, {:call, __MODULE__, :finish, [oneof(busy)]}}
+          ]
+        ) ++
+        if(unqueued == [],
+          do: [],
+          else: [
+            {2, {:call, __MODULE__, :queue, [oneof(unqueued)]}},
+            {2, {:call, __MODULE__, :stop, [oneof(unqueued)]}},
+            {1, {:call, __MODULE__, :crash, [oneof(unqueued)]}}
           ]
         )
     )
@@ -148,7 +164,15 @@ defmodule HalC2.RotatedSessionsPropTest do
 
   def precondition(state, {:call, _, :send, [tid]}), do: not state[tid].busy
   def precondition(state, {:call, _, :finish, [tid]}), do: state[tid].busy
-  def precondition(state, {:call, _, :crash, [tid]}), do: state[tid].busy
+
+  def precondition(state, {:call, _, :queue, [tid]}),
+    do: state[tid].busy and not state[tid].queued
+
+  def precondition(state, {:call, _, :stop, [tid]}), do: state[tid].busy and not state[tid].queued
+
+  def precondition(state, {:call, _, :crash, [tid]}),
+    do: state[tid].busy and not state[tid].queued
+
   def precondition(_state, _call), do: true
 
   # A message on an idle thread starts its turn, in its session or a new one.
@@ -159,13 +183,29 @@ defmodule HalC2.RotatedSessionsPropTest do
     end)
   end
 
-  # A turn that ends stops a marked session.
+  def next_state(state, _result, {:call, _, :queue, [tid]}),
+    do: Map.update!(state, tid, &%{&1 | queued: true})
+
+  # A turn that ends stops a marked session; the queued message, if any, then starts
+  # its turn, in a new session when the old one stopped.
   def next_state(state, _result, {:call, _, :finish, [tid]}) do
     Map.update!(state, tid, fn
-      %{marked: true} = t -> %{t | session: nil, busy: false, marked: false}
-      t -> %{t | busy: false}
+      %{marked: true, queued: true, gen: gen} = t ->
+        %{t | session: gen + 1, gen: gen + 1, marked: false, queued: false}
+
+      %{marked: true} = t ->
+        %{t | session: nil, busy: false, marked: false}
+
+      %{queued: true} = t ->
+        %{t | queued: false}
+
+      t ->
+        %{t | busy: false}
     end)
   end
+
+  def next_state(state, result, {:call, mod, :stop, [tid]}),
+    do: next_state(state, result, {:call, mod, :finish, [tid]})
 
   def next_state(state, _result, {:call, _, :crash, [tid]}),
     do: Map.update!(state, tid, &%{&1 | session: nil, busy: false, marked: false})
@@ -205,7 +245,7 @@ defmodule HalC2.RotatedSessionsPropTest do
   def postcondition(state, call, threads), do: matches?(next_state(state, nil, call), threads)
 
   defp matches?(model, threads) do
-    Enum.all?(model, fn {tid, t} -> threads[tid] == {t.session, t.busy, t.marked} end)
+    Enum.all?(model, fn {tid, t} -> threads[tid] == {t.session, t.busy, t.marked, t.queued} end)
   end
 
   # --- commands -------------------------------------------------------------------
@@ -213,13 +253,14 @@ defmodule HalC2.RotatedSessionsPropTest do
   def send(tid) do
     n = Process.get(:sent) + 1
     Process.put(:sent, n)
+    Process.put({:turn, tid}, "m#{n}")
 
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
         "threadId" => tid,
         "messageId" => "m#{n}",
-        "text" => "wait m#{n}",
+        "text" => "answer from gate file g-m#{n}",
         "attachments" => [],
         "modelSelection" => %{"instanceId" => @threads[tid], "model" => "gpt-5.4"},
         "dispatchMode" => %{"type" => "start_immediately"}
@@ -229,9 +270,55 @@ defmodule HalC2.RotatedSessionsPropTest do
     observe()
   end
 
-  # The user stops the turn; a marked session then stops too, which its runtime's exit
-  # and its stopped session record show.
+  # A message sent while the thread's turn runs waits behind it, as the composer's
+  # queue sends it.
+  def queue(tid) do
+    n = Process.get(:sent) + 1
+    Process.put(:sent, n)
+    Process.put({:queued, tid}, "m#{n}")
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => tid,
+        "messageId" => "m#{n}",
+        "text" => "answer from gate file g-m#{n}",
+        "attachments" => [],
+        "modelSelection" => %{"instanceId" => @threads[tid], "model" => "gpt-5.4"},
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    await(tid, &(run_of(&1, "m#{n}")["status"] == "queued"))
+    observe()
+  end
+
+  # The provider completes the turn; a marked session then stops too, which its
+  # runtime's exit and its stopped session record show. A queued message then starts
+  # its turn; the marked runtime has exited by then, so that turn runs in a new one.
   def finish(tid) do
+    stopping = stopping(tid)
+
+    File.write!(
+      Path.join(System.get_env("FAKE_CODEX_GATE"), "g-" <> Process.get({:turn, tid})),
+      ""
+    )
+
+    case Process.delete({:queued, tid}) do
+      nil ->
+        await(tid, &(not active?(&1)))
+        if stopping, do: await_stop(tid, stopping)
+
+      queued ->
+        Process.put({:turn, tid}, queued)
+        await(tid, &(run_of(&1, queued)["status"] == "running"))
+        if stopping, do: await_down(tid, stopping)
+    end
+
+    observe()
+  end
+
+  # The user stops the turn, with nothing queued behind it; a marked session then stops.
+  def stop(tid) do
     stopping = stopping(tid)
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
     await(tid, &(not active?(&1)))
@@ -264,12 +351,13 @@ defmodule HalC2.RotatedSessionsPropTest do
 
   # --- the real side ----------------------------------------------------------------
 
-  # Each thread as `{session, busy, marked}`: the generation of its live runtime (a pid
-  # seen before keeps its generation, a new one takes the next), a turn running, and a
-  # mark whose runtimes are still alive.
+  # Each thread as `{session, busy, marked, queued}`: the generation of its live runtime
+  # (a pid seen before keeps its generation, a new one takes the next), a turn running,
+  # a mark whose runtimes are still alive, and a message queued.
   defp observe do
     Map.new(@threads, fn {tid, _} ->
-      {tid, {generation(tid), active?(current(tid)), marked?(tid)}}
+      state = current(tid)
+      {tid, {generation(tid), active?(state), marked?(tid), queued?(state)}}
     end)
   end
 
@@ -313,6 +401,10 @@ defmodule HalC2.RotatedSessionsPropTest do
       Enum.all?(StreamState.list(state, "provider-session"), &(&1["status"] == "stopped"))
     end)
 
+    await_down(tid, pid)
+  end
+
+  defp await_down(tid, pid) do
     gone = Process.monitor(pid)
 
     receive do
@@ -325,6 +417,12 @@ defmodule HalC2.RotatedSessionsPropTest do
   defp current(tid), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(tid))
 
   defp active?(state), do: Enum.any?(StreamState.list(state, "run"), &(&1["status"] in @active))
+
+  defp queued?(state), do: Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "queued"))
+
+  # The run of the message `message_id`, or an empty map.
+  defp run_of(state, message_id),
+    do: Enum.find(StreamState.list(state, "run"), %{}, &(&1["userMessageId"] == message_id))
 
   defp running?(state),
     do: Enum.any?(StreamState.list(state, "run"), &(&1["status"] == "running"))

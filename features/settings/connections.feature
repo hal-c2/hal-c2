@@ -1520,6 +1520,14 @@ Feature: Connections settings
       And once that turn ends, its session stops so the thread's next turn starts with the new value
 
     @mc
+    Scenario: A message queued mid-turn starts the provider with a rotated secret
+      Given the reference behind "ANTHROPIC_API_KEY" now holds a new value
+      And the Claude thread is in the middle of a turn with another message queued behind it
+      When the user refreshes the Claude provider in Settings
+      Then the thread's turn goes on in the session it started in
+      And once that turn completes, the queued message starts Claude again with the new value
+
+    @mc
     Scenario: A secret read that fails keeps the value that worked
       Given the Claude instance runs with a value read from 1Password
       When the user refreshes the provider and 1Password cannot be read
