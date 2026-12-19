@@ -393,7 +393,7 @@ defmodule HalC2.Settings do
             Enum.sort(settings["providerInstances"] || %{}),
           %{"name" => name} when is_binary(name) <- variables,
           String.trim(name) != "",
-          not (name =~ ~r/^[a-zA-Z_][a-zA-Z0-9_]*$/) or String.length(name) > 128,
+          not (name =~ ~r/\A[a-zA-Z_][a-zA-Z0-9_]*\z/) or String.length(name) > 128,
           do: {id, name}
 
     case invalid do
