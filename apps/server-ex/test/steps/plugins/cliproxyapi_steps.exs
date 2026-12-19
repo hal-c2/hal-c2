@@ -227,6 +227,23 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  step "sandboxed reviews go through the plugin's proxy", context do
+    assert %{base: _, key: _} = HalC2.Plugins.ProviderRoutes.proxy(@id)
+    context
+  end
+
+  step "sandboxed reviews have no proxy of the plugin's", context do
+    assert HalC2.Plugins.ProviderRoutes.proxy(@id) == nil
+    context
+  end
+
+  # The routes service loses its table with it; the plugin it served runs on.
+  step "the MC's provider routes restart", context do
+    ExUnit.Callbacks.stop_supervised!(HalC2.Plugins.ProviderRoutes)
+    Mc.ensure(HalC2.Plugins.ProviderRoutes)
+    context
+  end
+
   step "the fake CLIProxyAPI stops answering", context do
     GenServer.stop(context.fake.server)
     context

@@ -253,7 +253,8 @@ defmodule HalC2.ReviewSandboxPropTest do
 
       spent ->
         if total(spent) > t.tokens do
-          ended_after == (t.ended || "tokens") and ReviewSandbox.binding(tid(thread)) == nil
+          ended_after == (t.ended || "tokens") and ReviewSandbox.binding(tid(thread)) == nil and
+            token_revoked?(thread)
         else
           ended_after == t.ended and ReviewSandbox.binding(tid(thread)) != nil
         end
@@ -266,7 +267,7 @@ defmodule HalC2.ReviewSandboxPropTest do
     if t.owner != nil and t.owner != owner do
       match?({:error, _}, res)
     else
-      res == :ok and ReviewSandbox.binding(tid(thread)) == nil
+      res == :ok and ReviewSandbox.binding(tid(thread)) == nil and token_revoked?(thread)
     end
   end
 
@@ -335,9 +336,36 @@ defmodule HalC2.ReviewSandboxPropTest do
 
   # -- Per-case setup / teardown -------------------------------------------------
 
+  # The services start under the case's own supervisor, and `end_case/0` stops them and
+  # puts every setting back however far this got.
   defp begin_case do
     tmp = HalC2.Prop.scratch_home("review-sandbox")
-    HalC2.Prop.start_services([HalC2.Settings])
+    run_id = "prop-rs-#{System.unique_integer([:positive])}"
+    checkout = Path.join(tmp, "checkout")
+    clone = Path.join(tmp, "clone.git")
+
+    Process.put(:review_sandbox_prop_ctx, %{
+      run_id: run_id,
+      tmp: tmp,
+      checkout: checkout,
+      clone: clone,
+      tokens: %{}
+    })
+
+    File.mkdir_p!(checkout)
+    File.mkdir_p!(clone)
+
+    HalC2.Prop.put_env(:review_sandbox_proxy, %{
+      base: "http://127.0.0.1:8317",
+      key: "prop-test-key"
+    })
+
+    # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+    # runs them, and the namespace probe runs `true`.
+    HalC2.Prop.put_env(:os_type, {:unix, :linux})
+    HalC2.Prop.put_env(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+
+    HalC2.Prop.start_services([HalC2.Settings, Proxy, ReviewSandbox])
 
     # "gemini" is a configured `acpRegistry` instance, as a registry agent is in settings.
     {_, version} = HalC2.Settings.get()
@@ -355,64 +383,24 @@ defmodule HalC2.ReviewSandboxPropTest do
         },
         version
       )
-
-    if Process.whereis(Proxy) == nil, do: {:ok, _} = Proxy.start_link()
-    if Process.whereis(ReviewSandbox) == nil, do: {:ok, _} = ReviewSandbox.start_link()
-
-    run_id = "prop-rs-#{System.unique_integer([:positive])}"
-    checkout = Path.join(tmp, "checkout")
-    clone = Path.join(tmp, "clone.git")
-    File.mkdir_p!(checkout)
-    File.mkdir_p!(clone)
-
-    prev_proxy = Application.get_env(:hal_c2, :review_sandbox_proxy)
-    prev_paths = Application.get_env(:hal_c2, :bwrap_paths)
-    prev_os = Application.get_env(:hal_c2, :os_type)
-
-    Application.put_env(:hal_c2, :review_sandbox_proxy, %{
-      base: "http://127.0.0.1:8317",
-      key: "prop-test-key"
-    })
-
-    # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
-    # runs them, and the namespace probe runs `true`.
-    Application.put_env(:hal_c2, :os_type, {:unix, :linux})
-    Application.put_env(:hal_c2, :bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
-
-    Process.put(:review_sandbox_prop_ctx, %{
-      run_id: run_id,
-      tmp: tmp,
-      checkout: checkout,
-      clone: clone,
-      tokens: %{},
-      prev_proxy: prev_proxy,
-      prev_paths: prev_paths,
-      prev_os: prev_os
-    })
   end
 
   defp end_case do
-    case Process.delete(:review_sandbox_prop_ctx) do
-      nil ->
-        :ok
+    ctx = Process.delete(:review_sandbox_prop_ctx)
 
-      ctx ->
+    try do
+      if ctx && Process.whereis(ReviewSandbox) do
         for thread <- @threads do
           tid = "#{ctx.run_id}-#{thread}"
           _ = ReviewSandbox.close(tid, nil, nil)
           _ = Proxy.close_thread(tid)
         end
-
-        restore_env(:review_sandbox_proxy, ctx.prev_proxy)
-        restore_env(:bwrap_paths, ctx.prev_paths)
-        restore_env(:os_type, ctx.prev_os)
-        HalC2.Prop.stop_services()
-        File.rm_rf(ctx.tmp)
+      end
+    after
+      HalC2.Prop.stop_services()
+      if ctx, do: File.rm_rf(ctx.tmp)
     end
   end
-
-  defp restore_env(key, nil), do: Application.delete_env(:hal_c2, key)
-  defp restore_env(key, val), do: Application.put_env(:hal_c2, key, val)
 
   defp ctx(key), do: Process.get(:review_sandbox_prop_ctx) |> Map.fetch!(key)
   defp tid(thread), do: "#{ctx(:run_id)}-#{thread}"
@@ -420,6 +408,14 @@ defmodule HalC2.ReviewSandboxPropTest do
   defp put_token(thread, token) do
     c = Process.get(:review_sandbox_prop_ctx)
     Process.put(:review_sandbox_prop_ctx, %{c | tokens: Map.put(c.tokens, thread, token)})
+  end
+
+  # A closed review's gateway token, if it had one, no longer resolves.
+  defp token_revoked?(thread) do
+    case get_token(thread) do
+      nil -> true
+      token -> ReviewSandbox.lookup_gateway(token) == :error
+    end
   end
 
   defp get_token(thread) do

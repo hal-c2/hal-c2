@@ -313,13 +313,21 @@ defmodule HalC2.ReviewSandbox.Gateway do
   end
 
   defp stream_request(conn, {token, thread_id}, mint, method, target, headers, body) do
-    case Mint.HTTP.request(mint, method, target.path_and_query, headers, body) do
-      {:ok, mint, ref} ->
-        acc = %{status: nil, headers: [], started: false, thread_id: thread_id, meter: nil}
-        loop_response(conn, token, mint, ref, acc)
+    if HalC2.ReviewSandbox.watch_gateway(token, thread_id) do
+      try do
+        case Mint.HTTP.request(mint, method, target.path_and_query, headers, body) do
+          {:ok, mint, ref} ->
+            acc = %{status: nil, headers: [], started: false, thread_id: thread_id, meter: nil}
+            loop_response(conn, token, mint, ref, acc)
 
-      {:error, _mint, reason} ->
-        json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
+          {:error, _mint, reason} ->
+            json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
+        end
+      after
+        HalC2.ReviewSandbox.unwatch_gateway(thread_id)
+      end
+    else
+      json_error(conn, 403, "The review's sandbox closed.")
     end
   end
 
@@ -343,6 +351,10 @@ defmodule HalC2.ReviewSandbox.Gateway do
               do: conn,
               else: json_error(conn, 502, "Upstream stream failed: #{format_error(reason)}")
         end
+
+      # The review closed: its upstream request ends with it (the caller closes `mint`).
+      {:review_sandbox_closed, thread_id} when thread_id == acc.thread_id ->
+        if acc.started, do: conn, else: json_error(conn, 403, "The review's sandbox closed.")
     after
       @idle_timeout_ms ->
         if acc.started,

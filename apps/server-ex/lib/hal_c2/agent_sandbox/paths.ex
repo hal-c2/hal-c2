@@ -83,7 +83,8 @@ defmodule HalC2.AgentSandbox.Paths do
         HalC2.Paths.state_dir(),
         HalC2.Paths.cache_dir()
       ]
-      |> Enum.map(&Path.expand/1)
+      # A folder reached through a symlink is hidden at both spellings.
+      |> Enum.flat_map(&[Path.expand(&1), real(&1)])
       |> Enum.reject(&HalC2.AgentSandbox.within?(&1, home))
       |> Enum.filter(&File.dir?/1)
       |> Enum.uniq()

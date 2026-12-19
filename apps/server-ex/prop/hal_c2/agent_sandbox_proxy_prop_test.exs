@@ -472,8 +472,17 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     workers =
       for {_key, pid, ^thread} <- :ets.tab2list(:hal_c2_agent_sandbox_proxy_workers), do: pid
 
-    :ok = :sys.suspend(Proxy)
+    proxy = Process.whereis(Proxy)
+    :ok = :sys.suspend(proxy)
+    1 = :erlang.trace(proxy, true, [:receive])
     closing = Task.async(fn -> Proxy.close_thread(thread) end)
+
+    # The close is in the busy proxy's mailbox before the proxy goes.
+    receive do
+      {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, ^thread}}} -> :ok
+    after
+      5_000 -> raise "the close never reached the proxy"
+    end
 
     :ok =
       HalC2.Prop.restart_service(Proxy, fn ->
@@ -485,8 +494,18 @@ defmodule HalC2.AgentSandboxProxyPropTest do
         )
       end)
 
+    flush_trace(proxy)
     released()
     Process.delete({__MODULE__, :gone?})
+  end
+
+  # What the trace of a proxy now gone left here besides the close.
+  defp flush_trace(proxy) do
+    receive do
+      {:trace, ^proxy, _, _} -> flush_trace(proxy)
+    after
+      0 -> :ok
+    end
   end
 
   # The durable agent a runtime launches in its folder, going out through the first

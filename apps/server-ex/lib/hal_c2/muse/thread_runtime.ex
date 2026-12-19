@@ -1514,7 +1514,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp last_turn_usage(%{last_ids: nil} = state, _usage), do: state
 
   defp last_turn_usage(state, usage) do
-    if is_integer(usage["usedTokens"]) and usage["usedTokens"] > 0 do
+    if is_integer(usage["usedTokens"]) do
       HalC2.ReviewSandbox.spent(
         state.thread_id,
         state.last_ids.provider_turn || "main",

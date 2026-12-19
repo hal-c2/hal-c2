@@ -4,8 +4,7 @@ defmodule HalC2.AgentSandbox.Seatbelt do
   launch. Reads are open but for the home folder, of which only the toolchains, the
   provider's folders and the checkout show; writes go only to the checkout, the spec's
   writable folders, the temp folders and the provider's folders; the network reaches
-  only the loopback ports of the MC's egress proxy and of the allowed loopback ports
-  (the MC itself, plus any loopback provider route in a review sandbox), and the proxy
+  only the loopback ports of the MC's egress proxy and of the MC itself, and the proxy
   decides the rest.
 
   Not yet run on a Mac (the scenario is `@backlog`): the profile is unit-tested.

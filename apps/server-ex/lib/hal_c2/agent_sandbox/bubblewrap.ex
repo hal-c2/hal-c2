@@ -9,8 +9,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
 
   socat carries the proxy in: one listener on the sandbox's loopback forwards to the
   proxy's Unix socket, whose folder is bound in (so a durable agent finds the socket the
-  next MC makes there), and another serves each allowed loopback port (the MC's own port,
-  plus any loopback provider route in a review sandbox) through the proxy, so the
+  next MC makes there), and another serves the MC's own port through the proxy, so the
   agent's MCP connection to HAL-C2 works unchanged. git's SSH goes out through the
   first (`ssh_proxy/1`), signing with the user's SSH agent, whose socket alone is bound
   in (omitted when `spec.ssh` is false).

@@ -3,7 +3,7 @@ defmodule HalC2.ReviewSandboxTest do
 
   alias HalC2.Acp.Antigravity.ClientFiles
   alias HalC2.AgentSandbox
-  alias HalC2.AgentSandbox.{Bubblewrap, Paths, Proxy, Seatbelt}
+  alias HalC2.AgentSandbox.{Bubblewrap, MicroVM, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
 
   # A stand-in CLIProxyAPI: answers an Anthropic message whose input is the request's `input`.
@@ -82,8 +82,7 @@ defmodule HalC2.ReviewSandboxTest do
                  tier: "os",
                  provider: "antigravity",
                  workspace: checkout,
-                 clone: clone,
-                 loopback_ports: [8317]
+                 clone: clone
                })
 
       on_exit(fn -> Proxy.close_thread(thread_id) end)
@@ -94,8 +93,7 @@ defmodule HalC2.ReviewSandboxTest do
       assert spec.provider == "antigravity"
       assert spec.workspace == Path.expand(checkout)
       assert spec.protected == []
-      assert 8317 in spec.loopback_ports
-      assert spec.mc_port in spec.loopback_ports
+      assert AgentSandbox.loopback_ports(spec) == [spec.mc_port]
 
       # Shared bare clone is readable (for git worktree reads) and NEVER writable.
       assert Path.expand(clone) in spec.readable
@@ -117,8 +115,10 @@ defmodule HalC2.ReviewSandboxTest do
       # Models are reached only through the MC's loopback gateway: no upstream model hosts.
       refute "*.googleapis.com" in spec.hosts
       refute Enum.any?(spec.hosts, &(&1 =~ "anthropic" or &1 =~ "openai"))
-      assert "127.0.0.1:#{spec.mc_port}" in spec.hosts
-      assert "127.0.0.1:8317" in spec.hosts
+
+      assert Enum.filter(spec.hosts, &String.starts_with?(&1, "127.0.0.1:")) == [
+               "127.0.0.1:#{spec.mc_port}"
+             ]
 
       # Environment strips forge tokens and SSH vars and disables host git config.
       base_env = %{
@@ -153,7 +153,7 @@ defmodule HalC2.ReviewSandboxTest do
       assert sanitized["GIT_TERMINAL_PROMPT"] == "0"
 
       # Bubblewrap argv omits SSH, unsets forge/SSH env vars, hides the MC's folders and
-      # bridges the extra loopback port. `arguments/4` is the argv without the program, so
+      # bridges the MC's port. `arguments/4` is the argv without the program, so
       # this holds on a machine without bubblewrap or socat too.
       argv = Bubblewrap.arguments(["antigravity"], Enum.to_list(base_env), spec)
 
@@ -175,16 +175,92 @@ defmodule HalC2.ReviewSandboxTest do
           do: assert(dir in tmpfs, "#{dir} must be hidden in the review sandbox")
 
       joined_argv = Enum.join(argv, " ")
-      assert joined_argv =~ "8317"
       assert joined_argv =~ Integer.to_string(spec.mc_port)
 
-      # Seatbelt profile omits SSH unix-socket rule and permits the extra loopback port.
+      # Seatbelt profile omits SSH unix-socket rule and permits the MC's port.
       macos_spec = %{spec | endpoint: %{port: 49_123}}
       profile = Seatbelt.profile(["antigravity"], Enum.to_list(base_env), macos_spec)
       refute profile =~ "unix-socket"
-      assert profile =~ ~s[(remote ip "localhost:8317")]
       assert profile =~ ~s[(remote ip "localhost:#{spec.mc_port}")]
       assert profile =~ ~s[(remote ip "localhost:49123")]
+    end
+
+    test "a review inherits none of the MC's variables but what a runtime needs", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-env-#{System.unique_integer([:positive])}"
+      on_exit(fn -> Proxy.close_thread(thread_id) end)
+
+      for {name, value} <- [
+            {"AWS_SESSION_TOKEN", "aws-secret"},
+            {"DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus"},
+            {"XDG_RUNTIME_DIR", "/run/user/1"},
+            {"LC_ALL", "C.UTF-8"},
+            {"MISE_DATA_DIR", "/opt/mise"}
+          ] do
+        prior = System.get_env(name)
+        System.put_env(name, value)
+
+        on_exit(fn ->
+          if prior, do: System.put_env(name, prior), else: System.delete_env(name)
+        end)
+      end
+
+      assert {:ok, spec} =
+               AgentSandbox.review_spec(%{
+                 thread_id: thread_id,
+                 tier: "os",
+                 provider: "claudeAgent",
+                 workspace: checkout,
+                 clone: clone
+               })
+
+      # What the launch sets on purpose stays, the MC's own credential does not.
+      env = [{"AWS_SESSION_TOKEN", "set-by-the-adapter"}, {"PATH", "/usr/bin"}]
+      launched = env |> Enum.drop(1) |> AgentSandbox.env(spec) |> Map.new()
+
+      assert launched["AWS_SESSION_TOKEN"] == ""
+      assert launched["DBUS_SESSION_BUS_ADDRESS"] == ""
+      assert launched["XDG_RUNTIME_DIR"] == ""
+      refute Map.has_key?(launched, "LC_ALL")
+      refute Map.has_key?(launched, "MISE_DATA_DIR")
+      assert launched["PATH"] == "/usr/bin"
+
+      assert %{"AWS_SESSION_TOKEN" => "set-by-the-adapter"} =
+               env |> AgentSandbox.env(spec) |> Map.new()
+
+      # An ordinary project sandbox inherits as before.
+      refute %{spec | review: false}
+             |> then(&AgentSandbox.env([], &1))
+             |> Map.new()
+             |> Map.has_key?("AWS_SESSION_TOKEN")
+    end
+
+    test "a review hides an MC folder reached through a symlink where the link leads too",
+         %{tmp: tmp} do
+      prev_home = System.get_env("HOME")
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(home)
+      System.put_env("HOME", home)
+
+      on_exit(fn ->
+        if prev_home, do: System.put_env("HOME", prev_home), else: System.delete_env("HOME")
+      end)
+
+      target = Path.join(tmp, "mc-real")
+      link = Path.join(tmp, "mc-link")
+      File.mkdir_p!(target)
+      File.ln_s!(target, link)
+      HalC2.Test.Env.put_app(:home, link)
+
+      data = Path.expand(HalC2.Paths.data_dir())
+      File.mkdir_p!(data)
+      hidden = Paths.hidden_for_review()
+
+      assert data in hidden
+      assert Paths.real(data) in hidden
+      refute Paths.real(data) == data
     end
 
     test "a review hides the MC's folders that sit outside the home folder", %{tmp: tmp} do
@@ -278,7 +354,7 @@ defmodule HalC2.ReviewSandboxTest do
              |> String.contains?(~s[(subpath "#{data}")])
     end
 
-    test "microvm reviews bridge loopback ports like the OS tier", %{
+    test "a microvm review's launch reaches the MC's port and no other loopback port", %{
       checkout: checkout,
       clone: clone,
       tmp: tmp
@@ -306,12 +382,24 @@ defmodule HalC2.ReviewSandboxTest do
                  tier: "microvm",
                  provider: "antigravity",
                  workspace: checkout,
-                 clone: clone,
-                 loopback_ports: [8317]
+                 clone: clone
                })
 
-      assert 8317 in spec.loopback_ports
-      assert spec.mc_port in spec.loopback_ports
+      assert AgentSandbox.loopback_ports(spec) == [spec.mc_port]
+
+      run_root =
+        Path.join(
+          System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
+          "review-mv-#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(run_root) end)
+      HalC2.Test.Env.put_app(:agent_microvm, image_dir: image, kvm: kvm, run_dir: run_root)
+
+      assert {:ok, request, _launcher} = MicroVM.request(["/bin/true"], [], spec)
+      launch = request |> File.read!() |> JSON.decode!()
+      assert launch["mc_port"] == spec.mc_port
+      refute Map.has_key?(launch, "loopback_ports")
     end
 
     test "review env reaches the sandbox and survives the credential strip", %{
@@ -392,6 +480,27 @@ defmodule HalC2.ReviewSandboxTest do
         minutes: 10,
         tokens: tokens
       })
+    end
+
+    # Sends `{:review_stopped, thread_id, metadata}` here for each review stop's receipt.
+    defp stopped_receipts(thread_id) do
+      test = self()
+      id = {__MODULE__, thread_id}
+
+      :telemetry.attach(
+        id,
+        [:hal_c2, :review_sandbox, :stopped],
+        fn
+          _, _, %{thread_id: ^thread_id} = meta, _ ->
+            send(test, {:review_stopped, thread_id, meta})
+
+          _, _, _, _ ->
+            :ok
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
     end
 
     defp lease_file(thread_id) do
@@ -545,6 +654,39 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 
+    test "a model call waiting on its upstream ends when the review closes", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      # An upstream that takes the request and never answers.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listen)
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
+
+      thread_id = "review-inflight-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      request =
+        Task.async(fn ->
+          Plug.Test.conn(
+            :post,
+            "/review-proxy/#{token}/v1/messages",
+            JSON.encode!(%{"input" => 1})
+          )
+          |> HalC2.ReviewSandbox.Gateway.call(token, ["v1", "messages"])
+        end)
+
+      # The request reached the upstream, so the gateway watches the lease.
+      {:ok, upstream} = :gen_tcp.accept(listen, 5_000)
+      {:ok, _request} = :gen_tcp.recv(upstream, 0, 5_000)
+
+      assert :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+      assert %Plug.Conn{status: 403} = Task.await(request, 5_000)
+      # The gateway let go of the upstream connection.
+      assert {:error, :closed} = :gen_tcp.recv(upstream, 0, 5_000)
+    end
+
     test "a runtime's count and the gateway's charges are one spend, not two", %{
       checkout: checkout,
       clone: clone
@@ -589,6 +731,7 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
       %{review_home: review_home} = ReviewSandbox.binding(thread_id)
       assert File.exists?(lease_file(thread_id))
+      stopped_receipts(thread_id)
 
       # The binding lives in the process: a restart loses it, the lease file does not.
       stop_supervised!(ReviewSandbox)
@@ -612,7 +755,77 @@ defmodule HalC2.ReviewSandboxTest do
                  minutes: 10
                })
 
-      assert is_binary(review_home)
+      # The stop the boot started removes the home, then the lease file.
+      assert_receive {:review_stopped, ^thread_id, %{cleared: true}}, 5_000
+      refute File.exists?(review_home)
+      refute File.exists?(lease_file(thread_id))
+    end
+
+    test "a review whose home will not go keeps its lease for the next boot", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-stuckhome-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      %{review_home: review_home} = ReviewSandbox.binding(thread_id)
+
+      # A folder whose file this user cannot remove.
+      stuck = Path.join(review_home, "stuck")
+      File.mkdir_p!(stuck)
+      File.write!(Path.join(stuck, "file"), "")
+      File.chmod!(stuck, 0o500)
+
+      on_exit(fn ->
+        File.chmod(stuck, 0o700)
+        File.rm_rf(review_home)
+        File.rm(lease_file(thread_id))
+      end)
+
+      stopped_receipts(thread_id)
+      assert :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+      assert_receive {:review_stopped, ^thread_id, %{cleared: false}}, 5_000
+      assert File.exists?(lease_file(thread_id))
+    end
+
+    test "a reopened review has a budget of its own", %{checkout: checkout, clone: clone} do
+      thread_id = "review-reopen-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      old_token = ReviewSandbox.binding(thread_id).gateway_token
+      assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      assert :ok = ReviewSandbox.spent(thread_id, "sub-1", 600)
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+      assert %{gateway_token: token} = ReviewSandbox.binding(thread_id)
+      refute token == old_token
+      refute ReviewSandbox.gateway_active?(old_token)
+
+      # The old lease's deadline, already queued, names the old token and is ignored.
+      send(ReviewSandbox, {:expire, thread_id, old_token})
+      assert ReviewSandbox.ended_settled(thread_id) == nil
+      assert ReviewSandbox.binding(thread_id).gateway_token == token
+    end
+
+    test "a program whose review closes while it starts is ended", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-racing-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+
+      assert {:ok, spec} =
+               ReviewSandbox.for_turn(%{
+                 ids: %{thread: thread_id, driver: "antigravity", instance: "antigravity"}
+               })
+
+      # The close lands after the listener opened, before the program runs.
+      cmd = fn _dir ->
+        :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+        ["true"]
+      end
+
+      assert {:error, message} = HalC2.Subprocess.start(cmd, contain: spec)
+      assert message =~ "closed before its program started"
     end
 
     test "a review whose lease cannot be recorded does not open", %{
@@ -656,6 +869,16 @@ defmodule HalC2.ReviewSandboxTest do
       Application.delete_env(:hal_c2, :review_sandbox_proxy)
       start_supervised!(HalC2.Settings)
       :ok
+    end
+
+    test "a machine without CLIProxyAPI is not ready for a sandboxed review" do
+      refute ReviewSandbox.ready?("os")
+      assert %{"ready" => false, "reason" => reason} = ReviewSandbox.machine_status("os")
+      assert reason =~ "CLIProxyAPI"
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+      assert ReviewSandbox.ready?("os")
+      assert %{"ready" => true, "driver" => "bubblewrap"} = ReviewSandbox.machine_status("os")
     end
 
     test "reads a standalone instance's environment list and its launchArgs string" do

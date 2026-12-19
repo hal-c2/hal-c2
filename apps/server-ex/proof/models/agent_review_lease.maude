@@ -65,11 +65,11 @@ mod AGENT-REVIEW-LEASE is
 
   --- do_close/4: a bound review loses its binding, token and timer, is latched closed,
   --- its listeners close (close_thread/1) and a stop task starts; an unbound one is
-  --- only latched closed.
+  --- latched closed and its listeners close too.
   op close : Conf -> Conf .
   eq close(bound(true) gate(B) timer(B') closed(B'') listener(B3) stopping(N) C)
    = bound(false) gate(false) timer(false) closed(true) listener(false) stopping(s N) C .
-  eq close(bound(false) closed(B) C) = bound(false) closed(true) C .
+  eq close(bound(false) closed(B) listener(B') C) = bound(false) closed(true) listener(false) C .
 
   --- The lease process's ETS table goes with it.
   op lose : Conf -> Conf .
@@ -90,6 +90,9 @@ mod AGENT-REVIEW-LEASE is
     => opener(done) closed(false) mc(up) bound(true) gate(true) timer(true) lease(true) .
   rl [commit-refused] : opener(specd) closed(true) mc(up) listener(B)
     => opener(dead) closed(true) mc(up) listener(false) .
+  --- The lease file cannot be written: nothing is bound and the opener closes the listener.
+  rl [commit-fails] : { opener(specd) closed(false) mc(up) listener(B) fails(s F) C }
+    => { opener(dead) closed(false) mc(up) listener(false) fails(F) C } .
   --- The opener's caller ends mid-open: the listener it held closes with it.
   rl [opener-ends] : opener(specd) listener(B) => opener(dead) listener(false) .
 
@@ -107,7 +110,11 @@ mod AGENT-REVIEW-LEASE is
     => { mc(M) bound(true) listener(true) starting(s K) launches(L) C } if M =/= down .
   crl [launch-refused] : { mc(M) bound(false) launches(s L) C }
     => { mc(M) bound(false) launches(L) C } if M =/= down .
-  rl [started] : starting(s K) prog(B) => starting(K) prog(true) .
+  --- Subprocess.start/2 looks for the binding again once the program is up: a close
+  --- since its listen deleted it first, so either the close's kill finds the program or
+  --- the program finds the binding gone and is ended.
+  rl [started] : { bound(true) starting(s K) prog(B) C } => { bound(true) starting(K) prog(true) C } .
+  rl [start-refused] : { bound(false) starting(s K) C } => { bound(false) starting(K) C } .
 
   --- The lease process and the MC ---------------------------------------------------------
   crl [restart] : { mc(M) restarts(s N) C } => { mc(boot) restarts(N) lose(C) } if M =/= down .
@@ -139,14 +146,13 @@ mod AGENT-REVIEW-LEASE is
    = (B' and not B) or (B and B'')
      or (B3 and not B and M == up and settledOpener(S) and N == 0 and K == 0) .
 
-  --- Nothing open: the opener through, nothing bound or listening, no lease file, no
-  --- stop or start under way. A program started after its review closed has no
-  --- listener and no token; its runtime ends it.
+  --- Nothing open: the opener through, nothing bound or listening, no program or lease
+  --- file, no stop or start under way.
   op cleared : Sys -> Bool .
-  eq cleared({ opener(S) mc(M) bound(B) gate(B') listener(B'') lease(B3) stopping(N)
-               starting(K) C })
+  eq cleared({ opener(S) mc(M) bound(B) gate(B') listener(B'') lease(B3) prog(B4:Bool)
+               stopping(N) starting(K) C })
    = settledOpener(S) and M == up and not B and not B' and not B'' and not B3
-     and N == 0 and K == 0 .
+     and not B4:Bool and N == 0 and K == 0 .
 
   op settled : Sys -> Bool .
   eq settled(X:Sys) = cleared(X:Sys) .

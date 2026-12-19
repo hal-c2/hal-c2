@@ -39,7 +39,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 22
+  @state_version 23
   @registry HalC2.Acp.Registry
 
   # Grok's background task notifications.
@@ -1503,6 +1503,10 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # An agent launched before workspace trust was launched trusted.
   defp migrate(%{v: 21} = state), do: state |> Map.merge(%{v: 22, trusted: true}) |> migrate()
+
+  # A runtime from before review budgets has counted nothing toward one.
+  defp migrate(%{v: 22} = state),
+    do: state |> Map.put_new(:review_spent, %{}) |> Map.put(:v, 23) |> migrate()
 
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)

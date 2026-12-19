@@ -85,8 +85,23 @@ defmodule HalC2.Subprocess do
     contain = if opts[:sandbox], do: nil, else: contain
 
     with {:ok, cmd, opts} <- contained(cmd, opts, contain),
-         do: start(cmd, opts, durable, contain)
+         {:ok, sub} <- start(cmd, opts, durable, contain),
+         do: still_open(sub, contain)
   end
+
+  # A review that closed after its program's listener opened, before the program ran:
+  # its close deletes the binding before `kill_thread/2` lists the thread's programs, so
+  # either that kill finds this program or this check finds the binding gone, and ends it.
+  defp still_open(sub, %{review: true, thread_id: thread_id}) do
+    if HalC2.ReviewSandbox.binding(thread_id) do
+      {:ok, sub}
+    else
+      _ = stop(sub)
+      {:error, "The review's sandbox closed before its program started."}
+    end
+  end
+
+  defp still_open(sub, _contain), do: {:ok, sub}
 
   defp start(cmd, opts, durable, contain) do
     cond do

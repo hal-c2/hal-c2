@@ -433,6 +433,14 @@ defmodule HalC2.Plugins.Host do
     end
   end
 
+  # Whether the plugin's endpoint is still registered: the routes service loses it when
+  # it restarts, so a plugin that published it once asks again before it skips a put.
+  def provider_routes(id, "proxy", _input) do
+    with :ok <- permit(id, "providers:configure") do
+      {:ok, %{"registered" => HalC2.Plugins.ProviderRoutes.proxy(id) != nil}}
+    end
+  end
+
   def provider_routes(id, "clearProxy", _input) do
     with :ok <- permit(id, "providers:configure"),
          :ok <- HalC2.Plugins.ProviderRoutes.clear_proxy(id) do

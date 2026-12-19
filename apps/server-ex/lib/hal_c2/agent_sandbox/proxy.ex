@@ -352,6 +352,25 @@ defmodule HalC2.AgentSandbox.Proxy do
   @impl true
   def handle_cast(:sweep, state), do: {:noreply, sweep(state)}
 
+  # An in-place upgrade from a release before the connections table neither runs
+  # `HalC2.Application.start/2` again nor restarts this proxy, so the table is made here.
+  # The application's master, which lives as long as the MC and ignores the transfer,
+  # inherits it, so it still outlives a crash of this proxy.
+  @impl true
+  def code_change(_old, state, _extra) do
+    if :ets.whereis(@workers) == :undefined do
+      heir =
+        case :application_controller.get_master(:hal_c2) do
+          master when is_pid(master) -> {:heir, master, @workers}
+          _ -> {:heir, :none}
+        end
+
+      :ets.new(@workers, [:named_table, :public, :bag, heir, read_concurrency: true])
+    end
+
+    {:ok, state}
+  end
+
   # An acceptor that ended: its allowlist is listened on again, the others untouched.
   @impl true
   def handle_info({:EXIT, pid, reason}, state) do

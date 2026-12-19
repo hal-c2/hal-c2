@@ -41,8 +41,7 @@ defmodule HalC2.AgentSandbox do
           required(:mc_port) => pos_integer,
           required(:key) => String.t(),
           optional(:review) => boolean,
-          optional(:ssh) => boolean,
-          optional(:loopback_ports) => [pos_integer]
+          optional(:ssh) => boolean
         }
 
   @doc "Whether this machine can make the sandbox: `:ok` or `{:error, reason}`."
@@ -101,6 +100,19 @@ defmodule HalC2.AgentSandbox do
     HAL_C2_CURSOR_CREDENTIALS
     CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_HOME GEMINI_CLI_HOME PI_CODING_AGENT_DIR GROK_HOME
   )
+
+  # What a review inherits of the MC's own environment: what finding and running its
+  # tools takes, and nothing that may hold a credential (`env/2`).
+  @review_inherited ~w(
+    PATH HOME USER LOGNAME SHELL LANG LANGUAGE TERM COLORTERM TZ TMPDIR TMP TEMP PWD
+    NO_COLOR FORCE_COLOR CI EDITOR PAGER
+    SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
+    GIT_EXEC_PATH JAVA_HOME GOROOT GOPATH CARGO_HOME RUSTUP_HOME NVM_DIR VOLTA_HOME
+    BUN_INSTALL PNPM_HOME DENO_DIR
+  )
+  @review_inherited_prefixes ~w(LC_ MISE_ ASDF_ XDG_ NIX_)
+  # Sockets to the user's session (its keyring among them).
+  @review_not_inherited ~w(XDG_RUNTIME_DIR)
 
   @doc "Environment variables cleared/unset inside untrusted code-review sandboxes."
   @spec review_unset_env() :: [String.t()]
@@ -240,19 +252,10 @@ defmodule HalC2.AgentSandbox do
     tier = tier(Map.get(args, :tier, "os"))
     mc_port = HalC2.Web.port()
 
-    extra_loopback =
-      args
-      |> Map.get(:loopback_ports, [])
-      |> Enum.filter(&(is_integer(&1) and &1 in 1..65_535 and &1 != mc_port))
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    loopback = Enum.uniq([mc_port | extra_loopback])
-
     with {:ok, driver} <- driver(tier),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
-         hosts = review_hosts(provider, loopback, Map.get(args, :extra_hosts, [])),
+         hosts = review_hosts(provider, [mc_port], Map.get(args, :extra_hosts, [])),
          {:ok, endpoint} <- Proxy.listen(hosts, args[:thread_id]) do
       git = HalC2.AgentSandbox.Paths.git(workspace)
 
@@ -291,7 +294,6 @@ defmodule HalC2.AgentSandbox do
         endpoint: endpoint,
         thread_id: args[:thread_id],
         mc_port: mc_port,
-        loopback_ports: loopback,
         review: true,
         review_home: review_home,
         review_env: review_env,
@@ -303,12 +305,8 @@ defmodule HalC2.AgentSandbox do
     end
   end
 
-  @doc "The loopback ports `spec` bridges into the sandbox (at least `spec.mc_port`)."
+  @doc "The loopback ports `spec` bridges into the sandbox: the MC's own."
   @spec loopback_ports(spec) :: [pos_integer]
-  def loopback_ports(%{loopback_ports: ports, mc_port: mc}) when is_list(ports) do
-    [mc | ports] |> Enum.filter(&is_integer/1) |> Enum.uniq() |> Enum.sort()
-  end
-
   def loopback_ports(%{mc_port: mc}) when is_integer(mc), do: [mc]
   def loopback_ports(_spec), do: []
 
@@ -326,7 +324,9 @@ defmodule HalC2.AgentSandbox do
   The variables a contained program gets in place of `env`: the proxy's, through the
   usual variables (Node reads them only when told to), git's SSH command through the
   same proxy (unless `spec.ssh` is false), and a private temp folder where `env`'s is
-  hidden. Review sandboxes also clear forge/SSH credentials and host git config.
+  hidden. Review sandboxes also clear forge/SSH credentials and host git config, and
+  blank every variable inherited from the MC that `env` does not set and that is not
+  on the review's short list of what a runtime needs (`@review_inherited`).
   """
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
@@ -373,7 +373,28 @@ defmodule HalC2.AgentSandbox do
     env
     |> Enum.reject(fn {name, _} -> MapSet.member?(names, name) end)
     |> Enum.concat(added)
+    |> Enum.concat(review_blanked(env, names, spec))
     |> private_tmp(spec)
+  end
+
+  # The MC's own variables a review would otherwise inherit, blanked: the launch's
+  # environment is the MC's with `env` over it.
+  defp review_blanked(env, added, spec) do
+    if Map.get(spec, :review, false) do
+      set = MapSet.union(added, MapSet.new(env, &elem(&1, 0)))
+
+      for {name, _} <- System.get_env(),
+          not MapSet.member?(set, name),
+          not review_inherits?(name),
+          do: {name, ""}
+    else
+      []
+    end
+  end
+
+  defp review_inherits?(name) do
+    name not in @review_not_inherited and
+      (name in @review_inherited or String.starts_with?(name, @review_inherited_prefixes))
   end
 
   # git over SSH goes out through the proxy too, so it reaches the allowed hosts on
@@ -709,8 +730,7 @@ defmodule HalC2.AgentSandbox do
       :no_delete,
       :hosts,
       :review,
-      :ssh,
-      :loopback_ports
+      :ssh
     ])
     |> :erlang.term_to_binary()
     |> then(&:crypto.hash(:sha256, &1))

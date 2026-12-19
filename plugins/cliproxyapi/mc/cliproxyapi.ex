@@ -1701,7 +1701,7 @@ defmodule HalC2Plugins.CliProxyApi do
   defp publish_proxy(state) do
     desired = desired_proxy(state)
 
-    if desired == state.published_proxy do
+    if desired == state.published_proxy and still_registered?(desired) do
       state
     else
       result =
@@ -1719,6 +1719,12 @@ defmodule HalC2Plugins.CliProxyApi do
       end
     end
   end
+
+  # A restart of the MC's routes service drops the endpoint published before it.
+  defp still_registered?(nil), do: true
+
+  defp still_registered?(_desired),
+    do: match?({:ok, %{"registered" => true}}, Host.provider_routes(@id, "proxy", %{}))
 
   defp desired_proxy(%{invalid: invalid}) when invalid != nil, do: nil
 

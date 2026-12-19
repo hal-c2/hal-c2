@@ -124,6 +124,23 @@ defmodule HalC2.AgentSandboxTest do
     end
   end
 
+  describe "an upgrade from a release before the connections table" do
+    test "makes the table, which outlives the proxy" do
+      # The application's master keeps the table for the tests after this one.
+      proxy = start_supervised!(Proxy)
+      true = :ets.delete(:hal_c2_agent_sandbox_proxy_workers)
+
+      :ok = :sys.suspend(proxy)
+      :ok = :sys.change_code(proxy, Proxy, :old, [])
+      :ok = :sys.resume(proxy)
+
+      assert :ets.info(:hal_c2_agent_sandbox_proxy_workers, :owner) == proxy
+
+      assert :ets.info(:hal_c2_agent_sandbox_proxy_workers, :heir) ==
+               :application_controller.get_master(:hal_c2)
+    end
+  end
+
   describe "a thread's tunnels" do
     setup %{tmp_dir: dir} do
       Application.put_env(:hal_c2, :home, dir)
@@ -200,7 +217,10 @@ defmodule HalC2.AgentSandboxTest do
 
       proxy = Process.whereis(Proxy)
       :ok = :sys.suspend(proxy)
+      1 = :erlang.trace(proxy, true, [:receive])
       closing = Task.async(fn -> Proxy.close_thread("t-down") end)
+      # The close is in the proxy's mailbox before the proxy goes.
+      assert_receive {:trace, ^proxy, :receive, {:"$gen_call", _, {:close_thread, "t-down"}}}
       Process.exit(proxy, :kill)
 
       assert Task.await(closing) == :ok
@@ -227,13 +247,26 @@ defmodule HalC2.AgentSandboxTest do
     {:ok, client} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
     :ok = :gen_tcp.send(client, "CONNECT 127.0.0.1:#{port} HTTP/1.1\r\n\r\n")
     {:ok, server} = :gen_tcp.accept(upstream, 5_000)
-    assert {:ok, "HTTP/1.1 200" <> _} = :gen_tcp.recv(client, 0, 5_000)
+
+    assert "HTTP/1.1 200" <> _ =
+             read_header(client, "", System.monotonic_time(:millisecond) + 5_000)
 
     :ok = :gen_tcp.send(client, "ping")
     assert :gen_tcp.recv(server, 4, 5_000) == {:ok, "ping"}
     :ok = :gen_tcp.send(server, "pong")
     assert :gen_tcp.recv(client, 4, 5_000) == {:ok, "pong"}
     {client, server}
+  end
+
+  # The proxy's answer to a CONNECT, through its blank line and nothing past it.
+  defp read_header(socket, read, deadline) do
+    if String.contains?(read, "\r\n\r\n") do
+      read
+    else
+      left = max(deadline - System.monotonic_time(:millisecond), 0)
+      {:ok, byte} = :gen_tcp.recv(socket, 1, left)
+      read_header(socket, read <> byte, deadline)
+    end
   end
 
   # Whether the listener at `path` answers a CONNECT to `target` with a 403.

@@ -20,17 +20,18 @@ defmodule HalC2.AgentReviewLeaseProofTest do
     ],
     covers: %{
       "HalC2.ReviewSandbox.open/1" =>
-        ~w(prepare prepare-refused spec open-fails commit commit-refused),
+        ~w(prepare prepare-refused spec open-fails commit commit-refused commit-fails),
       "HalC2.ReviewSandbox.close/3" => ~w(stop close stopped),
       "HalC2.ReviewSandbox.spent/3" => "spent",
       "HalC2.ReviewSandbox.charged/2" => "spent",
       "HalC2.ReviewSandbox.binding/1" => ~w(launch launch-refused),
       "HalC2.ReviewSandbox handle_call {:prepare, _, _}" => ~w(prepare prepare-refused),
-      "HalC2.ReviewSandbox handle_call {:commit, _, _, _, _}" => ~w(commit commit-refused),
+      "HalC2.ReviewSandbox handle_call {:commit, _, _, _, _}" =>
+        ~w(commit commit-refused commit-fails),
       "HalC2.ReviewSandbox handle_call {:close, _, _, _}" => ~w(stop close stopped),
       "HalC2.ReviewSandbox handle_cast {:spent, _, _, _}" => "spent",
       "HalC2.ReviewSandbox handle_cast {:charged, _, _}" => "spent",
-      "HalC2.ReviewSandbox handle_info {:expire, _}" => "deadline",
+      "HalC2.ReviewSandbox handle_info {:expire, _, _}" => "deadline",
       "HalC2.ReviewSandbox state :timers" => ~w(commit deadline close lose),
       "HalC2.ReviewSandbox state :spent" => ~w(spent lose)
     },
@@ -46,6 +47,10 @@ defmodule HalC2.AgentReviewLeaseProofTest do
       "HalC2.ReviewSandbox.lookup_gateway/1" =>
         "reads the gateway token the model's gate is; changes no lease",
       "HalC2.ReviewSandbox.gateway_active?/1" => @reads,
+      "HalC2.ReviewSandbox.watch_gateway/2" =>
+        "lets the close end a gateway request on its upstream; the model's listener is every connection through it",
+      "HalC2.ReviewSandbox.unwatch_gateway/1" =>
+        "takes back a gateway request's watch; changes no lease",
       "HalC2.ReviewSandbox.ended/1" => @reads,
       "HalC2.ReviewSandbox.ended_settled/2" =>
         "reads the end once earlier counts are handled; the model handles each count as it is sent",
@@ -76,6 +81,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
       "launch" => "the thread's runtime starts a program for a turn or a subagent",
       "launch-refused" => "the thread's runtime starts a program after its review closed",
       "started" => "a program starts once its listener answered",
+      "start-refused" => "a program whose review closed since its listen is ended as it starts",
+      "commit-fails" => "the lease file cannot be written (a full or read-only disk, say)",
       "restart" => "the lease process crashes and its supervisor starts it again",
       "down" => "the MC goes down, with every process of its own",
       "up" => "the MC comes back, its proxy listening again for the durable programs",
@@ -91,7 +98,7 @@ defmodule HalC2.AgentReviewLeaseProofTest do
       ]
     }
 
-  @code ~w(prepare prepare-refused spec commit commit-refused deadline stopped started reclaim reclaim-none tick)
+  @code ~w(prepare prepare-refused spec commit commit-refused deadline stopped started start-refused reclaim reclaim-none tick)
 
   test "no interleaving leaves a token, a binding or a listener on a closed review",
        %{proof: proof} do
@@ -100,7 +107,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
 
   test "a review always ends with nothing open", %{proof: proof} do
     refute_deadlock(proof, "start(1, 1, 1, 1, 1)", "settled",
-      besides: ~w(open-fails opener-ends stop spent launch launch-refused restart down)
+      besides:
+        ~w(open-fails commit-fails opener-ends stop spent launch launch-refused restart down)
     )
   end
 

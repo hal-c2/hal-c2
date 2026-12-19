@@ -73,25 +73,26 @@ defmodule HalC2.ReviewSandbox do
   def check(tier) when tier in @tiers, do: AgentSandbox.machine(tier)
   def check(tier), do: {:error, "Unknown agent sandbox tier: #{inspect(tier)}."}
 
-  @doc "Whether this machine can open a review sandbox of `tier` now."
+  @doc """
+  Whether this machine can open a review sandbox of `tier` now: it can contain the
+  agent, and the CLIProxyAPI `open/1` routes its model calls through is there.
+  """
   @spec ready?(String.t()) :: boolean
-  def ready?(tier \\ "os"), do: match?({:ok, _}, check(tier))
+  def ready?(tier \\ "os"),
+    do: match?({:ok, _}, check(tier)) and match?({:ok, _}, resolve_proxy(nil))
 
-  @doc "Readiness map for UI settings: `%{\"ready\" => boolean, \"driver\" | \"reason\" => string}`."
+  @doc """
+  Readiness map for UI settings: `%{"ready" => boolean, "driver" | "reason" => string}`.
+  Not ready, with its reason, when the machine cannot contain the agent or when no
+  CLIProxyAPI is there to route its model calls (`ready?/1`).
+  """
   @spec machine_status(String.t()) :: map
   def machine_status(tier) when tier in @tiers do
-    proxy_ready = match?({:ok, _}, resolve_proxy(nil))
-
-    case check(tier) do
-      {:ok, driver} ->
-        %{
-          "ready" => true,
-          "driver" => driver |> Module.split() |> List.last() |> String.downcase(),
-          "proxyReady" => proxy_ready
-        }
-
-      {:error, reason} ->
-        %{"ready" => false, "reason" => reason, "proxyReady" => proxy_ready}
+    with {:ok, driver} <- check(tier),
+         {:ok, _proxy} <- resolve_proxy(nil) do
+      %{"ready" => true, "driver" => driver |> Module.split() |> List.last() |> String.downcase()}
+    else
+      {:error, reason} -> %{"ready" => false, "reason" => reason}
     end
   end
 
@@ -100,7 +101,7 @@ defmodule HalC2.ReviewSandbox do
 
   @doc "The live binding of review-sandboxed thread `thread_id`, or nil."
   def binding(thread_id) do
-    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:binding, thread_id}) do
+    case lookup({:binding, thread_id}) do
       [{_, binding}] -> binding
       _ -> nil
     end
@@ -113,7 +114,7 @@ defmodule HalC2.ReviewSandbox do
   """
   @spec lookup_gateway(String.t()) :: {:ok, map()} | :error
   def lookup_gateway(token) when is_binary(token) and token != "" do
-    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:gateway, token}) do
+    case lookup({:gateway, token}) do
       [{_, %{deadline: deadline} = entry}] ->
         if now() < deadline, do: {:ok, entry}, else: :error
 
@@ -129,11 +130,33 @@ defmodule HalC2.ReviewSandbox do
   def gateway_active?(token), do: match?({:ok, _}, lookup_gateway(token))
 
   @doc """
+  Has the calling gateway request hear its review close: the close sends it
+  `{:review_sandbox_closed, thread_id}`, so a request waiting on its upstream ends then
+  instead of at its idle timeout. True while `token` is still active, checked after the
+  watch is in place, so a close either finds the watch or this finds the token gone.
+  `unwatch_gateway/1` takes it back.
+  """
+  def watch_gateway(token, thread_id) do
+    :ets.insert(@table, {{:watch, thread_id, self()}, true})
+    gateway_active?(token)
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc "Takes back the calling request's `watch_gateway/2`."
+  def unwatch_gateway(thread_id) do
+    :ets.delete(@table, {:watch, thread_id, self()})
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc """
   The plugin that opened or closed the AgentSandbox review of `thread_id` first,
   which alone may open or close it from then on, or nil.
   """
   def opener(thread_id) do
-    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:opener, thread_id}) do
+    case lookup({:opener, thread_id}) do
       [{_, owner}] -> owner
       _ -> nil
     end
@@ -141,7 +164,7 @@ defmodule HalC2.ReviewSandbox do
 
   @doc "Why the review sandbox of `thread_id` was closed, or nil (`\"time\"`, `\"tokens\"`, ...)."
   def ended(thread_id) do
-    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:ended, thread_id}) do
+    case lookup({:ended, thread_id}) do
       [{_, reason}] -> reason
       _ -> nil
     end
@@ -383,19 +406,20 @@ defmodule HalC2.ReviewSandbox do
   end
 
   @doc """
-  Closes the review sandbox of `thread_id`, immediately revoking its gateway
-  token, tearing down its egress proxy listener and active tunnels, stopping any
-  running agent process, and deleting its ephemeral review home. Safe to call
-  before `open/1` (prevents a concurrent `open/1` from succeeding).
+  Closes the review sandbox of `thread_id`: its gateway token is revoked and its egress
+  listener and tunnels are closed before the call returns, and its agent's programs
+  are killed and its ephemeral home deleted after (`stop_review/4`; a boot finishes
+  what a crash left). Safe to call before `open/1` (prevents a concurrent `open/1` from
+  succeeding). `{:error, _}` when the lease server is not there to confirm the close.
   """
   @spec close(String.t(), String.t() | nil, String.t() | nil) :: :ok | {:error, String.t()}
   def close(thread_id, reason \\ nil, owner \\ nil) when is_binary(thread_id) do
     case Process.whereis(__MODULE__) do
-      nil -> :ok
+      nil -> {:error, "The review sandbox server is not running, so the close is unconfirmed."}
       server -> GenServer.call(server, {:close, thread_id, reason, owner}, 10_000)
     end
   catch
-    :exit, _ -> :ok
+    :exit, _ -> {:error, "The review sandbox server did not confirm the close."}
   end
 
   @doc """
@@ -786,11 +810,12 @@ defmodule HalC2.ReviewSandbox do
     root = Path.expand(Path.join(HalC2.Paths.cache_dir(), "review-sandboxes"))
     expanded = Path.expand(path)
 
-    if expanded != root and String.starts_with?(expanded, root <> "/") do
-      _ = File.rm_rf(expanded)
+    with true <- expanded != root and String.starts_with?(expanded, root <> "/"),
+         {:error, reason, _file} <- File.rm_rf(expanded) do
+      {:error, reason}
+    else
+      _ -> :ok
     end
-
-    :ok
   end
 
   defp cleanup_review_home(_), do: :ok
@@ -877,9 +902,18 @@ defmodule HalC2.ReviewSandbox do
              }}
           )
 
+          # The replacement lease has its own budget, and its own deadline: an expiry
+          # the old one's timer already queued names the old token, and is ignored.
           state = cancel_timer(state, thread_id)
-          ref = Process.send_after(self(), {:expire, thread_id}, timeout_ms)
-          state = %{state | timers: Map.put(state.timers, thread_id, ref)}
+          expire = {:expire, thread_id, binding.gateway_token}
+          ref = Process.send_after(self(), expire, timeout_ms)
+
+          state = %{
+            state
+            | timers: Map.put(state.timers, thread_id, ref),
+              spent: Map.delete(state.spent, thread_id)
+          }
+
           {:reply, :ok, state}
         else
           true -> {:reply, {:error, "The review was stopped before its sandbox was made."}, state}
@@ -926,10 +960,16 @@ defmodule HalC2.ReviewSandbox do
   end
 
   @impl true
-  def handle_info({:expire, thread_id}, state) do
+  def handle_info({:expire, thread_id, token}, state) do
     case binding(thread_id) do
-      %{owner: owner} -> {:noreply, do_close(state, thread_id, "time", owner)}
-      nil -> {:noreply, %{state | timers: Map.delete(state.timers, thread_id)}}
+      %{owner: owner, gateway_token: ^token} ->
+        {:noreply, do_close(state, thread_id, "time", owner)}
+
+      nil ->
+        {:noreply, %{state | timers: Map.delete(state.timers, thread_id)}}
+
+      _replaced ->
+        {:noreply, state}
     end
   end
 
@@ -960,6 +1000,12 @@ defmodule HalC2.ReviewSandbox do
       :ets.delete(@table, {:gateway, prev.gateway_token})
     end
 
+    # The gateway's requests to the upstream end now, not when it next answers.
+    for [pid] <- :ets.match(@table, {{:watch, thread_id, :"$1"}, :_}) do
+      :ets.delete(@table, {:watch, thread_id, pid})
+      send(pid, {:review_sandbox_closed, thread_id})
+    end
+
     state = cancel_timer(state, thread_id)
     state = %{state | spent: Map.delete(state.spent, thread_id)}
 
@@ -978,25 +1024,43 @@ defmodule HalC2.ReviewSandbox do
 
   # Stops the review's active turn (on a limit or a lost lease) and ALL its subprocesses
   # (durable + non-durable) asynchronously, so ReviewSandbox never deadlocks with
-  # Orchestration, then wipes review_home. Its lease file goes last: an MC that goes
-  # down before this ends finds the lease on boot and stops the review again.
+  # Orchestration, then wipes review_home. Its lease file goes last, and only once the
+  # programs are killed and the home is gone (an absent one included): an MC that goes
+  # down first, or a home that would not go, leaves the lease for the next boot to stop
+  # the review again. Its receipt is `[:hal_c2, :review_sandbox, :stopped]`, with the
+  # thread and whether the lease went (`cleared`).
   defp stop_review(thread_id, owner, reason, review_home) do
     Task.start(fn ->
-      try do
-        if is_binary(owner) and reason in ~w(time tokens restart) do
+      # The turn's stop is best effort (an MC still starting has no streams to ask); the
+      # kill below ends its programs either way, and only that keeps or frees the lease.
+      if is_binary(owner) and reason in ~w(time tokens restart) do
+        try do
           _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+      end
+
+      stopped =
+        try do
+          _ = Proxy.close_thread(thread_id)
+          _ = HalC2.Subprocess.kill_thread(thread_id)
+          true
+        rescue
+          _ -> false
+        catch
+          _, _ -> false
         end
 
-        _ = Proxy.close_thread(thread_id)
-        _ = HalC2.Subprocess.kill_thread(thread_id)
-      rescue
-        _ -> :ok
-      catch
-        _, _ -> :ok
-      after
-        cleanup_review_home(review_home)
-        File.rm(lease_path(thread_id))
-      end
+      cleared = cleanup_review_home(review_home) == :ok and stopped
+      if cleared, do: File.rm(lease_path(thread_id))
+
+      :telemetry.execute([:hal_c2, :review_sandbox, :stopped], %{}, %{
+        thread_id: thread_id,
+        cleared: cleared
+      })
     end)
   end
 
@@ -1041,8 +1105,16 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
+  # The rows under `key`, or none once the table is gone: it dies with this process, even
+  # between a check that it is there and the read.
+  defp lookup(key) do
+    :ets.lookup(@table, key)
+  rescue
+    ArgumentError -> []
+  end
+
   defp closed?(thread_id) do
-    case :ets.whereis(@table) != :undefined and :ets.lookup(@table, {:closed, thread_id}) do
+    case lookup({:closed, thread_id}) do
       [{_, true}] -> true
       _ -> false
     end
