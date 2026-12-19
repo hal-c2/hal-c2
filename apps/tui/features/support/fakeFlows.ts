@@ -368,6 +368,9 @@ export function fakeFlows(server: FakeSettingsMc): FakeFlows {
   on("flow.setEnabled", ({ flowId, enabled }, environmentId) =>
     change(flowId, environmentId, { enabled }),
   );
+  on("flow.setKeepTriggerValues", ({ flowId, keepTriggerValues }, environmentId) =>
+    change(flowId, environmentId, { keepTriggerValues }),
+  );
   on("flow.delete", ({ flowId }, environmentId) => {
     flows.delete(held(flowId, environmentId).flow.id);
     changed();

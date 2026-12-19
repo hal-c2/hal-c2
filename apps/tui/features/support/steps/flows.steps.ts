@@ -325,6 +325,17 @@ step("the outline shows the flow as {string}", async (ctx: FlowsWorld, state: st
   await expectLine(ctx, `Enabled ${state}`);
 });
 
+step("the user changes whether the flow keeps its trigger values", async (ctx: FlowsWorld) => {
+  await chooseRow(ctx, "Keep trigger values");
+});
+
+step(
+  "the outline shows keeping trigger values as {string}",
+  async (ctx: FlowsWorld, state: string) => {
+    await expectLine(ctx, `Keep trigger values ${state}`);
+  },
+);
+
 step("the user runs the flow now", async (ctx: FlowsWorld) => {
   await chooseRow(ctx, "Run now");
 });
@@ -505,6 +516,18 @@ step("the user opens the node {string}", async (ctx: FlowsWorld, name: string) =
   await chooseRow(ctx, `. ${name}`);
   expect(sectionState(ctx).title).toEndWith(`. ${name}`);
 });
+
+step(
+  "the last run of {string} completed {string} without keeping its {string}",
+  (ctx: FlowsWorld, name: string, done: string, port: string) => {
+    flows(ctx).run(flows(ctx).named(name), {
+      id: "run-last",
+      summary: "A message in #bugs",
+      status: "completed",
+      nodes: { [idOf(ctx, done)]: { status: "completed", notKept: [port] } },
+    });
+  },
+);
 
 step("the node's page says {string}", async (ctx: FlowsWorld, text: string) => {
   await settle(ctx);

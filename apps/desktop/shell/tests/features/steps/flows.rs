@@ -1287,6 +1287,29 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
+    steps.step(
+        &format!("the user stops the flow {Q} keeping its trigger's values"),
+        |world, c, _| {
+            let brick = open_page(world)?;
+            row_menu(world, brick, &c[0], "flowMenuKeepTriggerValues")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the MC is asked to stop {Q} keeping its trigger's values"),
+        |world, c, _| {
+            let flow_id = flow_named(world, &c[0])?;
+            expect_shown(world, "flow.setKeepTriggerValues", move |w| {
+                calls(w, "flow.setKeepTriggerValues").iter().any(|p| {
+                    text(&p["flowId"]) == flow_id && p["keepTriggerValues"] == json!(false)
+                }) && flows(w)["flows"].as_array().is_some_and(|a| {
+                    a.iter().any(|f| {
+                        text(&f["id"]) == flow_id && f["keepTriggerValues"] == json!(false)
+                    })
+                })
+            })
+        },
+    );
     steps.step(&format!("the flow {Q} is shown (on|off)"), |world, c, _| {
         let brick = page(world)?;
         let (name, on) = (c[0].clone(), c[1] == "on");
@@ -2084,6 +2107,41 @@ pub fn register(steps: &mut Steps) {
                 ),
             );
             world.sync()
+        },
+    );
+    steps.step(
+        &format!("the latest run of {Q} did not keep the {Q} node's {Q} output"),
+        |world, c, _| {
+            let flow_id = given_flow(world, &c[0])?;
+            let node = given_node(world, &c[0], &c[1])?;
+            fake::put_run(
+                &mut world.mc,
+                &flow_id,
+                "completed",
+                json!({
+                    node.clone(): {"status": "completed", "notKept": [c[2]]},
+                }),
+            );
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the inspector shows the {Q} output as not kept"),
+        |world, c, _| {
+            let brick = page(world)?;
+            let port = c[0].clone();
+            expect_shown(world, &format!("{port} to show as not kept"), move |w| {
+                brick
+                    .find_visible(w, &format!("nodeNotKept:{port}"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+                    && brick
+                        .find_visible(w, &format!("nodeValue:{port}"))
+                        .ok()
+                        .flatten()
+                        .is_none()
+            })
         },
     );
     steps.step(&format!("the inspector shows {Q}"), |world, c, _| {

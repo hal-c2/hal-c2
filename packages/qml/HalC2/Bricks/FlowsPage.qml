@@ -261,6 +261,18 @@ Rectangle {
                                     onTriggered: page.askName(row.modelData.id, qsTr("%1 copy").arg(row.modelData.name), moreButton, true)
                                 }
 
+                                // Whether runs keep the values their trigger passed on (a
+                                // turn's answer, a page's text) in what they store.
+                                ShellMenuItem {
+                                    objectName: "flowMenuKeepTriggerValues"
+                                    text: qsTr("Keep trigger values")
+                                    iconName: "archive"
+                                    current: row.modelData.keepTriggerValues !== false
+                                    Accessible.checkable: true
+                                    Accessible.checked: current
+                                    onTriggered: Shell.dispatch("flow.setKeepTriggerValues", { flowId: row.modelData.id, keepTriggerValues: !current })
+                                }
+
                                 ShellMenuItem {
                                     objectName: "flowMenuReset"
                                     visible: !!row.modelData.owner && row.modelData.owner.type === "plugin"

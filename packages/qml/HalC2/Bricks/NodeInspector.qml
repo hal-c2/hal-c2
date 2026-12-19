@@ -55,6 +55,11 @@ Rectangle {
         return node && node.config ? node.config[key] : undefined;
     }
 
+    // Whether the latest run did not keep this output's value.
+    function notKept(port) {
+        return !!entry && Array.isArray(entry.notKept) && entry.notKept.indexOf(port) >= 0;
+    }
+
     function setConfig(key, value) {
         if (!node || readOnly)
             return;
@@ -502,9 +507,19 @@ Rectangle {
                             font.pixelSize: Theme.type.caption.size
                         }
 
+                        // A trigger value the flow does not keep (`keepTriggerValues`):
+                        // the run handed it on but stored nothing to show.
+                        Label {
+                            objectName: "nodeNotKept:" + portRow.modelData.port.id
+                            visible: portRow.modelData.side === "out" && inspector.notKept(portRow.modelData.port.id)
+                            text: qsTr("Not kept")
+                            color: inspector.muted
+                            font.pixelSize: Theme.type.caption.size
+                        }
+
                         ShellButton {
                             objectName: "nodeValue:" + portRow.modelData.port.id
-                            visible: portRow.modelData.side === "out" && inspector.entry !== null && inspector.entry.status === "completed"
+                            visible: portRow.modelData.side === "out" && inspector.entry !== null && inspector.entry.status === "completed" && !inspector.notKept(portRow.modelData.port.id)
                             subtle: true
                             text: qsTr("Full value")
                             Accessible.name: qsTr("Show the full value of %1").arg(portRow.modelData.port.label)

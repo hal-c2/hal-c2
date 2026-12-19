@@ -1,6 +1,7 @@
 # Sources:
 #   apps/tui/src/host/sections/flows.ts
-#   packages/contracts/src/rpc.ts (flow.run.cancel, flow.run.decide)
+#   packages/contracts/src/rpc.ts (flow.run.cancel, flow.run.decide,
+#     flow.setKeepTriggerValues)
 #   packages/client-runtime/src/state/flows.ts
 #   docs/user/flows.md
 
@@ -108,6 +109,13 @@ Feature: Flows in the terminal
       And the user turns the flow on
       Then the outline shows the flow as "On"
 
+    Scenario: A flow stops keeping its trigger's values
+      Given the MC has a flow "Triage" that is on
+      When the user opens the flow "Triage"
+      Then the outline shows keeping trigger values as "On"
+      When the user changes whether the flow keeps its trigger values
+      Then the outline shows keeping trigger values as "Off"
+
     Scenario: Running a flow now
       Given the MC has a flow "Triage" that is on
       When the user opens the flow "Triage"
@@ -200,6 +208,12 @@ Feature: Flows in the terminal
       And the outline shows the last run as "failed"
       When the user opens the node "Only bugs"
       Then the node's page says "No text field."
+
+    Scenario: A value the run did not keep says so
+      Given the last run of "Triage" completed "Slack message" without keeping its "text"
+      When the user opens the flow "Triage"
+      And the user opens the node "Slack message"
+      Then the node's page says "Not kept: text"
 
     Scenario: A node the run skipped does not read as one that failed
       Given the last run of "Triage" failed "Only bugs" and skipped "Create issue"

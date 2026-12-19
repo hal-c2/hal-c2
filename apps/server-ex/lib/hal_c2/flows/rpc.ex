@@ -22,6 +22,9 @@ defmodule HalC2.Flows.Rpc do
   defp call("setEnabled", %{"flowId" => id, "enabled" => enabled}),
     do: flow_id(Flows.set_enabled(id, enabled), id)
 
+  defp call("setKeepTriggerValues", %{"flowId" => id, "keepTriggerValues" => keep}),
+    do: flow_id(Flows.set_keep_trigger_values(id, keep), id)
+
   defp call("node.add", input),
     do: with({:ok, node} <- Flows.add_node(input), do: {:ok, %{"nodeId" => node["id"]}})
 

@@ -896,6 +896,18 @@ export function flowsSection(
             "Could not change the flow",
           ),
       },
+      {
+        kind: "row",
+        id: "keepTriggerValues",
+        label: "Keep trigger values",
+        value: flow.keepTriggerValues === false ? "Off" : "On",
+        run: () =>
+          call(
+            "flow.setKeepTriggerValues",
+            { flowId: flow.id, keepTriggerValues: flow.keepTriggerValues === false },
+            "Could not change the flow",
+          ),
+      },
       { kind: "row", id: "rename", label: "Name", value: flow.name, run: () => rename(flow) },
       { kind: "row", id: "delete", label: "Delete flow…", run: () => remove(flow) },
       { kind: "blank" },
@@ -955,6 +967,9 @@ export function flowsSection(
     { kind: "note", text: state.status, tone: runTone(state.status) },
     ...(state.error ? [{ kind: "note", text: state.error, tone: "error" } as const] : []),
     ...(state.preview ? [{ kind: "note", text: state.preview } as const] : []),
+    ...(state.notKept?.length
+      ? [{ kind: "note", text: `Not kept: ${state.notKept.join(", ")}`, tone: "dim" } as const]
+      : []),
     { kind: "blank" },
   ];
 

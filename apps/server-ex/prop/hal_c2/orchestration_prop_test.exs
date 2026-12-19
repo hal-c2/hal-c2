@@ -95,8 +95,10 @@ defmodule HalC2.OrchestrationPropTest do
   run (`steeredByRunId`). A message that steered a turn reached Codex once (the fake logs every
   `turn/steer`) and is in the transcript ahead of the answer it got. A message of the
   MC's own is in the transcript as a notification, never as a user message; it queues
-  ahead of the user's messages, and while it is queued it cannot be edited, moved or
-  made to steer, nor a message moved ahead of it. The user stopping a turn holds the
+  behind what was queued before it, as every message does (upstream #34620), and while
+  it is queued it cannot be edited, moved or made to steer, nor a message moved ahead
+  of it from behind it. A restart, and a message put first, go ahead of the queue but
+  behind the MC's own messages at its head. The user stopping a turn holds the
   queue behind it; a message the user sends (not a restart, nor the MC's own) resumes a
   held queue, and starts ahead of it when nothing runs (upstream #21473). While a turn
   is being stopped (its provider slow to answer the stop), a steer or restart into it
@@ -738,10 +740,10 @@ defmodule HalC2.OrchestrationPropTest do
       %{status: "pending", kind: :message} ->
         if off_refusal(state.threads[tid], state.threads[tid].instance),
           do: state,
-          else: answered(state, tid, rid, :message)
+          else: answered(state, tid, rid, :message, how)
 
       %{status: "pending", kind: kind} ->
-        answered(state, tid, rid, kind)
+        answered(state, tid, rid, kind, how)
 
       _ ->
         state
@@ -1397,7 +1399,7 @@ defmodule HalC2.OrchestrationPropTest do
 
     cond do
       agents_own(state, tid, msg) -> {:error, :agents_own}
-      before in thread.queue and thread.messages[before].notice -> {:error, :ahead_of_result}
+      passes_result?(thread, msg, before) -> {:error, :ahead_of_result}
       true -> nil
     end
   end
@@ -1609,7 +1611,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # An answer by message goes to the agent as the user's message: into the running
   # turn, or as the thread's next one.
-  defp answered(state, tid, rid, kind) do
+  defp answered(state, tid, rid, kind, how) do
     update(state, tid, fn thread ->
       thread = put_in(thread.requests[rid].status, "resolved")
 
@@ -1619,7 +1621,7 @@ defmodule HalC2.OrchestrationPropTest do
 
         thread
         |> sent(id, mode, thread.instance)
-        |> put_in([:messages, id, :text], answer_text(rid))
+        |> put_in([:messages, id, :text], answer_text(rid, how))
       else
         thread
       end
@@ -1716,7 +1718,11 @@ defmodule HalC2.OrchestrationPropTest do
   # answer. The question says "wait", so a turn the answer starts runs on.
   defp answer_id(%{restarted: true}, rid), do: "async-answer:runtime-request:codex:" <> rid
   defp answer_id(_request, rid), do: "async-answer:runtime-request:codex:async:" <> rid
-  defp answer_text(rid), do: "wait #{rid}\nRed"
+
+  defp answer_text(rid, :with_context),
+    do: answer_text(rid, :full) <> " [it](hal-c2-context://v1/preview-annotation/a1)"
+
+  defp answer_text(rid, _how), do: "wait #{rid}\nRed"
 
   defp set_runs(thread, fun), do: %{thread | runs: Enum.map(thread.runs, fun)}
 
@@ -2011,19 +2017,35 @@ defmodule HalC2.OrchestrationPropTest do
   defp held_queue?(thread),
     do: Enum.any?(thread.runs, &(&1.held and &1.msg in thread.queue))
 
-  # Where a newly queued message goes: the agent's results first, in the order they came,
-  # then the user's messages. A restart, or the agent's result, goes ahead of the user's.
-  defp enqueue(thread, msg, mode) do
-    {results, users} = Enum.split_with(thread.queue, &thread.messages[&1].notice)
-    if mode in [:restart, :notice], do: results ++ [msg] ++ users, else: thread.queue ++ [msg]
+  # Whether moving queued `msg` before `before` (last when `before` is not queued) puts it
+  # ahead of an agent's result that was ahead of it.
+  defp passes_result?(thread, msg, before) do
+    results_ahead = fn queue ->
+      queue |> Enum.take_while(&(&1 != msg)) |> Enum.filter(&thread.messages[&1].notice)
+    end
+
+    rest = List.delete(thread.queue, msg)
+
+    moved =
+      case Enum.find_index(rest, &(&1 == before)) do
+        nil -> rest ++ [msg]
+        index -> List.insert_at(rest, index, msg)
+      end
+
+    msg in thread.queue and results_ahead.(thread.queue) -- results_ahead.(moved) != []
   end
 
-  # A message put first in the queue goes behind the agent's queued results.
-  defp first(thread, msg) do
-    {results, users} =
-      Enum.split_with(List.delete(thread.queue, msg), &thread.messages[&1].notice)
+  # Where a newly queued message goes: last, the agent's results too, so the queue runs in
+  # the order it was asked (upstream #34620). A restart goes first (`first/2`).
+  defp enqueue(thread, msg, :restart), do: first(%{thread | queue: thread.queue ++ [msg]}, msg)
+  defp enqueue(thread, msg, _mode), do: thread.queue ++ [msg]
 
-    results ++ [msg | users]
+  # A message put first in the queue goes behind only the agent's results at its head.
+  defp first(thread, msg) do
+    {results, rest} =
+      thread.queue |> List.delete(msg) |> Enum.split_while(&thread.messages[&1].notice)
+
+    results ++ [msg | rest]
   end
 
   # A queued message steers the running turn, or goes first in the queue when no turn
@@ -3847,7 +3869,7 @@ defmodule HalC2.OrchestrationPropTest do
                   {:bad_item, item}
 
                 # The fake answers a steer in the turn it joined, after it.
-                steered? and not answered_after?(items, item, m["text"]) ->
+                steered? and not answered_after?(items, item, for_provider(m)) ->
                   {:unanswered, item}
 
                 true ->
@@ -3879,7 +3901,7 @@ defmodule HalC2.OrchestrationPropTest do
           foreign: foreign(state, runs),
           marks: marks(state, by_id),
           messages: messages,
-          steered: provider_steers(Enum.map(user_messages, fn {_, m} -> m["text"] end)),
+          steered: provider_steers(Enum.map(user_messages, fn {_, m} -> m end)),
           requests:
             for(
               {id, request} <- StreamState.get(state, "runtime-request"),
@@ -3949,16 +3971,20 @@ defmodule HalC2.OrchestrationPropTest do
     end)
   end
 
-  # The texts of the `turn/steer` requests Codex took for these messages, once for
-  # every request. Every generated text names its message (`wait m3`, `wait m3 edit
-  # 1`), so a text is one message's, and a message steered twice is in the list twice.
-  defp provider_steers(texts) do
-    texts = MapSet.new(texts)
+  # The texts of the messages whose `turn/steer` requests Codex took, once for every
+  # request. Every generated text names its message (`wait m3`, `wait m3 edit 1`), so a
+  # text is one message's, and a message steered twice is in the list twice.
+  defp provider_steers(messages) do
+    texts = Map.new(messages, &{for_provider(&1), &1["text"]})
 
     (steer_requests() -- Process.get(:refused_steers))
-    |> Enum.filter(&MapSet.member?(texts, &1))
+    |> Enum.flat_map(&List.wrap(texts[&1]))
     |> Enum.sort()
   end
+
+  # What Codex is sent for a message: its text with the context it links to (#3089).
+  defp for_provider(message),
+    do: HalC2.ComposerContext.for_provider(message["text"], message["context"])
 
   # The texts of every `turn/steer` Codex was sent, in order. Each call reads only
   # the lines the log gained since the last (`:steer_log` holds where it stopped and

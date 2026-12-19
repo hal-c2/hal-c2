@@ -1,0 +1,118 @@
+defmodule HalC2.CheckpointStopTest do
+  # Not async: the held git is the app's `:git_command` for the whole node.
+  use ExUnit.Case, async: false
+
+  alias HalC2.Checkpoint
+
+  @moduletag :tmp_dir
+
+  @doc false
+  def relay(_event, _measurements, metadata, pid), do: send(pid, {:stopped, metadata})
+
+  # hal-c2#3110: a capture whose worker was killed left its private index in `.git`.
+  test "a capture killed while it stages leaves no private index behind", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "repo")
+    hold = Path.join(tmp, "hold")
+    File.mkdir_p!(dir)
+    File.mkdir_p!(hold)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    git!(dir, ~w(add a.txt))
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+    File.write!(Path.join(dir, "staged.txt"), "staged\n")
+    git!(dir, ~w(add staged.txt))
+    File.write!(Path.join(dir, "new.txt"), "new\n")
+
+    index = Path.join(dir, ".git/index")
+    index_before = File.read!(index)
+    head_before = git!(dir, ~w(rev-parse HEAD))
+
+    # The capture's `git add` into its private index says it is there and waits for
+    # a stop that never lets it go on.
+    notify = Path.join(hold, "notify")
+    gate = Path.join(hold, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(hold, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-checkpoint-index-*)
+      case " $* " in *" add "*) echo held > '#{notify}'; read _ < '#{gate}'; exit 1;; esac;;
+    esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    command = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :capture_stopped],
+        &__MODULE__.relay/4,
+        self()
+      )
+
+    on_exit(fn ->
+      :telemetry.detach(handler)
+
+      if command,
+        do: Application.put_env(:hal_c2, :git_command, command),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    worker = spawn(fn -> Checkpoint.capture(dir, "refs/hal-c2/test/stopped") end)
+
+    # `cat` hears the held git as soon as it speaks: a receipt, not a poll.
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+    Process.exit(worker, :kill)
+
+    assert_receive {:stopped, %{operation: :capture, index: private}}, 15_000
+    assert Path.basename(private) =~ ~r/^hal-c2-checkpoint-index-/
+    refute File.exists?(private)
+    refute File.exists?(private <> ".lock")
+    assert Path.wildcard(Path.join(dir, ".git/hal-c2-checkpoint-index-*")) == []
+
+    assert File.read!(index) == index_before
+    assert git!(dir, ~w(rev-parse HEAD)) == head_before
+
+    assert {_, 1} =
+             System.cmd("git", ~w(rev-parse --verify --quiet refs/hal-c2/test/stopped), cd: dir)
+  end
+
+  # A restore's guard started by the release before the guard was shared carries
+  # `restore_index`, and must still clean up after a hot upgrade.
+  test "a restore guard from before the upgrade still removes its index", %{tmp_dir: tmp} do
+    index = Path.join(tmp, "hal-c2-checkpoint-index-old")
+    File.write!(index, "index")
+    File.write!(index <> ".lock", "lock")
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :restore_stopped],
+        &__MODULE__.relay/4,
+        self()
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    caller = spawn(fn -> receive do: (:never -> :ok) end)
+    HalC2.Pump.spawn(Checkpoint, %{restore_index: index, caller: caller, ref: nil})
+    Process.exit(caller, :kill)
+
+    assert_receive {:stopped, %{operation: :restore, index: ^index}}, 15_000
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+  end
+
+  defp git!(dir, args) do
+    {out, 0} = System.cmd("git", args, cd: dir)
+    out
+  end
+end

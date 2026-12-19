@@ -84,7 +84,8 @@ Item {
             { id: "run", label: qsTr("Run now"), icon: "play" },
             { id: "enabled", label: flow.enabled ? qsTr("Turn off") : qsTr("Turn on"), icon: flow.enabled ? "pause" : "play" },
             { id: "rename", label: qsTr("Rename"), icon: "pencil" },
-            { id: "duplicate", label: qsTr("Duplicate…"), icon: "copy" }
+            { id: "duplicate", label: qsTr("Duplicate…"), icon: "copy" },
+            { id: "keep", label: flow.keepTriggerValues === false ? qsTr("Keep trigger values") : qsTr("Stop keeping trigger values"), icon: "archive" }
         ].concat(flow.owner && flow.owner.type === "plugin" ? [{ id: "reset", label: qsTr("Reset to the plugin's"), icon: "rotate-ccw" }] : []).concat([
             { id: "delete", label: qsTr("Delete"), icon: "trash", destructive: true }
         ]), choice => {
@@ -92,6 +93,8 @@ Item {
                 Shell.dispatch("flow.runNow", { flowId: flow.id });
             else if (choice === "enabled")
                 Shell.dispatch("flow.setEnabled", { flowId: flow.id, enabled: !flow.enabled });
+            else if (choice === "keep")
+                Shell.dispatch("flow.setKeepTriggerValues", { flowId: flow.id, keepTriggerValues: flow.keepTriggerValues === false });
             else if (choice === "rename")
                 text.ask({ title: qsTr("Rename flow"), placeholder: qsTr("Name"), text: flow.name, action: qsTr("Rename") }, name => Shell.dispatch("flow.rename", { flowId: flow.id, name: name }));
             else if (choice === "duplicate")

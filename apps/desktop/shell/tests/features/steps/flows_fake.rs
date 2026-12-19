@@ -346,6 +346,16 @@ pub fn call(mc: &mut FakeMc, environment: &str, method: &str, input: &Value) -> 
             );
             Answer::Ok(json!({}))
         }
+        "setKeepTriggerValues" => {
+            put(
+                mc,
+                &index,
+                "flow",
+                &flow_id,
+                json!({"s": {"keepTriggerValues": input["keepTriggerValues"], "updatedAt": at}}),
+            );
+            Answer::Ok(json!({}))
+        }
         "delete" => {
             put(mc, &index, "flow", &flow_id, json!({"d": true}));
             Answer::Ok(json!({}))

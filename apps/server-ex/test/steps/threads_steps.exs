@@ -687,6 +687,40 @@ defmodule HalC2.Steps.Threads do
     end)
   end
 
+  # The agent stops for the user: a pending approval or question on the thread.
+  step ~r/^the agent asks (?<what>for an approval|the user a question)$/,
+       %{args: [what]} = context do
+    kind = if what == "for an approval", do: "command_execution_approval", else: "user_input"
+    request(context, "Refactor cart", kind)
+  end
+
+  # A run that began after the snooze and failed: news for the user.
+  step "a run that started after the snooze fails", context do
+    context
+    |> World.add_run("Refactor cart", "failed", World.iso_from_now(1_000))
+    |> await_failed("Refactor cart")
+  end
+
+  # Back among the active threads: not settled, archived or still parked by its snooze,
+  # as settlement and the MCP thread list both read it (`Settlement.snoozed?/2`).
+  step ~r/^"(?<thread>[^"]+)" returns to the active threads$/, %{args: [thread]} = context do
+    row = World.row(context, thread)
+    assert row["settledOverride"] != "settled" and row["archivedAt"] == nil
+    refute Settlement.snoozed?(row, System.os_time(:millisecond))
+    assert Settlement.blocker(row, System.os_time(:millisecond)) != "snoozed"
+    assert HalC2.Mcp.Tools.list_item(row)["snoozed"] == false
+    context
+  end
+
+  # The MC marks no wake: a thread is woke when its snooze is still on record and
+  # nothing parks it any more, the early wake leaving the snooze fields be.
+  step "it is marked as woke", context do
+    row = World.row(context, "Refactor cart")
+    assert row["snoozedUntil"] != nil and row["snoozedAt"] != nil
+    refute Settlement.snoozed?(row, System.os_time(:millisecond))
+    context
+  end
+
   # A run that began before the snooze ends after it: the earlier run's failure.
   step "a run that started before the snooze reports a failure", context do
     snoozed_at = World.thread(context, "Refactor cart")["snoozedAt"]
@@ -2311,6 +2345,11 @@ defmodule HalC2.Steps.Threads do
 
   step ~r/^"(?<thread>[^"]+)" (?:started waiting|is waiting) on an approval(?: before (?<time>\d{1,2}:\d{2}))?$/,
        %{args: [thread | _]} = context do
+    request(context, thread, "command_execution_approval")
+  end
+
+  # A pending runtime request of `kind` on `thread`, once its sidebar row shows it.
+  defp request(context, thread, kind) do
     id = "request-#{System.unique_integer([:positive])}"
 
     context =
@@ -2319,7 +2358,7 @@ defmodule HalC2.Steps.Threads do
           "id" => id,
           "threadId" => World.thread_id(context, thread),
           "status" => "pending",
-          "kind" => "command_execution_approval",
+          "kind" => kind,
           "createdAt" => World.iso_from_now(0)
         }
       })
