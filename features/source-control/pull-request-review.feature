@@ -454,6 +454,12 @@ Feature: Reviewing a pull request
     Then the environment keeps no viewed marks for the merge request
 
   @mc
+  Scenario: Viewed marks kept in the environment go when the opened merge request shows it merged
+    Given the user marked "src/cart.ts" viewed in a GitLab merge request
+    When the user opens the merge request and it shows merged
+    Then the environment keeps no viewed marks for the merge request
+
+  @mc
   Scenario: Viewed marks of an open merge request stay when it is listed
     Given the user marked "src/cart.ts" viewed in a GitLab merge request
     When a listing of the project's merge requests shows it open

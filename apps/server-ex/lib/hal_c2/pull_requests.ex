@@ -1031,6 +1031,8 @@ defmodule HalC2.PullRequests do
           )
 
         with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
+          if gitlab?, do: ViewedMarks.forget_finished(project, [detail])
+
           HalC2.PullRequests.Sync.seen([
             %{
               "host" => project.host,
