@@ -114,6 +114,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview state :sandboxes" => ~w(mend nosb),
       "HalC2Plugins.CodeReview state :withdrawn" => ~w(withdrawn take-late),
       "HalC2Plugins.CodeReview handle_info :poll" => ~w(look peers),
+      # The shipped flow's `code-review.review` node: a look of the one pull request
+      # its trigger heard, asking the peers' claims as a look does, then queued and
+      # started as a look's are, unless a machine claimed or holds it.
+      "HalC2Plugins.CodeReview.review_from_flow/3" => ~w(look peers),
+      "HalC2Plugins.CodeReview handle_call {:flow_review, _, _}" => ~w(polled pump away orAway),
       "HalC2Plugins.CodeReview handle_info {:polled, _}" => ~w(polled pump away orAway),
       "HalC2Plugins.CodeReview handle_info {:resume, _}" => ~w(resume pump),
       "HalC2Plugins.CodeReview handle_info {:DOWN, _, :process, _, _}" => "polled",

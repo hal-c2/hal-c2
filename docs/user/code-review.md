@@ -296,3 +296,16 @@ the picked one's verdict, summary and comments. Publish, retry, dismiss comments
 or discard a review there. Discarding a review forgets it and removes its
 checkout. A review's thread shows its pull request, verdict and **Publish** above
 the conversation, whichever you pick.
+
+## Pull request review flow
+
+Code Review also ships a **Pull request review** flow (`trigger.github` on pull
+request `opened` and `pushed` events → cluster-wide `lock` per pull request →
+`code-review.review`) and adds the **Review pull request** (`code-review.review`)
+step to the flow builder.
+
+The shipped flow starts off. Pick a repository on its GitHub trigger (and add
+any filters or follow-up steps you want), then turn it on to drive reviews
+through Flows. Every review started from a flow still runs through the plugin's
+own trust checks, approval gate, sandbox, rate limits, `REVIEW.md` loading,
+cluster claims and publishing rules.

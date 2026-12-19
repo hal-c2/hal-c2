@@ -31,6 +31,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.Claude.Budget
+  alias HalC2.Claude.LiveSettings
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
@@ -75,6 +76,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   @web_tools ~w(WebSearch WebFetch)
   # Claude's subagent tool; "Task" before Claude Code 2.1.
   @agent_tools ~w(Agent Task)
+  # What an MCP tool's elicitation card offers (`ask_elicitation/4`).
+  @elicitation_decisions ~w(accept acceptForSession decline cancel)
   # The turn item types of `tool_kind/2`'s kinds.
   @item_types %{
     command: "command_execution",
@@ -258,6 +261,22 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   @doc """
+  The thread's model selection changed. A running turn's session takes the model,
+  effort and fast mode at once (`HalC2.Claude.LiveSettings`), so the turn goes on with
+  them; a change that needs a new session waits for the next turn, which starts with
+  it. Sent without waiting, as `set_runtime_mode/2` is.
+  """
+  @spec apply_selection(String.t(), map) :: :ok
+  def apply_selection(thread_id, selection) do
+    case Registry.lookup(HalC2.Claude.Registry, thread_id) do
+      [{pid, _}] -> send(pid, {:selection, selection})
+      [] -> :ok
+    end
+
+    :ok
+  end
+
+  @doc """
   Rewinds the conversation: drops the live session, so the next turn resumes the
   recorded session at the new head (`nativeConversationHeadRef`), or starts a new
   one when the rollback goes back to the thread's start.
@@ -341,6 +360,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        # (`:once` for rules when Claude forbids remembering the answer) or
        # `{:question, control id, input}`.
        requests: %{},
+       # The MCP servers allowed for the session (`grant_elicitations/2`).
+       elicit_grants: nil,
        # The open tool approvals Claude asked only because of its permission mode,
        # which a switch to Full access approves (`allow_mode_asks/1`).
        mode_asks: MapSet.new(),
@@ -535,6 +556,12 @@ defmodule HalC2.Claude.ThreadRuntime do
         finish(state, "failed", message)
         {:reply, :ok, %{state | turn: nil, last_ids: last_ids}}
 
+      # The session kept, with what it now knows of its launch (`retune/2`).
+      {:error, {:refused, message, kept}} ->
+        unsent(kept, turn)
+        finish(kept, "failed", message)
+        {:reply, :ok, %{kept | turn: nil, last_ids: last_ids}}
+
       {:ok, state, turn} ->
         # A session Claude could not resume starts afresh with the whole thread, in a
         # conversation that holds no message of the old one: a turn stopped before
@@ -669,6 +696,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # after it, which the thread takes as a wake.
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
+    # A steer sent on another model or effort is answered with it (Upstream #34564).
+    state = take_selection(state, Map.get(message, :selection))
     content = claude_content(Map.put(message, :launch, state.turn.launch))
     # Its uuid is one the turn's result may name (`other_turn?/2`).
     uuid = HalC2.Environment.uuid4()
@@ -683,6 +712,13 @@ defmodule HalC2.Claude.ThreadRuntime do
             state.turn.prompt,
             &Map.update(&1, :steers, [uuid], fn ids -> [uuid | ids] end)
           ),
+        else: state
+
+    # The compaction Claude is at gives way to the user's steer, and ends stopped
+    # whenever Claude reports it, also after the part the steer cut short.
+    state =
+      if urgent and state.turn[:compacting],
+        do: put_in(state.turn[:compaction_cut], true),
         else: state
 
     {:reply, :ok, %{state | steered: state.steered or urgent}}
@@ -796,19 +832,30 @@ defmodule HalC2.Claude.ThreadRuntime do
         state = resolve_request(%{state | requests: requests}, request_id, response, status)
         {:reply, :ok, state}
 
-      # An MCP tool's elicitation: the answer is for this one request, and no
-      # session or standing grant is written for the next one. A decision the card
-      # does not offer ("acceptForSession") declines.
+      # An MCP tool's elicitation: an approval is for this one request, and
+      # "acceptForSession" also lets the same server's later requests in this
+      # Claude session through without asking (`elicit_grants`). A decision the card
+      # does not offer ("acceptAlways") declines.
       {{:elicitation, control_id, params}, requests} ->
         decision =
           cond do
             response["dismissed"] -> "cancel"
-            response["decision"] in ["accept", "decline", "cancel"] -> response["decision"]
+            response["decision"] in @elicitation_decisions -> response["decision"]
             true -> "decline"
           end
 
-        answer = HalC2.Codex.Elicitation.response(params, decision)
+        answer =
+          HalC2.Codex.Elicitation.response(
+            params,
+            if(decision == "acceptForSession", do: "accept", else: decision)
+          )
+
         Session.answer_elicitation(state.session, control_id, answer)
+
+        state =
+          if decision == "acceptForSession",
+            do: grant_elicitations(state, params["serverName"]),
+            else: state
 
         state =
           resolve_request(
@@ -834,11 +881,17 @@ defmodule HalC2.Claude.ThreadRuntime do
           end
 
         cancelled? = decision == "cancel" or response["dismissed"] == true
+        feedback = if not cancelled? and decision == "decline", do: response["feedback"]
 
         answer =
           case decision do
             _ when cancelled? ->
               :cancel
+
+            # The user's own words go to whoever asked: the subagent, for a
+            # subagent's request.
+            _ when is_binary(feedback) ->
+              {:deny, "The user declined this and said: " <> feedback}
 
             "accept" ->
               :allow
@@ -856,7 +909,7 @@ defmodule HalC2.Claude.ThreadRuntime do
           resolve_request(
             %{state | requests: requests},
             request_id,
-            decision,
+            if(feedback, do: %{"decision" => decision, "feedback" => feedback}, else: decision),
             if(cancelled?, do: "cancelled", else: "resolved")
           )
 
@@ -1021,15 +1074,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     {:noreply, state}
   end
 
+  # Nobody can be asked without a turn, so the request is cancelled rather than
+  # declined in the user's name (Upstream #33575).
   def handle_info({:claude, session, {:elicitation, id, _request}}, %{turn: nil} = state) do
-    Session.answer_elicitation(session, id, %{"action" => "decline"})
+    Session.answer_elicitation(session, id, %{"action" => "cancel"})
     {:noreply, state}
   end
 
   # An MCP tool asks the user to confirm before it goes on: an approval naming
-  # its server, offering only that one request's approve, decline or cancel.
-  # A request the card cannot answer (a web sign-in, form values it cannot
-  # fill, input it does not describe) is declined without asking.
+  # its server, offering approve, decline or cancel for that one request, or
+  # approving the server's requests for the rest of the session. A server the user
+  # allowed for this session is approved without asking. A request the card cannot
+  # answer (a web sign-in, form values it cannot fill, input it does not describe)
+  # is cancelled without asking: the user refused nothing (Upstream #33575).
   def handle_info({:claude, _session, {:elicitation, id, request}}, state) do
     params = %{
       "mode" => request["mode"],
@@ -1042,25 +1099,18 @@ defmodule HalC2.Claude.ThreadRuntime do
       request["mode"] != "url" and is_map(request["requested_schema"]) and
         HalC2.Codex.Elicitation.response(params, "accept")["action"] == "accept"
 
-    if answerable? do
-      %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
-      options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+    cond do
+      not answerable? ->
+        Session.answer_elicitation(state.session, id, %{"action" => "cancel"})
+        {:noreply, state}
 
-      {state, request_id} =
-        open_request(
-          flush(state),
-          "mcp-elicitation:#{id}",
-          "mcp-elicitation",
-          request["message"],
-          options,
-          %{"appName" => app}
-        )
+      elicitations_granted?(state, params["serverName"]) ->
+        answer = HalC2.Codex.Elicitation.response(params, "accept")
+        Session.answer_elicitation(state.session, id, answer)
+        {:noreply, state}
 
-      request = {:elicitation, id, params}
-      {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
-    else
-      Session.answer_elicitation(state.session, id, %{"action" => "decline"})
-      {:noreply, state}
+      true ->
+        ask_elicitation(state, id, request, params)
     end
   end
 
@@ -1156,6 +1206,13 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
+
+  # `apply_selection/2`.
+  def handle_info({:selection, selection}, %{turn: turn, session: session} = state)
+      when turn != nil and session != nil,
+      do: {:noreply, take_selection(state, selection)}
+
+  def handle_info({:selection, _selection}, state), do: {:noreply, state}
 
   # `set_runtime_mode/2`. The turn is judged again as it was at its start
   # (`bypass_policy/1`), so Full access where Claude's settings forbid bypassing runs as
@@ -1346,6 +1403,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:task_list, nil)
        |> Map.put_new(:task_calls, %{})
        |> Map.put_new(:sandbox_spent, nil)
+       |> Map.put_new(:elicit_grants, nil)
        |> Map.update!(:launch, &(&1 |> upgrade_launch(state) |> fingerprinted()))
        |> Map.update!(:requests, &upgrade_requests/1)
        |> upgrade_turn(Map.get(state, :v, 0))
@@ -1421,6 +1479,61 @@ defmodule HalC2.Claude.ThreadRuntime do
         ]
     end
   end
+
+  # The elicitation as an approval naming its server. Claude's own answer has no
+  # session grant, so "Always allow this session" is offered here and kept by the
+  # runtime (`grant_elicitations/2`).
+  defp ask_elicitation(state, id, request, params) do
+    %{app: app, options: options} = HalC2.Codex.Elicitation.describe(params)
+    options = Enum.filter(options, &(&1["decision"] in ["accept", "decline", "cancel"]))
+
+    options =
+      if is_binary(params["serverName"]) do
+        {once, approve} = Enum.split(options, -1)
+
+        once ++
+          [%{"decision" => "acceptForSession", "label" => "Always allow this session"}] ++ approve
+      else
+        options
+      end
+
+    {state, request_id} =
+      open_request(
+        flush(state),
+        "mcp-elicitation:#{id}",
+        "mcp-elicitation",
+        request["message"],
+        options,
+        %{"appName" => app}
+      )
+
+    request = {:elicitation, id, params}
+    {:noreply, %{state | requests: Map.put(state.requests, request_id, request)}}
+  end
+
+  # The MCP servers whose requests the user allowed for one Claude session, kept as
+  # `{session_id, servers}`: a new session (a rollback, a release, a fork) asks again.
+  defp grant_elicitations(%{session_id: session_id} = state, server)
+       when is_binary(session_id) and is_binary(server) do
+    servers =
+      case state.elicit_grants do
+        {^session_id, servers} -> servers
+        _ -> MapSet.new()
+      end
+
+    %{state | elicit_grants: {session_id, MapSet.put(servers, server)}}
+  end
+
+  defp grant_elicitations(state, _server), do: state
+
+  defp elicitations_granted?(
+         %{session_id: session_id, elicit_grants: {session_id, servers}},
+         server
+       )
+       when is_binary(session_id),
+       do: MapSet.member?(servers, server)
+
+  defp elicitations_granted?(_state, _server), do: false
 
   # Before session approvals, a pending permission held only its control id.
   defp upgrade_requests(requests),
@@ -1990,42 +2103,61 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp semver(_text), do: nil
 
   # Fast mode left off launches as it does unset.
-  defp same_launch?(launch, other), do: plain_launch(launch) == plain_launch(other)
-
   defp plain_launch(%{settings: %{"fastMode" => false} = settings} = launch),
     do: %{launch | settings: Map.delete(settings, "fastMode")}
 
   defp plain_launch(launch), do: launch
 
   # A new process would end the background work Claude runs, so a turn on another model
-  # or other options waits until the user stops that work. Only what the user picks
-  # counts: a turn that needs a new process for anything else still gets one.
+  # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
+  # waits until the user stops that work, and so does one on the same selection after a
+  # change Claude may have half taken: only a new process sets the session sure again.
+  # A turn that needs a new process for the rest of the launch still gets one.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
-    if picked.(state.launch) != picked.(turn.launch) and
-         Enum.any?(state.work, fn {_, work} -> work.background end),
-       do:
-         "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+    cond do
+      not background?(state) or not LiveSettings.picked_restart?(state.launch, turn.launch) ->
+        nil
+
+      picked.(state.launch) != picked.(turn.launch) ->
+        "Claude is still running background work, which a change of model or options would end. Stop it first, or send the message with the current selection."
+
+      true ->
+        "Claude may still run with options from a change it could not confirm, and only a new session, which would end the background work it is running, can set them. Stop that work first."
+    end
   end
 
   defp background_change(_state, _turn), do: nil
 
-  # The CLI takes its model, options and MCP server at launch, so a turn on others
-  # resumes the conversation in a new process.
+  defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
+
+  # The CLI takes its options and MCP server at launch, so a turn on others resumes the
+  # conversation in a new process. The model, effort and fast mode it takes live
+  # (`retune/2`); a change it fails to take is refused while background work runs, which
+  # a new process would end.
   defp ensure_session(%{session: session} = state, turn) when session != nil do
-    if same_launch?(state.launch, turn.launch) do
-      mode = permission_mode(turn)
+    case retune(state, turn.launch) do
+      {:ok, state} ->
+        mode = permission_mode(turn)
 
-      if state.permission_mode != mode do
-        _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
-      end
+        if state.permission_mode != mode do
+          _ = Session.control(session, "set_permission_mode", %{"mode" => mode})
+        end
 
-      {:ok, %{state | permission_mode: mode}}
-    else
-      state = end_work(state, "interrupted")
-      GenServer.stop(session)
-      ensure_session(%{state | session: nil}, turn)
+        {:ok, %{state | permission_mode: mode}}
+
+      {:failed, state} ->
+        if background?(state),
+          do:
+            {:error,
+             {:refused,
+              "Claude could not take the change of model or options, and a new session would end the background work it is running. Stop it first, or send the message with the current selection.",
+              state}},
+          else: restart_session(state, turn)
+
+      :restart ->
+        restart_session(state, turn)
     end
   end
 
@@ -2057,6 +2189,88 @@ defmodule HalC2.Claude.ThreadRuntime do
               )
         end
     end
+  end
+
+  # The running turn's session takes the selection's model, effort and fast mode live
+  # (`retune/2`), and the turn goes on with them. A selection on another provider, one
+  # whose launch cannot be read, one on a model the CLI is too old for, or one that
+  # needs a new session is left to the next turn, which starts with it or says why not.
+  defp take_selection(%{turn: turn} = state, %{"model" => model} = selection)
+       when is_binary(model) do
+    instance = Entities.instance(turn.ids)
+
+    if selection["instanceId"] in [nil, instance] do
+      options =
+        for %{"id" => id, "value" => value} <- List.wrap(selection["options"]),
+            into: %{},
+            do: {id, value}
+
+      picked =
+        model
+        |> Provider.launch(options, instance)
+        |> auto_compact(instance)
+        |> with_launch_args(turn, instance)
+
+      wanted =
+        Map.merge(
+          turn.launch,
+          Map.take(picked, [:model, :effort, :settings, :prompt_effort, :context_window])
+        )
+
+      with nil <- picked[:launch_error],
+           nil <- too_old(%{turn | model: model}, instance),
+           {:ok, state} <- retune(state, wanted) do
+        %{state | turn: %{state.turn | launch: wanted}}
+      else
+        {:failed, state} -> state
+        _ -> state
+      end
+    else
+      state
+    end
+  end
+
+  defp take_selection(state, _selection), do: state
+
+  defp restart_session(state, turn) do
+    state = end_work(state, "interrupted")
+    GenServer.stop(state.session)
+    ensure_session(%{state | session: nil}, turn)
+  end
+
+  # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
+  # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
+  # so the next change sends the model, effort and toggles whole), `:restart` when it needs a
+  # new process.
+  defp retune(state, wanted) do
+    case LiveSettings.change(state.launch, wanted) do
+      :restart ->
+        :restart
+
+      {:live, flags} ->
+        case apply_flags(state, flags) do
+          :ok ->
+            {:ok, %{state | launch: LiveSettings.applied(state.launch, wanted)}}
+
+          {:error, reason} ->
+            Logger.warning("claude did not take #{inspect(flags)}: #{inspect(reason)}")
+            {:failed, %{state | launch: LiveSettings.unsure(state.launch)}}
+        end
+    end
+  end
+
+  defp apply_flags(_state, flags) when flags == %{}, do: :ok
+
+  defp apply_flags(state, flags) do
+    timeout = Application.get_env(:hal_c2, :claude_reattach_timeout_ms, 10_000)
+
+    case Session.control(state.session, "apply_flag_settings", %{"settings" => flags}, timeout) do
+      {:error, reason} -> {:error, reason}
+      # Answered, or held for a CLI still taking its MCP servers, which sends it next.
+      _ -> :ok
+    end
+  catch
+    :exit, reason -> {:error, reason}
   end
 
   # A fork names its own session, and a carried one is checked as it opens (`open_session/2`).
@@ -2805,11 +3019,16 @@ defmodule HalC2.Claude.ThreadRuntime do
          do: put_in(state.turn[:auth_failure], signed_out_message(state.turn)),
          else: state
 
-    # An answer Claude could not give for a usage limit ends the turn as one.
+    # An answer Claude could not give for a usage limit ends the turn as one, in
+    # its words ("You've hit your weekly limit · resets …").
     state =
       if message["error"] == "rate_limit" and message["parent_tool_use_id"] == nil and
            state.turn != nil,
-         do: state |> put_in([:turn, :rate_limited], true) |> embedded_limit(message),
+         do:
+           state
+           |> put_in([:turn, :rate_limited], true)
+           |> put_in([:turn, :limit_text], answer_text(content))
+           |> embedded_limit(message),
          else: state
 
     # An answer after a retry means the request went through; the `<synthetic>` answer
@@ -2843,16 +3062,61 @@ defmodule HalC2.Claude.ThreadRuntime do
     web_results(state, content, message["tool_use_result"])
   end
 
-  # The part of a steered turn that the new message cut short; the turn goes on.
-  # Claude compacted the conversation: the timeline says so, and the context meter
-  # takes the size Claude reports for what is left.
+  # Claude started compacting the conversation: the timeline marks it while it runs
+  # (Upstream #15631), and the turn remembers it (`turn.compacting`, the item's native
+  # key) until Claude ends it, so the end lands on the same item.
+  defp claude_message(
+         %{"type" => "system", "subtype" => "status", "status" => "compacting"} = message,
+         %{turn: turn} = state
+       )
+       when turn != nil do
+    if turn[:compacting] do
+      state
+    else
+      native = message["uuid"] || "compaction:#{turn.ids.provider_turn}"
+
+      state
+      |> flush()
+      |> ensure_item(native, :compaction, %{
+        "driver" => "claudeAgent",
+        "title" => "Compacting context"
+      })
+      |> put_in([:turn, :compacting], native)
+    end
+  end
+
+  # Claude ended the compaction it was at without compacting. It reports one it gave
+  # up because the user steered or stopped the turn as failed ("API Error: Request
+  # was aborted."), which is only a stop (Upstream #33291).
+  defp claude_message(
+         %{"type" => "system", "subtype" => "status", "compact_result" => "failed"} = message,
+         %{turn: %{compacting: native}} = state
+       )
+       when is_binary(native) do
+    {status, title, reason} =
+      if state.turn[:compaction_cut] == true or state.interrupted == true,
+        do: {"cancelled", "Context compaction stopped", nil},
+        else: {"failed", "Context compaction failed", message["compact_error"]}
+
+    state
+    |> flush()
+    |> finish_item(native, status, fn item ->
+      item = Map.put(item, "title", title)
+      if is_binary(reason) and reason != "", do: Map.put(item, "summary", reason), else: item
+    end)
+    |> end_compaction()
+  end
+
+  # Claude compacted the conversation: the timeline says so, on the marker it showed
+  # while compacting, and the context meter takes the size Claude reports for what
+  # is left.
   defp claude_message(
          %{"type" => "system", "subtype" => "compact_boundary"} = message,
          %{turn: turn} = state
        )
        when turn != nil do
     meta = message["compact_metadata"] || %{}
-    native = message["uuid"] || "compaction:#{turn.ids.provider_turn}"
+    native = turn[:compacting] || message["uuid"] || "compaction:#{turn.ids.provider_turn}"
     count = fn key -> if is_number(meta[key]) and meta[key] > 0, do: round(meta[key]) end
     before = count.("pre_tokens")
     left = count.("post_tokens")
@@ -2866,7 +3130,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       state
       |> flush()
       |> ensure_item(native, :compaction, fields)
-      |> finish_item(native, "completed", & &1)
+      |> finish_item(native, "completed", &Map.merge(&1, fields))
 
     if left do
       usage = %{"usedTokens" => left, "updatedAt" => Entities.now()}
@@ -2898,9 +3162,10 @@ defmodule HalC2.Claude.ThreadRuntime do
           ),
         else: state
 
-    put_in(state.turn[:compacted], true)
+    end_compaction(put_in(state.turn[:compacted], true))
   end
 
+  # The part of a steered turn that the new message cut short; the turn goes on.
   defp claude_message(
          %{"type" => "result", "terminal_reason" => reason},
          %{steered: true} = state
@@ -2980,6 +3245,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(_message, state), do: state
+
+  # The compaction Claude was at has ended, compacted or not.
+  defp end_compaction(state),
+    do: update_in(state.turn, &Map.drop(&1, [:compacting, :compaction_cut]))
 
   # A foreground command that outlived its timeout goes on in the background: its result
   # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
@@ -3780,10 +4049,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     if limited? do
       resets = Map.values(limits)
 
+      # Claude's own words name the window and its reset; the generic line about repeated
+      # API errors is for failures that are not a limit (hal-c2/hal-c2#2909).
       %{
         "class" => "usage_limit",
         "message" =>
-          shown || if(reason != "blocking_limit", do: structured) ||
+          shown || limit_text(result, turn) ||
+            if(reason not in ["blocking_limit", "api_error"], do: structured) ||
             api_status_message(api_status) ||
             "Claude usage limit reached. Send the message again once the limit resets.",
         "code" =>
@@ -3838,6 +4110,33 @@ defmodule HalC2.Claude.ThreadRuntime do
       String.to_integer(n) * %{"h" => 3600, "m" => 60, "s" => 1}[unit]
     end)
   end
+
+  # What Claude said about the limit that stopped the turn: its result, or the answer
+  # it could not give. An "API Error: …" result is the wire error (a gateway's JSON
+  # body), not Claude's words, so it is not shown as the limit.
+  defp limit_text(result, turn) do
+    case String.trim(if(is_binary(result["result"]), do: result["result"], else: "")) do
+      "API Error:" <> _ -> turn[:limit_text]
+      "" -> turn[:limit_text]
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(content) when is_list(content) do
+    content
+    |> Enum.flat_map(fn
+      %{"type" => "text", "text" => text} when is_binary(text) -> [text]
+      _ -> []
+    end)
+    |> Enum.join("\n")
+    |> String.trim()
+    |> case do
+      "" -> nil
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(_content), do: nil
 
   defp api_status_message(529), do: "Claude API is overloaded (529). Try again shortly."
   defp api_status_message(429), do: "Claude API rate limit reached. Try again later."

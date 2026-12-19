@@ -281,7 +281,15 @@ defmodule HalC2.Import.V2 do
             source_bytes: acc.source_bytes + byte_size(json)
         }
 
-        acc = diff_event(acc, type, acc.rewrite.(JSON.decode!(json)), occurred_at)
+        # An event whose payload is not an object cannot be read: skip it. One that is
+        # not JSON at all fails the thread's import instead, so a retry can pick it up
+        # once the log is readable (`HalC2.Import.PreviousInstall`).
+        acc =
+          case JSON.decode!(json) do
+            %{} = payload -> diff_event(acc, type, acc.rewrite.(payload), occurred_at)
+            _ -> acc
+          end
+
         if acc.pending_count >= @batch, do: flush(acc, store, stream_kind, stream_id), else: acc
       end)
 

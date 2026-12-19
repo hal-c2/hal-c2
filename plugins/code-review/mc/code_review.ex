@@ -166,6 +166,9 @@ defmodule HalC2Plugins.CodeReview do
   @impl HalC2.Plugins.Extension
   def start_link(settings), do: GenServer.start_link(__MODULE__, settings, name: __MODULE__)
 
+  @impl HalC2.Plugins.Extension
+  def node_types, do: [HalC2Plugins.CodeReview.ReviewNode]
+
   # A save reaches the running server, so the reviews and posts under way keep going.
   @impl HalC2.Plugins.Extension
   def settings_changed(pid, settings, _old), do: GenServer.call(pid, {:settings, settings})
@@ -519,6 +522,67 @@ defmodule HalC2Plugins.CodeReview do
   def call_agent_tool(name, _arguments, _context),
     do: {:error, "code-review has no tool #{name}."}
 
+  @doc """
+  Reviews a pull request handed in by a flow (`code-review.review`).
+
+  Reads fresh pull request detail and trust facts, binds any configured trusted
+  logins on that host, checks cluster peer claims, and reconciles through the
+  plugin server so trust/fork gating, draft/author/size skips, daily rate
+  limits, OpenShell sandboxing, cluster handoff and deduplication all apply
+  identically to the plugin's own watch.
+  """
+  def review_from_flow(repository, number, opts \\ [])
+      when is_binary(repository) and is_integer(number) and number > 0 do
+    if Process.whereis(__MODULE__) == nil do
+      {:error, "The code-review plugin is not running."}
+    else
+      settings = server(:settings)
+      host = Keyword.get(opts, :host)
+      # On the clock of the claims it is weighed against (`before_claim?/3`), as a look's.
+      begun = System.monotonic_time()
+
+      case find_with_project(settings, repository, number, host) do
+        {:ok, pr, project} ->
+          found =
+            %{entries: [pr], asked: %{}, kind: settings["host"], at: begun, bindings: %{}}
+            |> maybe_bind_logins(settings, project)
+
+          answers = Host.peers(@id, :claims, [[pr["key"]]])
+          elsewhere = seen(%{pr["key"] => pr["headSha"]}, rows(answers))
+
+          meta = %{
+            found: found,
+            elsewhere: elsewhere,
+            peers: answers,
+            event_kind: Keyword.get(opts, :event_kind),
+            label: Keyword.get(opts, :label),
+            comment: Keyword.get(opts, :comment)
+          }
+
+          server({:flow_review, pr, meta})
+
+        {:not_open, state_name} ->
+          review_key = key(repository, number)
+
+          {:ok,
+           %{
+             "key" => review_key,
+             "repository" => repository,
+             "number" => number,
+             "status" => "not_open",
+             "reason" => "#{repository} ##{number} is #{state_name}, not open."
+           }}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  defp maybe_bind_logins(found, settings, project) do
+    if entered_logins(settings) == [], do: found, else: bind_logins(found, settings, [project])
+  end
+
   # --- server -----------------------------------------------------------------------------
 
   @impl GenServer
@@ -833,6 +897,178 @@ defmodule HalC2Plugins.CodeReview do
   # now is what the review may start on.
   def handle_call({:start, pr, trigger}, _from, state),
     do: start(pr, trigger, ~w(trust seenAt), state)
+
+  def handle_call({:flow_review, pr, meta}, _from, state) do
+    state = state |> bind(meta.found)
+    state = %{state | machines: learn(state.machines, meta.peers)}
+    settings = state.settings
+    review_key = pr["key"]
+    known = state.reviews[review_key]
+    same? = known != nil and known["projectId"] == pr["projectId"]
+
+    if known != nil and not same? and known["status"] in ~w(queued running publishing) do
+      {:reply,
+       {:error,
+        "A review of #{review_key} on another host is under way. Ask again once it ends."}, state}
+    else
+      review =
+        if(same?, do: Map.merge(known, pr), else: Map.put(pr, "status", "ready"))
+        |> Map.put("elsewhere", nil)
+        |> moved_on(settings)
+
+      reviewed = if same?, do: known["reviewedSha"]
+      peer_rows = rows(meta.peers)
+
+      other =
+        still_handed(meta.elsewhere[review_key], if(same?, do: known), pr["headSha"]) ||
+          if(same?,
+            do: away(known, pr["headSha"]) || handed(known, pr["headSha"], peer_rows)
+          )
+
+      event_kind = meta.event_kind
+      automatic? = event_kind in [nil, "opened", "pushed"]
+
+      flow_trigger =
+        case event_kind do
+          "labelled" -> "label"
+          "commented" -> "command"
+          _ -> "flow"
+        end
+
+      label_untrusted =
+        if event_kind == "labelled" do
+          configured = String.trim(settings["label"] || "")
+          trust = pr["trust"] || %{}
+          host_settings = on_host(settings, trust["host"])
+
+          if configured != "" and (meta.label == nil or same?(meta.label, configured)) and
+               not trusted_event?(host_settings, trust["labeled"], viewer(trust)) do
+            "The trigger label was not added by someone trusted."
+          end
+        end
+
+      skip_reason = if automatic?, do: skipped(settings, review)
+      gate_reason = gated(settings, review)
+
+      cond do
+        # Read before this machine's run claimed the commit: it says nothing new of the
+        # review, and a head other than the one claimed is left to a fresh look.
+        before_claim?(state, meta.found, review_key) ->
+          current = state.reviews[review_key] || review
+          state = if disputed?(state, meta.found, pr), do: look_again(state), else: state
+
+          {:reply,
+           {:ok,
+            flow_summary(
+              current,
+              settings,
+              current["status"] || "running",
+              "A newer review claim is already under way."
+            )}, state}
+
+        same? and known["status"] in ~w(queued running publishing) ->
+          state = state |> put(review) |> changed()
+          current = state.reviews[review_key]
+
+          {:reply,
+           {:ok,
+            flow_summary(
+              current,
+              settings,
+              known["status"],
+              "A review is already #{known["status"]}."
+            )}, state}
+
+        other != nil and reviewed != pr["headSha"] ->
+          state = state |> put(Map.put(review, "elsewhere", other)) |> changed()
+          current = state.reviews[review_key]
+
+          {:reply,
+           {:ok,
+            flow_summary(
+              current,
+              settings,
+              "elsewhere",
+              "Another machine is reviewing this commit."
+            )}, state}
+
+        reviewed == pr["headSha"] ->
+          state = state |> put(Map.put(review, "changed", false)) |> changed()
+          current = state.reviews[review_key]
+
+          {:reply,
+           {:ok,
+            flow_summary(
+              current,
+              settings,
+              "already_reviewed",
+              "This commit was already reviewed."
+            )}, state}
+
+        reviewed != nil and reviewed != pr["headSha"] and automatic? and
+            not (settings["reviewNewPushes"] or (same? and followed?(known))) ->
+          state = state |> put(Map.put(review, "changed", true)) |> changed()
+          current = state.reviews[review_key]
+
+          {:reply,
+           {:ok,
+            flow_summary(
+              current,
+              settings,
+              "skipped",
+              "New pushes are not reviewed automatically."
+            )}, state}
+
+        skip_reason != nil ->
+          state = state |> put(Map.put(review, "skipped", skip_reason)) |> changed()
+          current = state.reviews[review_key]
+          {:reply, {:ok, flow_summary(current, settings, "skipped", skip_reason)}, state}
+
+        label_untrusted != nil ->
+          state = state |> put(review) |> changed()
+          current = state.reviews[review_key]
+          {:reply, {:ok, flow_summary(current, settings, "gated", label_untrusted)}, state}
+
+        gate_reason != nil ->
+          state = state |> put(review) |> changed()
+          current = state.reviews[review_key]
+          {:reply, {:ok, flow_summary(current, settings, "gated", gate_reason)}, state}
+
+        held_back?(review) ->
+          state = state |> put(review) |> changed()
+          current = state.reviews[review_key]
+
+          reason =
+            get_in(review, ["limited", "reason"]) || "Held back by review rate limits."
+
+          {:reply, {:ok, flow_summary(current, settings, "limited", reason)}, state}
+
+        true ->
+          pushed = reviewed != nil and reviewed != pr["headSha"]
+          review = Map.put(review, "skipped", nil)
+          state = state |> queue(review, flow_trigger, pushed) |> pump() |> changed()
+          current = state.reviews[review_key]
+          {:reply, {:ok, flow_summary(current, settings, current["status"], nil)}, state}
+      end
+    end
+  end
+
+  defp flow_summary(review, settings, status, reason) do
+    %{
+      "key" => review["key"],
+      "repository" => review["repository"],
+      "number" => review["number"],
+      "headSha" => review["headSha"],
+      "status" => status,
+      "trigger" => review["trigger"],
+      "threadId" => review["threadId"],
+      "sandboxed" => sandboxed?(settings, review),
+      "gated" => gated(settings, review),
+      "skipped" => review["skipped"],
+      "elsewhere" => review["elsewhere"],
+      "reason" => reason
+    }
+  end
 
   # Another machine hands over its review of `pr` (`take/1`), asked for by `trigger`:
   # it starts here as the user's ask does, under this machine's limits. A paused
@@ -2408,6 +2644,14 @@ defmodule HalC2Plugins.CodeReview do
   # One another machine hands over (`take/1`) names its project's `host`, which this
   # machine's project of that repository must be on too.
   defp find(settings, repository, number, host \\ nil) do
+    case find_with_project(settings, repository, number, host) do
+      {:ok, pr, _project} -> {:ok, pr}
+      {:not_open, state} -> {:error, "#{repository} ##{number} is #{state}, not open."}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp find_with_project(settings, repository, number, host) do
     with {:ok, projects} <- Host.projects(@id),
          %{} = project <-
            Enum.find(
@@ -2424,9 +2668,7 @@ defmodule HalC2Plugins.CodeReview do
              "repository" => project["repository"],
              "number" => number
            }),
-         true <-
-           detail["state"] == "open" ||
-             {:error, "#{repository} ##{number} is #{detail["state"]}, not open."},
+         true <- detail["state"] == "open" || {:not_open, detail["state"]},
          label = String.trim(settings["label"] || ""),
          {:ok, trust} <-
            Host.pull_request_trust(@id, %{
@@ -2448,8 +2690,9 @@ defmodule HalC2Plugins.CodeReview do
         )
 
       trust = trust |> Map.put("host", project["host"]) |> facts(label)
-      {:ok, Map.merge(pr, %{"projectId" => project["id"], "trust" => trust})}
+      {:ok, Map.merge(pr, %{"projectId" => project["id"], "trust" => trust}), project}
     else
+      {:not_open, state} -> {:not_open, state}
       {:error, error} -> {:error, message(error)}
     end
   end

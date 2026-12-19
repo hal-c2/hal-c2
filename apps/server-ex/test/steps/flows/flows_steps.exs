@@ -1090,6 +1090,10 @@ defmodule HalC2.Steps.Flows.Flows do
 
       match = Regex.run(~r{/issues/(\d+)$}, path) ->
         {{:ok, state.items[String.to_integer(List.last(match))]}, state}
+
+      # The open pull requests a node hearing `pushed` reads the heads of: none here.
+      String.ends_with?(path, "/pulls") ->
+        {{:ok, []}, state}
     end
   end
 
