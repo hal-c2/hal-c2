@@ -345,7 +345,7 @@ Feature: Planner
       Then the Planner page offers "Validate progress" as unable to run until it has a prompt
       And running "Validate progress" on "API" is refused saying it has no prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: An action the canvas left without a prompt cannot be picked on the Planner page
       Given the canvas left "Reschedule" without a prompt
       When the user opens the actions of the plan
@@ -562,7 +562,7 @@ Feature: Planner
       And the MC refuses to apply "Reschedule"
       Then the thread of "Validate progress" can be applied and shows no problem
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A run on another MC names that MC's task
       Given a second MC also runs "planner", whose run of "Validate progress" proposes moving its own "Rollout"
       When the user opens that MC's run on the "Planner" tab
