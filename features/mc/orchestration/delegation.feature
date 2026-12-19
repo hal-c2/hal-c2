@@ -1714,7 +1714,7 @@ Feature: Delegating tasks to subagents
     Then task_status reports "running" while that work is under way
 
   # Upstream #34958: a follow-up waits for the subagent's own delegates.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A follow-up waits for the subagent's own delegates
     Given a finished subagent starts another delegate during a follow-up
     When the subagent ends its turn with an interim answer
@@ -1736,14 +1736,14 @@ Feature: Delegating tasks to subagents
     Then the task leaves the parent's running list
 
   # Upstream #36411: a follow-up waits for background work the child is awaiting.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A follow-up waits for background work the child is awaiting
     Given a delegated child starts a background command during a follow-up
     When its turn ends while it awaits the command
     Then the follow-up stays open through the child's wake and delivers the final answer
 
   # Upstream #36411: a follow-up awaiting a background command can still be cancelled.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A follow-up awaiting a background command can still be cancelled
     Given the child's follow-up turn ended while waiting for a background command
     When the parent cancels the follow-up
