@@ -367,7 +367,7 @@ Feature: Launching a thread with its first message
     Then the new worktree starts from that commit
 
   # Upstream #35117: keep a launched thread's title when its first message arrives.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: The first message preserves a deliberate launch title
     Given the agent launched an empty thread titled "Retry webhook deliveries"
     When the user first sends "work on this"

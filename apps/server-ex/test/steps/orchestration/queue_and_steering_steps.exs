@@ -1040,19 +1040,8 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     assert run_for(context, sent)["status"] == "running"
     context = step_complete(context)
 
-    # The task result goes first, and its turn stays open until it is completed.
-    delegated = context.delegated_run
-
-    World.await_state(
-      context,
-      context.thread,
-      &(&1.entities["run"][delegated]["status"] == "running")
-    )
-
-    assert run(context, id)["status"] == "queued"
-    context = step_complete(context)
-    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] in @started))
-    context
+    # The task result was queued after it, so it goes after it (upstream #34620).
+    assert_started_in_order(context, [id, context.delegated_run])
   end
 
   # --- which provider can queue ------------------------------------------------------
@@ -1161,6 +1150,53 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   end
 
   # --- delegated task results ----------------------------------------------------------
+
+  step "a delegated task finishes after {string} was queued", %{args: [text]} = context do
+    context = delegated_result(context, context.thread, ["task-one"])
+    ids = Enum.map(queued(context), & &1["id"])
+
+    assert Enum.find_index(ids, &(&1 == run_for(context, text)["id"])) <
+             Enum.find_index(ids, &(&1 == context.delegated_run))
+
+    context
+  end
+
+  step "{string} starts before the turn carrying the task result", %{args: [text]} = context do
+    assert_started_in_order(context, [run_for(context, text)["id"], context.delegated_run])
+  end
+
+  step "the user moved queued message {string} ahead of {string} while a turn was running",
+       %{args: [moved, other]} = context do
+    context =
+      context
+      |> World.running_turn("t1")
+      |> World.queue_message("t1", other)
+      |> World.queue_message("t1", moved)
+
+    context =
+      queue_command(context, "queued-run.reorder", %{
+        "runId" => run_for(context, moved)["id"],
+        "beforeRunId" => run_for(context, other)["id"]
+      })
+
+    assert Enum.map(queued(context), & &1["id"]) ==
+             [run_for(context, moved)["id"], run_for(context, other)["id"]]
+
+    context
+  end
+
+  step "a delegated task finishes and the running turn ends", context do
+    context |> delegated_result(context.thread, ["task-one"]) |> step_complete()
+  end
+
+  step "{string} runs before {string} and both precede the later result",
+       %{args: [first, second]} = context do
+    assert_started_in_order(context, [
+      run_for(context, first)["id"],
+      run_for(context, second)["id"],
+      context.delegated_run
+    ])
+  end
 
   step "a delegated task of {string} finished, so its result is queued after {string}",
        %{args: [thread, _text]} = context do
@@ -2145,7 +2181,9 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     run_id = World.state(context, thread).entities["message"][message_id]["runId"]
-    assert %{"status" => "queued", "queuePosition" => 1} = run(context, run_id)
+
+    # It waits behind everything queued before it (upstream #34620).
+    assert %{"id" => ^run_id} = context |> Map.put(:thread, thread) |> queued() |> List.last()
 
     context
     |> Map.delete(:reply)
@@ -2175,6 +2213,21 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   end
 
   defp run_for(context, text), do: run(context, message(context, text)["runId"])
+
+  # The runs `ids` all start, numbered in that order (runs are numbered as they start).
+  defp assert_started_in_order(context, ids) do
+    state =
+      World.await_state(context, context.thread, fn state ->
+        Enum.all?(ids, &(state.entities["run"][&1]["status"] in @started))
+      end)
+
+    ordinals = Enum.map(ids, &state.entities["run"][&1]["ordinal"])
+
+    assert ordinals == Enum.sort(ordinals),
+           "started out of order: #{inspect(Enum.zip(ids, ordinals))}"
+
+    context
+  end
 
   defp queued(context) do
     World.entities(context, context.thread, "run")

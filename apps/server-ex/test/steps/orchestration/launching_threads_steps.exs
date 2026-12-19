@@ -277,6 +277,63 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   def hold_title(_test, _stage, _record), do: :ok
 
+  # An agent's launch (MCP `hal_c2_thread_launch`) with a title and no message. The
+  # title model refines that title to `@refined`.
+  @refined "Retry webhook deliveries after a timeout"
+
+  step "the agent launched an empty thread titled {string}", %{args: [title]} = context do
+    context
+    |> text_model(0, @refined)
+    |> launch("demo", %{"title" => title, "createdBy" => "agent", "creationSource" => "mcp"})
+    |> Map.put(:launch_title, title)
+  end
+
+  step "the user first sends {string}", %{args: [text]} = context do
+    command = World.message_command(context, "new", text)
+    {reply, context} = World.dispatch(context, command)
+    assert {:ok, _} = reply
+    Map.merge(context, %{first_message: command, first_text: text})
+  end
+
+  # The message's commit marks a title in flight and leaves the launch title; the
+  # only title the thread takes after it is the refined one.
+  step "the thread keeps {string} while the title is refined", %{args: [title]} = context do
+    await_title_tasks(context)
+    events = World.events(context, "new")
+    id = World.thread_id(context, "new")
+    request = context.first_message["commandId"]
+
+    marked =
+      Enum.find(events, fn event ->
+        event.kind == "thread" and event.entity == id and
+          match?(%{"s" => %{"titleRegeneration" => %{"requestId" => ^request}}}, event.patch)
+      end)
+
+    assert marked, "the first message marked no title in flight"
+
+    # Each title the thread has had, with the event that gave it.
+    {titles, _row} =
+      events
+      |> Enum.filter(&(&1.kind == "thread" and &1.entity == id and is_map(&1.patch)))
+      |> Enum.reduce({[], nil}, fn event, {titles, row} ->
+        next = HalC2.Patch.apply(row, event.patch)
+        changed = next["title"] != (row || %{})["title"]
+        {if(changed, do: titles ++ [{event.seq, next["title"]}], else: titles), next}
+      end)
+
+    assert [{_, ^title}, {refined_at, @refined}] = titles
+    assert marked.seq < refined_at
+    assert World.thread(context, "new")["titleRegeneration"] == nil
+    context
+  end
+
+  step "the title model receives that title along with the first message", context do
+    assert [call] = text_calls(context)
+    assert call["prompt"] =~ "The previous title was #{JSON.encode!(context.launch_title)}."
+    assert call["prompt"] =~ context.first_text
+    context
+  end
+
   # --- new worktrees -----------------------------------------------------------------
 
   step "a client launches a thread in {string} in a new worktree with message {string}",

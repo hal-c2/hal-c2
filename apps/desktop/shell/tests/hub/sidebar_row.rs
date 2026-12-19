@@ -552,11 +552,11 @@ fn sidebar_icons_use_accent_unless_project_sets_its_own_tint() {
 }
 
 /// Sidebar section headers use sentence-case `Theme.type.caption`, sidebar icons
-/// are accent-tinted, the list keeps Finder's 8px horizontal inset, and off
-/// macOS the footer keeps settings and the app's pages unless the shell puts
+/// are accent-tinted, the list keeps Finder's 8px horizontal inset, and
+/// the footer keeps settings and the app's pages unless the shell puts
 /// them elsewhere (`showScope: false`), leaving the `sidebar.footer` slot.
 #[test]
-fn sidebar_headers_are_caption_and_footer_buttons_off_mac() {
+fn sidebar_headers_are_caption_and_footer_buttons() {
     let hub = Hub::new();
     let source = compile_with_bricks("SidebarConventionsProbe", SIDEBAR_CONVENTIONS_PROBE);
     let (root, _window) = hub.show(source, "SidebarConventionsProbe");
@@ -588,12 +588,11 @@ fn sidebar_headers_are_caption_and_footer_buttons_off_mac() {
     // Font.MixedCase == 0 (uppercase off).
     assert_eq!(font.capitalization, 0);
 
-    // The More menu holds them on every platform; off macOS the footer does too.
+    // The More menu and the footer both hold them, on every platform.
     assert!(named(&hub, sidebar, "sidebarMenuButton").is_some());
     let footer_slot = named(&hub, sidebar, "sidebarFooterSlot").expect("sidebarFooterSlot");
     let footer_row = hub.engine.owner(footer_slot).expect("footer row");
-    let off_mac = cfg!(not(target_os = "macos"));
-    assert_eq!(shows(&hub, footer_row), off_mac, "the footer row");
+    assert!(shows(&hub, footer_row), "the footer row");
     for name in [
         "footerSettingsButton",
         "footerPullRequestsButton",
@@ -602,7 +601,7 @@ fn sidebar_headers_are_caption_and_footer_buttons_off_mac() {
         "flowsButton",
     ] {
         let button = named(&hub, sidebar, name).unwrap_or_else(|| panic!("no {name}"));
-        assert_eq!(shows(&hub, button), off_mac, "{name}");
+        assert!(shows(&hub, button), "{name}");
     }
 
     // A shell that puts them elsewhere: the footer collapses while empty.
