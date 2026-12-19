@@ -6793,6 +6793,61 @@ defmodule HalC2.OrchestrationTest do
              StreamState.get(current(thread_id), "turn-item")["turn-item:q1"]
   end
 
+  # Context an answer links to (a preview annotation, say) goes with the message that
+  # answers a question asked in the background, which hands it to the provider as any
+  # message's context; the recorded answer keeps it beside the typed text.
+  test "a question answered with a message keeps the answer's context" do
+    thread_id = launch("hello")
+    _ = await_run(thread_id, "completed")
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"runtime-request", "q1",
+         %{
+           "s" => %{
+             "id" => "q1",
+             "status" => "pending",
+             "kind" => "user-input",
+             "nodeId" => "node:q1",
+             "createdAt" => HalC2.Orchestration.Entities.now(),
+             "responseCapability" => %{"type" => "message"}
+           }
+         }},
+        {"turn-item", "turn-item:q1",
+         %{
+           "s" => %{
+             "id" => "turn-item:q1",
+             "type" => "user_input_request",
+             "status" => "waiting",
+             "ordinal" => 100,
+             "questions" => [%{"id" => "0", "question" => "Which button?"}]
+           }
+         }}
+      ])
+
+    text = "This one [Pay](hal-c2-context://v1/preview-annotation/a1)"
+    record = %{"contextId" => "a1", "kind" => "preview-annotation", "comment" => "Too small"}
+    context = %{"version" => 1, "records" => [record]}
+
+    assert {:ok, _} =
+             Orchestration.dispatch(%{
+               "type" => "runtime-request.respond",
+               "commandId" => "cmd-#{System.unique_integer([:positive])}",
+               "threadId" => thread_id,
+               "requestId" => "q1",
+               "answers" => %{"0" => text},
+               "context" => context
+             })
+
+    state = current(thread_id)
+
+    assert %{"text" => "Which button?\n" <> ^text, "context" => ^context} =
+             StreamState.get(state, "message")["async-answer:q1"]
+
+    assert %{"answers" => %{"0" => ^text}, "context" => ^context} =
+             StreamState.get(state, "turn-item")["turn-item:q1"]["questionAnswer"]
+  end
+
   # A run whose turn start cannot read the thread's state on any try fails before its
   # provider has the message (#2801): the agent never got it, so the question stays open,
   # as for a start Codex refuses.
