@@ -492,12 +492,10 @@ defmodule HalC2.Flows.Live do
     # (`activations/1`): one this Live has since dropped, re-armed or not yet armed
     # for the flow's latest turning on has no such registration.
     stale? =
-      (Map.has_key?(trigger, :arm) and
-         (state.github[trigger.node_id] != trigger.arm or
-            state.armed != (flow || %{})["enabledId"])) or
+      (activated?(trigger) and state.armed != (flow || %{})["enabledId"]) or
+        (Map.has_key?(trigger, :arm) and state.github[trigger.node_id] != trigger.arm) or
         (Map.has_key?(trigger, :activation) and
-           (state.armed != (flow || %{})["enabledId"] or
-              not MapSet.member?(state.registrations, trigger.activation)))
+           not MapSet.member?(state.registrations, trigger.activation))
 
     case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->
@@ -711,17 +709,52 @@ defmodule HalC2.Flows.Live do
   # A run not by hand is admitted only by a read after its append (`queue/3`): a
   # turning off that committed before it refuses the run it raced, leaving a
   # cancelled record of it and no receipt; one after it shuts the accepted run down
-  # (`sync/1`). Either way no run starts for a flow already off.
+  # (`sync/1`). Either way no run starts for a flow already off. A GitHub, turn or
+  # page delivery read under this Live's turning on (`state.armed`) is refused as
+  # `:rearmed` once a later one committed: turned off and on again before that read,
+  # the flow is on, but not as the delivery was read under.
   defp admit(state, queued, trigger, run_id, receipt, from, wait?) do
-    if Map.get(trigger, :by_hand, false) or on?(trigger, Flows.get(state.flow_id)) do
-      started(queued, trigger, run_id, receipt, from, wait?)
-    else
-      # A run this fire appended, not one it joined (`coalesce`), which the
-      # shutdown the turning off sends this Live drops with the rest.
-      unless Enum.any?(state.queue, &(&1.run_id == run_id)), do: Run.cancel(state.flow_id, run_id)
-      {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
+    flow = Flows.get(state.flow_id)
+
+    refused =
+      cond do
+        Map.get(trigger, :by_hand, false) -> nil
+        not on?(trigger, flow) -> %{"message" => "The flow is turned off."}
+        activated?(trigger) and flow["enabledId"] != state.armed -> :rearmed
+        true -> nil
+      end
+
+    cond do
+      refused == nil ->
+        started(queued, trigger, run_id, receipt, from, wait?)
+
+      # A run this fire joined (`coalesce`), which the shutdown the turning off sends
+      # this Live drops with the rest.
+      Enum.any?(state.queue, &(&1.run_id == run_id)) ->
+        {:reply, {:error, refused}, state} |> idle()
+
+      true ->
+        refuse(state, queued, run_id, refused)
     end
   end
+
+  # Cancels the run a refused fire appended. One the store would not cancel stays
+  # tracked, never runnable: this Live stops with it, and its crash clean-up
+  # (`terminate/2`) ends it, or the flow's next Live takes it over (`take_over/1`).
+  defp refuse(state, queued, run_id, refused) do
+    Run.cancel(state.flow_id, run_id)
+    {:reply, {:error, refused}, state} |> idle()
+  catch
+    kind, reason ->
+      entry = Enum.find(queued.queue, &(&1.run_id == run_id))
+
+      {:stop, {:not_cancelled, kind, reason}, {:error, refused},
+       %{state | queue: [entry | state.queue]}}
+  end
+
+  # A delivery read under one turning on of its flow: a GitHub one, or a turn or page
+  # one.
+  defp activated?(trigger), do: Map.has_key?(trigger, :arm) or Map.has_key?(trigger, :activation)
 
   defp started(state, trigger, run_id, receipt, from, wait?) do
     put_receipt(receipt, run_id)

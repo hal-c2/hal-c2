@@ -283,6 +283,115 @@ defmodule HalC2.Flows.LiveTest do
     assert [%{"status" => "cancelled"}] = runs(flow_id)
   end
 
+  # Regression (PR #2919 review): a turn event read under one turning on of its flow
+  # started a run once the flow was turned off and on again between the append's read
+  # and the append, on a flow on but not as the event was read under. The read after
+  # the append refuses it as re-armed: no task starts and no receipt is written.
+  test "a turn event whose flow turns off and on again before its append starts nothing" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Turns")
+    t = node(flow_id, "trigger.turn", 0)
+    hold = node(flow_id, "test.hold", 300)
+    wire(flow_id, t, "event", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    [activation] = Enum.filter(Live.activations(:turn), &(elem(&1, 0) == flow_id))
+
+    trigger = %{
+      node_id: t,
+      activation: {{:activation, :turn}, activation},
+      payload: %{"runId" => "r1", "threadId" => "t1", "status" => "completed"},
+      key: "turn:#{t}:r1",
+      summary: "Turn completed",
+      coalesce: false
+    }
+
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger) end)
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+
+    # Off, then on again, each committed, before the append.
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+    %{pid: on_pid} = on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+
+    assert_receive {:trace, ^index, :send, {_, {:transacted, {:ok, %{"enabled" => true}}, _}},
+                    ^on_pid},
+                   @wait
+
+    true = :erlang.resume_process(stream)
+
+    assert {:error, :rearmed} = Task.await(fire, @wait)
+    assert {:ok, _} = Task.await(off, @wait)
+    assert {:ok, %{"enabled" => true}} = Task.await(on, @wait)
+
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), live, index],
+        do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "turn:#{t}:r1") == nil
+    assert [%{"status" => "cancelled"}] = runs(flow_id)
+  end
+
+  # Regression (PR #2919 review): a refused run the store would not cancel crashed the
+  # Live before it answered, and its crash clean-up missed the run, left queued. The
+  # fire is answered, the run never starts, and the clean-up ends it.
+  test "a refused run whose cancel fails is answered and ended by the Live's clean-up" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    ref = Process.monitor(live)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    1 = :erlang.trace(stream, true, [:receive])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+
+    # The append commits; the Live's read after it waits on the index.
+    :ok = :sys.suspend(index)
+
+    assert_receive {:trace, ^stream, :receive,
+                    {:"$gen_call", {^live, _}, {:transact, :flow, _, _}}},
+                   @wait
+
+    true = :erlang.resume_process(stream)
+
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^live, _}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    # Its cancel reaches a stream that goes before answering it.
+    :ok = :sys.suspend(stream)
+    :ok = :sys.resume(index)
+
+    assert_receive {:trace, ^stream, :receive,
+                    {:"$gen_call", {^live, _}, {:transact, :flow, _, _}}},
+                   @wait
+
+    Process.exit(stream, :kill)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert_receive {:DOWN, ^ref, :process, _, {:not_cancelled, :exit, _}}, @wait
+    Task.await(off, @wait)
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), index], do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "k1") == nil
+    assert [%{"status" => "failed"}] = runs(flow_id)
+  end
+
   # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
   # index, then leaves `from` suspended and the index `:running`, or the other way round.
   defp answer_read(index, from, flow_id, leave) do
