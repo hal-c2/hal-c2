@@ -1310,6 +1310,15 @@ Feature: Delegating tasks to subagents
       | a run that already ended                           | the parent run is not active                   |
       | the active run and a node that is not part of it   | the parent node is not part of the active run  |
 
+  # hal-c2/hal-c2#2909: a subagent stopped by its usage limit was reported only by its
+  # provider's message, without when the limit resets, so its caller retried work that
+  # could not start before then.
+  @mc
+  Scenario: A task stopped by a usage limit says so and when the limit resets
+    When the subagent's turn stops on a usage limit that resets in two hours
+    Then the task's result says the usage limit was reached and when it resets
+    And so does the task's status
+
   @mc
   Scenario Outline: What a task's result says when the subagent left no answer
     When the subagent's turn <ending>

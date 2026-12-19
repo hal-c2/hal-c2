@@ -1157,7 +1157,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     case ended do
       {:ended, queue?} ->
-        finished(state, status, failure, queue?)
+        finished(state, status, failure, queue?, armed: turn_triggers(), finished_at: at)
 
       # Deleted, or abandoned, before the provider's turn ended: that end stands.
       {:already, recorded?} ->
@@ -1408,7 +1408,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp held_queue(_stream, _status, _failure), do: []
 
   # What follows a run ending, once it has.
-  defp finished(state, status, failure, queue?) do
+  defp finished(state, status, failure, queue?, opts) do
     ids = state.turn.ids
     TurnWatch.release(ids.run)
     # A command the run left running has no more output to show.
@@ -1453,8 +1453,23 @@ defmodule HalC2.Orchestration.TurnWriter do
     # So does an agent asked from a page, to the page.
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
+    # Flows watching turns hear this one end, whether or not any plugin is observing.
+    # Only the turn triggers armed as the end committed (`turn_triggers/0`) hear it.
+    with [_ | _] = armed <- Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
+      run_id = ids.run
+      flow_opts = [armed: armed, finished_at: Keyword.get(opts, :finished_at)]
+
+      HalC2.Streams.Tasks.start(fn ->
+        HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
+      end)
+    end
+
     :ok
   end
+
+  # The turn triggers armed now; read straight after a run's end commits, the ones
+  # that end may start (`HalC2.Flows.turn_finished/4`).
+  defp turn_triggers, do: HalC2.Flows.Live.activations(:turn)
 
   # Plugins that hear turns hear this one end, from the process that drove it, after
   # its items, with the run's place in its thread (`Host.history/3`'s ordinals). The
@@ -1612,11 +1627,12 @@ defmodule HalC2.Orchestration.TurnWriter do
         :ok
 
       {state, queue?, closed} ->
+        armed = turn_triggers()
         # A start still in flight for the run (its runtime stopped answering)
         # must not hold the thread's work behind it.
         HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
         observe_closed(state, closed, status)
-        finished(state, status, failure, queue?)
+        finished(state, status, failure, queue?, armed: armed, finished_at: at)
     end
   end
 
@@ -1766,8 +1782,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     case completed do
       {state, queue?, closed} ->
+        armed = turn_triggers()
         observe_closed(state, closed, "completed")
-        finished(state, "completed", nil, queue?)
+        finished(state, "completed", nil, queue?, armed: armed, finished_at: at)
 
       nil ->
         :ok

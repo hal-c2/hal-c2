@@ -52,13 +52,15 @@ defmodule HalC2.Flows.Nodes.PageWrite do
   end
 
   @impl true
-  def run(inputs, config, _ctx) do
+  def run(inputs, config, ctx) do
     page = if is_map(inputs["page"]), do: inputs["page"], else: %{}
     space_id = page["spaceId"] || text(config, "spaceId")
     page_id = page["pageId"] || page["id"] || text(config, "pageId")
 
     if is_binary(space_id) and is_binary(page_id) do
-      case HalC2.Space.Schedule.write(space_id, page_id, to_text(inputs["text"])) do
+      opts = if is_binary(ctx[:flow_id]), do: [flow_id: ctx[:flow_id]], else: []
+
+      case HalC2.Space.Schedule.write(space_id, page_id, to_text(inputs["text"]), opts) do
         {:ok, _} -> {:ok, %{}}
         {:error, _code, message} -> {:error, message}
         {:error, message} -> {:error, to_text(message)}

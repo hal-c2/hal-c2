@@ -11,6 +11,8 @@ defmodule HalC2.WakePropTest do
     `retry_delay/1` of each failed attempt in turn; ten refusals drop it;
   - every try of one wake is the same `message.dispatch`: one message id and command id,
     queued behind the running turn, from the agent by way of the provider;
+  - it carries on the run it names, or else the latest run, and keeps that run's flow
+    provenance (`flowId`, `fromFlow`) when a flow started it;
   - `drain/0` returns only once every wake on its way has been sent or dropped.
   """
 
@@ -90,7 +92,7 @@ defmodule HalC2.WakePropTest do
 
   # `away`: the threads archived or deleted; `deleted`: those deleted, for good.
   # `next`: the number of the next wake, and of the next run. `runs`: each thread's
-  # runs, newest first, as `{ordinal, instance}`.
+  # runs, newest first, as `{ordinal, instance, flow}`, `flow` the flow that started it.
   def initial_state,
     do: %{away: MapSet.new(), deleted: MapSet.new(), next: 0, runs: Map.new(@threads, &{&1, []})}
 
@@ -100,12 +102,15 @@ defmodule HalC2.WakePropTest do
     frequency(
       [
         {5,
-         {:call, __MODULE__, :wake, [state.next, oneof(@threads), oneof(@instances), refusals()]}},
+         let thread <- oneof(@threads) do
+           {:call, __MODULE__, :wake,
+            [state.next, thread, oneof(@instances), refusals(), origin(state, thread)]}
+         end},
         {2,
          {:call, __MODULE__, :wakes,
           [
             state.next,
-            resize(3, non_empty(list({oneof(@threads), oneof(@instances), refusals()})))
+            resize(3, non_empty(list({oneof(@threads), oneof(@instances), refusals(), nil})))
           ]}}
       ] ++
         if(live == [],
@@ -114,10 +119,21 @@ defmodule HalC2.WakePropTest do
             {2, {:call, __MODULE__, :archive, [oneof(live)]}},
             {2, {:call, __MODULE__, :unarchive, [oneof(live)]}},
             {1, {:call, __MODULE__, :delete, [oneof(live)]}},
-            {3, {:call, __MODULE__, :ran, [state.next, oneof(live), oneof(@instances)]}}
+            {3,
+             {:call, __MODULE__, :ran,
+              [state.next, oneof(live), oneof(@instances), oneof([nil, "flow-a"])]}}
           ]
         )
     )
+  end
+
+  # The run a wake names as the one it carries on: none (the latest), or one of its
+  # thread's.
+  defp origin(state, thread) do
+    case state.runs[thread] do
+      [] -> nil
+      runs -> oneof([nil | Enum.map(runs, &elem(&1, 0))])
+    end
   end
 
   # How each refused try fails, the engine taking the try after them. Mostly a few;
@@ -135,10 +151,13 @@ defmodule HalC2.WakePropTest do
     do: thread in state.away and thread not in state.deleted
 
   def precondition(state, {:call, _, :delete, [thread]}), do: thread not in state.deleted
-  def precondition(state, {:call, _, :wake, [n | _]}), do: n == state.next
+
+  def precondition(state, {:call, _, :wake, [n, thread, _, _, origin]}),
+    do: n == state.next and (origin == nil or List.keymember?(state.runs[thread], origin, 0))
+
   def precondition(state, {:call, _, :wakes, [n | _]}), do: n == state.next
 
-  def precondition(state, {:call, _, :ran, [n, thread, _]}),
+  def precondition(state, {:call, _, :ran, [n, thread, _, _]}),
     do: n == state.next and thread not in state.deleted
 
   def precondition(_state, _call), do: true
@@ -148,8 +167,8 @@ defmodule HalC2.WakePropTest do
   def next_state(state, _result, {:call, _, :wakes, [_, wakes]}),
     do: %{state | next: state.next + length(wakes)}
 
-  def next_state(state, _result, {:call, _, :ran, [n, thread, instance]}),
-    do: %{state | next: n + 1, runs: Map.update!(state.runs, thread, &[{n, instance} | &1])}
+  def next_state(state, _result, {:call, _, :ran, [n, thread, instance, flow]}),
+    do: %{state | next: n + 1, runs: Map.update!(state.runs, thread, &[{n, instance, flow} | &1])}
 
   def next_state(state, _result, {:call, _, :archive, [thread]}),
     do: %{state | away: MapSet.put(state.away, thread)}
@@ -164,13 +183,13 @@ defmodule HalC2.WakePropTest do
         deleted: MapSet.put(state.deleted, thread)
     }
 
-  def postcondition(state, {:call, _, :wake, [n, thread, instance, refusals]}, [outcome]),
-    do: kept?(state, {n, thread, instance, refusals}, outcome)
+  def postcondition(state, {:call, _, :wake, [n, thread, instance, refusals, origin]}, [outcome]),
+    do: kept?(state, {n, thread, instance, refusals, origin}, outcome)
 
   def postcondition(state, {:call, _, :wakes, [n, wakes]}, outcomes) do
     expected =
-      Enum.with_index(wakes, fn {thread, instance, refusals}, i ->
-        {n + i, thread, instance, refusals}
+      Enum.with_index(wakes, fn {thread, instance, refusals, origin}, i ->
+        {n + i, thread, instance, refusals, origin}
       end)
 
     length(outcomes) == length(expected) and
@@ -179,7 +198,7 @@ defmodule HalC2.WakePropTest do
 
   def postcondition(_state, _call, result), do: result == :ok
 
-  defp kept?(state, {_n, thread, instance, refusals}, %{
+  defp kept?(state, {_n, thread, instance, refusals, origin}, %{
          tries: tries,
          pauses: pauses,
          dropped: dropped
@@ -187,24 +206,30 @@ defmodule HalC2.WakePropTest do
     # Its run is on the model of the latest run on the instance that woke, or of the
     # latest run when that instance has none.
     runs = state.runs[thread]
+    latest = Enum.find(runs, &match?({_, ^instance, _}, &1)) || List.first(runs)
 
     selection =
-      case Enum.find(runs, &match?({_, ^instance}, &1)) || List.first(runs) do
+      case latest do
         nil -> nil
-        {ordinal, on} -> selection(on, ordinal)
+        {ordinal, on, _} -> selection(on, ordinal)
       end
+
+    # It carries on the run it names, else that latest run, keeping its flow.
+    carried = if origin, do: List.keyfind(runs, origin, 0), else: latest
 
     cond do
       thread in state.away ->
         tries == [] and dropped
 
       length(refusals) >= @tries ->
-        length(tries) == @tries and one_wake?(tries, thread, selection) and dropped and
+        length(tries) == @tries and one_wake?(tries, thread, selection) and
+          carries?(tries, carried) and dropped and
           pauses == Enum.to_list(0..(@tries - 2))
 
       true ->
         length(tries) == length(refusals) + 1 and one_wake?(tries, thread, selection) and
-          not dropped and pauses == Enum.to_list(0..(length(refusals) - 1)//1)
+          carries?(tries, carried) and not dropped and
+          pauses == Enum.to_list(0..(length(refusals) - 1)//1)
     end
   end
 
@@ -225,21 +250,31 @@ defmodule HalC2.WakePropTest do
       ) and first["commandId"] == "command:wake:#{first["messageId"]}"
   end
 
+  defp carries?([first | _], nil),
+    do: first["originRunId"] == nil and first["flowId"] == nil and first["fromFlow"] == nil
+
+  defp carries?([first | _], {ordinal, _instance, flow}),
+    do:
+      first["originRunId"] == "run:#{ordinal}" and first["flowId"] == flow and
+        first["fromFlow"] == if(flow, do: true)
+
   # --- commands -------------------------------------------------------------------
 
-  def wake(n, thread, instance, refusals), do: wakes(n, [{thread, instance, refusals}])
+  def wake(n, thread, instance, refusals, origin),
+    do: wakes(n, [{thread, instance, refusals, origin}])
 
   # Sends each wake at once and waits on the drain; each wake's tries and waits are
   # told apart by its text.
   def wakes(n, wakes) do
     parent = self()
 
-    for {{thread, instance, refusals}, i} <- Enum.with_index(wakes) do
+    for {{thread, instance, refusals, origin}, i} <- Enum.with_index(wakes) do
       text = "wake #{n + i}"
       :ets.insert(__MODULE__, {{:script, text}, refusals})
 
       Wake.deliver(thread, %{"text" => text},
         instance: instance,
+        origin_run_id: origin && "run:#{origin}",
         on_dropped: fn -> send(parent, {:dropped, text}) end
       )
     end
@@ -264,14 +299,19 @@ defmodule HalC2.WakePropTest do
     end
   end
 
-  # A run that ended on `instance`, numbered `n`.
-  def ran(n, thread, instance) do
+  # A run that ended on `instance`, numbered `n`, which `flow` started (`nil`: a person).
+  def ran(n, thread, instance, flow) do
+    message = %{"id" => "message:#{n}", "role" => "user", "text" => "run #{n}"}
+    message = if flow, do: Map.put(message, "flowId", flow), else: message
+
     {:ok, _} =
       HalC2.Streams.commit(thread, :thread, [
+        {"message", "message:#{n}", HalC2.Patch.diff(nil, message)},
         {"run", "run:#{n}",
          HalC2.Patch.diff(nil, %{
            "id" => "run:#{n}",
            "threadId" => thread,
+           "userMessageId" => "message:#{n}",
            "ordinal" => n,
            "status" => "completed",
            "modelSelection" => selection(instance, n)
