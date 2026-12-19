@@ -25,7 +25,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   A merge settles it whatever its checks say: the merged pull request's own pending
   checks never hold it (upstream #26395). A close settles it as a merge does, except
   while the pull request wakes have yet to tell the agent of it (they heard the pull
-  request open, `HalC2.PullRequests.Wakes.untold_close?/1`): that holds the settle on
+  request open, `HalC2.PullRequests.Wakes.untold_close?/2`): that holds the settle on
   the close, not the one on inactivity, until the agent is told.
 
   The model keeps each thread's organization at the level of what the engine promises:

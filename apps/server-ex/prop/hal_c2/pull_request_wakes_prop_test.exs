@@ -592,7 +592,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   # A thread with nothing open may settle on its own instead of being woken
-  # (`HalC2.Orchestration.Settlement.settles_now?/1`), unless the user decided.
+  # (`HalC2.Orchestration.Settlement.settles_now?/2`), unless the user decided.
   defp may_settle?(state, overridden?) do
     not overridden? and
       Enum.all?(state.links, fn {_, link} -> link.snapshot && link.snapshot.state != "open" end)
