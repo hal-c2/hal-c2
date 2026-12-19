@@ -1121,11 +1121,15 @@ defmodule HalC2.Flows.GitHubPoll do
 
     case api(repo, endpoint, nil) do
       {:ok, pulls, _tag} when is_list(pulls) ->
-        heads =
+        read =
           for %{"number" => number, "head" => %{"sha" => sha}} <- pulls,
               is_integer(number) and is_binary(sha) and sha != "",
-              into: heads,
+              into: %{},
               do: {Integer.to_string(number), sha}
+
+        # A head a look recorded while the baseline was cut short stays: one read
+        # later in its place would swallow the push between the two.
+        heads = Map.merge(read, heads)
 
         if length(pulls) < per_page(),
           do: {heads, nil, left - 1, nil},

@@ -2610,6 +2610,33 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert heard(flow_id) == []
   end
 
+  # A baseline cut short by a refused page goes on at the next look, reading heads the
+  # scan may already have recorded since. The head the scan saw stays, so a push
+  # between the two looks is still heard.
+  test "a baseline page read late keeps the head a look recorded, and its push fires",
+       %{github: github} do
+    per_page(1)
+
+    github(github, %{
+      issues: [pr_item(6, [], -3600, 60)],
+      pulls: %{5 => pull(5, "sha1", -3600), 6 => pull(6, "sha1", 60)},
+      failing: [{:open_pulls, 2}]
+    })
+
+    flow_id = flow(%{"events" => ["pushed"]})
+    :ok = GitHubPoll.poll_now()
+    assert Flows.get(flow_id)["triggerError"] =~ "open pull requests"
+    assert heard(flow_id) == []
+
+    github(github, %{
+      issues: [pr_item(6, [], -3600, 120)],
+      pulls: %{5 => pull(5, "sha1", -3600), 6 => pull(6, "sha2", 120)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(6, "pushed", "sha2")]
+  end
+
   test "a flow with default events never fetches pull request heads", %{github: github} do
     flow_id = flow(%{})
     :ok = GitHubPoll.poll_now()
