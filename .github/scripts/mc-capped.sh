@@ -193,6 +193,8 @@ stop_run() {
     running | head -n 25
     echo "mc-capped: the run's processes by CPU time:"
     echo "$procs"
+    echo "mc-capped: the machine's sockets:"
+    echo "$sockets_now"
   )
   post "Stopped: the run $1" "$report"
   {
@@ -202,7 +204,6 @@ stop_run() {
     [ -n "$trace" ] && [ -f "$trace" ] && awk -F'\t' '$1 == "done" { printf "%8d ms %s %s %s [%s]\n", $3, $4, $6, $7, $5 }' "$trace" | sort -rn | head -n 20
     echo "mc-capped: every test still running:"
     running
-    echo "$sockets_now"
   } | timeout -k 1 30 cat
 }
 started=$SECONDS
