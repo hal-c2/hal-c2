@@ -279,16 +279,15 @@ pub fn register(steps: &mut Steps) {
         "its footer offers Settings, Pull requests, Usage, Space and Flows",
         |world, _, _| {
             let brick = brick::shown(world)?;
-            let off_mac = cfg!(not(target_os = "macos"));
             let footer = brick.item(world, "sidebarFooterRow")?;
             let shown = brick.flag(world, footer, "visible");
-            expect!(shown == off_mac, "the sidebar's footer is shown: {shown}");
+            expect!(shown, "the sidebar's footer is shown: {shown}");
             for (name, label) in FOOTER {
                 let button = brick.item(world, name)?;
                 let shown = brick.flag(world, button, "visible");
                 let named = brick.text_of(world, button, "toolTip");
                 expect!(
-                    shown == off_mac && named == label,
+                    shown && named == label,
                     "{name} reads \"{named}\" (visible {shown}), not \"{label}\""
                 );
             }
@@ -296,11 +295,6 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("the user opens settings from the sidebar", |world, _, _| {
-        // From the footer; on macOS, which has none, from the More menu.
-        if cfg!(target_os = "macos") {
-            let brick = open_more_menu(world)?;
-            return brick.click(world, "settingsMenuItem");
-        }
         brick::shown(world)?.click(world, "footerSettingsButton")
     });
 }
