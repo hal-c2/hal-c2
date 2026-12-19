@@ -113,6 +113,12 @@ defmodule HalC2.ProviderHandoffProofTest do
         "arms a retry's budget; its expiry stops the turn through the runtime's interrupt",
       "HalC2.Orchestration.TurnWriter.retry_deadline/2" =>
         "a provider retry out of budget: the runtime's interrupt, whose end finish/3 fails",
+      "HalC2.Orchestration.TurnWriter.retry_ending/3" =>
+        "the status a turn ends with once its retry ran out of budget; finish/3 fails it",
+      "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
+        "arms a usage limit's recovery on a failed run's thread; recovery is not a handoff, and the run has ended as fail",
+      "HalC2.Orchestration.TurnWriter.learned_reset/3" =>
+        "fills in an ended run's usage-limit reset once the provider reports it; the run has already ended as fail",
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",

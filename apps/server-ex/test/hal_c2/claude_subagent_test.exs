@@ -10,7 +10,10 @@ defmodule HalC2.ClaudeSubagentTest do
   @moduletag :tmp_dir
   @thread "Survey"
 
-  setup %{tmp_dir: dir} do
+  setup %{tmp_dir: dir} = tags do
+    # An interrupt the fake never answers: the test plays Claude's answer to it.
+    if tags[:hold_interrupt], do: World.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+
     context =
       %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
       |> World.create_project("shop")
@@ -239,6 +242,98 @@ defmodule HalC2.ClaudeSubagentTest do
 
     assert [%{"status" => "completed", "result" => "Agent completed"}] =
              StreamState.list(World.stream(context, @thread), "subagent")
+  end
+
+  # A Stop cuts short the tool calls a subagent has open, as it does the turn's own: they
+  # end interrupted, whatever the subagent's own call then says (Upstream #29801).
+  @tag :hold_interrupt
+  test "a Stop ends the open tool call of a subagent interrupted though its own call errs",
+       %{context: context} do
+    side = &Map.put(&1, "parent_tool_use_id", "agent-1")
+
+    for message <- [
+          assistant("p1", [tool_use("agent-1", "Agent", %{"prompt" => "Check the tests"})]),
+          task("task_started", %{"prompt" => "Check the tests", "task_type" => "local_agent"}),
+          side.(user("Check the tests")),
+          side.(assistant("s1", [tool_use("sub-bash", "Bash", %{"command" => "sleep 60"})]))
+        ],
+        do: claude_says(context, message)
+
+    {child, "running"} = await_member_tool(context, &(&1 == "running"))
+    stop(context)
+
+    # Claude ends the subagent's call with an error it does not mark as the Stop's.
+    claude_says(
+      context,
+      user([%{result("agent-1", "Interrupted") | "is_error" => true}])
+    )
+
+    assert await_member_tool(context, &(&1 != "running")) == {child, "interrupted"}
+
+    assert subagent_status(context) == "failed"
+  end
+
+  test "a background subagent stopped between turns ends its open tool call interrupted",
+       %{context: context} do
+    side = &Map.put(&1, "parent_tool_use_id", "agent-1")
+
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{"prompt" => "Survey", "run_in_background" => true})
+          ]),
+          task("task_started", %{"prompt" => "Survey", "is_backgrounded" => true}),
+          side.(user("Survey")),
+          side.(assistant("s1", [tool_use("sub-bash", "Bash", %{"command" => "sleep 60"})])),
+          user([result("agent-1", "Async agent launched")]),
+          %{"type" => "result", "subtype" => "success"}
+        ],
+        do: claude_says(context, message)
+
+    World.await_runs(context, @thread, ["completed"])
+    {child, "running"} = await_member_tool(context, &(&1 == "running"))
+    stop(context)
+
+    # The subagent ends cancelled, as Claude reports a task it stopped; its call ran.
+    assert await_member_tool(context, &(&1 != "running")) == {child, "interrupted"}
+
+    assert subagent_status(context) == "cancelled"
+  end
+
+  defp stop(context) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread)
+      })
+  end
+
+  # The one subagent's status once it has ended.
+  defp subagent_status(context) do
+    World.await_value(context, @thread, fn state ->
+      case StreamState.list(state, "subagent") do
+        [%{"status" => status}] when status != "running" -> status
+        _ -> nil
+      end
+    end)
+  end
+
+  # The subagent's thread, and the status of its one command once `pred` holds for it.
+  defp await_member_tool(context, pred) do
+    [%{"childThreadId" => child}] =
+      World.await_value(context, @thread, fn state ->
+        match?([%{"childThreadId" => _}], StreamState.list(state, "subagent")) &&
+          StreamState.list(state, "subagent")
+      end)
+
+    status =
+      World.await_stream(child, fn state ->
+        case Enum.find(StreamState.list(state, "turn-item"), &(&1["type"] == "command_execution")) do
+          %{"status" => status} -> pred.(status) && status
+          nil -> nil
+        end
+      end)
+
+    {child, status}
   end
 
   defp stream(_id, {:start, id}),

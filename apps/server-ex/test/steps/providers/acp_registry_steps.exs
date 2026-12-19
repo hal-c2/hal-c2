@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   """
   use Cucumber.StepDefinition
 
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.AcpFixtures, as: Acp
@@ -3489,7 +3490,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     File.mkdir_p!(dir)
     marker = Path.join(ctx.mc.home, "rogue-ran")
     path = Path.join(dir, name)
-    File.write!(path, "#!/bin/sh\ntouch #{marker}\nexit 1\n")
+    File.write!(path, "#!/bin/sh\ntouch #{sh(marker)}\nexit 1\n")
     File.chmod!(path, 0o755)
     System.put_env("PATH", dir <> ":" <> (System.get_env("PATH") || ""))
     Map.merge(ctx, %{rogue: path, rogue_marker: marker})

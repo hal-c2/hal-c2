@@ -12,7 +12,7 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 22
+    assert upgraded.v == 23
     # An agent launched before workspace trust was launched trusted.
     assert upgraded.trusted
     assert ThreadRuntime.message_key(upgraded.turn, :assistant, "m1") == "assistant:run-1:m1"
@@ -36,12 +36,21 @@ defmodule HalC2.Acp.MessageKeyTest do
 
     {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
 
-    assert upgraded.v == 22
+    assert upgraded.v == 23
     assert %{upgraded | agent_cancelled: true}.agent_cancelled
   end
 
   test "a v19 state that has the key keeps it" do
     {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 19, agent_cancelled: true}, nil)
     assert upgraded.agent_cancelled
+  end
+
+  # Review of hal-c2/hal-c2#2920: v23 counts a session's context toward a review's
+  # budget, and a v22 checkpoint lacked the map its next usage update reads.
+  test "a v22 state gains the review budget's counts" do
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: 22, turn: nil}, nil)
+
+    assert upgraded.v == 23
+    assert upgraded.review_spent == %{}
   end
 end

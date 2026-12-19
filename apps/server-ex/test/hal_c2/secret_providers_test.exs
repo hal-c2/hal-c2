@@ -30,6 +30,24 @@ defmodule HalC2.SecretProvidersTest do
              [{"ag", @ref}, {"claudeAgent", @ref}, {"opencode", @ref}]
   end
 
+  test "the readers of a reference include instances that inherit their driver's field" do
+    other = %{"provider" => "work", "reference" => "op://vault/other/field"}
+
+    settings = %{
+      "providerInstances" =>
+        Map.merge(claude([%{"name" => "KEY", "value" => "", "secret" => other}]), %{
+          "ocWork" => %{"driver" => "opencode"},
+          "ocOwn" => %{"driver" => "opencode", "config" => %{"serverPassword" => "own"}},
+          "ag" => %{"driver" => "antigravity", "config" => %{"apiKey" => @ref}}
+        }),
+      "providers" => %{"opencode" => %{"serverPassword" => @ref}}
+    }
+
+    assert Enum.sort(SecretProviders.readers(settings, [@ref])) == ["ag", "ocWork", "opencode"]
+    assert SecretProviders.readers(settings, [other]) == ["claudeAgent"]
+    assert SecretProviders.readers(settings, []) == []
+  end
+
   test "a client sees an unknown kind without its config and gets it back on write" do
     current = %{"secretProviders" => %{"vault" => @vault, "work" => @work}}
     view = SecretProviders.client_view(current)

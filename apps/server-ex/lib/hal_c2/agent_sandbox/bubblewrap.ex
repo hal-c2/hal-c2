@@ -12,7 +12,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   next MC makes there), and another serves the MC's own port through the proxy, so the
   agent's MCP connection to HAL-C2 works unchanged. git's SSH goes out through the
   first (`ssh_proxy/1`), signing with the user's SSH agent, whose socket alone is bound
-  in.
+  in (omitted when `spec.ssh` is false).
 
   No `--disable-userns`: Codex and Claude Code make their own sandboxes inside this one.
   """
@@ -43,8 +43,10 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   end
 
   @doc "The port the sandbox's own loopback serves the proxy on."
-  def proxy_port(%{mc_port: @proxy_port}), do: @proxy_port + 1
-  def proxy_port(_spec), do: @proxy_port
+  def proxy_port(spec) do
+    reserved = AgentSandbox.loopback_ports(spec)
+    Enum.find(@proxy_port..(@proxy_port + 100), &(&1 not in reserved)) || @proxy_port + 101
+  end
 
   @doc """
   ssh's way out: socat speaks CONNECT to the proxy's bridge on the sandbox's loopback.
@@ -71,13 +73,20 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   def arguments(argv, env, spec, socat \\ "socat") do
     lookup = AgentSandbox.lookup(env)
     home = HalC2.Paths.user_home()
-    ssh = AgentSandbox.ssh(lookup)
+
+    ssh =
+      if Map.get(spec, :ssh, true),
+        do: AgentSandbox.ssh(lookup),
+        else: %{agent: nil, known_hosts: nil}
 
     rw =
       Enum.uniq(
         [spec.workspace | spec.writable] ++
-          AgentSandbox.provider_dirs(spec.provider, lookup) ++ List.wrap(ssh.agent)
+          AgentSandbox.provider_dirs_for(spec, lookup) ++ List.wrap(ssh.agent)
       )
+
+    # A review hides the MC's own folders outside the home folder as it hides the home.
+    hidden = if Map.get(spec, :review, false), do: Paths.hidden_for_review(), else: []
 
     # The rest of the system is already shown read-only, and binding over a path there
     # that is a symlink (`/bin` on a merged-usr system) fails.
@@ -88,20 +97,27 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       |> Enum.uniq()
       |> Enum.reject(&(&1 in rw))
       |> Enum.filter(fn path ->
-        Enum.any?([home, "/tmp", "/run"], &AgentSandbox.within?(path, &1))
+        Enum.any?([home, "/tmp", "/run" | hidden], &AgentSandbox.within?(path, &1))
       end)
 
     mounts =
       binds(Enum.map(ro, &{"--ro-bind-try", &1}) ++ Enum.map(rw, &{"--bind-try", &1}), home)
+
+    unset =
+      if Map.get(spec, :review, false),
+        do: Enum.flat_map(AgentSandbox.review_unset_env(spec), &["--unsetenv", &1]),
+        else: []
 
     ~w(--die-with-parent --new-session) ++
       @namespaces ++
       ~w(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run) ++
       Enum.flat_map(@run_shown, &["--ro-bind-try", &1, &1]) ++
       ["--tmpfs", home] ++
+      Enum.flat_map(hidden, &["--tmpfs", &1]) ++
       Enum.flat_map(mounts, fn {flag, where, _shows} -> [flag, where, where] end) ++
       Enum.flat_map(protected(spec.protected, mounts, home), &["--ro-bind-try", &1, &1]) ++
       egress(spec.endpoint) ++
+      unset ++
       ["--chdir", spec.workspace, "/bin/sh", "-c", bridge(spec, socat), "sh" | argv]
   end
 
@@ -182,18 +198,28 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   defp egress(%{socket: socket}), do: ["--ro-bind", Path.dirname(socket), @egress]
 
   # The bridges start before the agent, which may connect at once: the script waits,
-  # briefly, until both listen. First it checks the agent can start in here, as the nice
-  # prelude outside checks only bubblewrap (`HalC2.Subprocess.Priority.start_check/0`).
+  # briefly, until every listener is up. First it checks the agent can start in here, as
+  # the nice prelude outside checks only bubblewrap (`HalC2.Subprocess.Priority.start_check/0`).
   defp bridge(spec, socat) do
     proxy = proxy_port(spec)
-    mc = spec.mc_port
+    ports = AgentSandbox.loopback_ports(spec)
+
+    forwards =
+      Enum.map_join(ports, "\n", fn port ->
+        "#{socat} -d0 TCP-LISTEN:#{port},bind=127.0.0.1,fork,reuseaddr PROXY:127.0.0.1:127.0.0.1:#{port},proxyport=#{proxy} &"
+      end)
+
+    checks =
+      [proxy | ports]
+      |> Enum.uniq()
+      |> Enum.map_join(" && ", &"grep -q ':#{hex(&1)} ' /proc/net/tcp")
 
     HalC2.Subprocess.Priority.start_check() <>
       """
       #{socat} -d0 TCP-LISTEN:#{proxy},bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:#{@egress}/s &
-      #{socat} -d0 TCP-LISTEN:#{mc},bind=127.0.0.1,fork,reuseaddr PROXY:127.0.0.1:127.0.0.1:#{mc},proxyport=#{proxy} &
+      #{forwards}
       i=0
-      until { grep -q ':#{hex(proxy)} ' /proc/net/tcp && grep -q ':#{hex(mc)} ' /proc/net/tcp; } || [ $i -ge 300 ]; do
+      until { #{checks}; } || [ $i -ge 300 ]; do
         i=$((i + 1)); sleep 0.01
       done
       exec "$@"

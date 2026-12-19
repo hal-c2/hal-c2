@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
   the MC's own.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
 
   import ExUnit.Assertions
 
@@ -77,7 +78,7 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
 
     File.write!(direnv, """
     #!/bin/sh
-    echo "direnv: error #{root}/.envrc is blocked. Run \\`direnv allow\\` to approve its content" >&2
+    echo "direnv: error "#{sh(root)}"/.envrc is blocked. Run \\`direnv allow\\` to approve its content" >&2
     exit 1
     """)
 

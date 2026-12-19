@@ -79,6 +79,20 @@ defmodule HalC2.FlowsPropTest do
   reason, in any order: it answers how its turn ended once it ended, unless its run
   stopped first, and then it ends with the run's reason and nothing around it goes on
   (hal-c2/hal-c2#2885).
+
+  Beside it, an agent's tools on two flows, called, renamed and let go in any order: a
+  call reaches the first flow by id offering its name, or answers nothing when none
+  does; it runs at once on a flow with nothing going and otherwise waits behind what is;
+  and a call that waited runs only while its flow's tool still has the name it was
+  called by, failing without running anything once it was renamed.
+
+  The tenth and eleventh are the turn and page triggers (`HalC2.Flows.Nodes.Turn` and
+  `HalC2.Flows.Nodes.Page`), over random streams of events and restarts of the flows'
+  processes: project/status and space/page/event filters match an independent model,
+  self-flow events are always suppressed even when flow origins are otherwise allowed
+  (also when an event came from several flows at once),
+  flow-originated events are skipped by default, and duplicate deliveries of the same
+  `runId` or `{pageId, revision}` start at most one run across restarts.
   """
 
   use ExUnit.Case, async: false
@@ -110,16 +124,21 @@ defmodule HalC2.FlowsPropTest do
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        start()
-        {:ok, flow} = Flows.create("Prop")
-        Process.put(:flow, flow["id"])
-        Process.put(:ids, %{})
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        HalC2.Prop.stop_services()
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            {:ok, flow} = Flows.create("Prop")
+            Process.put(:flow, flow["id"])
+            Process.put(:ids, %{})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -143,73 +162,78 @@ defmodule HalC2.FlowsPropTest do
       steps = steps |> at_most(:later, 6) |> at_most(:others, 3)
 
       trap_exit do
-        start()
-        clock = :counters.new(1, [])
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            clock = :counters.new(1, [])
 
-        HalC2.Prop.put_env(:flow_github_clock, fn ->
-          DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
-        end)
+            HalC2.Prop.put_env(:flow_github_clock, fn ->
+              DateTime.from_unix!(1_800_000_000 + :counters.get(clock, 1))
+            end)
 
-        {:ok, flow} = Flows.create("Receipts")
+            {:ok, flow} = Flows.create("Receipts")
 
-        {:ok, node} =
-          Flows.add_node(%{
-            "flowId" => flow["id"],
-            "type" => "trigger.manual",
-            "position" => %{"x" => 0, "y" => 0}
-          })
+            {:ok, node} =
+              Flows.add_node(%{
+                "flowId" => flow["id"],
+                "type" => "trigger.manual",
+                "position" => %{"x" => 0, "y" => 0}
+              })
 
-        trigger = fn key ->
-          %{
-            node_id: node["id"],
-            payload: %{},
-            key: key,
-            summary: "Prop",
-            coalesce: false,
-            by_hand: true
-          }
-        end
+            trigger = fn key ->
+              %{
+                node_id: node["id"],
+                payload: %{},
+                key: key,
+                summary: "Prop",
+                coalesce: false,
+                by_hand: true
+              }
+            end
 
-        {runs, others, ok?} =
-          Enum.reduce(steps, {%{}, [], true}, fn
-            :restart, acc ->
-              :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
-              acc
+            {runs, others, ok?} =
+              Enum.reduce(steps, {%{}, [], true}, fn
+                :restart, acc ->
+                  :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                  acc
 
-            :later, acc ->
-              :counters.add(clock, 1, 86_400)
-              acc
+                :later, acc ->
+                  :counters.add(clock, 1, 86_400)
+                  acc
 
-            # Each waits for its run to end, so the runs before the burst are pruned.
-            :others, {runs, others, ok?} ->
-              burst =
-                for _ <- 1..21 do
-                  {:ok, run, _} = Live.call(flow["id"], trigger.(HalC2.Environment.uuid4()))
-                  run["id"]
-                end
+                # Each waits for its run to end, so the runs before the burst are pruned.
+                :others, {runs, others, ok?} ->
+                  burst =
+                    for _ <- 1..21 do
+                      {:ok, run, _} = Live.call(flow["id"], trigger.(HalC2.Environment.uuid4()))
+                      run["id"]
+                    end
 
-              {runs, others ++ burst, ok? and Enum.all?(burst, &(&1 not in Map.values(runs)))}
+                  {runs, others ++ burst, ok? and Enum.all?(burst, &(&1 not in Map.values(runs)))}
 
-            {:fire, key}, {runs, others, ok?} ->
-              {:ok, run_id} = Live.fire(flow["id"], trigger.(key))
+                {:fire, key}, {runs, others, ok?} ->
+                  {:ok, run_id} = Live.fire(flow["id"], trigger.(key))
 
-              case runs[key] do
-                nil ->
-                  new? = run_id not in Map.values(runs) and run_id not in others
-                  {Map.put(runs, key, run_id), others, ok? and new?}
+                  case runs[key] do
+                    nil ->
+                      new? = run_id not in Map.values(runs) and run_id not in others
+                      {Map.put(runs, key, run_id), others, ok? and new?}
 
-                first ->
-                  {runs, others, ok? and first == run_id}
-              end
-          end)
+                    first ->
+                      {runs, others, ok? and first == run_id}
+                  end
+              end)
 
-        kept = Streams.state(Flows.stream_id(flow["id"])) |> HalC2.StreamState.get("flowRun")
-        HalC2.Prop.stop_services()
+            kept = Streams.state(Flows.stream_id(flow["id"])) |> HalC2.StreamState.get("flowRun")
+            HalC2.Prop.stop_services()
 
-        # No run the model did not start.
-        (ok? and Enum.all?(Map.keys(kept), &(&1 in Map.values(runs) or &1 in others)))
-        |> when_fail(IO.inspect(%{steps: steps, runs: runs, kept: Map.keys(kept)}))
-        |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+            # No run the model did not start.
+            (ok? and Enum.all?(Map.keys(kept), &(&1 in Map.values(runs) or &1 in others)))
+            |> when_fail(IO.inspect(%{steps: steps, runs: runs, kept: Map.keys(kept)}))
+            |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: :fire, else: &1)))
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -286,14 +310,19 @@ defmodule HalC2.FlowsPropTest do
     numtests: HalC2.Prop.numtests(60) do
     forall {types, edges, fired} <- gating_case() do
       trap_exit do
-        start()
-        HalC2.Prop.put_env(:flow_node_types, [Strict, Loose])
-        # Stopped whatever fails below, so the next case starts clean.
-        try do
-          gating(types, edges, fired)
-        after
-          HalC2.Prop.stop_services()
-        end
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            HalC2.Prop.put_env(:flow_node_types, [Strict, Loose])
+            # Stopped whatever fails below, so the next case starts clean.
+            try do
+              gating(types, edges, fired)
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{types: types, edges: edges, fired: fired} end
+        )
       end
     end
   end
@@ -1539,7 +1568,12 @@ defmodule HalC2.FlowsPropTest do
 
       # An item that brings the case down takes the shell with it but for this.
       trap_exit do
-        each_property(fails, limit, picks)
+        HalC2.Prop.explain(
+          fn ->
+            each_property(fails, limit, picks)
+          end,
+          fn -> %{fails: fails, limit: limit, picks: picks} end
+        )
       end
     end
   end
@@ -1626,31 +1660,36 @@ defmodule HalC2.FlowsPropTest do
                )
              ) do
       trap_exit do
-        HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
+        HalC2.Prop.explain(
+          fn ->
+            HalC2.Prop.start_services([{Registry, keys: :unique, name: HalC2.Flows.Locks}])
 
-        try do
-          model = %{runs: [], holders: %{}, waits: %{}}
+            try do
+              model = %{runs: [], holders: %{}, waits: %{}}
 
-          {model, broke} =
-            Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
-              {model, more} = lock_step(step, model)
-              {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
-            end)
+              {model, broke} =
+                Enum.reduce(steps, {model, []}, fn step, {model, broke} ->
+                  {model, more} = lock_step(step, model)
+                  {model, broke ++ Enum.map(more ++ looped(model), &{step, &1})}
+                end)
 
-          broke =
-            broke ++
-              for {key, pid} <- model.holders,
-                  Flows.Nodes.Lock.holder(key) != pid,
-                  do: {:holder, key}
+              broke =
+                broke ++
+                  for {key, pid} <- model.holders,
+                      Flows.Nodes.Lock.holder(key) != pid,
+                      do: {:holder, key}
 
-          for pid <- model.runs, do: Process.exit(pid, :kill)
+              for pid <- model.runs, do: Process.exit(pid, :kill)
 
-          (broke == [])
-          |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
-          |> aggregate(Enum.map(steps, &elem(&1, 0)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (broke == [])
+              |> when_fail(IO.inspect(%{steps: steps, broke: broke}))
+              |> aggregate(Enum.map(steps, &elem(&1, 0)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -1967,43 +2006,48 @@ defmodule HalC2.FlowsPropTest do
       steps = at_most(steps, :restart, 3)
 
       trap_exit do
-        start()
-        HalC2.Prop.put_env(:flow_node_types, [Paid])
-        HalC2.Prop.put_env(:prop_paid_case, self())
-        clock = :counters.new(1, [])
-        HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
+        HalC2.Prop.explain(
+          fn ->
+            start()
+            HalC2.Prop.put_env(:flow_node_types, [Paid])
+            HalC2.Prop.put_env(:prop_paid_case, self())
+            clock = :counters.new(1, [])
+            HalC2.Prop.put_env(:flow_meter_clock, fn -> @paid_start + :counters.get(clock, 1) end)
 
-        try do
-          {flow_id, sources} = paid_flow()
+            try do
+              {flow_id, sources} = paid_flow()
 
-          {_model, billed, failures} =
-            Enum.reduce(steps, {nil, [], []}, fn
-              {:later, minutes}, acc ->
-                :counters.add(clock, 1, minutes * 60_000)
-                acc
+              {_model, billed, failures} =
+                Enum.reduce(steps, {nil, [], []}, fn
+                  {:later, minutes}, acc ->
+                    :counters.add(clock, 1, minutes * 60_000)
+                    acc
 
-              :restart, acc ->
-                :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
-                :ok = HalC2.Prop.restart_service(HalC2.Streams)
-                acc
+                  :restart, acc ->
+                    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+                    :ok = HalC2.Prop.restart_service(HalC2.Streams)
+                    acc
 
-              {:fire, how, n}, {model, billed, failures} ->
-                {run_id, got} = paid_fire(flow_id, sources, how, n)
-                now = @paid_start + :counters.get(clock, 1)
-                {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
-                broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
-                times = List.duplicate({now, run_id, how}, got)
-                {model, billed ++ times, failures ++ broke}
-            end)
+                  {:fire, how, n}, {model, billed, failures} ->
+                    {run_id, got} = paid_fire(flow_id, sources, how, n)
+                    now = @paid_start + :counters.get(clock, 1)
+                    {model, expected} = paid_model(model, run_id, now, how != :schedule, n)
+                    broke = if got == expected, do: [], else: [{:bills, run_id, got, expected}]
+                    times = List.duplicate({now, run_id, how}, got)
+                    {model, billed ++ times, failures ++ broke}
+                end)
 
-          failures = failures ++ paid_floor(billed)
+              failures = failures ++ paid_floor(billed)
 
-          (failures == [])
-          |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (failures == [])
+              |> when_fail(IO.inspect(%{steps: steps, failures: failures}))
+              |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps} end
+        )
       end
     end
   end
@@ -2114,6 +2158,225 @@ defmodule HalC2.FlowsPropTest do
           do: {:too_soon, run, t - prev}
 
     over ++ soon
+  end
+
+  # --- an agent's tools under renames -------------------------------------------------
+
+  @tools ~w(digest summarize)
+
+  property "an agent's tool call runs on the flow it matched, as the tool it was called",
+    numtests: HalC2.Prop.numtests(30) do
+    forall {names, steps} <-
+             {{oneof(@tools), oneof(@tools)},
+              resize(
+                14,
+                list(
+                  frequency([
+                    {4, {:call, oneof(@tools)}},
+                    {2, {:rename, oneof([0, 1]), oneof(@tools)}},
+                    {3, {:let_go, oneof([0, 1])}}
+                  ])
+                )
+              )} do
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, HalC2.Test.FlowNodes.modules())
+        HalC2.Prop.put_env(:flow_test_hold, self())
+
+        try do
+          model = %{flows: tool_flows(names), running: %{}, queue: %{0 => [], 1 => []}}
+
+          {model, failures} =
+            Enum.reduce(steps, {model, []}, fn step, {model, failures} ->
+              {model, broke} = tool_step(step, model)
+              {model, failures ++ Enum.map(broke, &{step, &1})}
+            end)
+
+          # Every call answers once what it waits behind is let go.
+          {_model, broke} =
+            Enum.reduce([0, 1], {model, []}, fn i, {model, broke} ->
+              {model, more} = tool_drain(model, i)
+              {model, broke ++ more}
+            end)
+
+          stray =
+            receive do
+              {:flow_held, run_id, _pid} -> [{:stray_run, run_id}]
+            after
+              0 -> []
+            end
+
+          failures = failures ++ Enum.map(broke ++ stray, &{:drain, &1})
+
+          (failures == [])
+          |> when_fail(IO.inspect(%{names: names, steps: steps, failures: failures}))
+          |> aggregate(Enum.map(steps, &elem(&1, 0)))
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # Two flows that are on, each an agent's tool named as `names` says feeding a step
+  # that holds until let go; in the order a call looks them up (by id).
+  defp tool_flows({first, second}) do
+    for name <- [first, second] do
+      {:ok, %{"id" => flow_id}} = Flows.create("Tool #{name}")
+
+      [tool, hold] =
+        for {type, y} <- [{"trigger.mcpTool", 0}, {"test.hold", 100}] do
+          {:ok, node} =
+            Flows.add_node(%{
+              "flowId" => flow_id,
+              "type" => type,
+              "position" => %{"x" => 0, "y" => y}
+            })
+
+          node["id"]
+        end
+
+      {:ok, _} =
+        Flows.update_node(%{"flowId" => flow_id, "nodeId" => tool, "config" => %{"name" => name}})
+
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => tool, "port" => "arguments"},
+          "to" => %{"nodeId" => hold, "port" => "value"}
+        })
+
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+      %{id: flow_id, tool: tool, name: name}
+    end
+    |> Enum.sort_by(& &1.id)
+  end
+
+  # One step against the flows: the model after it, and what broke while it ran. A call
+  # reaches the first flow offering its name, runs at once on a flow with nothing going,
+  # and otherwise waits behind what is.
+  defp tool_step({:call, name}, model) do
+    target = Enum.find_index(model.flows, &(&1.name == name))
+    lives = for flow <- model.flows, pid = live(flow.id), do: {pid, flow}
+    for {pid, _} <- lives, do: :erlang.trace(pid, true, [:receive])
+    task = Task.async(fn -> Flows.call_tool(name, %{}) end)
+
+    try do
+      case target do
+        nil ->
+          case Task.yield(task, @wait) do
+            {:ok, nil} -> {model, []}
+            other -> {model, [{:unoffered_answered, other}]}
+          end
+
+        i ->
+          receive do
+            {:trace, pid, :receive, {:"$gen_call", _, {:fire, _, true}}} ->
+              {_, flow} = List.keyfind(lives, pid, 0)
+              # Handled once the Live answers a call behind it.
+              _ = :sys.get_state(pid)
+
+              cond do
+                flow.id != Enum.at(model.flows, i).id ->
+                  {model, [{:wrong_flow, flow.id}]}
+
+                Map.has_key?(model.running, i) ->
+                  {update_in(model.queue[i], &(&1 ++ [{task, name}])), []}
+
+                true ->
+                  tool_started(model, i, task, name)
+              end
+          after
+            @wait -> {model, [:never_fired]}
+          end
+      end
+    after
+      for {pid, _} <- lives, do: :erlang.trace(pid, false, [:receive])
+      for {pid, _} <- lives, do: flush_traces(pid)
+    end
+  end
+
+  defp tool_step({:rename, i, name}, model) do
+    flow = Enum.at(model.flows, i)
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow.id,
+        "nodeId" => flow.tool,
+        "config" => %{"name" => name}
+      })
+
+    {%{model | flows: List.replace_at(model.flows, i, %{flow | name: name})}, []}
+  end
+
+  defp tool_step({:let_go, i}, model) do
+    case model.running[i] do
+      nil -> {model, []}
+      going -> tool_finish(model, i, going)
+    end
+  end
+
+  # Lets the run going on flow `i` finish, and starts what waits behind it.
+  defp tool_finish(model, i, {task, pid}) do
+    send(pid, :let_go)
+
+    broke =
+      case Task.yield(task, @wait) do
+        {:ok, {:ok, _}} -> []
+        other -> [{:held_call_answered, other}]
+      end
+
+    {model, more} = tool_next(%{model | running: Map.delete(model.running, i)}, i)
+    {model, broke ++ more}
+  end
+
+  # The next call waiting on flow `i` runs when its flow's tool still has the name it
+  # was called by, and fails without running anything otherwise.
+  defp tool_next(model, i) do
+    case model.queue[i] do
+      [] ->
+        {model, []}
+
+      [{task, called} | rest] ->
+        model = put_in(model.queue[i], rest)
+
+        if Enum.at(model.flows, i).name == called do
+          tool_started(model, i, task, called)
+        else
+          case Task.yield(task, @wait) do
+            {:ok, {:error, "flow_failed", "The tool it was called as changed before it ran."}} ->
+              tool_next(model, i)
+
+            other ->
+              {model, [{:renamed_ran, called, other}]}
+          end
+        end
+    end
+  end
+
+  defp tool_started(model, i, task, _name) do
+    flow = Enum.at(model.flows, i)
+
+    receive do
+      {:flow_held, run_id, pid} ->
+        runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+        broke = if Map.has_key?(runs, run_id), do: [], else: [{:held_elsewhere, run_id}]
+        {put_in(model.running[i], {task, pid}), broke}
+    after
+      @wait -> {model, [{:never_ran, flow.id}]}
+    end
+  end
+
+  defp tool_drain(model, i) do
+    case model.running[i] do
+      nil ->
+        {model, []}
+
+      going ->
+        {model, broke} = tool_finish(model, i, going)
+        {model, more} = tool_drain(model, i)
+        {model, broke ++ more}
+    end
   end
 
   defmodule AgentEffectsStub do
@@ -2492,6 +2755,682 @@ defmodule HalC2.FlowsPropTest do
     end
   end
 
+  # --- turn and page triggers ----------------------------------------------------------
+
+  property "trigger.turn filters projects and statuses, suppresses self-flow turns, and deduplicates by runId across restarts",
+    numtests: HalC2.Prop.numtests(30) do
+    forall steps <-
+             resize(
+               16,
+               list(
+                 frequency([
+                   {6,
+                    {:turn, oneof(~w(proj-a proj-b)),
+                     oneof(~w(completed failed interrupted cancelled)), oneof(~w(r1 r2 r3 r4)),
+                     origin()}},
+                   # A turn that committed before a flow went off and on again, or before
+                   # its trigger was edited and edited back: the flow armed since is a
+                   # new activation, which it never starts.
+                   {2,
+                    {:stale_turn, oneof([:flow_a, :flow_b, :flow_c]), oneof(~w(proj-a proj-b)),
+                     oneof(~w(completed failed)), oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
+                     oneof([:re_enabled, :edited_back])}},
+                   # A turn that reaches flow_a's Live after new settings for its trigger
+                   # committed, or new ones and then the old ones again, but before the
+                   # Live armed again: it starts nothing.
+                   {2,
+                    {:edited_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
+                     oneof([:edited, :edited_back])}},
+                   # A turn whose run flow_a's Live appends just after flow_a is turned
+                   # off, or off and on again (`:off_on`), its own read of the flow
+                   # done: refused, a cancelled run that never ran. The flow is turned
+                   # on again after.
+                   {2,
+                    {:off_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]), oneof([:off, :off_on])}},
+                   {1, :restart}
+                 ])
+               )
+             ) do
+      steps = at_most(steps, :restart, 3)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_test_probe, self())
+
+        try do
+          turn_trigger_case(steps)
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  defp turn_trigger_case(steps) do
+    flows = [
+      trigger_probe_flow(:flow_a, "trigger.turn", %{
+        "projectId" => "proj-a",
+        "statuses" => ~w(completed failed)
+      }),
+      trigger_probe_flow(:flow_b, "trigger.turn", %{
+        "projectId" => "proj-a",
+        "ignoreFlowThreads" => false
+      }),
+      trigger_probe_flow(:flow_c, "trigger.turn", %{
+        "ignoreFlowThreads" => false
+      })
+    ]
+
+    flow_ids = Map.new(flows, &{&1.tag, &1.id})
+
+    init_model = %{
+      seen: Map.new(flows, &{&1.tag, MapSet.new()}),
+      refused: Map.new(flows, &{&1.tag, 0}),
+      expected: []
+    }
+
+    {model, broke} =
+      Enum.reduce(steps, {init_model, []}, fn
+        :restart, {model, broke} ->
+          :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+          await_flows_booted()
+          {model, broke}
+
+        {:turn, project, status, run_id, origin}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+          :ok = Flows.turn_event(event)
+          turn_step_check(flows, model, broke, event, nil)
+
+        {:stale_turn, tag, project, status, run_id, origin, how}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+          # The activations armed when the turn committed, read before the flow goes
+          # off and on again, as `HalC2.Orchestration.TurnWriter` reads them.
+          armed = HalC2.Flows.Live.activations(:turn)
+
+          case how do
+            :re_enabled ->
+              {:ok, _} = Flows.set_enabled(flow_ids[tag], false)
+              {:ok, _} = Flows.set_enabled(flow_ids[tag], true)
+
+            :edited_back ->
+              {node_id, config} = turn_node(flow_ids[tag])
+              ignore = config["ignoreFlowThreads"]
+
+              for value <- [ignore != true, ignore],
+                  do:
+                    {:ok, _} = set_turn_config(flow_ids[tag], node_id, "ignoreFlowThreads", value)
+          end
+
+          :ok = Flows.turn_event(event, armed: armed)
+          turn_step_check(flows, model, broke, event, tag)
+
+        {:edited_turn, project, status, run_id, origin, how}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+          edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event), how)
+          turn_step_check(flows, model, broke, event, :flow_a)
+
+        {:off_turn, project, status, run_id, origin, how}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+
+          # Only a turn flow_a hears and has no receipt for appends a run.
+          appends? =
+            turn_model_hears?(hd(flows), event) and
+              not MapSet.member?(model.seen[:flow_a], run_id)
+
+          started = off_during_turn(flow_ids[:flow_a], event, appends?, how)
+          model = if appends?, do: update_in(model.refused[:flow_a], &(&1 + 1)), else: model
+          turn_step_check(flows, model, broke ++ started, event, :flow_a)
+      end)
+
+    turn_trigger_verdict(steps, flows, model, broke)
+  end
+
+  defp turn_node(flow_id) do
+    [node] =
+      for {id, %{"type" => "trigger.turn"} = node} <-
+            Flows.graph(Streams.state(Flows.stream_id(flow_id))).nodes,
+          do: {id, node["config"]}
+
+    node
+  end
+
+  defp set_turn_config(flow_id, node_id, key, value),
+    do:
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => node_id, "config" => %{key => value}})
+
+  # Delivers `event` to the flow's Live under the activation armed now, but lets the
+  # Live take it only once its trigger's settings changed (its statuses reordered,
+  # which hears the same turns), or changed and changed back (`:edited_back`), and
+  # before it arms again (`Flows.transact/2`).
+  defp edit_during_turn(flow_id, event, heard?, how) do
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    armed = Live.activations(:turn)
+    {node_id, config} = turn_node(flow_id)
+
+    try do
+      :ok = :sys.suspend(live)
+      :erlang.trace(live, true, [:receive])
+      dispatch = Task.async(fn -> Flows.turn_event(event, armed: armed) end)
+
+      if heard?,
+        do: assert_receive({:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 10_000)
+
+      values =
+        case how do
+          :edited -> [Enum.reverse(config["statuses"])]
+          :edited_back -> [Enum.reverse(config["statuses"]), config["statuses"]]
+        end
+
+      # Each edit commits, then waits on the suspended Live to arm again.
+      edits =
+        for value <- values do
+          edit = Task.async(fn -> set_turn_config(flow_id, node_id, "statuses", value) end)
+          assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
+          edit
+        end
+
+      :erlang.trace(live, false, [:receive])
+      :ok = :sys.resume(live)
+      :ok = Task.await(dispatch)
+      for edit <- edits, do: {:ok, _} = Task.await(edit)
+      flush_traces(live)
+    after
+      release([live])
+    end
+  end
+
+  # Delivers `event` to flow_a's Live, which reads the flow as on, then appends its run
+  # once the turning off, or off and on again (`:off_on`), committed after the append's
+  # own read (`appends?`), and to the other flows after; then turns the flow on again.
+  # Any task the refused run started or receipt it wrote comes back as a break.
+  defp off_during_turn(flow_id, event, appends?, how) do
+    {mine, others} = Enum.split_with(Live.activations(:turn), &(elem(&1, 0) == flow_id))
+
+    if appends? do
+      [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+      :ok = await_run_handled(live)
+      [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+      [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+      tasks = Process.whereis(HalC2.Flows.Tasks)
+      {node_id, _config} = turn_node(flow_id)
+
+      try do
+        :erlang.trace(tasks, true, [:procs])
+        :erlang.trace(live, true, [:receive])
+        :erlang.trace(index, true, [:receive, :send])
+        :ok = :sys.suspend(index)
+        dispatch = Task.async(fn -> Flows.turn_event(event, armed: mine) end)
+        answer_read(index, live, flow_id, :suspended)
+        answer_read(index, stream, flow_id, :running)
+        off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+        assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, 10_000
+        on = if how == :off_on, do: on_committed(index, flow_id)
+        true = :erlang.resume_process(stream)
+        :ok = Task.await(dispatch)
+        {:ok, _} = Task.await(off)
+        if on, do: {:ok, %{"enabled" => true}} = Task.await(on)
+        for pid <- [tasks, index], do: :erlang.trace(pid, false, [:all])
+        spawned = for {:trace, ^tasks, :spawn, pid, _} <- traces(tasks), do: {:started, pid}
+        flush_traces(live)
+        flush_traces(index)
+        key = "turn:#{node_id}:#{event["runId"]}"
+        receipt = if run = Live.receipt(flow_id, key), do: [{:receipt, key, run}], else: []
+        {:ok, _} = Flows.set_enabled(flow_id, true)
+        :ok = Flows.turn_event(event, armed: others)
+        spawned ++ receipt
+      after
+        release([live, index, stream, tasks])
+      end
+    else
+      :ok = Flows.turn_event(event, armed: mine)
+      {:ok, _} = Flows.set_enabled(flow_id, false)
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+      :ok = Flows.turn_event(event, armed: others)
+      []
+    end
+  end
+
+  # Waits until `live` has handled the end of the run it has going, if any. A run's
+  # status commits before its task answers the Live, so the run looks settled while
+  # the Live has yet to take its answer and read the flow again (`idle/1`); a step
+  # that holds the index for the next delivery's read would answer that read
+  # instead (hal-c2/hal-c2#3016).
+  defp await_run_handled(live) do
+    :erlang.trace(live, true, [:receive])
+
+    try do
+      case :sys.get_state(live) do
+        %{running: %{ref: ref}} ->
+          receive do
+            {:trace, ^live, :receive, {^ref, {_, _}}} -> :ok
+            {:trace, ^live, :receive, {:DOWN, ^ref, :process, _, _}} -> :ok
+          after
+            10_000 -> flunk("the Live's run never ended")
+          end
+
+          # Handled once the Live answers a call queued behind that end.
+          _ = :sys.get_state(live)
+          :erlang.trace(live, false, [:receive])
+          flush_traces(live)
+          await_run_handled(live)
+
+        _ ->
+          :ok
+      end
+    after
+      :erlang.trace(live, false, [:receive])
+      flush_traces(live)
+    end
+  end
+
+  # Undoes what holds a race step put on `pids` (traces, `:sys` and process
+  # suspensions) and a failed assertion left in place, so neither teardown nor the
+  # next case waits on them; on success there is none left and nothing changes.
+  defp release(pids) do
+    for pid <- pids do
+      for undo <- [
+            fn -> :erlang.trace(pid, false, [:all]) end,
+            fn -> :erlang.resume_process(pid) end,
+            fn -> :sys.resume(pid, 1_000) end
+          ] do
+        try do
+          undo.()
+        catch
+          _, _ -> :ok
+        end
+      end
+    end
+
+    :ok
+  end
+
+  # Turns the flow on again from another caller, answered once the traced (`:send`)
+  # index committed it; its arming waits on the flow's suspended stream.
+  defp on_committed(index, flow_id) do
+    %{pid: pid} = on = Task.async(fn -> Flows.set_enabled(flow_id, true) end)
+
+    assert_receive {:trace, ^index, :send, {_, {:transacted, {:ok, %{"enabled" => true}}, _}},
+                    ^pid},
+                   10_000
+
+    on
+  end
+
+  defp traces(pid) do
+    receive do
+      {:trace, ^pid, _, _, _} = trace -> [trace | traces(pid)]
+      {:trace, ^pid, _, _} = trace -> [trace | traces(pid)]
+    after
+      0 -> []
+    end
+  end
+
+  # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
+  # index, then leaves `from` suspended and the index `:running`, or the other way round.
+  defp answer_read(index, from, flow_id, leave) do
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^from, tag}, {:get, "flow", ^flow_id}}},
+                   10_000
+
+    true = :erlang.suspend_process(from)
+    :ok = :sys.resume(index)
+    assert_receive {:trace, ^index, :send, {^tag, %{"enabled" => true}}, ^from}, 10_000
+
+    if leave == :suspended do
+      :ok = :sys.suspend(index)
+      true = :erlang.resume_process(from)
+    end
+  end
+
+  defp flush_traces(pid) do
+    receive do
+      {:trace, ^pid, _, _} -> flush_traces(pid)
+      {:trace, ^pid, _, _, _} -> flush_traces(pid)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp turn_step_event(project, status, run_id, origin, flow_ids) do
+    %{
+      "type" => "turn.finished",
+      "threadId" => "t-#{run_id}",
+      "runId" => run_id,
+      "projectId" => project,
+      "threadTitle" => "Thread #{run_id}",
+      "status" => status,
+      "text" => "Done #{run_id}",
+      "finishedAt" => "2026-01-01T00:00:00Z"
+    }
+    |> with_trigger_origin(origin, flow_ids)
+  end
+
+  # Each flow hears `event` as the model says, but the one turned off and on again
+  # after the event committed (`deaf`) hears nothing.
+  defp turn_step_check(flows, model, broke, event, deaf) do
+    run_id = event["runId"]
+
+    {model, more} =
+      Enum.reduce(flows, {model, []}, fn flow, {model, more} ->
+        heard? = flow.tag != deaf and turn_model_hears?(flow, event)
+        seen? = MapSet.member?(model.seen[flow.tag], run_id)
+
+        model =
+          if heard? and not seen? do
+            %{
+              model
+              | seen: Map.update!(model.seen, flow.tag, &MapSet.put(&1, run_id)),
+                expected: model.expected ++ [{flow.branch, run_id}]
+            }
+          else
+            model
+          end
+
+        # Each run it heard, and each it refused (`:off_turn`), which left a record.
+        expected_count = MapSet.size(model.seen[flow.tag]) + model.refused[flow.tag]
+        settled? = await_flow_runs_settled(flow.id, expected_count)
+
+        more =
+          if settled?,
+            do: more,
+            else: more ++ [{:unsettled, flow.tag, run_id, expected_count}]
+
+        {model, more}
+      end)
+
+    {model, broke ++ more}
+  end
+
+  defp turn_trigger_verdict(steps, flows, model, broke) do
+    got =
+      ran()
+      |> Enum.map(fn {branch, %{"runId" => run_id}} -> {branch, run_id} end)
+      |> Enum.sort()
+
+    expected = Enum.sort(model.expected)
+
+    run_checks =
+      Enum.flat_map(flows, fn flow ->
+        runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+        got = runs |> Map.values() |> Enum.frequencies_by(& &1["status"])
+
+        # Each turn the flow heard completed, and each it refused (`:off_turn`) left a
+        # cancelled run.
+        wanted =
+          %{
+            "completed" => MapSet.size(model.seen[flow.tag]),
+            "cancelled" => model.refused[flow.tag]
+          }
+          |> Map.reject(fn {_, n} -> n == 0 end)
+
+        if got == wanted,
+          do: [],
+          else: [{:runs, flow.tag, got, wanted}]
+      end)
+
+    broke =
+      broke ++
+        if(got == expected, do: [], else: [{:ran, got, expected}]) ++
+        run_checks
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{steps: steps, broke: broke, got: got, expected: expected}))
+    |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+  end
+
+  property "trigger.page filters spaces, pages, and events, suppresses self-flow writes, and deduplicates by revision across restarts",
+    numtests: HalC2.Prop.numtests(30) do
+    forall steps <-
+             resize(
+               16,
+               list(
+                 frequency([
+                   {6,
+                    {:page, oneof(~w(space-a space-b)), oneof(~w(page-1 page-2)),
+                     oneof(~w(created updated deleted)), oneof([1, 2, 3]), origin()}},
+                   {1, :restart}
+                 ])
+               )
+             ) do
+      steps = at_most(steps, :restart, 3)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_test_probe, self())
+
+        try do
+          page_trigger_case(steps)
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  defp page_trigger_case(steps) do
+    flows = [
+      trigger_probe_flow(:flow_a, "trigger.page", %{
+        "spaceId" => "space-a",
+        "events" => ~w(created updated)
+      }),
+      trigger_probe_flow(:flow_b, "trigger.page", %{
+        "spaceId" => "space-a",
+        "pageId" => "page-1",
+        "events" => ~w(updated deleted),
+        "ignoreFlowWrites" => false
+      }),
+      trigger_probe_flow(:flow_c, "trigger.page", %{
+        "ignoreFlowWrites" => false
+      })
+    ]
+
+    flow_ids = Map.new(flows, &{&1.tag, &1.id})
+    init_model = %{seen: Map.new(flows, &{&1.tag, MapSet.new()}), expected: []}
+
+    {model, broke} =
+      Enum.reduce(steps, {init_model, []}, fn
+        :restart, {model, broke} ->
+          :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+          await_flows_booted()
+          {model, broke}
+
+        {:page, space_id, page_id, kind, revision, origin}, {model, broke} ->
+          event =
+            %{
+              "type" => "page.changed",
+              "kind" => kind,
+              "spaceId" => space_id,
+              "pageId" => page_id,
+              "title" => "Page #{page_id}",
+              "revision" => revision,
+              "text" => "rev #{revision}",
+              "changedAt" => "2026-01-01T00:00:00Z"
+            }
+            |> with_trigger_origin(origin, flow_ids)
+
+          :ok = Flows.page_event(event)
+          dedupe_key = {page_id, revision}
+
+          {model, more} =
+            Enum.reduce(flows, {model, []}, fn flow, {model, more} ->
+              heard? = page_model_hears?(flow, event)
+              seen? = MapSet.member?(model.seen[flow.tag], dedupe_key)
+
+              model =
+                if heard? and not seen? do
+                  %{
+                    model
+                    | seen: Map.update!(model.seen, flow.tag, &MapSet.put(&1, dedupe_key)),
+                      expected: model.expected ++ [{flow.branch, dedupe_key}]
+                  }
+                else
+                  model
+                end
+
+              expected_count = MapSet.size(model.seen[flow.tag])
+              settled? = await_flow_runs_settled(flow.id, expected_count)
+
+              more =
+                if settled?,
+                  do: more,
+                  else: more ++ [{:unsettled, flow.tag, dedupe_key, expected_count}]
+
+              {model, more}
+            end)
+
+          {model, broke ++ more}
+      end)
+
+    got =
+      ran()
+      |> Enum.map(fn {branch, %{"pageId" => page_id, "revision" => rev}} ->
+        {branch, {page_id, rev}}
+      end)
+      |> Enum.sort()
+
+    expected = Enum.sort(model.expected)
+
+    run_checks =
+      Enum.flat_map(flows, fn flow ->
+        runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
+        wanted = MapSet.size(model.seen[flow.tag])
+
+        if map_size(runs) == wanted and
+             Enum.all?(Map.values(runs), &(&1["status"] == "completed")),
+           do: [],
+           else: [{:runs, flow.tag, map_size(runs), wanted}]
+      end)
+
+    broke =
+      broke ++
+        if(got == expected, do: [], else: [{:ran, got, expected}]) ++
+        run_checks
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{steps: steps, broke: broke, got: got, expected: expected}))
+    |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+  end
+
+  defp trigger_probe_flow(tag, trigger_type, config) do
+    branch = Atom.to_string(tag)
+    {:ok, %{"id" => flow_id}} = Flows.create("Prop #{branch}")
+
+    {:ok, trigger} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => trigger_type,
+        "position" => %{"x" => 0, "y" => 0},
+        "config" => config
+      })
+
+    {:ok, probe} =
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => "prop.probe",
+        "position" => %{"x" => 0, "y" => 1},
+        "config" => %{"branch" => branch}
+      })
+
+    {:ok, _} =
+      Flows.connect(%{
+        "flowId" => flow_id,
+        "from" => %{"nodeId" => trigger["id"], "port" => "event"},
+        "to" => %{"nodeId" => probe["id"], "port" => "value"}
+      })
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    %{tag: tag, branch: branch, id: flow_id, config: config}
+  end
+
+  # Who an event came from: a person, one flow, a flow of old records that named none,
+  # or several flows at once, as a wake answering notices of their work does (#2989).
+  defp origin,
+    do:
+      oneof([
+        :user,
+        :flow_a,
+        :flow_b,
+        :flow_c,
+        :legacy_flow,
+        {:flows, oneof([[:flow_a, :flow_b], [:flow_b, :flow_c], [:flow_c, :flow_a]])}
+      ])
+
+  defp with_trigger_origin(event, :user, _flow_ids), do: event
+
+  defp with_trigger_origin(event, {:flows, tags}, flow_ids) do
+    ids = Enum.map(tags, &flow_ids[&1])
+    Map.merge(event, %{"fromFlow" => true, "originFlowId" => hd(ids), "originFlowIds" => ids})
+  end
+
+  defp with_trigger_origin(event, :legacy_flow, _flow_ids),
+    do: Map.put(event, "fromFlow", true)
+
+  defp with_trigger_origin(event, flow_tag, flow_ids),
+    do: Map.merge(event, %{"fromFlow" => true, "originFlowId" => flow_ids[flow_tag]})
+
+  defp turn_model_hears?(flow, event) do
+    origins = event["originFlowIds"] || List.wrap(event["originFlowId"])
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = flow.id in origins
+    ignore_flow? = Map.get(flow.config, "ignoreFlowThreads", true) != false
+    project_ok? = flow.config["projectId"] in [nil, event["projectId"]]
+    statuses = flow.config["statuses"]
+    status_ok? = statuses == nil or event["status"] in statuses
+
+    not same_flow? and not (ignore_flow? and from_flow?) and project_ok? and status_ok?
+  end
+
+  defp page_model_hears?(flow, event) do
+    origins = event["originFlowIds"] || List.wrap(event["originFlowId"])
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = flow.id in origins
+    ignore_flow? = Map.get(flow.config, "ignoreFlowWrites", true) != false
+    space_ok? = flow.config["spaceId"] in [nil, event["spaceId"]]
+    page_ok? = flow.config["pageId"] in [nil, event["pageId"]]
+    events = flow.config["events"]
+    event_ok? = events == nil or event["kind"] in events
+
+    not same_flow? and not (ignore_flow? and from_flow?) and space_ok? and page_ok? and event_ok?
+  end
+
+  defp await_flows_booted do
+    {_, boot_start, _, _} =
+      HalC2.Flows.Supervisor
+      |> Supervisor.which_children()
+      |> List.keyfind({HalC2.Flows.Boot, :start}, 0)
+
+    :sys.get_state(boot_start)
+    :ok
+  end
+
+  defp await_flow_runs_settled(flow_id, expected_count) do
+    stream = Flows.stream_id(flow_id)
+    :ok = Streams.watch(stream, self())
+    deadline = System.monotonic_time(:millisecond) + @wait
+    await_flow_runs_settled(stream, expected_count, deadline)
+  end
+
+  defp await_flow_runs_settled(stream, expected_count, deadline) do
+    runs = Streams.state(stream) |> HalC2.StreamState.get("flowRun")
+
+    if map_size(runs) >= expected_count and
+         Enum.all?(Map.values(runs), &(&1["status"] in ~w(completed failed cancelled))) do
+      true
+    else
+      receive do
+        {:hal_c2_stream, ^stream, _} ->
+          await_flow_runs_settled(stream, expected_count, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          false
+      end
+    end
+  end
+
   property "an agent's wait answers how its turn ended, or ends with its run past any catch",
     numtests: HalC2.Prop.numtests(40) do
     forall {steps, wrap} <-
@@ -2507,22 +3446,27 @@ defmodule HalC2.FlowsPropTest do
                 )
               ), oneof([:none, :catch_all, :catch_exit])} do
       trap_exit do
-        home = HalC2.Prop.scratch_home("flows-wait")
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("flows-wait")
 
-        HalC2.Prop.start_services([
-          {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-          HalC2.Streams
-        ])
+            HalC2.Prop.start_services([
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams
+            ])
 
-        try do
-          {got, expected} = wait_case(steps, wrap)
+            try do
+              {got, expected} = wait_case(steps, wrap)
 
-          (got == expected)
-          |> when_fail(IO.inspect(%{steps: steps, wrap: wrap, got: got, expected: expected}))
-          |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
-        after
-          HalC2.Prop.stop_services()
-        end
+              (got == expected)
+              |> when_fail(IO.inspect(%{steps: steps, wrap: wrap, got: got, expected: expected}))
+              |> aggregate(Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+            after
+              HalC2.Prop.stop_services()
+            end
+          end,
+          fn -> %{steps: steps, wrap: wrap} end
+        )
       end
     end
   end

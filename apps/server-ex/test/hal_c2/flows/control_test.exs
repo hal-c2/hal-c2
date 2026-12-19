@@ -56,6 +56,20 @@ defmodule HalC2.Flows.ControlTest do
                ForEach.run(%{"items" => [1, 2]}, %{"type" => "test.raise"}, ctx())
     end
 
+    # Regression (#2940): an item's catch took the stop its run's end sent it in the
+    # middle of the item's git, so the item ended as if it had failed, not stopped.
+    test "an item whose run stops during its git ends with the stop" do
+      Application.put_env(:hal_c2, :flow_node_types, [HalC2.Test.FlowNodes.InGit])
+      Application.put_env(:hal_c2, :flow_test_hold, self())
+      run = spawn(fn -> ForEach.run(%{"items" => [1]}, %{"type" => "test.inGit"}, ctx()) end)
+      assert_receive {:in_git, "r", item}, @wait
+      ref = Process.monitor(item)
+
+      Process.exit(run, :shutdown)
+
+      assert_receive {:DOWN, ^ref, :process, _, :shutdown}, @wait
+    end
+
     test "runs nothing over no items, and one item over a value that is not a list" do
       config = %{"type" => "text.template", "config" => %{"template" => "{{value}}"}}
       assert {:ok, %{"results" => []}} = ForEach.run(%{"items" => nil}, config, ctx())

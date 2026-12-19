@@ -564,6 +564,323 @@ defmodule HalC2.Flows.Nodes.GitHub do
   end
 end
 
+defmodule HalC2.Flows.Nodes.Turn do
+  @moduledoc """
+  Starts a run when a turn of a thread ends on this MC (`HalC2.Flows.turn_finished/3`),
+  in one project or any. Outputs the thread, the turn's final assistant text, its
+  ending status, and the raw event. With `includeText` false it passes on no text,
+  in neither Text nor the event, so the run's kept outputs hold none of the turn's
+  words: a node that needs them reads them by the event's thread and run ids.
+
+  Keyed per trigger node and run id, so one turn starts at most one run. Turns started
+  by this same flow never trigger it again; turns started by any flow are skipped by
+  default unless `ignoreFlowThreads` is false.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @statuses ~w(completed failed interrupted cancelled)
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "trigger.turn",
+      "label" => "When a turn ends",
+      "description" => "Starts the flow when a turn of a thread ends in a project.",
+      "category" => "trigger",
+      "role" => "source",
+      "outputs" => [
+        output("thread", "Thread", "thread"),
+        output("text", "Text", "text"),
+        output("status", "Status", "text"),
+        output("event", "Event", "event")
+      ],
+      "config" => [
+        setting("projectId", "Project", "text", %{
+          "description" => "Only threads in this project. Empty hears every project."
+        }),
+        setting("statuses", "Statuses", "list", %{
+          "description" =>
+            "Which of completed, failed, interrupted and cancelled start the flow. Empty is any."
+        }),
+        setting("ignoreFlowThreads", "Ignore flow turns", "boolean", %{
+          "default" => true,
+          "description" =>
+            "Skip turns started by flows (turns started by this flow are always skipped)."
+        }),
+        setting("includeText", "Pass on the text", "boolean", %{
+          "default" => true,
+          "description" =>
+            "Pass the turn's answer on in Text and the event. Off, the run keeps none of it."
+        })
+      ]
+    })
+  end
+
+  @impl true
+  def validate(config) do
+    cond do
+      config["projectId"] != nil and not is_binary(config["projectId"]) ->
+        {:error, "projectId must be text."}
+
+      config["statuses"] != nil and
+          not (is_list(config["statuses"]) and Enum.all?(config["statuses"], &(&1 in @statuses))) ->
+        {:error, "The statuses are completed, failed, interrupted and cancelled."}
+
+      config["ignoreFlowThreads"] != nil and not is_boolean(config["ignoreFlowThreads"]) ->
+        {:error, "ignoreFlowThreads must be true or false."}
+
+      config["includeText"] != nil and not is_boolean(config["includeText"]) ->
+        {:error, "includeText must be true or false."}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "Whether this node in `flow_id` hears `event`."
+  def hears?(config, event, flow_id \\ nil)
+
+  def hears?(
+        config,
+        %{"type" => "turn.finished", "threadId" => tid, "runId" => rid, "status" => status} =
+          event,
+        flow_id
+      )
+      when is_binary(tid) and tid != "" and is_binary(rid) and rid != "" and is_binary(status) do
+    origins = origin_flow_ids(event)
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = is_binary(flow_id) and flow_id in origins
+    ignore_flow? = config["ignoreFlowThreads"] != false
+
+    not same_flow? and
+      not (ignore_flow? and from_flow?) and
+      project_match?(config, event["projectId"]) and
+      status in statuses(config)
+  end
+
+  def hears?(_config, _event, _flow_id), do: false
+
+  # Every flow `event` came from: `originFlowIds`, or its one `originFlowId`
+  # (`HalC2.Flows.turn_finished/4`, `HalC2.Flows.page_event/2`).
+  defp origin_flow_ids(%{"originFlowIds" => [_ | _] = ids}), do: Enum.filter(ids, &is_binary/1)
+  defp origin_flow_ids(%{"originFlowId" => id}) when is_binary(id), do: [id]
+  defp origin_flow_ids(_event), do: []
+
+  defp project_match?(config, project_id) do
+    case text(config, "projectId") do
+      nil -> true
+      wanted -> wanted == project_id
+    end
+  end
+
+  defp statuses(config) do
+    case config["statuses"] do
+      list when is_list(list) ->
+        case Enum.filter(list, &(&1 in @statuses)) do
+          [] -> @statuses
+          found -> found
+        end
+
+      _ ->
+        @statuses
+    end
+  end
+
+  @impl true
+  def run(_inputs, config, ctx) do
+    event = if is_map(ctx.trigger), do: ctx.trigger, else: %{}
+
+    thread =
+      %{
+        "threadId" => event["threadId"],
+        "projectId" => event["projectId"],
+        "title" => event["threadTitle"]
+      }
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Map.new()
+
+    outputs = %{"thread" => thread, "status" => event["status"] || ""}
+
+    if config["includeText"] == false,
+      do: {:ok, Map.put(outputs, "event", Map.delete(event, "text"))},
+      else: {:ok, Map.merge(outputs, %{"text" => event["text"] || "", "event" => event})}
+  end
+end
+
+defmodule HalC2.Flows.Nodes.Page do
+  @moduledoc """
+  Starts a run when a Space page is created, updated, or deleted (`HalC2.Flows.page_event/1`),
+  in one Space (or one page) or any. Outputs the page, its current Markdown text, the
+  change kind (`created`, `updated`, `deleted`), and the raw event.
+
+  Keyed per trigger node, page id and committed stream revision, so the same page
+  revision starts at most one run. Writes made by this same flow never trigger it again;
+  writes made by any flow are skipped by default unless `ignoreFlowWrites` is false.
+  """
+  @behaviour HalC2.Flows.NodeType
+  import HalC2.Flows.NodeType
+
+  @events ~w(created updated deleted)
+
+  @impl true
+  def spec do
+    spec(%{
+      "type" => "trigger.page",
+      "label" => "When a page changes",
+      "description" => "Starts the flow when a Space page is created, updated, or deleted.",
+      "category" => "trigger",
+      "role" => "source",
+      "outputs" => [
+        output("page", "Page", "page"),
+        output("text", "Text", "text"),
+        output("change", "Change", "text"),
+        output("event", "Event", "event")
+      ],
+      "config" => [
+        setting("spaceId", "Space", "text", %{
+          "description" => "Only pages in this Space. Empty hears every Space."
+        }),
+        setting("pageId", "Page", "text", %{
+          "description" => "Only this page. Empty hears every page in the Space."
+        }),
+        setting("events", "Events", "list", %{
+          "description" =>
+            "Which of created, updated and deleted start the flow. Empty is all three."
+        }),
+        setting("ignoreFlowWrites", "Ignore flow writes", "boolean", %{
+          "default" => true,
+          "description" =>
+            "Skip page changes written by flows (changes written by this flow are always skipped)."
+        })
+      ]
+    })
+  end
+
+  @impl true
+  def validate(config) do
+    cond do
+      config["spaceId"] != nil and not is_binary(config["spaceId"]) ->
+        {:error, "spaceId must be text."}
+
+      config["pageId"] != nil and not is_binary(config["pageId"]) ->
+        {:error, "pageId must be text."}
+
+      config["events"] != nil and
+          not (is_list(config["events"]) and Enum.all?(config["events"], &(&1 in @events))) ->
+        {:error, "The events are created, updated and deleted."}
+
+      config["ignoreFlowWrites"] != nil and not is_boolean(config["ignoreFlowWrites"]) ->
+        {:error, "ignoreFlowWrites must be true or false."}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc "Whether this node in `flow_id` hears `event`."
+  def hears?(config, event, flow_id \\ nil)
+
+  def hears?(
+        config,
+        %{"type" => "page.changed", "kind" => kind, "spaceId" => sid, "pageId" => pid} = event,
+        flow_id
+      )
+      when kind in @events and is_binary(sid) and sid != "" and is_binary(pid) and pid != "" do
+    origins = origin_flow_ids(event)
+    from_flow? = origins != [] or event["fromFlow"] == true
+    same_flow? = is_binary(flow_id) and flow_id in origins
+    ignore_flow? = config["ignoreFlowWrites"] != false
+
+    not same_flow? and
+      not (ignore_flow? and from_flow?) and
+      matches_scope?(config, sid, pid, kind)
+  end
+
+  def hears?(_config, _event, _flow_id), do: false
+
+  # Every flow `event` came from: `originFlowIds`, or its one `originFlowId`
+  # (`HalC2.Flows.turn_finished/4`, `HalC2.Flows.page_event/2`).
+  defp origin_flow_ids(%{"originFlowIds" => [_ | _] = ids}), do: Enum.filter(ids, &is_binary/1)
+  defp origin_flow_ids(%{"originFlowId" => id}) when is_binary(id), do: [id]
+  defp origin_flow_ids(_event), do: []
+
+  @doc """
+  Whether `config` listens to `space_id`. Used to skip Space work when no armed page
+  trigger watches that Space.
+  """
+  def matches_space?(config, space_id)
+      when is_map(config) and is_binary(space_id) and space_id != "",
+      do: space_match?(config, space_id)
+
+  def matches_space?(_config, _space_id), do: false
+
+  @doc """
+  Whether `config` matches `{space_id, page_id, kind}` before flow-origin checks.
+  Used by `HalC2.Space` to filter changed pages before exporting Markdown.
+  """
+  def matches_scope?(config, space_id, page_id, kind)
+      when is_map(config) and is_binary(space_id) and space_id != "" and
+             is_binary(page_id) and page_id != "" and kind in @events do
+    space_match?(config, space_id) and
+      page_match?(config, page_id) and
+      kind in events(config)
+  end
+
+  def matches_scope?(_config, _space_id, _page_id, _kind), do: false
+
+  defp space_match?(config, space_id) do
+    case text(config, "spaceId") do
+      nil -> true
+      wanted -> wanted == space_id
+    end
+  end
+
+  defp page_match?(config, page_id) do
+    case text(config, "pageId") do
+      nil -> true
+      wanted -> wanted == page_id
+    end
+  end
+
+  defp events(config) do
+    case config["events"] do
+      list when is_list(list) ->
+        case Enum.filter(list, &(&1 in @events)) do
+          [] -> @events
+          found -> found
+        end
+
+      _ ->
+        @events
+    end
+  end
+
+  @impl true
+  def run(_inputs, _config, ctx) do
+    event = if is_map(ctx.trigger), do: ctx.trigger, else: %{}
+
+    page =
+      %{
+        "id" => event["pageId"],
+        "pageId" => event["pageId"],
+        "spaceId" => event["spaceId"],
+        "title" => event["title"],
+        "revision" => event["revision"]
+      }
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Map.new()
+
+    {:ok,
+     %{
+       "page" => page,
+       "text" => event["text"] || "",
+       "change" => event["kind"] || "",
+       "event" => event
+     }}
+  end
+end
+
 defmodule HalC2.Flows.Nodes.ToolAnswer do
   @moduledoc "What a tool trigger's caller gets back: the value it takes."
   @behaviour HalC2.Flows.NodeType

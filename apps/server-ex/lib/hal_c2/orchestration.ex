@@ -53,52 +53,40 @@ defmodule HalC2.Orchestration do
   @organizing ~w(thread.settle thread.unsettle thread.snooze thread.unsnooze thread.pin
                  thread.unpin thread.pin.reorder thread.active.reorder thread.auto-settle.set)
 
+  # Server-only provenance keys set by flows, schedules, provider wakes, delegated tasks
+  # and continuations; a client's command never carries them, so the runs flows read
+  # their origin from (`HalC2.Flows.run_origin/3`) name only what the MC said. A
+  # client resumes a run with `manualContinuationOfRunId`, which the MC resolves itself.
+  # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
+  # parent a thread's turns inherit a flow origin from.
+  @internal_command_fields ~w(flowId flowIds fromFlow originRunId originRunIds scheduledTaskId
+                              delegatedCompletion providerWake notification resumedRunId
+                              usageLimitContinuationOfRunId lineage)
+  # Message ids only the MC mints: a flow step's and a restart's continuation, whose
+  # runs flows also read their origin from.
+  @internal_message_ids [
+    "flow-prompt:",
+    "flow-report:",
+    "flow-message:",
+    "message:restart-continuation:"
+  ]
+
   @doc "Handles one client RPC by method name; see `packages/contracts/src/orchestrationV2.ts`."
   @spec handle(String.t(), map) :: {:ok, term} | {:error, String.t() | map}
   def handle("orchestration.dispatchCommand", command) do
-    result =
-      HalC2.Traces.span(
-        "orchestration.dispatchCommand",
-        %{"command.type" => command["type"]},
-        fn ->
-          try do
-            dispatch_once(command)
-          catch
-            # A provider that fails inside the dispatch reaches the client with its
-            # own reason, not the engine's wrapper around it.
-            kind, reason ->
-              require Logger
-              Logger.error(Exception.format(kind, reason, __STACKTRACE__))
-
-              cause =
-                if is_exception(reason),
-                  do: Exception.message(reason),
-                  else: Exception.format(kind, reason)
-
-              {:error,
-               %{
-                 "message" => "Failed to dispatch orchestration command",
-                 "cause" => %{"message" => cause}
-               }}
-          end
-        end
-      )
-
-    case result do
-      # A refusal a client acts on keeps its code and what it names, with the message
-      # a person reads (`selection-stale` names what the thread runs on now).
-      {:error, %{"code" => code} = error} when code in @coded ->
-        {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
-
-      {:error, error} ->
-        {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
-
-      other ->
-        other
+    case internal_message_id(command) do
+      nil -> dispatch_rpc(strip_internal_command_fields(command))
+      id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
   end
 
-  def handle("orchestration.launchThread", input), do: launch_thread(input)
+  def handle("orchestration.launchThread", input) do
+    case reserved_message_id(input["initialMessage"]) do
+      nil -> launch_thread(strip_internal_command_fields(input))
+      id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
+    end
+  end
+
   def handle("orchestration.searchThreads", input), do: HalC2.Search.threads(input)
   def handle("orchestration.getWorkflowScript", input), do: HalC2.WorkflowScripts.read(input)
 
@@ -192,6 +180,80 @@ defmodule HalC2.Orchestration do
   The one list of the statuses that count, which `HalC2.Plugins.Host.run_active?/3` reads.
   """
   def run_under_way?(run), do: match?(%{"status" => status} when status in @active_statuses, run)
+
+  defp strip_internal_command_fields(%{} = payload) do
+    payload = Map.drop(payload, @internal_command_fields)
+
+    case payload do
+      %{"initialMessage" => %{} = message} ->
+        Map.put(payload, "initialMessage", Map.drop(message, @internal_command_fields))
+
+      _ ->
+        payload
+    end
+  end
+
+  defp strip_internal_command_fields(payload), do: payload
+
+  defp dispatch_rpc(command) do
+    result =
+      HalC2.Traces.span(
+        "orchestration.dispatchCommand",
+        %{"command.type" => command["type"]},
+        fn ->
+          try do
+            dispatch_once(command)
+          catch
+            # A provider that fails inside the dispatch reaches the client with its
+            # own reason, not the engine's wrapper around it.
+            kind, reason ->
+              require Logger
+              Logger.error(Exception.format(kind, reason, __STACKTRACE__))
+
+              cause =
+                if is_exception(reason),
+                  do: Exception.message(reason),
+                  else: Exception.format(kind, reason)
+
+              {:error,
+               %{
+                 "message" => "Failed to dispatch orchestration command",
+                 "cause" => %{"message" => cause}
+               }}
+          end
+        end
+      )
+
+    case result do
+      # A refusal a client acts on keeps its code and what it names, with the message
+      # a person reads (`selection-stale` names what the thread runs on now).
+      {:error, %{"code" => code} = error} when code in @coded ->
+        {:error, Map.put(error, "message", HalC2.Orchestration.UserFacingErrors.message(error))}
+
+      {:error, error} ->
+        {:error, HalC2.Orchestration.UserFacingErrors.message(error)}
+
+      other ->
+        other
+    end
+  end
+
+  # The id of a `message.dispatch` a client sends when it is one only the MC mints,
+  # else nil.
+  defp internal_message_id(%{"messageId" => _} = message) do
+    if Map.get(message, "type", "message.dispatch") == "message.dispatch",
+      do: reserved_message_id(message)
+  end
+
+  defp internal_message_id(_message), do: nil
+
+  # A launch's first message is dispatched as `message.dispatch` whatever type it
+  # carries (`first_message/3`), so its id is checked regardless of type.
+  defp reserved_message_id(%{"messageId" => id}) when is_binary(id) do
+    if String.starts_with?(id, @internal_message_ids), do: id
+  end
+
+  defp reserved_message_id(_message), do: nil
 
   defp turn_diff(thread_id, from, to, input) do
     state = HalC2.Streams.state(thread_id)
@@ -302,8 +364,20 @@ defmodule HalC2.Orchestration do
 
     case unsent_request(state, run_id, MapSet.new()) do
       %{} = message ->
+        run = StreamState.get(state, "run")[run_id]
+
+        inherited =
+          Map.take(message, ~w(text attachments context flowId flowIds scheduledTaskId fromFlow))
+
+        origin_fields =
+          if is_binary(inherited["flowId"]) or is_binary(inherited["scheduledTaskId"]),
+            do: %{},
+            else:
+              HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
+
         command
-        |> Map.merge(Map.take(message, ~w(text attachments context)))
+        |> Map.merge(origin_fields)
+        |> Map.merge(inherited)
         |> Map.put("notification", %{
           "source" => %{"kind" => "system"},
           "outcome" => "updated",
@@ -553,6 +627,17 @@ defmodule HalC2.Orchestration do
             (target || %{})["status"] in @active_statuses}}
         end)
 
+      # A run ended before its start is heard first, by the turn triggers armed as it
+      # ended (`turn_triggers/0`): what follows can fail. It never started, so it has no
+      # answer.
+      heard =
+        with {run_id, finished_at} <- before_start do
+          notify_turn_finished(thread_id, run_id, "interrupted",
+            finished_at: finished_at,
+            answer: ""
+          )
+        end
+
       # Stopping a turn also stops its delegated tasks from waking it later.
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
         stop: command["stopDelegated"] == true
@@ -571,10 +656,18 @@ defmodule HalC2.Orchestration do
       # run still waiting for its workspace ended above, its provider never asked.
       interrupted =
         cond do
-          before_start != nil -> interrupted_before_start(thread_id, before_start)
-          limited? and not active? -> :ok
-          true -> interrupt_any(thread_id, command["runId"])
+          before_start != nil ->
+            {run_id, _finished_at} = before_start
+            interrupted_before_start(thread_id, run_id)
+
+          limited? and not active? ->
+            :ok
+
+          true ->
+            interrupt_any(thread_id, command["runId"])
         end
+
+      notify_again(heard)
 
       child = HalC2.Orchestration.Delegation.child_stopped(thread_id)
 
@@ -925,7 +1018,23 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.transact(thread_id, :thread, &thread_update(&1, command, thread_id, at))
       end)
 
-    with {:ok, moved, extra} <- result do
+    with {:ok, moved, extra, cancelled_runs} <- result do
+      # The runs the delete ended are heard first, by the turn triggers armed as it
+      # committed: the clean-up after can fail, and a retried delete ends none.
+      heard =
+        if type == "thread.delete" do
+          armed = turn_triggers()
+
+          for run_id <- cancelled_runs,
+              do:
+                notify_turn_finished(thread_id, run_id, "cancelled",
+                  finished_at: at,
+                  armed: armed
+                )
+        else
+          []
+        end
+
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
@@ -944,6 +1053,7 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        Enum.each(heard, &notify_again/1)
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -1762,6 +1872,32 @@ defmodule HalC2.Orchestration do
   end
 
   @doc """
+  Releases (`release_session/2`) every thread whose live session runs on one of
+  `instances`, so the thread's next message starts the provider again with what
+  settings hold then. A thread mid-turn keeps its session. Returns the threads released.
+  """
+  def release_instances(instances, reason \\ nil) do
+    for registry <- @session_registries,
+        Process.whereis(registry) != nil,
+        thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
+        Enum.any?(instances, &live_on?(thread_id, &1)),
+        release_session(thread_id, reason) == :ok,
+        uniq: true,
+        do: thread_id
+  end
+
+  defp live_on?(thread_id, instance) do
+    match?(
+      %{"status" => status} when status != "stopped",
+      HalC2.Streams.get(
+        thread_id,
+        "provider-session",
+        Entities.provider_session_id(instance, thread_id)
+      )
+    )
+  end
+
+  @doc """
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since.
@@ -2136,7 +2272,12 @@ defmodule HalC2.Orchestration do
   # `turn.contain`, which the built-in runtimes launch their provider in. A provider
   # plugin with a runtime of its own cannot be contained yet, so it is refused.
   defp contain(turn) do
-    case HalC2.AgentSandbox.for_turn(turn) do
+    spec =
+      if Map.get(turn, :review_sandbox, false),
+        do: HalC2.ReviewSandbox.for_turn(turn),
+        else: HalC2.AgentSandbox.for_turn(turn)
+
+    case spec do
       nil ->
         {:ok, Map.put(turn, :contain, nil)}
 
@@ -2299,7 +2440,7 @@ defmodule HalC2.Orchestration do
       :ok ->
         # A sandboxed agent changes its sandbox's copy, never this folder, and git here
         # would run the filters the folder's own attributes pick (`TurnWriter`).
-        unless Map.get(turn, :sandbox),
+        unless Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
           do: :ok = HalC2.Checkpoint.baseline(turn.cwd, turn.scope_id, turn.run_ordinal - 1)
 
         # A run that starts a new conversation first stops the provider's idle session,
@@ -3451,26 +3592,38 @@ defmodule HalC2.Orchestration do
                 do: for(queued <- queued_runs(state), do: hold(state, queued)),
                 else: []
 
-            {Enum.reject([ended, preparation(state, run_id, item), error | held], &is_nil/1), :ok}
+            {Enum.reject([ended, preparation(state, run_id, item), error | held], &is_nil/1),
+             {:ok, at}}
 
           _ ->
             {[], {:error, not_preparing(run_id)}}
         end
       end)
 
+    # Heard first, by the turn triggers armed as the end committed: the queue moving on
+    # can fail. It never started, so it has no answer.
+    heard =
+      with {:ok, finished_at} <- result do
+        notify_turn_finished(thread_id, run_id, status, finished_at: finished_at, answer: "")
+      end
+
     start_next(thread_id)
+    notify_again(heard)
 
     # A child that never starts has no turn to report; a task waiting on it ends here.
     # Apart, so that one failing cannot lose the other's report.
-    if result == :ok do
-      HalC2.Streams.Tasks.start(fn ->
-        HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
-      end)
+    case result do
+      {:ok, _finished_at} ->
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
+        end)
 
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        :ok
+
+      error ->
+        error
     end
-
-    result
   end
 
   @doc "Whether the thread is a delegated child, whose caller awaits its task's end."
@@ -3605,16 +3758,17 @@ defmodule HalC2.Orchestration do
             )
           )
 
-        {Enum.reject([ended, item, result], &is_nil/1), run_id}
+        {Enum.reject([ended, item, result], &is_nil/1), {run_id, at}}
 
       _ ->
         {[], nil}
     end
   end
 
-  # What follows a run stopped before its agent started, as for one whose workspace
-  # failed (`fail_prepared/5`): its setup stops as a cancel stops it, the queue moves on
-  # unless the stop held it, and a task or page waiting on the run hears it ended.
+  # What follows a run stopped before its agent started, once flows heard it, as for
+  # one whose workspace failed (`fail_prepared/5`): its setup stops as a cancel stops
+  # it, the queue moves on unless the stop held it, and a task or page waiting on the
+  # run hears it ended.
   defp interrupted_before_start(thread_id, run_id) do
     HalC2.WorktreeSetup.interrupted(thread_id, run_id)
     start_next(thread_id)
@@ -3626,6 +3780,39 @@ defmodule HalC2.Orchestration do
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
     :ok
   end
+
+  # Run `run_id`'s end, heard by the turn triggers read just after it committed
+  # (`:armed`, read now without it), off this process. `{:again, notice}` keeps the
+  # armed triggers for `notify_again/1`, once the clean-up after the end is done, since
+  # a retried end ends nothing: `HalC2.Streams.Tasks` may be down now, or the worker it
+  # started go before it reaches a flow, and a flow hears a run's end once (its
+  # trigger's key, `HalC2.Flows.turn_finished/4`).
+  defp notify_turn_finished(thread_id, run_id, status, opts) do
+    case Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
+      [] ->
+        :ok
+
+      armed ->
+        flow_opts = Keyword.put(opts, :armed, armed)
+
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
+        end)
+
+        {:again, {thread_id, run_id, status, flow_opts}}
+    end
+  end
+
+  defp notify_again({:again, {thread_id, run_id, status, opts}}) do
+    _again = notify_turn_finished(thread_id, run_id, status, opts)
+    :ok
+  end
+
+  defp notify_again(_heard), do: :ok
+
+  # The turn triggers armed now; read straight after a run's end commits, the ones
+  # that end may start, however long flows take to hear it.
+  defp turn_triggers, do: HalC2.Flows.Live.activations(:turn)
 
   # Updates a prepared run's "Preparing workspace" item, when it has one.
   defp preparation(state, run_id, fields) do
@@ -4754,7 +4941,12 @@ defmodule HalC2.Orchestration do
         "providerWake",
         "notification",
         "resumedRunId",
-        "usageLimitContinuationOfRunId"
+        "usageLimitContinuationOfRunId",
+        "originRunId",
+        "originRunIds",
+        "flowId",
+        "flowIds",
+        "fromFlow"
       ])
     )
   end
@@ -4764,7 +4956,9 @@ defmodule HalC2.Orchestration do
   # once a provider turn began for one, `:unknown` for no such run.
   defp unsent_request(state, run_id, seen) do
     run = StreamState.get(state, "run")[run_id]
-    message = run && StreamState.get(state, "message")[run["userMessageId"]]
+
+    message =
+      run && run["userMessageId"] && StreamState.fetch(state, "message", run["userMessageId"])
 
     cond do
       message == nil ->
@@ -5622,7 +5816,7 @@ defmodule HalC2.Orchestration do
 
       # A deleted thread is gone for good; deleting it again changes nothing.
       %{"deletedAt" => deleted} when deleted != nil and type == "thread.delete" ->
-        {[], {:ok, nil, %{}}}
+        {[], {:ok, nil, %{}, []}}
 
       %{"deletedAt" => deleted} when deleted != nil ->
         {[], {:error, "Thread #{thread_id} is deleted."}}
@@ -5661,7 +5855,17 @@ defmodule HalC2.Orchestration do
 
             changes = Enum.reject(changes, &is_nil/1)
             extra = link_reply(type, command, thread, changes, at)
-            {changes, {:ok, Selection.moved(state, thread_id, changes), extra}}
+
+            cancelled_runs =
+              if type == "thread.delete" do
+                for run <- StreamState.list(state, "run"),
+                    run["status"] in @active_statuses,
+                    do: run["id"]
+              else
+                []
+              end
+
+            {changes, {:ok, Selection.moved(state, thread_id, changes), extra, cancelled_runs}}
         end
     end
   end
@@ -5711,7 +5915,7 @@ defmodule HalC2.Orchestration do
         command = %{"type" => "thread.settle", "threadId" => thread_id}
 
         case thread_update(run_ended(state, run_id, at), command, thread_id, at) do
-          {changes, {:ok, _moved, _extra}} ->
+          {changes, {:ok, _moved, _extra, _cancelled}} ->
             changes
 
           {_, {:error, _}} ->
@@ -7479,9 +7683,16 @@ defmodule HalC2.Orchestration do
       # A bare `/logout`: the instance it signs out, if the MC does that itself
       # (`begin_turn_now/2`).
       sign_out: sign_out_instance(state, ordinal, command, instance),
-      # The thread's agent runs in its review sandbox, never on this machine
+      # The thread's agent runs in its OpenShell review sandbox, never on this machine
       # (`HalC2.OpenShell.Review`): what the runtimes and `begin_turn_now/2` read.
-      sandbox: get_in(thread, ["plugin", "sandboxed"]) == true,
+      sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) != "agent",
+      # The thread's agent runs in a hardened AgentSandbox review (`HalC2.ReviewSandbox`):
+      # `contain/1` attaches the spec and fails closed if the lease is gone.
+      review_sandbox:
+        get_in(thread, ["plugin", "sandboxed"]) == true and
+          get_in(thread, ["plugin", "sandboxBackend"]) == "agent",
       run_ordinal: ordinal,
       started_ms: System.system_time(:millisecond),
       text: provider_text,

@@ -25,6 +25,7 @@ defmodule HalC2.PullRequests do
     Branches,
     Forgejo,
     GitHub,
+    GitLab,
     Held,
     Hosts,
     Identities,
@@ -1158,10 +1159,19 @@ defmodule HalC2.PullRequests do
   defp system_ms, do: System.system_time(:millisecond)
 
   def checks(ref) do
-    read(ref, "checks", fn _project, ctx ->
-      with {:ok, detail, _head} <- GitHub.detail(ctx),
-           do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
-    end)
+    read(
+      ref,
+      "checks",
+      fn
+        %{kind: "gitlab"} = project, ctx ->
+          GitLab.checks(project, ctx.number)
+
+        _project, ctx ->
+          with {:ok, detail, _head} <- GitHub.detail(ctx),
+               do: {:ok, %{"state" => detail["state"], "checks" => detail["checks"]}}
+      end,
+      ["github", "gitlab"]
+    )
   end
 
   def activity(ref), do: read(ref, "activity", fn _project, ctx -> GitHub.activity(ctx) end)

@@ -20,6 +20,7 @@ defmodule HalC2.PullRequests.Hosts do
   A row missing what a listing must name is skipped, never fatal.
   """
 
+  alias HalC2.PullRequests.Identities
   alias HalC2.SourceControl
   alias HalC2.SourceControl.{Cli, Forgejo}
 
@@ -29,6 +30,26 @@ defmodule HalC2.PullRequests.Hosts do
   @max_walk 50
   @timeout 30_000
 
+  @doc """
+  A fingerprint of the token `glab` holds for `project`'s host, nil when it holds none: it
+  tells one signed-in account from another without keeping the token.
+  """
+  def credential(project) do
+    case Cli.run("glab", ["config", "get", "token", "--host", project.host],
+           cd: project.root,
+           timeout: @timeout
+         ) do
+      {:ok, out, _} ->
+        case String.trim(out) do
+          "" -> nil
+          token -> :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
   @doc "Whether this module lists projects of host kind `kind`."
   def kind?(kind), do: kind in @kinds
 
@@ -37,16 +58,23 @@ defmodule HalC2.PullRequests.Hosts do
   `{:error, {reason, detail}}` in `HalC2.SourceControl.Cli`'s terms, where
   `:missing` and `:unauthenticated` mean the host is not configured here.
   """
-  def viewer(%{kind: "gitlab", root: root}) do
-    case glab_json(root, "user") do
-      {:ok, %{"username" => login}} when is_binary(login) and login != "" ->
-        {:ok, login}
+  def viewer(%{kind: "gitlab", root: root} = project) do
+    # Believed as `ViewedMarks` believes it, under the same key, so a run of reads asks once.
+    believed =
+      Identities.believed("gitlab", project.host, credential(project), fn ->
+        case glab_json(root, "user") do
+          {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
+          {:ok, _} -> {:ok, ""}
+          error -> error
+        end
+      end)
 
-      {:ok, _} ->
+    case believed do
+      {:ok, ""} ->
         {:error, {:failed, "GitLab CLI returned no username for the authenticated account."}}
 
-      error ->
-        error
+      other ->
+        other
     end
   end
 
@@ -330,10 +358,10 @@ defmodule HalC2.PullRequests.Hosts do
       "success" ->
         "passing"
 
-      s when s in ["failed", "canceled"] ->
+      s when s in ["failed", "canceled", "canceling"] ->
         "failing"
 
-      s when s in ["running", "pending", "created", "preparing", "waiting_for_resource"] ->
+      s when s in ~w(running pending created preparing waiting_for_resource scheduled) ->
         "pending"
 
       _ ->

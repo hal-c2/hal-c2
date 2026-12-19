@@ -24,15 +24,24 @@ Item {
             pollMinutes: 5,
             provider: "codex",
             model: "",
+            sandbox: "os",
             prompt: "Review {{pr.number}}."
         })
 
-    // The agents the `settings` call lists: Codex reviews in a sandbox, OpenCode cannot,
-    // and Claude signed in with no API key has no way to its model there.
+    readonly property var sandboxMachines: ({
+            os: { ready: true, reason: null },
+            microvm: { ready: false, reason: "KVM is not available on this machine." }
+        })
+
+    // The agents the `settings` call lists: built-in agents all run in HAL-C2's
+    // AgentSandbox (OS / MicroVM), while OpenShell only runs Codex and Claude (and
+    // Claude without an API key has no OpenShell route). `custom` cannot run in either.
     readonly property var providers: [
-        { instanceId: "codex", name: "Codex", sandboxable: true, sandboxRefusal: null, models: [] },
-        { instanceId: "opencode", name: "OpenCode", sandboxable: false, sandboxRefusal: null, models: [] },
-        { instanceId: "claudeAgent", name: "Claude", sandboxable: true, sandboxRefusal: "A review sandbox needs ANTHROPIC_API_KEY for Claude. Pick Claude via CLIProxyAPI as the review agent in Settings → Code review.", models: [] }
+        { instanceId: "codex", name: "Codex", sandboxable: true, agentSandboxable: true, sandboxRefusal: null, models: [] },
+        { instanceId: "antigravity", name: "Antigravity", sandboxable: false, agentSandboxable: true, sandboxRefusal: null, models: [] },
+        { instanceId: "opencode", name: "OpenCode", sandboxable: false, agentSandboxable: true, sandboxRefusal: null, models: [] },
+        { instanceId: "claudeAgent", name: "Claude", sandboxable: true, agentSandboxable: true, sandboxRefusal: "A review sandbox needs ANTHROPIC_API_KEY for Claude. Pick Claude via CLIProxyAPI as the review agent in Settings → Code review.", models: [] },
+        { instanceId: "custom", name: "Custom", sandboxable: false, agentSandboxable: false, sandboxRefusal: null, models: [] }
     ]
 
     // The plugin object a settings page gets, with the MC part faked:
@@ -60,6 +69,7 @@ Item {
             callback({
                 settings: test.saved,
                 providers: test.providers,
+                sandboxMachines: test.sandboxMachines,
                 repositories: [],
                 trustedWarnings: trustedWarnings
             }, null);
@@ -129,9 +139,41 @@ Item {
             compare(loader.item.values.ignoredAuthors, ["dependabot[bot]", "renovate[bot]"]);
         }
 
-        // Every review fails closed on an agent that cannot run in a sandbox, so the
-        // settings say so before the first review does.
-        function test_an_agent_that_cannot_run_in_a_sandbox_is_warned_of() {
+        // Under the default OS sandbox, Antigravity, OpenCode, and Claude all run
+        // without OpenShell agent or route warnings; only an unsupported agent warns.
+        function test_built_in_os_sandbox_allows_antigravity_and_warns_only_when_unsupported() {
+            const agentWarning = find("codeReviewSandboxAgent");
+            const routeWarning = find("codeReviewSandboxRoute");
+            const machineWarning = find("codeReviewSandboxMachine");
+
+            verify(!agentWarning.visible);
+            verify(!routeWarning.visible);
+            verify(!machineWarning.visible);
+
+            loader.item.set("provider", "antigravity");
+            verify(!agentWarning.visible);
+            verify(!routeWarning.visible);
+
+            loader.item.set("provider", "claudeAgent");
+            verify(!agentWarning.visible);
+            verify(!routeWarning.visible);
+
+            loader.item.set("provider", "custom");
+            verify(agentWarning.visible);
+            verify(agentWarning.text.indexOf("its reviews fail") >= 0);
+
+            // Picking an unavailable built-in sandbox tier warns with the machine reason.
+            loader.item.set("provider", "antigravity");
+            verify(!agentWarning.visible);
+            loader.item.set("sandbox", "microvm");
+            verify(machineWarning.visible);
+            verify(machineWarning.text.indexOf("KVM is not available") >= 0);
+        }
+
+        // Under OpenShell, every review fails closed on an agent that cannot run in
+        // OpenShell, so the settings say so before the first review does.
+        function test_an_agent_that_cannot_run_in_openshell_is_warned_of() {
+            loader.item.set("sandbox", "openshell");
             const warning = find("codeReviewSandboxAgent");
             verify(!warning.visible);
             loader.item.set("provider", "opencode");
@@ -147,9 +189,10 @@ Item {
             verify(!warning.visible);
         }
 
-        // A sign-in does not reach a sandbox: the MC's reason, naming what to pick
-        // instead, is shown before the first review fails on it.
-        function test_an_agent_with_no_way_to_its_model_in_a_sandbox_is_warned_of() {
+        // Under OpenShell, a sign-in that does not reach a sandbox shows the MC's reason
+        // naming what to pick instead before the first review fails on it.
+        function test_an_agent_with_no_way_to_its_model_in_openshell_is_warned_of() {
+            loader.item.set("sandbox", "openshell");
             const warning = find("codeReviewSandboxRoute");
             verify(!warning.visible);
             loader.item.set("provider", "claudeAgent");

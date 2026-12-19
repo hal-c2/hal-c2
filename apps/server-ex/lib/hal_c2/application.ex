@@ -8,6 +8,8 @@ defmodule HalC2.Application do
     # Before anything logs or serves a request: no log line or trace keeps a credential
     # from an address (`HalC2.Redact`), and requests are traced while tracing is on.
     :ok = observe()
+    # Owned by the application, so a crashed proxy's connections can still be closed.
+    :ok = HalC2.AgentSandbox.Proxy.connections_table()
 
     children =
       if Application.fetch_env!(:hal_c2, :start_mc) do
@@ -156,6 +158,8 @@ defmodule HalC2.Application do
       HalC2.Usage,
       # The sandboxes untrusted code reviews run in; deletes those an earlier MC left.
       HalC2.OpenShell.Review,
+      # Built-in AgentSandbox (OS / microVM) review leases for any built-in agent.
+      HalC2.ReviewSandbox,
       # The OpenShell installs and checks Settings runs, one at a time.
       HalC2.OpenShell.Operations,
       # Each plugin's sandbox for its pure node code, by plugin id (`HalC2.Plugins.Sandbox`).
@@ -203,6 +207,8 @@ defmodule HalC2.Application do
       HalC2.Web,
       # server-runtime.json, once the listener is bound; removed first on the way down.
       HalC2.RuntimeRecord,
+      # The unit that runs the MC calls it up only now (`HalC2.Service.Notify`).
+      Supervisor.child_spec({Task, &HalC2.Service.Notify.ready/0}, id: :service_ready),
       # Threads an older MC left a long snapshot of are migrated, once clients can connect.
       Supervisor.child_spec({Task, &HalC2.Streams.Migrations.migrate_all/0},
         id: :stream_migrations
@@ -228,6 +234,7 @@ defmodule HalC2.Application do
   # its supervisor would only start it again; anything else stops at once
   # (`HalC2.Service.claim_launch/0`).
   defp lock_home do
+    :ok = HalC2.Service.Notify.claim()
     wait = HalC2.Service.claim_launch().managed
     HalC2.Paths.mkdir_private!(HalC2.Paths.data_dir())
 

@@ -150,7 +150,7 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     :sys.suspend(shell)
 
     try do
-      context = World.launch_on(context, "newcomer", "codex", "wait for it")
+      context = World.launch_unlisted(context, "newcomer", "codex", "wait for it")
       await_active(context, "newcomer")
       assert HalC2.Shell.row(node(), World.thread_id(context, "newcomer")) == nil
       context

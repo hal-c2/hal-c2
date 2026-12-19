@@ -19,8 +19,9 @@ defmodule HalC2.Usage.Aggregator do
 
   @doc """
   `opts`: `:time_zone`, `:since_day`, `:until_day` (ISO dates), `:rates` and
-  `:overrides` (`HalC2.Usage.Pricing` tables), and for hourly buckets `:window` as
-  `{since_ms, until_ms}`.
+  `:overrides` (`HalC2.Usage.Pricing` tables), `:asked_tiers` (the tier HAL-C2 asked
+  for, by Codex turn id, for records whose rollout recorded none), and for hourly
+  buckets `:window` as `{since_ms, until_ms}`.
   """
   def new(opts) do
     zone = opts[:time_zone]
@@ -38,6 +39,7 @@ defmodule HalC2.Usage.Aggregator do
       window: opts[:window],
       rates: opts[:rates],
       overrides: opts[:overrides] || %{},
+      asked_tiers: opts[:asked_tiers] || %{},
       days: %{},
       seen: MapSet.new(),
       buckets: %{}
@@ -50,7 +52,14 @@ defmodule HalC2.Usage.Aggregator do
   """
   def add(acc, provider, record, count \\ 1)
 
-  def add(acc, provider, {ts, model, session, totals, reported, key}, count) do
+  def add(acc, provider, {ts, model, session, totals, reported, key, speed}, count) do
+    # A Codex turn whose rollout recorded no tier runs at the one HAL-C2 asked for.
+    speed =
+      case speed do
+        {:asked, turn} -> acc.asked_tiers[turn]
+        speed -> speed
+      end
+
     cond do
       key != nil and MapSet.member?(acc.seen, key) ->
         {false, acc}
@@ -67,7 +76,9 @@ defmodule HalC2.Usage.Aggregator do
             # An hour sits on the day it starts in, even when a record in it is past
             # midnight; one hour is one bucket.
             {day, acc} = day(acc, hour)
-            {true, put(acc, {day, iso(hour), provider, model}, session, totals, reported, count)}
+
+            {true,
+             put(acc, {day, iso(hour), provider, model}, session, totals, reported, speed, count)}
 
           nil ->
             case day(acc, ts) do
@@ -75,14 +86,16 @@ defmodule HalC2.Usage.Aggregator do
                 {false, acc}
 
               {day, acc} ->
-                {true, put(acc, {day, nil, provider, model}, session, totals, reported, count)}
+                {true,
+                 put(acc, {day, nil, provider, model}, session, totals, reported, speed, count)}
             end
         end
     end
   end
 
-  defp put(acc, {_, _, _, model} = bucket_key, session, totals, reported, count) do
-    {cost, source, savings} = Pricing.price(acc.rates, acc.overrides, model, totals, reported)
+  defp put(acc, {_, _, _, model} = bucket_key, session, totals, reported, speed, count) do
+    {cost, source, savings} =
+      Pricing.price(acc.rates, acc.overrides, model, totals, reported, speed)
 
     bucket =
       Map.get(acc.buckets, bucket_key, %{

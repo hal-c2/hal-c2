@@ -162,7 +162,10 @@ defmodule HalC2.Flows.ShippedTest do
 
     assert stored("ask") == nil
     assert Shipped.refresh() == :ok
-    assert stored("ask") == shipped
+    # Written anew, so a node of its own revision (`HalC2.Flows.Live.bind/2`).
+    assert %{"revision" => revision} = stored("ask")
+    assert revision != shipped["revision"]
+    assert Map.delete(stored("ask"), "revision") == Map.delete(shipped, "revision")
     assert is_binary(Flows.get(@flow)["owner"]["revision"])
   end
 

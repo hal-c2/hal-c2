@@ -53,30 +53,35 @@ defmodule HalC2.Test.Features do
   end
 
   @doc """
-  `Cucumber.Discovery.discover/1`, except that a step or support file reading a module
-  attribute that is not set yet fails the load (#2485). Elixir only warns, and the warning
-  scrolls past while the step reads `nil`: a scenario can pass without testing anything.
+  `Cucumber.Discovery.discover/1`, except that a compiler warning from a step or support
+  file fails the load, as `--warnings-as-errors` does for `lib/` (#2997). The one that
+  mattered most was a module attribute read before it is set (#2485): the step reads `nil`
+  and a scenario can pass without testing anything.
   """
   def discover!(opts) do
-    {result, diagnostics} =
-      Code.with_diagnostics([log: true], fn -> Cucumber.Discovery.discover(opts) end)
+    patterns = [
+      Keyword.get(opts, :support, []) |> List.wrap(),
+      Keyword.get(opts, :steps, []) |> List.wrap()
+    ]
 
-    case Enum.filter(diagnostics, &unset_attribute?/1) do
+    %{compile_warnings: compile, runtime_warnings: runtime} =
+      Cucumber.Discovery.preload(patterns)
+
+    case compile ++ runtime do
       [] ->
-        result
+        Cucumber.Discovery.discover(opts)
 
-      unset ->
-        raise "a step file reads a module attribute before it is set (it reads nil):\n" <>
-                Enum.map_join(unset, "\n", fn %{message: message, file: file, position: position} ->
+      warnings ->
+        raise "a step or support file has compiler warnings:\n" <>
+                Enum.map_join(warnings, "\n", fn %{
+                                                   message: message,
+                                                   file: file,
+                                                   position: position
+                                                 } ->
                   "  #{Path.relative_to_cwd(to_string(file))}:#{line(position)}: #{message}"
                 end)
     end
   end
-
-  defp unset_attribute?(%{severity: :warning, message: message}),
-    do: String.contains?(message, "undefined module attribute")
-
-  defp unset_attribute?(_diagnostic), do: false
 
   defp line({line, _column}), do: line
   defp line(line), do: line
@@ -237,8 +242,8 @@ defmodule Mix.Tasks.Features.Compile do
   (`.exs`), so `mix compile --warnings-as-errors` never sees them: a call to a removed
   function in one surfaced only when a scenario ran that step (#2691).
 
-  A call into a plugin module (`HalC2Plugins.*`) is not a warning: scenarios load those at
-  run time. Runs in the test environment; starts nothing.
+  A call into a plugin module (`HalC2Plugins.*`) declares it with `@compile {:no_warn_undefined, ...}`:
+  scenarios load those at run time. Runs in the test environment; starts nothing.
   """
   use Mix.Task
 
@@ -274,9 +279,7 @@ defmodule Mix.Tasks.Features.Compile do
     end
   end
 
-  defp check(files, diagnostics) do
-    warnings = Enum.reject(diagnostics, &plugin_module?/1)
-
+  defp check(files, warnings) do
     Enum.each(warnings, fn %{file: file, message: message} ->
       Mix.shell().error("warning: #{Path.relative_to_cwd(to_string(file))}: #{message}")
     end)
@@ -285,8 +288,4 @@ defmodule Mix.Tasks.Features.Compile do
       do: Mix.shell().info("#{length(files)} step and support files compile with no warning"),
       else: Mix.raise("#{length(warnings)} warning(s) in the step files")
   end
-
-  # Plugin modules compile when a scenario installs the plugin, not with the steps.
-  defp plugin_module?(%{message: message}),
-    do: message =~ ~r/module HalC2Plugins\.[\w.]+ is not available/
 end

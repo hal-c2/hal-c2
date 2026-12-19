@@ -294,6 +294,8 @@ Feature: Browsing pull requests
       | failed                | failing checks |
       | was canceled          | failing checks |
       | is running            | pending checks |
+      | is being cancelled    | failing checks |
+      | is scheduled          | pending checks |
 
   # Upstream #30433: the review filter ran after GitLab answered, so a page of "Approved" or
   # "Changes requested" could come back short or empty though matches existed.
@@ -2225,6 +2227,14 @@ Feature: Browsing pull requests
     Given an open merge request on GitLab
     When the user lists open pull requests
     Then the row shows no added or removed line counts
+
+  # Who is signed in is believed for ten minutes per credential, as on GitHub.
+  @mc
+  Scenario: GitLab is asked who the reader is once for a run of lists
+    Given an open merge request on GitLab
+    When the user lists open pull requests
+    And the user lists closed pull requests
+    Then GitLab was asked who the reader is once
 
   @backlog @mc
   Scenario: The last good answer is kept when a refresh fails

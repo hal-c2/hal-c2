@@ -908,15 +908,56 @@ Rectangle {
             id: stackedRow
             readonly property var row: parent
             // Only a button where a tap comments; elsewhere the row is plain
-            // text (its hover button stays exposed). Tap-only, so not focusable.
+            // text (its hover button stays exposed). Tab reaches a commentable
+            // row: Enter or Space comments (a tap), Shift+Enter marks the start
+            // of a range (a long press).
             readonly property bool touchCommentable: root.touchLines && root.canComment && row.sign !== "\\"
+            activeFocusOnTab: touchCommentable
             Accessible.ignored: !touchCommentable
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Comment on line %1").arg(lineNumber)
-            Accessible.focusable: false
+            Accessible.focusable: touchCommentable
+            Accessible.onPressAction: stackedRow.comment()
+            border.width: activeFocus ? 1 : 0
+            border.color: Theme.palette.color("focus", "#3b82f6")
+            Keys.onPressed: event => {
+                if (!stackedRow.touchCommentable || ![Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space].includes(event.key))
+                    return;
+                event.accepted = true;
+                if (event.modifiers & Qt.ShiftModifier)
+                    stackedRow.mark();
+                else
+                    stackedRow.comment();
+            }
             readonly property string linePath: root.model !== null ? root.model.path(row.file) : ""
             readonly property string lineSide: row.sign === "-" ? "old" : "new"
             readonly property int lineNumber: row.sign === "-" ? row.oldLine : row.newLine
+
+            // Marks this line as the start of a range, or drops the mark when it
+            // is the marked one. A mark is set or dropped without commenting.
+            function mark() {
+                if (stackedRow.rangeMarked) {
+                    root.clearRange();
+                    return;
+                }
+                root.rangePath = stackedRow.linePath;
+                root.rangeSide = stackedRow.lineSide;
+                root.rangeLine = stackedRow.lineNumber;
+            }
+
+            // Comments on this line, or on the range from the marked line to it.
+            function comment() {
+                if (root.rangeLine >= 0 && root.rangePath === stackedRow.linePath && root.rangeSide === stackedRow.lineSide) {
+                    const first = Math.min(root.rangeLine, stackedRow.lineNumber);
+                    const last = Math.max(root.rangeLine, stackedRow.lineNumber);
+                    root.clearRange();
+                    // On the marked line itself first === last: one line.
+                    commentPopup.ask(stackedRow.linePath, stackedRow.lineSide, first, last);
+                    return;
+                }
+                root.clearRange();
+                commentPopup.ask(stackedRow.linePath, stackedRow.lineSide, stackedRow.lineNumber);
+            }
             readonly property bool rangeMarked: root.rangeLine >= 0 && root.rangePath === linePath && root.rangeSide === lineSide && root.rangeLine === lineNumber
             objectName: "diffLine"
             implicitHeight: Math.max(Theme.icon.md + Theme.space.xxs, lineText.implicitHeight)
@@ -948,29 +989,8 @@ Rectangle {
                 // No `tapped` follows a long press (TapHandler reports the
                 // hold instead), so the mark is just set or dropped here and
                 // the next tap is always a deliberate one.
-                onLongPressed: {
-                    // Holding the marked line again drops the mark.
-                    if (stackedRow.rangeMarked) {
-                        root.clearRange();
-                        return;
-                    }
-                    root.rangePath = stackedRow.linePath;
-                    root.rangeSide = stackedRow.lineSide;
-                    root.rangeLine = stackedRow.lineNumber;
-                }
-                onTapped: {
-                    if (root.rangeLine >= 0 && root.rangePath === stackedRow.linePath && root.rangeSide === stackedRow.lineSide) {
-                        const first = Math.min(root.rangeLine, stackedRow.lineNumber);
-                        const last = Math.max(root.rangeLine, stackedRow.lineNumber);
-                        root.clearRange();
-                        // A tap on the marked line itself has first === last:
-                        // a comment on that one line.
-                        commentPopup.ask(stackedRow.linePath, stackedRow.lineSide, first, last);
-                        return;
-                    }
-                    root.clearRange();
-                    commentPopup.ask(stackedRow.linePath, stackedRow.lineSide, stackedRow.lineNumber);
-                }
+                onLongPressed: stackedRow.mark()
+                onTapped: stackedRow.comment()
             }
             // The numbers and the sign stay put while the line scrolls
             // sideways under them.

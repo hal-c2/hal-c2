@@ -353,18 +353,7 @@ defmodule HalC2.Codex.ChatGpt do
   # A turn that is running keeps its session until it ends; the next one starts
   # Codex again in the signed-out home.
   defp stop_sessions(instance) do
-    for thread_id <- Registry.select(HalC2.Codex.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
-        match?(
-          %{"status" => status} when status != "stopped",
-          HalC2.Streams.get(
-            thread_id,
-            "provider-session",
-            HalC2.Orchestration.Entities.provider_session_id(instance, thread_id)
-          )
-        ) do
-      HalC2.Orchestration.release_session(thread_id)
-    end
-
+    HalC2.Orchestration.release_instances([instance])
     :ok
   catch
     kind, reason ->

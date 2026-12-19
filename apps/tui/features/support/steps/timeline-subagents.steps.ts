@@ -408,6 +408,74 @@ step("the subagent continues with the answer", async (ctx: TurnWorld) => {
   expect(await snapshot(ctx)).not.toContain("Approval required");
 });
 
+// --- several subagents wait at once ------------------------------------------------------
+
+const FIVE = [1, 2, 3, 4, 5];
+
+step("five subagents each wait for approval in the parent thread", async (ctx: TurnWorld) => {
+  await listChildThread(ctx);
+  await startRun(ctx);
+  for (const n of FIVE) {
+    await addItem(ctx, "subagent", {
+      ...SUBAGENT,
+      id: `subagent-${n}`,
+      subagentId: `task-${n}`,
+      title: `Helper ${n}`,
+      status: "waiting",
+      result: null,
+    });
+    await addItem(ctx, "approval_request", {
+      id: `approval-${n}`,
+      requestId: `request-${n}`,
+      requestKind: "command",
+      prompt: `Bash: npm test ${n}`,
+      status: "waiting",
+    });
+  }
+  expect(hostState(ctx, "approvals").count).toBe(5);
+});
+
+step("the user declines the fifth", async (ctx: TurnWorld) => {
+  // The MC hands the decline to the fifth subagent alone and closes only its request.
+  ctx.respond!.approve = async (_thread, requestId) => {
+    const n = String(requestId).replace("request-", "");
+    await setRequest(ctx, String(requestId), { status: "resolved", resolvedAt: time(NOW_MS) });
+    await setItem(ctx, `approval-${n}`, { status: "completed" });
+    await setItem(ctx, `subagent-${n}`, { status: "running" });
+  };
+  for (let i = 0; i < 4; i += 1) await pressKey(ctx, "Down");
+  await pressKey(ctx, "Ctrl+R");
+  await settle();
+  expect(recorded(ctx, "approve")).toEqual([["t1", "request-5", "decline"]]);
+});
+
+step("only the fifth subagent goes on", async (ctx: TurnWorld) => {
+  await settle();
+  // What the TUI shows of it: the fifth's request is answered in the timeline and the
+  // other four are not. A subagent row reads "Working" whether it waits or runs (#3010),
+  // so the rows themselves cannot tell which one went on.
+  const answered = linesOf(lastOf(ctx, "work")).filter((line) =>
+    line.startsWith("✦ Approval requested ✓"),
+  );
+  expect(answered).toEqual(["✦ Approval requested ✓  Bash: npm test 5"]);
+});
+
+step("the other four approvals are still listed", async (ctx: TurnWorld) => {
+  const { items, count } = hostState(ctx, "approvals");
+  expect(count).toBe(4);
+  expect(items.map((item: { requestId: string }) => item.requestId)).toEqual([
+    "request-1",
+    "request-2",
+    "request-3",
+    "request-4",
+  ]);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Approval required  4/4");
+  for (const n of [1, 2, 3, 4]) expect(screen).toContain(`command: Bash: npm test ${n}`);
+  // The timeline still records the fifth's request; the open list does not.
+  expect(screen).not.toContain("command: Bash: npm test 5");
+});
+
 step("the user reads the parent thread", (ctx: TurnWorld) => {
   expect(openThreadId(ctx)).toBe("t1");
 });

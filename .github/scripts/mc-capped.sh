@@ -147,6 +147,26 @@ running() {
     END { for (key in since) { split(key, f, FS); printf "%6ds %s %s [%s]\n", now - since[key], f[2], f[3], f[1] } }
   ' "$trace" | sort -rn
 }
+# How many tests the trace shows failed (or invalid, as a failed setup_all leaves them).
+failed() {
+  [ -n "$trace" ] && [ -f "$trace" ] || {
+    echo 0
+    return
+  }
+  awk -F'\t' '$1 == "done" && $4 != "passed" { n++ } END { print n + 0 }' "$trace"
+}
+# Names the tests the trace shows failed, numbers $1 to $2 (all) in the order they did,
+# by file:line and name, at most 20 of them: the scenarios a lost runner's log took with
+# it (#2579).
+failures() {
+  [ -n "$trace" ] && [ -f "$trace" ] || return 0
+  awk -F'\t' -v from="${1:-1}" -v to="${2:-0}" -v most=20 '
+    $1 == "done" && $4 != "passed" && ++n >= from && (to == 0 || n <= to) && ++shown <= most {
+      print substr("mc-capped: " $4 " " $5 " " $7, 1, 300)
+    }
+    END { if (shown > most) printf "mc-capped: and %d more failed\n", shown - most }
+  ' "$trace"
+}
 sockets() { cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -vc 'local_address'; }
 # Free space on / in MiB, which holds the workspace, the runner and its logs.
 disk() { df -Pm / | awk 'NR == 2 { print $4 }'; }
@@ -158,7 +178,7 @@ progress() {
   local tests=
   if [ -n "$trace" ] && [ -f "$trace" ]; then
     tests="$(grep -c '^done' "$trace") tests done"
-    tests+=" ($(grep -c '^done[[:space:]][^[:space:]]*[[:space:]][^[:space:]]*[[:space:]]failed' "$trace") failed),"
+    tests+=" ($(failed) failed),"
     tests+=" $(running | wc -l) running;"
   fi
   echo "mc-capped: $1 min:${tests:+ $tests}" \
@@ -189,6 +209,7 @@ stop_run() {
   echo 1 >"$cg/cgroup.kill"
   report=$(
     echo "$report"
+    failures
     echo "mc-capped: the tests still running, longest first:"
     running | head -n 25
     echo "mc-capped: the run's processes by CPU time:"
@@ -208,7 +229,7 @@ stop_run() {
 }
 started=$SECONDS
 watch() {
-  local elapsed avail free stalled line next=$every sleeper=
+  local elapsed avail free stalled line now noted=0 next=$every sleeper=
   # Told to stop, it finishes the step it is on (each is bounded), so a post in flight
   # still fills $check; only its sleep, which it waits on, gives way at once, and goes
   # with it rather than hold the step's output open.
@@ -236,7 +257,16 @@ watch() {
       return
     fi
     if [ "$elapsed" -ge "$next" ]; then
-      line=$(progress $((elapsed / 60)))
+      # Each note names the tests that failed since the one before, so the notes name
+      # every failure once, as it happens, and the tests running now: a runner lost
+      # mid-test leaves only the last note to say what took it.
+      now=$(failed)
+      line=$(
+        progress $((elapsed / 60))
+        [ "$now" -gt "$noted" ] && failures $((noted + 1)) "$now"
+        running | head -n 3 | cut -c1-300 | sed 's/^ */mc-capped: running /'
+      )
+      noted=$now
       post "Running: $((elapsed / 60)) min" "$line"
       # Through a bounded writer, so that a runner that stopped reading can't hold the
       # watchdog here, short of its kill.
@@ -283,7 +313,10 @@ snapshot after
 # status. A run that ended well just before the kill keeps its 0.
 stopped_why=$(cat "$stopped")
 rm -f "$stopped"
-[ -s "$check" ] && post "Ended: exit $status" "mc-capped: the run ended with exit $status"
+[ -s "$check" ] && post "Ended: exit $status" "$(
+  echo "mc-capped: the run ended with exit $status${trace:+, $(failed) tests failed}"
+  failures
+)"
 rm -f "$check" "$notes_log"
 
 beside=$(cat "$pids")

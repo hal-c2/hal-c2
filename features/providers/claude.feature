@@ -374,11 +374,13 @@ Feature: Claude
       | Claude is turned off in the provider settings      | Claude is disabled in HAL-C2 settings.                                            |
       | the MC has not checked Claude yet since it started | Claude provider status has not been checked in this session yet.                  |
 
+  # The running session takes the model live, so the switch keeps its process and
+  # whatever that process runs in the background.
   Scenario: A Claude thread switches model between turns
     Given a Claude thread has answered on "claude-sonnet-5"
     When the user sends the next message on "claude-opus-5"
     Then Claude answers it on "claude-opus-5"
-    And the conversation continues in the same Claude session
+    And the conversation continues in the same Claude process
 
   # Upstream #20849: an explicit effort is kept for a Claude model the catalog does not know.
   Scenario: A chosen effort is kept for a Claude model HAL-C2 does not know yet
@@ -1342,7 +1344,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -1352,7 +1354,7 @@ Feature: Claude
     And the reply is shown in the thread without starting a parent turn
 
   # Upstream #23657: approval feedback is text only and the draft is kept when it cannot be sent.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An approval reply that cannot be sent keeps the draft
     Given a Claude thread waiting on a command approval
     When the user's feedback for the approval cannot be delivered
@@ -1414,6 +1416,16 @@ Feature: Claude
       | how                               |
       | on its own                        |
       | from inside a Claude Code session |
+
+  # A claude that passes the check and still cannot be exec'd, such as an ELF file whose
+  # loader is missing, says so too, also behind the `nice` that starts agents below the
+  # user's own work (hal-c2/hal-c2#2930).
+  @mc
+  Scenario: A Claude binary whose loader is missing says where its path is set
+    Given the claude command is a program whose loader is not installed
+    And the MC was started on its own, at nice 0
+    When the user sends Claude a message
+    Then the turn fails saying Claude could not start and where its binary path is set
 
   @mc
   Scenario: A failed Claude turn does not show Claude's internal diagnostics

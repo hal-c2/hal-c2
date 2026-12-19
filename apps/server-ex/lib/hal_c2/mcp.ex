@@ -840,6 +840,13 @@ defmodule HalC2.Mcp do
   end
 
   defp begin_call(request, name, arguments, caller, tool_use) do
+    caller =
+      Map.merge(caller, %{
+        tool_use_id: tool_use,
+        tool_name: name,
+        tool_arguments: arguments
+      })
+
     valid = validate(name, arguments)
 
     cond do

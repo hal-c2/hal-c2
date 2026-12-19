@@ -55,6 +55,8 @@ defmodule HalC2.TurnsProofTest do
         ~w(start-next decideNext begin-turn retry start-failed),
       "HalC2.Orchestration.release_session/2" =>
         ~w(release-session release-idle keep-turn archive-release archive-idle archive-keep),
+      # release_session/2 of each thread whose live session runs on the instances named.
+      "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
       # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
       "HalC2.Orchestration.stop_plugin_thread/3" =>
@@ -87,6 +89,7 @@ defmodule HalC2.TurnsProofTest do
       # interrupt, whose end finish/3 turns into the retry's failure.
       "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
       "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "interrupted",
+      "HalC2.Orchestration.TurnWriter.retry_ending/3" => "finish",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
@@ -195,6 +198,10 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
+      "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
+        "arms a usage limit's recovery on the thread of a run that already finished failed; no run changes",
+      "HalC2.Orchestration.TurnWriter.learned_reset/3" =>
+        "fills in a finished run's usage-limit reset once the provider reports it; no run changes",
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",
@@ -226,6 +233,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>
+        "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       # A turn held for a left-over one is between turns for what Codex asks meanwhile.
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, _, _}}" => @items,
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:request, _, \"item/tool/requestUserInput\", _}}" =>

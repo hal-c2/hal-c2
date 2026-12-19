@@ -517,6 +517,7 @@ Item {
             MouseArea {
                 Accessible.ignored: true
                 anchors.fill: parent
+                // ljos-allow(focus-pointer-only): a click's way to the card; the card's own controls are Tab stops
                 onPressed: questionCard.forceActiveFocus(Qt.MouseFocusReason)
             }
 

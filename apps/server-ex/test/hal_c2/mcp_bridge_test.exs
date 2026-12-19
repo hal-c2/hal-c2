@@ -12,15 +12,19 @@ defmodule HalC2.McpBridgeTest do
   defp collect_bridge(post) do
     {:ok, lines} = Agent.start_link(fn -> [] end)
 
-    {:ok, bridge} =
-      Bridge.start_link(
-        endpoint: "http://mc.invalid/mcp",
-        authorization: "Bearer test",
-        post: post,
-        out: fn line -> Agent.update(lines, &[line | &1]) end
+    # Supervised rather than linked (and never restarted): the test's exit could kill a
+    # linked one between an on_exit's alive check and its stop.
+    bridge =
+      start_supervised!(
+        {Bridge,
+         endpoint: "http://mc.invalid/mcp",
+         authorization: "Bearer test",
+         post: post,
+         out: fn line -> Agent.update(lines, &[line | &1]) end},
+        id: make_ref(),
+        restart: :temporary
       )
 
-    on_exit(fn -> if Process.alive?(bridge), do: GenServer.stop(bridge) end)
     {bridge, fn -> Agent.get(lines, &Enum.reverse/1) end}
   end
 
@@ -44,15 +48,16 @@ defmodule HalC2.McpBridgeTest do
     refute status =~ "Bearer"
     assert status =~ ":redacted"
 
-    {:ok, carrier} =
-      HalC2.Mcp.OverAcp.start_link(
-        endpoint: "http://mc.invalid/mcp",
-        authorization: "Bearer t0ken",
-        post: post,
-        delete: fn _e, _h -> :ok end
+    carrier =
+      start_supervised!(
+        {HalC2.Mcp.OverAcp,
+         endpoint: "http://mc.invalid/mcp",
+         authorization: "Bearer t0ken",
+         post: post,
+         delete: fn _e, _h -> :ok end},
+        restart: :temporary
       )
 
-    on_exit(fn -> if Process.alive?(carrier), do: GenServer.stop(carrier) end)
     :ok = :sys.log(carrier, true)
     assert HalC2.Mcp.OverAcp.connection_count(carrier) == 0
     assert {:ok, [_ | _]} = :sys.log(carrier, :get)

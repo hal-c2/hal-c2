@@ -2,6 +2,7 @@
 #   plugins/code-review/plugin.json (settings, permissions, pages, thread kinds)
 #   apps/server-ex/lib/hal_c2/provider_usage_limits.ex (an instance's account changing ends a usage-limit pause)
 #   apps/server-ex/lib/hal_c2/open_shell/review.ex, broker.ex (review sandboxes, their lease and the report broker)
+#   apps/server-ex/lib/hal_c2/review_sandbox.ex, review_sandbox/gateway.ex (reviews in the built-in sandbox, through CLIProxyAPI)
 #   apps/server-ex/lib/hal_c2/claude/thread_runtime.ex, codex/thread_runtime.ex (a sandboxed turn skips this machine's checks, skills, tasks and quota)
 #   apps/server-ex/lib/hal_c2/claude/budget.ex (what a sandboxed Claude CLI spent, its subagents and side requests included)
 #   plugins/code-review/mc/code_review.ex (watching, triggers, review runs, findings, publishing, claims across machines)
@@ -793,10 +794,14 @@ Feature: Agent code review
 
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
-    The agent reviewing a pull request runs in an OpenShell sandbox: a checkout of the
-    pull request made from a bundle, a home of its own, no credential in its
-    environment, and a network that reaches only its model's own requests on the
-    model's API, or on the CLIProxyAPI plugin's proxy, and the one tool it reports with. Its turns take no checkpoint: git here
+    The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"
+    setting picks: the OS sandbox (Bubblewrap or Seatbelt, the default), a microVM, or
+    OpenShell. Each gives it a checkout of the pull request, a home of its own, no
+    credential in its environment, and a network that reaches only its model and the one
+    tool it reports with. In the OS sandbox and the microVM every agent reaches its model
+    through the MC's gateway for that review to CLIProxyAPI; in OpenShell, which runs
+    Claude or Codex in a checkout made from a bundle, the model's requests go to the
+    model's API or to the CLIProxyAPI plugin's proxy. Its turns take no checkpoint: git here
     would run this machine's filters on whatever files the pull request's attributes
     send through them. A review that cannot have its sandbox fails, saying what to set
     up, and never runs on this machine instead. On a machine that cannot open review
@@ -1169,6 +1174,75 @@ Feature: Agent code review
       And a review sandbox within its time is left on the gateway from before
       When the MC starts again
       Then that sandbox and its provider are deleted
+
+    # The built-in sandbox: the plugin's "Review sandbox" setting is "os" (Bubblewrap or
+    # Seatbelt, the default) or "microvm"; "openshell" is the OpenShell sandbox above.
+    # Every provider reaches its model only through the MC's per-review CLIProxyAPI
+    # gateway on loopback. The MC carries these (test/hal_c2/review_sandbox_test.exs,
+    # prop/hal_c2/review_sandbox_prop_test.exs,
+    # proof/hal_c2/agent_review_lease_proof_test.exs); their steps are not written yet.
+    @mc @backlog-mc
+    Scenario Outline: A review in the built-in sandbox has none of this machine's agent settings
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And "code-review" reviews with <agent> through the CLIProxyAPI plugin
+      When #12 is reviewed
+      Then its agent runs with a home of its own and none of this machine's agent settings or credentials
+
+      Examples:
+        | agent  |
+        | Claude |
+        | Codex  |
+        | Gemini |
+
+    @mc @backlog-mc
+    Scenario Outline: A review in the built-in sandbox reaches its model through CLIProxyAPI alone
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And "code-review" reviews with <agent> through the CLIProxyAPI plugin
+      When #12 is reviewed
+      Then its model requests go through the MC's gateway for that review to CLIProxyAPI
+      And it reaches no other host
+
+      Examples:
+        | agent  |
+        | Claude |
+        | Codex  |
+        | Gemini |
+
+    @mc @backlog-mc
+    Scenario: A review in the built-in sandbox past its token budget is stopped
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And sandboxed reviews may use 500 tokens
+      And the sandboxed agent uses 1000 tokens without reporting
+      When #12 is reviewed
+      Then the review of #12 is failed saying it used up its token budget
+      And its gateway token no longer reaches CLIProxyAPI
+      And its agent's programs are stopped
+
+    @mc @backlog-mc
+    Scenario: A program a closed built-in sandboxed review starts gets no way out
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And the review of #12 reached its time limit
+      When its agent starts another program
+      Then the program is refused saying the review reached its sandbox time limit
+
+    @mc @backlog-mc
+    Scenario: A built-in sandboxed review the MC lost track of is stopped
+      Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
+      And #12 is being reviewed in the built-in sandbox
+      When the MC starts again
+      Then the review of #12 is stopped saying its sandbox closed when its lease was lost
+      And its agent's programs are stopped
+
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    Scenario Outline: A built-in sandboxed review the MC stopped says why
+      Given the review of #12 in the built-in sandbox was stopped because <cause>
+      When the user opens the review of #12 on the "Reviews" page
+      Then it is failed saying <reason>
+
+      Examples:
+        | cause                          | reason                                           |
+        | it used up its token budget    | it used up its token budget                      |
+        | the MC lost track of its lease | its sandbox closed when its lease was lost       |
 
     @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
     Scenario: A sandboxed review says so, and offers to stop it

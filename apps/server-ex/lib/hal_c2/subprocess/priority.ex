@@ -23,7 +23,8 @@ defmodule HalC2.Subprocess.Priority do
   `env` runs: `env` failing to exec it would exit 127 with its own report
   (hal-c2/hal-c2#2794). A program that passes and still cannot be exec'd, such as an
   ELF file whose loader is missing, ends the same way when the shell's own `exec`
-  fails. In an agent sandbox the prelude sees only the
+  fails, also behind `nice`, which execs a shell with the same trap rather than the
+  program (hal-c2/hal-c2#2930). In an agent sandbox the prelude sees only the
   sandbox's driver, so each driver runs the same check inside, before the agent
   (`checked/1`, hal-c2/hal-c2#2887).
 
@@ -74,6 +75,28 @@ defmodule HalC2.Subprocess.Priority do
   """
   @spec checked([String.t()]) :: [String.t()]
   def checked(argv), do: ["/bin/sh", "-c", start_check() <> ~s(exec "$@"\n), "agent-start" | argv]
+
+  # The spawner's report that the program `$c` could not be started.
+  @not_started ~S"""
+  not_started() {
+    printf '%s\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
+    exit 125
+  }
+  """
+
+  # A program that passed and still cannot be exec'd (an ELF file whose loader is
+  # missing) ends the same way: a failed `exec` ends the shell, which runs this trap,
+  # or with bash's `execfail` returns, and the script's end runs it. A started
+  # program has no trap, and a subshell or `&` job none either.
+  @exec_guard ~S"""
+  shopt -s execfail 2>/dev/null
+  trap not_started EXIT
+  """
+
+  # `nice` execs the program itself, so its failed exec would end as `nice`'s own 127,
+  # which a program's own 127 cannot be told from: it execs a shell with the same trap
+  # instead, `$c` as its first argument, which execs the program (hal-c2/hal-c2#2930).
+  @under_nice "c=$1; shift\n" <> @not_started <> @exec_guard <> ~s(exec "$@"\n)
 
   @doc """
   The shell text that checks the program `"$@"` would exec, and when it cannot be
@@ -141,30 +164,26 @@ defmodule HalC2.Subprocess.Priority do
       r=$(through_env "$@")
       [ "$n" -le 0 ] || startable "$r" $((n - 1))
     )
-    not_started() {
-      printf '%s\n' "[spawner] execvp(): failed: cannot start '$c'" >&2
-      exit 125
-    }
-    c=$(through_env "$@")
-    startable "$c" 4 || not_started
-    # A program that passed and still cannot be exec'd (an ELF file whose loader is
-    # missing) ends the same way: a failed `exec` ends the shell, which runs this trap,
-    # or with bash's `execfail` returns, and the script's end runs it. A started
-    # program has no trap, and a subshell or `&` job none either.
-    shopt -s execfail 2>/dev/null
-    trap not_started EXIT
-    """
+    """ <>
+      @not_started <>
+      ~S"""
+      c=$(through_env "$@")
+      startable "$c" 4 || not_started
+      """ <> @exec_guard
   end
 
   defp script do
     probe = Application.get_env(:hal_c2, :agent_nice_probe, @probe)
+    guarded = "'" <> String.replace(@under_nice, "'", ~S('\'')) <> "'"
 
     start_check() <>
       """
       n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
       case $n in ''|-|*[!0-9-]*) n=0 ;; esac
       d=$((#{@agent_nice} - n))
-      if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then exec nice -n "$d" "$@"; fi
+      if [ "$d" -gt 0 ] && command -v nice >/dev/null 2>&1; then
+        exec nice -n "$d" /bin/sh -c #{guarded} agent-nice "$c" "$@"
+      fi
       exec "$@"
       """
   end

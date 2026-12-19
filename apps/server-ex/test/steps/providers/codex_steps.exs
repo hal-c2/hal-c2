@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Providers.Codex do
   words in the message and logs every app-server message it reads.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.StreamState
@@ -3429,9 +3430,7 @@ Red"} <- StreamState.get(state, "message")[message],
     subagent = subagent_entity(context)
     child_id = subagent["childThreadId"]
 
-    World.await_value(context, @thread, fn _state ->
-      child = HalC2.Streams.Server.state(HalC2.Streams.ensure(child_id))
-
+    World.await_stream(child_id, fn child ->
       Enum.find(
         StreamState.list(child, "message"),
         &(&1["role"] == "user" and &1["text"] == "also check the tests")
@@ -3935,6 +3934,30 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # The thread's row, not only the turn (hal-c2#2964): its reset, and the limit
+  # recovery that arms for it.
+  step "the thread says when the limit resets and can resume on its own then", context do
+    shell =
+      World.await_value(context, @thread, fn state ->
+        shell = HalC2.Projection.Shell.thread_shell(state)
+        if shell["usageLimitResetAt"] != nil, do: shell
+      end)
+
+    {:ok, reset, _} = DateTime.from_iso8601(shell["usageLimitResetAt"])
+    assert DateTime.to_unix(reset) == context.reset_unix
+    assert shell["lastErrorClass"] == "usage_limit"
+
+    assert %{"limitRecovery" => %{"resetAt" => at}} =
+             HalC2.Orchestration.LimitRecovery.command(
+               shell,
+               true,
+               System.system_time(:millisecond)
+             )
+
+    assert at == shell["usageLimitResetAt"]
+    context
+  end
+
   step "a Codex turn stopped on a usage limit that resets at 14:00", context do
     reset =
       DateTime.utc_now()
@@ -4202,7 +4225,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
     File.write!(
       cmd,
-      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.160.0\"; exit 0; fi\nexec python3 -u #{fake} \"$@\"\n"
+      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.160.0\"; exit 0; fi\nexec python3 -u #{sh(fake)} \"$@\"\n"
     )
 
     File.chmod!(cmd, 0o755)
@@ -4689,7 +4712,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "Codex exits with code 1 when its app-server starts", context do
     if context[:printed_version] do
-      dying_codex(context, ~s(echo "codex-cli #{context.printed_version}"; exit 0))
+      dying_codex(context, "echo #{sh("codex-cli " <> context.printed_version)}; exit 0")
     else
       context
     end
@@ -4699,7 +4722,7 @@ Red"} <- StreamState.get(state, "message")[message],
        %{args: [answer]} = context do
     case answer do
       "prints \"" <> rest ->
-        dying_codex(context, ~s(echo "#{String.trim_trailing(rest, "\"")}"; exit 0))
+        dying_codex(context, "echo #{sh(String.trim_trailing(rest, "\""))}; exit 0")
 
       "exits with code 1" ->
         dying_codex(context, "exit 1")

@@ -694,6 +694,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     threadId: ThreadId,
     requestId: string,
     decision: ProviderApprovalDecision,
+    /** With "decline": what to tell the agent. Rejects where the provider cannot take it. */
+    feedback?: string,
   ) => Promise<void>;
   readonly respondUserInput: (
     threadId: ThreadId,
@@ -1262,12 +1264,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         }),
       ),
 
-    approve: (threadId, requestId, decision) =>
+    approve: (threadId, requestId, decision, feedback) =>
       runtime.runPromise(
         respondToThreadApproval({
           threadId,
           requestId: RuntimeRequestId.make(requestId),
           decision,
+          ...(feedback === undefined ? {} : { feedback }),
         }).pipe(Effect.asVoid),
       ),
 

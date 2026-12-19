@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   served from the MC's home: "gemini-cli" ships a binary for this machine.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Steps.Settings.Updates
@@ -341,7 +342,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   defp registry(context) do
     served = Mc.tmp_dir(context.mc, "registry")
     script = Path.join(served, "gemini")
-    File.write!(script, "#!/bin/sh\nexec python3 -u #{@fake_acp} \"$@\"\n")
+    File.write!(script, "#!/bin/sh\nexec python3 -u #{sh(@fake_acp)} \"$@\"\n")
     File.chmod!(script, 0o755)
     archive = Path.join(served, "gemini.tar.gz")
 

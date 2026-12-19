@@ -315,8 +315,13 @@ defmodule HalC2.Flows.Nodes.ForEach do
   rescue
     error -> {:error, Exception.message(error)}
   catch
-    :exit, reason -> {:error, "It stopped: #{inspect(reason, limit: 5)}"}
-    :throw, value -> {:error, "It threw #{inspect(value, limit: 5)}."}
+    :exit, reason ->
+      # The run's end stopping the item's git ends the item with it.
+      HalC2.Git.exit_if_stopped()
+      {:error, "It stopped: #{inspect(reason, limit: 5)}"}
+
+    :throw, value ->
+      {:error, "It threw #{inspect(value, limit: 5)}."}
   after
     clear_item_thread(ctx, n)
   end

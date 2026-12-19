@@ -84,7 +84,7 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   def run("hal_c2_page_open_file", %{"relativePath" => path} = args, caller) do
     with {:ok, %{"spaceId" => s, "page" => page} = opened} <-
-           Space.open_file(project(args, caller), path) do
+           Space.open_file(project(args, caller), path, author(caller)) do
       touched(caller, s, page["id"])
       {:ok, opened}
     end
@@ -125,7 +125,134 @@ defmodule HalC2.Mcp.Tools.Pages do
     end
   end
 
-  defp author(caller), do: Space.agent(caller.thread_id)
+  defp author(caller), do: Space.agent(caller.thread_id, bounded_active_run_id(caller))
+
+  # The run a write is for reads the caller's thread (and its ancestors'); one that
+  # stalls must not hold the write, so past `:page_author_timeout` (ms) it is the run
+  # the caller's row names, as when the thread's stream has none.
+  defp bounded_active_run_id(caller) do
+    row_run_id = get_in(caller, [:row, "activeRunId"])
+
+    task =
+      Task.async(fn ->
+        try do
+          active_run_id(caller)
+        catch
+          _kind, _reason -> row_run_id
+        end
+      end)
+
+    case Task.yield(task, Application.get_env(:hal_c2, :page_author_timeout, 1_000)) do
+      {:ok, run_id} ->
+        run_id
+
+      _late ->
+        Task.shutdown(task, :brutal_kill)
+        row_run_id
+    end
+  end
+
+  defp active_run_id(%{thread_id: thread_id} = caller) when is_binary(thread_id) do
+    subagent_origin_run_id(thread_id, caller) ||
+      stream_active_run_id(thread_id) ||
+      get_in(caller, [:row, "activeRunId"])
+  end
+
+  defp active_run_id(_caller), do: nil
+
+  defp subagent_origin_run_id(thread_id, caller) do
+    case caller_driver(caller) do
+      "claudeAgent" ->
+        claude_subagent_origin_run_id(thread_id, caller)
+
+      "codex" ->
+        codex_subagent_origin_run_id(thread_id, caller)
+
+      driver when is_binary(driver) ->
+        nil
+
+      nil ->
+        claude_subagent_origin_run_id(thread_id, caller) ||
+          codex_subagent_origin_run_id(thread_id, caller)
+    end
+  end
+
+  defp claude_subagent_origin_run_id(thread_id, caller) do
+    case HalC2.Claude.ThreadRuntime.mcp_origin_run_id(thread_id, caller[:tool_use_id]) do
+      {:ok, run_id} when is_binary(run_id) -> run_id
+      {:candidates, run_ids} -> pick_run_id(thread_id, run_ids, true)
+      :none -> nil
+    end
+  end
+
+  defp codex_subagent_origin_run_id(thread_id, caller) do
+    case HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+           thread_id,
+           caller[:tool_name],
+           caller[:tool_arguments]
+         ) do
+      {:ok, run_id} when is_binary(run_id) -> run_id
+      {:candidates, run_ids} -> pick_run_id(thread_id, run_ids, true)
+      {:ambiguous, run_ids} -> pick_run_id(thread_id, run_ids, false)
+      :none -> nil
+    end
+  end
+
+  defp caller_driver(%{instance: driver}) when driver in ~w(claudeAgent codex pi), do: driver
+
+  defp caller_driver(%{instance: instance}) when is_binary(instance) and instance != "" do
+    case HalC2.Settings.settings() do
+      %{"providerInstances" => %{^instance => %{"driver" => driver}}}
+      when is_binary(driver) and driver != "" ->
+        driver
+
+      _ ->
+        instance
+    end
+  end
+
+  defp caller_driver(_caller), do: nil
+
+  # Of the runs a request may be for, the first that is a flow's (`from_flow?` true) or
+  # not (false), else the first. A Codex request matching identical calls of different
+  # runs (`{:ambiguous, runs}`) takes a run that is not a flow's, so page triggers hear
+  # the write; when every run is a flow's, the write is a flow's whichever it is.
+  defp pick_run_id(_thread_id, [], _from_flow?), do: nil
+  defp pick_run_id(_thread_id, [single], _from_flow?), do: single
+
+  defp pick_run_id(thread_id, [first | _] = run_ids, from_flow?) do
+    stream = HalC2.Streams.state(thread_id)
+
+    Enum.find(run_ids, first, fn run_id ->
+      case StreamState.fetch(stream, "run", run_id) do
+        %{} = run -> match?({_, ^from_flow?}, HalC2.Flows.run_origin(stream, run, thread_id))
+        _ -> false
+      end
+    end)
+  catch
+    :exit, _ -> List.first(run_ids)
+  end
+
+  defp stream_active_run_id(thread_id) do
+    thread_id
+    |> HalC2.Streams.state()
+    |> HalC2.StreamState.list("run")
+    |> Enum.filter(&(&1["status"] in ~w(preparing starting running waiting)))
+    |> case do
+      [] ->
+        nil
+
+      runs ->
+        runs
+        |> Enum.reverse()
+        |> Enum.max_by(
+          &{&1["ordinal"] || 0, &1["requestedAt"] || &1["createdAt"] || "", &1["id"] || ""}
+        )
+        |> Map.get("id")
+    end
+  catch
+    :exit, _ -> nil
+  end
 
   defp only(spaces, nil), do: {:ok, spaces}
 

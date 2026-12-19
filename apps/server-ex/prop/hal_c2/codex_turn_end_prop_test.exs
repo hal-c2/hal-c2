@@ -6,7 +6,8 @@ defmodule HalC2.CodexTurnEndPropTest do
   interrupted, its app-server (and with it the event stream) dies without
   reporting anything, it closes its output and runs on, or it stops taking input
   so the MC's next write to it fails — and a subagent's own report may still
-  arrive after a reported end.
+  arrive after a reported end, as Codex's report of its state or as its own thread
+  ending its turn, which ends it as that turn ended (hal-c2#2988).
 
   The promise: the run ends as the turn did (a dead or closed stream or a failed
   write fails it), and a subagent still running ends with the turn exactly when
@@ -48,6 +49,16 @@ defmodule HalC2.CodexTurnEndPropTest do
   and one whose server never answers, which leaves a plain tool row and holds
   nothing else of the turn (every command's `:settle` call is answered).
 
+  The turn and its subagents also start MCP tool calls, and the MC asks which run an
+  MCP request is for (`mcp_origin_run_id/3`). Codex names no call in its requests, so
+  a request takes the earliest started call with its arguments that no request took
+  yet, of the turn running or a subagent still running. When those calls are all of
+  one run (the turn's own subagents are the turn's run), the request is that run's.
+  When they are of different runs, as a subagent an earlier turn left running and the
+  turn now running are, the request is ambiguous and names those runs in start order.
+  The calls it leaves of that group stay ambiguous between those runs: a request that
+  takes one later is ambiguous too.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -65,6 +76,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @wait_ms 10_000
 
+  # What the thread shows for how a subagent's own turn ended.
+  @own_end %{"completed" => "completed", "failed" => "failed", "interrupted" => "interrupted"}
+
   # What the thread shows for the state Codex reports of a subagent.
   @shown %{
     "completed" => "completed",
@@ -77,25 +91,39 @@ defmodule HalC2.CodexTurnEndPropTest do
     numtests: HalC2.Prop.numtests(25),
     max_size: 12 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            # A case's own teardown, even when its start raised.
-            {history, state, result} =
-              try do
-                start()
-                run_commands(__MODULE__, cmds)
-              after
-                HalC2.Prop.stop_services()
-              end
+      run(cmds)
+    end
+  end
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+  # The same model, playing only what reaches an ambiguous MCP request: subagents a
+  # reported turn leaves running, the next turn, and both starting identical calls.
+  property "an MCP request is the run of the calls it may be for, or ambiguous between them",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 14 do
+    forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :mcp)) do
+      run(cmds)
+    end
+  end
+
+  defp run(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          # A case's own teardown, even when its start raised.
+          {history, state, result} =
+            try do
+              start()
+              run_commands(__MODULE__, cmds)
+            after
+              HalC2.Prop.stop_services()
+            end
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -225,24 +253,63 @@ defmodule HalC2.CodexTurnEndPropTest do
       lost: false,
       earlier: [],
       apps: [],
-      upgraded: false
+      upgraded: false,
+      sub_turns: [],
+      calls: []
     }
+
+  # Every call has the same arguments, so each request after an ambiguity is of its
+  # group until the calls run out.
+  def command(%{focus: :mcp} = state) do
+    spawn = {:call, __MODULE__, :spawn, [length(state.subs) + 1]}
+    request = {:call, __MODULE__, :mcp_request, [1]}
+
+    case state.phase do
+      # The first turn spawns subagents and reports its end; the next then calls along
+      # with them.
+      :running when state.earlier == [] and state.subs == [] ->
+        spawn
+
+      :running when state.earlier == [] ->
+        frequency([{1, spawn}, {2, {:call, __MODULE__, :end_turn, [:completed]}}])
+
+      :reported when state.earlier == [] ->
+        {:call, __MODULE__, :next_turn, [1]}
+
+      # Two calls before any request, so a request has a group to be ambiguous in.
+      :running when length(state.calls) < 2 ->
+        state |> mcp_commands(1, [1]) |> hd() |> elem(1)
+
+      :running ->
+        frequency(mcp_commands(state, 1, [1]))
+
+      _ ->
+        request
+    end
+  end
 
   def command(state) do
     reports =
       if state.subs != [] and state.phase != :ended,
-        do: [
-          {3,
-           {:call, __MODULE__, :report,
-            [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}}
-        ],
+        do:
+          [
+            {3,
+             {:call, __MODULE__, :report,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@shown))]}},
+            {2,
+             {:call, __MODULE__, :own_end,
+              [oneof(Enum.to_list(1..length(state.subs))), oneof(Map.keys(@own_end))]}}
+          ] ++ live_own_end(state),
         else: []
 
     case state.phase do
       :running ->
         frequency(
           [
-            {3, {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
+            # The first subagent is drawn firmly: without one the fix's paths are
+            # never reached, and most cases end the turn within a command or two.
+            {if(state.subs == [], do: 12, else: 3),
+             {:call, __MODULE__, :spawn, [length(state.subs) + 1]}},
             {2, {:call, __MODULE__, :app, [length(state.apps) + 1, boolean()]}},
             {2, {:call, __MODULE__, :end_turn, [:completed]}},
             {2, {:call, __MODULE__, :end_turn, [:failed]}},
@@ -253,7 +320,7 @@ defmodule HalC2.CodexTurnEndPropTest do
              {:call, __MODULE__, :fail_end, [oneof([:completed, :failed, :interrupted]), scope()]}},
             {2, {:call, __MODULE__, :end_turn, [:deaf]}},
             {2, {:call, __MODULE__, :end_turn, [:mute]}}
-          ] ++ reports ++ abandons(state)
+          ] ++ reports ++ abandons(state) ++ mcp_commands(state, 2)
         )
 
       :abandoned ->
@@ -285,13 +352,39 @@ defmodule HalC2.CodexTurnEndPropTest do
             {1, {:call, __MODULE__, :observe, []}},
             {2, {:call, __MODULE__, :end_stream, []}},
             {3, {:call, __MODULE__, :next_turn, [length(state.earlier) + 1]}},
-            {2, {:call, __MODULE__, :upgrade, []}}
+            {2, {:call, __MODULE__, :upgrade, []}},
+            {2, {:call, __MODULE__, :mcp_request, [oneof([1, 2])]}}
           ] ++ reports
         )
 
       :ended ->
         {:call, __MODULE__, :observe, []}
     end
+  end
+
+  # While a subagent is still running, its own thread's end is the fix's path
+  # (hal-c2#2988) and must be drawn often: heavily once the turn reported its end,
+  # when nothing else settles the subagent, and well in the running phase.
+  defp live_own_end(state) do
+    case for({"running", n} <- Enum.with_index(state.subs, 1), do: n) do
+      [] ->
+        []
+
+      live ->
+        weight = if state.phase == :reported, do: 12, else: 5
+        [{weight, {:call, __MODULE__, :own_end, [oneof(live), oneof(Map.keys(@own_end))]}}]
+    end
+  end
+
+  # The turn or a subagent still running starts an MCP call, or the MC asks which run a
+  # request is for. Arguments come from `pool`, two by default, so calls collide.
+  defp mcp_commands(state, weight, pool \\ [1, 2]) do
+    callers = [:parent] ++ for({"running", n} <- Enum.with_index(state.subs, 1), do: n)
+
+    [
+      {weight, {:call, __MODULE__, :mcp_start, [oneof(callers), oneof(pool)]}},
+      {weight, {:call, __MODULE__, :mcp_request, [oneof(pool)]}}
+    ]
   end
 
   # A run that ends outside the runtime, before any subagent started (whose ends a
@@ -310,6 +403,9 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :report, [n, reported]}),
     do: state.phase != :ended and n in 1..length(state.subs)//1 and Map.has_key?(@shown, reported)
+
+  def precondition(state, {:call, _, :own_end, [n, how]}),
+    do: state.phase != :ended and n in 1..length(state.subs)//1 and Map.has_key?(@own_end, how)
 
   def precondition(state, {:call, _, :app, [n, _answered]}),
     do: state.phase == :running and n == length(state.apps) + 1
@@ -337,10 +433,44 @@ defmodule HalC2.CodexTurnEndPropTest do
   def precondition(state, {:call, _, :end_held_stream, []}),
     do: state.phase == :unrecorded and not state.lost
 
+  def precondition(state, {:call, _, :mcp_start, [who, _a]}),
+    do: state.phase == :running and (who == :parent or Enum.at(state.subs, who - 1) == "running")
+
+  def precondition(state, {:call, _, :mcp_request, [_a]}),
+    do: state.phase in [:running, :reported]
+
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :spawn, _}),
-    do: %{state | subs: state.subs ++ ["running"]}
+    do: %{state | subs: state.subs ++ ["running"], sub_turns: state.sub_turns ++ [turn(state)]}
+
+  def next_state(state, _result, {:call, _, :mcp_start, [who, a]}),
+    do: %{state | calls: state.calls ++ [%{who: who, turn: turn(state), args: a}]}
+
+  def next_state(state, _result, {:call, _, :mcp_request, [a]}) do
+    case claimable(state, a) do
+      [first | rest] = matching ->
+        calls = List.delete(state.calls, first)
+
+        case group(state, matching) do
+          [_] ->
+            %{state | calls: calls}
+
+          runs ->
+            marked =
+              Enum.map(calls, fn call ->
+                if call in rest,
+                  do: Map.update(call, :ambiguous, runs, &Enum.uniq(&1 ++ runs)),
+                  else: call
+              end)
+
+            %{state | calls: marked}
+        end
+
+      [] ->
+        state
+    end
+  end
 
   def next_state(state, _result, {:call, _, :app, [_n, answered]}),
     do: %{state | apps: state.apps ++ [answered]}
@@ -349,6 +479,16 @@ defmodule HalC2.CodexTurnEndPropTest do
     subs =
       List.update_at(state.subs, n - 1, fn
         "running" -> @shown[reported]
+        ended -> ended
+      end)
+
+    %{state | subs: subs}
+  end
+
+  def next_state(state, _result, {:call, _, :own_end, [n, how]}) do
+    subs =
+      List.update_at(state.subs, n - 1, fn
+        "running" -> @own_end[how]
         ended -> ended
       end)
 
@@ -457,12 +597,48 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def next_state(state, _result, _call), do: state
 
+  # The turn running now, or last: 1 for the first.
+  defp turn(state), do: length(state.earlier) + 1
+
+  # The calls a request with arguments `a` may take, in start order: the running
+  # turn's own, and those of subagents still running.
+  defp claimable(state, a) do
+    Enum.filter(state.calls, fn
+      %{args: ^a, who: :parent, turn: t} -> state.phase == :running and t == turn(state)
+      %{args: ^a, who: n} when is_integer(n) -> Enum.at(state.subs, n - 1) == "running"
+      _ -> false
+    end)
+  end
+
+  defp origin(_state, %{who: :parent, turn: t}), do: t
+  defp origin(state, %{who: n}), do: Enum.at(state.sub_turns, n - 1)
+
   defp settle(state, status),
     do:
       Enum.map(state.subs, fn
         "running" -> status
         ended -> ended
       end)
+
+  # The runs a request taking the first of `matching` may be for: those of every call
+  # it may take, after the runs of an ambiguity the first was left waiting in.
+  defp group(state, [first | _] = matching),
+    do: Enum.uniq(Map.get(first, :ambiguous, []) ++ Enum.map(matching, &origin(state, &1)))
+
+  # A request is the run of every call it may take, or ambiguous between their runs.
+  # With none, it may still be guessed from calls already taken, but never ambiguous.
+  def postcondition(state, {:call, _, :mcp_request, [a]}, reply) do
+    case claimable(state, a) do
+      [] ->
+        not match?({:ambiguous, _}, reply)
+
+      matching ->
+        case group(state, matching) do
+          [run] -> reply == {:ok, run}
+          runs -> reply == {:ambiguous, runs}
+        end
+    end
+  end
 
   def postcondition(state, {:call, _, name, _} = call, seen) do
     expected = next_state(state, nil, call)
@@ -521,12 +697,68 @@ defmodule HalC2.CodexTurnEndPropTest do
     observed()
   end
 
+  # The turn (`:parent`) or subagent `n` starts an MCP tool call with arguments `a`.
+  def mcp_start(who, a) do
+    id = "mcp-call-#{System.unique_integer([:positive])}"
+
+    {thread, turn} =
+      if who == :parent,
+        do: {Process.get(:native_thread), Process.get(:native_turn)},
+        else: {"native-child-#{who}", "native-child-turn-#{who}"}
+
+    notify("item/started", %{
+      "threadId" => thread,
+      "turnId" => turn,
+      "item" => %{
+        "type" => "mcpToolCall",
+        "id" => id,
+        "server" => "hal-c2",
+        "tool" => "page_write",
+        "arguments" => %{"a" => a},
+        "status" => "inProgress"
+      }
+    })
+
+    settle_runtime()
+    observed()
+  end
+
+  # The MC asks which run a request with arguments `a` is for, as the page tools do:
+  # each run as its turn's number, 1 for the first.
+  def mcp_request(a) do
+    turns = Process.get(:earlier) ++ [Process.get(:run)]
+
+    number = fn run ->
+      case Enum.find_index(turns, &(&1 == run)) do
+        nil -> run
+        i -> i + 1
+      end
+    end
+
+    case HalC2.Codex.ThreadRuntime.mcp_origin_run_id(@tid, "page_write", %{"a" => a}) do
+      {:ok, run} -> {:ok, number.(run)}
+      {:ambiguous, runs} -> {:ambiguous, Enum.map(runs, number)}
+      other -> other
+    end
+  end
+
   # Codex reports subagent `n` as `reported` (a state that ends it).
   def report(n, reported) do
     notify(
       "item/completed",
       collab(n, "completed", %{"status" => reported, "message" => "result #{n}"})
     )
+
+    settle_runtime()
+    observed()
+  end
+
+  # Subagent `n`'s own thread ends its turn, `how`: nothing more of it is to come.
+  def own_end(n, how) do
+    notify("turn/completed", %{
+      "threadId" => "native-child-#{n}",
+      "turn" => %{"id" => "native-child-turn-#{n}", "status" => how}
+    })
 
     settle_runtime()
     observed()

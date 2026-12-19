@@ -4,9 +4,11 @@ defmodule HalC2.Usage.Transcripts do
   `projects/**/*.jsonl`, Codex's `sessions/**/*.jsonl`, Grok's
   `sessions/**/updates.jsonl`) for `HalC2.Usage`.
 
-  A record is `{timestamp_ms, model, session_id, totals, reported_cost_usd, dedupe_key}`
-  with `totals` as `{uncached_input, cached_input, cache_creation, output, reasoning}`;
-  `reasoning` is a subset of `output`. Files stream line by line, and `read/3` reports
+  A record is `{timestamp_ms, model, session_id, totals, reported_cost_usd, dedupe_key,
+  speed}` with `totals` as `{uncached_input, cached_input, cache_creation, output,
+  reasoning}`; `reasoning` is a subset of `output`. `speed` is the tier that served the
+  request ("standard", "fast" or "ultrafast"), nil when unknown, or `{:asked, turn_id}`
+  for a Codex turn whose rollout recorded no tier. Files stream line by line, and `read/3` reports
   the byte position it stopped at so a later read of a file that only grew resumes
   there and parses just the appended lines.
   """
@@ -324,7 +326,8 @@ defmodule HalC2.Usage.Transcripts do
          ~s("token_count"),
          ~s("token_usage_record"),
          ~s("turn_context"),
-         ~s("session_meta")
+         ~s("session_meta"),
+         ~s("thread_settings_applied")
        ]) do
       case decode(line) do
         nil ->
@@ -371,11 +374,11 @@ defmodule HalC2.Usage.Transcripts do
             is_binary(advisor) and advisor != "" and advisor != "<synthetic>",
             do:
               {ts, :binary.copy(advisor), session, claude_tokens(call), nil,
-               if(key, do: "#{key}:advisor:#{index}")}
+               if(key, do: "#{key}:advisor:#{index}"), claude_speed(call)}
 
       [
         {ts, :binary.copy(model), session, claude_tokens(usage), if(is_number(cost), do: cost),
-         key}
+         key, claude_speed(usage)}
         | advisors
       ]
     else
@@ -384,6 +387,10 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   def claude(_), do: []
+
+  # Each call's own usage says the speed that served it: an advisor runs on its own
+  # model, so it is fast only when its iteration says so, not because the executor was.
+  defp claude_speed(usage), do: if(usage["speed"] == "fast", do: "fast")
 
   defp claude_tokens(usage),
     do:
@@ -401,7 +408,9 @@ defmodule HalC2.Usage.Transcripts do
       anchor: 0,
       total: nil,
       pending: [],
-      start: nil
+      start: nil,
+      tier: nil,
+      turn: nil
     }
 
   @doc """
@@ -431,10 +440,22 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   def codex(%{"type" => "turn_context", "payload" => %{} = payload}, state) do
+    state = if turn = string(payload["turn_id"]), do: %{state | turn: copy(turn)}, else: state
+
     if model = string(payload["model"]),
       do: {[], %{state | model: :binary.copy(model)}},
       else: {[], state}
   end
+
+  # The tier the thread runs at from here; Codex can leave the first turn's out.
+  def codex(
+        %{
+          "type" => "event_msg",
+          "payload" => %{"type" => "thread_settings_applied", "thread_settings" => %{} = settings}
+        },
+        state
+      ),
+      do: {[], %{state | tier: tier(settings["service_tier"])}}
 
   # A request's own record; ones that carry a response id are not read (the totals
   # cover them).
@@ -447,7 +468,8 @@ defmodule HalC2.Usage.Transcripts do
     with ts when is_integer(ts) <- timestamp(line["timestamp"]),
          true <- state.model != "",
          {false, state} <- fork_copy(state, ts) do
-      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage)}]}}
+      # The tier in force now, which a later total that takes this request in keeps.
+      {[], %{state | pending: state.pending ++ [{ts, state.model, counts(usage), speed(state)}]}}
     else
       {true, state} -> {[], state}
       _ -> {[], state}
@@ -487,7 +509,7 @@ defmodule HalC2.Usage.Transcripts do
     if signature == state.signature,
       do: {[], state},
       else:
-        {records([{ts, state.model, last}], state),
+        {records([{ts, state.model, last, speed(state)}], state),
          %{state | signature: signature, total: state.total && plus(state.total, last)}}
   end
 
@@ -495,7 +517,7 @@ defmodule HalC2.Usage.Transcripts do
     if state.start == {ts, last} or state.total == last,
       do: {[], state},
       else:
-        {records([{ts, state.model, last}], state),
+        {records([{ts, state.model, last, speed(state)}], state),
          %{state | total: last, start: {ts, last}, signature: signature}}
   end
 
@@ -511,7 +533,7 @@ defmodule HalC2.Usage.Transcripts do
         if state.pending != [] and
              Enum.reduce(state.pending, zero(), &plus(elem(&1, 2), &2)) == delta,
            do: state.pending,
-           else: [{ts, state.model, delta}]
+           else: [{ts, state.model, delta, speed(state)}]
 
       {records(requests, state), %{state | total: running, signature: signature}}
     end
@@ -522,7 +544,7 @@ defmodule HalC2.Usage.Transcripts do
   defp baseline(running, last, pending) do
     before =
       case List.last(pending) do
-        {_, _, ^last} -> Enum.drop(pending, -1)
+        {_, _, ^last, _} -> Enum.drop(pending, -1)
         _ -> pending
       end
 
@@ -560,13 +582,25 @@ defmodule HalC2.Usage.Transcripts do
       |> List.to_tuple()
 
   defp records(requests, state) do
-    for {ts, model, {input, cached, creation, output, reasoning}} <- requests,
+    for {ts, model, {input, cached, creation, output, reasoning}, speed} <- requests,
         # Codex counts the cached portion inside input_tokens.
         totals =
           {max(0, input - cached - creation), cached, creation, output, min(output, reasoning)},
         total(totals) > 0,
-        do: {ts, model, state.session, totals, nil, nil}
+        do: {ts, model, state.session, totals, nil, nil, speed}
   end
+
+  # The speed a request made now ran at: the tier the rollout recorded, else the one
+  # HAL-C2 asked for this turn.
+  defp speed(state), do: state.tier || asked(state.turn)
+
+  @doc "The speed a Codex service tier bills at: Fast is also called priority."
+  def tier(tier) when tier in ["fast", "priority"], do: "fast"
+  def tier("ultrafast"), do: "ultrafast"
+  def tier(_), do: "standard"
+
+  defp asked(nil), do: nil
+  defp asked(turn), do: {:asked, turn}
 
   defp forked?(payload) do
     is_binary(payload["forked_from_id"]) or
@@ -616,7 +650,9 @@ defmodule HalC2.Usage.Transcripts do
         totals = grok_totals(usage)
 
         if total(totals) > 0,
-          do: [{ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok")}],
+          do: [
+            {ts, "grok", session, totals, grok_cost(usage["costUsdTicks"]), key.("grok"), nil}
+          ],
           else: []
 
       true ->
@@ -634,7 +670,7 @@ defmodule HalC2.Usage.Transcripts do
               true -> nil
             end
 
-          {ts, model, session, totals, cost, key.(model)}
+          {ts, model, session, totals, cost, key.(model), nil}
         end
     end
   rescue

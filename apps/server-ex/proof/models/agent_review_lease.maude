@@ -1,0 +1,170 @@
+sload model-checker
+
+--- One code review's lease in the built-in AgentSandbox (HalC2.ReviewSandbox). The opener
+--- open/1 asks the lease process to prepare (refused once the review was stopped),
+--- makes the sandbox spec, whose egress listener it holds, and commits the binding: the
+--- gateway token, the deadline timer and a lease file outside the sandbox. A stop, the
+--- deadline, a token budget used up or the report closes it: the binding and gateway
+--- token go, the thread is latched closed, its listeners close, and a task stops its
+--- turn and programs and then removes the lease file. The thread's runtime starts
+--- programs while it runs; the egress proxy opens their listener only while the binding
+--- is there (Proxy.listen_review/2, in the proxy, where a close's close_thread/1 runs
+--- too), and the program starts after that. The lease process restarts and loses its
+--- tables and timers; the MC goes down and comes back with only the files and the
+--- durable programs left, its proxy listening again for those programs. On boot the
+--- lease process stops each review it finds a lease file of.
+--- proof/hal_c2/agent_review_lease_proof_test.exs maps it to the code and checks it.
+
+mod AGENT-REVIEW-LEASE is
+  protecting NAT .
+  protecting BOOL .
+
+  --- A listener stands for the proxy's listener and every connection through it:
+  --- close_thread/1 returns once both are gone, and a thread's connections end with the
+  --- proxy that tracks them.
+  sorts Stage Mc Item Conf Sys .
+  subsort Item < Conf .
+
+  --- The opener: before its first call, prepared, its spec made (listening), committed,
+  --- or gone.
+  ops ask prepared specd done dead : -> Stage [ctor] .
+  --- The lease process: running, booting (its reclaim pending) or down with the MC.
+  ops up boot down : -> Mc [ctor] .
+
+  op opener : Stage -> Item [ctor] .
+  op mc : Mc -> Item [ctor] .
+  --- The lease process's tables: the binding, its gateway token, the closed latch and
+  --- the deadline timer.
+  ops bound gate closed timer : Bool -> Item [ctor] .
+  --- The lease file, the thread's egress listener, its programs, the lease run out.
+  ops lease listener prog late : Bool -> Item [ctor] .
+  --- Stop tasks under way, and programs past their listen but not yet started.
+  ops stopping starting : Nat -> Item [ctor] .
+  --- Budgets of the environment.
+  ops downs restarts stops fails launches : Nat -> Item [ctor] .
+
+  op empty : -> Conf [ctor] .
+  op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
+  op {_} : Conf -> Sys [ctor] .
+
+  vars N K J F L : Nat .
+  vars B B' B'' B3 : Bool .
+  var S : Stage .
+  var M : Mc .
+  var C : Conf .
+
+  op inflight : Stage -> Bool .
+  eq inflight(prepared) = true .
+  eq inflight(specd) = true .
+  eq inflight(S) = false [owise] .
+
+  op settledOpener : Stage -> Bool .
+  eq settledOpener(done) = true .
+  eq settledOpener(dead) = true .
+  eq settledOpener(S) = false [owise] .
+
+  --- do_close/4: a bound review loses its binding, token and timer, is latched closed,
+  --- its listeners close (close_thread/1) and a stop task starts; an unbound one is
+  --- latched closed and its listeners close too.
+  op close : Conf -> Conf .
+  eq close(bound(true) gate(B) timer(B') closed(B'') listener(B3) stopping(N) C)
+   = bound(false) gate(false) timer(false) closed(true) listener(false) stopping(s N) C .
+  eq close(bound(false) closed(B) listener(B') C) = bound(false) closed(true) listener(false) C .
+
+  --- The lease process's ETS table goes with it.
+  op lose : Conf -> Conf .
+  eq lose(bound(B) gate(B') closed(B'') timer(B3) C)
+   = bound(false) gate(false) closed(false) timer(false) C .
+
+  --- The MC's processes go with it: its listeners, its stop tasks and the programs not
+  --- yet started. Durable programs and files stay.
+  op drop : Conf -> Conf .
+  eq drop(listener(B) stopping(N) starting(K) C) = listener(false) stopping(0) starting(0) C .
+
+  --- open/1 ---------------------------------------------------------------------------
+  rl [prepare] : opener(ask) closed(false) mc(up) => opener(prepared) closed(false) mc(up) .
+  rl [prepare-refused] : opener(ask) closed(true) mc(up) => opener(dead) closed(true) mc(up) .
+  rl [spec] : opener(prepared) listener(B) => opener(specd) listener(true) .
+  rl [open-fails] : { opener(prepared) fails(s F) C } => { opener(dead) fails(F) C } .
+  rl [commit] : opener(specd) closed(false) mc(up) bound(false) gate(B) timer(B') lease(B'')
+    => opener(done) closed(false) mc(up) bound(true) gate(true) timer(true) lease(true) .
+  rl [commit-refused] : opener(specd) closed(true) mc(up) listener(B)
+    => opener(dead) closed(true) mc(up) listener(false) .
+  --- The lease file cannot be written: nothing is bound and the opener closes the listener.
+  rl [commit-fails] : { opener(specd) closed(false) mc(up) listener(B) fails(s F) C }
+    => { opener(dead) closed(false) mc(up) listener(false) fails(F) C } .
+  --- The opener's caller ends mid-open: the listener it held closes with it.
+  rl [opener-ends] : opener(specd) listener(B) => opener(dead) listener(false) .
+
+  --- Closes --------------------------------------------------------------------------
+  rl [stop] : { mc(up) stops(s N) C } => { mc(up) stops(N) close(C) } .
+  rl [deadline] : { mc(up) timer(true) late(true) C } => { mc(up) late(true) close(timer(true) C) } .
+  rl [spent] : { mc(up) bound(true) C } => { mc(up) close(bound(true) C) } .
+  --- stop_review/4: the turn and the programs stopped, the listeners closed, the lease
+  --- file removed last.
+  rl [stopped] : stopping(s N) prog(B) listener(B') lease(B'')
+    => stopping(N) prog(false) listener(false) lease(false) .
+
+  --- The runtime starts a program --------------------------------------------------------
+  crl [launch] : { mc(M) bound(true) listener(B) starting(K) launches(s L) C }
+    => { mc(M) bound(true) listener(true) starting(s K) launches(L) C } if M =/= down .
+  crl [launch-refused] : { mc(M) bound(false) launches(s L) C }
+    => { mc(M) bound(false) launches(L) C } if M =/= down .
+  --- Subprocess.start/2 looks for the binding again once the program is up: a close
+  --- since its listen deleted it first, so either the close's kill finds the program or
+  --- the program finds the binding gone and is ended.
+  rl [started] : { bound(true) starting(s K) prog(B) C } => { bound(true) starting(K) prog(true) C } .
+  rl [start-refused] : { bound(false) starting(s K) C } => { bound(false) starting(K) C } .
+
+  --- The lease process and the MC ---------------------------------------------------------
+  crl [restart] : { mc(M) restarts(s N) C } => { mc(boot) restarts(N) lose(C) } if M =/= down .
+  crl [down] : { mc(M) downs(s N) opener(S) C }
+    => { mc(down) downs(N) opener(if settledOpener(S) then S else dead fi) drop(lose(C)) }
+    if M =/= down .
+  --- The proxy listens again for the durable programs, a review's only while bound,
+  --- which none is on boot.
+  rl [up] : mc(down) => mc(boot) .
+  --- handle_continue(:reclaim, _): each lease file found latches its review closed and
+  --- starts a stop task.
+  rl [reclaim] : mc(boot) lease(true) closed(B) stopping(N)
+    => mc(up) lease(true) closed(true) stopping(s N) .
+  rl [reclaim-none] : mc(boot) lease(false) => mc(up) lease(false) .
+
+  rl [tick] : late(false) => late(true) .
+
+  op start : Nat Nat Nat Nat Nat -> Sys .
+  eq start(N, K, J, F, L) =
+    { opener(ask) mc(up) bound(false) gate(false) closed(false) timer(false) lease(false)
+      listener(false) prog(false) late(false) stopping(0) starting(0)
+      downs(N) restarts(K) stops(J) fails(F) launches(L) } .
+
+  --- A gateway token without its binding; a binding on a closed review; an egress
+  --- listener for a review nothing holds open and nothing will close.
+  op unsafe : Sys -> Bool .
+  eq unsafe({ opener(S) mc(M) bound(B) gate(B') closed(B'') listener(B3) stopping(N)
+              starting(K) C })
+   = (B' and not B) or (B and B'')
+     or (B3 and not B and M == up and settledOpener(S) and N == 0 and K == 0) .
+
+  --- Nothing open: the opener through, nothing bound or listening, no program or lease
+  --- file, no stop or start under way.
+  op cleared : Sys -> Bool .
+  eq cleared({ opener(S) mc(M) bound(B) gate(B') listener(B'') lease(B3) prog(B4:Bool)
+               stopping(N) starting(K) C })
+   = settledOpener(S) and M == up and not B and not B' and not B'' and not B3
+     and not B4:Bool and N == 0 and K == 0 .
+
+  op settled : Sys -> Bool .
+  eq settled(X:Sys) = cleared(X:Sys) .
+endm
+
+mod AGENT-REVIEW-LEASE-PROPS is
+  including AGENT-REVIEW-LEASE .
+  including SATISFACTION .
+  subsort Sys < State .
+
+  var X : Sys .
+
+  op gone : -> Prop [ctor] .
+  eq X |= gone = cleared(X) .
+endm

@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Common do
   its own file.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
@@ -1238,7 +1239,7 @@ defmodule HalC2.Steps.Common do
       File.write!(path, """
       #!/bin/sh
       if [ "$1" = "--version" ]; then echo "2.0.0 (Claude Code)"; exit 0; fi
-      exec python3 -u #{fake_claude} "$@"
+      exec python3 -u #{sh(fake_claude)} "$@"
       """)
 
       File.chmod!(path, 0o755)

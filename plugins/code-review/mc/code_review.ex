@@ -40,6 +40,7 @@ defmodule HalC2Plugins.CodeReview do
   @id "code-review"
   @tool "code_review_report"
   @modes ~w(local draft automatic)
+  @sandbox_tiers ~w(os microvm openshell)
   @verdicts ~w(approve comment request-changes)
   @severities ~w(high medium low)
   # How a severity reads on the pull request, and the names reports used before
@@ -251,6 +252,10 @@ defmodule HalC2Plugins.CodeReview do
           ) ->
         {:error, "#{key}: give a whole number of reviews, or 0 for no limit."}
 
+      (settings["sandbox"] || "os") not in @sandbox_tiers ->
+        {:error,
+         "sandbox: #{inspect(settings["sandbox"])} is not one of #{Enum.join(@sandbox_tiers, ", ")}."}
+
       not (is_number(settings["sandboxMinutes"] || 60) and (settings["sandboxMinutes"] || 60) >= 1) ->
         {:error, "sandboxMinutes: give a sandboxed review at least a minute."}
 
@@ -299,6 +304,7 @@ defmodule HalC2Plugins.CodeReview do
        "settings" => context.settings,
        "providers" => providers,
        "repositories" => repositories,
+       "sandboxMachines" => Host.sandbox_machines(@id),
        # The accounts the trusted logins are bound to on each server, and the logins
        # to warn of: one another account holds now, or none does.
        "trustedAccounts" => trusted.accounts,
@@ -785,6 +791,24 @@ defmodule HalC2Plugins.CodeReview do
   # `review` without an approval that binds nothing whole (`approval/1`).
   defp unbound(review), do: Map.put(review, "approved", approval(review))
 
+  # What a flow's `code-review.review` node reads back about `review`.
+  defp flow_summary(review, settings, status, reason) do
+    %{
+      "key" => review["key"],
+      "repository" => review["repository"],
+      "number" => review["number"],
+      "headSha" => review["headSha"],
+      "status" => status,
+      "trigger" => review["trigger"],
+      "threadId" => review["threadId"],
+      "sandboxed" => sandboxed?(settings, review),
+      "gated" => gated(settings, review),
+      "skipped" => review["skipped"],
+      "elsewhere" => review["elsewhere"],
+      "reason" => reason
+    }
+  end
+
   # Every setting applies from here on: the next look watches the repositories saved,
   # a new pace re-arms the wait for it, more room starts queued reviews (less lets the
   # running ones finish), and a new display lists the threads there are. Runs and posts
@@ -823,7 +847,14 @@ defmodule HalC2Plugins.CodeReview do
 
     state =
       if settings["host"] != old["host"] do
-        reviews = Map.reject(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
+        {dropped, reviews} =
+          Map.split_with(state.reviews, fn {_key, review} -> review["status"] == "ready" end)
+
+        # One the limits held back may still keep the checkout its last run made for
+        # its agent: it goes with the review, as a discard's does.
+        for {_key, %{"checkout" => checkout} = review} <- dropped,
+            is_binary(checkout),
+            do: spawn_link(fn -> retire(review) end)
 
         %{forget(state, reviews) | looked: System.monotonic_time(), poll_until: nil}
         |> look_again()
@@ -1053,23 +1084,6 @@ defmodule HalC2Plugins.CodeReview do
     end
   end
 
-  defp flow_summary(review, settings, status, reason) do
-    %{
-      "key" => review["key"],
-      "repository" => review["repository"],
-      "number" => review["number"],
-      "headSha" => review["headSha"],
-      "status" => status,
-      "trigger" => review["trigger"],
-      "threadId" => review["threadId"],
-      "sandboxed" => sandboxed?(settings, review),
-      "gated" => gated(settings, review),
-      "skipped" => review["skipped"],
-      "elsewhere" => review["elsewhere"],
-      "reason" => reason
-    }
-  end
-
   # Another machine hands over its review of `pr` (`take/1`), asked for by `trigger`:
   # it starts here as the user's ask does, under this machine's limits. A paused
   # machine leaves it alone, as it leaves its own queue, and so does one whose run of
@@ -1082,7 +1096,8 @@ defmodule HalC2Plugins.CodeReview do
   # again for as long as it is. `{:ok, nil}`, `{:ok, elsewhere}` or `{:error, why}`.
   #
   # A review handed over to be sandboxed (`"sandbox"`) is sandboxed here whatever this
-  # machine's settings say, from now on (`sandboxed?/2`). A take the machine handing it
+  # machine's settings say, from now on (`sandboxed?/2`), in the tier the machine handing
+  # it over chose (`"sandboxTier"`). A take the machine handing it
   # over gave up waiting for (`"ask"`, withdrawn) is refused; one that queues the
   # review names its ask on it, so that withdrawal stops it.
   def handle_call({:take, pr, trigger}, _from, state) do
@@ -1091,9 +1106,13 @@ defmodule HalC2Plugins.CodeReview do
     # Saved and shown whatever the answer, or a refused take's mark would be lost on a
     # restart.
     state =
-      if known != nil and pr["sandbox"] == true and known["sandbox"] != true,
-        do: state |> put(Map.put(known, "sandbox", true)) |> changed(),
-        else: state
+      if known != nil and pr["sandbox"] == true and
+           (known["sandbox"] != true or known["sandboxTier"] != pr["sandboxTier"]),
+         do:
+           state
+           |> put(Map.merge(known, Map.take(pr, ~w(sandbox sandboxTier))))
+           |> changed(),
+         else: state
 
     cond do
       is_map_key(state.withdrawn, pr["ask"]) ->
@@ -1131,7 +1150,7 @@ defmodule HalC2Plugins.CodeReview do
       # read with it, which this machine's row may not have seen yet.
       true ->
         {:reply, reply, state} =
-          start(pr, trigger, ~w(trust seenAt approved headSha sandbox ask), state)
+          start(pr, trigger, ~w(trust seenAt approved headSha sandbox sandboxTier ask), state)
 
         {:reply, with({:ok, _} <- reply, do: {:ok, nil}), state}
     end
@@ -2008,7 +2027,10 @@ defmodule HalC2Plugins.CodeReview do
       Process.spawn(
         fn ->
           found = look(settings, known)
-          if Node.list() != [], do: send(server, {:sandboxes, Host.sandboxes_ready?(@id)})
+
+          if Node.list() != [],
+            do: send(server, {:sandboxes, Host.sandboxes_ready?(@id, sandbox_tier(settings))})
+
           send(server, {:polled, found})
         end,
         [:link, :monitor]
@@ -3322,7 +3344,7 @@ defmodule HalC2Plugins.CodeReview do
         cond do
           # Offered again (`reoffer/1`) and taken by none: it does not run here, where
           # its sandbox would only fail again.
-          is_map(reoffer) and not Host.sandboxes_ready?(@id) ->
+          is_map(reoffer) and not Host.sandboxes_ready?(@id, sandbox_tier(settings, review)) ->
             server({:unoffered, key, thread_id})
 
           budget(review) == :ok ->
@@ -3345,8 +3367,9 @@ defmodule HalC2Plugins.CodeReview do
   # (`{:elsewhere, there, node}`), or on the machine that one says claimed it
   # (`{:elsewhere, there, nil}`). With none that does, it runs here (`:here`), where
   # its sandbox fails and says what to set up. The machine that took it sandboxes it
-  # whatever its own settings say (`"sandbox"`): the user's machine wanted one. A run
-  # the user stopped is offered no further (`:over`).
+  # whatever its own settings say (`"sandbox"`), in this one's tier (`"sandboxTier"`):
+  # the user's machine wanted one. A run the user stopped is offered no further
+  # (`:over`).
   #
   # Each machine has `@take_ms` to answer. One that does not has its take withdrawn
   # (`untake/1` with the ask, `"ask"`, this run's thread id), so a take that lands
@@ -3358,7 +3381,8 @@ defmodule HalC2Plugins.CodeReview do
     peers = Node.list()
 
     with true <-
-           peers != [] and sandboxed?(settings, review) and not Host.sandboxes_ready?(@id),
+           peers != [] and sandboxed?(settings, review) and
+             not Host.sandboxes_ready?(@id, sandbox_tier(settings, review)),
          {:ok, projects} <- Host.projects(@id),
          %{"host" => host} <- Enum.find(projects, &(&1["id"] == review["projectId"])) do
       ask = %{
@@ -3368,6 +3392,7 @@ defmodule HalC2Plugins.CodeReview do
         "trigger" => review["trigger"],
         "approved" => review["approved"],
         "sandbox" => true,
+        "sandboxTier" => sandbox_tier(settings, review),
         "ask" => review["threadId"],
         "from" => to_string(node())
       }
@@ -3590,7 +3615,8 @@ defmodule HalC2Plugins.CodeReview do
                {:error, "The project of #{review["repository"]} is no longer on this MC."},
            sandboxed = sandboxed?(settings, review),
            # Before the checkout, which nothing would remove if this failed after it.
-           {:ok, model} <- model(settings, sandboxed),
+           {:ok, model} <-
+             model(settings, sandboxed and sandbox_tier(settings, review) == "openshell"),
            path = checkout_path(review, thread_id),
            clone = clone_path(project, review),
            {:ok, remote} <- remote(project, review),
@@ -3804,14 +3830,27 @@ defmodule HalC2Plugins.CodeReview do
       review["sandbox"] == true or settings["reviewTrustedOnThisMachine"] != true or
         untrusted(settings, review) != nil
 
+  defp sandbox_tier(settings), do: settings["sandbox"] || "os"
+
+  # A review handed over to be sandboxed keeps the tier the machine that handed it over
+  # chose (`"sandboxTier"`), so it runs behind the boundary the user picked there.
+  defp sandbox_tier(settings, review) do
+    if review["sandbox"] == true and review["sandboxTier"] in @sandbox_tiers,
+      do: review["sandboxTier"],
+      else: sandbox_tier(settings)
+  end
+
   # The review's sandbox, with its checkout made from the plugin's clone at the
   # commit checked out here.
   defp open_sandbox(review, settings, model, clone, checkout) do
     tokens = settings["sandboxTokens"] || 0
+    tier = sandbox_tier(settings, review)
 
     with {:ok, _} <-
            Host.open_sandbox(@id, review["threadId"], %{
+             tier: tier,
              instance: model["instanceId"],
+             checkout: checkout["path"],
              clone: clone,
              head_ref: checkout["headRef"],
              base_ref: checkout["baseRef"],
@@ -3831,7 +3870,7 @@ defmodule HalC2Plugins.CodeReview do
 
         case error do
           {:error, why} ->
-            if Host.sandboxes_ready?(@id), do: error, else: {:error, {:unboxed, why}}
+            if Host.sandboxes_ready?(@id, tier), do: error, else: {:error, {:unboxed, why}}
 
           _ ->
             error
@@ -3920,8 +3959,9 @@ defmodule HalC2Plugins.CodeReview do
       try do
         sweep_out(checkout)
       catch
-        # One that cannot go now is left for the next sweep.
-        _kind, _reason -> :ok
+        # One that cannot go now is left for the next sweep. A stop that came during its
+        # git ends the sweep, not just this checkout.
+        _kind, _reason -> HalC2.Git.exit_if_stopped()
       end
     end
 
@@ -5265,7 +5305,8 @@ defmodule HalC2Plugins.CodeReview do
   # if it can run it as its own settings say, in a sandbox it can open or in none, and
   # has the repository on the same host: the pull request is read afresh, as for the
   # user's ask. One handed over to be sandboxed (`"sandbox"`) is taken only by a
-  # machine that can open review sandboxes, and is sandboxed here. `{:ok, nil}`,
+  # machine that can open review sandboxes of the tier the giver chose
+  # (`"sandboxTier"`), and is sandboxed here in it. `{:ok, nil}`,
   # `{:ok, elsewhere}` where another machine claimed it, or `{:error, why}`.
   def take(%{"repository" => repository, "number" => number, "trigger" => trigger} = ask)
       when is_binary(repository) and is_integer(number) do
@@ -5284,10 +5325,15 @@ defmodule HalC2Plugins.CodeReview do
                do: approval(Map.put(pr, "approved", ask["approved"]))
              )
            ),
-         pr = if(ask["sandbox"] == true, do: Map.put(pr, "sandbox", true), else: pr),
+         pr =
+           if(ask["sandbox"] == true,
+             do: Map.merge(pr, %{"sandbox" => true, "sandboxTier" => ask["sandboxTier"]}),
+             else: pr
+           ),
          pr = Map.merge(pr, Map.take(ask, ~w(ask from))),
          true <-
-           (not sandboxed?(settings, pr) or Host.sandboxes_ready?(@id)) ||
+           (not sandboxed?(settings, pr) or
+              Host.sandboxes_ready?(@id, sandbox_tier(settings, pr))) ||
              {:error, "Review sandboxes can't run on this machine either."},
          {:ok, _} = taken <- server({:take, pr, trigger || "user"}) do
       taken

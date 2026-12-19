@@ -17,7 +17,8 @@ defmodule HalC2.Flows.Run do
   that did not run is skipped, however it is wired. The run fails when any node failed.
 
   A run whose trigger left the flow while it was queued fails saying so, rather than
-  skip every node and report that it completed.
+  skip every node and report that it completed; so does an agent's tool call whose
+  tool was renamed or edited while it was queued.
 
   A node whose type branches (`c:HalC2.Flows.NodeType.branches?/0`) and completed
   without a value on one of its outputs feeds nothing down that output's edges: a
@@ -71,15 +72,26 @@ defmodule HalC2.Flows.Run do
   @doc """
   Runs the flow for its queued run `run_id`, fired by the source `node_id` with
   `payload`. Answers the ended receipt and what its tool answer took, if it has one.
+  With `expect`, `{type, config}`, the source runs only while it is still that (an
+  agent's tool call, held to the tool it matched), and the run fails otherwise.
   """
-  def execute(flow_id, run_id, node_id, payload) do
+  def execute(flow_id, run_id, node_id, payload, expect \\ nil) do
     # The flow's Live waits for this task to be gone before it takes over the flow's runs.
     Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
 
-    if graph.nodes[node_id],
-      do: walk(flow_id, run_id, graph, node_id, payload),
-      else: {orphaned(flow_id, run_id), nil}
+    node = graph.nodes[node_id]
+
+    cond do
+      node == nil ->
+        {orphaned(flow_id, run_id), nil}
+
+      expect != nil and {node["type"], node["config"] || %{}} != expect ->
+        {failed(flow_id, run_id, "The tool it was called as changed before it ran."), nil}
+
+      true ->
+        walk(flow_id, run_id, graph, node_id, payload)
+    end
   end
 
   defp walk(flow_id, run_id, graph, node_id, payload) do
@@ -312,14 +324,12 @@ defmodule HalC2.Flows.Run do
     end)
   end
 
-  defp orphaned(flow_id, run_id) do
+  defp orphaned(flow_id, run_id),
+    do: failed(flow_id, run_id, "Its trigger was removed from the flow before it ran.")
+
+  defp failed(flow_id, run_id, error) do
     update(flow_id, run_id, fn run ->
-      %{
-        run
-        | "status" => "failed",
-          "endedAt" => Entities.now(),
-          "error" => "Its trigger was removed from the flow before it ran."
-      }
+      %{run | "status" => "failed", "endedAt" => Entities.now(), "error" => error}
     end)
   end
 
@@ -351,14 +361,18 @@ defmodule HalC2.Flows.Run do
         fail(flow_id, run_id, node, "Nothing is connected to #{missing["label"]}.", acc)
 
       true ->
-        inputs =
+        # The output each input reads: its first feeder that completed, in the run's order.
+        sources =
           done
           |> Enum.sort_by(&acc.rank[&1["from"]["nodeId"]], :desc)
-          |> Map.new(fn e ->
-            {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
+          |> Map.new(&{&1["to"]["port"], &1["from"]})
+
+        inputs =
+          Map.new(sources, fn {port, from} ->
+            {port, get_in(acc.outputs, [from["nodeId"], from["port"]])}
           end)
 
-        run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc)
+        run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc)
     end
   end
 
@@ -378,7 +392,7 @@ defmodule HalC2.Flows.Run do
       not NodeTypes.branches?(graph.nodes[from]["type"])
   end
 
-  defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do
+  defp run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc) do
     id = node["id"]
     pending = Map.get(acc.pending, id)
     if pending == nil, do: start_node(flow_id, run_id, id)
@@ -393,6 +407,7 @@ defmodule HalC2.Flows.Run do
       park: fn wait -> park(flow_id, run_id, id, wait, checkpoint(graph, acc)) end,
       pending: pending,
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
+      approved?: fn port -> approved?(flow_id, run_id, graph, sources[port]) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
       allowed?: fn permission, name, value ->
@@ -484,6 +499,22 @@ defmodule HalC2.Flows.Run do
         decided
     end
   end
+
+  # Whether the output an input read its value from (`step/6`) is the "approved" output
+  # of a proposal a person approved in this run. Only that output counts: another
+  # feeder of the same input may have supplied the value. `decide/4` is all that puts a
+  # decision on a node's entry, so a proposal set to apply, which approves with no one
+  # asked, is not.
+  defp approved?(flow_id, run_id, graph, %{"nodeId" => from, "port" => "approved"}) do
+    (graph.nodes[from] || %{})["type"] == "proposal" and
+      get_in(Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) || %{}, [
+        "nodes",
+        from,
+        "decision"
+      ]) == "approved"
+  end
+
+  defp approved?(_flow_id, _run_id, _graph, _source), do: false
 
   # The decision on the proposal node `id`, `:waits` while there is none.
   defp decision(flow_id, run_id, id) do
@@ -659,7 +690,10 @@ defmodule HalC2.Flows.Run do
   rescue
     error -> {:error, Exception.message(error)}
   catch
-    :exit, reason -> {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
+    :exit, reason ->
+      # A cancel that stopped the node's git ends the run here, not as a failed node.
+      HalC2.Git.exit_if_stopped()
+      {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
   end
 
   defp put_preview(fields, spec, outputs) do

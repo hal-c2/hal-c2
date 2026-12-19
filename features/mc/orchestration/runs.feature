@@ -523,6 +523,7 @@ Feature: Runs and turns
       | the provider gives up                        | Provider error         |
       | the provider gives up on its usage limit     | Usage limit reached    |
       | the user stops the turn while it is retrying | Provider retry stopped |
+      | the provider's session dies while it retries | Provider error         |
 
   # Upstream #26782: a database that could not be written during a turn read as "Provider turn failed."
   @mc @priority-high

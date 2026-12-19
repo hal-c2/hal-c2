@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Providers.Claude do
   words in the message and logs what it was sent.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.StreamState
@@ -240,7 +241,7 @@ defmodule HalC2.Steps.Providers.Claude do
     File.write!(real, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
-    exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
     """)
 
     File.chmod!(real, 0o755)
@@ -342,7 +343,7 @@ defmodule HalC2.Steps.Providers.Claude do
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
     if [ "$1" = "update" ]; then exit 0; fi
-    exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
     """)
 
     File.chmod!(path, 0o755)
@@ -1047,10 +1048,10 @@ defmodule HalC2.Steps.Providers.Claude do
       """
       #!/bin/sh
       if [ "$1" = "--version" ]; then
-        if [ ! -e #{marker} ]; then touch #{marker}; sleep 15; fi
+        if [ ! -e #{sh(marker)} ]; then touch #{sh(marker)}; sleep 15; fi
         echo "2.1.0 (Claude Code)"; exit 0
       fi
-      exec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} "$@"
+      exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
       """
     )
   end
@@ -1093,22 +1094,25 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # The fake answers "what model are you?" with the model its session runs now.
   step "the user sends the next message on {string}", %{args: [model]} = context do
     selection = %{"instanceId" => "claudeAgent", "model" => model}
-    context = World.send_turn(context, @thread, "and now?", %{"modelSelection" => selection})
+
+    context =
+      World.send_turn(context, @thread, "what model are you?", %{"modelSelection" => selection})
+
     World.await_runs(context, @thread, ["completed", "completed"])
     context
   end
 
   step "Claude answers it on {string}", %{args: [model]} = context do
-    assert [_, argv] = World.claude_starts(context)
     # The model's default context window may add a suffix, such as "[1m]".
-    assert Enum.any?(pairs(argv), &match?(["--model", ^model <> _], &1))
-    Map.put(context, :argv, argv)
+    assert Enum.any?(World.replies(context, @thread), &(&1 =~ "I am " <> model))
+    context
   end
 
-  step "the conversation continues in the same Claude session", context do
-    assert ["--resume", "fake-session-1"] in Enum.chunk_every(context.argv, 2, 1, :discard)
+  step "the conversation continues in the same Claude process", context do
+    assert [_] = World.claude_starts(context)
     context
   end
 
@@ -3832,7 +3836,12 @@ defmodule HalC2.Steps.Providers.Claude do
     World.await_runs(context, @thread, ["completed"])
     root = World.project(context).root
     hook = Path.join(Mc.tmp_dir(context.mc, "claude-hooks"), "block.sh")
-    File.write!(hook, "#!/bin/sh\nif grep -q '#{word}'; then echo '#{reason}' >&2; exit 2; fi\n")
+
+    File.write!(
+      hook,
+      "#!/bin/sh\nif grep -q #{sh(word)}; then echo #{sh(reason)} >&2; exit 2; fi\n"
+    )
+
     File.chmod!(hook, 0o755)
 
     settings = %{
@@ -8122,8 +8131,29 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # `true` with the loader its ELF header names renamed away: it passes the start check
+  # and fails only as it is exec'd (hal-c2/hal-c2#2930).
+  step "the claude command is a program whose loader is not installed", context do
+    context = World.fake_providers(context)
+    true_bin = "true" |> System.find_executable() |> File.read!()
+    [loader] = Regex.run(~r{/[[:alnum:]_/.-]*/ld-[[:alnum:]_.-]+}, true_bin)
+    claude = Path.join(Mc.tmp_dir(context.mc, "loaderless-claude"), "claude")
+    File.write!(claude, :binary.replace(true_bin, loader, String.replace(loader, "/ld-", "/xx-")))
+    File.chmod!(claude, 0o755)
+    World.put_app_env(:claude_command, [claude])
+    World.reset_provider_caches()
+    context
+  end
+
   # Neither the runner's own Claude Code session nor anything else left its variables.
   step "the MC was started on its own", context do
+    on_its_own(context)
+  end
+
+  # Agents start through `nice` only from an MC below their nice: the runner may itself
+  # run niced.
+  step "the MC was started on its own, at nice 0", context do
+    World.put_app_env(:agent_nice_probe, "echo 0")
     on_its_own(context)
   end
 
@@ -8456,7 +8486,7 @@ defmodule HalC2.Steps.Providers.Claude do
       |> World.fake_providers()
       |> claude_script(
         "claude",
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 3; echo \"2.1.0 (Claude Code)\"; exit 0; fi\nexec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} \"$@\"\n"
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then sleep 3; echo \"2.1.0 (Claude Code)\"; exit 0; fi\nexec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} \"$@\"\n"
       )
 
     task = Task.async(fn -> HalC2.Claude.Provider.entry() end)
@@ -8532,7 +8562,7 @@ defmodule HalC2.Steps.Providers.Claude do
 
     File.write!(
       exe,
-      "#!/bin/sh\nexec python3 -u #{Path.expand("../../support/fake_claude.py", __DIR__)} \"$@\"\n"
+      "#!/bin/sh\nexec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} \"$@\"\n"
     )
 
     File.chmod!(exe, 0o755)
@@ -10223,14 +10253,10 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "an agent reads the thread", context do
     context = World.create_thread(context, "Reader", "shop")
-    id = World.thread_id(context, @thread)
-    # The read finds the thread by its sidebar row, which its stream writes a debounce
-    # after launch; flushing it is the receipt that the row is there.
-    :ok = HalC2.Streams.flush_shell(id)
 
     {:ok, read} =
       World.mcp_tool(context, "Reader", "hal_c2_thread_read", %{
-        "threadId" => id,
+        "threadId" => World.thread_id(context, @thread),
         "view" => "activity"
       })
 
@@ -10721,8 +10747,9 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  # Two calls run when the user stops: Claude answers one as cut short by the Stop and
-  # the other with an error of its own.
+  # Two calls run in the turn and three in its workflow member when the user stops:
+  # Claude answers one of each as cut short by the Stop, one of each with an error of
+  # its own, and leaves the member's third open until the member's own call ends.
   step "a Claude turn or workflow member is running a foreground tool", context do
     World.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
     context = running_turn(context)
@@ -10732,23 +10759,43 @@ defmodule HalC2.Steps.Providers.Claude do
       "message" => %{
         "id" => "m-fg",
         "content" => [
+          bash_use("fg-1", "sleep 60"),
+          bash_use("fg-2", "npm run lint"),
           %{
             "type" => "tool_use",
-            "id" => "fg-1",
-            "name" => "Bash",
-            "input" => %{"command" => "sleep 60"}
-          },
-          %{
-            "type" => "tool_use",
-            "id" => "fg-2",
-            "name" => "Bash",
-            "input" => %{"command" => "npm run lint"}
+            "id" => "agent-fg",
+            "name" => "Agent",
+            "input" => %{"description" => "Check the build", "prompt" => "Check the build"}
           }
         ]
       }
     })
 
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-agent-fg",
+      "tool_use_id" => "agent-fg",
+      "description" => "Check the build",
+      "task_type" => "local_agent",
+      "is_backgrounded" => false
+    })
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "parent_tool_use_id" => "agent-fg",
+      "message" => %{
+        "id" => "m-member",
+        "content" => [
+          bash_use("mb-1", "sleep 61"),
+          bash_use("mb-2", "npm test"),
+          bash_use("mb-3", "tail -f build.log")
+        ]
+      }
+    })
+
     World.await_value(context, @thread, &(length(command_items_in(&1)) == 2))
+    World.await_stream(member_thread(context), &(length(command_items_in(&1)) == 3))
     context
   end
 
@@ -10766,19 +10813,63 @@ defmodule HalC2.Steps.Providers.Claude do
       &(get_in(&1, ["in", "request", "subtype"]) == "interrupt")
     )
 
-    claude_says(context, tool_error("fg-1", [%{"id" => "fg-1", "non_execution_kind" => kind}]))
+    for id <- ["fg-1", "mb-1"] do
+      error = tool_error(id, [%{"id" => id, "non_execution_kind" => kind}])
+      claude_says(context, member_says(error, id))
+    end
+
     context
   end
 
   step "the work log records that tool as interrupted rather than failed", context do
     assert tool_status(context, "sleep 60") == "interrupted"
+    assert member_tool_status(context, "sleep 61") == "interrupted"
     context
   end
 
+  # The member's own call erring unmarked fails the member, but the call it still had
+  # open was cut short by the Stop, not by that error.
   step "a genuine unmarked tool error arriving after Stop still records as failed", context do
     claude_says(context, tool_error("fg-2", nil))
     assert tool_status(context, "npm run lint") == "failed"
+    claude_says(context, member_says(tool_error("mb-2", nil), "mb-2"))
+    assert member_tool_status(context, "npm test") == "failed"
+
+    claude_says(context, tool_error("agent-fg", nil))
+    assert member_tool_status(context, "tail -f build.log") == "interrupted"
+
+    assert %{"status" => "failed"} =
+             World.await_value(context, @thread, fn state ->
+               Enum.find(StreamState.list(state, "subagent"), &(&1["status"] != "running"))
+             end)
+
     context
+  end
+
+  defp bash_use(id, command),
+    do: %{"type" => "tool_use", "id" => id, "name" => "Bash", "input" => %{"command" => command}}
+
+  # A result for one of the member's calls ("mb-") comes under the member's Agent call.
+  defp member_says(message, "mb-" <> _), do: Map.put(message, "parent_tool_use_id", "agent-fg")
+  defp member_says(message, _id), do: message
+
+  defp member_thread(context) do
+    [%{"childThreadId" => child}] =
+      World.await_value(context, @thread, fn state ->
+        match?([_], StreamState.list(state, "subagent")) && StreamState.list(state, "subagent")
+      end)
+
+    child
+  end
+
+  # The status the member's command running `command` settles on.
+  defp member_tool_status(context, command) do
+    item = &Enum.find(command_items_in(&1), fn item -> inspect(item) =~ command end)
+
+    context
+    |> member_thread()
+    |> World.await_stream(&(item.(&1)["status"] not in [nil, "running"] && item.(&1)))
+    |> Map.fetch!("status")
   end
 
   defp tool_error(id, meta) do
