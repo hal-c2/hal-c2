@@ -694,6 +694,13 @@ defmodule HalC2.Claude.ThreadRuntime do
           ),
         else: state
 
+    # The compaction Claude is at gives way to the user's steer, and ends stopped
+    # whenever Claude reports it, also after the part the steer cut short.
+    state =
+      if urgent and state.turn[:compacting],
+        do: put_in(state.turn[:compaction_cut], true),
+        else: state
+
     {:reply, :ok, %{state | steered: state.steered or urgent}}
   end
 
@@ -2879,11 +2886,16 @@ defmodule HalC2.Claude.ThreadRuntime do
          do: put_in(state.turn[:auth_failure], signed_out_message(state.turn)),
          else: state
 
-    # An answer Claude could not give for a usage limit ends the turn as one.
+    # An answer Claude could not give for a usage limit ends the turn as one, in
+    # its words ("You've hit your weekly limit · resets …").
     state =
       if message["error"] == "rate_limit" and message["parent_tool_use_id"] == nil and
            state.turn != nil,
-         do: state |> put_in([:turn, :rate_limited], true) |> embedded_limit(message),
+         do:
+           state
+           |> put_in([:turn, :rate_limited], true)
+           |> put_in([:turn, :limit_text], answer_text(content))
+           |> embedded_limit(message),
          else: state
 
     # An answer after a retry means the request went through; the `<synthetic>` answer
@@ -2917,16 +2929,61 @@ defmodule HalC2.Claude.ThreadRuntime do
     web_results(state, content, message["tool_use_result"])
   end
 
-  # The part of a steered turn that the new message cut short; the turn goes on.
-  # Claude compacted the conversation: the timeline says so, and the context meter
-  # takes the size Claude reports for what is left.
+  # Claude started compacting the conversation: the timeline marks it while it runs
+  # (Upstream #15631), and the turn remembers it (`turn.compacting`, the item's native
+  # key) until Claude ends it, so the end lands on the same item.
+  defp claude_message(
+         %{"type" => "system", "subtype" => "status", "status" => "compacting"} = message,
+         %{turn: turn} = state
+       )
+       when turn != nil do
+    if turn[:compacting] do
+      state
+    else
+      native = message["uuid"] || "compaction:#{turn.ids.provider_turn}"
+
+      state
+      |> flush()
+      |> ensure_item(native, :compaction, %{
+        "driver" => "claudeAgent",
+        "title" => "Compacting context"
+      })
+      |> put_in([:turn, :compacting], native)
+    end
+  end
+
+  # Claude ended the compaction it was at without compacting. It reports one it gave
+  # up because the user steered or stopped the turn as failed ("API Error: Request
+  # was aborted."), which is only a stop (Upstream #33291).
+  defp claude_message(
+         %{"type" => "system", "subtype" => "status", "compact_result" => "failed"} = message,
+         %{turn: %{compacting: native}} = state
+       )
+       when is_binary(native) do
+    {status, title, reason} =
+      if state.turn[:compaction_cut] == true or state.interrupted == true,
+        do: {"cancelled", "Context compaction stopped", nil},
+        else: {"failed", "Context compaction failed", message["compact_error"]}
+
+    state
+    |> flush()
+    |> finish_item(native, status, fn item ->
+      item = Map.put(item, "title", title)
+      if is_binary(reason) and reason != "", do: Map.put(item, "summary", reason), else: item
+    end)
+    |> end_compaction()
+  end
+
+  # Claude compacted the conversation: the timeline says so, on the marker it showed
+  # while compacting, and the context meter takes the size Claude reports for what
+  # is left.
   defp claude_message(
          %{"type" => "system", "subtype" => "compact_boundary"} = message,
          %{turn: turn} = state
        )
        when turn != nil do
     meta = message["compact_metadata"] || %{}
-    native = message["uuid"] || "compaction:#{turn.ids.provider_turn}"
+    native = turn[:compacting] || message["uuid"] || "compaction:#{turn.ids.provider_turn}"
     count = fn key -> if is_number(meta[key]) and meta[key] > 0, do: round(meta[key]) end
     before = count.("pre_tokens")
     left = count.("post_tokens")
@@ -2940,7 +2997,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       state
       |> flush()
       |> ensure_item(native, :compaction, fields)
-      |> finish_item(native, "completed", & &1)
+      |> finish_item(native, "completed", &Map.merge(&1, fields))
 
     if left do
       usage = %{"usedTokens" => left, "updatedAt" => Entities.now()}
@@ -2972,9 +3029,10 @@ defmodule HalC2.Claude.ThreadRuntime do
           ),
         else: state
 
-    put_in(state.turn[:compacted], true)
+    end_compaction(put_in(state.turn[:compacted], true))
   end
 
+  # The part of a steered turn that the new message cut short; the turn goes on.
   defp claude_message(
          %{"type" => "result", "terminal_reason" => reason},
          %{steered: true} = state
@@ -3054,6 +3112,10 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(_message, state), do: state
+
+  # The compaction Claude was at has ended, compacted or not.
+  defp end_compaction(state),
+    do: update_in(state.turn, &Map.drop(&1, [:compacting, :compaction_cut]))
 
   # A foreground command that outlived its timeout goes on in the background: its result
   # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
@@ -3852,10 +3914,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     if limited? do
       resets = Map.values(limits)
 
+      # Claude's own words name the window and its reset; the generic line about repeated
+      # API errors is for failures that are not a limit (hal-c2/hal-c2#2909).
       %{
         "class" => "usage_limit",
         "message" =>
-          shown || if(reason != "blocking_limit", do: structured) ||
+          shown || limit_text(result, turn) ||
+            if(reason not in ["blocking_limit", "api_error"], do: structured) ||
             api_status_message(api_status) ||
             "Claude usage limit reached. Send the message again once the limit resets.",
         "code" =>
@@ -3910,6 +3975,33 @@ defmodule HalC2.Claude.ThreadRuntime do
       String.to_integer(n) * %{"h" => 3600, "m" => 60, "s" => 1}[unit]
     end)
   end
+
+  # What Claude said about the limit that stopped the turn: its result, or the answer
+  # it could not give. An "API Error: …" result is the wire error (a gateway's JSON
+  # body), not Claude's words, so it is not shown as the limit.
+  defp limit_text(result, turn) do
+    case String.trim(if(is_binary(result["result"]), do: result["result"], else: "")) do
+      "API Error:" <> _ -> turn[:limit_text]
+      "" -> turn[:limit_text]
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(content) when is_list(content) do
+    content
+    |> Enum.flat_map(fn
+      %{"type" => "text", "text" => text} when is_binary(text) -> [text]
+      _ -> []
+    end)
+    |> Enum.join("\n")
+    |> String.trim()
+    |> case do
+      "" -> nil
+      text -> String.slice(text, 0, 500)
+    end
+  end
+
+  defp answer_text(_content), do: nil
 
   defp api_status_message(529), do: "Claude API is overloaded (529). Try again shortly."
   defp api_status_message(429), do: "Claude API rate limit reached. Try again later."

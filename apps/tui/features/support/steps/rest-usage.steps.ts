@@ -180,7 +180,7 @@ step("a connected environment with Codex, Claude and Grok history", (ctx: Settin
   fake.settings.on("server.getUsageSummary", (payload) => {
     const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
     return {
-      contractVersion: 5,
+      contractVersion: 6,
       readAt: iso(NOW_MS),
       ...input,
       buckets: [
@@ -199,6 +199,65 @@ step("a connected environment with Codex, Claude and Grok history", (ctx: Settin
 step("the user opens Usage in the TUI", async (ctx: SettingsWorld) => {
   await openSection(ctx, "usage");
 });
+
+// A usage-source plugin's requests, which Codex's transcripts already count.
+step(
+  "a connected environment whose CLIProxyAPI handed out {int} requests",
+  (ctx: SettingsWorld, requests: number) => {
+    ctx.nowMs = NOW_MS;
+    const fake = ctx.fake ?? useClient(ctx);
+    fake.settings.on("server.getUsageSummary", (payload) => {
+      const input = payload as { sinceDay: string; untilDay: string; timeZone: string };
+      const source = (provider: string, home: string) => ({
+        fingerprint: { hostId: "h", provider, resolvedHomePath: home, volumeId: "" },
+        status: "ok",
+        scannedFiles: 1,
+        skippedFiles: 0,
+        malformedRecords: 0,
+        distinctSessions: 1,
+        message: null,
+      });
+      return {
+        contractVersion: 6,
+        readAt: iso(NOW_MS),
+        ...input,
+        buckets: [
+          bucket("codex", "gpt-5", input.untilDay, [900_000, 300_000, 50_000], 4.2),
+          {
+            ...bucket("cliproxyapi", "gpt-5", input.untilDay, [900_000, 0, 50_000], 3.1),
+            records: requests,
+          },
+        ],
+        sources: [
+          source("codex", "/home/a/.codex"),
+          {
+            ...source("cliproxyapi", "/data/plugins/cliproxyapi"),
+            label: "CLIProxyAPI",
+            countsInTotals: false,
+          },
+        ],
+        pricing: { status: "fresh", source: "litellm", fetchedAt: iso(NOW_MS), knownModels: 3 },
+        scanDurationMs: 12,
+      };
+    });
+  },
+);
+
+step("the user opens Usage", async (ctx: SettingsWorld) => {
+  await openSection(ctx, "usage");
+});
+
+step(
+  "the proxy's {int} requests show beside the totals, not in them",
+  (ctx: SettingsWorld, requests: number) => {
+    const text = pageText(ctx);
+    expect(text).toContain("CLIProxyAPI (not in total)");
+    expect(text).toContain(`${requests} requests`);
+    // Codex first, the proxy after it though it cost less; the total is Codex's alone.
+    expect(text.indexOf("Codex")).toBeLessThan(text.indexOf("CLIProxyAPI"));
+    expect(text).toContain("Total $4.20 estimated");
+  },
+);
 
 step("tokens and estimated cost per provider are shown", async (ctx: SettingsWorld) => {
   // One read, of the last seven days in the user's own time zone.

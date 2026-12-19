@@ -87,16 +87,16 @@ describe("plugin thread marks", () => {
     const before = at.announced();
     await at.publish([entry("code-review", "running", kinds("Review"))]);
     expect(at.parts.listed({ plugin: mark })).toBe(false);
-    expect(at.parts.markOf({ plugin: mark })).toBe("Review");
+    expect(at.parts.markOf({ id: "t1", plugin: mark })).toBe("Review");
     expect(at.announced()).toBe(before + 1);
 
     await at.publish([entry("code-review", "running", kinds("Audit"))]);
-    expect(at.parts.markOf({ plugin: mark })).toBe("Audit");
+    expect(at.parts.markOf({ id: "t1", plugin: mark })).toBe("Audit");
     expect(at.announced()).toBe(before + 2);
 
     await at.publish([entry("code-review", "stopped", kinds("Audit"))]);
     expect(at.parts.listed({ plugin: mark })).toBe(true);
-    expect(at.parts.markOf({ plugin: mark })).toBeNull();
+    expect(at.parts.markOf({ id: "t1", plugin: mark })).toBeNull();
     expect(at.announced()).toBe(before + 3);
   });
 
