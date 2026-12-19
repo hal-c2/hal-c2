@@ -78,7 +78,7 @@ defmodule HalC2.PullRequests.GitLab do
   counts here, so `additions` and `deletions` are 0; this viewer may do nothing with it.
   """
   def detail(project, number) do
-    with {:ok, mr} <- merge_request(project, number) do
+    with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
       detail =
         %{
           "number" => number,
@@ -155,9 +155,9 @@ defmodule HalC2.PullRequests.GitLab do
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
-  defp merge_request(project, number) do
-    path =
-      "projects/#{encode(project.repository)}/merge_requests/#{number}?with_labels_details=true"
+  # `query` is only for `detail/2`, which shows the labels; the checks read stays minimal.
+  defp merge_request(project, number, query \\ "") do
+    path = "projects/#{encode(project.repository)}/merge_requests/#{number}#{query}"
 
     case glab(project, ["api", path]) do
       {:ok, %{"iid" => _} = mr} -> {:ok, mr}
