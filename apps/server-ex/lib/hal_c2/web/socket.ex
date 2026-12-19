@@ -53,7 +53,7 @@ defmodule HalC2.Web.Socket do
   # the version before can ignore keeps the number, so going back in place still reads
   # the state: `unreached` and `services` are such keys, and their absence is what is
   # migrated.
-  @state_version 12
+  @state_version 13
   defguardp outdated(state)
             when not is_map_key(state, :v) or :erlang.map_get(:v, state) != @state_version or
                    not is_map_key(state, :unreached) or not is_map_key(state, :services)
@@ -163,7 +163,8 @@ defmodule HalC2.Web.Socket do
       # What the session may do; the MC's own token may do anything.
       scopes: session_scopes(session),
       subs: %{},
-      # stream id => {the subscription's id, the tag its messages carry}
+      # {the stream's MC, stream id} => {the subscription's id, the tag its messages carry}.
+      # Keyed by MC too: members name their own streams, so `flows` is one per member.
       by_stream: %{},
       # The monitor of each stream subscription's server => {its id, the server}.
       monitors: %{},
@@ -242,8 +243,12 @@ defmodule HalC2.Web.Socket do
   # one's. A follow that gave up may yet be taken: that subscription goes live, and is
   # ended then.
   def handle_info({:hal_c2_stream, {stream_id, tag}, message}, state) do
+    # A tag is `{the stream's MC, a ref}`.
+    {mc, _ref} = tag
+    key = {mc, stream_id}
+
     case {state.by_stream, message, tag} do
-      {%{^stream_id => {id, ^tag}}, _, _} ->
+      {%{^key => {id, ^tag}}, _, _} ->
         stream_message(state, id, message)
 
       {_, _, _} when is_map_key(:erlang.map_get(:following, state), tag) ->
@@ -260,10 +265,11 @@ defmodule HalC2.Web.Socket do
 
   # For a subscription followed before an upgrade in place, which has no tag (members
   # run one version, so no other MC sends one untagged). A later follow's is not it.
+  # The message names no MC, and a socket from then followed each stream id once.
   def handle_info({:hal_c2_stream, stream_id, message}, state) do
-    case state.by_stream do
-      %{^stream_id => {id, nil}} -> stream_message(state, id, message)
-      _ -> {:ok, state}
+    case Enum.find(state.by_stream, fn {{_mc, s}, {_id, tag}} -> s == stream_id and tag == nil end) do
+      {_key, {id, nil}} -> stream_message(state, id, message)
+      nil -> {:ok, state}
     end
   end
 
@@ -912,9 +918,12 @@ defmodule HalC2.Web.Socket do
   # `{:hal_c2_followed, tag, result}` (`followed/3`). Until then the subscription is in
   # `following`, and what its stream sends is held for it there.
   defp subscribe(state, id, {:stream, mc, stream_id} = shape, resume) do
-    pending? = Enum.any?(state.following, fn {_, follow} -> follow.stream_id == stream_id end)
+    pending? =
+      Enum.any?(state.following, fn {_, follow} ->
+        follow.mc == mc and follow.stream_id == stream_id
+      end)
 
-    if Map.has_key?(state.by_stream, stream_id) or pending? do
+    if Map.has_key?(state.by_stream, {mc, stream_id}) or pending? do
       {:push, Protocol.encode(error_frame(id, "already subscribed")), state}
     else
       # Names the MC too, for ending the subscription if this follow gives up.
@@ -1455,7 +1464,8 @@ defmodule HalC2.Web.Socket do
   end
 
   defp go_live(state, follow, tag, server) do
-    %{id: id, stream_id: stream_id} = follow
+    %{id: id, stream_id: stream_id, mc: mc} = follow
+    key = {mc, stream_id}
     ref = Process.monitor(server)
     buffer = %{events: [], bytes: 0, replay: true}
     buffer = if follow.more > 0, do: Map.put(buffer, :pending_more, follow.more), else: buffer
@@ -1465,7 +1475,7 @@ defmodule HalC2.Web.Socket do
     state = %{
       state
       | subs: Map.put(state.subs, id, follow.shape),
-        by_stream: Map.put(state.by_stream, stream_id, {id, tag}),
+        by_stream: Map.put(state.by_stream, key, {id, tag}),
         monitors: Map.put(state.monitors, ref, {id, server}),
         buffers: Map.put(state.buffers, id, buffer)
     }
@@ -1476,7 +1486,7 @@ defmodule HalC2.Web.Socket do
       |> Enum.flat_map_reduce(state, fn message, state ->
         # A resync among them ended the subscription: what follows is not its.
         case state.by_stream do
-          %{^stream_id => {^id, ^tag}} ->
+          %{^key => {^id, ^tag}} ->
             case stream_message(state, id, message) do
               {:ok, state} -> {[], state}
               {:push, frames, state} -> {List.wrap(frames), state}
@@ -1664,7 +1674,24 @@ defmodule HalC2.Web.Socket do
   # Version 12 with `services`: the services watched before are not monitored, so a
   # restart of one goes unheard, as it did.
   defp migrate(%{v: 12} = state) when not is_map_key(state, :services),
-    do: Map.put(state, :services, %{})
+    do: state |> Map.put(:services, %{}) |> migrate()
+
+  # Version 13: a stream subscription is keyed by its MC too, so one socket follows a
+  # stream id on several members (each member's `flows`). Its MC is the one `subs` names.
+  defp migrate(%{v: 12} = state) do
+    by_stream =
+      Map.new(state.by_stream, fn {stream_id, {id, _tag} = entry} ->
+        mc =
+          case state.subs do
+            %{^id => {:stream, mc, _}} -> mc
+            _ -> node()
+          end
+
+        {{mc, stream_id}, entry}
+      end)
+
+    %{state | by_stream: by_stream, v: 13}
+  end
 
   # Version 12: a socket with a session rechecks it on a timer, started here for one
   # opened before, which no recheck reaches otherwise.
@@ -2044,10 +2071,10 @@ defmodule HalC2.Web.Socket do
   # before stream servers were monitored — the legacy `:erpc.cast` route the
   # caller names. A page and an unsubscribe for the same subscription must
   # take this same route (see `more/3`), so the lookup lives in one place.
-  defp stream_route(state, id, stream_id) do
+  defp stream_route(state, id, mc, stream_id) do
     case Enum.find(state.monitors, fn {_ref, {sub, _server}} -> sub == id end) do
       {ref, {_, server}} ->
-        {_id, tag} = state.by_stream[stream_id]
+        {_id, tag} = state.by_stream[{mc, stream_id}]
         {:server, ref, server, tag}
 
       nil ->
@@ -2095,7 +2122,7 @@ defmodule HalC2.Web.Socket do
   defp send_more(state, id, items) do
     %{^id => {:stream, mc, stream_id}} = state.subs
 
-    case stream_route(state, id, stream_id) do
+    case stream_route(state, id, mc, stream_id) do
       {:server, _ref, server, tag} ->
         message = if tag, do: {:more, self(), items, tag}, else: {:more, self(), items}
         GenServer.cast(server, message)
@@ -2189,7 +2216,7 @@ defmodule HalC2.Web.Socket do
 
       {{:stream, mc, stream_id}, _subs} ->
         # By its tag, so it ends no subscription that follows, whenever it arrives.
-        case stream_route(state, id, stream_id) do
+        case stream_route(state, id, mc, stream_id) do
           {:server, ref, server, tag} ->
             Process.demonitor(ref, [:flush])
 
@@ -2527,17 +2554,17 @@ defmodule HalC2.Web.Socket do
       {{:space_presence, _mc, _space, _page, _device} = shape, subs} ->
         unwatch(%{state | subs: subs}, id, shape)
 
-      {{:stream, _mc, stream_id}, subs} ->
-        forget_stream(state, id, stream_id, subs)
+      {{:stream, mc, stream_id}, subs} ->
+        forget_stream(state, id, {mc, stream_id}, subs)
     end
   end
 
   # Drops a stream subscription here, telling its stream nothing.
-  defp forget_stream(state, id, stream_id, subs) do
+  defp forget_stream(state, id, key, subs) do
     %{
       state
       | subs: subs,
-        by_stream: Map.delete(state.by_stream, stream_id),
+        by_stream: Map.delete(state.by_stream, key),
         buffers: Map.delete(state.buffers, id)
     }
   end
