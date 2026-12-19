@@ -9,6 +9,7 @@ defmodule HalC2.Vcs do
   """
 
   alias HalC2.Git
+  alias HalC2.Vcs.CheckoutLock
 
   # A big repository's checkout or removal takes minutes.
   @worktree_timeout 300_000
@@ -673,7 +674,8 @@ defmodule HalC2.Vcs do
   one when there is none.
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
-    with :ok <- check_ref(cwd, ref, "vcs.switchRef"), do: do_switch_ref(cwd, ref)
+    with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
+         do: CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
   end
 
   defp do_switch_ref(cwd, ref) do
@@ -754,7 +756,9 @@ defmodule HalC2.Vcs do
   end
 
   @doc "`vcs.pull`: a fast-forward pull of the current branch from its upstream."
-  def pull(%{"cwd" => cwd}) do
+  def pull(%{"cwd" => cwd}), do: CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end)
+
+  defp do_pull(cwd) do
     status = remote_status(cwd)
     branch = Git.current_branch(cwd)
 

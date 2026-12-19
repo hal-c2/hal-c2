@@ -68,9 +68,15 @@ if log:
                             "entrypoint": os.environ.get("CLAUDE_CODE_ENTRYPOINT"),
                             "claudecode": os.environ.get("CLAUDECODE")}) + "\n")
 
+# $FAKE_TEXT_HOLD names a fifo the first call reads (and removes) before it answers, so
+# a test holds the caller there until it writes to it; later calls neither hold nor
+# write to $FAKE_TEXT_STARTED.
+hold = os.environ.get("FAKE_TEXT_HOLD")
+held = bool(hold) and os.path.exists(hold)
+
 # $FAKE_TEXT_STARTED names a fifo the call writes to once logged: a receipt for a test
 # that stops the caller while this call runs.
-if os.environ.get("FAKE_TEXT_STARTED"):
+if os.environ.get("FAKE_TEXT_STARTED") and (held or not hold):
     # Non-blocking, retried briefly: a test that attached no reader fails on its own
     # assertion instead of hanging this process in open().
     for _ in range(50):
@@ -83,6 +89,11 @@ if os.environ.get("FAKE_TEXT_STARTED"):
             if e.errno != errno.ENXIO:
                 break
             time.sleep(0.1)
+
+if held:
+    with open(hold) as f:
+        f.read()
+    os.unlink(hold)
 
 if codex:
     schema = json.load(open(args[args.index("--output-schema") + 1]))

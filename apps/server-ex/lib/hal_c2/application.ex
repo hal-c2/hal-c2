@@ -189,6 +189,8 @@ defmodule HalC2.Application do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
       # Background fetches for branch status, shared per repository.
       HalC2.Vcs.Fetches,
+      # One git action or branch change at a time per checkout.
+      HalC2.Vcs.CheckoutLock,
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},
       HalC2.Codex.Installation,
       Supervisor.child_spec({Task, &HalC2.Codex.Provider.boot/0}, id: :codex_models),
