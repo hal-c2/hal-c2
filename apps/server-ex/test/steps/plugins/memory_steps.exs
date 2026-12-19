@@ -629,6 +629,27 @@ defmodule HalC2.Steps.Plugins.Memory do
     Map.put(context, :flow_run_id, run["id"])
   end
 
+  # The shipped flow's Extract memories, run as a flow's run runs it, on a turn that
+  # ended before: a thread deleted meanwhile is deterministic here, where the live
+  # flow would race the deletion.
+  step "Extract memories reads the turn in {string}", %{args: [title]} = context do
+    thread_id = World.thread_id(context, title)
+
+    inputs = %{
+      "event" => %{"runId" => context.runs[title], "threadId" => thread_id},
+      "thread" => %{"threadId" => thread_id}
+    }
+
+    ctx = %{flow_id: @flow_id, run_id: "run-extract", node_id: "extract", owner: nil}
+    Map.put(context, :extracted, Flows.NodeTypes.run("memory.extract", inputs, %{}, ctx))
+  end
+
+  step "it skips the turn, saying {string} was deleted", %{args: [title]} = context do
+    reason = "#{World.thread_id(context, title)} was deleted."
+    assert {:ok, %{"skipped" => %{"reason" => ^reason}}} = context.extracted
+    context
+  end
+
   step "the turn-to-memory flow run completes with the proposal skipped", context do
     run = await_completed_run(context[:flow_run_id])
     assert run["status"] == "completed"

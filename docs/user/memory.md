@@ -24,13 +24,15 @@ HAL-C2 to watch finished turns and suggest memories automatically:
 1. **When a turn ends** (`trigger.turn`) listens for completed turns (ignoring
    threads started by flows themselves). It is set not to pass on the turn's
    text, so the flow's run history keeps none of it.
-2. **Extract memories** (`memory.extract`) looks for explicit markers
+2. **Extract memories** (`memory.extract`) reads the turn's answer and looks
+   for explicit markers
    (`Remember:`, `Memory:`, `Decision:`, `Convention:`, `Fact:`) or matching
    markdown sections (`## Remember`, `## Decisions`, `## Conventions`,
    `## Facts`), redacts secrets, and skips turns that have no candidates,
    came from a thread that took in outside content, or, with its `project`
    scope, came from a thread in no project. It also skips a turn when the
-   thread has started another conversation since.
+   thread has started another conversation since, or was deleted or moved to
+   another machine.
 3. **Approve memories** (`proposal`) pauses and shows you the extracted
    summary before anything is stored. What you see is what gets saved: when
    the summary is too long to show, the facts left out are not saved either.

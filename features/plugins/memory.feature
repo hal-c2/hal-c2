@@ -8,7 +8,7 @@
 #   apps/server-ex/lib/hal_c2/flows/nodes/triggers.ex (trigger.turn's includeText)
 #   apps/server-ex/lib/hal_c2/flows/run.ex (ctx.approved?: a person approved the proposal)
 #   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
-#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, projects/1 for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, turn_answer/3, projects/1 for plugins)
 #   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
 #   docs/user/memory.md
 #
@@ -445,6 +445,15 @@ Feature: Memory
       And a Codex thread "Chat" that belongs to no project
       When the turn in "Chat" finishes with "Remember: auth-service (service): Issues JWTs"
       Then the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory
+
+    @mc
+    Scenario: A turn whose thread is deleted before Extract memories reads it is skipped
+      Given flows start for the memory plugin
+      And a Codex thread "Auth" in "api"
+      And the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      And "Auth" is deleted
+      When Extract memories reads the turn in "Auth"
+      Then it skips the turn, saying "Auth" was deleted
 
     @mc
     Scenario: Secrets in extracted memories are redacted in both the proposal and saved memory

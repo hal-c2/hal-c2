@@ -109,6 +109,10 @@ defmodule HalC2Plugins.Memory.Nodes.Extract do
           {:ok, _} ->
             skip("turn has no text")
 
+          # The thread was deleted or moved to another MC after its turn ended.
+          {:error, {why, message}} when why in [:gone, :away] ->
+            skip(message)
+
           {:error, message} ->
             {:error, message}
         end

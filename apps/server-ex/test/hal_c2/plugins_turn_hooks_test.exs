@@ -1,3 +1,7 @@
+# `memory.extract` reads a turn's answer through `Host.turn_answer/3`.
+for file <- ~w(guard graph memory nodes),
+    do: Code.require_file("../../../../plugins/memory/mc/#{file}.ex", __DIR__)
+
 defmodule HalC2.PluginsTurnHooksTest do
   # The plugin hooks on turns (features/plugins/turn-hooks.feature): an extension that
   # hears turns (`observe/2`), one that shapes a new conversation (`shape_run/2`), and
@@ -957,6 +961,53 @@ defmodule HalC2.PluginsTurnHooksTest do
     # A deleted thread runs no more turns: it is gone, not unreadable.
     {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
     assert {:error, {:gone, _}} = Host.history("reader", thread_id)
+  end
+
+  test "a plugin reads a turn's answer, until its thread moves away or is deleted",
+       %{thread_id: thread_id} do
+    grant(%{"reader" => ["turns:observe"]})
+
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    [run] = await_statuses(thread_id, ["completed"])
+
+    assert {:ok, answer} = Host.turn_answer("reader", thread_id, run["id"])
+    assert answer != ""
+    assert {:ok, ""} = Host.turn_answer("reader", thread_id, "run:missing")
+    assert {:error, {:gone, _}} = Host.turn_answer("reader", "thread-none", run["id"])
+
+    moved = %{"mc" => "elsewhere@host", "label" => "Elsewhere", "at" => "2026-11-09T00:00:00Z"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(thread_id, :thread, [
+        {"thread", thread_id, %{"s" => %{"movedTo" => moved}}}
+      ])
+
+    assert {:error, {:away, _}} = Host.turn_answer("reader", thread_id, run["id"])
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
+    assert {:error, {:gone, _}} = Host.turn_answer("reader", thread_id, run["id"])
+  end
+
+  # Regression (review of #3023): a thread deleted or moved between its turn and
+  # `memory.extract` failed the run with "The node answered {:error, {:gone, ...}}".
+  test "memory.extract skips a turn whose thread is gone before it reads the answer",
+       %{thread_id: thread_id} do
+    grant(%{"memory" => ["turns:observe"]})
+    alias HalC2Plugins.Memory.Nodes.Extract
+
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    [run] = await_statuses(thread_id, ["completed"])
+    turn = %{"event" => %{"runId" => run["id"]}, "thread" => %{"threadId" => thread_id}}
+
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
+
+    assert {:ok, %{"skipped" => %{"reason" => reason}}} = Extract.run(turn, %{}, %{})
+    assert reason == "#{thread_id} was deleted."
+
+    gone = put_in(turn, ["thread", "threadId"], "thread-none")
+
+    assert {:ok, %{"skipped" => %{"reason" => "There is no thread thread-none."}}} =
+             Extract.run(gone, %{}, %{})
   end
 
   test "a plugin reads an older turn's calls after they went cold" do
