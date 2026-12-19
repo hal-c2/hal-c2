@@ -1654,7 +1654,7 @@ Feature: Delegating tasks to subagents
     When the child finishes, or its question is answered or closed, before the parent's turn ends
     Then the parent is not woken about that question
   # Upstream #26776: following up on a finished remote delegated task with hal_c2_thread_send did not wake the parent when it finished.
-  # Waits on remote delegation: the MC tracks a follow-up only while the child lives on the
+  # Waits on remote delegation (#3159): the MC tracks a follow-up only while the child lives on the
   # parent's MC; a send to a child that moved away runs there, where the parent is unknown.
   @backlog @mc
   Scenario: A follow-up to a finished remote delegated task wakes the parent when it completes
@@ -1671,7 +1671,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #34790: delegating to another machine with a driver name (such as "claude") failed to
   # find a matching provider instance on the target machine.
-  # Waits on remote delegation: delegate_task cannot name another MC of the cluster yet.
+  # Waits on remote delegation (#3159): delegate_task cannot name another MC of the cluster yet.
   @backlog @mc
   Scenario: Delegating to another machine by driver name resolves a matching provider instance there
     Given another MC in the cluster runs an enabled Claude instance
@@ -1725,7 +1725,7 @@ Feature: Delegating tasks to subagents
     And the parent receives only the final answer
 
   # Upstream #32331: a failure tracking a remote delegate settles its task.
-  # Waits on remote delegation: a task's child always lives on its parent's MC, so there is
+  # Waits on remote delegation (#3159): a task's child always lives on its parent's MC, so there is
   # no remote task to track yet.
   @backlog @mc @priority-high
   Scenario: A failure tracking a remote delegate settles its task
