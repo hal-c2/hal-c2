@@ -2,6 +2,7 @@
 #   vision.md and spec.md of the flows campaign (2026-12-01): "everything is nodes"
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
 #   packages/contracts/src/rpc.ts (flow.nodeTypes, flow.create, flow.rename, flow.delete, flow.setEnabled,
+#     flow.setKeepTriggerValues,
 #     flow.node.add, flow.node.update, flow.node.move, flow.node.remove, flow.edge.connect,
 #     flow.edge.disconnect, flow.runNow, flow.run.cancel, flow.run.decide, flow.run.value)
 #   packages/contracts/src/keybindings.ts (flows.open)
@@ -72,6 +73,13 @@ Feature: Editing flows as nodes
         | state |
         | off   |
         | on    |
+
+    @desktop @mobile
+    Scenario: The user stops a flow keeping its trigger's values
+      Given the environment has flows "Triage"
+      When the user opens the Flows page
+      And the user stops the flow "Triage" keeping its trigger's values
+      Then the MC is asked to stop "Triage" keeping its trigger's values
 
     @desktop @mobile
     Scenario: A flow the MC holds says why
@@ -342,3 +350,10 @@ Feature: Editing flows as nodes
       And the MC has not been asked for the full value
       When the user asks for the full value of the "Template" node's "text" output
       Then the MC is asked for that value once
+
+    @desktop @mobile
+    Scenario: A value the run did not keep is shown as not kept
+      Given the latest run of "Triage" did not keep the "Template" node's "text" output
+      And the user has the flow "Triage" open
+      When the user selects the "Template" node
+      Then the inspector shows the "text" output as not kept

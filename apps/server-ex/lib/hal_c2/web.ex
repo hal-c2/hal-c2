@@ -236,18 +236,17 @@ defmodule HalC2.Web do
 
   @doc """
   The `{host, port}` this home's running MC binds, as its runtime record names them
-  (an MC started with `--host` or `--port`), else the configured ones. The host is nil
-  for the default, loopback.
+  (an MC started with `--host` or `--port`) while that MC runs, else the configured ones.
+  The host is nil for the default, loopback.
   """
-  # sobelow_skip ["Traversal.FileModule"]
-  # Reads only this home's runtime record.
   def running_listener do
-    with {:ok, json} <- File.read(HalC2.RuntimeRecord.path()),
-         {:ok, %{"port" => port} = record} when is_integer(port) <- JSON.decode(json) do
-      {record["host"], port}
-    else
+    # A record left by an MC that was killed names a dead process: it says nothing.
+    case HalC2.RuntimeRecord.live(HalC2.RuntimeRecord.path()) do
+      %{"port" => port} = record when is_integer(port) -> {record["host"], port}
       _ -> {Application.get_env(:hal_c2, :host), port()}
     end
+  rescue
+    HalC2.RuntimeRecord.Unreadable -> {Application.get_env(:hal_c2, :host), port()}
   end
 
   @doc """

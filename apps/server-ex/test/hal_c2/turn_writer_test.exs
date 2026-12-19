@@ -149,6 +149,49 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       end
     end
 
+    # Upstream #32177: a Codex search the turn ended without its outcome.
+    test "an unconfirmed item left open is cancelled by a completed turn, else ends with it" do
+      state = %{
+        state("paragraph")
+        | items: %{
+            "w" => %{id: "i4", node: "n4", message: nil, kind: :web},
+            "t" => %{id: "i5", node: "n5", message: nil, kind: :tool}
+          }
+      }
+
+      for {status, web, tool} <- [
+            {"completed", "cancelled", "completed"},
+            {"failed", "failed", "failed"},
+            {"interrupted", "interrupted", "interrupted"}
+          ] do
+        {:ok, _} =
+          HalC2.Streams.commit("t1", :thread, [
+            {"turn-item", "i4", %{"s" => %{"id" => "i4", "status" => "running"}}},
+            {"node", "n4", %{"s" => %{"id" => "n4", "status" => "running"}}},
+            {"turn-item", "i5", %{"s" => %{"id" => "i5", "status" => "running"}}},
+            {"node", "n5", %{"s" => %{"id" => "n5", "status" => "running"}}}
+          ])
+
+        _ = TurnWriter.close_open_items(state, status, [:web])
+        assert text("i4")["status"] == web
+        assert node_of("n4")["status"] == web
+        assert text("i5")["status"] == tool
+      end
+
+      # Without the kind listed, a completed turn completes the item, as before.
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"turn-item", "i4", %{"s" => %{"status" => "running"}}}
+        ])
+
+      _ = TurnWriter.close_open_items(state, "completed")
+      assert text("i4")["status"] == "completed"
+    end
+
+    defp node_of(id) do
+      StreamState.get(HalC2.Streams.Server.state(HalC2.Streams.ensure("t1")), "node")[id]
+    end
+
     test "turn mode writes assistant text only at a boundary" do
       state =
         state("turn") |> TurnWriter.buffer("a", "text", "One\n\nTwo") |> TurnWriter.flush(:timer)

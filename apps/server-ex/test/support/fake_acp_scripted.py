@@ -47,7 +47,11 @@
 # Turn steps: {"text": s}, {"thought": s}, {"update": sessionUpdate[, "sessionId": child's
 # session, else the prompt's]}, {"request": {method,
 # params}} (waits for the answer), {"permission": toolCall} (session/request_permission
-# with allow_once/allow_always/reject_once), {"waitCancel": true[, "after": [sessionUpdate]]}
+# with allow_once/allow_always/reject_once; with "rule": name, OpenCode's own rule of that
+# name in the `permission` of its `OPENCODE_CONFIG_CONTENT` decides first, asking only when
+# it is "ask", the default; with "child": true it is a subagent's ask, which OpenCode 1's ACP
+# never forwards, so the subagent waits forever, and OpenCode 2 sends on the prompt's
+# session, naming the child in the call's `_meta`), {"waitCancel": true[, "after": [sessionUpdate]]}
 # (the updates are sent once the cancel came, before the prompt ends), {"exit": code},
 # {"error": {code, message}} (ends the prompt with it), {"stop": reason},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
@@ -175,6 +179,21 @@ def wait_file(name):
         time.sleep(0.005)
 
 
+def opencode_rule(name):
+    """What OpenCode's own rule `name` says, from the config it was started with: a
+    rule's value (or the "*" rule's), a pattern map's "*", or a global value; "ask" when
+    none is set."""
+    try:
+        permission = json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT") or "{}").get("permission")
+    except (ValueError, AttributeError):
+        permission = None
+    rule = permission.get(name, permission.get("*")) if isinstance(permission, dict) \
+        else permission
+    if isinstance(rule, dict):
+        rule = rule.get("*")
+    return rule if isinstance(rule, str) else "ask"
+
+
 def default_options():
     return [{"id": "model", "name": "Model", "type": "select", "currentValue": "fake/one",
              "options": [{"value": "fake/one", "name": "Fake/One"}]}]
@@ -225,6 +244,14 @@ def run_turn(mid, sid, text):
             params = dict(step["request"].get("params") or {})
             params.setdefault("sessionId", sid)
             request(step["request"]["method"], params)
+        elif "permission" in step and step.get("rule") and \
+                opencode_rule(step["rule"]) in ("allow", "deny"):
+            log({"ruled": {step["rule"]: opencode_rule(step["rule"])}})
+        elif "permission" in step and step.get("child") and \
+                str(cfg.get("version", "1.0.0")).startswith("1."):
+            log({"unrouted": step["permission"]})
+            while True:
+                read()
         elif "permission" in step:
             call = dict(step["permission"])
             request("session/request_permission", {

@@ -237,32 +237,92 @@ defmodule HalC2.ThreadCommand do
   @doc """
   Signs an outside agent in for `folder`'s project at `access`, in the MC: the credential
   as `%{"url", "authorization", "projectId"}`, or why not. The project is the one whose
-  folder is `folder` or holds it, the deepest when several do.
+  folder is `folder` or holds it, the deepest when several do; from a git worktree outside
+  its project's folder, the project of the repository's main checkout. When the worktree
+  and the checkout it belongs to are both projects, it is refused naming them.
   """
   @spec outside(map) :: {:ok, map} | {:error, String.t()}
   def outside(%{"folder" => folder, "access" => access}) when is_binary(folder) do
     folder = Path.expand(folder)
 
-    project =
-      HalC2.Projects.stored()
-      |> Enum.filter(fn project ->
-        root = Path.expand(project["workspaceRoot"] || "/nonexistent")
-        folder == root or String.starts_with?(folder, root <> "/")
-      end)
-      |> Enum.max_by(&String.length(&1["workspaceRoot"]), fn -> nil end)
+    if access not in HalC2.Mcp.access_ceilings() do
+      {:error, "The access is one of #{Enum.join(HalC2.Mcp.access_ceilings(), ", ")}."}
+    else
+      case candidates(folder) do
+        [] ->
+          {:error, "No project of this MC holds #{folder}."}
 
-    cond do
-      access not in HalC2.Mcp.access_ceilings() ->
-        {:error, "The access is one of #{Enum.join(HalC2.Mcp.access_ceilings(), ", ")}."}
+        [project] ->
+          %{url: url, authorization: authorization} = HalC2.Mcp.outside(project["id"], access)
+          {:ok, %{"url" => url, "authorization" => authorization, "projectId" => project["id"]}}
 
-      project == nil ->
-        {:error, "No project of this MC holds #{folder}."}
+        several ->
+          names = Enum.map_join(several, ", ", &"#{&1["title"]} (#{&1["workspaceRoot"]})")
 
-      true ->
-        %{url: url, authorization: authorization} = HalC2.Mcp.outside(project["id"], access)
-        {:ok, %{"url" => url, "authorization" => authorization, "projectId" => project["id"]}}
+          {:error,
+           "#{folder} belongs to several projects: #{names}. " <>
+             "Run the command from the folder of the one you mean."}
+      end
     end
   end
 
   def outside(_request), do: {:error, "A sign-in names the folder and the access."}
+
+  # The projects `folder` can mean: the deepest holding it, and, when it is a git worktree
+  # kept outside its project's folder, the deepest holding the repository's main checkout.
+  # One when they agree or only one exists; two when the worktree is a project of its own
+  # beside the one it belongs to.
+  defp candidates(folder) do
+    stored = HalC2.Projects.stored()
+
+    [folder, main_checkout(folder)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&physical/1)
+    |> Enum.map(&deepest_holding(stored, &1))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq_by(& &1["id"])
+  end
+
+  defp deepest_holding(projects, folder) do
+    projects
+    |> Enum.filter(fn project ->
+      root = physical(project["workspaceRoot"] || "/nonexistent")
+      folder == root or String.starts_with?(folder, root <> "/")
+    end)
+    |> Enum.max_by(&String.length(&1["workspaceRoot"]), fn -> nil end)
+  end
+
+  # `path` with its symlinks resolved, as git names the folders it reports; a folder named
+  # through a link (`~/tmp` on another drive, say) is the project's all the same.
+  # A symlink loop stops after as many links as the kernel follows (ELOOP) and keeps
+  # the path as named from there.
+  defp physical(path, hops \\ 40) do
+    path
+    |> Path.expand()
+    |> Path.split()
+    |> Enum.reduce("/", &resolve(Path.join(&2, &1), hops))
+  end
+
+  defp resolve(path, 0), do: path
+
+  defp resolve(path, hops) do
+    case File.read_link(path) do
+      {:ok, target} -> physical(Path.expand(target, Path.dirname(path)), hops - 1)
+      _ -> path
+    end
+  end
+
+  # The folder of the checkout that owns the repository `folder` is in, whether `folder`
+  # is that checkout or one of its linked worktrees; nil outside git.
+  defp main_checkout(folder) do
+    with true <- File.dir?(folder),
+         {:ok, common} <-
+           HalC2.Git.ok(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+         common = String.trim(common),
+         true <- Path.basename(common) == ".git" do
+      Path.dirname(common)
+    else
+      _ -> nil
+    end
+  end
 end

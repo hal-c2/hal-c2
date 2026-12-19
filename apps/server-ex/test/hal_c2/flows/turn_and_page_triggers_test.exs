@@ -2,7 +2,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, Orchestration, ScheduledTasks, Space, StreamState, Streams}
-  alias HalC2.Flows.{Live, NodeTypes, Nodes}
+  alias HalC2.Flows.{Live, NodeTypes, Nodes, Run, State}
   alias HalC2.Orchestration.TurnWriter
   alias HalC2.Space.Schedule, as: SpaceSchedule
 
@@ -334,6 +334,44 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       assert {:ok, %{"text" => "secret", "event" => ^event}} =
                Nodes.Turn.run(%{}, %{}, %{trigger: event})
+    end
+
+    # A flow that does not keep its trigger's values keeps no turn answer while its
+    # proposal waits, and a run taken up after a restart reads it again from the thread.
+    test "a run that kept none of its turn's text reads it again from the thread on resume" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      t = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+      p = add_node(flow_id, "proposal", %{"text" => "Save the answer?"}, 300)
+      w = add_node(flow_id, "state.write", %{"key" => "text"}, 600)
+      wire(flow_id, t, "text", p, "value")
+      wire(flow_id, p, "approved", w, "value")
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      seed_active_turn("thread-1", "run-1",
+        project_id: "proj-a",
+        assistant_text: "Launch is May."
+      )
+
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+
+      wait_for(fn ->
+        match?([run] when is_map(run), runs(flow_id)) and Run.proposal_waits?(hd(runs(flow_id)))
+      end)
+
+      [%{"id" => run_id}] = runs(flow_id)
+
+      stored = JSON.encode!([State.outputs(flow_id, run_id), State.checkpoint(flow_id, run_id)])
+      refute stored =~ "Launch is May."
+
+      :ok = stop_supervised(Flows.Supervisor)
+      assert {:ok, _} = Run.decide(flow_id, run_id, p, "approved")
+      start_supervised!(Flows.Supervisor)
+
+      [run] = wait_runs(flow_id, 1)
+      assert run["id"] == run_id
+      assert state_value(flow_id, "text") == "Launch is May."
+      refute JSON.encode!(State.outputs(flow_id, run_id)) =~ "Launch is May."
     end
 
     test "filters by statuses and deduplicates by runId" do

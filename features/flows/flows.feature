@@ -1,7 +1,8 @@
 # Sources:
 #   packages/contracts/src/flow.ts (flow, flowNode, flowEdge, flowRun, FlowNodeTypeSpec)
 #   packages/contracts/src/rpc.ts (flow.nodeTypes, flow.create, flow.rename, flow.delete,
-#     flow.setEnabled, flow.node.add, flow.node.update, flow.node.move, flow.node.remove,
+#     flow.setEnabled, flow.setKeepTriggerValues, flow.node.add, flow.node.update,
+#     flow.node.move, flow.node.remove,
 #     flow.edge.connect, flow.edge.disconnect, flow.runNow, flow.run.cancel, flow.run.value,
 #     flow.mermaid)
 #   apps/server-ex/lib/hal_c2/flows.ex, apps/server-ex/lib/hal_c2/flows/*.ex
@@ -383,6 +384,16 @@ Feature: Flows the user builds from nodes
       And "After turn" is turned on
       When a turn in "Demo" ends completed with "All tests pass."
       Then "After turn" has run once with the text "All tests pass."
+
+    Scenario: A flow that does not keep its trigger's values hands them on but stores none
+      Given a project "Demo"
+      And the flow "After turn" with a turn trigger in "Demo" and a state writer
+      And "After turn" does not keep its trigger's values
+      And "After turn" is turned on
+      When a turn in "Demo" ends completed with "Our launch date is secret."
+      Then "After turn" has run once with the text "Our launch date is secret."
+      And that run of "After turn" stored nothing of "Our launch date is secret."
+      And the turn trigger's text in that run of "After turn" shows as not kept
 
     Scenario: A turn trigger skips turns started by flows by default
       Given a project "Demo"
