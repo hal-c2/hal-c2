@@ -37,6 +37,66 @@ defmodule HalC2.ClaudeWakeNewConversationTest do
     assert provider_thread["nativeSinceRunOrdinal"] == user_run["ordinal"]
   end
 
+  # A subagent a wake launched in the background stops with the session the new
+  # conversation's release stops. Regression (#2740): the wake's run replayed its launch
+  # once that session was gone, and the subagent ran for good.
+  test "a subagent a released wake launched ends with its session", %{context: context} do
+    gateway_wake(context, 2)
+    World.await_runs(context, @thread, ~w(completed completed failed))
+
+    # Claude launches a subagent in a wake and ends it while the runtime is held, and
+    # the user's message, which starts a new conversation, is sent before it is let go.
+    pid = runtime(context)
+    :ok = :sys.suspend(pid)
+
+    says(pid, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-agent",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "agent-1",
+            "name" => "Agent",
+            "input" => %{
+              "description" => "Check",
+              "prompt" => "Check",
+              "run_in_background" => true
+            }
+          }
+        ]
+      }
+    })
+
+    says(pid, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-agent-1",
+      "tool_use_id" => "agent-1",
+      "description" => "Check",
+      "task_type" => "local_agent",
+      "is_backgrounded" => true
+    })
+
+    says(pid, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    send_task = Task.async(fn -> World.post_message(context, @thread, "hello") end)
+
+    World.await_value(context, @thread, fn _ -> length(World.runs(context, @thread)) == 4 end)
+    :ok = :sys.resume(pid)
+    Task.await(send_task)
+
+    World.await_runs(context, @thread, ~w(completed completed failed completed completed))
+    [provider_thread] = World.entities(context, @thread, "provider-thread")
+    assert provider_thread["nativeSinceRunOrdinal"] == 4
+
+    assert World.await_value(context, @thread, fn _ ->
+             match?(
+               [%{"status" => "interrupted"}],
+               World.entities(context, @thread, "subagent")
+             )
+           end)
+  end
+
   # Claude ends a wake on a gateway's limit while the runtime is held, and the user's
   # message ("wait", which the fake holds open) goes on the stream first: the wake's
   # run queues behind the user's turn, and replays the limit once that turn ends.
