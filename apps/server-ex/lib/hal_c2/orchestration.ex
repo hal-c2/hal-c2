@@ -4291,21 +4291,48 @@ defmodule HalC2.Orchestration do
   defp dispatch_message(thread_id, command) do
     decide = fn state ->
       {changes, result} = decide_dispatch(state, thread_id, command)
-      {changes, {result, Selection.moved(state, thread_id, changes)}}
+      titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
+      changes = Enum.reject(changes ++ [titling], &is_nil/1)
+      {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}
     end
 
     case HalC2.Streams.transact(thread_id, :thread, decide) do
-      {{:ok, :sent} = decided, _moved} ->
+      {{:ok, :sent} = decided, _moved, _titling} ->
         {:sent, dispatched(thread_id, command, decided)}
 
-      {{:ok, _} = decided, moved} ->
+      {{:ok, _} = decided, moved, titling} ->
+        if titling, do: regenerate_title(thread_id)
+
         case dispatched(thread_id, command, decided) do
           {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
           other -> other
         end
 
-      {{:error, _} = error, _moved} ->
+      {{:error, _} = error, _moved, _titling} ->
         error
+    end
+  end
+
+  # A thread an agent named before its first message (an MCP launch that tracks an
+  # issue, say) keeps that name when the user's first message arrives, and has it
+  # refined from the message in the background with the name as the previous title
+  # (Upstream #35117). The mark this returns is that title in flight. A launch's own
+  # first message is titled by the launch (`generateTitle`), the MC's own messages
+  # title nothing, and a fork has its source's messages, so it never takes this path.
+  defp first_title(state, %{"threadId" => thread_id} = command) do
+    thread = StreamState.get(state, "thread")[thread_id]
+
+    if thread["createdBy"] == "agent" and
+         String.trim(thread["title"] || "") not in ["", "New thread"] and
+         thread["titleRegeneration"] == nil and command["notification"] == nil and
+         not String.ends_with?(command["commandId"] || "", ":initial-message") and
+         not Enum.any?(StreamState.all(state, "message"), &(&1["role"] == "user")) do
+      mark = %{
+        "requestId" => command["commandId"] || command["messageId"],
+        "startedAt" => Entities.now()
+      }
+
+      upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", mark))
     end
   end
 
