@@ -140,6 +140,23 @@ defmodule HalC2.ClaudeWakePropTest do
   # Claude wakes only once it has a process, which a user turn starts.
   def command(%{live: false, n: n}), do: {:call, __MODULE__, :user_turn, [n]}
 
+  # After a full window the next user turn starts a new conversation: a take-over
+  # then mostly has the wake launch a subagent (#2736), without starving the rest.
+  def command(%{full: true, n: n}) do
+    frequency([
+      {2, {:call, __MODULE__, :user_turn, [n]}},
+      {2, {:call, __MODULE__, :wake, [oneof([:at_once, :after_its_run_started])]}},
+      {8,
+       {:call, __MODULE__, :take_over,
+        [n, frequency([{6, :ended_with_subagent}, {1, :steer}, {1, :fold}, {1, :ended}])]}},
+      {1,
+       {:call, __MODULE__, :awaited_command,
+        [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
+      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1, {:call, __MODULE__, :fill_window, []}}
+    ])
+  end
+
   def command(%{n: n}) do
     frequency([
       {2, {:call, __MODULE__, :user_turn, [n]}},
@@ -150,7 +167,7 @@ defmodule HalC2.ClaudeWakePropTest do
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
       {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
-      {2, {:call, __MODULE__, :fill_window, []}}
+      {4, {:call, __MODULE__, :fill_window, []}}
     ])
   end
 
