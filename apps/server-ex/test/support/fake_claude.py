@@ -969,6 +969,11 @@ for line in sys.stdin:
         send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"enter-plan-{turn}", "content": "Entered plan mode."}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "planning", "session_id": session})
         continue
+    # "what model are you?" says the model the session runs now: launched on, or taken live.
+    if "what model are you?" in text:
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}w", "role": "assistant", "content": [{"type": "text", "text": f"I am {running}"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": f"I am {running}", "session_id": session})
+        continue
     if "which mode" in text:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}m", "role": "assistant", "content": [{"type": "text", "text": f"mode {mode}"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": f"mode {mode}", "session_id": session})

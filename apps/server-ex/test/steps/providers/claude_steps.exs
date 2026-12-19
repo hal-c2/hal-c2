@@ -1094,22 +1094,25 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # The fake answers "what model are you?" with the model its session runs now.
   step "the user sends the next message on {string}", %{args: [model]} = context do
     selection = %{"instanceId" => "claudeAgent", "model" => model}
-    context = World.send_turn(context, @thread, "and now?", %{"modelSelection" => selection})
+
+    context =
+      World.send_turn(context, @thread, "what model are you?", %{"modelSelection" => selection})
+
     World.await_runs(context, @thread, ["completed", "completed"])
     context
   end
 
   step "Claude answers it on {string}", %{args: [model]} = context do
-    assert [_, argv] = World.claude_starts(context)
     # The model's default context window may add a suffix, such as "[1m]".
-    assert Enum.any?(pairs(argv), &match?(["--model", ^model <> _], &1))
-    Map.put(context, :argv, argv)
+    assert Enum.any?(World.replies(context, @thread), &(&1 =~ "I am " <> model))
+    context
   end
 
-  step "the conversation continues in the same Claude session", context do
-    assert ["--resume", "fake-session-1"] in Enum.chunk_every(context.argv, 2, 1, :discard)
+  step "the conversation continues in the same Claude process", context do
+    assert [_] = World.claude_starts(context)
     context
   end
 
