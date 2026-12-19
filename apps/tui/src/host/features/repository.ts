@@ -516,7 +516,9 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       offer("allow-maintainer-edits", "Let maintainers edit this branch", edits.notice);
     }
     // Whether the viewer may is the host's to say when asked: its refusal is shown as it words it.
-    if (open && detail.capabilities.reviewers?.request) {
+    // The menu lists the host's candidates, so a host that takes a name instead offers none here.
+    const reviewers = detail.capabilities.reviewers;
+    if (open && reviewers?.request && reviewers.listCandidates) {
       options.push({
         label: "Ask for reviewers…",
         description: "Choose who is asked, or take a request back.",
