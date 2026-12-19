@@ -451,10 +451,13 @@ step("the user declines the fifth", async (ctx: TurnWorld) => {
 
 step("only the fifth subagent goes on", async (ctx: TurnWorld) => {
   await settle();
-  const status = (await turns(ctx)).items
-    .filter((item) => item.type === "subagent")
-    .map((item) => item.status);
-  expect(status).toEqual(["waiting", "waiting", "waiting", "waiting", "running"]);
+  // What the TUI shows of it: the fifth's request is answered in the timeline and the
+  // other four are not. A subagent row reads "Working" whether it waits or runs (#3010),
+  // so the rows themselves cannot tell which one went on.
+  const answered = linesOf(lastOf(ctx, "work")).filter((line) =>
+    line.startsWith("✦ Approval requested ✓"),
+  );
+  expect(answered).toEqual(["✦ Approval requested ✓  Bash: npm test 5"]);
 });
 
 step("the other four approvals are still listed", async (ctx: TurnWorld) => {
