@@ -14,7 +14,7 @@ defmodule HalC2.AuthPropTest do
   claiming them.
 
   A handle (an integer) names each token, session, ticket and proof, so a shrunk
-  counterexample reads `exchange(3, 4, nil, nil)`. `HalC2.Prop.Auth` maps handles to
+  counterexample reads `exchange(3, 4, nil, nil, :as_issued)`. `HalC2.Prop.Auth` maps handles to
   the real credentials.
 
   The second property redeems and takes concurrently: single use means exactly one
@@ -157,7 +157,7 @@ defmodule HalC2.AuthPropTest do
                # Usually the key the token is bound to, so exchanges succeed.
                bound = get_in(state.links, [lh, :bound])
                key = frequency([{4, bound}, {1, maybe_key()}])
-               {:call, __MODULE__, :exchange, [lh, n, requested_scopes(), key]}
+               {:call, __MODULE__, :exchange, [lh, n, requested_scopes(), key, typing()]}
              end},
             {2,
              {:call, __MODULE__, :revoke_link, [pick(Map.keys(state.links), state.links_seen)]}},
@@ -236,6 +236,23 @@ defmodule HalC2.AuthPropTest do
       {2, let(s <- resize(4, list(oneof(@admin ++ ["bogus:scope"]))), do: Enum.uniq(s))},
       {2, let(s <- resize(3, list(oneof(@standard))), do: Enum.uniq(s))}
     ])
+  end
+
+  # How a person types a pairing code from another screen: as shown, or in lower case with
+  # spaces and hyphens between characters (`k7qx-2mrp 9twd`).
+  defp typing do
+    frequency([
+      {3, :as_issued},
+      {2, {:typed, boolean(), vector(11, oneof(["", "", " ", "-", " - "]))}}
+    ])
+  end
+
+  defp retype(cred, :as_issued), do: cred
+
+  defp retype(cred, {:typed, lower?, seps}) do
+    [first | rest] = String.graphemes(cred)
+    typed = Enum.zip_with(rest, seps, &(&2 <> &1)) |> then(&Enum.join([first | &1]))
+    if lower?, do: String.downcase(typed), else: typed
   end
 
   defp link_ttl, do: frequency([{6, nil}, {1, 1_000}, {1, 60_000}])
@@ -346,7 +363,8 @@ defmodule HalC2.AuthPropTest do
   def next_state(state, _r, {:call, _, :revoke_link, [h]}),
     do: %{state | links: Map.delete(state.links, h)}
 
-  def next_state(state, _r, {:call, _, :exchange, [lh, sh, req, key]}) do
+  # However the code is typed (`typing/0`), it is the same code: one redemption in all.
+  def next_state(state, _r, {:call, _, :exchange, [lh, sh, req, key, _typing]}) do
     link = state.links[lh]
 
     cond do
@@ -589,7 +607,7 @@ defmodule HalC2.AuthPropTest do
     result == (link != nil and link.expires > state.clock)
   end
 
-  def postcondition(state, {:call, _, :exchange, [lh, _sh, req, key]}, result) do
+  def postcondition(state, {:call, _, :exchange, [lh, _sh, req, key, _typing]}, result) do
     link = state.links[lh]
 
     cond do
@@ -776,8 +794,9 @@ defmodule HalC2.AuthPropTest do
     Auth.grant_known?(cred)
   end
 
-  def exchange(lh, sh, req, key) do
+  def exchange(lh, sh, req, key, typing) do
     {_, cred} = Reg.get({:link, lh})
+    cred = retype(cred, typing)
 
     client =
       %{label: "prop"}
