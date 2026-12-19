@@ -505,22 +505,52 @@ defmodule HalC2.GitActions do
   end
 
   # The path is one git lists as unmerged in the repository the user is committing.
+  # Read in chunks so a large file costs one chunk of memory, not its size, while
+  # every line of it is still looked at.
   # sobelow_skip ["Traversal.FileModule"]
   defp unresolved?(path) do
-    case File.read(path) do
-      {:ok, text} -> conflict_markers?(text)
-      # Deleted on one side and not restored: nothing to read.
-      {:error, _} -> false
-    end
+    path |> File.stream!(64 * 1024) |> conflict_markers?()
+  rescue
+    # Deleted on one side and not restored: nothing to read.
+    File.Error -> false
   end
 
   @doc """
-  Whether `text` holds a conflict block git left: an opening `<<<<<<<` line and a
-  closing `>>>>>>>` line after it. A lone `=======` line, as under a Markdown
-  heading, is not one.
+  Whether `text` (a binary, or an enumerable of chunks of one) holds a conflict
+  block git left: an opening `<<<<<<<` line and a closing `>>>>>>>` line after it.
+  A lone `=======` line, as under a Markdown heading, is not one. Stops at the
+  closing line, and keeps no more than a line's first bytes between chunks.
   """
-  def conflict_markers?(text) when is_binary(text),
-    do: Regex.match?(~r/^<{7}(?: |\r?$).*^>{7}(?: |\r?$)/ms, text)
+  def conflict_markers?(text) when is_binary(text), do: conflict_markers?([text])
+
+  def conflict_markers?(chunks) do
+    chunks
+    |> Stream.concat([:eof])
+    |> Enum.reduce_while({"", :opening}, fn
+      :eof, {rest, want} -> {:halt, want == :closing and marker_line(rest) == :closing}
+      chunk, {rest, want} -> scan_lines(:binary.split(rest <> chunk, "\n", [:global]), want)
+    end)
+  end
+
+  # The last piece has no newline yet; it carries over to the next chunk.
+  defp scan_lines([rest], want),
+    do: {:cont, {binary_part(rest, 0, min(byte_size(rest), 9)), want}}
+
+  defp scan_lines([line | lines], want) do
+    case {want, marker_line(line)} do
+      {:opening, :opening} -> scan_lines(lines, :closing)
+      {:closing, :closing} -> {:halt, true}
+      _ -> scan_lines(lines, want)
+    end
+  end
+
+  # Seven marker characters, then a space, the line's end, or a CR ending it. The
+  # first nine bytes decide, which is all a carried-over line keeps.
+  defp marker_line(<<"<<<<<<<", tail::binary>>), do: if(marker_tail?(tail), do: :opening)
+  defp marker_line(<<">>>>>>>", tail::binary>>), do: if(marker_tail?(tail), do: :closing)
+  defp marker_line(_), do: nil
+
+  defp marker_tail?(tail), do: tail in ["", "\r"] or match?(<<" ", _::binary>>, tail)
 
   defp custom_message(nil), do: nil
 

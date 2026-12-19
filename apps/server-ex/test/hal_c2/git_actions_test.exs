@@ -1129,6 +1129,13 @@ defmodule HalC2.GitActionsTest do
       refute GitActions.conflict_markers?("x <<<<<<< y\nx >>>>>>> y\n")
       refute GitActions.conflict_markers?(">>>>>>> other\n<<<<<<< HEAD\n")
     end
+
+    test "a marker line split across chunks is still seen, a long line still is not one" do
+      assert GitActions.conflict_markers?(["x\n<<<", "<<<< HEAD\nours\n>>>>>>", ">"])
+      assert GitActions.conflict_markers?(["<<<<<<<", "\r\n>>>>>>> o", "ther\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<\r", "x\n>>>>>>> other\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<", String.duplicate("x", 100), "\n>>>>>>>"])
+    end
   end
 
   # Only unmerged paths are checked: markers in a file git does not list as
@@ -1163,6 +1170,28 @@ defmodule HalC2.GitActionsTest do
     assert message =~ "conflict markers"
     assert %{"kind" => "action_failed"} = List.last(events)
     # Still unmerged: neither the reset nor the staging ran.
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
+  end
+
+  # The file is read in 64 KiB chunks: a marker past the first one still counts.
+  test "an unmerged file with markers past its first 64 KiB is refused", %{repo: repo} do
+    padding = String.duplicate("line of text\n", 10_000)
+    File.write!(Path.join(repo, "a.txt"), padding <> "base\n")
+    git!(repo, ~w(commit -q -am base))
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), padding <> "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), padding <> "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+    assert File.read!(Path.join(repo, "a.txt")) |> :binary.match("<<<<<<<") |> elem(0) > 64 * 1024
+
+    {{:error, message}, _events} =
+      run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge"})
+
+    assert message =~ "a.txt"
+    assert message =~ "conflict markers"
     assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
   end
 
