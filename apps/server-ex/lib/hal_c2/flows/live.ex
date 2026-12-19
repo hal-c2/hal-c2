@@ -490,12 +490,15 @@ defmodule HalC2.Flows.Live do
     #
     # A turn or page event starts only the activation it was read under
     # (`activations/1`): one this Live has since dropped, re-armed or not yet armed
-    # for the flow's latest turning on has no such registration.
+    # for the flow's latest turning on has no such registration. Neither does an MCP
+    # tool call matched to a registration this Live has since armed again without.
     stale? =
       (activated?(trigger) and state.armed != (flow || %{})["enabledId"]) or
         (Map.has_key?(trigger, :arm) and state.github[trigger.node_id] != trigger.arm) or
         (Map.has_key?(trigger, :activation) and
-           not MapSet.member?(state.registrations, trigger.activation))
+           not MapSet.member?(state.registrations, trigger.activation)) or
+        (Map.has_key?(trigger, :mcp) and
+           not MapSet.member?(state.registrations, {:mcp, trigger.mcp}))
 
     case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->
@@ -776,7 +779,7 @@ defmodule HalC2.Flows.Live do
   defp as_armed(node, [{_, _, _}]), do: {node["type"], node["config"] || %{}, node["revision"]}
   defp as_armed(node, _armed), do: {node["type"], node["config"] || %{}}
 
-  # A new run for `trigger`, or `:edited` for a GitHub, turn or page delivery whose
+  # A new run for `trigger`, or `:edited` for a GitHub, turn, page or MCP delivery whose
   # node is gone or now has another type or settings than this Live armed it with:
   # an edit commits before its flow's Live arms again (`Flows.transact/2`), so that is
   # decided in the flow's stream with the run's append, which no edit comes between.
@@ -812,6 +815,10 @@ defmodule HalC2.Flows.Live do
         # One armed before activation ids carried the revision (`code_change/3`).
         %{activation: {{:activation, kind}, {_, _, config, _}}} ->
           [{"trigger.#{kind}", config}]
+
+        # The tool registration an agent's call matched (`HalC2.Flows.call_tool/2`).
+        %{mcp: {_, _, config}} ->
+          [{"trigger.mcpTool", config}]
 
         _ ->
           nil

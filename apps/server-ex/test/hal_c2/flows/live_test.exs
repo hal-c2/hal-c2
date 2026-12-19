@@ -622,6 +622,50 @@ defmodule HalC2.Flows.LiveTest do
     assert run(Enum.min(flows), run_id)
   end
 
+  # Regression (PR #2919 review): a tool renamed while its flow's Live rebuilt kept its
+  # old name routable, and a call matched to it started a run of the renamed node. The
+  # call carries the registration it matched: refused, it looks its name up again and
+  # finds no tool, while the new name runs.
+  test "a tool call matched to a name its tool was renamed from starts no run" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Renamed tool")
+    tool = node(flow_id, "trigger.mcpTool", 0)
+    hold = node(flow_id, "test.hold", 300)
+    config = %{"flowId" => flow_id, "nodeId" => tool}
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "digest"}))
+    wire(flow_id, tool, "arguments", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    1 = :erlang.trace(live, true, [:receive])
+    :ok = :sys.suspend(live)
+
+    try do
+      # Matched as `digest`, then the rename commits; both wait on the Live.
+      call = Task.async(fn -> Flows.call_tool("digest", %{}) end)
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+
+      rename =
+        Task.async(fn ->
+          Flows.update_node(Map.put(config, "config", %{"name" => "summarize"}))
+        end)
+
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :ok = :sys.resume(live)
+
+      assert Task.await(call, @wait) == nil
+      assert {:ok, _} = Task.await(rename, @wait)
+      refute_received {:flow_held, _, _}
+      assert runs(flow_id) == []
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    call = Task.async(fn -> Flows.call_tool("summarize", %{}) end)
+    assert_receive {:flow_held, run_id, pid}, @wait
+    send(pid, :let_go)
+    assert {:ok, _} = Task.await(call, @wait)
+    assert run(flow_id, run_id)["trigger"]["nodeId"] == tool
+  end
+
   # Regression: a Live upgraded from before diffed trigger registrations has no
   # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`;
   # one from before activations holds its turn and page triggers without them.

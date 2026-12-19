@@ -1438,35 +1438,43 @@ defmodule HalC2.Flows do
   # flow calls or monitors on it.
   @flow_call_tags %{hal_c2_flow_call: true, DOWN: true}
 
+  # Lookups a tool call makes before it answers that its tool kept changing under it.
+  @tool_tries 3
+
   @doc """
   Runs the flow that offers the tool `name` with `arguments` and answers what its
   tool answer took, or nil when no flow that is on offers it.
   """
-  def call_tool(name, arguments) do
+  def call_tool(name, arguments, tries \\ @tool_tries) do
     case find_tool(name) do
       nil ->
         nil
 
-      {flow_id, node_id} ->
-        flow_id
-        |> Live.call(tool_trigger(node_id, name, arguments))
-        |> format_tool_answer()
+      {flow_id, _node_id, _config} = registration ->
+        case Live.call(flow_id, tool_trigger(registration, name, arguments)) do
+          {:error, :rearmed} when tries > 1 -> call_tool(name, arguments, tries - 1)
+          answer -> format_tool_answer(answer)
+        end
     end
   end
 
   @doc false
-  def begin_call_tool(name, arguments) do
+  def begin_call_tool(name, arguments, tries \\ @tool_tries) do
     case find_tool(name) do
       nil ->
         nil
 
-      {flow_id, node_id} ->
+      {flow_id, _node_id, _config} = registration ->
         ref = make_ref()
+        trigger = tool_trigger(registration, name, arguments)
 
-        case Live.begin_call(flow_id, tool_trigger(node_id, name, arguments), ref, self()) do
+        case Live.begin_call(flow_id, trigger, ref, self()) do
           {:waiting, live_pid} ->
             mon = Process.monitor(live_pid)
             {:receive, @flow_call_tags, :infinity, %{ref: ref, mon: mon}}
+
+          {:error, :rearmed} when tries > 1 ->
+            begin_call_tool(name, arguments, tries - 1)
 
           {:error, _} = err ->
             {:done, format_tool_answer(err)}
@@ -1493,18 +1501,19 @@ defmodule HalC2.Flows do
   def step_call_tool(%{ref: _, mon: _} = state, {:message, _other}),
     do: {:receive, @flow_call_tags, :infinity, state}
 
-  defp find_tool(name) do
-    case Enum.find(offered(), fn {_, _, config} ->
-           HalC2.Flows.Nodes.McpTool.name(config) == name
-         end) do
-      {flow_id, node_id, _} -> {flow_id, node_id}
-      nil -> nil
-    end
-  end
+  # The registration that offers the tool `name`, `{flowId, nodeId, config}`, or nil.
+  defp find_tool(name),
+    do:
+      Enum.find(offered(), fn {_, _, config} -> HalC2.Flows.Nodes.McpTool.name(config) == name end)
 
-  defp tool_trigger(node_id, name, arguments) do
+  # A call carries the registration it matched (`:mcp`): one its flow's Live has since
+  # armed again without, as a tool renamed while the Live rebuilt, is refused as
+  # `:rearmed`, and the call looks its name up again, so it reaches the tool now
+  # offered by that name or none.
+  defp tool_trigger({_flow_id, node_id, _config} = registration, name, arguments) do
     %{
       node_id: node_id,
+      mcp: registration,
       payload: if(is_map(arguments), do: arguments, else: %{}),
       key: "mcp:" <> HalC2.Environment.uuid4(),
       summary: "An agent called #{name}",
