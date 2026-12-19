@@ -422,6 +422,62 @@ defmodule HalC2.McpTest do
     assert {200, _} = HalC2.Mcp.handle(auth, initialize)
   end
 
+  # Upstream #35810: a browser page could send a request or a preflight to /mcp and read
+  # the sign-in challenge or CORS grant it got back. Agents' MCP clients send no Origin.
+  test "a request to /mcp with an Origin is refused before its credential or CORS" do
+    %{authorization: auth} = HalC2.Mcp.outside(nil, "full-access")
+
+    send = fn method, headers ->
+      method
+      |> Plug.Test.conn("/mcp", if(method == :post, do: ping_body()))
+      |> then(&Enum.reduce(headers, &1, fn {k, v}, c -> Plug.Conn.put_req_header(c, k, v) end))
+      |> HalC2.Web.Entry.call([])
+    end
+
+    for method <- [:post, :options, :get, :delete],
+        headers <- [[], [{"authorization", auth}]] do
+      conn = send.(method, [{"origin", "https://page.example"} | headers])
+      assert conn.status == 403, "#{method} #{inspect(headers)}"
+      assert Plug.Conn.get_resp_header(conn, "www-authenticate") == []
+
+      refute Enum.any?(conn.resp_headers, fn {k, _} ->
+               String.starts_with?(k, "access-control")
+             end)
+    end
+
+    assert send.(:post, [{"authorization", auth}, {"content-type", "application/json"}]).status ==
+             200
+
+    assert send.(:post, [{"content-type", "application/json"}]).status == 401
+  end
+
+  # Upstream #34532: idle time read on the wall clock let a clock stepped back keep an
+  # idle credential alive. The last use is a monotonic reading, which no step moves.
+  test "a credential's idle time is read on the monotonic clock" do
+    before = System.monotonic_time(:millisecond)
+    %{authorization: "Bearer " <> token = auth} = HalC2.Mcp.outside(nil, "full-access")
+    [{_, _, used}] = :ets.lookup(HalC2.Mcp.Credentials, token)
+    assert used in before..System.monotonic_time(:millisecond)
+
+    initialize =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "initialize",
+        "params" => %{"protocolVersion" => "2025-06-18"}
+      })
+
+    {200, %{"mcp-session-id" => session_id}, _} = HalC2.Mcp.handle_request(auth, %{}, initialize)
+    [{_, _, used}] = :ets.lookup(HalC2.Mcp.Credentials, token)
+
+    day = 24 * 60 * 60 * 1_000
+    assert :ets.update_element(HalC2.Mcp.Credentials, token, {3, used - day - 60_000})
+    assert HalC2.Mcp.session?(session_id)
+    assert {401, %{"error" => "invalid_mcp_credential"}} = HalC2.Mcp.handle(auth, ping_body())
+    refute HalC2.Mcp.session?(session_id)
+    assert {401, _} = HalC2.Mcp.handle(auth, ping_body())
+  end
+
   # hal-c2/hal-c2#2729: text that was not UTF-8 in an answer failed the request as
   # an empty HTTP 500, and every call reading it with it.
   test "an answer holding text that is not UTF-8 is repaired, not failed" do
@@ -1157,6 +1213,8 @@ defmodule HalC2.McpTest do
     assert HalC2.Mcp.Tools.thread_link("t-1", nil) == "[t-1](hal-c2://thread/#{environment}/t-1)"
     assert HalC2.Mcp.Tools.thread_link("t-1", "") == "[t-1](hal-c2://thread/#{environment}/t-1)"
   end
+
+  defp ping_body, do: JSON.encode!(%{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"})
 
   defp own_thread(id), do: id |> current() |> StreamState.get("thread") |> Map.fetch!(id)
 
