@@ -227,6 +227,52 @@
           ]
         }
       ]
+    },
+    {
+      "bundles": ["mobile", "desktop"],
+      "license": "MIT",
+      "name": "ljos-components",
+      "sourceUrl": "https://github.com/hal-c2/ljos-components",
+      "generatedNotices": [
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) 2026 the ljos-components authors"],
+          "preamble": [
+            "The desktop and mobile shells vendor the Ljos.Components UI module from hal-c2/ljos-components (packages/qml/Ljos/Components)."
+          ]
+        }
+      ]
+    },
+    {
+      "bundles": ["mobile", "desktop"],
+      "license": "MIT",
+      "name": "daisyUI",
+      "sourceUrl": "https://github.com/saadeghi/daisyui",
+      "version": "5.8.3",
+      "generatedNotices": [
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) 2020 Pouya Saadeghi"],
+          "preamble": [
+            "The vendored Ljos.Components theme palettes and semantic colour tokens (packages/qml/Ljos/Components/themes.ts) are derived from daisyUI."
+          ]
+        }
+      ]
+    },
+    {
+      "bundles": ["mobile", "desktop"],
+      "license": "MIT",
+      "name": "shadcn/ui",
+      "sourceUrl": "https://github.com/shadcn-ui/ui",
+      "generatedNotices": [
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) 2023 shadcn"],
+          "preamble": [
+            "Portions of the vendored Ljos.Components component designs (packages/qml/Ljos/Components) are derived from shadcn/ui."
+          ]
+        }
+      ]
     }
   ],
   "packageOverrides": [

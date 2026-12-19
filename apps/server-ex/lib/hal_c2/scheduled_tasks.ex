@@ -87,6 +87,7 @@ defmodule HalC2.ScheduledTasks do
   @run_fields ~w(nextRunAt lastRunAt lastRunStatus lastRunError runCount)
   @webhook_runs "Webhook tasks run when their URL receives a request."
   @keeps_webhook "This task runs on a webhook, which this app cannot edit. Update the app to change its schedule."
+  @url_changed "This task's webhook URL changed since it was shown. Check the URL shown now, then rotate it again if you still want to."
   # A webhook task's limits: deliveries that pass its checks in a minute, ignored
   # ones logged in a minute, the log's two halves, and how long a duplicate key holds.
   @webhook_rate 60
@@ -558,17 +559,33 @@ defmodule HalC2.ScheduledTasks do
   def webhook_url(%{"id" => id}), do: with_webhook(id, fn -> url_answer(id) end)
 
   @doc """
-  Gives a webhook task a new URL; the old one stops working at once. Watchers are
-  told, with the view they hold (it never carries the URL), so a client showing
-  the old URL reads the new one.
+  Gives a webhook task a new URL; the old one stops working at once. `path` is the URL
+  path the client showed: one the task no longer has (rotated since, or a task made
+  again under the id) is refused, so a confirmation never replaces a URL its user did
+  not see. Watchers are told after, with the view they hold (it never carries the
+  URL), so a client showing the old URL reads the new one; a scheduler that cannot be
+  told does not undo the answer, since the old URL is gone either way.
   """
-  def rotate_webhook_token(%{"id" => id}) do
+  def rotate_webhook_token(%{"id" => id} = input) do
     with_webhook(id, fn ->
-      put_webhook_secrets(id, nil, :rotate)
-      GenServer.call(__MODULE__, :tell)
-      url_answer(id)
+      if shown?(id, input["path"]) do
+        put_webhook_secrets(id, nil, :rotate)
+        GenServer.cast(__MODULE__, :tell)
+        url_answer(id)
+      else
+        error(@url_changed, id)
+      end
     end)
   end
+
+  defp shown?(id, path) when is_binary(path) do
+    case url_answer(id) do
+      {:ok, %{"path" => current}} -> Plug.Crypto.secure_compare(current, path)
+      _ -> false
+    end
+  end
+
+  defp shown?(_id, _path), do: false
 
   defp with_webhook(id, fun) do
     locked(id, fn ->
@@ -1218,11 +1235,6 @@ defmodule HalC2.ScheduledTasks do
 
   def handle_call(:page_tasks, _from, state), do: {:reply, page_tasks(state), state}
 
-  def handle_call(:tell, _from, state) do
-    tell(state)
-    {:reply, :ok, state}
-  end
-
   def handle_call(:flow_tasks, _from, state),
     do: {:reply, state |> sorted() |> Enum.filter(& &1["flow"]), state}
 
@@ -1427,6 +1439,11 @@ defmodule HalC2.ScheduledTasks do
     {:noreply, %{state | watchers: watchers}}
   end
 
+  def handle_cast(:tell, state) do
+    tell(state)
+    {:noreply, state}
+  end
+
   @impl true
   def handle_info(:tick, state) do
     at = now()
@@ -1614,10 +1631,20 @@ defmodule HalC2.ScheduledTasks do
 
   # A webhook run fills its prompt in from its request here, in the run, so a
   # request turned away never pays for it; a prompt over its size fails the run.
-  defp fire_run(task, %{prompt: {template, request}}, fire_key, thread_id) do
+  defp fire_run(task, %{prompt: {template, request}} = extras, fire_key, thread_id) do
     case Webhook.render(template, request) do
-      {:ok, prompt} -> fire(Map.put(task, "webhookPrompt", prompt), fire_key, thread_id)
-      {:error, _message} = failed -> failed
+      {:ok, prompt} ->
+        task =
+          task
+          |> Map.put("webhookPrompt", prompt)
+          |> then(
+            &if(is_binary(extras[:key]), do: Map.put(&1, "webhookKey", extras[:key]), else: &1)
+          )
+
+        fire(task, fire_key, thread_id)
+
+      {:error, _message} = failed ->
+        failed
     end
   end
 

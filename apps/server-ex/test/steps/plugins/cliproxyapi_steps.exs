@@ -30,6 +30,7 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
 
   step "a fake CLIProxyAPI", context do
     fake = Fake.start()
+    Mc.ensure(HalC2.Plugins.ProviderRoutes)
     previous = Application.get_env(:hal_c2, :cliproxyapi)
 
     # No PATH lookup, so a cli-proxy-api on this machine is never run.
@@ -339,6 +340,94 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  step "the proxy handed out a failed request with credentials in its diagnostics", context do
+    record = %{
+      "request_id" => "req-secret",
+      "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601(),
+      "auth_id" => "claude-user@example.com.json",
+      "provider" => "claude",
+      "model" => "claude-sonnet-4",
+      "failed" => true,
+      "status_code" => 429,
+      "latency_ms" => 300,
+      "ttft_ms" => 40,
+      "estimated_cost_usd" => 0.25,
+      "api_key" => "sk-upstream-secret",
+      "response_headers" => %{"authorization" => "Bearer header-secret"},
+      "fail" => %{
+        "code" => "rate_limited",
+        "status_code" => 429,
+        "message" => "Bearer request-secret api_key=sk-query-secret",
+        "body" => %{"api_key" => "sk-body-secret", "detail" => "raw upstream body"}
+      },
+      "tokens" => %{
+        "input_tokens" => 50,
+        "output_tokens" => 10,
+        "cached_tokens" => 5,
+        "total_tokens" => 65
+      }
+    }
+
+    Fake.update(context.fake, &%{&1 | queue: &1.queue ++ [record]})
+    context
+  end
+
+  step "the proxy reports {int} requests in flight", %{args: [count]} = context do
+    Fake.update(context.fake, &%{&1 | in_flight: List.duplicate(%{}, count)})
+    context
+  end
+
+  step "the page shows sanitized recent requests and their summary", context do
+    view = view(context)
+
+    assert %{
+             "summary" => %{
+               "requests" => 1,
+               "failed" => 1,
+               "successRate" => +0.0,
+               "tokens" => 65,
+               "inputTokens" => 50,
+               "outputTokens" => 10,
+               "cachedTokens" => 5,
+               "avgLatencyMs" => 300.0,
+               "p95LatencyMs" => 300,
+               "avgTtftMs" => 40.0,
+               "estimatedCostUsd" => 0.25,
+               "inFlight" => 2
+             },
+             "items" => [item]
+           } = view["requests"]
+
+    assert %{
+             "id" => "req-secret",
+             "statusCode" => 429,
+             "errorCode" => "rate_limited",
+             "error" => "Bearer [redacted] api_key=[redacted]"
+           } = item
+
+    refute Map.has_key?(item, "api_key")
+    refute Map.has_key?(item, "response_headers")
+    assert status(context)["inFlight"] == 2
+    context
+  end
+
+  step "the page never shows diagnostic credentials", context do
+    encoded = JSON.encode!(view(context))
+
+    for secret <- [
+          "sk-upstream-secret",
+          "header-secret",
+          "request-secret",
+          "sk-query-secret",
+          "sk-body-secret",
+          "raw upstream body"
+        ] do
+      refute encoded =~ secret
+    end
+
+    context
+  end
+
   step "the proxy logs {string} and the page refreshes", %{args: [line]} = context do
     Fake.update(context.fake, &%{&1 | logs: &1.logs ++ [line]})
     refresh(context)
@@ -448,6 +537,42 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  step "the fake CLIProxyAPI holds custom user config", context do
+    custom = %{
+      "routing" => %{"strategy" => "round-robin", "cooldown" => 30},
+      "requests" => %{"max-retries" => 4},
+      "observability" => %{"logs" => %{"user-detail" => true}, "custom" => "kept"},
+      "oauth" => %{"custom" => "kept"},
+      "upstream" => %{"timeout" => 60}
+    }
+
+    Fake.update(context.fake, &%{&1 | config: custom})
+    context
+  end
+
+  step "the user chooses the {string} routing strategy", %{args: [strategy]} = context do
+    {_, context} = call!(context, "setRouting", %{"strategy" => strategy})
+    context
+  end
+
+  step "the page shows the routing strategy {string}", %{args: [strategy]} = context do
+    assert status(context)["routingStrategy"] == strategy
+    context
+  end
+
+  step "the proxy config preserves user sections and the routing strategy {string}",
+       %{args: [strategy]} = context do
+    config = config()
+    assert config["routing"] == %{"strategy" => strategy, "cooldown" => 30}
+    assert config["requests"] == %{"max-retries" => 4}
+    assert config["upstream"] == %{"timeout" => 60}
+    assert config["oauth"]["custom"] == "kept"
+    assert config["observability"]["custom"] == "kept"
+    assert config["observability"]["logs"]["user-detail"] == true
+    assert config["observability"]["logs"]["logging-to-file"] == true
+    context
+  end
+
   # --- the page ------------------------------------------------------------------------
 
   step "the page refreshes {int} times", %{args: [n]} = context do
@@ -459,6 +584,71 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   step "the user signs in to {string} from the page", %{args: [provider]} = context do
     {reply, context} = call!(context, "signIn", %{"provider" => provider})
     Map.put(context, :sign_in, reply)
+  end
+
+  step "the user signs in to {string} for credential {string} at auth index {int}",
+       %{args: [provider, name, index]} = context do
+    {reply, context} =
+      call!(context, "signIn", %{"provider" => provider, "name" => name, "authIndex" => index})
+
+    Map.put(context, :sign_in, reply)
+  end
+
+  step "the fake CLIProxyAPI offers a {string} OAuth provider {string} named {string}",
+       %{args: [flow, id, label]} = context do
+    Fake.update(context.fake, fn fake ->
+      plugin = %{"oauthProviders" => [%{"id" => id, "label" => label, "flow" => flow}]}
+
+      %{
+        fake
+        | plugins: fake.plugins ++ [plugin],
+          device_providers:
+            if(flow == "device",
+              do: MapSet.put(fake.device_providers, id),
+              else: fake.device_providers
+            )
+      }
+    end)
+
+    context
+  end
+
+  step "the page offers the OAuth provider {string} named {string} with a {string} flow",
+       %{args: [id, label, flow]} = context do
+    assert %{"id" => ^id, "label" => ^label, "flow" => ^flow} =
+             Enum.find(status(context)["oauthProviders"], &(&1["id"] == id))
+
+    context
+  end
+
+  step "the page gives a device sign-in for {string} with the code {string}",
+       %{args: [provider, code]} = context do
+    assert %{
+             "provider" => ^provider,
+             "flow" => "device",
+             "userCode" => ^code,
+             "expiresIn" => 900,
+             "status" => "wait"
+           } = context.sign_in
+
+    assert view(context)["signIn"]["state"] == context.sign_in["state"]
+    context
+  end
+
+  step "the provider approves the device sign-in", context do
+    Fake.approve(context.fake, context.sign_in["state"])
+    context
+  end
+
+  step "the proxy was asked to start sign-in for credential {string} at auth index {int}",
+       %{args: [name, index]} = context do
+    assert Enum.any?(Fake.requests(context.fake), fn request ->
+             request["method"] == "GET" and request["path"] =~ "/oauth/auth-url" and
+               request["query"]["name"] == name and
+               request["query"]["auth_index"] == to_string(index)
+           end)
+
+    context
   end
 
   step "the user tries to sign in to {string} from the page", %{args: [provider]} = context do
@@ -495,10 +685,137 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
     context
   end
 
+  step "the proxy has an unhealthy {string} account {string} at auth index {int}",
+       %{args: [provider, email, index]} = context do
+    account = %{
+      "id" => "#{provider}-#{email}.json",
+      "name" => "#{provider}-#{email}.json",
+      "provider" => provider,
+      "email" => email,
+      "label" => "Work account",
+      "account" => "team",
+      "status" => "error",
+      "status_message" => "Cooling down",
+      "disabled" => false,
+      "unavailable" => true,
+      "auth_index" => index,
+      "priority" => 3,
+      "weight" => 2,
+      "note" => "Secondary pool",
+      "success" => 9,
+      "failed" => 3,
+      "recent_requests" => 12,
+      "next_retry_after" => 60,
+      "requires_sign_in" => true,
+      "inference_verified" => false,
+      "quota" => %{"label" => "Team quota", "used" => 12, "api_key" => "quota-secret"}
+    }
+
+    Fake.update(context.fake, &%{&1 | credentials: &1.credentials ++ [account]})
+    refresh(context)
+  end
+
+  step "the user verifies the account {string}", %{args: [email]} = context do
+    current = account(context, email)
+
+    {_, context} =
+      call!(context, "verifyAccount", %{
+        "name" => current["name"],
+        "authIndex" => current["authIndex"]
+      })
+
+    context
+  end
+
+  step "the user refreshes the account {string}", %{args: [email]} = context do
+    current = account(context, email)
+
+    {_, context} =
+      call!(context, "refreshAccount", %{
+        "name" => current["name"],
+        "authIndex" => current["authIndex"]
+      })
+
+    context
+  end
+
+  step "the user resets the cooldown for the account {string}", %{args: [email]} = context do
+    current = account(context, email)
+    {_, context} = call!(context, "resetCooldown", %{"authIndex" => current["authIndex"]})
+    context
+  end
+
+  step "the account {string} is verified", %{args: [email]} = context do
+    assert %{"inferenceVerified" => true, "statusMessage" => "Inference verified"} =
+             account(context, email)
+
+    context
+  end
+
+  step "the account {string} is healthy again", %{args: [email]} = context do
+    assert %{
+             "requiresSignIn" => false,
+             "unavailable" => false,
+             "nextRetryAfter" => 0,
+             "status" => "active"
+           } = account(context, email)
+
+    context
+  end
+
+  step "the page shows rich account health without credentials", context do
+    current = account(context, "user@example.com")
+
+    assert %{
+             "label" => "Work account",
+             "account" => "team",
+             "priority" => 3,
+             "weight" => 2,
+             "note" => "Secondary pool",
+             "success" => 9,
+             "failed" => 3,
+             "recentRequests" => 12,
+             "quota" => %{"label" => "Team quota", "used" => 12}
+           } = current
+
+    refute JSON.encode!(view(context)) =~ "quota-secret"
+    context
+  end
+
   step "the user adds the {string} API key {string} with the base URL {string}",
        %{args: [provider, key, base]} = context do
     {_, context} =
       call!(context, "addKey", %{"provider" => provider, "apiKey" => key, "baseUrl" => base})
+
+    context
+  end
+
+  step "the user adds an {string} key {string} in group {string} with priority {int} and model {string} aliased {string}",
+       %{args: [provider, key, group, priority, model, nick]} = context do
+    {_, context} =
+      call!(context, "addKey", %{
+        "provider" => provider,
+        "apiKey" => key,
+        "groupName" => group,
+        "priority" => priority,
+        "models" => [%{"name" => model, "alias" => nick}]
+      })
+
+    context
+  end
+
+  step "the page shows the {string} key group {string} with priority {int} and model {string} aliased {string}",
+       %{args: [provider, group, priority, model, nick]} = context do
+    assert [
+             %{
+               "provider" => ^provider,
+               "groupName" => ^group,
+               "priority" => ^priority,
+               "models" => [%{"name" => ^model, "alias" => ^nick}],
+               "masked" => "sk-g…mnop",
+               "disabled" => false
+             }
+           ] = view(context)["keys"]
 
     context
   end
@@ -526,6 +843,140 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   step "the user adds {string} back from the page", %{args: [label]} = context do
     name = Enum.find(status(context)["instances"], &(&1["label"] == label))["name"]
     {_, context} = call!(context, "addInstance", %{"name" => name})
+    context
+  end
+
+  step "the user adds standalone provider {string}", %{args: [name]} = context do
+    {_, context} = call!(context, "addInstance", %{"name" => name})
+    context
+  end
+
+  step "the standalone OpenCode provider uses the proxy with the plugin's client key", context do
+    assert instance("plugin_cliproxyapi_opencode")["driver"] == "opencode"
+
+    assert HalC2.Settings.instance_env("plugin_cliproxyapi_opencode") == %{
+             "OPENAI_BASE_URL" => status(context)["address"] <> "/v1",
+             "OPENAI_API_KEY" => client_key(),
+             "ANTHROPIC_BASE_URL" => status(context)["address"],
+             "ANTHROPIC_AUTH_TOKEN" => client_key(),
+             "ANTHROPIC_API_KEY" => "",
+             "GEMINI_API_KEY" => client_key(),
+             "GOOGLE_GEMINI_BASE_URL" => status(context)["address"]
+           }
+
+    context
+  end
+
+  # --- local-provider takeover ----------------------------------------------------------
+
+  step "the local providers are installed:", %{datatable: table} = context do
+    providers = maps(table)
+    context = Map.put(context, :local_providers, providers)
+
+    context =
+      if Enum.any?(providers, &(&1["driver"] == "acpRegistry")),
+        do: acp_registry(context),
+        else: context
+
+    write(context, fn settings ->
+      Enum.reduce(providers, settings, fn provider, settings ->
+        config = %{"binaryPath" => @binary}
+
+        config =
+          if provider["agent"] == "",
+            do: config,
+            else: Map.merge(config, %{"agentId" => provider["agent"], "commandPath" => @binary})
+
+        config =
+          if provider["name"] == "claude",
+            do: Map.put(config, "homePath", "/home/user/.claude"),
+            else: config
+
+        put_in(settings, [Access.key("providerInstances", %{}), provider["instance"]], %{
+          "driver" => provider["driver"],
+          "displayName" => provider["name"],
+          "enabled" => true,
+          "config" => config
+        })
+      end)
+    end)
+  end
+
+  step "the user enables local provider takeover", context do
+    {_, context} = call!(context, "setTakeOver", %{"enabled" => true})
+    context
+  end
+
+  step "the user enables local provider takeover only for {string}",
+       %{args: [providers]} = context do
+    providers = providers |> String.split(",") |> Enum.map(&String.trim/1)
+
+    {_, context} =
+      call!(context, "setTakeOver", %{"enabled" => true, "providers" => providers})
+
+    context
+  end
+
+  step "the user disables local provider takeover", context do
+    {_, context} = call!(context, "setTakeOver", %{"enabled" => false})
+    context
+  end
+
+  step "the page shows local provider {string} as {string} on {string}",
+       %{args: [name, state, instance]} = context do
+    assert %{
+             "name" => ^name,
+             "state" => ^state,
+             "status" => ^state,
+             "instanceId" => ^instance,
+             "localInstanceId" => ^instance
+           } = Enum.find(status(context)["instances"], &(&1["name"] == name))
+
+    context
+  end
+
+  step "the local provider routes point at the proxy without duplicates", context do
+    {:ok, %{"routes" => routes}} = HalC2.Plugins.Host.provider_routes(@id, "list", %{})
+    expected = Enum.map(context.local_providers, & &1["instance"])
+    {:ok, %{"targets" => targets}} = HalC2.Plugins.Host.provider_routes(@id, "targets", %{})
+
+    readiness = HalC2.Acp.Catalog.readiness(instance("gemini-local")["config"] || %{})
+
+    assert routes |> Map.keys() |> Enum.sort() == Enum.sort(expected),
+           inspect(
+             %{targets: targets, status: status(context)["instances"], readiness: readiness},
+             pretty: true
+           )
+
+    refute Enum.any?(Map.keys(routes), &String.starts_with?(&1, "plugin_"))
+
+    for provider <- context.local_providers do
+      route = Map.fetch!(routes, provider["instance"])
+      assert route["proxyBase"] == status(context)["address"]
+      assert route["label"] == "CLIProxyAPI"
+      assert_route(provider, route, status(context)["address"], client_key())
+    end
+
+    context
+  end
+
+  step "no local providers are routed through the plugin", context do
+    assert {:ok, %{"routes" => %{}}} = HalC2.Plugins.Host.provider_routes(@id, "list", %{})
+    context
+  end
+
+  step "the local provider {string} has no plugin route", %{args: [instance]} = context do
+    {:ok, %{"routes" => routes}} = HalC2.Plugins.Host.provider_routes(@id, "list", %{})
+    refute Map.has_key?(routes, instance)
+    context
+  end
+
+  step "the local Claude account files stay where the user keeps them", context do
+    assert get_in(instance("claudeAgent"), ["config", "homePath"]) == "/home/user/.claude"
+    {:ok, %{"routes" => routes}} = HalC2.Plugins.Host.provider_routes(@id, "list", %{})
+    route = Map.fetch!(routes, "claudeAgent")
+    refute Map.has_key?(route, "homePath")
+    refute Map.has_key?(route, "config")
     context
   end
 
@@ -939,6 +1390,84 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   end
 
   # --- helpers ---------------------------------------------------------------------------
+
+  defp acp_registry(context) do
+    served = Mc.tmp_dir(context.mc, "cliproxyapi-registry")
+
+    File.write!(
+      Path.join(served, "registry.json"),
+      JSON.encode!(%{
+        "version" => "1.0.0",
+        "agents" => [
+          %{
+            "id" => "gemini-cli",
+            "name" => "Gemini CLI",
+            "version" => "1.2.3",
+            "description" => "Gemini test agent",
+            "authors" => ["Tests"],
+            "distribution" => %{"npx" => %{"package" => "gemini-cli@1.2.3"}}
+          }
+        ]
+      })
+    )
+
+    server =
+      Mc.ensure(
+        Supervisor.child_spec(
+          {Bandit, plug: {Plug.Static, at: "/", from: served}, port: 0, ip: :loopback},
+          id: :cliproxyapi_acp_registry
+        )
+      )
+
+    {:ok, {_, port}} = ThousandIsland.listener_info(server)
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:#{port}/registry.json")
+    :persistent_term.erase({HalC2.Acp.Catalog, :index})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Acp.Catalog, :index}) end)
+    context
+  end
+
+  defp assert_route(%{"name" => "claude"}, route, base, key) do
+    assert route["env"] == %{
+             "ANTHROPIC_BASE_URL" => base,
+             "ANTHROPIC_AUTH_TOKEN" => key,
+             "ANTHROPIC_API_KEY" => ""
+           }
+
+    assert route["prependLaunchArgs"] == []
+  end
+
+  defp assert_route(%{"name" => "codex"}, route, base, key) do
+    assert route["env"] == %{"CLIPROXYAPI_API_KEY" => key}
+
+    assert route["prependLaunchArgs"] == [
+             "-c",
+             "model_provider=cliproxyapi",
+             "-c",
+             "model_providers.cliproxyapi.name=CLIProxyAPI",
+             "-c",
+             "model_providers.cliproxyapi.base_url=#{base}/v1",
+             "-c",
+             "model_providers.cliproxyapi.env_key=CLIPROXYAPI_API_KEY",
+             "-c",
+             "model_providers.cliproxyapi.wire_api=responses"
+           ]
+  end
+
+  defp assert_route(%{"name" => name}, route, base, key) when name in ["opencode", "pi"] do
+    assert route["env"] == %{
+             "OPENAI_BASE_URL" => "#{base}/v1",
+             "OPENAI_API_KEY" => key,
+             "ANTHROPIC_BASE_URL" => base,
+             "ANTHROPIC_AUTH_TOKEN" => key,
+             "ANTHROPIC_API_KEY" => "",
+             "GEMINI_API_KEY" => key,
+             "GOOGLE_GEMINI_BASE_URL" => base
+           }
+  end
+
+  defp assert_route(%{"name" => "gemini"}, route, base, key) do
+    assert route["env"] == %{"GOOGLE_GEMINI_BASE_URL" => base, "GEMINI_API_KEY" => key}
+  end
 
   defp run_settings(context, binary),
     do: %{"mode" => "run", "binaryPath" => binary, "port" => context.fake.port}

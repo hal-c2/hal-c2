@@ -1272,6 +1272,64 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "wait cleanup when following or advancing fails" do
+    test "cleans up earlier monitors, subscriptions, and wait mark if follow fails partway" do
+      delegate("running", %{"completionWake" => "settled_only"})
+
+      Application.put_env(
+        :hal_c2,
+        :streams_hook,
+        {__MODULE__, :fail_on_stream, ["c"]}
+      )
+
+      on_exit(fn -> Application.delete_env(:hal_c2, :streams_hook) end)
+
+      {:monitors, before_monitors} = Process.info(self(), :monitors)
+
+      assert_raise RuntimeError, "injected stream failure", fn ->
+        Delegation.begin_wait("p", "task", 60_000)
+      end
+
+      assert Registry.lookup(Delegation.Waits, "task") == []
+      {:monitors, after_monitors} = Process.info(self(), :monitors)
+      assert after_monitors == before_monitors
+      %{subscribers: subs} = :sys.get_state(HalC2.Streams.ensure("p"))
+      refute Map.has_key?(subs, self())
+    end
+
+    test "cleans up the new monitor ref when step_wait fails after re-following a restarted stream" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      {:monitors, before_monitors} = Process.info(self(), :monitors)
+
+      assert {:receive, _, _, state} = Delegation.begin_wait("p", "task", 60_000)
+      :ok = HalC2.Streams.stop("p")
+
+      assert_receive {:DOWN, ref, :process, _, _} = down
+      assert Map.has_key?(state.followed, ref)
+
+      hook_with(fn
+        :waiting, _ -> raise "injected advance failure"
+        _, _ -> :ok
+      end)
+
+      assert_raise RuntimeError, "injected advance failure", fn ->
+        Delegation.step_wait(state, {:message, down})
+      end
+
+      assert Registry.lookup(Delegation.Waits, "task") == []
+      {:monitors, after_monitors} = Process.info(self(), :monitors)
+      assert after_monitors == before_monitors
+
+      for id <- ["p", "c"] do
+        %{subscribers: subs} = :sys.get_state(HalC2.Streams.ensure(id))
+        refute Map.has_key?(subs, self())
+      end
+    end
+  end
+
+  def fail_on_stream(target, :ensured, target), do: raise("injected stream failure")
+  def fail_on_stream(_target, _stage, _stream_id), do: :ok
+
   describe "a wait on a task whose child stops on an approval" do
     test "returns with the request, and the task's end wakes the caller" do
       delegate("running", %{"completionWake" => "settled_only"})

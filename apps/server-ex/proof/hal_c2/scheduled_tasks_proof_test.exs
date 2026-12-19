@@ -98,7 +98,7 @@ defmodule HalC2.ScheduledTasksProofTest do
       "HalC2.ScheduledTasks.webhook_url/1" => @plain,
       "HalC2.ScheduledTasks.rotate_webhook_token/1" =>
         "replaces a task's URL token among the MC's secrets: #{@plain}",
-      "HalC2.ScheduledTasks handle_call :tell" =>
+      "HalC2.ScheduledTasks handle_cast :tell" =>
         "sends the watchers the view they hold, after a new URL token: #{@plain}",
       "HalC2.ScheduledTasks state :webhook_hits" =>
         "counts a webhook task's requests this minute, to refuse more; no run is started or ended by it",

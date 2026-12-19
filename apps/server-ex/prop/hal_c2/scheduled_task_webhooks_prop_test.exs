@@ -25,7 +25,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   in flight shows as failed after it, its key still held. A new token turns the
   old one away at once, for a request already past the URL check too, and no request on
   any URL the task had before is ever let in again; the new token tells the task's
-  watchers, with nothing of the URL. A client's edit that sends the schedule as read, or none, keeps
+  watchers, with nothing of the URL, and is answered even while the scheduler that
+  tells them is down. A rotation asked against a URL the task no longer has (rotated
+  since, or the task made again under its id) is refused and changes nothing. A client's edit that sends the schedule as read, or none, keeps
   the trigger, its signature, filter, duplicate key and URL; one that sends a timed
   schedule without saying it replaces the webhook is refused and changes nothing; one
   that says so takes the URL and the secret away. A task that becomes a webhook again
@@ -65,13 +67,18 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
-        setup()
-        {history, state, result} = run_commands(__MODULE__, cmds)
-        teardown()
+        HalC2.Prop.explain(
+          fn ->
+            setup()
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            teardown()
 
-        (result == :ok)
-        |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-        |> aggregate(command_names(cmds))
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
       end
     end
   end
@@ -183,7 +190,9 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
       {3, {:call, __MODULE__, :advance, [advance()]}},
       {2, {:call, __MODULE__, :restart, []}},
       {1, {:call, __MODULE__, :stopped, [key()]}},
-      {1, {:call, __MODULE__, :rotate, []}},
+      {1,
+       {:call, __MODULE__, :rotate,
+        [oneof([:current, :stale]), frequency([{3, :up}, {1, :down}])]}},
       {1, {:call, __MODULE__, :delete, []}}
     ])
   end
@@ -235,7 +244,11 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
   def next_state(state, _result, {:call, _, :stopped, [key]}),
     do: elem(stopped_model(state, key), 0)
 
-  def next_state(state, _result, {:call, _, :rotate, []}), do: state
+  # A rotation with the scheduler down restarts it, which forgets the minute's counts.
+  def next_state(state, _result, {:call, _, :rotate, [_seen, :down]}),
+    do: %{state | hits: [], logged: []}
+
+  def next_state(state, _result, {:call, _, :rotate, _}), do: state
   def next_state(state, _result, {:call, _, :edit, _}), do: state
 
   def next_state(state, _result, {:call, _, :delete, []}),
@@ -276,11 +289,19 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     outcome == expected and log == log_of(next)
   end
 
-  # The old token is turned away, a request that passed the URL check with it before
-  # the rotation too, and the new one is not. Watchers were told, and what they were
-  # told carries no token the task ever had.
-  def postcondition(_state, {:call, _, :rotate, []}, {old, stale, new, told}),
-    do: old == :not_found and stale == :not_found and new == :ok and told == :clean
+  # Asked against the URL shown: the old token is turned away, a request that passed the
+  # URL check with it before the rotation too, and the new one is not. Watchers were
+  # told (unless the scheduler was down), and what they were told carries no token the
+  # task ever had. Asked against a URL the task no longer has: refused and the current URL
+  # still works. (Whether it told anyone is not checked: a run an earlier command killed
+  # may tell watchers at any moment.)
+  def postcondition(_state, {:call, _, :rotate, [:current, scheduler]}, result) do
+    match?({:rotated, :not_found, :not_found, :ok, _}, result) and
+      elem(result, 4) in if(scheduler == :up, do: [:clean], else: [:clean, :untold])
+  end
+
+  def postcondition(_state, {:call, _, :rotate, [:stale, _]}, result),
+    do: match?({:refused, :ok, told} when told != :leaked, result)
 
   # The deleted task's URL is gone. One made again under its id starts empty: the model
   # forgets everything, so anything the service kept shows in the next request's answer.
@@ -578,19 +599,48 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     {outcome, log}
   end
 
-  def rotate do
+  # A rotation asked against the URL the client was shown: the current one, or the
+  # last one the task had before it (one never seen when it had none), with the
+  # scheduler up or stopped across the call.
+  def rotate(seen, scheduler) do
     flush()
     old = Process.get(@token)
-    {:ok, %{"path" => path}} = ScheduledTasks.rotate_webhook_token(%{"id" => @id})
-    new = path |> String.split("/") |> List.last()
-    Process.put(@token, new)
-    Process.put(@tokens, [new | Process.get(@tokens)])
-    # Watchers are told before the rotation answers.
-    told = told(Process.get(@tokens))
 
-    {ScheduledTasks.webhook(@id, old), ScheduledTasks.deliver(@id, old, signed_request()),
-     if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told}
+    shown =
+      if seen == :current,
+        do: old,
+        else: Enum.find(Process.get(@tokens), "never-#{old}", &(&1 != old))
+
+    sup = Process.get({HalC2.Prop, :services})
+    if scheduler == :down, do: :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+    answer = ScheduledTasks.rotate_webhook_token(%{"id" => @id, "path" => path(shown)})
+
+    if scheduler == :down do
+      {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+      {:ok, _} = ScheduledTasks.subscribe(self())
+    end
+
+    # The telling is cast after the rotation; a call after it finds it sent.
+    {:ok, _} = ScheduledTasks.list()
+
+    case answer do
+      {:ok, %{"path" => path}} ->
+        new = path |> String.split("/") |> List.last()
+        Process.put(@token, new)
+        Process.put(@tokens, [new | Process.get(@tokens)])
+        told = told(Process.get(@tokens))
+
+        {:rotated, ScheduledTasks.webhook(@id, old),
+         ScheduledTasks.deliver(@id, old, signed_request()),
+         if(match?({:ok, _}, ScheduledTasks.webhook(@id, new)), do: :ok, else: :error), told}
+
+      {:error, _} ->
+        still = if match?({:ok, _}, ScheduledTasks.webhook(@id, old)), do: :ok, else: :error
+        {:refused, still, told(Process.get(@tokens))}
+    end
   end
+
+  defp path(token), do: "/hooks/scheduled-tasks/#{@id}/#{token}"
 
   # `:clean` when a notification is waiting and none carries a token; `:untold` when
   # none came, `:leaked` when one carries a token.
