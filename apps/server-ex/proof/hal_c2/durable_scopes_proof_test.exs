@@ -112,6 +112,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.scope/1" => @durable_io,
       "HalC2.Subprocess.Durable.start_link/1" => @outside,
       "HalC2.Subprocess.Durable.stderr_tail/2" => @durable_io,
+      "HalC2.Subprocess.Durable.status/1" => @durable_io,
       "HalC2.Subprocess.Durable.stop_all/1" => @outside,
       "HalC2.Subprocess.Durable.survivors_peek/0" => @durable_io
     },
