@@ -103,6 +103,7 @@ defmodule HalC2.Orchestration.Wake do
         |> then(fn cmd ->
           if is_binary(origin_run_id), do: Map.put(cmd, "originRunId", origin_run_id), else: cmd
         end)
+        |> with_flow_origin(stream, origin_run_id, thread_id)
 
       case dispatch(command) do
         {:ok, _} -> :ok
@@ -111,6 +112,29 @@ defmodule HalC2.Orchestration.Wake do
     end
   catch
     kind, reason -> retry(wake, attempt, {kind, reason})
+  end
+
+  # A wake carries on its origin run's work, so its message keeps that run's flow
+  # provenance, as a resumed run's does (`HalC2.Orchestration.dispatch/1`). Flows read
+  # it there rather than walking back through every wake before it, a walk they cut
+  # short (`HalC2.Flows.run_origin/3`).
+  defp with_flow_origin(command, stream, origin_run_id, thread_id) do
+    run = is_binary(origin_run_id) && StreamState.fetch(stream, "run", origin_run_id)
+
+    if is_map(run) and not Enum.any?(~w(flowId scheduledTaskId fromFlow), &command[&1]) do
+      case HalC2.Flows.run_origin(stream, run, thread_id) do
+        {origin, true} when is_binary(origin) ->
+          Map.merge(command, %{"flowId" => origin, "fromFlow" => true})
+
+        {nil, true} ->
+          Map.put(command, "fromFlow", true)
+
+        _ ->
+          command
+      end
+    else
+      command
+    end
   end
 
   defp retry(wake, attempt, reason) do

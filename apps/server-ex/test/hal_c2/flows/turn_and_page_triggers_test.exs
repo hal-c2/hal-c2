@@ -1109,6 +1109,49 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       refute state_value(flow_b, "last")["fromFlow"] == true
     end
 
+    # Regression (PR #2919 review): a wake keeps the flow provenance it inherits, so
+    # wakes chained on wakes past the depth of the origin walk still count as the flow's.
+    test "a wake chained on more wakes than the origin walk follows stays the flow's" do
+      {:ok, %{"id" => flow_a}} = Flows.create("Wake Chain Flow")
+      thread_id = "provider-wake-chain-#{System.unique_integer([:positive])}"
+
+      seed_active_turn(thread_id, "run-chain-flow",
+        run_extra: %{
+          "ordinal" => 1,
+          "modelSelection" => %{"provider" => "claude", "model" => "claude-sonnet-4-5"}
+        },
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      :ok = TurnWriter.abandon(thread_id, "run-chain-flow", "completed", nil)
+      start_supervised!(HalC2.Orchestration.Wake)
+
+      last_run_id =
+        Enum.reduce(1..17, "run-chain-flow", fn n, origin_run_id ->
+          message_id = "msg-chain-wake-#{n}"
+
+          {:ok, _} =
+            HalC2.Orchestration.Wake.deliver(
+              thread_id,
+              %{"text" => "Background task #{n} completed.", "providerWake" => true},
+              origin_run_id: origin_run_id,
+              message_id: message_id
+            )
+
+          :ok = HalC2.Orchestration.Wake.drain()
+
+          thread_id
+          |> Streams.state()
+          |> StreamState.list("run")
+          |> Enum.find(&(&1["userMessageId"] == message_id))
+          |> Map.fetch!("id")
+        end)
+
+      stream = Streams.state(thread_id)
+      last_run = StreamState.fetch(stream, "run", last_run_id)
+      assert {^flow_a, true} = Flows.run_origin(stream, last_run, thread_id)
+    end
+
     test "reads finished turn answer text even after the assistant message has been demoted to cold storage" do
       previous = Application.get_env(:hal_c2, :stream_hot_items)
       Application.put_env(:hal_c2, :stream_hot_items, 2)
