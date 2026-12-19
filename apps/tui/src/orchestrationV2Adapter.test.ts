@@ -291,6 +291,37 @@ describe("orchestration V2 TUI presentation", () => {
     expect(detail).toBe("Reading the tax code");
   });
 
+  it("says what a waiting subagent waits on", () => {
+    const base = projection();
+    const label = (fields: Record<string, unknown>) => {
+      const subagentItem = {
+        ...base.turnItems[0]!,
+        id: TurnItemId.make("item-subagent"),
+        type: "subagent",
+        status: "waiting",
+        subagentId: "task-1",
+        origin: "app_owned",
+        driver: "codex",
+        providerInstanceId,
+        childThreadId: ThreadId.make("thread-child"),
+        title: "Tax tests",
+        prompt: "write the tax tests",
+        result: null,
+        ...fields,
+      } as unknown as OrchestrationV2ThreadProjection["turnItems"][number];
+      const result = presentTuiThread({
+        ...base,
+        turnItems: [subagentItem],
+        visibleTurnItems: [{ ...base.visibleTurnItems[0]!, item: subagentItem }],
+      });
+      return (result.activities[0]?.payload as { statusLabel?: string }).statusLabel;
+    };
+    expect(label({ waitingOn: "question" })).toBe("Needs answer");
+    expect(label({ waitingOn: "approval" })).toBe("Needs approval");
+    // An MC that does not say keeps the approval wording.
+    expect(label({})).toBe("Needs approval");
+  });
+
   it("leaves what the MC sent the agent for itself out of the user's messages", () => {
     const base = projection();
     const message = (id: string, fields: Record<string, unknown>) => ({

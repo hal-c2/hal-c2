@@ -74,21 +74,26 @@ defmodule HalC2.ReviewSandbox do
   def check(tier), do: {:error, "Unknown agent sandbox tier: #{inspect(tier)}."}
 
   @doc """
-  Whether this machine can open a review sandbox of `tier` now: it can contain the
-  agent, and the CLIProxyAPI `open/1` routes its model calls through is there.
+  Whether this machine can open a review sandbox of `tier` now: this MC runs review
+  sandboxes, it can contain the agent, and the CLIProxyAPI `open/1` routes its model
+  calls through is there.
   """
   @spec ready?(String.t()) :: boolean
   def ready?(tier \\ "os"),
-    do: match?({:ok, _}, check(tier)) and match?({:ok, _}, resolve_proxy(nil))
+    do:
+      running() == :ok and match?({:ok, _}, check(tier)) and
+        match?({:ok, _}, resolve_proxy(nil))
 
   @doc """
   Readiness map for UI settings: `%{"ready" => boolean, "driver" | "reason" => string}`.
-  Not ready, with its reason, when the machine cannot contain the agent or when no
-  CLIProxyAPI is there to route its model calls (`ready?/1`).
+  Not ready, with its reason, when this MC does not run review sandboxes, when the
+  machine cannot contain the agent, or when no CLIProxyAPI is there to route its model
+  calls (`ready?/1`).
   """
   @spec machine_status(String.t()) :: map
   def machine_status(tier) when tier in @tiers do
-    with {:ok, driver} <- check(tier),
+    with :ok <- running(),
+         {:ok, driver} <- check(tier),
          {:ok, _proxy} <- resolve_proxy(nil) do
       %{"ready" => true, "driver" => driver |> Module.split() |> List.last() |> String.downcase()}
     else
@@ -252,7 +257,7 @@ defmodule HalC2.ReviewSandbox do
         {:error, "The review sandbox needs a checkout directory."}
 
       true ->
-        with :ok <- GenServer.call(__MODULE__, {:prepare, thread_id, owner}),
+        with :ok <- server({:prepare, thread_id, owner}),
              {:ok, upstream} <- resolve_proxy(instance),
              {:ok, review_home} <- prepare_review_home(driver) do
           gateway_token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
@@ -290,7 +295,7 @@ defmodule HalC2.ReviewSandbox do
                 spent: %{}
               }
 
-              case GenServer.call(__MODULE__, {:commit, thread_id, owner, binding, timeout_ms}) do
+              case server({:commit, thread_id, owner, binding, timeout_ms}) do
                 :ok ->
                   {:ok, %{sandbox: "agent:#{tier}:#{thread_id}", deadline: deadline}}
 
@@ -309,6 +314,20 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def open(_args), do: {:error, "The review sandbox requires a thread, owner, and provider."}
+
+  # This MC's review sandboxes are this process's (`start_link/1`), which holds their
+  # bindings. While it is not running (not started, or restarting) none opens: `open/1`
+  # says so, as `HalC2.OpenShell.Review` does, rather than exiting its caller, whose
+  # review then fails for want of a sandbox and is offered to a machine that has one.
+  @not_running "Review sandboxes are not running on this MC."
+
+  defp running, do: if(Process.whereis(__MODULE__), do: :ok, else: {:error, @not_running})
+
+  defp server(request) do
+    with :ok <- running(), do: GenServer.call(__MODULE__, request)
+  catch
+    :exit, _ -> {:error, "The review sandbox server did not answer."}
+  end
 
   @doc """
   The `HalC2.AgentSandbox.spec()` for a `review_sandbox` turn, or `{:error, message}`

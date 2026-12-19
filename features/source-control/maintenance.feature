@@ -318,6 +318,16 @@ Feature: Repository maintenance
       And no maintenance thread starts
 
     @mc
+    Scenario: A schedule node edited and edited back while the plugin is off takes the canvas schedule
+      Given the maintenance flow is loaded
+      And "maintenance" runs only when asked
+      And the maintenance plugin is turned off
+      When the user edits the maintenance flow's schedule node to "friday" at "09:15"
+      And the user edits the maintenance flow's schedule node to "monday" at "06:00"
+      And the plugin starts again
+      Then maintenance's schedule reflects "monday" at "06:00"
+
+    @mc
     Scenario: A custom flow schedule reports as custom and non-local saved slots heal on restart
       Given the maintenance flow is loaded
       And "maintenance" runs every day at "06:00"
