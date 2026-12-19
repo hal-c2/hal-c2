@@ -2680,7 +2680,7 @@ defmodule HalC2.Steps.Providers.Opencode do
 
     File.write!(bin, """
     #!/bin/sh
-    echo "#{words}" >&2
+    echo #{sh(words)} >&2
     exit 137
     """)
 

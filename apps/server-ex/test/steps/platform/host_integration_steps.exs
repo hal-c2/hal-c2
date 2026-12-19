@@ -39,7 +39,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     File.write!(path, """
     #!/usr/bin/env bash
     exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
-    printf '%s\\x1f' "#{name}" "$@" >&3
+    printf '%s\\x1f' #{sh(name)} "$@" >&3
     printf '\\n' >&3
     read -r -u 3 _
     """)
@@ -57,7 +57,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     File.write!(Path.join(context.bin, name), """
     #!/usr/bin/env bash
     exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
-    printf '%s\\x1f' "#{name}" "$@" >&3
+    printf '%s\\x1f' #{sh(name)} "$@" >&3
     for fd in 0 1 2; do
       if [ /dev/fd/$fd -ef /dev/null ]; then printf 'null ' >&3; else printf 'other ' >&3; fi
     done

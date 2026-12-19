@@ -1244,7 +1244,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     File.write!(nu, """
     #!/bin/sh
     [ "$1" = -l ] && [ "$2" = -c ] || { echo "nu: unexpected flags $1 $2" >&2; exit 2; }
-    export PATH="$HOME/#{rest}:$PATH"
+    export PATH="$HOME"/#{sh(rest)}":$PATH"
     command=$(printf '%s' "$3" | sed \
       -e 's/print -n "\\([^"]*\\)"/printf %s "\\1"/g' \
       -e 's/print "\\([^"]*\\)"/printf "%s\\\\n" "\\1"/g' \

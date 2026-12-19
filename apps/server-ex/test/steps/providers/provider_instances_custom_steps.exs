@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
   may do. Claude and Codex run on `HalC2.Test.Mc.World.fake_providers/2`.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.StreamState
@@ -375,9 +376,9 @@ defmodule HalC2.Steps.Providers.ProviderInstancesCustom do
 
     File.write!(path, """
     #!/bin/sh
-    printf '%s\\n' "$0 $*" >> #{log}
-    if [ "$1" = "--version" ]; then echo "#{version_line}"; exit 0; fi
-    exec python3 -u #{Path.expand("../../support/#{fake}", __DIR__)} "$@"
+    printf '%s\\n' "$0 $*" >> #{sh(log)}
+    if [ "$1" = "--version" ]; then echo #{sh(version_line)}; exit 0; fi
+    exec python3 -u #{sh(Path.expand("../../support/#{fake}", __DIR__))} "$@"
     """)
 
     File.chmod!(path, 0o755)

@@ -714,7 +714,7 @@ defmodule HalC2.Steps.SourceControl.WorktreesAndSetupScripts do
           *) echo "error: unable to create file: Filename too long" >&2; exit 128 ;;
         esac ;;
     esac
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(script, 0o755)

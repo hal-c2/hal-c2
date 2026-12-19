@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
   variants over it.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
   import ExUnit.CaptureLog, only: [with_log: 1]
 
@@ -1686,7 +1687,7 @@ defmodule HalC2.Steps.Platform.Upgrades do
     expr="$2"
     set --
     for dir in "$RELEASE_ROOT"/lib/*/ebin; do set -- "$@" -pa "$dir"; done
-    exec "#{System.find_executable("elixir")}" "$@" -e "$expr"
+    exec #{sh(System.find_executable("elixir"))} "$@" -e "$expr"
     """
   end
 

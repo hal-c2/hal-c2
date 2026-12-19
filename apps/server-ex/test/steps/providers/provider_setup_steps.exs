@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   (`https://acme.test/login`) and is signed in once the user accepts.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
 
   import ExUnit.Assertions
 
@@ -101,12 +102,12 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     cellar = Path.join(brew, "Cellar/#{name}/#{version}/bin/#{name}")
     File.mkdir_p!(Path.dirname(cellar))
-    line = String.replace(format, "%s", "$(cat #{version_file})")
+    line = String.replace(format, "%s", "$(cat #{sh(version_file)})")
 
     File.write!(cellar, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "#{line}"; exit 0; fi
-    exec python3 -u #{fake} "$@"
+    exec python3 -u #{sh(fake)} "$@"
     """)
 
     File.chmod!(cellar, 0o755)
@@ -123,10 +124,10 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
       File.write!(Path.join(bin, "brew"), """
       #!/bin/sh
-      echo "start $2" >> #{log}
-      if [ -p #{brew}/$2.hold ]; then read line < #{brew}/$2.hold; fi
-      if [ -f #{brew}/$2.upgrade ]; then cp #{brew}/$2.upgrade #{brew}/$2.version; fi
-      echo "end $2" >> #{log}
+      echo "start $2" >> #{sh(log)}
+      if [ -p #{sh(brew)}/$2.hold ]; then read line < #{sh(brew)}/$2.hold; fi
+      if [ -f #{sh(brew)}/$2.upgrade ]; then cp #{sh(brew)}/$2.upgrade #{sh(brew)}/$2.version; fi
+      echo "end $2" >> #{sh(log)}
       """)
 
       File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{log}\n")
@@ -1560,8 +1561,8 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     File.write!(path, """
     #!/bin/sh
-    echo "$@" >> #{log}
-    echo 9.9.9 > #{codex_dir}/version
+    echo "$@" >> #{sh(log)}
+    echo 9.9.9 > #{sh(codex_dir)}/version
     """)
 
     File.chmod!(path, 0o755)
