@@ -344,6 +344,25 @@ defmodule HalC2.StoreTest do
              |> elem(0)
   end
 
+  # Every replay across a damaged row reads it again: one error for it, not one per read.
+  test "a stored patch that cannot be read is logged once however often it is read", %{
+    path: path
+  } do
+    {:ok, 2} = Store.append([{:thread, "t1", [change("t1"), change("t1")]}])
+
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "UPDATE events SET patch = '[1]' WHERE seq = 2")
+    :ok = Sqlite3.close(db)
+
+    log =
+      ExUnit.CaptureLog.capture_log([level: :error], fn ->
+        for _ <- 1..2, do: Store.reduce_stream(path, "t1", 0, [], &[&1 | &2])
+        Store.stream_tail(path, "t1")
+      end)
+
+    assert [_] = Regex.scan(~r/unreadable patch at seq 2 of stream t1 /, log)
+  end
+
   test "a batch of messages is indexed whole or not at all", %{path: path} do
     {:ok, _} = Store.append([{:thread, "t1", [change("t1")]}])
     messages = [{"m1", "user", "one", "a", true}, {"m2", "user", "two", "b", true}]
