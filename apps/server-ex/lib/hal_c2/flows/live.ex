@@ -692,10 +692,10 @@ defmodule HalC2.Flows.Live do
 
   # --- runs --------------------------------------------------------------------------
 
-  # A new run for `trigger`, or `:edited` for a GitHub delivery whose node now has
-  # other settings than this Live armed it with: an edit commits before its flow's
-  # Live arms again (`Flows.transact/2`), so that is decided in the flow's stream
-  # with the run's append, which no edit comes between.
+  # A new run for `trigger`, or `:edited` for a GitHub, turn or page delivery whose
+  # node is gone or now has another type or settings than this Live armed it with:
+  # an edit commits before its flow's Live arms again (`Flows.transact/2`), so that is
+  # decided in the flow's stream with the run's append, which no edit comes between.
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
 
@@ -710,19 +710,24 @@ defmodule HalC2.Flows.Live do
       )
 
     armed =
-      if Map.has_key?(trigger, :arm),
-        do:
-          for(
-            {_, node_id, config, _} <- Registry.values(HalC2.Flows.Triggers, :github, self()),
-            node_id == trigger.node_id,
-            do: config
-          )
+      case trigger do
+        %{arm: _} ->
+          for {_, node_id, config, _} <- Registry.values(HalC2.Flows.Triggers, :github, self()),
+              node_id == trigger.node_id,
+              do: {"trigger.github", config}
+
+        %{activation: {{:activation, kind}, {_, _, config, _}}} ->
+          [{"trigger.#{kind}", config}]
+
+        _ ->
+          nil
+      end
 
     reply =
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
-        node = Flows.graph(stream).nodes[trigger.node_id] || %{}
+        node = Flows.graph(stream).nodes[trigger.node_id]
 
-        if armed != nil and armed != [node["config"] || %{}] do
+        if armed != nil and armed != [node && {node["type"], node["config"] || %{}}] do
           {[], :edited}
         else
           gone = pruned(stream, @runs_kept - 1)

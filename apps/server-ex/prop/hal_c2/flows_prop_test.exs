@@ -2510,6 +2510,11 @@ defmodule HalC2.FlowsPropTest do
                    {2,
                     {:stale_turn, oneof([:flow_a, :flow_b, :flow_c]), oneof(~w(proj-a proj-b)),
                      oneof(~w(completed failed)), oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
+                   # A turn that reaches flow_a's Live after new settings for its trigger
+                   # committed but before the Live armed again: it starts nothing.
+                   {2,
+                    {:edited_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
                    {1, :restart}
                  ])
                )
@@ -2569,9 +2574,58 @@ defmodule HalC2.FlowsPropTest do
           {:ok, _} = Flows.set_enabled(flow_ids[tag], true)
           :ok = Flows.turn_event(event, armed: armed)
           turn_step_check(flows, model, broke, event, tag)
+
+        {:edited_turn, project, status, run_id, origin}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+          edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event))
+          turn_step_check(flows, model, broke, event, :flow_a)
       end)
 
     turn_trigger_verdict(steps, flows, model, broke)
+  end
+
+  # Delivers `event` to the flow's Live under the activation armed now, but lets the
+  # Live take it only once its trigger's settings changed (its statuses reordered,
+  # which hears the same turns) and before it arms again (`Flows.transact/2`).
+  defp edit_during_turn(flow_id, event, heard?) do
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    armed = Live.activations(:turn)
+
+    [{node_id, config}] =
+      for {id, %{"type" => "trigger.turn"} = node} <-
+            Flows.graph(Streams.state(Flows.stream_id(flow_id))).nodes,
+          do: {id, node["config"]}
+
+    :ok = :sys.suspend(live)
+    :erlang.trace(live, true, [:receive])
+    dispatch = Task.async(fn -> Flows.turn_event(event, armed: armed) end)
+
+    if heard?,
+      do: assert_receive({:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 10_000)
+
+    edit =
+      Task.async(fn ->
+        Flows.update_node(%{
+          "flowId" => flow_id,
+          "nodeId" => node_id,
+          "config" => %{"statuses" => Enum.reverse(config["statuses"])}
+        })
+      end)
+
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
+    :erlang.trace(live, false, [:receive])
+    :ok = :sys.resume(live)
+    :ok = Task.await(dispatch)
+    {:ok, _} = Task.await(edit)
+    flush_traces(live)
+  end
+
+  defp flush_traces(pid) do
+    receive do
+      {:trace, ^pid, _, _} -> flush_traces(pid)
+    after
+      0 -> :ok
+    end
   end
 
   defp turn_step_event(project, status, run_id, origin, flow_ids) do

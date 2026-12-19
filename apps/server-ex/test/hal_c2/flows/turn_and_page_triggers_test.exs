@@ -2198,6 +2198,32 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       refute Map.has_key?(launched_msg, "scheduledTaskId")
     end
 
+    # Regression (PR #2919 review): a launch dispatches its first message as
+    # `message.dispatch` whatever type it names, so a reserved id is refused on any type.
+    test "orchestration.launchThread refuses a reserved message id whatever the initial message's type" do
+      for type <- ["other", "thread.create", nil],
+          id <- ~w(flow-prompt:f:n:r flow-report:f:n:r flow-message:f:n:r
+                   message:restart-continuation:r) do
+        thread_id = "forged-typed-launch-#{type}-#{id}"
+
+        message =
+          %{"messageId" => id, "text" => "Forged"}
+          |> then(&if(type, do: Map.put(&1, "type", type), else: &1))
+
+        assert {:error, "Message id '" <> _} =
+                 Orchestration.handle("orchestration.launchThread", %{
+                   "commandId" => "cmd-#{thread_id}",
+                   "threadId" => thread_id,
+                   "projectId" => "proj-spoof",
+                   "title" => "Forged typed launch",
+                   "initialMessage" => message,
+                   "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+                 })
+
+        assert StreamState.fetch(Streams.state(thread_id), "message", id) == nil
+      end
+    end
+
     test "prepared-run.fail transitions a preparing run to failed and emits to trigger.turn" do
       {flow_id, _t, _w} =
         recording_flow("Prepared run fail", "trigger.turn", %{"statuses" => ["failed"]})

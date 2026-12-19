@@ -546,6 +546,69 @@ defmodule HalC2.Flows.LiveTest do
     assert {:error, :rearmed} = fire.({flow_id, turn_node, config, second})
   end
 
+  # Regression (PR #2919 review): an edit commits before its Live arms again
+  # (`Flows.transact/2`), so an event read under a node's activation can reach the
+  # Live after its node was removed or reconfigured but before the Live dropped the
+  # activation. That event starts nothing; one for an unchanged node still does.
+  for edit <- [:removed, :reconfigured] do
+    test "a turn event for a trigger #{edit} before its Live arms again starts nothing" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Edited before rearm")
+      edited = node(flow_id, "trigger.turn", 0)
+      kept = node(flow_id, "trigger.page", 0, 200)
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      [edited_activation] = activations(:turn, flow_id)
+      [kept_activation] = activations(:page, flow_id)
+
+      fire = fn node_id, kind, activation ->
+        trigger = %{
+          node_id: node_id,
+          activation: {{:activation, kind}, activation},
+          payload: %{},
+          key: "#{kind}:#{node_id}:#{System.unique_integer([:positive])}",
+          summary: "Test",
+          coalesce: false
+        }
+
+        {trigger.key, Task.async(fn -> Live.fire(flow_id, trigger) end)}
+      end
+
+      pid = live(flow_id)
+      :ok = :sys.suspend(pid)
+      :erlang.trace(pid, true, [:receive])
+      {edited_key, edited_fire} = fire.(edited, :turn, edited_activation)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}, @wait
+      {_kept_key, kept_fire} = fire.(kept, :page, kept_activation)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}, @wait
+
+      # The edit commits, then waits on the suspended Live to arm again.
+      change =
+        Task.async(fn ->
+          case unquote(edit) do
+            :removed ->
+              Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [edited]})
+
+            :reconfigured ->
+              Flows.update_node(%{
+                "flowId" => flow_id,
+                "nodeId" => edited,
+                "config" => %{"projectId" => "proj-elsewhere"}
+              })
+          end
+        end)
+
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :erlang.trace(pid, false, [:receive])
+      :ok = :sys.resume(pid)
+
+      assert {:error, :rearmed} = Task.await(edited_fire)
+      assert {:ok, run_id} = Task.await(kept_fire)
+      assert is_binary(run_id)
+      {:ok, _} = Task.await(change)
+      assert Live.receipt(flow_id, edited_key) == nil
+    end
+  end
+
   defp activations(kind, flow_id),
     do: Enum.filter(Live.activations(kind), &(elem(&1, 0) == flow_id))
 

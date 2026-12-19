@@ -79,7 +79,7 @@ defmodule HalC2.Orchestration do
   end
 
   def handle("orchestration.launchThread", input) do
-    case internal_message_id(input["initialMessage"]) do
+    case reserved_message_id(input["initialMessage"]) do
       nil -> launch_thread(strip_internal_command_fields(input))
       id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
@@ -236,15 +236,22 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # The id of a message a client sends (`message.dispatch`, a launch's first message)
-  # when it is one only the MC mints, else nil.
-  defp internal_message_id(%{"messageId" => id} = message) when is_binary(id) do
-    if Map.get(message, "type", "message.dispatch") == "message.dispatch" and
-         String.starts_with?(id, @internal_message_ids),
-       do: id
+  # The id of a `message.dispatch` a client sends when it is one only the MC mints,
+  # else nil.
+  defp internal_message_id(%{"messageId" => _} = message) do
+    if Map.get(message, "type", "message.dispatch") == "message.dispatch",
+      do: reserved_message_id(message)
   end
 
   defp internal_message_id(_message), do: nil
+
+  # A launch's first message is dispatched as `message.dispatch` whatever type it
+  # carries (`first_message/3`), so its id is checked regardless of type.
+  defp reserved_message_id(%{"messageId" => id}) when is_binary(id) do
+    if String.starts_with?(id, @internal_message_ids), do: id
+  end
+
+  defp reserved_message_id(_message), do: nil
 
   defp turn_diff(thread_id, from, to, input) do
     state = HalC2.Streams.state(thread_id)
