@@ -9,6 +9,7 @@ defmodule HalC2.CodexLateResetTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.{LimitRecovery, TurnWatch}
+  alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -20,10 +21,8 @@ defmodule HalC2.CodexLateResetTest do
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
-
-    on_exit(fn -> Application.delete_env(:hal_c2, :codex_command) end)
+    World.put_app_env(:home, dir)
+    World.put_app_env(:codex_command, ["python3", "-u", @fake_codex])
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)
@@ -78,6 +77,17 @@ defmodule HalC2.CodexLateResetTest do
 
   test "a limit the user stopped the turn on is not resumed on its own once its reset is known",
        %{work: work} do
+    # Codex acknowledges the stop without ending the turn, so the error comes before the
+    # end below. Its own `turn/completed` raced the test's error and could end the turn
+    # first, leaving the error no turn to fail.
+    World.put_app_env(:codex_command, [
+      "env",
+      "FAKE_CODEX_IGNORE_INTERRUPT=1",
+      "python3",
+      "-u",
+      @fake_codex
+    ])
+
     {pid, runtime} = running_turn(work)
     run = runtime.turn.ids.run
 
