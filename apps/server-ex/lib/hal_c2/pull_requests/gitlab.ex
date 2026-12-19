@@ -134,8 +134,8 @@ defmodule HalC2.PullRequests.GitLab do
   well, and its commits. System notes (a push, a label) are no remarks and are left
   out. A discussions or commits read that fails for any reason but the sign-in, `glab`
   or a rate limit leaves that part empty, the conversation marked truncated, rather
-  than failing the rest. GitLab reports no reactions or outdated threads here, so
-  there are none.
+  than failing the rest; so does either read stopping at its bound. GitLab reports no
+  reactions or outdated threads here, so there are none.
   """
   def activity(project, number) do
     path = "projects/#{encode(project.repository)}/merge_requests/#{number}"
@@ -152,7 +152,7 @@ defmodule HalC2.PullRequests.GitLab do
 
     with {:ok, mr} <- mr,
          {:ok, discussions, whole?} <- partial(discussions),
-         {:ok, commits, _whole?} <- partial(commits) do
+         {:ok, commits, commits_whole?} <- partial(commits) do
       url = &note_url(mr["web_url"], &1)
       threads = for d <- discussions, t = thread(d, url), into: %{}, do: {d["id"], t}
 
@@ -179,7 +179,7 @@ defmodule HalC2.PullRequests.GitLab do
          "reviewers" => for(r <- mr["reviewers"] || [], a = actor(r), do: a),
          "comments" => comments,
          "commentCount" => length(comments),
-         "commentsTruncated" => not whole?,
+         "commentsTruncated" => not (whole? and commits_whole?),
          "reviewThreads" => for(d <- discussions, t = threads[d["id"]], do: t),
          # GitLab lists them newest first.
          "commits" => commits |> Enum.reverse() |> Enum.flat_map(&commit/1)
@@ -302,7 +302,7 @@ defmodule HalC2.PullRequests.GitLab do
   `GitHub.diff/3` pages its files API. GitLab gives each file's hunks without the
   `diff --git` header, so the headers are written here. A file whose hunks GitLab
   withheld (too large, or collapsed) marks the page truncated; GitLab reports no line
-  counts of its own for it.
+  counts of its own for it. A commit must be one of the merge request's.
   """
   def diff(project, number, cursor, commit) do
     page = cursor && Regex.match?(~r/^[1-9][0-9]{0,6}$/, cursor) && String.to_integer(cursor)
@@ -321,13 +321,28 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp diff_page(project, number, page, commit) do
     repository = "projects/#{encode(project.repository)}"
+    merge_request = "#{repository}/merge_requests/#{number}"
 
     path =
       if commit,
         do: "#{repository}/repository/commits/#{commit}/diff",
-        else: "#{repository}/merge_requests/#{number}/diffs"
+        else: "#{merge_request}/diffs"
 
-    case glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"], timeout: @diff_timeout) do
+    # The commit is read beside the merge request's commits, which it must be among.
+    [read, member] =
+      Task.await_many(
+        [
+          Task.async(fn ->
+            glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"],
+              timeout: @diff_timeout
+            )
+          end),
+          Task.async(fn -> commit && member(project, merge_request, commit) end)
+        ],
+        :infinity
+      )
+
+    case member || read do
       {:ok, files} when is_list(files) ->
         sections = for %{"new_path" => p} = file when is_binary(p) <- files, do: file_patch(file)
 
@@ -349,7 +364,21 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
-  # A file's section, and whether GitLab withheld its hunks.
+  # nil when `commit` is among the merge request's commits (the newest thousand).
+  defp member(project, merge_request, commit) do
+    sha = String.downcase(commit)
+
+    with {:ok, commits, _whole?} <- pages(project, merge_request <> "/commits") do
+      if Enum.any?(commits, &(is_binary(&1["id"]) and String.starts_with?(&1["id"], sha))),
+        do: nil,
+        else: {:error, {:failed, "The named commit is not one of this merge request's."}}
+    end
+  end
+
+  # A file's section, and whether GitLab withheld its hunks. A binary file comes as
+  # git's own notice ("Binary files a/x and b/x differ"), which stands in place of the
+  # `---`/`+++` lines as in git's patch. Before GitLab 18.4 a withheld file has no
+  # `too_large` or `collapsed` keys, only an empty diff that nothing else explains.
   defp file_patch(file) do
     path = file["new_path"]
     old = trimmed(file["old_path"]) || path
@@ -358,6 +387,8 @@ defmodule HalC2.PullRequests.GitLab do
     deleted? = file["deleted_file"] == true
     {a_mode, b_mode} = {mode(file["a_mode"]), mode(file["b_mode"])}
     quote = &GitHub.quote_path/1
+    binary? = String.starts_with?(hunks, "Binary files ")
+    renamed? = file["renamed_file"] == true
 
     header =
       ["diff --git #{quote.("a/" <> old)} #{quote.("b/" <> path)}"] ++
@@ -367,17 +398,20 @@ defmodule HalC2.PullRequests.GitLab do
           a_mode != b_mode -> ["old mode #{a_mode}", "new mode #{b_mode}"]
           true -> []
         end ++
-        if(file["renamed_file"] == true,
-          do: ["rename from #{quote.(old)}", "rename to #{quote.(path)}"],
-          else: []
-        ) ++
-        [
-          "--- " <> if(added?, do: "/dev/null", else: quote.("a/" <> old)),
-          "+++ " <> if(deleted?, do: "/dev/null", else: quote.("b/" <> path))
-        ]
+        if(renamed?, do: ["rename from #{quote.(old)}", "rename to #{quote.(path)}"], else: []) ++
+        if(binary?,
+          do: [],
+          else: [
+            "--- " <> if(added?, do: "/dev/null", else: quote.("a/" <> old)),
+            "+++ " <> if(deleted?, do: "/dev/null", else: quote.("b/" <> path))
+          ]
+        )
 
     body = if hunks == "" or String.ends_with?(hunks, "\n"), do: hunks, else: hunks <> "\n"
-    withheld? = hunks == "" and (file["too_large"] == true or file["collapsed"] == true)
+    flagged? = file["too_large"] == true or file["collapsed"] == true
+    explained? = added? or deleted? or renamed? or a_mode != b_mode
+    unflagged? = not Map.has_key?(file, "too_large") and not Map.has_key?(file, "collapsed")
+    withheld? = hunks == "" and (flagged? or (unflagged? and not explained?))
     {Enum.join(header, "\n") <> "\n" <> body, withheld?}
   end
 

@@ -3068,6 +3068,52 @@ Feature: Reviewing a pull request
     When the user opens the code of that commit
     Then only that commit's changes are shown
 
+  # hal-c2#3057 review: any commit of the project came back as one of the merge request's.
+  @mc @priority-low
+  Scenario: A commit that is not one of the GitLab merge request's is refused
+    Given a GitLab merge request with the commit "abc1234def"
+    When a client asks for the code of that merge request at the commit "0ddba11cafe"
+    Then the user is told "is not one of this merge request's"
+
+  # hal-c2#3057 review: the number goes into GitLab's API paths.
+  @mc @priority-low
+  Scenario Outline: A GitLab merge request is read only by its number
+    Given a GitLab merge request with the commit "abc1234def"
+    When a client asks for the code of GitLab merge request <number>
+    Then the user is told "not a positive whole number"
+    And GitLab was asked nothing
+
+    Examples:
+      | number                  |
+      | 0                       |
+      | -5                      |
+      | 2.5                     |
+      | "5/../../users"         |
+
+  # hal-c2#3057 review: GitLab before 18.4 says nothing of a file it withheld but its empty diff.
+  @mc @priority-low
+  Scenario: A file an older GitLab withheld for its size marks its slice cut short
+    Given a GitLab merge request from before GitLab 18.4 changes a file too large to show, adds an empty file and renames another
+    When the user opens its code
+    Then the withheld file is listed without its lines
+    And the slice says it was cut short
+
+  # hal-c2#3057 review: GitLab sends a binary file as git's notice, not as lines.
+  @mc @priority-low
+  Scenario: A binary file in a GitLab merge request says so
+    Given a GitLab merge request changes the image "assets/logo.png"
+    When the user opens its code
+    Then the image is a binary change with no lines
+    And the slice is not cut short
+
+  # hal-c2#3057 review: past ten pages of commits, the oldest were dropped without a word.
+  @mc @priority-low
+  Scenario: A GitLab merge request with more commits than are read says its conversation was cut short
+    Given a GitLab merge request with ten full pages of commits
+    When the user opens its conversation
+    Then the newest thousand commits are listed oldest first
+    And the conversation says it was cut short
+
   # hal-c2#3045: GitLab has no stacked merge requests.
   @mc @priority-low
   Scenario: A GitLab merge request is in no stack

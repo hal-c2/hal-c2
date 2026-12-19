@@ -1488,9 +1488,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  # Commits that could not be read are as much a part left out as unread discussions.
   step "no commits are listed", context do
     assert context.activity["commits"] == []
-    assert context.activity["commentsTruncated"] == false
+    assert context.activity["commentsTruncated"] == true
     context
   end
 
@@ -1615,6 +1616,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   step "a GitLab merge request with the commit {string}", %{args: [sha]} = context do
     context
     |> gitlab_conversation()
+    |> gl_listing("commits", [[gl_commit(String.pad_trailing(sha, 40, "0"), "Add tax", 5)]])
     |> World.cli_rules(%{
       "cmd" => "glab",
       "args" => ["/repository/commits/#{sha}/diff?per_page=100&page=1"],
@@ -1627,6 +1629,96 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "the user opens the code of that commit", context do
     Map.put(context, :slices, diff_slices(context, %{"commit" => context.commit}))
+  end
+
+  step "a client asks for the code of that merge request at the commit {string}",
+       %{args: [commit]} = context do
+    body = Map.put(context.gitlab.ref, "commit", commit)
+    assert {502, refused} = World.http_post(context, "/api/pull-requests/diff", body)
+    Map.put(context, :told, refused["detail"])
+  end
+
+  step "a client asks for the code of GitLab merge request {word}", %{args: [number]} = context do
+    body = Map.put(context.gitlab.ref, "number", JSON.decode!(number))
+    assert {502, refused} = World.http_post(context, "/api/pull-requests/diff", body)
+    Map.put(context, :told, refused["detail"])
+  end
+
+  step "GitLab was asked nothing", context do
+    assert World.cli_calls(context) == []
+    context
+  end
+
+  # Before 18.4 GitLab sends no `too_large` or `collapsed` keys (`gl_file/3` has none).
+  step "a GitLab merge request from before GitLab 18.4 changes a file too large to show, adds an empty file and renames another",
+       context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("diffs", [
+      [
+        gl_file("assets/big.json", ""),
+        gl_file("docs/empty.md", "", %{"new_file" => true, "a_mode" => "0"}),
+        gl_file("src/cart.ts", "", %{"old_path" => "src/basket.ts", "renamed_file" => true})
+      ]
+    ])
+  end
+
+  step "the withheld file is listed without its lines", context do
+    assert [%{"patch" => patch}] = context.slices
+
+    assert [{"assets/big.json", {0, 0}}, {"docs/empty.md", {0, 0}}, {"src/cart.ts", {0, 0}}] =
+             patch_counts(patch)
+
+    context
+  end
+
+  # As GitLab 18.4 and later send it, its keys saying nothing was withheld.
+  step "a GitLab merge request changes the image {string}", %{args: [path]} = context do
+    notice = "Binary files a/#{path} and b/#{path} differ\n"
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("diffs", [
+      [gl_file(path, notice, %{"too_large" => false, "collapsed" => false})]
+    ])
+    |> Map.put(:image, path)
+  end
+
+  step "the image is a binary change with no lines", context do
+    assert [%{"patch" => patch}] = context.slices
+    path = context.image
+
+    # As git writes it: the notice in place of the `---`/`+++` lines.
+    assert patch ==
+             "diff --git a/#{path} b/#{path}\nBinary files a/#{path} and b/#{path} differ\n"
+
+    context
+  end
+
+  step "the slice is not cut short", context do
+    assert [%{"truncated" => false, "nextCursor" => nil}] = context.slices
+    context
+  end
+
+  step "a GitLab merge request with ten full pages of commits", context do
+    # Newest first, as GitLab lists them: commit 1100 down to 101 of 1100.
+    pages =
+      for page <- 1..10 do
+        for i <- 1..100 do
+          n = 1101 - ((page - 1) * 100 + i)
+          gl_commit("c#{n}", "Commit #{n}", n)
+        end
+      end
+
+    context |> gitlab_conversation() |> gl_listing("commits", pages)
+  end
+
+  step "the newest thousand commits are listed oldest first", context do
+    commits = context.activity["commits"]
+    assert length(commits) == 1000
+    assert [%{"oid" => "c101"} | _] = commits
+    assert %{"oid" => "c1100"} = List.last(commits)
+    context
   end
 
   step "the user asks for its stack", context do

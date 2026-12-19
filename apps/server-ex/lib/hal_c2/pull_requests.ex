@@ -2289,18 +2289,32 @@ defmodule HalC2.PullRequests do
 
   # --- plumbing -----------------------------------------------------------------------
 
+  # A GitLab merge request's number goes into the API's paths, so it must be one.
   defp read(ref, operation, fun, kinds \\ ["github"]) do
     with {:ok, project} <- project_for(ref, kinds) do
-      case fun.(project, ctx(project, ref["number"])) do
-        :ok ->
-          {:ok, nil}
-
-        {:error, {reason, detail}} when is_atom(reason) ->
-          provider_error(operation, {reason, detail}, project.kind)
-
-        other ->
-          other
+      case number_for(project, ref["number"], operation) do
+        {:error, _} = refused -> refused
+        number -> run(fun, project, number, operation)
       end
+    end
+  end
+
+  defp number_for(%{kind: "gitlab"}, number, operation)
+       when not (is_integer(number) and number > 0),
+       do: refuse(operation, "The merge request number was not a positive whole number.")
+
+  defp number_for(_project, number, _operation), do: number
+
+  defp run(fun, project, number, operation) do
+    case fun.(project, ctx(project, number)) do
+      :ok ->
+        {:ok, nil}
+
+      {:error, {reason, detail}} when is_atom(reason) ->
+        provider_error(operation, {reason, detail}, project.kind)
+
+      other ->
+        other
     end
   end
 
