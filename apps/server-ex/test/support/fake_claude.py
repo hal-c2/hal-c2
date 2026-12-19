@@ -10,7 +10,8 @@
 # (task task-bash-N) and ends the turn while both run, their task_notification left to
 # the test; "background commands: A, B" starts one background command per name and
 # ends the turn while they run; "subagent leaves work running" runs a subagent that starts a background
-# command and returns "Dev server started" while the command runs on; "subagent approve
+# command and returns "Dev server started" while the command runs on; "five subagents approve run: CMD"
+# has five subagents each ask for CMD and wait on their own answer; "subagent approve
 # run: CMD" runs a subagent that asks permission for CMD and returns "ran CMD" when
 # allowed, "was not allowed to run CMD" otherwise. Rules a
 # permission answer adds for the session (updatedPermissions) let later matching
@@ -110,6 +111,7 @@ asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
 pending_tool = None  # the Bash call a "leave a tool pending" turn has not answered yet
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
+five_asking = {}  # a "five subagents approve" turn's open asks: request id -> (Agent tool id, command)
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
@@ -231,6 +233,17 @@ for line in sys.stdin:
                   "content": [{"type": "text", "text": report}]}]}})
             send({"type": "assistant", "session_id": session, "message": {"id": "m-sub-perm", "role": "assistant", "content": [{"type": "text", "text": f"The subagent {report}"}]}})
             send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+            continue
+        # Each of the five subagents' asks is answered on its own; its Agent call returns
+        # then, and the turn ends once the last one has.
+        if msg["response"].get("request_id") in five_asking:
+            agent, cmd = five_asking.pop(msg["response"]["request_id"])
+            report = f"ran {cmd}" if allowed else f"was not allowed to run {cmd}"
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+                  "content": [{"type": "text", "text": report}]}]}})
+            if not five_asking:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [{"type": "text", "text": "All five subagents are done"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
             continue
         for update in reply.get("updatedPermissions") or []:
             if update.get("destination") == "session" and update.get("behavior") == "allow":
@@ -686,6 +699,21 @@ for line in sys.stdin:
               "content": [{"type": "text", "text": "Dev server started"}]}]}})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}u", "role": "assistant", "content": [{"type": "text", "text": "The subagent started the dev server"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
+    # "five subagents approve run: CMD": five subagents (agent-N-1..5) each ask to run CMD
+    # and wait on their own answer.
+    if text.startswith("five subagents approve run: "):
+        cmd = text.split("run: ", 1)[1]
+        agents = [f"agent-{turn}-{n}" for n in range(1, 6)]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [
+            {"type": "tool_use", "id": agent, "name": "Agent", "input": {"description": f"Helper {n}", "prompt": f"run {cmd}", "subagent_type": "general-purpose"}}
+            for n, agent in enumerate(agents, 1)]}})
+        for n, agent in enumerate(agents, 1):
+            send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "description": f"Helper {n}", "task_type": "local_agent", "prompt": f"run {cmd}", "is_backgrounded": False})
+            five_asking[f"perm-{agent}"] = (agent, cmd)
+            send({"type": "control_request", "request_id": f"perm-{agent}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
+                  "tool_use_id": f"{agent}-bash", "agent_id": f"sub-{agent}"}})
         continue
     # "background commands: A, B": one background Bash per name (tool use NAME-N, task
     # task-NAME-N, spaces as dashes, described by its name), the turn ending while they run.
