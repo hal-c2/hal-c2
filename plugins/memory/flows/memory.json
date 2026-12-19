@@ -1,0 +1,69 @@
+{
+  "nodes": [
+    {
+      "id": "turn",
+      "type": "trigger.turn",
+      "label": "When a turn ends",
+      "config": {
+        "statuses": ["completed"],
+        "ignoreFlowThreads": true,
+        "includeText": false
+      },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "extract",
+      "type": "memory.extract",
+      "label": "Extract memories",
+      "config": {
+        "scope": "project",
+        "entityType": "note"
+      },
+      "position": { "x": 320, "y": 0 }
+    },
+    {
+      "id": "proposal",
+      "type": "proposal",
+      "label": "Approve memories",
+      "config": {
+        "text": "{{summary}}",
+        "apply": false
+      },
+      "position": { "x": 640, "y": 0 }
+    },
+    {
+      "id": "save",
+      "type": "memory.save",
+      "label": "Save to memory",
+      "config": {},
+      "position": { "x": 960, "y": 0 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "turn-thread",
+      "from": { "nodeId": "turn", "port": "thread" },
+      "to": { "nodeId": "extract", "port": "thread" }
+    },
+    {
+      "id": "turn-status",
+      "from": { "nodeId": "turn", "port": "status" },
+      "to": { "nodeId": "extract", "port": "status" }
+    },
+    {
+      "id": "turn-event",
+      "from": { "nodeId": "turn", "port": "event" },
+      "to": { "nodeId": "extract", "port": "event" }
+    },
+    {
+      "id": "extract-proposal",
+      "from": { "nodeId": "extract", "port": "candidate" },
+      "to": { "nodeId": "proposal", "port": "value" }
+    },
+    {
+      "id": "proposal-save",
+      "from": { "nodeId": "proposal", "port": "approved" },
+      "to": { "nodeId": "save", "port": "candidate" }
+    }
+  ]
+}

@@ -13,11 +13,18 @@ defmodule HalC2.Steps.Plugins.Memory do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Flows
+  alias HalC2.Flows.Run
+  alias HalC2.Orchestration
+  alias HalC2.Orchestration.TurnWriter
   alias HalC2.Steps.Plugins.Fixtures
+  alias HalC2.Streams
+  alias HalC2.StreamState
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @id "memory"
+  @flow_id "plugin:memory:memory"
   @package Path.expand("../../../../../plugins/memory", __DIR__)
   @on %{
     "codex" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
@@ -382,6 +389,275 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
+  # --- shipped turn-to-memory flow -------------------------------------------------------
+
+  step "flows start for the memory plugin", context do
+    boot_memory_flow(context)
+  end
+
+  step "the memory plugin's turn-to-memory flow is installed and turned off", context do
+    flow = StreamState.get(Streams.state(Flows.index()), "flow")[@flow_id]
+    assert is_map(flow)
+    assert flow["enabled"] == false
+    assert get_in(flow, ["owner", "pluginId"]) == @id
+    context
+  end
+
+  step "the flow node catalog includes {string}, {string}, {string} and {string}",
+       %{args: [a, b, c, d]} = context do
+    {%{"nodeTypes" => types}, context} = World.call!(context, "flow.nodeTypes", %{})
+    names = Enum.map(types, & &1["type"])
+
+    for expected <- [a, b, c, d] do
+      assert expected in names, "expected #{expected} in #{inspect(names)}"
+    end
+
+    context
+  end
+
+  # The engine and the FlowInputPort contract read `optional`; a port without it is
+  # never required, so a memory.save with no candidate wired would run.
+  step "every input of the memory node types says whether it is optional", context do
+    {%{"nodeTypes" => types}, context} = World.call!(context, "flow.nodeTypes", %{})
+    memory = Enum.filter(types, &(&1["pluginId"] == @id))
+    assert memory != []
+
+    for type <- memory, port <- type["inputs"] do
+      assert is_boolean(port["optional"]), "#{type["type"]}.#{port["id"]}: #{inspect(port)}"
+    end
+
+    save = Enum.find(memory, &(&1["type"] == "memory.save"))
+    assert [%{"id" => "candidate", "optional" => false}] = save["inputs"]
+    context
+  end
+
+  step "the user runs a flow whose {string} node has nothing connected",
+       %{args: [type]} = context do
+    {%{"flowId" => flow_id}, context} = World.call!(context, "flow.create", %{"name" => "Loose"})
+
+    for node_type <- ["trigger.manual", type] do
+      World.call!(context, "flow.node.add", %{
+        "flowId" => flow_id,
+        "type" => node_type,
+        "position" => %{"x" => 0, "y" => 0}
+      })
+    end
+
+    {%{"runId" => run_id}, context} = World.call!(context, "flow.runNow", %{"flowId" => flow_id})
+    Map.merge(context, %{loose_flow: flow_id, flow_run_id: run_id})
+  end
+
+  step "the run of that flow fails with {string}", %{args: [message]} = context do
+    run =
+      World.await_stream(Flows.stream_id(context.loose_flow), fn state ->
+        run = StreamState.get(state, "flowRun")[context.flow_run_id]
+        if run && run["status"] in ~w(completed failed cancelled), do: run
+      end)
+
+    assert run["status"] == "failed"
+    assert Enum.any?(Map.values(run["nodes"]), &(&1["error"] == message)), inspect(run)
+    context
+  end
+
+  step "a Codex thread {string} that belongs to no project", %{args: [title]} = context do
+    # A thread is made in a project; this one then names none, as an older row may.
+    context = started(context, title, "api", "codex")
+    thread_id = World.thread_id(context, title)
+
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        thread = StreamState.get(state, "thread")[thread_id]
+
+        {[
+           Orchestration.upsert(state, "thread", thread_id, fn _ ->
+             Map.delete(thread, "projectId")
+           end)
+         ], :ok}
+      end)
+
+    context
+  end
+
+  step "the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory",
+       context do
+    run = await_completed_run(context[:flow_run_id])
+    assert get_in(run, ["nodes", "proposal", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "save", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "extract", "preview"]) =~ "no project memory"
+    context
+  end
+
+  step "the memory plugin's turn-to-memory flow is on", context do
+    context = boot_memory_flow(context)
+
+    {_, context} =
+      World.call!(context, "flow.setEnabled", %{"flowId" => @flow_id, "enabled" => true})
+
+    context
+  end
+
+  step "the turn in {string} finishes with {string}", %{args: [title, text]} = context do
+    thread_id = World.thread_id(context, title)
+    run_id = context.runs[title]
+    user_msg_id = "user-#{run_id}"
+    assistant_msg_id = "asst-#{run_id}"
+
+    :ok =
+      Streams.transact(thread_id, :thread, fn state ->
+        thread = StreamState.get(state, "thread")[thread_id] || %{"id" => thread_id}
+
+        changes = [
+          Orchestration.upsert(state, "thread", thread_id, fn _ ->
+            Map.put(thread, "activeRunId", run_id)
+          end),
+          Orchestration.upsert(state, "message", user_msg_id, fn _ ->
+            %{
+              "id" => user_msg_id,
+              "threadId" => thread_id,
+              "role" => "user",
+              "text" => "Finish work",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            }
+          end),
+          Orchestration.upsert(state, "message", assistant_msg_id, fn _ ->
+            %{
+              "id" => assistant_msg_id,
+              "threadId" => thread_id,
+              "runId" => run_id,
+              "role" => "assistant",
+              "text" => text,
+              "createdAt" => "2026-01-01T00:00:01Z"
+            }
+          end),
+          Orchestration.upsert(state, "run", run_id, fn _ ->
+            %{
+              "id" => run_id,
+              "threadId" => thread_id,
+              "userMessageId" => user_msg_id,
+              "status" => "running",
+              "createdAt" => "2026-01-01T00:00:00Z"
+            }
+          end)
+        ]
+
+        {changes, :ok}
+      end)
+
+    :ok = TurnWriter.abandon(thread_id, run_id, "completed", nil)
+    Map.put(context, :turn_text, text)
+  end
+
+  step "the turn-to-memory flow pauses on a proposal mentioning {string}",
+       %{args: [expected]} = context do
+    run = await_waiting_proposal()
+    proposal_text = get_in(run, ["nodes", "proposal", "proposal"]) || ""
+    assert proposal_text =~ expected, "expected #{inspect(expected)} in #{inspect(proposal_text)}"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  step "the turn-to-memory flow pauses on a proposal mentioning {string} without {string}",
+       %{args: [expected, forbidden]} = context do
+    run = await_waiting_proposal()
+    proposal_text = get_in(run, ["nodes", "proposal", "proposal"]) || ""
+    assert proposal_text =~ expected, "expected #{inspect(expected)} in #{inspect(proposal_text)}"
+
+    refute proposal_text =~ forbidden,
+           "did not expect #{inspect(forbidden)} in #{inspect(proposal_text)}"
+
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  step "the user approves the turn-to-memory flow's proposal", context do
+    decide_memory_proposal(context, "approved")
+  end
+
+  step "the user rejects the turn-to-memory flow's proposal", context do
+    decide_memory_proposal(context, "rejected")
+  end
+
+  step "the memory plugin's turn-to-memory flow is on, set to apply its proposal without asking",
+       context do
+    context = boot_memory_flow(context)
+
+    # The plugin's flow is listed before its nodes are written to the flow's stream.
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      Map.has_key?(StreamState.get(state, "flowNode"), "proposal")
+    end)
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @flow_id,
+        "nodeId" => "proposal",
+        "config" => %{"text" => "{{summary}}", "apply" => true}
+      })
+
+    {_, context} =
+      World.call!(context, "flow.setEnabled", %{"flowId" => @flow_id, "enabled" => true})
+
+    context
+  end
+
+  step "the turn-to-memory flow's run keeps none of the turn's text", context do
+    run_id = context.flow_run_id
+
+    kept =
+      JSON.encode!([
+        Flows.State.outputs(@flow_id, run_id),
+        Flows.State.checkpoint(@flow_id, run_id)
+      ])
+
+    assert kept =~ "auth-service", "expected the run to keep its candidate: #{kept}"
+    refute kept =~ context.turn_text, "the run kept the turn's text: #{kept}"
+    context
+  end
+
+  step "the turn-to-memory flow run fails with {string}", %{args: [message]} = context do
+    run =
+      World.await_stream(Flows.stream_id(@flow_id), fn state ->
+        run = StreamState.get(state, "flowRun")[context.flow_run_id]
+        if run && run["status"] in ~w(completed failed cancelled), do: run
+      end)
+
+    assert run["status"] == "failed", inspect(run)
+    assert get_in(run, ["nodes", "save", "error"]) == message, inspect(run)
+    context
+  end
+
+  step "the turn-to-memory flow run completes", context do
+    run = await_completed_run(context[:flow_run_id])
+    assert run["status"] == "completed"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
+  # The shipped flow's Extract memories, run as a flow's run runs it, on a turn that
+  # ended before: a thread deleted meanwhile is deterministic here, where the live
+  # flow would race the deletion.
+  step "Extract memories reads the turn in {string}", %{args: [title]} = context do
+    thread_id = World.thread_id(context, title)
+
+    inputs = %{
+      "event" => %{"runId" => context.runs[title], "threadId" => thread_id},
+      "thread" => %{"threadId" => thread_id}
+    }
+
+    ctx = %{flow_id: @flow_id, run_id: "run-extract", node_id: "extract", owner: nil}
+    Map.put(context, :extracted, Flows.NodeTypes.run("memory.extract", inputs, %{}, ctx))
+  end
+
+  step "it skips the turn, saying {string} was deleted", %{args: [title]} = context do
+    reason = "#{World.thread_id(context, title)} was deleted."
+    assert {:ok, %{"skipped" => %{"reason" => ^reason}}} = context.extracted
+    context
+  end
+
+  step "the turn-to-memory flow run completes with the proposal skipped", context do
+    run = await_completed_run(context[:flow_run_id])
+    assert run["status"] == "completed"
+    assert get_in(run, ["nodes", "proposal", "status"]) == "skipped"
+    assert get_in(run, ["nodes", "save", "status"]) == "skipped"
+    Map.put(context, :flow_run_id, run["id"])
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp create(context, title, project, instance) do
@@ -575,5 +851,49 @@ defmodule HalC2.Steps.Plugins.Memory do
        |> World.put_client(@id, client)
        |> Map.put(:watched, {sub, value})}
     end
+  end
+
+  defp boot_memory_flow(context) do
+    Mc.ensure(HalC2.Flows.Supervisor)
+
+    World.await_stream(Flows.index(), fn state ->
+      Map.has_key?(StreamState.get(state, "flow"), @flow_id)
+    end)
+
+    context
+  end
+
+  defp await_waiting_proposal do
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      state
+      |> StreamState.get("flowRun")
+      |> Map.values()
+      |> Enum.find(&Run.proposal_waits?/1)
+    end)
+  end
+
+  defp await_completed_run(run_id) do
+    World.await_stream(Flows.stream_id(@flow_id), fn state ->
+      runs = StreamState.get(state, "flowRun")
+
+      if run_id do
+        run = runs[run_id]
+        if run && run["status"] == "completed", do: run
+      else
+        Enum.find(Map.values(runs), &(&1["status"] == "completed"))
+      end
+    end)
+  end
+
+  defp decide_memory_proposal(context, decision) do
+    {_, context} =
+      World.call!(context, "flow.run.decide", %{
+        "flowId" => @flow_id,
+        "runId" => context.flow_run_id,
+        "nodeId" => "proposal",
+        "decision" => decision
+      })
+
+    context
   end
 end

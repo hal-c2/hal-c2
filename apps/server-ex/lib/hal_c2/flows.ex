@@ -1085,7 +1085,9 @@ defmodule HalC2.Flows do
     :exit, _ -> :ok
   end
 
-  defp turn_answer(stream, run_id) do
+  @doc false
+  # The answer run `run_id` ended with in a thread's `stream` (`Plugins.Host.turn_answer/3`).
+  def turn_answer(stream, run_id) do
     stream
     |> StreamState.run_rows([run_id])
     |> Enum.reduce(nil, fn

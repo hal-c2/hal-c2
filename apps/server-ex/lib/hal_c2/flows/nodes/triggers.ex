@@ -568,7 +568,9 @@ defmodule HalC2.Flows.Nodes.Turn do
   @moduledoc """
   Starts a run when a turn of a thread ends on this MC (`HalC2.Flows.turn_finished/3`),
   in one project or any. Outputs the thread, the turn's final assistant text, its
-  ending status, and the raw event.
+  ending status, and the raw event. With `includeText` false it passes on no text,
+  in neither Text nor the event, so the run's kept outputs hold none of the turn's
+  words: a node that needs them reads them by the event's thread and run ids.
 
   Keyed per trigger node and run id, so one turn starts at most one run. Turns started
   by this same flow never trigger it again; turns started by any flow are skipped by
@@ -605,6 +607,11 @@ defmodule HalC2.Flows.Nodes.Turn do
           "default" => true,
           "description" =>
             "Skip turns started by flows (turns started by this flow are always skipped)."
+        }),
+        setting("includeText", "Pass on the text", "boolean", %{
+          "default" => true,
+          "description" =>
+            "Pass the turn's answer on in Text and the event. Off, the run keeps none of it."
         })
       ]
     })
@@ -622,6 +629,9 @@ defmodule HalC2.Flows.Nodes.Turn do
 
       config["ignoreFlowThreads"] != nil and not is_boolean(config["ignoreFlowThreads"]) ->
         {:error, "ignoreFlowThreads must be true or false."}
+
+      config["includeText"] != nil and not is_boolean(config["includeText"]) ->
+        {:error, "includeText must be true or false."}
 
       true ->
         :ok
@@ -678,7 +688,7 @@ defmodule HalC2.Flows.Nodes.Turn do
   end
 
   @impl true
-  def run(_inputs, _config, ctx) do
+  def run(_inputs, config, ctx) do
     event = if is_map(ctx.trigger), do: ctx.trigger, else: %{}
 
     thread =
@@ -690,13 +700,11 @@ defmodule HalC2.Flows.Nodes.Turn do
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
       |> Map.new()
 
-    {:ok,
-     %{
-       "thread" => thread,
-       "text" => event["text"] || "",
-       "status" => event["status"] || "",
-       "event" => event
-     }}
+    outputs = %{"thread" => thread, "status" => event["status"] || ""}
+
+    if config["includeText"] == false,
+      do: {:ok, Map.put(outputs, "event", Map.delete(event, "text"))},
+      else: {:ok, Map.merge(outputs, %{"text" => event["text"] || "", "event" => event})}
   end
 end
 

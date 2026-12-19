@@ -201,7 +201,9 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert turn["role"] == "source"
       assert turn["category"] == "trigger"
       assert Enum.map(turn["outputs"], & &1["id"]) == ~w(thread text status event)
-      assert Enum.map(turn["config"], & &1["key"]) == ~w(projectId statuses ignoreFlowThreads)
+
+      assert Enum.map(turn["config"], & &1["key"]) ==
+               ~w(projectId statuses ignoreFlowThreads includeText)
 
       page = NodeTypes.spec("trigger.page")
       assert page["role"] == "source"
@@ -215,6 +217,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert :ok = Nodes.Turn.validate(%{"statuses" => ["completed", "failed"]})
       assert {:error, _} = Nodes.Turn.validate(%{"statuses" => ["bogus"]})
       assert {:error, _} = Nodes.Turn.validate(%{"ignoreFlowThreads" => "yes"})
+      assert :ok = Nodes.Turn.validate(%{"includeText" => false})
+      assert {:error, _} = Nodes.Turn.validate(%{"includeText" => "no"})
 
       assert :ok = Nodes.Page.validate(%{})
       assert :ok = Nodes.Page.validate(%{"events" => ["created", "updated"]})
@@ -263,6 +267,20 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert state_value(flow_id, "status") == "completed"
       assert state_value(flow_id, "event")["runId"] == "run-1"
       assert state_value(flow_id, "event")["threadId"] == "thread-1"
+    end
+
+    # Regression (CodeRabbit on #3023): the shipped turn-to-memory flow wired the turn's
+    # answer through, so every run's kept outputs held the raw text it was asked to redact.
+    test "with includeText off it passes on none of the turn's text" do
+      event = %{"threadId" => "t1", "runId" => "r1", "status" => "completed", "text" => "secret"}
+
+      assert {:ok, outputs} = Nodes.Turn.run(%{}, %{"includeText" => false}, %{trigger: event})
+      refute Map.has_key?(outputs, "text")
+      assert outputs["event"] == Map.delete(event, "text")
+      assert outputs["thread"] == %{"threadId" => "t1"}
+
+      assert {:ok, %{"text" => "secret", "event" => ^event}} =
+               Nodes.Turn.run(%{}, %{}, %{trigger: event})
     end
 
     test "filters by statuses and deduplicates by runId" do

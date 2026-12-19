@@ -791,6 +791,24 @@ defmodule HalC2Plugins.CodeReview do
   # `review` without an approval that binds nothing whole (`approval/1`).
   defp unbound(review), do: Map.put(review, "approved", approval(review))
 
+  # What a flow's `code-review.review` node reads back about `review`.
+  defp flow_summary(review, settings, status, reason) do
+    %{
+      "key" => review["key"],
+      "repository" => review["repository"],
+      "number" => review["number"],
+      "headSha" => review["headSha"],
+      "status" => status,
+      "trigger" => review["trigger"],
+      "threadId" => review["threadId"],
+      "sandboxed" => sandboxed?(settings, review),
+      "gated" => gated(settings, review),
+      "skipped" => review["skipped"],
+      "elsewhere" => review["elsewhere"],
+      "reason" => reason
+    }
+  end
+
   # Every setting applies from here on: the next look watches the repositories saved,
   # a new pace re-arms the wait for it, more room starts queued reviews (less lets the
   # running ones finish), and a new display lists the threads there are. Runs and posts
@@ -1064,23 +1082,6 @@ defmodule HalC2Plugins.CodeReview do
           {:reply, {:ok, flow_summary(current, settings, current["status"], nil)}, state}
       end
     end
-  end
-
-  defp flow_summary(review, settings, status, reason) do
-    %{
-      "key" => review["key"],
-      "repository" => review["repository"],
-      "number" => review["number"],
-      "headSha" => review["headSha"],
-      "status" => status,
-      "trigger" => review["trigger"],
-      "threadId" => review["threadId"],
-      "sandboxed" => sandboxed?(settings, review),
-      "gated" => gated(settings, review),
-      "skipped" => review["skipped"],
-      "elsewhere" => review["elsewhere"],
-      "reason" => reason
-    }
   end
 
   # Another machine hands over its review of `pr` (`take/1`), asked for by `trigger`:
