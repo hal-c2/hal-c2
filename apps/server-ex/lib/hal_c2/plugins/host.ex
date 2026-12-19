@@ -427,6 +427,48 @@ defmodule HalC2.Plugins.Host do
   def provider_routes(_id, method, _input),
     do: {:error, "providerRoutes has no method #{inspect(method)} taking that input."}
 
+  @doc """
+  Temporary cluster-wide loopback OAuth callback listeners (`HalC2.OAuthCallback`),
+  so a browser redirect to `http://localhost:<port><path>` on any connected MC in
+  the cluster is delivered back to the plugin that started the sign-in. Needs
+  `providers:configure`.
+
+    * `"start"` `%{"url" => auth_url, "state" => state}` (or explicit `port` /
+      `path` / `host` + `state`) → `{:ok, %{ref, nodes, port}}` or
+      `{:error, reason}`. The calling process receives
+      `{:hal_c2_oauth_callback, ref, callback_url}` on the first matching
+      callback and must answer via `"reply"`.
+    * `"reply"` `%{"ref" => ref, "result" => :ok | {:error, message}}` → `:ok`
+      (only accepted from the process that started `ref`).
+    * `"stop"` `%{"ref" => ref}` → `:ok` (only accepted from the process that
+      started `ref`).
+  """
+  def oauth_callback(id, method, input \\ %{})
+
+  def oauth_callback(id, "start", %{} = input) do
+    with :ok <- permit(id, "providers:configure") do
+      input
+      |> Map.drop([:owner, "owner"])
+      |> Map.put(:owner, self())
+      |> HalC2.OAuthCallback.start()
+    end
+  end
+
+  def oauth_callback(id, "reply", %{"ref" => ref, "result" => result}) when is_reference(ref) do
+    with :ok <- permit(id, "providers:configure") do
+      HalC2.OAuthCallback.reply(ref, result)
+    end
+  end
+
+  def oauth_callback(id, "stop", %{"ref" => ref}) when is_reference(ref) do
+    with :ok <- permit(id, "providers:configure") do
+      HalC2.OAuthCallback.stop(ref)
+    end
+  end
+
+  def oauth_callback(_id, method, _input),
+    do: {:error, "oauthCallback has no method #{inspect(method)} taking that input."}
+
   @doc false
   # Non-blocking re-probe of provider instances whose configuration or ephemeral
   # route changed, so model catalogs and auth status refresh without waiting for the

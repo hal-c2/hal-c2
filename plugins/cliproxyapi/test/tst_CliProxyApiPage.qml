@@ -23,8 +23,8 @@ Item {
             pid: 4242,
             restarts: 0,
             output: [],
-            version: "8.0.79",
-            pinned: "8.0.79",
+            version: "8.1.29",
+            pinned: "8.1.29",
             latest: null,
             binary: "/data/cliproxyapi/bin/cli-proxy-api",
             source: "download",
@@ -193,7 +193,7 @@ Item {
         }
 
         function test_the_page_shows_what_status_answers() {
-            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.0.79 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317");
             verify(find("cliproxyapiAccount:claude-user@example.com.json") !== null);
             verify(find("cliproxyapiUsage:user@example.com").text.indexOf("claude-opus-5-5") >= 0);
             verify(find("cliproxyapiUsage:user@example.com").text.indexOf("1 failed") >= 0);
@@ -352,6 +352,33 @@ Item {
             compare(find("cliproxyapiSignInAddress").text, "");
         }
 
+        function test_signing_in_with_cluster_callback_listener_keeps_paste_as_backup() {
+            plugin.publish("accounts", {
+                accounts: test.view.accounts,
+                signIn: {
+                    provider: "claude",
+                    state: "st-auto",
+                    url: "https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=st-auto",
+                    status: "wait",
+                    callbackListening: true,
+                    error: null
+                }
+            });
+            verify(find("cliproxyapiSignInHelp").text.indexOf("finishes automatically") >= 0);
+            verify(find("cliproxyapiSignInHelp").text.indexOf("backup") >= 0);
+            verify(find("cliproxyapiSignInAddress").parent.visible);
+            find("cliproxyapiSignInAddress").text = "http://localhost:54545/callback?code=manual&state=st-auto";
+            mouseClick(find("cliproxyapiFinishSignIn"));
+            compare(asked(), [
+                {
+                    method: "finishSignIn",
+                    input: {
+                        address: "http://localhost:54545/callback?code=manual&state=st-auto"
+                    }
+                }
+            ]);
+        }
+
         function test_a_failed_sign_in_says_why_and_is_dismissed() {
             plugin.publish("accounts", {
                 accounts: [],
@@ -436,14 +463,14 @@ Item {
                     input: {}
                 }
             ]);
-            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.0.79 at http://127.0.0.1:8317");
+            compare(find("cliproxyapiState").text, "Running CLIProxyAPI 8.1.29 at http://127.0.0.1:8317");
         }
 
         function test_an_update_is_noted_not_installed() {
             plugin.publish("status", test.status({
-                latest: "8.1.0"
+                latest: "8.2.0"
             }));
-            verify(find("cliproxyapiUpdate").text.indexOf("CLIProxyAPI 8.1.0 is out") >= 0);
+            verify(find("cliproxyapiUpdate").text.indexOf("CLIProxyAPI 8.2.0 is out") >= 0);
         }
 
         function test_a_binary_of_the_users_is_not_given_the_pinned_version() {
@@ -451,10 +478,10 @@ Item {
                 version: null,
                 binary: "/usr/bin/cli-proxy-api",
                 source: "path",
-                latest: "8.1.0"
+                latest: "8.2.0"
             }));
             compare(find("cliproxyapiState").text, "Running CLIProxyAPI at http://127.0.0.1:8317");
-            verify(find("cliproxyapiUpdate").text.indexOf("This plugin downloads 8.0.79") >= 0);
+            verify(find("cliproxyapiUpdate").text.indexOf("This plugin downloads 8.1.29") >= 0);
         }
 
         function test_inputs_typed_for_one_environment_do_not_reach_another() {
