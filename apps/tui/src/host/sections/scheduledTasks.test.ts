@@ -156,7 +156,7 @@ describe("the webhook address row", () => {
   it("keeps a save when the read that began before it answers late", async () => {
     const document = { settings: {} as Record<string, unknown>, version: 1 };
     const fake = fakeClient();
-    let release: (() => void) | null = null;
+    let release = null as (() => void) | null;
     fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
     // The first read is held until after the save; it carries the old (empty) address.
     let reads = 0;
