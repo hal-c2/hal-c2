@@ -247,6 +247,59 @@ defmodule HalC2.Flows.LiveTest do
     held(run_id)
   end
 
+  # Regression (PR #2919 review): the flows' index commits apart from the flow's stream,
+  # so a turning off could commit after the append's own read of the flow and before
+  # the append, and the run started on a flow already off. The read after the append
+  # refuses it: no task starts and no receipt is written.
+  test "a trigger whose flow turns off between the append's read and the append starts nothing" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+
+    # The Live's own read, then the one the append's transaction makes, each as on.
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+
+    # The turning off commits (its Live is told next) before the append does.
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+    true = :erlang.resume_process(stream)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert {:ok, %{"enabled" => false}} = Task.await(off, @wait)
+
+    # The Live is gone with its flow; its trace with it.
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), index], do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "k1") == nil
+    assert [%{"status" => "cancelled"}] = runs(flow_id)
+  end
+
+  # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
+  # index, then leaves `from` suspended and the index `:running`, or the other way round.
+  defp answer_read(index, from, flow_id, leave) do
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^from, tag}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    true = :erlang.suspend_process(from)
+    :ok = :sys.resume(index)
+    assert_receive {:trace, ^index, :send, {^tag, %{"enabled" => true}}, ^from}, @wait
+
+    if leave == :suspended do
+      :ok = :sys.suspend(index)
+      true = :erlang.resume_process(from)
+    end
+  end
+
   # Regression (review): a run whose trigger was removed while it was queued skipped
   # every node and reported that it completed.
   test "a run whose trigger was removed before it ran fails saying so" do

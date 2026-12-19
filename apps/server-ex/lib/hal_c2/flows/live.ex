@@ -481,7 +481,7 @@ defmodule HalC2.Flows.Live do
   def handle_call({:fire, trigger, wait?}, from, state) do
     receipt = receipt_prefix(state.flow_id) <> trigger.key
     flow = Flows.get(state.flow_id)
-    armed = Map.get(trigger, :by_hand, false) or match?(%{"enabled" => true, "held" => nil}, flow)
+    armed = on?(trigger, flow)
 
     # A GitHub delivery read under an arm its node no longer holds, or before this
     # Live armed the flow's latest turning on, waits for the poller to read it anew;
@@ -534,17 +534,8 @@ defmodule HalC2.Flows.Live do
           :off ->
             {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
 
-          {run_id, state} ->
-            put_receipt(receipt, run_id)
-            # `take/2`'s caller learns the run is taken before it can start.
-            if ref = trigger[:taken], do: send(elem(from, 0), {:taken, ref})
-            state = next(state)
-
-            case wait? do
-              true -> {:noreply, state}
-              {:notify, _pid, _ref} -> {:reply, {:waiting, self()}, state}
-              false -> {:reply, {:ok, run_id}, state}
-            end
+          {run_id, queued} ->
+            admit(state, queued, trigger, run_id, receipt, from, wait?)
         end
     end
   end
@@ -717,6 +708,38 @@ defmodule HalC2.Flows.Live do
 
   # --- runs --------------------------------------------------------------------------
 
+  # A run not by hand is admitted only by a read after its append (`queue/3`): a
+  # turning off that committed before it refuses the run it raced, leaving a
+  # cancelled record of it and no receipt; one after it shuts the accepted run down
+  # (`sync/1`). Either way no run starts for a flow already off.
+  defp admit(state, queued, trigger, run_id, receipt, from, wait?) do
+    if Map.get(trigger, :by_hand, false) or on?(trigger, Flows.get(state.flow_id)) do
+      started(queued, trigger, run_id, receipt, from, wait?)
+    else
+      # A run this fire appended, not one it joined (`coalesce`), which the
+      # shutdown the turning off sends this Live drops with the rest.
+      unless Enum.any?(state.queue, &(&1.run_id == run_id)), do: Run.cancel(state.flow_id, run_id)
+      {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
+    end
+  end
+
+  defp started(state, trigger, run_id, receipt, from, wait?) do
+    put_receipt(receipt, run_id)
+    # `take/2`'s caller learns the run is taken before it can start.
+    if ref = trigger[:taken], do: send(elem(from, 0), {:taken, ref})
+    state = next(state)
+
+    case wait? do
+      true -> {:noreply, state}
+      {:notify, _pid, _ref} -> {:reply, {:waiting, self()}, state}
+      false -> {:reply, {:ok, run_id}, state}
+    end
+  end
+
+  # A run of `trigger` may start: by hand, or its flow on and not held.
+  defp on?(trigger, flow),
+    do: Map.get(trigger, :by_hand, false) or match?(%{"enabled" => true, "held" => nil}, flow)
+
   defp as_armed(node, [{_, _, _}]), do: {node["type"], node["config"] || %{}, node["revision"]}
   defp as_armed(node, _armed), do: {node["type"], node["config"] || %{}}
 
@@ -724,9 +747,10 @@ defmodule HalC2.Flows.Live do
   # node is gone or now has another type or settings than this Live armed it with:
   # an edit commits before its flow's Live arms again (`Flows.transact/2`), so that is
   # decided in the flow's stream with the run's append, which no edit comes between.
-  # So is `:off`, for a run not by hand once the flow is off or held: it is read there
-  # too, so a run is appended only for a flow that was on as it was taken, however late
-  # after `fire`'s own read the turning off committed.
+  # So is `:off`, for a run not by hand of a flow off or held as the append is decided,
+  # which leaves no record of a run for a turning off that committed before it. It is
+  # not what admits the run: the index commits apart from this stream, so a turning off
+  # can still land between that read and the append (`admit/7` reads after it).
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
 
@@ -765,8 +789,7 @@ defmodule HalC2.Flows.Live do
         node = Flows.graph(stream).nodes[trigger.node_id]
 
         cond do
-          not (Map.get(trigger, :by_hand, false) or
-                   match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))) ->
+          not on?(trigger, Flows.get(state.flow_id)) ->
             {[], :off}
 
           armed != nil and armed != [node && as_armed(node, armed)] ->

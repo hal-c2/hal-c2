@@ -2526,6 +2526,12 @@ defmodule HalC2.FlowsPropTest do
                     {:edited_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
                      oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
                      oneof([:edited, :edited_back])}},
+                   # A turn whose run flow_a's Live appends just after flow_a is turned
+                   # off, its own read of the flow done: refused, a cancelled run that
+                   # never ran. The flow is turned on again after.
+                   {2,
+                    {:off_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
                    {1, :restart}
                  ])
                )
@@ -2562,7 +2568,12 @@ defmodule HalC2.FlowsPropTest do
     ]
 
     flow_ids = Map.new(flows, &{&1.tag, &1.id})
-    init_model = %{seen: Map.new(flows, &{&1.tag, MapSet.new()}), expected: []}
+
+    init_model = %{
+      seen: Map.new(flows, &{&1.tag, MapSet.new()}),
+      refused: Map.new(flows, &{&1.tag, 0}),
+      expected: []
+    }
 
     {model, broke} =
       Enum.reduce(steps, {init_model, []}, fn
@@ -2603,6 +2614,18 @@ defmodule HalC2.FlowsPropTest do
           event = turn_step_event(project, status, run_id, origin, flow_ids)
           edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event), how)
           turn_step_check(flows, model, broke, event, :flow_a)
+
+        {:off_turn, project, status, run_id, origin}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+
+          # Only a turn flow_a hears and has no receipt for appends a run.
+          appends? =
+            turn_model_hears?(hd(flows), event) and
+              not MapSet.member?(model.seen[:flow_a], run_id)
+
+          started = off_during_turn(flow_ids[:flow_a], event, appends?)
+          model = if appends?, do: update_in(model.refused[:flow_a], &(&1 + 1)), else: model
+          turn_step_check(flows, model, broke ++ started, event, :flow_a)
       end)
 
     turn_trigger_verdict(steps, flows, model, broke)
@@ -2658,9 +2681,79 @@ defmodule HalC2.FlowsPropTest do
     flush_traces(live)
   end
 
+  # Delivers `event` to flow_a's Live, which reads the flow as on, then appends its run
+  # once the turning off committed after the append's own read (`appends?`), and to the
+  # other flows after; then turns the flow on again. Any task the refused run started
+  # or receipt it wrote comes back as a break.
+  defp off_during_turn(flow_id, event, appends?) do
+    {mine, others} = Enum.split_with(Live.activations(:turn), &(elem(&1, 0) == flow_id))
+
+    if appends? do
+      [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+      [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+      [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+      tasks = Process.whereis(HalC2.Flows.Tasks)
+      {node_id, _config} = turn_node(flow_id)
+      :erlang.trace(tasks, true, [:procs])
+      :erlang.trace(live, true, [:receive])
+      :erlang.trace(index, true, [:receive, :send])
+      :ok = :sys.suspend(index)
+      dispatch = Task.async(fn -> Flows.turn_event(event, armed: mine) end)
+      answer_read(index, live, flow_id, :suspended)
+      answer_read(index, stream, flow_id, :running)
+      off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, 10_000
+      true = :erlang.resume_process(stream)
+      :ok = Task.await(dispatch)
+      {:ok, _} = Task.await(off)
+      for pid <- [tasks, index], do: :erlang.trace(pid, false, [:all])
+      spawned = for {:trace, ^tasks, :spawn, pid, _} <- traces(tasks), do: {:started, pid}
+      flush_traces(live)
+      flush_traces(index)
+      key = "turn:#{node_id}:#{event["runId"]}"
+      receipt = if run = Live.receipt(flow_id, key), do: [{:receipt, key, run}], else: []
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+      :ok = Flows.turn_event(event, armed: others)
+      spawned ++ receipt
+    else
+      :ok = Flows.turn_event(event, armed: mine)
+      {:ok, _} = Flows.set_enabled(flow_id, false)
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+      :ok = Flows.turn_event(event, armed: others)
+      []
+    end
+  end
+
+  defp traces(pid) do
+    receive do
+      {:trace, ^pid, _, _, _} = trace -> [trace | traces(pid)]
+      {:trace, ^pid, _, _} = trace -> [trace | traces(pid)]
+    after
+      0 -> []
+    end
+  end
+
+  # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
+  # index, then leaves `from` suspended and the index `:running`, or the other way round.
+  defp answer_read(index, from, flow_id, leave) do
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^from, tag}, {:get, "flow", ^flow_id}}},
+                   10_000
+
+    true = :erlang.suspend_process(from)
+    :ok = :sys.resume(index)
+    assert_receive {:trace, ^index, :send, {^tag, %{"enabled" => true}}, ^from}, 10_000
+
+    if leave == :suspended do
+      :ok = :sys.suspend(index)
+      true = :erlang.resume_process(from)
+    end
+  end
+
   defp flush_traces(pid) do
     receive do
       {:trace, ^pid, _, _} -> flush_traces(pid)
+      {:trace, ^pid, _, _, _} -> flush_traces(pid)
     after
       0 -> :ok
     end
@@ -2726,12 +2819,20 @@ defmodule HalC2.FlowsPropTest do
     run_checks =
       Enum.flat_map(flows, fn flow ->
         runs = Streams.state(Flows.stream_id(flow.id)) |> HalC2.StreamState.get("flowRun")
-        wanted = MapSet.size(model.seen[flow.tag])
+        got = runs |> Map.values() |> Enum.frequencies_by(& &1["status"])
 
-        if map_size(runs) == wanted and
-             Enum.all?(Map.values(runs), &(&1["status"] == "completed")),
-           do: [],
-           else: [{:runs, flow.tag, map_size(runs), wanted}]
+        # Each turn the flow heard completed, and each it refused (`:off_turn`) left a
+        # cancelled run.
+        wanted =
+          %{
+            "completed" => MapSet.size(model.seen[flow.tag]),
+            "cancelled" => model.refused[flow.tag]
+          }
+          |> Map.reject(fn {_, n} -> n == 0 end)
+
+        if got == wanted,
+          do: [],
+          else: [{:runs, flow.tag, got, wanted}]
       end)
 
     broke =
