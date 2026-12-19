@@ -103,7 +103,7 @@ defmodule HalC2.Environment do
   `server.refreshProviders`: probes the providers again, for one instance or all,
   reading their secret references again first when `reloadSecrets` asks (only a
   user's refresh does, since unlocking a vault can prompt on the host; the instances
-  whose values that changed start again, `restart/1`),
+  whose values changed start again, `restart/1`),
   and announces the new list to every client, then returns it. Each ACP agent is started again to read its
   version, sign-in and models; `refreshModels` also reads Codex's and Claude's model
   lists again.
