@@ -86,8 +86,9 @@ defmodule HalC2.ReviewSandbox do
 
   @doc """
   Readiness map for UI settings: `%{"ready" => boolean, "driver" | "reason" => string}`.
-  Not ready, with its reason, when the machine cannot contain the agent or when no
-  CLIProxyAPI is there to route its model calls (`ready?/1`).
+  Not ready, with its reason, when this MC does not run review sandboxes, when the
+  machine cannot contain the agent, or when no CLIProxyAPI is there to route its model
+  calls (`ready?/1`).
   """
   @spec machine_status(String.t()) :: map
   def machine_status(tier) when tier in @tiers do
