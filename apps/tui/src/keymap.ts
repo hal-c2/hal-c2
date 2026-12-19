@@ -9,12 +9,16 @@ export interface KeyBinding {
   readonly description: string;
   /** The Keymap chords this entry documents (opentui-qml key strings). */
   readonly chords?: ReadonlyArray<string>;
+  /** Actions this entry describes, for a chord several entries share (← in Files and the planner). */
+  readonly actions?: ReadonlyArray<string>;
 }
 
 export interface KeyBindingGroup {
   readonly title: string;
   readonly bindings: ReadonlyArray<KeyBinding>;
 }
+
+const OVERLAYS = "Overlays (palette / diff / files / Spaces / pickers)";
 
 export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
   {
@@ -142,7 +146,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
     ],
   },
   {
-    title: "Overlays (palette / diff / files / Spaces / pickers)",
+    title: OVERLAYS,
     bindings: [
       { keys: "↑/↓ · j/k", description: "Move the selection", chords: ["up", "down", "j", "k"] },
       {
@@ -165,6 +169,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         keys: "← / →",
         description: "Planner list: scroll sideways to columns wider than the pane",
         chords: ["left", "right"],
+        actions: ["section.scrollLeft", "section.scrollRight"],
       },
       {
         keys: "PgUp/PgDn",
@@ -632,12 +637,16 @@ const MODE_GROUP: Record<string, string> = {
 /** What the reference says a chord does in `mode`; the action's name when it is undocumented. */
 export function describeChord(chords: string, action: string, mode: string): string {
   const first = splitChords(chords)[0]!;
-  const preferred = MODE_GROUP[mode] ?? "Overlays (palette / diff / files / pickers)";
+  const preferred = MODE_GROUP[mode] ?? OVERLAYS;
   const ordered = [
     ...KEYBINDING_GROUPS.filter((group) => group.title === preferred),
     ...KEYBINDING_GROUPS.filter((group) => group.title === "Global"),
     ...KEYBINDING_GROUPS.filter((group) => group.title !== preferred && group.title !== "Global"),
   ];
+  const named = ordered
+    .flatMap((group) => group.bindings)
+    .find((candidate) => candidate.actions?.includes(action));
+  if (named) return named.description;
   for (const group of ordered) {
     const binding = group.bindings.find((candidate) => candidate.chords?.includes(first));
     if (binding) return binding.description;

@@ -158,13 +158,13 @@ const HINT_SIDEWAYS = " · ←/→ sideways";
 /** Cells one ←/→ press moves a page's wide lines. */
 const SIDEWAYS_STEP = 16;
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** `text` from display column `from` on, never splitting a character. */
-function dropCells(text: string, from: number): string {
+export function dropCells(text: string, from: number): string {
   let used = 0;
   let rest = "";
-  for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
-    text,
-  )) {
+  for (const { segment } of graphemes.segment(text)) {
     if (used >= from) rest += segment;
     used += Bun.stringWidth(segment);
   }
