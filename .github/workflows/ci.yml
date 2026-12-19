@@ -746,9 +746,9 @@ jobs:
       # runner never reaches it; mc-capped.sh stops the run itself 90 s before it, naming
       # the tests still running from the trace, and every five minutes (every minute for
       # mc/platform's, so that its last note names the test running when the runner went)
-      # notes how far the run got, which tests failed and which are running. A lost runner takes the log, the summary and every annotation with it, so the
-      # notes and the report also go to a check run, "Scenarios notes (<dirs>)", outside
-      # pull requests. A shard that ends prints its slowest tests. Healthy shards have taken
+      # notes how far the run got, which tests failed and which are running. A lost runner
+      # takes the log, the summary and every annotation with it, so the notes and the
+      # report also go to a check run, "Scenarios notes (<dirs>)", outside pull requests. A shard that ends prints its slowest tests. Healthy shards have taken
       # up to 34 minutes here, so the deadline sits as late as it can, but for mc/platform's:
       # it takes about 17 minutes when healthy, and is stopped at 25 so that its report goes
       # out while the runner still can.
