@@ -15,8 +15,9 @@ defmodule HalC2.Flows.NodeType do
   person), so the run shows it waiting rather than working. `propose.(text)` shows the
   node waiting on a person's decision about `text` and answers it, `{:ok, "approved"}`
   or `{:ok, "rejected"}`, once they decided (`HalC2.Flows.Nodes.Proposal`), and
-  `approved?.(port)` is whether the node's input `port` comes straight from a proposal
-  a person approved in this run (not one set to apply without asking); the run's
+  `approved?.(port)` is whether the value of the node's input `port` came straight from
+  a proposal a person approved in this run (not one set to apply without asking, nor
+  another feeder of the same input); the run's
   process does not wait in the node's code meanwhile, but parks, and calls `run/3`
   again once decided, which answers the decision at once. `park` (nil in a for each's
   items) parks the run's process the same way on a lock's wait (`HalC2.Flows.Nodes.Lock`),

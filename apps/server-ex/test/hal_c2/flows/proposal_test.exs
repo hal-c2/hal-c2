@@ -214,6 +214,25 @@ defmodule HalC2.Flows.ProposalTest do
     assert_received {:approved?, false}
   end
 
+  # Regression (CodeRabbit on #3023): with two feeders on one input, a node took its
+  # value from the first that completed but counted any approved proposal among them as
+  # approving it, so an unreviewed value passed as a person's choice.
+  test "a node's value counts as approved only when the approved proposal is what supplied it" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Two feeders")
+    trigger = node(flow_id, "trigger.manual")
+    proposal = node(flow_id, "proposal")
+    witness = node(flow_id, "test.witness")
+    wire(flow_id, trigger, "event", proposal, "value")
+    wire(flow_id, proposal, "approved", witness, "value")
+    wire(flow_id, trigger, "event", witness, "value")
+    flow = %{flow: flow_id, proposal: proposal}
+
+    run_id = waiting(flow)
+    assert {:ok, %{}} = decide(flow, run_id, "approved")
+    assert ended(flow_id, run_id)["status"] == "completed"
+    assert_received {:approved?, false}
+  end
+
   # Regression (#2202): a run waiting on a proposal kept frames of `Run` and
   # `Nodes.Proposal` on its process's stack, so a release upgrade that changed either
   # module a second time refused (`{:old_processes, M}`) for as long as it waited.

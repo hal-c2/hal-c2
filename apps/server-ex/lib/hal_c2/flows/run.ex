@@ -351,14 +351,18 @@ defmodule HalC2.Flows.Run do
         fail(flow_id, run_id, node, "Nothing is connected to #{missing["label"]}.", acc)
 
       true ->
-        inputs =
+        # The output each input reads: its first feeder that completed, in the run's order.
+        sources =
           done
           |> Enum.sort_by(&acc.rank[&1["from"]["nodeId"]], :desc)
-          |> Map.new(fn e ->
-            {e["to"]["port"], get_in(acc.outputs, [e["from"]["nodeId"], e["from"]["port"]])}
+          |> Map.new(&{&1["to"]["port"], &1["from"]})
+
+        inputs =
+          Map.new(sources, fn {port, from} ->
+            {port, get_in(acc.outputs, [from["nodeId"], from["port"]])}
           end)
 
-        run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc)
+        run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc)
     end
   end
 
@@ -378,7 +382,7 @@ defmodule HalC2.Flows.Run do
       not NodeTypes.branches?(graph.nodes[from]["type"])
   end
 
-  defp run_node(flow_id, run_id, graph, node, spec, inputs, payload, acc) do
+  defp run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc) do
     id = node["id"]
     pending = Map.get(acc.pending, id)
     if pending == nil, do: start_node(flow_id, run_id, id)
@@ -393,7 +397,7 @@ defmodule HalC2.Flows.Run do
       park: fn wait -> park(flow_id, run_id, id, wait, checkpoint(graph, acc)) end,
       pending: pending,
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
-      approved?: fn port -> approved?(flow_id, run_id, graph, id, port) end,
+      approved?: fn port -> approved?(flow_id, run_id, graph, sources[port]) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
       allowed?: fn permission, name, value ->
@@ -486,18 +490,21 @@ defmodule HalC2.Flows.Run do
     end
   end
 
-  # Whether input `port` of node `id` comes straight from the "approved" output of a
-  # proposal a person approved in this run: `decide/4` is all that puts a decision on a
-  # node's entry, so a proposal set to apply, which approves with no one asked, is not.
-  defp approved?(flow_id, run_id, graph, id, port) do
-    nodes = (Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) || %{})["nodes"] || %{}
-
-    Enum.any?(Graph.inputs(graph, id), fn %{"from" => from, "to" => to} ->
-      to["port"] == port and from["port"] == "approved" and
-        (graph.nodes[from["nodeId"]] || %{})["type"] == "proposal" and
-        (nodes[from["nodeId"]] || %{})["decision"] == "approved"
-    end)
+  # Whether the output an input read its value from (`step/6`) is the "approved" output
+  # of a proposal a person approved in this run. Only that output counts: another
+  # feeder of the same input may have supplied the value. `decide/4` is all that puts a
+  # decision on a node's entry, so a proposal set to apply, which approves with no one
+  # asked, is not.
+  defp approved?(flow_id, run_id, graph, %{"nodeId" => from, "port" => "approved"}) do
+    (graph.nodes[from] || %{})["type"] == "proposal" and
+      get_in(Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) || %{}, [
+        "nodes",
+        from,
+        "decision"
+      ]) == "approved"
   end
+
+  defp approved?(_flow_id, _run_id, _graph, _source), do: false
 
   # The decision on the proposal node `id`, `:waits` while there is none.
   defp decision(flow_id, run_id, id) do
