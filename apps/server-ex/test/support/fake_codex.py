@@ -239,6 +239,7 @@ page_size = int(os.environ.get("FAKE_CODEX_PAGE_SIZE", "0"))
 turns = 0
 finishing = False  # "finishing": the turn ends as a steer for it arrives
 closing = False  # "closing": the turn takes a steer, answers it and ends before it replies
+overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
     trace({"in": msg})
@@ -402,9 +403,14 @@ for line in sys.stdin:
             with open(os.environ["FAKE_CODEX_INPUT_LOG"], "a") as f:
                 f.write(json.dumps(params["input"]) + "\n")
         turns += 1
-        # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id.
+        # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id, and
+        # FAKE_CODEX_PROCESS_TURN_IDS names turns by this process, as a real Codex's never
+        # repeat when its app-server starts again.
         turn_id = f"{INSTANCE or 'native'}-turn-{1 if os.environ.get('FAKE_CODEX_REPEAT_TURN_ID') else turns}"
-        prompt = params["input"][0]["text"]
+        if os.environ.get("FAKE_CODEX_PROCESS_TURN_IDS"):
+            turn_id = f"{turn_id}-{PROCESS_TOKEN}"
+        # The MC retries a turn Codex ended as overloaded with no input of its own.
+        prompt = next((part["text"] for part in params["input"] if part.get("type") == "text"), "")
         # The script plays from the user's message, not from the context the MC hands
         # off ahead of it (`<conversation_history>`, `<imported_history>`, ...).
         text = re.sub(r"\A(?:<(\w+)>\n.*?\n</\1>\n\n)+", "", prompt, flags=re.S)
@@ -431,6 +437,18 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # "overloaded" ends the turn failed as Codex does when its servers are overloaded,
+        # and so do the MC's retries of it (turns with no input). A retry of a turn that
+        # was not "overloaded" waits as "wait" does; one carrying a steer plays that.
+        if params["input"]:
+            overloading = "overloaded" in text
+        if overloading:
+            error = {"message": "Selected model is at capacity. Please try a different model.", "codexErrorInfo": "serverOverloaded"}
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "failed", "error": error}}})
+            continue
+        if not params["input"]:
+            waiting_ctx = ctx
+            continue
         # 'Your report lacks "a", "b". ...', a flow's agent node sending a report back,
         # answers the report again with each field it lacks filled in.
         if text.startswith("Your report lacks "):

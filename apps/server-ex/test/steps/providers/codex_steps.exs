@@ -3076,6 +3076,27 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  step "Codex reported {string}", %{args: [message]} = context do
+    context = start_waiting(context)
+    codex_error(context, %{"message" => message}, true)
+    await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 5))
+    context
+  end
+
+  # Twice, so the count is seen to climb past the earlier limit.
+  step "Codex keeps reporting {string}", %{args: [message]} = context do
+    codex_error(context, %{"message" => message}, true)
+    await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 6))
+    codex_error(context, %{"message" => message}, true)
+    context
+  end
+
+  step "the thread's retry count keeps climbing with no limit shown", context do
+    item = await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 7))
+    assert item["retry"]["maxAttempts"] == nil
+    context
+  end
+
   step "the turn shows a retry on attempt 2 with no known maximum", context do
     item = await_item(context, &(&1["type"] == "error" and get_in(&1, ["retry", "attempt"]) == 2))
     assert item["retry"]["maxAttempts"] == nil
