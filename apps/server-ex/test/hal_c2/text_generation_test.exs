@@ -321,7 +321,9 @@ defmodule HalC2.TextGenerationTest do
       ref = Process.monitor(caller)
       Process.exit(caller, :kill)
       assert_receive {:DOWN, ^ref, _, _, :killed}
-      assert_receive {:scratch_removed, folder}
+      # The reaper's own receipt, however long its rm_rf takes on a loaded runner: the
+      # default 100 ms failed in CI.
+      assert_receive {:scratch_removed, folder}, 10_000
       assert String.starts_with?(scratch, folder)
       refute File.exists?(scratch)
       refute File.exists?(folder)
