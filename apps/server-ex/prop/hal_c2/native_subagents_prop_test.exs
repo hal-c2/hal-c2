@@ -354,7 +354,7 @@ defmodule HalC2.NativeSubagentsPropTest do
 
   defp trace(provider) do
     case File.read(Process.get({:trace, provider})) do
-      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
       {:error, :enoent} -> []
     end
   end

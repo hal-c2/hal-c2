@@ -1,7 +1,8 @@
 defmodule HalC2.PullRequests.GitLab do
   @moduledoc """
-  A GitLab merge request's checks (`pullRequests.checks`), read through `glab` in the
-  project's checkout.
+  A GitLab merge request's detail (`pullRequests.detail`) and checks
+  (`pullRequests.checks`), read through `glab` in the project's checkout. The detail
+  carries the checks, both from one read of the merge request.
 
   The merge request names its head pipeline. Its stages are read in one GraphQL query,
   and each job is a check named `stage / job`; a trigger job reads as its child
@@ -50,8 +51,113 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
-  defp merge_request(project, number) do
-    path = "projects/#{encode(project.repository)}/merge_requests/#{number}"
+  @doc """
+  What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
+  with its checks, and its viewed marks kept in this environment; nothing is changed.
+  """
+  def capabilities,
+    do: %{
+      "diff" => false,
+      "comment" => false,
+      "actions" => [],
+      "mergeMethods" => [],
+      "search" => true,
+      "viewedFiles" => "environment",
+      "review" => %{
+        "inlineComment" => false,
+        "reply" => false,
+        "resolve" => false,
+        "verdicts" => []
+      },
+      "reviewers" => %{"request" => false, "listCandidates" => false}
+    }
+
+  @doc """
+  `project`'s merge request `number` in `PullRequestDetail`'s host fields, its checks
+  read from the same answer: `{:ok, detail, merge_request}`. GitLab reports no line
+  counts here, so `additions` and `deletions` are 0; this viewer may do nothing with it.
+  """
+  def detail(project, number) do
+    with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
+      detail =
+        %{
+          "number" => number,
+          "title" => mr["title"],
+          "body" => mr["description"] || "",
+          "url" => mr["web_url"],
+          "author" => actor(mr["author"]),
+          "state" => state(mr),
+          "isDraft" => mr["draft"] == true or mr["work_in_progress"] == true,
+          "mergeability" => mergeability(mr),
+          "additions" => 0,
+          "deletions" => 0,
+          "changedFiles" => count(mr["changes_count"]),
+          "headBranch" => mr["source_branch"],
+          "baseBranch" => mr["target_branch"],
+          "createdAt" => mr["created_at"],
+          "updatedAt" => mr["updated_at"],
+          "mergedAt" => trimmed(mr["merged_at"]),
+          "closedAt" => trimmed(mr["closed_at"]),
+          "reviewers" => for(r <- mr["reviewers"] || [], a = actor(r), do: a),
+          "labels" =>
+            for(
+              %{} = l <- mr["labels"] || [],
+              name = trimmed(l["name"]),
+              do: %{"name" => name, "color" => trimmed(l["color"])}
+            ),
+          "checks" => pipeline_checks(project, number, mr),
+          "mergeCapabilities" => %{"merge" => false, "squash" => false, "rebase" => false},
+          "viewerPermissions" => %{
+            "actions" => [],
+            "comment" => false,
+            "resolve" => false,
+            "verdicts" => [],
+            "requestReviewers" => false
+          }
+        }
+        |> put_present("headSha", trimmed(mr["sha"]))
+        |> put_present("autoMergeEnabled", boolean(mr["merge_when_pipeline_succeeds"]))
+
+      {:ok, detail, mr}
+    end
+  end
+
+  defp actor(%{"username" => login} = user) when is_binary(login),
+    do: %{
+      "login" => login,
+      "name" => trimmed(user["name"]),
+      "avatarUrl" => trimmed(user["avatar_url"])
+    }
+
+  defp actor(_), do: nil
+
+  defp mergeability(mr) do
+    cond do
+      mr["has_conflicts"] == true -> "conflicting"
+      mr["detailed_merge_status"] == "mergeable" -> "mergeable"
+      true -> "unknown"
+    end
+  end
+
+  # GitLab counts changes as text, "1000+" past its limit.
+  defp count(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, _} when n >= 0 -> n
+      _ -> 0
+    end
+  end
+
+  defp count(_), do: 0
+
+  defp boolean(value) when is_boolean(value), do: value
+  defp boolean(_), do: nil
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # `query` is only for `detail/2`, which shows the labels; the checks read stays minimal.
+  defp merge_request(project, number, query \\ "") do
+    path = "projects/#{encode(project.repository)}/merge_requests/#{number}#{query}"
 
     case glab(project, ["api", path]) do
       {:ok, %{"iid" => _} = mr} -> {:ok, mr}

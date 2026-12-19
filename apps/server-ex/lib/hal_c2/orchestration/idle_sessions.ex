@@ -14,6 +14,11 @@ defmodule HalC2.Orchestration.IdleSessions do
   report lost or given up on: `HalC2.Orchestration.Delegation.settle_if_quiet/1`), ending
   first the background work its gone process left marked running
   (`HalC2.Orchestration.Recovery.end_orphaned_work/1`).
+
+  It also holds the marks of sessions to stop once their turn ends (`mark/3`): a
+  session whose secrets changed while its thread was mid-turn
+  (`HalC2.Orchestration.release_instances/2`). A mark names the thread's runtimes as
+  they were; it carries no secret.
   """
 
   use GenServer
@@ -28,15 +33,67 @@ defmodule HalC2.Orchestration.IdleSessions do
     HalC2.Muse.Registry
   ]
 
+  @marks __MODULE__.Marks
+
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @doc """
+  Marks the thread's session, run by `pids`, to stop with `reason` once its turn ends
+  (`take_mark/1`). A thread holds one mark: marking it again replaces it. Returns the
+  mark, for `unmark/1`. Nothing is marked while this server is down.
+  """
+  def mark(thread_id, pids, reason) do
+    mark = {thread_id, make_ref(), pids, reason}
+    :ets.insert(@marks, mark)
+    mark
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc "Takes back `mark`, unless the thread was marked again since or the mark was taken."
+  def unmark(nil), do: :ok
+
+  def unmark(mark) do
+    :ets.delete_object(@marks, mark)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  @doc """
+  Takes the thread's mark: `{pids, reason}`, or nil. Those of `pids` still alive run
+  the session the mark was for; none alive means it stopped for some other reason.
+  """
+  def take_mark(thread_id) do
+    case :ets.take(@marks, thread_id) do
+      [{_, _, pids, reason}] -> {pids, reason}
+      [] -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
 
   @doc "Releases every idle session now; returns the released thread ids."
   def check, do: GenServer.call(__MODULE__, :check, :timer.minutes(1))
 
   @impl true
   def init(nil) do
+    marks()
     schedule()
     {:ok, nil}
+  end
+
+  # The marks outlive a crash of this server in the root heir (`HalC2.Heir`).
+  defp marks do
+    if HalC2.Heir.claim(HalC2.Heir, [@marks]) == [],
+      do: :ets.new(@marks, [:named_table, :public, :set] ++ HalC2.Heir.option(HalC2.Heir))
+  end
+
+  # A server upgraded in place makes the table its init would have.
+  @impl true
+  def code_change(_old, state, _extra) do
+    if :ets.whereis(@marks) == :undefined, do: marks()
+    {:ok, state}
   end
 
   @impl true
@@ -176,6 +233,7 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   defp release_idle do
     end_abandoned()
+    drop_stale_marks()
     settle_quiet_tasks()
     now = System.system_time(:millisecond)
     idle_ms = Application.get_env(:hal_c2, :session_idle_ms, :timer.minutes(30))
@@ -188,6 +246,13 @@ defmodule HalC2.Orchestration.IdleSessions do
         HalC2.Orchestration.release_session(thread_id) == :ok,
         uniq: true,
         do: thread_id
+  end
+
+  # A mark whose runtimes are all gone has nothing left to stop.
+  defp drop_stale_marks do
+    for {_, _, pids, _} = mark <- :ets.tab2list(@marks),
+        not Enum.any?(pids, &Process.alive?/1),
+        do: :ets.delete_object(@marks, mark)
   end
 
   # A deleted thread's process has nothing to wait for either.

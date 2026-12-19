@@ -802,7 +802,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp sent(read) do
     case File.read(System.fetch_env!("FAKE_CLAUDE_INPUT_LOG")) do
       {:ok, log} ->
-        log |> String.split("\n", trim: true) |> Enum.drop(read) |> Enum.map(&Jason.decode!/1)
+        log |> HalC2.Test.Jsonl.lines() |> Enum.drop(read) |> Enum.map(&Jason.decode!/1)
 
       {:error, :enoent} ->
         []
@@ -811,7 +811,7 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   defp read_lines do
     case File.read(System.fetch_env!("FAKE_CLAUDE_INPUT_LOG")) do
-      {:ok, log} -> length(String.split(log, "\n", trim: true))
+      {:ok, log} -> length(HalC2.Test.Jsonl.lines(log))
       {:error, :enoent} -> 0
     end
   end
@@ -1102,7 +1102,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   # What the fake was started with and sent, oldest first.
   defp trace do
     case File.read(System.fetch_env!("FAKE_CLAUDE_TRACE")) do
-      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
       {:error, :enoent} -> []
     end
   end

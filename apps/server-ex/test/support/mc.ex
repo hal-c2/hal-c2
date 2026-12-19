@@ -2816,7 +2816,7 @@ defmodule HalC2.Test.Mc.World do
   """
   def claude_prompts(%{claude_log: log}) do
     case File.read(log) do
-      {:ok, text} -> for line <- String.split(text, "\n", trim: true), do: JSON.decode!(line)
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
       _ -> []
     end
   end
@@ -2824,7 +2824,7 @@ defmodule HalC2.Test.Mc.World do
   def claude_prompts(context) do
     case File.read(Path.join(context.mc.home, "claude-prompts.log")) do
       {:ok, log} ->
-        for line <- String.split(log, "\n", trim: true), do: JSON.decode!(line)["text"]
+        for entry <- HalC2.Test.Jsonl.decode(log), do: entry["text"]
 
       {:error, _} ->
         []

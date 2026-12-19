@@ -1007,42 +1007,56 @@ defmodule HalC2.PullRequests do
     end)
   end
 
+  # A GitLab merge request is read once for its detail and its checks; who is signed in
+  # there is not asked, as nothing it lets a reader do is served yet.
   def detail(ref) do
-    read(ref, "detail", fn project, ctx ->
-      at = System.system_time(:millisecond)
-      token = Held.token()
-      read_at = now()
+    read(
+      ref,
+      "detail",
+      fn project, ctx ->
+        at = System.system_time(:millisecond)
+        token = Held.token()
+        read_at = now()
+        gitlab? = project.kind == "gitlab"
 
-      [detail, identity] =
-        Task.await_many(
-          [Task.async(fn -> GitHub.detail(ctx) end), Task.async(fn -> identity(project) end)],
-          :infinity
-        )
+        [detail, identity] =
+          Task.await_many(
+            [
+              Task.async(fn ->
+                if gitlab?, do: GitLab.detail(project, ctx.number), else: GitHub.detail(ctx)
+              end),
+              Task.async(fn -> unless gitlab?, do: identity(project) end)
+            ],
+            :infinity
+          )
 
-      with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
-        HalC2.PullRequests.Sync.seen([
-          %{
-            "host" => project.host,
-            "repository" => project.repository,
-            "number" => ctx.number,
-            "state" => detail["state"]
-          }
-        ])
+        with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
+          HalC2.PullRequests.Sync.seen([
+            %{
+              "host" => project.host,
+              "repository" => project.repository,
+              "number" => ctx.number,
+              "state" => detail["state"]
+            }
+          ])
 
-        {:ok,
-         detail
-         |> Map.merge(%{
-           "provider" => "github",
-           "capabilities" => GitHub.capabilities(),
-           "projectId" => project.id,
-           "projectTitle" => project.title,
-           "workspaceRoot" => project.root,
-           "repository" => project.repository,
-           "observedAt" => at
-         })
-         |> put_present("viewer", login_of(identity))}
-      end
-    end)
+          {:ok,
+           detail
+           |> Map.merge(%{
+             "provider" => project.kind,
+             "capabilities" =>
+               if(gitlab?, do: GitLab.capabilities(), else: GitHub.capabilities()),
+             "projectId" => project.id,
+             "projectTitle" => project.title,
+             "workspaceRoot" => project.root,
+             "repository" => project.repository,
+             "observedAt" => at
+           })
+           |> put_present("viewer", login_of(identity))}
+        end
+      end,
+      ["github", "gitlab"]
+    )
   end
 
   @doc """

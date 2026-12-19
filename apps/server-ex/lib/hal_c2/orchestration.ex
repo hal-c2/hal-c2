@@ -16,7 +16,7 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{Entities, Selection}
+  alias HalC2.Orchestration.{Entities, IdleSessions, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -1874,16 +1874,48 @@ defmodule HalC2.Orchestration do
   @doc """
   Releases (`release_session/2`) every thread whose live session runs on one of
   `instances`, so the thread's next message starts the provider again with what
-  settings hold then. A thread mid-turn keeps its session. Returns the threads released.
+  settings hold then. A thread mid-turn keeps its session until the turn ends, and is
+  released then (`release_marked/1`). Returns the threads released now.
   """
   def release_instances(instances, reason \\ nil) do
     for registry <- @session_registries,
         Process.whereis(registry) != nil,
         thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
         Enum.any?(instances, &live_on?(thread_id, &1)),
-        release_session(thread_id, reason) == :ok,
+        release_or_mark(thread_id, reason) == :ok,
         uniq: true,
         do: thread_id
+  end
+
+  # The mark goes first: a turn that ends between it and the release finds it.
+  defp release_or_mark(thread_id, reason) do
+    mark = IdleSessions.mark(thread_id, runtime_pids(thread_id), reason)
+
+    case release_session(thread_id, reason) do
+      :ok ->
+        IdleSessions.unmark(mark)
+        :ok
+
+      busy ->
+        busy
+    end
+  end
+
+  @doc """
+  Releases the thread's session `release_instances/2` found mid-turn, now that the turn
+  ended, so its next turn starts the provider with what settings hold. A session that
+  stopped since (none of its runtimes is left) needs nothing; one that took another
+  turn first stays marked for that turn's end.
+  """
+  def release_marked(thread_id) do
+    with {pids, reason} <- IdleSessions.take_mark(thread_id),
+         [_ | _] = live <- Enum.filter(pids, &Process.alive?/1),
+         :busy <- release_session(thread_id, reason) do
+      _ = IdleSessions.mark(thread_id, live, reason)
+      :busy
+    else
+      _ -> :ok
+    end
   end
 
   defp live_on?(thread_id, instance) do
@@ -6457,6 +6489,9 @@ defmodule HalC2.Orchestration do
   not held. Runtimes call it (off their own process) when a run ends.
   """
   def start_next(thread_id) do
+    # A session whose secrets changed during the turn stops before the next starts.
+    _ = release_marked(thread_id)
+
     case HalC2.Streams.transact(thread_id, :thread, &decide_next(&1, thread_id)) do
       {:ok, turn} ->
         begin_turn(thread_id, turn)

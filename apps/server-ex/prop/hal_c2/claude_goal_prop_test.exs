@@ -403,7 +403,7 @@ defmodule HalC2.ClaudeGoalPropTest do
   # The user messages Claude got, in order.
   defp prompts do
     case File.read(Process.get(:prompts)) do
-      {:ok, log} -> log |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:ok, log} -> HalC2.Test.Jsonl.decode(log)
       {:error, :enoent} -> []
     end
   end
