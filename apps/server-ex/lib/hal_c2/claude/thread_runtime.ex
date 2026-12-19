@@ -1511,7 +1511,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # review's message (#1412) is sent as it is: this machine's skills, and their
     # paths, are not the sandbox's.
     skills =
-      if Map.get(turn, :sandbox) or Map.get(turn, :review_sandbox),
+      if Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true,
         do: %{},
         else:
           HalC2.Claude.Skills.user_invocable(
