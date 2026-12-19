@@ -545,6 +545,30 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "waiting", "checkout" => nil} = GenServer.call(@server, :reviews)[@key]
   end
 
+  # Found by the code-review claims property (#2579): a host switch drops the reviews
+  # not started, and one the limits held back at a new push still kept the checkout
+  # its last run made for its agent. The switch left that checkout on disk.
+  test "a host switch drops a held-back review with the checkout kept for its agent",
+       context do
+    report_findings()
+    %{"checkout" => checkout} = review()
+    assert File.dir?(checkout)
+
+    save_settings(%{"reviewNewPushes" => true, "reviewsPerAuthorPerDay" => 1})
+    rules!(context, head: 2)
+    refresh()
+    assert %{"status" => "ready", "limited" => %{}, "checkout" => ^checkout} = review()
+
+    save_settings(%{
+      "reviewNewPushes" => true,
+      "reviewsPerAuthorPerDay" => 1,
+      "host" => "forgejo"
+    })
+
+    refute File.exists?(checkout)
+    refute Map.has_key?(GenServer.call(@server, :reviews), @key)
+  end
+
   test "a pull request closed while its review runs keeps the checkout its agent works in",
        context do
     %{"checkout" => checkout} = start_review()

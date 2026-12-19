@@ -480,6 +480,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp after_case([]), do: ""
   defp after_case(left), do: "\nAfter the last step:\n" <> Enum.join(left, "\n") <> "\n"
 
+  # #2579 (main check): #1's run stops at the agent's usage limit while the laptop is
+  # silent, and the limits hold it back as ready with the checkout its run kept. The
+  # host switch dropped it and left that checkout on disk.
+  test "a host switch drops a held-back review's checkout with it" do
+    replay(
+      [
+        {:silent, [true]},
+        {:limited, [{"acme/api#1", 1}]},
+        {:limit_look, [reset: [88, 22]]},
+        {:host_change, []}
+      ],
+      auto: true
+    )
+  end
+
   # #2584, #2661: this machine's plugin crashes while the laptop holds the take of #1.
   # Its run had not claimed the commit, so the review is queued again and handed to
   # the laptop again, rather than failed; the laptop answers the run that is gone, then
