@@ -737,6 +737,22 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, ^message} = HalC2.Subprocess.start(["true"], contain: spec)
     end
 
+    # From the main check on 2d99163fa0 (code-review claims properties): with no review
+    # sandbox server, `open/1` exited its caller, so the review failed as a crash rather
+    # than for want of a sandbox, and was never offered to a machine that has one.
+    test "a machine whose review sandbox server is not running is not ready and opens none",
+         %{checkout: checkout, clone: clone} do
+      assert ReviewSandbox.ready?("os")
+
+      stop_supervised!(ReviewSandbox)
+
+      refute ReviewSandbox.ready?("os")
+      assert %{"ready" => false, "reason" => reason} = ReviewSandbox.machine_status("os")
+      thread_id = "review-unstarted-#{System.unique_integer([:positive])}"
+      assert {:error, ^reason} = open_review(thread_id, checkout, clone, 0)
+      assert ReviewSandbox.binding(thread_id) == nil
+    end
+
     test "a lease the MC lost is stopped and latched closed when it starts again", %{
       checkout: checkout,
       clone: clone
