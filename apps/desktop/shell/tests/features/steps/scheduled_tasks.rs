@@ -39,6 +39,9 @@ struct FakeTasks {
     rotations: usize,
     /// The URL the editor showed before a rotation.
     shown_url: String,
+    /// Where senders reach each environment's webhooks (`webhookBaseUrl`), by
+    /// environment: its MC answers the full URL there.
+    advertised: HashMap<String, String>,
 }
 
 fn environment_of(mc: &FakeMc, rpc: &Rpc) -> String {
@@ -124,7 +127,11 @@ fn answer(mc: &mut FakeMc, rpc: &Rpc) {
         }
         fake.rotations += usize::from(rotate);
         let path = format!("/hooks/scheduled-tasks/{id}/{}", fake.tokens[&id]);
-        mc.reply(rpc, json!({"path": path}));
+        let answer = match fake.advertised.get(&environment) {
+            Some(base) => json!({"path": path, "url": format!("{base}{path}")}),
+            None => json!({"path": path}),
+        };
+        mc.reply(rpc, answer);
         if rotate {
             broadcast(mc, &environment);
         }
@@ -348,6 +355,48 @@ fn row(world: &mut World, title: &str) -> Outcome<Value> {
         .find(|task| text(&task["title"]) == title)
         .cloned()
         .unwrap_or(Value::Null))
+}
+
+/// The other machine of the #2872 scenarios.
+const REMOTE: &str = "Laptop";
+
+/// Joins the other machine with a webhook task on it, and its webhook address.
+fn remote_hook(world: &mut World, advertised: Option<&str>) {
+    fake_config(&mut world.mc)
+        .elsewhere
+        .insert(REMOTE.to_owned(), Map::new());
+    document_of(&mut world.mc, REMOTE);
+    world.mc.join_named(REMOTE);
+    let hook = task(
+        "task-hook",
+        "Triage",
+        "api",
+        json!({"schedule": webhook_schedule(), "nextRunAt": null}),
+    );
+    let fake = world.mc.part::<FakeTasks>();
+    fake.tasks.entry(REMOTE.to_owned()).or_default().push(hook);
+    if let Some(base) = advertised {
+        fake.advertised.insert(REMOTE.to_owned(), base.to_owned());
+    }
+}
+
+/// The other machine's webhook task URL once the editor shows it: its path
+/// after `base`, the path alone when `base` is empty.
+fn shows_remote_url(world: &mut World, base: &str) -> Outcome<String> {
+    let expected = |w: &World| {
+        let token = w.mc.peek::<FakeTasks>()?.tokens.get("task-hook")?;
+        Some(format!("{base}/hooks/scheduled-tasks/task-hook/{token}"))
+    };
+    world.wait_for_with(
+        |w| expected(w).is_some_and(|url| url == text(&editor(w)["webhook"]["url"])),
+        |w| {
+            format!(
+                "the webhook URL to show; the editor is {}",
+                show(&editor(w))
+            )
+        },
+    )?;
+    Ok(expected(world).unwrap_or_default())
 }
 
 /// The webhook task's URL the MC gives now, once the editor shows it: this
@@ -1522,6 +1571,75 @@ pub fn register(steps: &mut Steps) {
                 fake.shown_url
             );
             Ok(())
+        },
+    );
+    // HAL-C2 #2872: a webhook task on another machine, with that machine's
+    // webhook address or none.
+    steps.step(
+        &format!("a webhook task on another machine whose webhook address is {Q}"),
+        |world, c, _| {
+            remote_hook(world, Some(&c[0]));
+            Ok(())
+        },
+    );
+    steps.step(
+        "a webhook task on another machine with no webhook address",
+        |world, _, _| {
+            remote_hook(world, None);
+            Ok(())
+        },
+    );
+    steps.step("the user opens that task for editing", |world, _, _| {
+        open_tasks(world)?;
+        let id = choose(world, "environments", REMOTE)?;
+        world.dispatch("settingsScope.environment", json!({"id": id}))?;
+        world.wait_for_with(
+            |w| environment(w, REMOTE)["status"] == "ready",
+            |w| {
+                format!(
+                    "{REMOTE}'s tasks to load; the section is {}",
+                    show(&section(w))
+                )
+            },
+        )?;
+        world.dispatch(
+            "scheduledTasks.edit",
+            json!({"environmentId": REMOTE, "id": "task-hook"}),
+        )?;
+        world.wait_for_with(
+            |w| editor(w)["editing"].as_bool() == Some(true),
+            |w| format!("the editor to open; the section is {}", show(&section(w))),
+        )
+    });
+    steps.step(
+        &format!("the editor shows the task's URL at {Q}"),
+        |world, c, _| {
+            shows_remote_url(world, &c[0])?;
+            Ok(())
+        },
+    );
+    steps.step("the user can copy that URL", |world, _, _| {
+        let base = world.mc.part::<FakeTasks>().advertised[REMOTE].clone();
+        let url = shows_remote_url(world, &base)?;
+        world.set_clipboard("");
+        world.dispatch("scheduledTasks.copyWebhookUrl", json!({}))?;
+        world.wait_for_with(
+            |w| w.clipboard() == url,
+            |w| format!("{url} to be copied; the clipboard holds {}", w.clipboard()),
+        )
+    });
+    steps.step("the editor shows the task's URL path", |world, _, _| {
+        shows_remote_url(world, "")?;
+        Ok(())
+    });
+    steps.step(
+        "the editor says to send requests to that path at the other machine's address",
+        |world, _, _| {
+            let note = format!("Send requests to this path at {REMOTE}'s address.");
+            world.wait_for_with(
+                |w| editor(w)["webhook"]["note"] == note.as_str(),
+                |w| format!("the editor to say {note}; it is {}", show(&editor(w))),
+            )
         },
     );
     // HAL-C2 #2790: the task editor lists the task's run log.

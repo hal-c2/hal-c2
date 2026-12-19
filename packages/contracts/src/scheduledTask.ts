@@ -347,9 +347,14 @@ export const ScheduledTaskRotateWebhookTokenInput = Schema.Struct({
 });
 export type ScheduledTaskRotateWebhookTokenInput = typeof ScheduledTaskRotateWebhookTokenInput.Type;
 
-/** The path of a webhook task's URL on its MC; its token authorizes runs. */
+/**
+ * The path of a webhook task's URL on its MC; its token authorizes runs. `url` is the full URL
+ * when the task's MC says where senders reach it (`webhookBaseUrl`); without it a client puts
+ * the address it connected to before the path, if that is the task's MC.
+ */
 export const ScheduledTaskWebhookUrlResult = Schema.Struct({
   path: TrimmedNonEmptyString,
+  url: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ScheduledTaskWebhookUrlResult = typeof ScheduledTaskWebhookUrlResult.Type;
 

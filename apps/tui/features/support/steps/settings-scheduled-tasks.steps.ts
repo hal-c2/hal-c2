@@ -36,6 +36,8 @@ interface FakeTasks {
   readonly logs: Map<string, ScheduledTaskWebhookDelivery[]>;
   /** Each webhook task's URL token, by task id; a rotation makes a new one. */
   readonly tokens: Map<string, string>;
+  /** Where senders reach each environment's webhooks (`webhookBaseUrl`); "" is this MC. */
+  readonly advertised: Map<string, string>;
 }
 
 interface TasksWorld extends SettingsWorld {
@@ -55,6 +57,7 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     cannotStart: new Map(),
     logs: new Map(),
     tokens: new Map(),
+    advertised: new Map(),
   };
   ctx.fakeTasks = fake;
   const server = mc(ctx);
@@ -113,7 +116,9 @@ function fakeTasks(ctx: TasksWorld): FakeTasks {
     const hooked = tasksOf(environmentId).find((task) => task.id === id);
     if (hooked?.schedule.type !== "webhook") throw new Error("Schedule task not found.");
     if (!fake.tokens.has(id)) fake.tokens.set(id, `token-${++fake.next}`);
-    return { path: `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}` };
+    const path = `/hooks/scheduled-tasks/${id}/${fake.tokens.get(id)}`;
+    const base = fake.advertised.get(environmentId ?? "");
+    return base === undefined ? { path } : { path, url: `${base}${path}` };
   };
   server.on("scheduledTasks.webhookUrl", hookPath);
   // A rotation names the URL the client showed; one the task no longer has is refused.
@@ -1017,6 +1022,61 @@ step("the user can copy the URL", async (ctx: TasksWorld) => {
   expect(ctx.clipboard?.at(-1)).toBe(hookUrl(ctx));
   expect(statusLine(ctx)).toEqual({ kind: "success", text: "Webhook URL copied." });
 });
+
+// HAL-C2 #2872: a webhook task on another machine, with that machine's webhook address or none.
+const remoteHook = (ctx: TasksWorld, base: string | null) => {
+  ctx.hostOptions = { ...ctx.hostOptions, origin: ORIGIN };
+  const laptop = linkMachine(ctx, "Laptop");
+  seed(ctx, task("task-hook", "Triage", "api", { schedule: WEBHOOK, nextRunAt: null }), laptop.id);
+  if (base !== null) fakeTasks(ctx).advertised.set(laptop.id, base);
+};
+
+const remotePath = (ctx: TasksWorld) =>
+  `/hooks/scheduled-tasks/task-hook/${fakeTasks(ctx).tokens.get("task-hook")}`;
+
+step(
+  /^a webhook task on another machine whose webhook address is "([^"]+)"$/,
+  (ctx: TasksWorld, base: string) => remoteHook(ctx, base),
+);
+
+step("a webhook task on another machine with no webhook address", (ctx: TasksWorld) =>
+  remoteHook(ctx, null),
+);
+
+step("the user opens that task for editing", async (ctx: TasksWorld) => {
+  await openTasks(ctx);
+  await chooseRow(ctx, "Machine");
+  expect(words(pageText(ctx))).toContain("Machine Laptop");
+  await chooseRow(ctx, "Triage");
+  expect(sectionState(ctx).title).toBe("scheduled tasks · Triage");
+  await settle(ctx);
+});
+
+step(/^the editor shows the task's URL at "([^"]+)"$/, async (ctx: TasksWorld, base: string) => {
+  await settle(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${base}${remotePath(ctx)}`);
+  expect(pageText(ctx)).not.toContain("Send requests to this path");
+});
+
+step("the user can copy that URL", async (ctx: TasksWorld) => {
+  const base = [...fakeTasks(ctx).advertised.values()][0];
+  await chooseRow(ctx, "Copy URL");
+  expect(ctx.clipboard?.at(-1)).toBe(`${base}${remotePath(ctx)}`);
+  expect(statusLine(ctx)).toEqual({ kind: "success", text: "Webhook URL copied." });
+});
+
+step("the editor shows the task's URL path", async (ctx: TasksWorld) => {
+  await settle(ctx);
+  expect(unwrapped(ctx)).toContain(`URL${remotePath(ctx)}`);
+  expect(unwrapped(ctx)).not.toContain(`${ORIGIN}${remotePath(ctx)}`);
+});
+
+step(
+  "the editor says to send requests to that path at the other machine's address",
+  (ctx: TasksWorld) => {
+    expect(words(pageText(ctx))).toContain("Send requests to this path at Laptop's address.");
+  },
+);
 
 step("the user rotates the task's URL and confirms", async (ctx: TasksWorld) => {
   await settle(ctx);

@@ -109,6 +109,9 @@ var general = [
       description: "Leave empty to use \"~/\" when the Add Project browser opens.", placeholder: "~/" },
     { key: "enableAgentBrowserAccess", kind: "switch", title: "Agent browser access",
       description: "Allow agents to use the shared browser. Applies when the agent session next starts." },
+    { key: "webhookBaseUrl", kind: "text", title: "Webhook address",
+      description: "Where senders reach this environment's webhooks, such as a reverse proxy. Webhook tasks show their full URL there on every machine. Leave empty to use the address you connected to.",
+      placeholder: "https://hooks.example.com", keywords: "scheduled tasks url public proxy" },
 
     { section: "Confirmations" },
     { key: "confirmThreadUnpin", kind: "switch", title: "Unpin confirmation",
