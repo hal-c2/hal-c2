@@ -7204,6 +7204,154 @@ defmodule HalC2.Steps.Providers.Claude do
 
   def no_pause(_attempt), do: 0
 
+  # Upstream #30114. Claude ends a wake between turns and its run queues behind the
+  # user's next turn ("hold the turn"); the user cancels that run before it starts.
+  step "a Claude thread has a queued continuation waiting for the active turn", context do
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "claudeAgent", "hello")
+
+    World.await_runs(context, @thread, ["completed"])
+    World.put_app_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    delivery = build_passed(context)
+    context = World.post_message(context, @thread, "hold the turn")
+    World.await_runs(context, @thread, ["completed", "running"])
+    send(delivery, :go)
+    World.await_runs(context, @thread, ["completed", "running", "queued"])
+    Application.delete_env(:hal_c2, :wake_hook)
+    context
+  end
+
+  step "that queued continuation is cancelled before it starts", context do
+    [_, _, %{"id" => run_id}] = World.runs(context, @thread)
+
+    command = %{
+      "type" => "queued-run.cancel",
+      "threadId" => World.thread_id(context, @thread),
+      "runId" => run_id
+    }
+
+    assert {:ok, _} = World.command(context, command).reply
+
+    World.await_runs(context, @thread, ["completed", "running", "cancelled"])
+    World.open_gate(context, "turn-released")
+    World.await_runs(context, @thread, ["completed", "completed", "cancelled"])
+    context
+  end
+
+  step "a background command finishes later and wakes the thread", context do
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-wake-2",
+        "content" => [%{"type" => "text", "text" => "The tests passed"}]
+      }
+    })
+
+    context
+  end
+
+  step "the wake turn runs normally instead of being dropped", context do
+    World.await_runs(context, @thread, ["completed", "completed", "cancelled", "running"])
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed", "completed", "cancelled", "completed"])
+    assert "The tests passed" in World.replies(context, @thread)
+    context
+  end
+
+  # #3108. Claude ends a wake between turns, and the MC stops while the wake's delivery
+  # still waits to ask the thread for its run: the delivery goes with the MC, and the
+  # wake with Claude's program, which the next MC adopts.
+  step "a Claude background-task wake was waiting for its run when the MC restarted",
+       context do
+    Application.put_env(:hal_c2, :durable_programs, true)
+    # The shim looks for its MC every second rather than every thirty.
+    Application.put_env(:hal_c2, :durable_look_seconds, 1)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.put_env(:hal_c2, :durable_programs, false)
+      Application.delete_env(:hal_c2, :durable_look_seconds)
+      Application.delete_env(:hal_c2, :wake_hook)
+      HalC2.Orchestration.Recovery.leaving(false)
+    end)
+
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "claudeAgent", "hello")
+
+    World.await_runs(context, @thread, ["completed"])
+    World.put_app_env(:wake_hook, {__MODULE__, :hold_wake, [self()]})
+    build_passed(context)
+
+    # The runtime goes as the MC stops, its program left for the next MC to adopt.
+    HalC2.Orchestration.Recovery.leaving(true)
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, World.thread_id(context, @thread))
+    ref = Process.monitor(:sys.get_state(pid).session)
+    GenServer.stop(pid, :shutdown)
+    assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+
+    context =
+      try do
+        %{
+          context
+          | mc:
+              Mc.restart(context.mc, fn ->
+                Application.delete_env(:hal_c2, :wake_hook)
+                HalC2.Orchestration.Recovery.leaving(false)
+              end),
+            clients: %{}
+        }
+      after
+        HalC2.Orchestration.Recovery.leaving(false)
+      end
+
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert "The build passed" in World.replies(context, @thread)
+    context
+  end
+
+  step "both wakes ran, each in a run of its own", context do
+    World.await_runs(context, @thread, ["completed", "completed", "running"])
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    assert "The tests passed" in World.replies(context, @thread)
+    context
+  end
+
+  # Claude says "The build passed" and ends the turn by itself, between turns: a wake,
+  # whose delivery the `:wake_hook` holds. Returns that delivery.
+  defp build_passed(context) do
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{
+        "id" => "m-wake",
+        "content" => [%{"type" => "text", "text" => "The build passed"}]
+      }
+    })
+
+    claude_says(context, %{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    receive do
+      {:wake_held, pid} -> pid
+    after
+      5_000 -> flunk("Claude's wake never asked the thread for a run")
+    end
+  end
+
+  # The `:wake_hook` holding a wake's first try until the scenario's `:go`, then
+  # sending it.
+  def hold_wake(test, _command) do
+    if Process.put(:wake_tried, true) == nil do
+      send(test, {:wake_held, self()})
+
+      receive do
+        :go -> :ok
+      after
+        30_000 -> :ok
+      end
+    end
+
+    :ok
+  end
+
   # Claude opens a wake while the runtime is held, and the user's message is sent
   # before it is let go: the wake's run then queues behind the user's, and the user's
   # turn starts while the wake is open, so it takes the wake over (a steer). Claude
