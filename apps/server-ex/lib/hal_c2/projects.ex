@@ -315,8 +315,9 @@ defmodule HalC2.Projects do
   def repository_identity(root) do
     with true <- is_binary(root) and File.dir?(root),
          git = git_opts(root),
-         {:ok, {name, url}} <- primary_remote(root, git),
+         {:ok, {name, remote}} <- primary_remote(root, git),
          {:ok, top} <- repository_root(root, git) do
+      url = without_credentials(remote)
       key = HalC2.AgentSessions.remote_key(url)
       # `host/owner/.../name` without the host, in the capitals the remote writes
       # (the key is lowercase, so grouping ignores them).
@@ -328,7 +329,7 @@ defmodule HalC2.Projects do
         "locator" => %{
           "source" => "git-remote",
           "remoteName" => name,
-          "remoteUrl" => without_credentials(url)
+          "remoteUrl" => url
         },
         "rootPath" => top,
         "displayName" => path,
@@ -400,11 +401,14 @@ defmodule HalC2.Projects do
   end
 
   # Clients see the remote, so a token embedded in an HTTPS origin stays behind.
+  # An http(s) remote without the credentials, query or fragment a pasted clone
+  # address can carry a token in (hal-c2#3112); the checkout keeps it to fetch.
   defp without_credentials(url) do
     case URI.parse(url) do
-      %URI{scheme: scheme, userinfo: info} = uri
-      when scheme in ["http", "https"] and is_binary(info) ->
-        URI.to_string(%{uri | userinfo: nil})
+      %URI{scheme: scheme} = uri
+      when scheme in ["http", "https"] and
+             (is_binary(uri.userinfo) or is_binary(uri.query) or is_binary(uri.fragment)) ->
+        URI.to_string(%{uri | userinfo: nil, query: nil, fragment: nil})
 
       _ ->
         url

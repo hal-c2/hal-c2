@@ -106,7 +106,7 @@ pub fn calls(world: &World, method: &str) -> Vec<Value> {
 // --- What the MC holds ------------------------------------------------------
 
 fn find_flow(world: &mut World, name: &str) -> Option<String> {
-    fake::flows(&mut world.mc)
+    fake::every_flow(&mut world.mc)
         .into_iter()
         .find(|f| text(&f["name"]) == name || text(&f["id"]) == name)
         .map(|f| text(&f["id"]))
@@ -120,7 +120,17 @@ pub fn flow_named(world: &mut World, name: &str) -> Outcome<String> {
 }
 
 pub fn given(world: &mut World, method: &str, input: Value) -> Outcome<Value> {
-    match fake::call(&mut world.mc, method, &input) {
+    given_on(world, "", method, input)
+}
+
+/// What the MC of the machine `environment` ("" for this one) answers.
+pub fn given_on(
+    world: &mut World,
+    environment: &str,
+    method: &str,
+    input: Value,
+) -> Outcome<Value> {
+    match fake::call(&mut world.mc, environment, method, &input) {
         fake::Answer::Ok(result) => {
             world.sync()?;
             Ok(result)
@@ -209,7 +219,7 @@ fn open_page(world: &mut World) -> Outcome<Brick> {
         world.dispatch("flows.open", json!({}))?;
     }
     let brick = page(world)?;
-    let names: Vec<String> = fake::flows(&mut world.mc)
+    let names: Vec<String> = fake::every_flow(&mut world.mc)
         .iter()
         .map(|f| text(&f["name"]))
         .collect();
@@ -978,7 +988,168 @@ fn register_plugin_flows(steps: &mut Steps) {
     });
 }
 
+// --- Every machine's flows (features/flows/cluster.feature) ----------------
+
+/// The label the Flows page gives the machine `machine`.
+fn machine_label(machine: &str) -> String {
+    if machine == "this machine" {
+        "This machine".into()
+    } else {
+        machine.to_owned()
+    }
+}
+
+/// Joins `name` to this machine's cluster, once.
+fn member(world: &mut World, name: &str) -> Outcome {
+    connected(world)?;
+    if !world.mc.members.iter().any(|m| m == name) {
+        world.mc.join_named(name);
+    }
+    world.sync()
+}
+
+/// What a flow row says of its machine, "" when it says nothing.
+fn row_machine(world: &World, brick: Brick, name: &str) -> String {
+    let Ok(Some(row)) = brick.find_visible(world, &format!("flowRow:{name}")) else {
+        return String::new();
+    };
+    match brick.visible_in(world, row, "flowMachine") {
+        Ok(Some(caption)) => brick.text_of(world, caption, "text"),
+        _ => String::new(),
+    }
+}
+
+/// Picks `label` in the new flow's machine choice, with the keyboard.
+fn choose_machine(world: &mut World, brick: Brick, label: &str) -> Outcome {
+    let choice = brick.item(world, "flowMachineChoice")?;
+    expect!(
+        brick.flag(world, choice, "visible"),
+        "the new flow offers no machine choice"
+    );
+    brick.write(world, choice, "focus", Qml::Bool(true))?;
+    for _ in 0..8 {
+        if brick.text_of(world, choice, "displayText") == label {
+            return Ok(());
+        }
+        expect!(
+            brick.press(world, "arrowdown")?,
+            "the machine choice took no key"
+        );
+    }
+    let shown = brick.text_of(world, choice, "displayText");
+    fail!("the machine choice cannot reach {label}; it shows {shown}")
+}
+
+/// The flows' subscriptions to the machine `environment`, as the MC sees them.
+fn followed_on(world: &World, environment: &str) -> Vec<i64> {
+    world
+        .mc
+        .subscribers("stream")
+        .into_iter()
+        .filter(|id| {
+            let shape = world.mc.shape_of(*id);
+            text(&shape["environment"]) == environment
+                && (shape["stream"] == "flows" || text(&shape["stream"]).starts_with("flow:"))
+        })
+        .collect()
+}
+
+fn register_cluster(steps: &mut Steps) {
+    steps.step(
+        &format!("the machine {Q} is in this machine's cluster"),
+        |world, c, _| member(world, &c[0]),
+    );
+    steps.step(&format!("the flow {Q} on this machine"), |world, c, _| {
+        given_flow(world, &c[0]).map(|_| ())
+    });
+    steps.step(&format!("the flow {Q} on {Q}"), |world, c, _| {
+        member(world, &c[1])?;
+        given_on(world, &c[1], "create", json!({"name": c[0]})).map(|_| ())
+    });
+    steps.step(
+        &format!("the user creates a flow {Q} on {Q}"),
+        |world, c, _| {
+            let brick = open_page(world)?;
+            brick.click(world, "flowsNew")?;
+            choose_machine(world, brick, &machine_label(&c[1]))?;
+            name_box(world, brick, &c[0])
+        },
+    );
+    steps.step(
+        &format!("the flow {Q} is listed on (this machine|{Q})(?: as (available|unavailable))?"),
+        |world, c, _| {
+            let name = c[0].clone();
+            let label = machine_label(if c[1] == "this machine" { &c[1] } else { &c[2] });
+            let available = c.get(3).filter(|a| !a.is_empty()).map(|a| a == "available");
+            let brick = page(world)?;
+            let caption = match available {
+                Some(false) => format!("{label} · offline"),
+                _ => label.clone(),
+            };
+            expect_shown(
+                world,
+                &format!("the flow {name} to be listed on {caption}"),
+                move |w| {
+                    let listed = flows(w)["flows"].as_array().cloned().unwrap_or_default();
+                    let Some(row) = listed.iter().find(|f| text(&f["name"]) == name) else {
+                        return false;
+                    };
+                    text(&row["environmentLabel"]) == label
+                        && available.is_none_or(|a| row["available"] == a)
+                        && row_machine(w, brick, &name) == caption
+                },
+            )
+        },
+    );
+    steps.step(
+        &format!("the machine {Q} was asked to rename the flow"),
+        |world, c, _| {
+            let asked = world
+                .mc
+                .calls
+                .iter()
+                .any(|call| call.method == "flow.rename" && call.environment == c[0]);
+            expect!(
+                asked,
+                "{} was not asked to rename it; {}",
+                c[0],
+                describe(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step("this machine was not asked to rename it", |world, _, _| {
+        let own = world.mc.environment_id.clone();
+        let asked = world.mc.calls.iter().any(|call| {
+            call.method == "flow.rename" && (call.environment.is_empty() || call.environment == own)
+        });
+        expect!(
+            !asked,
+            "this machine was asked to rename it; {}",
+            describe(world)
+        );
+        Ok(())
+    });
+    // As the MC does when a member is lost: each subscription to it ends
+    // with an error and is forgotten, and `shell.mc` says it is down.
+    steps.step(&format!("the machine {Q} goes offline"), |world, c, _| {
+        world.mc.set_online(&c[0], false);
+        for id in followed_on(world, &c[0]) {
+            world
+                .mc
+                .send(&json!({"t": "error", "id": id, "reason": crate::fake_mc::UNAVAILABLE}));
+            world.mc.forget(id);
+        }
+        world.sync()
+    });
+    steps.step(&format!("the machine {Q} comes back"), |world, c, _| {
+        world.mc.set_online(&c[0], true);
+        world.sync()
+    });
+}
+
 pub fn register(steps: &mut Steps) {
+    register_cluster(steps);
     register_plugin_flows(steps);
     steps.extension(fake::extension);
 
@@ -1114,6 +1285,29 @@ pub fn register(steps: &mut Steps) {
             let row = row(world, brick, &c[0])?;
             click_under(world, brick, row, "flowEnabled")?;
             world.sync()
+        },
+    );
+    steps.step(
+        &format!("the user stops the flow {Q} keeping its trigger's values"),
+        |world, c, _| {
+            let brick = open_page(world)?;
+            row_menu(world, brick, &c[0], "flowMenuKeepTriggerValues")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the MC is asked to stop {Q} keeping its trigger's values"),
+        |world, c, _| {
+            let flow_id = flow_named(world, &c[0])?;
+            expect_shown(world, "flow.setKeepTriggerValues", move |w| {
+                calls(w, "flow.setKeepTriggerValues").iter().any(|p| {
+                    text(&p["flowId"]) == flow_id && p["keepTriggerValues"] == json!(false)
+                }) && flows(w)["flows"].as_array().is_some_and(|a| {
+                    a.iter().any(|f| {
+                        text(&f["id"]) == flow_id && f["keepTriggerValues"] == json!(false)
+                    })
+                })
+            })
         },
     );
     steps.step(&format!("the flow {Q} is shown (on|off)"), |world, c, _| {
@@ -1913,6 +2107,41 @@ pub fn register(steps: &mut Steps) {
                 ),
             );
             world.sync()
+        },
+    );
+    steps.step(
+        &format!("the latest run of {Q} did not keep the {Q} node's {Q} output"),
+        |world, c, _| {
+            let flow_id = given_flow(world, &c[0])?;
+            let node = given_node(world, &c[0], &c[1])?;
+            fake::put_run(
+                &mut world.mc,
+                &flow_id,
+                "completed",
+                json!({
+                    node.clone(): {"status": "completed", "notKept": [c[2]]},
+                }),
+            );
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("the inspector shows the {Q} output as not kept"),
+        |world, c, _| {
+            let brick = page(world)?;
+            let port = c[0].clone();
+            expect_shown(world, &format!("{port} to show as not kept"), move |w| {
+                brick
+                    .find_visible(w, &format!("nodeNotKept:{port}"))
+                    .ok()
+                    .flatten()
+                    .is_some()
+                    && brick
+                        .find_visible(w, &format!("nodeValue:{port}"))
+                        .ok()
+                        .flatten()
+                        .is_none()
+            })
         },
     );
     steps.step(&format!("the inspector shows {Q}"), |world, c, _| {

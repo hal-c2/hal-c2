@@ -2049,12 +2049,20 @@ Feature: Codex
     When the MC fails while handling that question
     Then Codex receives an error and the session remains usable
 
-  # Upstream #32177: settle unfinished web searches when turns end.
-  @backlog @shared @priority-high
-  Scenario: An unfinished Codex search settles with its turn
+  # Upstream #32177: settle unfinished web searches when turns end. A completed turn does
+  # not show the search succeeded, so it is cancelled; otherwise it shares the turn's
+  # failed or interrupted status.
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  Scenario Outline: An unfinished Codex search settles with its turn
     Given Codex started a web search but never reported its outcome
-    When the turn ends
-    Then the search is cancelled on success and otherwise shares the turn's failed or interrupted status
+    When the turn <ends>
+    Then the search ends <status>
+
+    Examples:
+      | ends                   | status      |
+      | completes              | cancelled   |
+      | fails                  | failed      |
+      | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
   @backlog @shared @plugin-cliproxyapi @priority-high

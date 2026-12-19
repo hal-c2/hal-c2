@@ -36,12 +36,15 @@ import type {
   SectionTone,
   SettingsSection,
 } from "../settingsSections.ts";
-import { errorText } from "./shared.ts";
+import { environmentOf, errorText, type Machine } from "./shared.ts";
 
 // Flows: the terminal's outline of what the desktop draws as a canvas. A list of
 // flows; a flow with its nodes in the order they run; a node's fields and
-// connections; and a read-only picture of the graph the MC draws as text. The MC
-// owns every flow: this follows its streams and asks it (`flow.*`).
+// connections; and a read-only picture of the graph the MC draws as text. Each
+// machine's MC owns its flows: this follows every online machine's `flows` index
+// and asks the machine whose index lists a flow (`flow.*`), as the desktop's Flows
+// controller does. A machine the MC loses keeps its flows listed, unavailable,
+// and is followed again once it is seen offline and back.
 
 type View =
   | { readonly kind: "list" }
@@ -79,6 +82,17 @@ const EDGE_REFUSALS: Record<string, string> = {
   port: "that port is not there",
   node: "that node is not there",
 };
+
+/** Whether a stream's refusal says its machine is out of reach (the MC lost the member). */
+const unreachable = (message: string) => message.startsWith("MC unavailable");
+
+/** A machine's `flows` index, as far as it was followed. */
+interface Index {
+  entities: StreamEntities;
+  problem: string | null;
+  /** Ends its stream, while followed. */
+  leave: (() => void) | null;
+}
 
 /** The MC's refusal in words. */
 function refusal(cause: unknown): string {
@@ -212,25 +226,35 @@ export function flowsSection(
   const { client } = host;
   let view: View = { kind: "list" };
   let picker: Picker | null = null;
-  let index: StreamEntities = EMPTY_STREAM_ENTITIES;
-  let indexProblem: string | null = null;
+  /** This machine first, then the rest of its cluster; empty until read. */
+  let machines: ReadonlyArray<Machine> = [];
+  /** Each machine's index, by environment: one offline keeps what it listed. */
+  const indexes = new Map<string, Index>();
+  /**
+   * The machines whose streams the MC dropped (it lost them). They are followed again
+   * once seen offline and back, so a member still listed online is not asked in a loop.
+   */
+  const lost = new Set<string>();
   let content: StreamEntities = EMPTY_STREAM_ENTITIES;
   let contentProblem: string | null = null;
   let graph: FlowGraph = readFlowGraph(content);
-  /** The flow whose stream is followed. */
+  /** The flow whose stream is followed, the machine that keeps it, and whether it is. */
   let followed: FlowId | null = null;
+  let followedOn: string | null = null;
+  /** The machine whose node types `types` are. */
+  let typesOf: string | null = null;
   /** Whether the index has listed the open flow, so that its going means it was deleted. */
   let listed = false;
   let types = new Map<string, FlowNodeTypeSpec>();
   let typesProblem: string | null = null;
   /** The MC's Mermaid source of the open flow, and the graph it was asked for. */
   let picture: { source: string | null; problem: string | null; shape: string } | null = null;
-  let leaveIndex: (() => void) | null = null;
   let leaveFlow: (() => void) | null = null;
   let unlisten: (() => void) | null = null;
   let generation = 0;
 
   const follow = (
+    machine: Machine,
     stream: string,
     apply: (entities: StreamEntities) => void,
     fail: (message: string) => void,
@@ -250,6 +274,7 @@ export function flowsSection(
         fail(message);
         host.refresh();
       },
+      environmentOf(machine),
     );
     return () => {
       live = false;
@@ -257,8 +282,24 @@ export function flowsSection(
     };
   };
 
-  const flows = () => readFlows(index);
-  const flowOf = (flowId: string) => flows().find((flow) => flow.id === flowId);
+  const local = () => machines[0];
+  const machineNamed = (id: string | null) => machines.find((machine) => machine.id === id);
+  /** Whether a machine's flows can be asked about now. */
+  const available = (machine: Machine) => machine.online && !lost.has(machine.id);
+
+  /** Every machine's flows, this machine's first, each with the machine that keeps it. */
+  const flows = () =>
+    machines.flatMap((machine) =>
+      readFlows(indexes.get(machine.id)?.entities ?? EMPTY_STREAM_ENTITIES).map((flow) => ({
+        flow,
+        machine,
+      })),
+    );
+  const listedOf = (flowId: string) => flows().find((each) => each.flow.id === flowId);
+  const flowOf = (flowId: string) => listedOf(flowId)?.flow;
+  /** The machine whose index lists the flow; the open flow's before its index does. */
+  const machineOf = (flowId: string): Machine | undefined =>
+    listedOf(flowId)?.machine ?? (flowId === followed ? machineNamed(followedOn) : undefined);
 
   /** A node as the outline numbers it, so two of one type are told apart. */
   const numbered = (node: FlowNode) =>
@@ -274,15 +315,22 @@ export function flowsSection(
     return `${end(edge.from, "outputs")} → ${end(edge.to, "inputs")}`;
   };
 
+  /**
+   * Ask the machine that keeps the payload's flow (`to` for a new one): an answer that
+   * arrives after the user left is dropped.
+   */
   const call = <T>(
     method: string,
     payload: Record<string, unknown>,
     failure: string,
     done?: (result: T) => void,
+    to?: Machine,
   ) => {
     const asked = generation;
+    const machine =
+      to ?? (typeof payload.flowId === "string" ? machineOf(payload.flowId) : undefined);
     void host.track(
-      client.mcCall<T>(method, payload).then(
+      client.mcCall<T>(method, payload, machine ? environmentOf(machine) : undefined).then(
         (result) => {
           if (asked !== generation) return;
           done?.(result);
@@ -296,18 +344,24 @@ export function flowsSection(
     );
   };
 
-  const loadTypes = () => {
+  /** The node types the machine offers: each runs its own plugins. */
+  const loadTypes = (machine: Machine) => {
     const asked = generation;
+    if (typesOf !== machine.id) {
+      types = new Map();
+      typesProblem = null;
+      typesOf = machine.id;
+    }
     void host.track(
-      client.mcCall<FlowNodeTypesResult>("flow.nodeTypes", {}).then(
+      client.mcCall<FlowNodeTypesResult>("flow.nodeTypes", {}, environmentOf(machine)).then(
         (result) => {
-          if (asked !== generation) return;
+          if (asked !== generation || typesOf !== machine.id) return;
           types = new Map(result.nodeTypes.map((type) => [type.type, type]));
           typesProblem = null;
           host.refresh();
         },
         (cause: unknown) => {
-          if (asked !== generation) return;
+          if (asked !== generation || typesOf !== machine.id) return;
           typesProblem = errorText(cause);
           host.refresh();
         },
@@ -325,22 +379,29 @@ export function flowsSection(
   const drawPicture = (flowId: FlowId) => {
     const asked = { source: picture?.source ?? null, problem: null, shape: shapeOf() };
     picture = asked;
+    const machine = machineOf(flowId);
     void host.track(
-      client.mcCall<FlowMermaidResult>("flow.mermaid", { flowId }).then(
-        (result) => {
-          if (picture !== asked) return;
-          picture = { ...asked, source: result.text };
-          // Asks the MC to draw it, so `settled` can wait for the drawing.
-          options.diagrams.get(result.text);
-          void host.track(options.diagrams.settled());
-          host.refresh();
-        },
-        (cause: unknown) => {
-          if (picture !== asked) return;
-          picture = { ...asked, problem: refusal(cause) };
-          host.refresh();
-        },
-      ),
+      client
+        .mcCall<FlowMermaidResult>(
+          "flow.mermaid",
+          { flowId },
+          machine ? environmentOf(machine) : undefined,
+        )
+        .then(
+          (result) => {
+            if (picture !== asked) return;
+            picture = { ...asked, source: result.text };
+            // Asks the MC to draw it, so `settled` can wait for the drawing.
+            options.diagrams.get(result.text);
+            void host.track(options.diagrams.settled());
+            host.refresh();
+          },
+          (cause: unknown) => {
+            if (picture !== asked) return;
+            picture = { ...asked, problem: refusal(cause) };
+            host.refresh();
+          },
+        ),
     );
   };
 
@@ -348,6 +409,7 @@ export function flowsSection(
     leaveFlow?.();
     leaveFlow = null;
     followed = null;
+    followedOn = null;
     content = EMPTY_STREAM_ENTITIES;
     contentProblem = null;
     graph = readFlowGraph(content);
@@ -363,36 +425,63 @@ export function flowsSection(
     if (select) host.select(select);
   };
 
-  const openFlow = (flowId: FlowId, select?: string) => {
+  /**
+   * Follow the open flow's stream on its machine while that machine is reachable. One
+   * the MC lost keeps what it showed, and is followed again (from a fresh snapshot)
+   * once its machine is back.
+   */
+  const followFlow = () => {
+    const machine = machineNamed(followedOn);
+    const flowId = followed;
+    if (!machine || !flowId || leaveFlow || !available(machine)) return;
+    // The refusal may come before `follow` returns.
+    let ended = false;
+    let stop: (() => void) | null = null;
+    stop = follow(
+      machine,
+      flowStreamId(flowId),
+      (entities) => {
+        const open = view.kind === "node" ? view.nodeId : null;
+        const shown = (at: FlowGraph) => at.nodes.some((node) => node.id === open);
+        const had = shown(graph);
+        content = entities;
+        contentProblem = null;
+        graph = readFlowGraph(content);
+        // A question, field or pick list open on a node's page was about the node that is gone.
+        if (had && !shown(graph)) {
+          host.dismiss();
+          picker = null;
+        }
+        if (view.kind === "picture" && picture && picture.shape !== shapeOf()) {
+          drawPicture(flowId);
+        }
+      },
+      (message) => {
+        if (unreachable(message)) {
+          // What the flow showed stays; its machine is followed again when back.
+          ended = true;
+          if (stop && leaveFlow === stop) leaveFlow = null;
+          stop?.();
+          lose(machine);
+        } else contentProblem = message;
+      },
+    );
+    if (ended) stop();
+    else leaveFlow = stop;
+  };
+
+  /** Open a flow on the machine that keeps it (`on` for one its index does not list yet). */
+  const openFlow = (flowId: FlowId, select?: string, on?: Machine) => {
     view = { kind: "flow", flowId };
     picker = null;
-    if (followed !== flowId) {
+    const machine = on ?? machineOf(flowId) ?? local();
+    if (machine && (followed !== flowId || followedOn !== machine.id)) {
       dropFlow();
       followed = flowId;
+      followedOn = machine.id;
       listed = flowOf(flowId) !== undefined;
-      loadTypes();
-      leaveFlow = follow(
-        flowStreamId(flowId),
-        (entities) => {
-          const open = view.kind === "node" ? view.nodeId : null;
-          const shown = (at: FlowGraph) => at.nodes.some((node) => node.id === open);
-          const had = shown(graph);
-          content = entities;
-          contentProblem = null;
-          graph = readFlowGraph(content);
-          // A question, field or pick list open on a node's page was about the node that is gone.
-          if (had && !shown(graph)) {
-            host.dismiss();
-            picker = null;
-          }
-          if (view.kind === "picture" && picture && picture.shape !== shapeOf()) {
-            drawPicture(flowId);
-          }
-        },
-        (message) => {
-          contentProblem = message;
-        },
-      );
+      if (available(machine)) loadTypes(machine);
+      followFlow();
     }
     host.refresh();
     if (select) host.select(select);
@@ -435,15 +524,38 @@ export function flowsSection(
     if (from) host.select(from);
   };
 
-  const create = () =>
+  /** Make a flow on a machine: this one unless the user picked another. */
+  const create = (machine: Machine | undefined = local()) =>
     host.ask({ label: "Name", placeholder: "Triage new issues" }, (name) => {
-      if (name === "") return;
+      if (name === "" || !machine) return;
       const asked = view;
-      call<FlowIdResult>("flow.create", { name }, "Could not create the flow", (result) => {
-        // Only while the user is still where they asked from.
-        if (view === asked) openFlow(result.flowId);
-      });
+      call<FlowIdResult>(
+        "flow.create",
+        { name },
+        "Could not create the flow",
+        (result) => {
+          // Only while the user is still where they asked from.
+          if (view === asked) openFlow(result.flowId, undefined, machine);
+        },
+        machine,
+      );
     });
+
+  const createOn = () =>
+    pick(
+      {
+        title: "New flow on",
+        query: null,
+        empty: () => "No machine is reachable.",
+        options: () =>
+          machines.filter(available).map((machine) => ({
+            key: `machine:${machine.id}`,
+            label: machine.label,
+            run: () => create(machine),
+          })),
+      },
+      "newOn",
+    );
 
   const rename = (flow: Flow) =>
     host.ask({ label: "Name", value: flow.name }, (name) => {
@@ -606,31 +718,68 @@ export function flowsSection(
 
   const listItems = (): SectionItem[] => {
     const known = flows();
+    const here = local();
     const items: SectionItem[] = [];
-    if (indexProblem) items.push({ kind: "note", text: indexProblem, tone: "error" });
-    else if (!index.ready) items.push({ kind: "note", text: "Loading flows…" });
-    else if (known.length === 0) {
+    // A machine is named once there is more than one, as the desktop's list does.
+    const many = machines.length > 1;
+    for (const machine of machines) {
+      const problem = indexes.get(machine.id)?.problem;
+      if (problem) {
+        items.push({
+          kind: "note",
+          text: many ? `${machine.label}: ${problem}` : problem,
+          tone: "error",
+        });
+      }
+    }
+    const hereIndex = here ? indexes.get(here.id) : undefined;
+    if (!hereIndex?.problem && !hereIndex?.entities.ready && known.length === 0) {
+      items.push({ kind: "note", text: "Loading flows…" });
+    } else if (known.length === 0) {
       items.push({
         kind: "note",
         text: "No flows yet. A flow runs steps when something happens: a timer, a message, or you.",
       });
     }
-    for (const flow of known) {
+    for (const { flow, machine } of known) {
+      const reachable = available(machine);
       items.push({
         kind: "row",
         id: `flow:${flow.id}`,
         label: flow.name,
-        value: flowState(flow),
-        tone: flow.held || flow.triggerError ? "warning" : flow.enabled ? "success" : "dim",
+        value: [many ? machine.label : null, reachable ? flowState(flow) : "unavailable"]
+          .filter(Boolean)
+          .join(" · "),
+        tone: !reachable
+          ? "dim"
+          : flow.held || flow.triggerError
+            ? "warning"
+            : flow.enabled
+              ? "success"
+              : "dim",
         run: () => openFlow(flow.id),
       });
     }
-    items.push({ kind: "blank" }, { kind: "row", id: "new", label: "New flow…", run: create });
+    items.push(
+      { kind: "blank" },
+      { kind: "row", id: "new", label: "New flow…", run: () => create() },
+    );
+    if (machines.filter(available).length > 1) {
+      items.push({ kind: "row", id: "newOn", label: "New flow on…", run: createOn });
+    }
     return items;
   };
 
   const flowItems = (flow: Flow): SectionItem[] => {
     const items: SectionItem[] = [];
+    const machine = machineOf(flow.id);
+    if (machine && !available(machine)) {
+      items.push({
+        kind: "note",
+        text: `${machine.label} is offline: this is what it last showed.`,
+        tone: "warning",
+      });
+    }
     if (flow.owner.type === "plugin") {
       items.push({ kind: "note", text: `Provided by the ${flow.owner.pluginId} plugin.` });
     }
@@ -747,6 +896,18 @@ export function flowsSection(
             "Could not change the flow",
           ),
       },
+      {
+        kind: "row",
+        id: "keepTriggerValues",
+        label: "Keep trigger values",
+        value: flow.keepTriggerValues === false ? "Off" : "On",
+        run: () =>
+          call(
+            "flow.setKeepTriggerValues",
+            { flowId: flow.id, keepTriggerValues: flow.keepTriggerValues === false },
+            "Could not change the flow",
+          ),
+      },
       { kind: "row", id: "rename", label: "Name", value: flow.name, run: () => rename(flow) },
       { kind: "row", id: "delete", label: "Delete flow…", run: () => remove(flow) },
       { kind: "blank" },
@@ -806,6 +967,9 @@ export function flowsSection(
     { kind: "note", text: state.status, tone: runTone(state.status) },
     ...(state.error ? [{ kind: "note", text: state.error, tone: "error" } as const] : []),
     ...(state.preview ? [{ kind: "note", text: state.preview } as const] : []),
+    ...(state.notKept?.length
+      ? [{ kind: "note", text: `Not kept: ${state.notKept.join(", ")}`, tone: "dim" } as const]
+      : []),
     { kind: "blank" },
   ];
 
@@ -925,13 +1089,115 @@ export function flowsSection(
     return items;
   };
 
+  /** The MC dropped a machine's streams: keep what they had, and read the machines again. */
+  function lose(machine: Machine): void {
+    lost.add(machine.id);
+    const index = indexes.get(machine.id);
+    index?.leave?.();
+    if (index) index.leave = null;
+    load();
+  }
+
+  /** Follow a machine's index; what arrives replaces what it listed. */
+  const followIndex = (machine: Machine, index: Index) => {
+    // The refusal may come before `follow` returns.
+    let ended = false;
+    let stop: (() => void) | null = null;
+    stop = follow(
+      machine,
+      FLOWS_STREAM_ID,
+      (entities) => {
+        index.entities = entities;
+        index.problem = null;
+        if (view.kind === "list" || !entities.ready || followedOn !== machine.id) return;
+        const { flowId } = view;
+        if (readFlows(entities).some((flow) => flow.id === flowId)) listed = true;
+        else if (listed) {
+          // A question or field open on the page was about the flow that is gone.
+          host.dismiss();
+          host.status("The flow was deleted.", "info");
+          openList();
+        }
+      },
+      (message) => {
+        if (unreachable(message)) {
+          ended = true;
+          if (stop && index.leave === stop) index.leave = null;
+          stop?.();
+          lose(machine);
+        } else index.problem = message;
+      },
+    );
+    if (ended) stop();
+    else index.leave = stop;
+  };
+
+  /**
+   * Make what is followed match the machines: each reachable machine's index and the
+   * open flow's stream. A machine seen offline may be followed again once it is back;
+   * one that left the cluster takes its flows with it, and its open flow closes.
+   */
+  const sync = (next: ReadonlyArray<Machine>) => {
+    machines = next.map((machine) =>
+      machine.local ? { ...machine, label: "This machine" } : machine,
+    );
+    for (const [id, index] of indexes) {
+      const machine = machineNamed(id);
+      if (machine?.online) continue;
+      index.leave?.();
+      index.leave = null;
+      if (!machine) indexes.delete(id);
+    }
+    for (const id of lost) if (!machineNamed(id)?.online) lost.delete(id);
+    for (const machine of machines) {
+      if (!available(machine)) continue;
+      const index = indexes.get(machine.id) ?? {
+        entities: EMPTY_STREAM_ENTITIES,
+        problem: null,
+        leave: null,
+      };
+      indexes.set(machine.id, index);
+      if (!index.leave) followIndex(machine, index);
+    }
+    if (followed && !machineNamed(followedOn)) {
+      if (view.kind !== "list") host.status("That machine left the cluster.", "info");
+      openList();
+      return;
+    }
+    const open = machineNamed(followedOn);
+    if (open && !available(open)) {
+      leaveFlow?.();
+      leaveFlow = null;
+    } else if (open) {
+      if (typesOf !== open.id || typesProblem !== null) loadTypes(open);
+      followFlow();
+    }
+    host.refresh();
+  };
+
+  let machinesAsked = 0;
+  /** Read the machines again and follow what they say. */
+  function load(): void {
+    const asked = ++machinesAsked;
+    const at = generation;
+    void host.track(
+      host.machines().then((next) => {
+        if (asked !== machinesAsked || at !== generation) return;
+        sync(next);
+      }),
+    );
+  }
+
   const leave = () => {
     generation += 1;
-    leaveIndex?.();
-    leaveIndex = null;
+    for (const index of indexes.values()) index.leave?.();
+    indexes.clear();
+    lost.clear();
+    machines = [];
     unlisten?.();
     unlisten = null;
     dropFlow();
+    typesOf = null;
     view = { kind: "list" };
     picker = null;
   };
@@ -949,31 +1215,14 @@ export function flowsSection(
     ],
     open: () => {
       leave();
-      index = EMPTY_STREAM_ENTITIES;
-      indexProblem = null;
       types = new Map();
       typesProblem = null;
       unlisten = options.diagrams.listen(() => host.refresh());
-      leaveIndex = follow(
-        FLOWS_STREAM_ID,
-        (entities) => {
-          index = entities;
-          indexProblem = null;
-          if (view.kind === "list" || !index.ready) return;
-          if (flowOf(view.flowId)) listed = true;
-          else if (listed) {
-            // A question or field open on the page was about the flow that is gone.
-            host.dismiss();
-            host.status("The flow was deleted.", "info");
-            openList();
-          }
-        },
-        (message) => {
-          indexProblem = message;
-        },
-      );
+      load();
     },
     close: leave,
+    /** A machine came, went or changed: follow each reachable one's flows. */
+    machinesChanged: load,
     page: () => {
       if (picker) return { title: picker.title, items: pickerItems(picker) };
       if (view.kind === "list") return { title: "Flows", items: listItems() };
@@ -989,9 +1238,7 @@ export function flowsSection(
       }
       return {
         title,
-        items: flow
-          ? flowItems(flow)
-          : [{ kind: "note", text: indexProblem ?? "Loading the flow…" }],
+        items: flow ? flowItems(flow) : [{ kind: "note", text: "Loading the flow…" }],
       };
     },
     back: () => {

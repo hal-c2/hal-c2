@@ -2004,9 +2004,26 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "the turn completes", context do
-    if context[:self_settle],
-      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "completes"),
-      else: antigravity_turn_completes(context)
+    cond do
+      context[:self_settle] ->
+        HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "completes")
+
+      # A Codex turn held by its scenario (`:codex_held` names its thread): Codex
+      # reports it completed.
+      context[:codex_held] ->
+        title = context.codex_held
+        {_, runtime} = World.codex_runtime(context, title)
+
+        World.codex_notify(context, title, "turn/completed", %{
+          "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "completed"}
+        })
+
+        World.await_runs(context, title, ["completed"])
+        context
+
+      true ->
+        antigravity_turn_completes(context)
+    end
   end
 
   defp antigravity_turn_completes(context) do
@@ -3079,10 +3096,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   step ~r/^the turn (?<ending>is still running|is stopped by the user)$/,
        %{args: [ending]} = context do
-    # A Codex turn held by its scenario (`:codex_compaction` names its thread)
+    # A Codex turn held by its scenario (`:codex_held` names its thread)
     # stops the same way, without Antigravity's batch gate around it.
-    if ending == "is stopped by the user" and context[:codex_compaction] do
-      title = context.codex_compaction
+    if ending == "is stopped by the user" and context[:codex_held] do
+      title = context.codex_held
 
       {:ok, _} =
         HalC2.Orchestration.dispatch(%{

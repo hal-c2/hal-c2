@@ -253,6 +253,8 @@ export const PluginFlowContribution = Schema.Struct({
   name: NonEmpty,
   path: PackagePath,
   description: Schema.optionalKey(Schema.String),
+  /** The flow's `keepTriggerValues` when it is first made; absent keeps them. */
+  keepTriggerValues: Schema.optionalKey(Schema.Boolean),
 });
 export type PluginFlowContribution = typeof PluginFlowContribution.Type;
 

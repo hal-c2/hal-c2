@@ -2482,6 +2482,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
+  # The kinds of item a completed turn does not show finished, for
+  # `TurnWriter.close_open_items/3`: Codex's web searches (upstream #32177).
+  @unconfirmed [:web]
+
   # Codex's own tools whose calls no thread shows as calls (an image it viewed, or one it
   # made, which joins the reply), as the item type and tool name plugins that hear turns
   # hear them under (`observe_item/3`).
@@ -2883,6 +2887,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp notification("item/started", %{"item" => %{"type" => "plan", "id" => native}}, state),
     do: ensure_item(state, native, :plan)
 
+  # Codex reports each search's end (`complete_item/2`): one the turn ends without that
+  # report was never seen to finish, so a completed turn cancels it (`@unconfirmed`); a
+  # failed or interrupted one ends it as it ended.
   defp notification(
          "item/started",
          %{"item" => %{"type" => "webSearch", "id" => native} = item},
@@ -3482,7 +3489,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     state = hear_unfinished_images(state)
     state = GeneratedImages.turn_ended(state, status, stream)
-    state = close_open_items(state, status)
+    state = close_open_items(state, status, @unconfirmed)
     finish(state, status, failure)
 
     run_id = state.turn.ids.run
@@ -3802,7 +3809,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-    state = state |> to_background() |> to_persistent() |> close_open_items("completed")
+    state =
+      state |> to_background() |> to_persistent() |> close_open_items("completed", @unconfirmed)
+
     %{ids: ids} = turn = state.turn
     at = Entities.now()
 

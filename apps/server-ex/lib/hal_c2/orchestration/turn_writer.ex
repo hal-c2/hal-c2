@@ -841,11 +841,18 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
-  tells plugins that hear turns how each ended.
+  tells plugins that hear turns how each ended. Items of a kind in `unconfirmed` are
+  ones a completed turn does not show finished (a provider that reports each one's end
+  never reported it): they end `"cancelled"` with a completed turn, and as any other
+  item with a failed or interrupted one.
   """
-  def close_open_items(state, status) do
+  def close_open_items(state, status, unconfirmed \\ []) do
     {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
+
+    ending = fn item ->
+      if status == "completed" and item.kind in unconfirmed, do: "cancelled", else: status
+    end
 
     closed =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
@@ -855,14 +862,14 @@ defmodule HalC2.Orchestration.TurnWriter do
               do: item
 
         {open
-         |> Enum.flat_map(&close_item(stream, state, &1, status, at))
-         |> Enum.filter(&is_tuple/1), Enum.map(open, & &1.id)}
+         |> Enum.flat_map(&close_item(stream, state, &1, ending.(&1), at))
+         |> Enum.filter(&is_tuple/1), Enum.map(open, &{&1.id, ending.(&1)})}
       end)
 
     for {_native, %{kind: :command, id: item_id}} <- state.items,
         do: CommandTail.delete(state.thread_id, item_id)
 
-    observe_closed(state, closed, status)
+    observe_closed(state, closed)
     state
   end
 
@@ -898,17 +905,21 @@ defmodule HalC2.Orchestration.TurnWriter do
     ]
   end
 
-  # Tells plugins that hear turns how the items `item_ids` a turn's end closed ended, as
-  # the thread now has them, before they hear the turn end.
-  defp observe_closed(state, item_ids, status) do
-    if item_ids != [] and Map.get(state, :turn) != nil and HalC2.Plugins.observing?() do
+  # Tells plugins that hear turns how the items a turn's end closed ended, as the thread
+  # now has them, before they hear the turn end: the items `item_ids`, all `status`, or
+  # `closed`, each item's id with the status it ended with.
+  defp observe_closed(state, item_ids, status),
+    do: observe_closed(state, Enum.map(item_ids, &{&1, status}))
+
+  defp observe_closed(state, closed) do
+    if closed != [] and Map.get(state, :turn) != nil and HalC2.Plugins.observing?() do
       items = state.thread_id |> HalC2.Streams.state() |> StreamState.get("turn-item")
 
-      for item <-
-            item_ids
-            |> Enum.map(&items[&1])
-            |> Enum.reject(&is_nil/1)
-            |> Enum.sort_by(& &1["ordinal"]),
+      for {item, status} <-
+            closed
+            |> Enum.map(fn {id, status} -> {items[id], status} end)
+            |> Enum.reject(&is_nil(elem(&1, 0)))
+            |> Enum.sort_by(&elem(&1, 0)["ordinal"]),
           do: observed_item_event(state, status, item)
     end
 
