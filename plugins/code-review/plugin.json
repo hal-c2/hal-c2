@@ -306,6 +306,29 @@
         "header": "ui/ReviewHeader.qml"
       }
     ],
-    "settingsPage": "ui/ReviewSettings.qml"
+    "settingsPage": "ui/ReviewSettings.qml",
+    "flows": [
+      {
+        "id": "review",
+        "name": "Pull request review",
+        "path": "flows/review.json",
+        "description": "Watches a GitHub repository for opened and pushed pull requests, serializes one review per pull request across the cluster, and runs code-review's gated, sandboxed review pipeline."
+      }
+    ],
+    "nodeTypes": [
+      {
+        "type": "review",
+        "label": "Review pull request",
+        "description": "Runs the code-review plugin's gated, sandboxed review pipeline for a pull request.",
+        "permissions": [
+          "projects:read",
+          "pullRequests:read",
+          "pullRequests:write",
+          "threads:create",
+          "threads:organize",
+          "agentTools"
+        ]
+      }
+    ]
   }
 }

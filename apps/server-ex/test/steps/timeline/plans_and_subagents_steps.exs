@@ -373,6 +373,66 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     Map.merge(context, %{request_id: request["id"], child: child, command: "npm test"})
   end
 
+  step "five subagents each wait for approval in the parent thread", context do
+    context = claude_thread(context, "five subagents approve run: npm test")
+    title = World.current(context)
+
+    state =
+      World.await_thread(context, title, fn state ->
+        length(
+          Enum.filter(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+        ) ==
+          5
+      end)
+
+    assert 5 = length(StreamState.list(state, "subagent"))
+    requests = Enum.sort_by(StreamState.list(state, "runtime-request"), & &1["id"])
+    assert [fifth] = Enum.filter(requests, &String.ends_with?(&1["id"], "-5"))
+    Map.merge(context, %{request_ids: Enum.map(requests, & &1["id"]), fifth_id: fifth["id"]})
+  end
+
+  step "the user declines the fifth", context do
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "runtime-request.respond",
+               "threadId" => World.thread_id(context, World.current(context)),
+               "requestId" => context.fifth_id,
+               "commandId" => "cmd-decline-#{System.unique_integer([:positive])}",
+               "decision" => "decline"
+             })
+
+    context
+  end
+
+  step "only the fifth subagent goes on", context do
+    # The decline reaches only the fifth subagent's ask, so only its Agent call returns.
+    state =
+      World.await_thread(context, World.current(context), fn state ->
+        Enum.any?(StreamState.list(state, "subagent"), &(&1["status"] == "completed"))
+      end)
+
+    assert [%{"result" => result}] =
+             Enum.filter(StreamState.list(state, "subagent"), &(&1["status"] == "completed"))
+
+    assert result =~ "was not allowed to run npm test"
+    assert 4 = Enum.count(StreamState.list(state, "subagent"), &(&1["status"] == "running"))
+    context
+  end
+
+  step "the other four approvals are still listed", context do
+    state = World.stream(context, World.current(context))
+
+    pending =
+      for %{"status" => "pending"} = request <- StreamState.list(state, "runtime-request"),
+          do: request["id"]
+
+    assert Enum.sort(pending) == Enum.sort(List.delete(context.request_ids, context.fifth_id))
+
+    fifth = Enum.find(StreamState.list(state, "runtime-request"), &(&1["id"] == context.fifth_id))
+    assert fifth["status"] == "resolved"
+    context
+  end
+
   step "the user looks at the parent thread", context do
     id = World.thread_id(context, World.current(context))
 

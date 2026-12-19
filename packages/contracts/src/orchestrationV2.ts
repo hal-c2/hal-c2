@@ -894,6 +894,8 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   resolvedAt: Schema.NullOr(Schema.DateTimeUtc),
   decision: Schema.optional(ProviderApprovalDecision),
   answers: Schema.optional(ProviderUserInputAnswers),
+  // What the user wrote when declining an approval, which the agent was told.
+  feedback: Schema.optional(Schema.String),
   // A question answered by message that the user's next message closed (`cancelled`):
   // the agent read that message instead of answers.
   closedBy: Schema.optional(Schema.Literal("message")),
@@ -1285,6 +1287,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
      * no setting skips, or an ask rule in the user's provider permissions.
      */
     fullAccessOverride: Schema.optional(Schema.Literals(["provider_check", "ask_rule"])),
+    /** What the user wrote when declining, which the agent was told (shown as their reply). */
+    feedback: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2067,6 +2071,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
      * no setting skips, or an ask rule in the user's provider permissions.
      */
     fullAccessOverride: Schema.optional(Schema.Literals(["provider_check", "ask_rule"])),
+    /** What the user wrote when declining, which the agent was told (shown as their reply). */
+    feedback: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
@@ -2832,6 +2838,9 @@ export const OrchestrationV2Command = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    // Text only: declines the approval and tells the agent why. Refused for a request
+    // or provider that cannot take it, so the client keeps the draft.
+    feedback: Schema.optional(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.user-input.dismiss"),

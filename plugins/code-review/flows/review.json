@@ -1,0 +1,43 @@
+{
+  "nodes": [
+    {
+      "id": "trigger",
+      "type": "trigger.github",
+      "label": "Pull request on GitHub",
+      "config": {
+        "repository": "",
+        "events": ["opened", "pushed"],
+        "everyMinutes": 5
+      },
+      "position": { "x": 0, "y": 0 }
+    },
+    {
+      "id": "lock",
+      "type": "lock",
+      "label": "One review per PR",
+      "config": {
+        "key": "code-review:{{repository}}#{{number}}"
+      },
+      "position": { "x": 320, "y": 0 }
+    },
+    {
+      "id": "review",
+      "type": "code-review.review",
+      "label": "Review pull request",
+      "config": {},
+      "position": { "x": 640, "y": 0 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "trigger-lock",
+      "from": { "nodeId": "trigger", "port": "event" },
+      "to": { "nodeId": "lock", "port": "value" }
+    },
+    {
+      "id": "lock-review",
+      "from": { "nodeId": "lock", "port": "value" },
+      "to": { "nodeId": "review", "port": "event" }
+    }
+  ]
+}

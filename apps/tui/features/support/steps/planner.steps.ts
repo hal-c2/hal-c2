@@ -80,6 +80,11 @@ interface Planner {
   shipped: Record<string, Record<string, any>>;
   /** The plugin's other settings as saved. */
   config: Record<string, unknown>;
+  /** The GitHub boards the plugin lists, and each one's date fields by `owner/number`. */
+  boards: Array<{ id: string; owner: string; number: number; title: string }>;
+  dateFields: Record<string, string[]>;
+  /** Whether the MC's Slack bot is connected, and the channels it is in. */
+  slack: boolean;
   /** The calls the page made, as `method` and its input. */
   calls: Array<{ method: string; input: any; environment: string }>;
   publish: () => void;
@@ -163,6 +168,9 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
     stored: {},
     shipped: {},
     config: { model: "", defaultProject: "", concurrency: 2, pollMinutes: 10 },
+    boards: [],
+    dateFields: {},
+    slack: false,
     calls: [],
     // The views a new plan starts with (`Plan.default_views/0`).
     views: [
@@ -247,9 +255,21 @@ step('an MC running the plugin "planner"', (ctx: PlannerWorld) => {
           providers: [],
           projects: [{ id: "api", title: "api", repository: "acme/api" }],
           repositories: [],
-          slackChannels: [],
-          slackConnected: false,
+          slackChannels: state.slack
+            ? [
+                { id: "C1", name: "planning" },
+                { id: "C2", name: "releases" },
+              ]
+            : [],
+          slackConnected: state.slack,
         };
+      case "boards":
+        return { boards: structuredClone(state.boards), problems: [] };
+      case "boardFields": {
+        const fields = state.dateFields[input.board];
+        if (!fields) throw new Error(`${input.board} was not found.`);
+        return { dateFields: [...fields] };
+      }
       case "saveActions": {
         for (const id of input.reset) state.stored[id] = structuredClone(state.shipped[id]!);
         for (const [id, changes] of Object.entries<any>(input.actions)) {
@@ -888,3 +908,108 @@ step("its project reads {string}", (ctx: PlannerWorld, project: string) => {
   const row = sectionState(ctx).rows.find((each) => each.id === "project");
   expect(row?.text.replace(/\s+/g, " ").trim()).toBe(`Project ${project}`);
 });
+
+// --- the board, date-field and Slack channel pickers ---
+
+step(
+  "{string} has the board {string} {string} with the date fields {string} and {string}",
+  (ctx: PlannerWorld, _owner: string, id: string, title: string, start: string, end: string) => {
+    planner(ctx).boards.push({
+      id,
+      owner: id.split("/")[0]!,
+      number: Number(id.split("/")[1]),
+      title,
+    });
+    planner(ctx).dateFields[id] = [start, end];
+  },
+);
+
+step(
+  "the user picks the board {string} with {string} and {string} as its dates",
+  async (ctx: PlannerWorld, title: string, start: string, end: string) => {
+    await choose(ctx, "GitHub Project");
+    await choose(ctx, title);
+    await choose(ctx, "Start date field");
+    await choose(ctx, start);
+    await choose(ctx, "Target date field");
+    await choose(ctx, end);
+    await choose(ctx, "Save settings");
+  },
+);
+
+step(
+  "{string} follows the board {string} with {string} and {string} as its dates",
+  (ctx: PlannerWorld, _id: string, board: string, start: string, end: string) => {
+    Object.assign(planner(ctx).config, { board, startField: start, targetField: end });
+  },
+);
+
+step("the user picks None for the board's start date", async (ctx: PlannerWorld) => {
+  await choose(ctx, "Start date field");
+  await choose(ctx, "None");
+  await choose(ctx, "Save settings");
+});
+
+const savedSettings = (ctx: PlannerWorld) => callsTo(ctx, "saveSettings").map((call) => call.input);
+
+step(
+  "{string} is saved following {string} with {string} and {string} as its dates",
+  (ctx: PlannerWorld, _id: string, board: string, start: string, end: string) => {
+    expect(savedSettings(ctx)).toEqual([{ board, startField: start, targetField: end }]);
+  },
+);
+
+step("{string} is saved with no field for its start date", (ctx: PlannerWorld) => {
+  expect(savedSettings(ctx)).toEqual([{ startField: "" }]);
+});
+
+step("beside its date fields the settings say {string}", (ctx: PlannerWorld, text: string) => {
+  // The page wraps a long line.
+  expect(pageText(ctx).replace(/\s+/g, " ")).toContain(
+    `The board's date fields could not be read: ${text}`,
+  );
+});
+
+step(
+  "the date fields are typed in as {string} and {string}",
+  async (ctx: PlannerWorld, start: string, end: string) => {
+    const rows = sectionState(ctx).rows.map((row) => row.text.replace(/\s+/g, " ").trim());
+    expect(rows).toContain(`Start date field ${start}`);
+    expect(rows).toContain(`Target date field ${end}`);
+    // With no list to pick from, the row asks for the name.
+    await choose(ctx, "Start date field");
+    expect(sectionState(ctx).input).not.toBeNull();
+    await pressKey(ctx, "Escape");
+    await settle(ctx);
+  },
+);
+
+step("the MC is connected to Slack", (ctx: PlannerWorld) => {
+  planner(ctx).slack = true;
+});
+// The rule's background; the plan's channels are the same ones.
+step("the MC is connected to Slack as the bot {string}", (ctx: PlannerWorld) => {
+  planner(ctx).slack = true;
+});
+
+step(
+  "{string} posts to the Slack channel {string}",
+  (ctx: PlannerWorld, _id: string, name: string) => {
+    planner(ctx).config.slackChannel = name;
+  },
+);
+
+step(
+  "the channels the bot is in are offered for {string}",
+  async (ctx: PlannerWorld, label: string) => {
+    // The planner's own channel is the one picked.
+    const rows = sectionState(ctx).rows.map((row) => row.text.replace(/\s+/g, " ").trim());
+    const wanted = String(planner(ctx).config.slackChannel ?? "None");
+    expect(rows).toContain(`${label} ${wanted}`);
+    await choose(ctx, label);
+    const text = pageText(ctx);
+    expect(text).toContain("#planning");
+    expect(text).toContain("#releases");
+    expect(text).toContain("None");
+  },
+);

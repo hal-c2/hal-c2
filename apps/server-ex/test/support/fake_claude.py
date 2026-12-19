@@ -10,9 +10,11 @@
 # (task task-bash-N) and ends the turn while both run, their task_notification left to
 # the test; "background commands: A, B" starts one background command per name and
 # ends the turn while they run; "subagent leaves work running" runs a subagent that starts a background
-# command and returns "Dev server started" while the command runs on; "subagent approve
+# command and returns "Dev server started" while the command runs on; "five subagents approve run: CMD"
+# has five subagents each ask for CMD and wait on their own answer; "subagent approve
 # run: CMD" runs a subagent that asks permission for CMD and returns "ran CMD" when
-# allowed, "was not allowed to run CMD" otherwise. Rules a
+# allowed, "was not allowed to run CMD" otherwise; "subagent and parent approve run: CMD"
+# has the subagent ask for CMD while the parent asks for "git push". Rules a
 # permission answer adds for the session (updatedPermissions) let later matching
 # commands run without asking; "call a skill" calls the demo skill twice, with
 # and without arguments; "edit a file" writes edited.txt through a Write call. "mcp
@@ -111,10 +113,13 @@ session_rules = []  # Bash commands the session allows without asking
 asked_before_plan = False  # a "question first" turn waiting on its answer
 asking_subagent = None  # (Agent tool id, command) of a subagent waiting on its permission answer
 pending_tool = None  # the Bash call a "leave a tool pending" turn has not answered yet
+pending_kind = "cancelled"  # how Claude marks that call when a steer cuts it off
 goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
+five_asking = {}  # a "five subagents approve" turn's open asks: request id -> (Agent tool id, command)
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
+both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 compacting = False  # a "compact, then wait" turn is compacting the conversation
 
 # Claude gives up the compaction it is at when the user steers or stops the turn, and
@@ -203,6 +208,19 @@ if sys.argv[1:] == ["auth", "status"]:
     sys.exit(0)
 # The start also traces where it was pointed: its config directory, its account and any router.
 trace({"argv": sys.argv[1:], "pid": os.getpid(), "account": ACCOUNT_EMAIL, "env": {k: v for k, v in os.environ.items() if k.startswith("ANTHROPIC_") or k in ("CLAUDE_CONFIG_DIR", "HOME", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_TOOL_USE_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_ENABLE_TODO_TOOLS")}})
+# FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
+# anything, as one that cannot load its config does (Upstream #33008).
+if os.environ.get("FAKE_CLAUDE_EXIT_AT_START"):
+    sys.stderr.write(os.environ["FAKE_CLAUDE_EXIT_AT_START"] + "\n")
+    sys.exit(1)
+# SIGUSR1 makes the CLI exit at once with the code written to "<trace>.exit", as one that
+# dies mid-turn does (Upstream #26086).
+if TRACE:
+    import resource
+    import signal
+    # No core dump on SIGABRT: writing one holds the exit status for seconds.
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    signal.signal(signal.SIGUSR1, lambda *_: os._exit(int(open(TRACE + ".exit").read())))
 # Claude's safety check asks to run a command and forbids an always-allow rule
 # (`suppress_always_allow_rule`), though its suggestions would allow every Bash command.
 def ask_once():
@@ -234,6 +252,23 @@ for line in sys.stdin:
             send({"type": "assistant", "session_id": session, "message": {"id": "m-dialog", "role": "assistant", "content": [{"type": "text", "text": "resume " + reply.get("result", "cancelled")}]}})
             send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
             continue
+        # A subagent's and the parent's asks are answered one by one; the turn ends
+        # once both are, and each answer goes to whoever asked.
+        if msg["response"].get("request_id") in both_asking:
+            agent, cmd = both_asking.pop(msg["response"]["request_id"])
+            if reply["behavior"] == "allow":
+                report = f"ran {cmd}"
+            else:
+                report = f"was not allowed to run {cmd}: {reply.get('message', '')}"
+            send({"type": "user", "session_id": session, "parent_tool_use_id": agent, "message": {"role": "user", "content": [{"type": "tool_result",
+                  "tool_use_id": f"{agent or 'parent'}-bash-{turn}", "content": report, "is_error": reply["behavior"] != "allow"}]}})
+            if agent:
+                send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+                      "content": [{"type": "text", "text": f"The subagent {report}"}]}]}})
+            if not both_asking:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "text", "text": "Both asks answered"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+            continue
         allowed = reply["behavior"] == "allow"
         if asking_subagent:
             agent, cmd = asking_subagent
@@ -243,6 +278,17 @@ for line in sys.stdin:
                   "content": [{"type": "text", "text": report}]}]}})
             send({"type": "assistant", "session_id": session, "message": {"id": "m-sub-perm", "role": "assistant", "content": [{"type": "text", "text": f"The subagent {report}"}]}})
             send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+            continue
+        # Each of the five subagents' asks is answered on its own; its Agent call returns
+        # then, and the turn ends once the last one has.
+        if msg["response"].get("request_id") in five_asking:
+            agent, cmd = five_asking.pop(msg["response"]["request_id"])
+            report = f"ran {cmd}" if allowed else f"was not allowed to run {cmd}"
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+                  "content": [{"type": "text", "text": report}]}]}})
+            if not five_asking:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}f", "role": "assistant", "content": [{"type": "text", "text": "All five subagents are done"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
             continue
         for update in reply.get("updatedPermissions") or []:
             if update.get("destination") == "session" and update.get("behavior") == "allow":
@@ -302,6 +348,16 @@ for line in sys.stdin:
             continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]
+        # Flag settings the session takes live; a model among them is the one it runs now.
+        # FAKE_CLAUDE_FLAGS_FAIL names a file: while it exists the next change fails, once.
+        if sub == "apply_flag_settings":
+            fail = os.environ.get("FAKE_CLAUDE_FLAGS_FAIL")
+            if fail and os.path.exists(fail):
+                os.remove(fail)
+                send({"type": "control_response", "response": {"subtype": "error", "request_id": msg["request_id"], "error": "Could not apply the settings"}})
+                continue
+            if msg["request"].get("settings", {}).get("model"):
+                running = msg["request"]["settings"]["model"]
         if sub == "initialize":
             dialogs = msg["request"].get("supportedDialogKinds", [])
         # FAKE_CLAUDE_COMMANDS is a JSON list of the slash command names it reports.
@@ -370,11 +426,13 @@ for line in sys.stdin:
             send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": pending_tool, "is_error": True,
                  "content": "The user doesn't want to proceed with this tool use."}]},
-                  "tool_result_meta": [{"id": pending_tool, "non_execution_kind": "cancelled"}]})
+                  "tool_result_meta": [{"id": pending_tool, "non_execution_kind": pending_kind}]})
             pending_tool = None
         if "fold" not in steer_text:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
-        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": "steered: " + steer_text}]}})
+        # A steer asking "what model are you?" is answered by the model the session runs now.
+        answer = f"I am {running}" if "what model are you?" in steer_text else "steered: " + steer_text
+        send({"type": "assistant", "session_id": session, "message": {"id": "m-steer", "role": "assistant", "content": [{"type": "text", "text": answer}]}})
         # The answer names only the steer's prompt, not the one the turn started with.
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
@@ -562,8 +620,11 @@ for line in sys.stdin:
         continue
     # "leave a tool pending": Claude calls Bash (tool-pending-N) and the call runs on, so
     # the turn stays open with a tool call pending.
-    if "leave a tool pending" in text:
+    # "wait in a long tool call" is one Claude had started, which a steer interrupts
+    # (Upstream #34183).
+    if "leave a tool pending" in text or "wait in a long tool call" in text:
         pending_tool = f"tool-pending-{turn}"
+        pending_kind = "interrupted" if "wait in a long tool call" in text else "cancelled"
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}p", "role": "assistant", "content": [
             {"type": "tool_use", "id": pending_tool, "name": "Bash", "input": {"command": "npm test"}}]}})
         continue
@@ -684,6 +745,23 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}u", "role": "assistant", "content": [{"type": "text", "text": "The subagent says the tests pass"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
         continue
+    # "subagent and parent approve run: CMD": a subagent (agent-N) asks to run CMD while
+    # the parent asks to run "git push" beside it; both wait on their own answer.
+    if text.startswith("subagent and parent approve run: "):
+        agent, cmd = f"agent-{turn}", text.split("run: ", 1)[1]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [
+            {"type": "tool_use", "id": agent, "name": "Agent", "input": {"description": "Helper", "prompt": f"run {cmd}", "subagent_type": "general-purpose"}},
+            {"type": "tool_use", "id": f"parent-bash-{turn}", "name": "Bash", "input": {"command": "git push"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+              "description": "Helper", "task_type": "local_agent", "prompt": f"run {cmd}", "is_backgrounded": False})
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"m{turn}t", "role": "assistant", "content": [
+            {"type": "tool_use", "id": f"{agent}-bash-{turn}", "name": "Bash", "input": {"command": cmd}}]}})
+        both_asking = {f"perm-{agent}": (agent, cmd), "perm-parent": (None, "git push")}
+        send({"type": "control_request", "request_id": f"perm-{agent}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
+              "tool_use_id": f"{agent}-bash-{turn}", "agent_id": f"sub-{agent}"}})
+        send({"type": "control_request", "request_id": "perm-parent", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git push"},
+              "tool_use_id": f"parent-bash-{turn}"}})
+        continue
     if text.startswith("subagent "):
         agent, bash = f"agent-{turn}", f"bash-{turn}"
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [{"type": "tool_use", "id": agent, "name": "Agent", "input": {
@@ -706,6 +784,21 @@ for line in sys.stdin:
               "content": [{"type": "text", "text": "Dev server started"}]}]}})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}u", "role": "assistant", "content": [{"type": "text", "text": "The subagent started the dev server"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
+    # "five subagents approve run: CMD": five subagents (agent-N-1..5) each ask to run CMD
+    # and wait on their own answer.
+    if text.startswith("five subagents approve run: "):
+        cmd = text.split("run: ", 1)[1]
+        agents = [f"agent-{turn}-{n}" for n in range(1, 6)]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [
+            {"type": "tool_use", "id": agent, "name": "Agent", "input": {"description": f"Helper {n}", "prompt": f"run {cmd}", "subagent_type": "general-purpose"}}
+            for n, agent in enumerate(agents, 1)]}})
+        for n, agent in enumerate(agents, 1):
+            send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+                  "description": f"Helper {n}", "task_type": "local_agent", "prompt": f"run {cmd}", "is_backgrounded": False})
+            five_asking[f"perm-{agent}"] = (agent, cmd)
+            send({"type": "control_request", "request_id": f"perm-{agent}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
+                  "tool_use_id": f"{agent}-bash", "agent_id": f"sub-{agent}"}})
         continue
     # "background commands: A, B": one background Bash per name (tool use NAME-N, task
     # task-NAME-N, spaces as dashes, described by its name), the turn ending while they run.

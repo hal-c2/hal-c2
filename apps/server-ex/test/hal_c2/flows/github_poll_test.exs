@@ -79,7 +79,7 @@ defmodule HalC2.Flows.GitHubPollTest do
   defp world(world),
     do:
       Map.merge(
-        %{issues: [], comments: [], events: %{}, items: %{}, failing: [], gone: []},
+        %{issues: [], comments: [], events: %{}, items: %{}, pulls: %{}, failing: [], gone: []},
         world
       )
 
@@ -117,6 +117,13 @@ defmodule HalC2.Flows.GitHubPollTest do
           nil -> {:error, "Not Found"}
           {:error, _} = error -> error
           row -> {:ok, row}
+        end
+
+      {{:pull, number}, _, _} ->
+        case Map.get(world.pulls, number) do
+          nil -> {:error, @not_found}
+          {:error, _} = error -> error
+          pr -> {:ok, pr}
         end
     end
   end
@@ -168,6 +175,9 @@ defmodule HalC2.Flows.GitHubPollTest do
 
         match = Regex.run(~r{/issues/(\d+)$}, path) ->
           {:issue, String.to_integer(List.last(match))}
+
+        match = Regex.run(~r{/pulls/(\d+)$}, path) ->
+          {:pull, String.to_integer(List.last(match))}
 
         Regex.match?(~r{^repos/[^/]+/[^/]+$}, path) ->
           :repository
@@ -2367,6 +2377,17 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert %{^repo_key => %{every_ms: 120_000}} = GitHubPoll.armed_watch_info()
   end
 
+  # A leader reads pull request heads for a peer whose nodes hear `pushed`, though
+  # none of its own do.
+  test "armed_watch_info/0 tells a peer whether some local node hears pushes" do
+    repo_key = "github.com/#{@repo}"
+    _opened = flow(%{"events" => ["opened"]})
+    assert %{^repo_key => %{hears_pushed: false}} = GitHubPoll.armed_watch_info()
+
+    _pushed = flow(%{"events" => ["pushed"]})
+    assert %{^repo_key => %{hears_pushed: true}} = GitHubPoll.armed_watch_info()
+  end
+
   test "deliver_peer_events/2 returns an error instead of :ok when wake/0 fails for a flow watching the repo" do
     repo_key = "github.com/#{@repo}"
     healthy = flow(%{})
@@ -2428,5 +2449,116 @@ defmodule HalC2.Flows.GitHubPollTest do
         "nodeId" => node_id,
         "config" => %{"repository" => repo}
       })
+  end
+
+  defp pr_item(number, labels, created, updated) do
+    item(number, labels, created, updated)
+    |> Map.put("html_url", "https://github.com/#{@repo}/pull/#{number}")
+    |> Map.put("pull_request", %{})
+  end
+
+  defp pull(number, sha, updated, state \\ "open") do
+    %{
+      "number" => number,
+      "title" => "Item #{number}",
+      "html_url" => "https://github.com/#{@repo}/pull/#{number}",
+      "state" => state,
+      "labels" => [],
+      "user" => %{"login" => "dana"},
+      "created_at" => at(-3600),
+      "updated_at" => at(updated),
+      "head" => %{"sha" => sha}
+    }
+  end
+
+  test "a flow listening for pushed hears new commits on a PR without firing on open, comments, or close",
+       %{github: github} do
+    flow_id = flow(%{"events" => ["opened", "pushed"]})
+    :ok = GitHubPoll.poll_now()
+
+    # Opening PR #1 records sha1 and fires only opened (not pushed).
+    github(github, %{
+      issues: [pr_item(1, [], 60, 60)],
+      pulls: %{1 => pull(1, "sha1", 60)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    # A comment updates the PR row without changing head.sha: no pushed event.
+    github(github, %{
+      issues: [pr_item(1, [], 60, 90)],
+      pulls: %{1 => pull(1, "sha1", 90)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(1, "opened")]
+
+    # Pushing sha2 fires pushed once, keyed by sha2.
+    github(github, %{
+      issues: [pr_item(1, [], 60, 120)],
+      pulls: %{1 => pull(1, "sha2", 120)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "opened"), key(1, "pushed", "sha2")]
+
+    # Polling again with no changes does not refire; closing does not fire pushed.
+    github(github, %{
+      issues: [pr_item(1, [], 60, 150) |> Map.put("state", "closed")],
+      pulls: %{1 => pull(1, "sha2", 150, "closed")}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert Enum.sort(heard(flow_id)) == [key(1, "opened"), key(1, "pushed", "sha2")]
+  end
+
+  test "a pre-existing PR pushed after arming fires pushed, and a transient PR read failure retries",
+       %{github: github} do
+    flow_id = flow(%{"events" => ["pushed"]})
+    :ok = GitHubPoll.poll_now()
+
+    # PR #2 existed before arming; a push updates it, but the first /pulls/2 call fails.
+    github(github, %{
+      issues: [pr_item(2, [], -3600, 60)],
+      pulls: %{2 => pull(2, "sha-new", 60)},
+      failing: [{{:pull, 2}, 1}]
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == []
+
+    # On the next look, /pulls/2 succeeds and the pending push is delivered.
+    github(github, %{
+      issues: [pr_item(2, [], -3600, 60)],
+      pulls: %{2 => pull(2, "sha-new", 60)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(2, "pushed", "sha-new")]
+
+    # A later update with the same SHA does not fire again.
+    github(github, %{
+      issues: [pr_item(2, [], -3600, 90)],
+      pulls: %{2 => pull(2, "sha-new", 90)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(2, "pushed", "sha-new")]
+  end
+
+  test "a flow with default events never fetches pull request heads", %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    forget(github)
+
+    github(github, %{
+      issues: [pr_item(3, [], 60, 60)],
+      pulls: %{3 => pull(3, "sha1", 60)}
+    })
+
+    :ok = GitHubPoll.poll_now()
+    assert heard(flow_id) == [key(3, "opened")]
+    assert asked(github, {:pull, 3}) == []
   end
 end
