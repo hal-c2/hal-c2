@@ -6,7 +6,9 @@
 #   plugins/cliproxyapi/mc/instances.ex (standalone providers and local-provider takeover routes)
 #   plugins/cliproxyapi/mc/oauth.ex (redirect and device OAuth providers and sign-in state)
 #   plugins/cliproxyapi/mc/config.ex (managed config overlaid on preserved user sections)
-#   plugins/cliproxyapi/mc/usage.ex (usage summed per day, account and model)
+#   plugins/cliproxyapi/mc/usage.ex (usage summed per hour, account and model)
+#   apps/server-ex/lib/hal_c2/plugins/kinds.ex (HalC2.Plugins.UsageSource, which Usage reads)
+#   apps/server-ex/lib/hal_c2/usage.ex (plugin sources in server.getUsageSummary)
 #   plugins/cliproxyapi/mc/requests.ex (sanitized recent requests and KPI summaries)
 #   plugins/cliproxyapi/ui/CliProxyApiPage.ljos (the page)
 #   CLIProxyAPI v8.1.29, router-for-me/CLIProxyAPI: internal/api/server_management_v8.go, config.example.yaml
@@ -18,7 +20,8 @@
 # test/support/fake_cli_proxy_api.sh in place of the binary: the real one is never
 # downloaded or run. The page's scenarios run in the desktop's tst_Features against a
 # fake MC part (CliProxyApiSteps.cpp). Phones show no plugin pages yet (@backlog-mobile).
-# The terminal client shows no plugin pages, so there are no @tui scenarios.
+# The terminal client shows no plugin pages, so there are no @tui scenarios here; how
+# Usage shows the proxy on each client is in providers/usage.feature.
 
 @plugin-cliproxyapi
 Feature: CLIProxyAPI
@@ -425,6 +428,26 @@ Feature: CLIProxyAPI
         | account          | model           | requests | failed | input | output |
         | user@example.com | claude-sonnet-4 | 2        | 1      | 150   | 25     |
         | codex-other.json | gpt-5           | 1        | 0      | 10    | 1      |
+
+  Rule: What the proxy handed out shows in Usage, beside the totals and not in them
+
+    # The agents HAL-C2 routes through the proxy write their own transcripts, which Usage
+    # already counts, and a proxy record does not say which client sent it. So the proxy is
+    # a source of its own that never adds to the totals.
+    @mc
+    Scenario: Usage shows the proxy's requests beside the totals
+      Given the CLIProxyAPI plugin runs the fake binary
+      And no agent has a transcript on this machine
+      And the proxy handed out these requests today:
+        | account                      | model           | input | output | failed |
+        | claude-user@example.com.json | claude-sonnet-4 | 100   | 20     | false  |
+        | claude-user@example.com.json | claude-sonnet-4 | 50    | 5      | true   |
+        | codex-other.json             | gpt-5           | 10    | 1      | false  |
+      When the page refreshes
+      And the user opens Usage
+      Then Usage shows "CLIProxyAPI" beside the totals with 3 requests and 186 tokens
+      And the proxy's "claude-sonnet-4" requests are in the hour they were handed out
+      And Usage marks the proxy as counted by the agents' own transcripts
 
   Rule: Upstream API keys are kept on the proxy and shown masked
 

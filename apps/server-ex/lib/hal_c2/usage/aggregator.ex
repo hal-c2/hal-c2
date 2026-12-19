@@ -44,8 +44,13 @@ defmodule HalC2.Usage.Aggregator do
     }
   end
 
-  @doc "Folds one record in; `{contributed?, acc}`."
-  def add(acc, provider, {ts, model, session, totals, reported, key}) do
+  @doc """
+  Folds one record in; `{contributed?, acc}`. `count` is how many responses it
+  stands for: 1 for a transcript's, more for a plugin's already summed hour.
+  """
+  def add(acc, provider, record, count \\ 1)
+
+  def add(acc, provider, {ts, model, session, totals, reported, key}, count) do
     cond do
       key != nil and MapSet.member?(acc.seen, key) ->
         {false, acc}
@@ -62,7 +67,7 @@ defmodule HalC2.Usage.Aggregator do
             # An hour sits on the day it starts in, even when a record in it is past
             # midnight; one hour is one bucket.
             {day, acc} = day(acc, hour)
-            {true, put(acc, {day, iso(hour), provider, model}, session, totals, model, reported)}
+            {true, put(acc, {day, iso(hour), provider, model}, session, totals, reported, count)}
 
           nil ->
             case day(acc, ts) do
@@ -70,13 +75,13 @@ defmodule HalC2.Usage.Aggregator do
                 {false, acc}
 
               {day, acc} ->
-                {true, put(acc, {day, nil, provider, model}, session, totals, model, reported)}
+                {true, put(acc, {day, nil, provider, model}, session, totals, reported, count)}
             end
         end
     end
   end
 
-  defp put(acc, bucket_key, session, totals, model, reported) do
+  defp put(acc, {_, _, _, model} = bucket_key, session, totals, reported, count) do
     {cost, source, savings} = Pricing.price(acc.rates, acc.overrides, model, totals, reported)
 
     bucket =
@@ -95,9 +100,9 @@ defmodule HalC2.Usage.Aggregator do
       | totals: add_totals(bucket.totals, totals),
         cost: bucket.cost + cost,
         savings: bucket.savings + savings,
-        records: bucket.records + 1,
-        unpriced: bucket.unpriced + if(source == "unpriced", do: 1, else: 0),
-        reported: bucket.reported + if(source == "providerReported", do: 1, else: 0),
+        records: bucket.records + count,
+        unpriced: bucket.unpriced + if(source == "unpriced", do: count, else: 0),
+        reported: bucket.reported + if(source == "providerReported", do: count, else: 0),
         sessions:
           if(session == "", do: bucket.sessions, else: MapSet.put(bucket.sessions, session))
     }

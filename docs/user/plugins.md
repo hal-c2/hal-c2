@@ -295,7 +295,8 @@ If you sign in from a device outside the cluster (or the callback port is busy),
 paste the localhost callback address into the backup field and click **Finish**. Sign
 in again to add another account. The page also shows what each account and model
 used over the last 7 days, the upstream API keys (add or remove them there), and
-the proxy's log.
+the proxy's log. What the proxy handed out also shows on **Usage**, beside the
+totals rather than in them ([why](usage.md#understand-your-usage)).
 
 - **Which proxy.** The plugin runs the `cli-proxy-api` you set in its settings,
   or the one on PATH, or else downloads CLIProxyAPI 8.1.29, the version it was

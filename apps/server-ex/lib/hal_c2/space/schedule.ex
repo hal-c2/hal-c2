@@ -140,8 +140,8 @@ defmodule HalC2.Space.Schedule do
   end
 
   @doc "Writes a run's result as the generated part of a live page, and `writtenAt`, in one step."
-  def write(space_id, page_id, markdown) do
-    Space.transact(space_id, fn state ->
+  def write(space_id, page_id, markdown, opts \\ []) do
+    Space.transact(space_id, opts, fn state ->
       with {:ok, page} <- Pages.fetch_live(state, page_id) do
         {changes, reply} = Blocks.write_generated(state, page_id, markdown, @author)
         next = Map.put(page, "writtenAt", HalC2.Orchestration.Entities.now())

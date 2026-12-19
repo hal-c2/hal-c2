@@ -2531,11 +2531,27 @@ defmodule HalC2.Orchestration.Delegation do
     |> List.last(%{})
     |> Map.get("failure")
     |> case do
-      %{"message" => message} when is_binary(message) and message != "" -> message
-      message when is_binary(message) and message != "" -> message
-      _ -> nil
+      %{"class" => "usage_limit", "message" => message} = failure
+      when is_binary(message) and message != "" ->
+        limit_text(message, failure["resetAt"])
+
+      %{"message" => message} when is_binary(message) and message != "" ->
+        message
+
+      message when is_binary(message) and message != "" ->
+        message
+
+      _ ->
+        nil
     end
   end
+
+  # A usage limit reads as one, with when it resets when the provider said, so the
+  # caller does not retry work that cannot start before then (hal-c2/hal-c2#2909).
+  defp limit_text(message, reset) when is_binary(reset) and reset != "",
+    do: "Usage limit reached: #{message} (resets at #{reset})"
+
+  defp limit_text(message, _reset), do: "Usage limit reached: #{message}"
 
   # What the result says when the child left no answer and no failure of its own.
   # A failed or cancelled child keeps no result: its wake says "(no answer)".

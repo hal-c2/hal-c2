@@ -216,6 +216,90 @@ defmodule HalC2.Flows.LiveTest do
     held(run_id)
   end
 
+  # Regression (PR #2919 review): a Live that read its flow as on just before it was
+  # turned off still appended an automatic run, after the flow went off.
+  test "a trigger read as its flow is turned off is refused, not run after it" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+
+    # The flows' index holds both reads until the Live has read the flow as on and the
+    # turning off is the next thing it takes.
+    1 = :erlang.trace(index, true, [:receive])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^live, _}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^index, :receive, {:"$gen_call", _, {:transact, :flow, _, _}}}, @wait
+    :erlang.trace(index, false, [:receive])
+    :ok = :sys.resume(index)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert {:ok, %{"enabled" => false}} = Task.await(off, @wait)
+    assert runs(flow_id) == []
+
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => a})
+    held(run_id)
+  end
+
+  # Regression (PR #2919 review): the flows' index commits apart from the flow's stream,
+  # so a turning off could commit after the append's own read of the flow and before
+  # the append, and the run started on a flow already off. The read after the append
+  # refuses it: no task starts and no receipt is written.
+  test "a trigger whose flow turns off between the append's read and the append starts nothing" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+    [{stream, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.stream_id(flow_id))
+    1 = :erlang.trace(Process.whereis(HalC2.Flows.Tasks), true, [:procs])
+    1 = :erlang.trace(live, true, [:receive])
+    1 = :erlang.trace(index, true, [:receive, :send])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+
+    # The Live's own read, then the one the append's transaction makes, each as on.
+    answer_read(index, live, flow_id, :suspended)
+    answer_read(index, stream, flow_id, :running)
+
+    # The turning off commits (its Live is told next) before the append does.
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :sync}}, @wait
+    true = :erlang.resume_process(stream)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert {:ok, %{"enabled" => false}} = Task.await(off, @wait)
+
+    # The Live is gone with its flow; its trace with it.
+    for pid <- [Process.whereis(HalC2.Flows.Tasks), index], do: :erlang.trace(pid, false, [:all])
+
+    refute_received {:trace, _, :spawn, _, _}
+    assert Live.receipt(flow_id, "k1") == nil
+    assert [%{"status" => "cancelled"}] = runs(flow_id)
+  end
+
+  # Answers `from`'s read of the flow on the suspended, traced (`:receive` and `:send`)
+  # index, then leaves `from` suspended and the index `:running`, or the other way round.
+  defp answer_read(index, from, flow_id, leave) do
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^from, tag}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    true = :erlang.suspend_process(from)
+    :ok = :sys.resume(index)
+    assert_receive {:trace, ^index, :send, {^tag, %{"enabled" => true}}, ^from}, @wait
+
+    if leave == :suspended do
+      :ok = :sys.suspend(index)
+      true = :erlang.resume_process(from)
+    end
+  end
+
   # Regression (review): a run whose trigger was removed while it was queued skipped
   # every node and reported that it completed.
   test "a run whose trigger was removed before it ran fails saying so" do
@@ -428,6 +512,239 @@ defmodule HalC2.Flows.LiveTest do
 
     assert run(Enum.min(flows), run_id)
   end
+
+  # Regression: a Live upgraded from before diffed trigger registrations has no
+  # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`;
+  # one from before activations holds its turn and page triggers without them.
+  test "code_change/3 migrates :registrations from the registry and arms activations" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Upgrade registrations")
+    turn_node = node(flow_id, "trigger.turn", 0)
+    page_node = node(flow_id, "trigger.page", 0, 200)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    pid = live(flow_id)
+
+    assert [{^flow_id, ^turn_node, turn_config}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+    assert [{^flow_id, ^page_node, page_config}] =
+             Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+
+    # Simulate an older Live state that pre-dates `:registrations`, `:parked` and
+    # activations.
+    :sys.replace_state(pid, fn state ->
+      Registry.unregister(HalC2.Flows.Triggers, {:activation, :turn})
+      Registry.unregister(HalC2.Flows.Triggers, {:activation, :page})
+      Map.drop(state, [:registrations, :parked])
+    end)
+
+    assert [] == activations(:turn, flow_id)
+
+    :ok = :sys.suspend(pid)
+
+    try do
+      assert :ok = :sys.change_code(pid, Live, :old, [], @wait)
+    after
+      :sys.resume(pid)
+    end
+
+    # `:rearm`, sent by the upgrade, is handled before this.
+    migrated = :sys.get_state(pid)
+    assert migrated.parked == %{}
+
+    assert [{:turn, {^flow_id, ^turn_node, ^turn_config}}] =
+             Enum.filter(migrated.registrations, &match?({:turn, _}, &1))
+
+    assert [{^flow_id, ^turn_node, ^turn_config}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+    assert [{^flow_id, ^turn_node, ^turn_config, turn_id}] = activations(:turn, flow_id)
+    assert [{^flow_id, ^page_node, ^page_config, page_id}] = activations(:page, flow_id)
+
+    # New settings give the node a new activation; the other keeps its own.
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => turn_node,
+        "config" => %{"projectId" => "proj-migrated"}
+      })
+
+    assert [{^flow_id, ^page_node, ^page_config, ^page_id}] = activations(:page, flow_id)
+
+    assert [{^flow_id, ^turn_node, %{"projectId" => "proj-migrated"}, new_turn_id}] =
+             activations(:turn, flow_id)
+
+    assert new_turn_id != turn_id
+
+    {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [page_node]})
+
+    assert [{^flow_id, ^turn_node, %{"projectId" => "proj-migrated"}}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+
+    assert [] == Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+    assert [] == activations(:page, flow_id)
+  end
+
+  # Regression (PR #2919 review): a trigger turned off and on again under the same
+  # settings is a new activation, so an event read under the first starts nothing.
+  test "a turn trigger turned off and on again gets a new activation that refuses old events" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Re-enabled activation")
+    turn_node = node(flow_id, "trigger.turn", 0)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    assert [{^flow_id, ^turn_node, config, first} = before] = activations(:turn, flow_id)
+
+    # An unchanged flow arms again under the same activation.
+    :ok = GenServer.call(live(flow_id), :rearm)
+    assert [^before] = activations(:turn, flow_id)
+
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    assert [{^flow_id, ^turn_node, ^config, second}] = activations(:turn, flow_id)
+    assert second != first
+
+    fire = fn activation ->
+      Live.fire(flow_id, %{
+        node_id: turn_node,
+        activation: {{:activation, :turn}, activation},
+        payload: %{},
+        key: "turn:#{turn_node}:#{System.unique_integer([:positive])}",
+        summary: "Test",
+        coalesce: false
+      })
+    end
+
+    assert {:error, :rearmed} = fire.(before)
+    assert {:ok, run_id} = fire.({flow_id, turn_node, config, second})
+    assert is_binary(run_id)
+
+    # The same Live arming under a turning on it had not armed for (the flow went off
+    # and on before it heard) mints one too.
+    pid = live(flow_id)
+    :sys.replace_state(pid, &%{&1 | armed: "an-earlier-turning-on"})
+    :ok = GenServer.call(pid, :rearm)
+
+    assert [{^flow_id, ^turn_node, ^config, third}] = activations(:turn, flow_id)
+    assert third != second
+    assert {:error, :rearmed} = fire.({flow_id, turn_node, config, second})
+  end
+
+  # Regression (PR #2919 review): an edit commits before its Live arms again
+  # (`Flows.transact/2`), so an event read under a node's activation can reach the
+  # Live after its node was removed or reconfigured but before the Live dropped the
+  # activation. That event starts nothing; one for an unchanged node still does.
+  # Neither does one whose node was edited and edited back (PR #2919 review): its
+  # settings match the activation again, its revision does not.
+  for edit <- [:removed, :reconfigured, :reverted] do
+    test "a turn event for a trigger #{edit} before its Live arms again starts nothing" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Edited before rearm")
+      edited = node(flow_id, "trigger.turn", 0)
+      kept = node(flow_id, "trigger.page", 0, 200)
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      [edited_activation] = activations(:turn, flow_id)
+      [kept_activation] = activations(:page, flow_id)
+
+      fire = fn node_id, kind, activation ->
+        trigger = %{
+          node_id: node_id,
+          activation: {{:activation, kind}, activation},
+          payload: %{},
+          key: "#{kind}:#{node_id}:#{System.unique_integer([:positive])}",
+          summary: "Test",
+          coalesce: false
+        }
+
+        {trigger.key, Task.async(fn -> Live.fire(flow_id, trigger) end)}
+      end
+
+      pid = live(flow_id)
+      :ok = :sys.suspend(pid)
+      :erlang.trace(pid, true, [:receive])
+      {edited_key, edited_fire} = fire.(edited, :turn, edited_activation)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}, @wait
+      {_kept_key, kept_fire} = fire.(kept, :page, kept_activation)
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}, @wait
+
+      {_, _, armed_config, _} = edited_activation
+
+      configure = fn project_id ->
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => edited,
+            "config" => %{"projectId" => project_id}
+          })
+        end)
+      end
+
+      # Each edit commits, then waits on the suspended Live to arm again.
+      changes =
+        case unquote(edit) do
+          :removed ->
+            [
+              Task.async(fn ->
+                Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [edited]})
+              end)
+            ]
+
+          :reconfigured ->
+            [configure.("proj-elsewhere")]
+
+          :reverted ->
+            first = configure.("proj-elsewhere")
+            assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :rearm}}, @wait
+            [first, configure.(armed_config["projectId"])]
+        end
+
+      assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :rearm}}, @wait
+      :erlang.trace(pid, false, [:receive])
+      :ok = :sys.resume(pid)
+
+      assert {:error, :rearmed} = Task.await(edited_fire)
+      assert {:ok, run_id} = Task.await(kept_fire)
+      assert is_binary(run_id)
+      for change <- changes, do: {:ok, _} = Task.await(change)
+      assert Live.receipt(flow_id, edited_key) == nil
+    end
+  end
+
+  test "a node's revision moves with its type, settings and visibility, not its label or place" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Node revisions")
+    id = node(flow_id, "trigger.turn", 0)
+
+    revision = fn ->
+      StreamState.get(Streams.state(Flows.stream_id(flow_id)), "flowNode")[id]["revision"]
+    end
+
+    added = revision.()
+    assert is_binary(added)
+
+    {:ok, _} = Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "label" => "Renamed"})
+
+    {:ok, _} =
+      Flows.move_nodes(%{
+        "flowId" => flow_id,
+        "moves" => [%{"nodeId" => id, "position" => %{"x" => 40, "y" => 40}}]
+      })
+
+    assert revision.() == added
+
+    {:ok, _} =
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "config" => %{"projectId" => "p"}})
+
+    edited = revision.()
+    assert edited not in [nil, added]
+
+    {:ok, _} =
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "config" => %{"projectId" => nil}})
+
+    assert revision.() not in [nil, added, edited]
+  end
+
+  defp activations(kind, flow_id),
+    do: Enum.filter(Live.activations(kind), &(elem(&1, 0) == flow_id))
 
   defp trigger(node_id, key),
     do: %{node_id: node_id, payload: %{}, key: key, summary: "Test", coalesce: true}

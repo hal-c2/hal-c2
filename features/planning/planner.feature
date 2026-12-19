@@ -541,20 +541,20 @@ Feature: Planner
       And the run list counts only the changes the user keeps
       And the user can dismiss the change, apply the run or discard it
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An action's thread shows its run above the conversation
       Given the run of "Reschedule" proposes moving "API"
       When the user opens the run's thread
       Then the action, the state of its run and the apply action are shown above the conversation
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-high
+    @desktop @mobile @tui @backlog-mobile @priority-high
     Scenario: A proposal of only a status update can be applied
       Given the run of "Write status update" proposes only that the plan is "at-risk"
       When the user opens the run's thread
       Then the run can be applied from its thread and from the "Planner" tab
       And the run list says it proposes a status update
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A late answer to an apply stays with the run it applied
       Given the run of "Reschedule" proposes moving "API"
       And the run of "Validate progress" proposes moving "API"
@@ -569,21 +569,21 @@ Feature: Planner
       Then the run is listed with that MC's name and "Rollout"
       And its change names "Rollout"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: An action's thread is marked in the thread list
       Given "planner" shows its threads in the thread list
       When the user runs "Reschedule"
       Then its thread is listed with the planner mark and the state of its run
       And its mark says so when the run proposes only a status update
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario: A task's thread keeps the task mark once its run is discarded
       Given "planner" shows its threads in the thread list
       And the work on "API" is done
       When its run is discarded
       Then its thread is listed with the mark "Task"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-mobile
     Scenario Outline: A task's thread stops following the plan once it no longer shows the task
       Given the agent works on "API" in its thread, which shows the task above the conversation
       When <change>
@@ -606,31 +606,31 @@ Feature: Planner
       When the canvas changes the prompt of "Reschedule", then the user changes its label in the settings and saves
       Then "Reschedule" is labelled "Move it" with the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: Changing an action's label again while its save is read back keeps the prompt the canvas changed
       Given the user opens the settings of "planner"
       When the canvas changes the prompt of "Reschedule", then the user changes its label and saves, then changes it again before the settings are read back
       Then saving again labels it "Move it later" and keeps the canvas's prompt
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A reset made while the settings save is kept for the next save
       Given the user opens the settings of "planner"
       When the user resets "Reschedule", changes its prompt and saves, then resets it again before the save is answered
       Then saving again resets "Reschedule"
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: What the user changes while the settings save is kept
       Given the user opens the settings of "planner"
       When the user changes the prompt of "Reschedule" and saves, then changes it again before the settings are read back
       Then the prompt of "Reschedule" holds the second change, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: The settings save again only once the last save is read back
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it and tries to save again before the settings are read back
       Then the prompt of "Reschedule" is the plugin's again, left to save
 
-    @desktop @mobile @tui @backlog-mobile @backlog-tui @priority-low
+    @desktop @mobile @tui @backlog-mobile @priority-low
     Scenario: A save whose read-back fails is what the next save starts from
       Given the user opens the settings of "planner"
       When the user saves a change to the prompt of "Reschedule", then undoes it before a read-back that fails

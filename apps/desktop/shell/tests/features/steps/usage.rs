@@ -27,6 +27,9 @@ struct FakeUsage {
     providers: HashMap<String, String>,
     /// Contract versions other than 5.
     versions: HashMap<String, i64>,
+    /// Requests the MC's own CLIProxyAPI plugin handed out, which its
+    /// summary reports beside the totals.
+    proxied: u64,
     /// Environments that never answer.
     scanning: HashSet<String>,
     /// The MC's own summary fails so.
@@ -49,6 +52,7 @@ impl Default for FakeUsage {
         FakeUsage {
             providers: HashMap::new(),
             versions: HashMap::new(),
+            proxied: 0,
             scanning: HashSet::new(),
             refusal: String::new(),
             summaries: Vec::new(),
@@ -151,6 +155,27 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
         "status": "ok",
         "distinctSessions": 2,
     });
+    let mut buckets = vec![bucket.clone()];
+    let mut sources = vec![source];
+    let proxied = mc.peek::<FakeUsage>().map_or(0, |f| f.proxied);
+    if proxied > 0 && environment == mc.environment_id {
+        let mut requests = bucket;
+        requests["provider"] = json!("cliproxyapi");
+        requests["records"] = json!(proxied);
+        buckets.push(requests);
+        sources.push(json!({
+            "fingerprint": {
+                "hostId": environment,
+                "provider": "cliproxyapi",
+                "resolvedHomePath": "/home/sam/.local/share/hal-c2/plugins/cliproxyapi",
+                "volumeId": "",
+            },
+            "status": "ok",
+            "distinctSessions": 0,
+            "label": "CLIProxyAPI",
+            "countsInTotals": false,
+        }));
+    }
     json!({
         "contractVersion": version_of(mc, environment),
         // An hourly read is as new as the window it was asked over.
@@ -158,8 +183,8 @@ fn summary(mc: &FakeMc, environment: &str, input: &Value) -> Value {
         "timeZone": input["timeZone"],
         "sinceDay": input["sinceDay"],
         "untilDay": input["untilDay"],
-        "buckets": [bucket],
-        "sources": [source],
+        "buckets": buckets,
+        "sources": sources,
         "pricing": {"status": "fresh"},
     })
 }
@@ -630,6 +655,38 @@ pub fn register(steps: &mut Steps) {
     steps.step("the user opens Usage", |world, _, _| {
         show_usage(world, "cost", 0)
     });
+    // providers/usage.feature: a usage-source plugin other sources already count.
+    steps.step(
+        "a connected environment whose CLIProxyAPI handed out (\\d+) requests",
+        |world, c, _| {
+            ensure_connected(world)?;
+            fake(world).proxied = c[0].parse().unwrap_or(0);
+            Ok(())
+        },
+    );
+    steps.step(
+        "the proxy's (\\d+) requests show beside the totals, not in them",
+        |world, c, _| {
+            let requests: f64 = c[0].parse().unwrap_or(0.0);
+            world.wait_for_with(
+                |w| {
+                    let page = usage(w);
+                    let beside = at(&page, "summary.beside");
+                    beside[0]["label"] == json!("CLIProxyAPI")
+                        && beside[0]["requests"].as_f64() == Some(requests)
+                        // The MC's own Codex history alone: 1.5 dollars.
+                        && at(&page, "summary.costUsd").as_f64() == Some(1.5)
+                        && at(&page, "summary.providers").as_array().map(Vec::len) == Some(1)
+                },
+                |w| {
+                    format!(
+                        "the proxy beside the totals; the page is {}",
+                        show(&usage(w))
+                    )
+                },
+            )
+        },
+    );
     steps.step(
         "the fast environment's results appear first",
         |world, _, _| {
