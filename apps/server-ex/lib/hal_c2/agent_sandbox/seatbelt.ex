@@ -32,7 +32,9 @@ defmodule HalC2.AgentSandbox.Seatbelt do
   def ssh_proxy(spec), do: "/usr/bin/nc -X connect -x 127.0.0.1:#{proxy_port(spec)} %h %p"
 
   @impl true
-  def wrap(argv, env, spec), do: [@sandbox_exec, "-p", profile(argv, env, spec) | argv]
+  # The agent behind the start check, which outside sees only sandbox-exec.
+  def wrap(argv, env, spec),
+    do: [@sandbox_exec, "-p", profile(argv, env, spec) | HalC2.Subprocess.Priority.checked(argv)]
 
   @doc "The Seatbelt profile that contains `argv` by `spec`."
   @spec profile([String.t()], [{String.t(), String.t()}], AgentSandbox.spec()) :: String.t()
