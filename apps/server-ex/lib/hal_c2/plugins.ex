@@ -100,6 +100,7 @@ defmodule HalC2.Plugins do
     HalC2.Plugins.TextGeneration => "textGeneration",
     HalC2.Plugins.SpeechBackend => "speechBackend",
     HalC2.Plugins.UsageLimitSource => "usageLimitSource",
+    HalC2.Plugins.UsageSource => "usageSource",
     HalC2.Plugins.Extension => "extension"
   }
   # A plugin of several kinds declares each kind's `Own` behaviour (`HalC2.Plugins.Kind`).
@@ -916,6 +917,26 @@ defmodule HalC2.Plugins do
       nil ->
         {:error, "The usage limit source is missing or disabled."}
     end
+  end
+
+  # --- usage sources ------------------------------------------------------------------
+
+  @doc """
+  Every running usage-source plugin's sources (`HalC2.Plugins.UsageSource`) as
+  `{plugin_id, source}`, each source as the wire carries it, with an `id` and a list
+  of `records`. A plugin that fails to report contributes nothing this read.
+  """
+  def usage_sources do
+    for {id, module, settings} <- running("usageSource"),
+        {:ok, sources} when is_list(sources) <- [
+          safely(fn ->
+            with {:ok, sources} when is_list(sources) <- module.usage_sources(settings),
+                 do: {:ok, Enum.map(sources, &json/1)}
+          end)
+        ],
+        %{"id" => source_id, "records" => records} = source when is_list(records) <- sources,
+        is_binary(source_id) and source_id != "",
+        do: {id, source}
   end
 
   # --- providers ----------------------------------------------------------------------
