@@ -52,6 +52,30 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     start_supervised!({EffectsStandIn, tasks})
   end
 
+  # A stand-in `HalC2.Streams.Tasks` that answers the first worker it is asked for as
+  # started, though that worker goes before it runs, and puts the real one back.
+  defmodule LosesFirstTask do
+    use GenServer
+
+    def start_link(tasks), do: GenServer.start_link(__MODULE__, tasks)
+
+    @impl true
+    def init(tasks), do: {:ok, tasks}
+
+    @impl true
+    def handle_call(_start, _from, tasks) do
+      Process.unregister(Streams.Tasks)
+      Process.register(tasks, Streams.Tasks)
+      {:reply, {:ok, spawn(fn -> :ok end)}, nil}
+    end
+  end
+
+  defp first_task_lost do
+    tasks = Process.whereis(Streams.Tasks)
+    Process.unregister(Streams.Tasks)
+    Process.register(start_supervised!({LosesFirstTask, tasks}), Streams.Tasks)
+  end
+
   defp add_node(flow_id, type, config, x) do
     {:ok, node} =
       Flows.add_node(%{
@@ -1305,6 +1329,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  "threadId" => thread_id
                })
 
+      # Heard as the delete commits and again after its clean-up; the flow runs once.
+      assert_receive {:delete_dispatched, %{run_id: ^run_id}}, 2_000
       assert_receive {:delete_dispatched, %{run_id: ^run_id}}, 2_000
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
@@ -1413,6 +1439,65 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
       assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #3026 review): an end whose first notice's worker started gave up
+    # the notice after its clean-up, so a worker that went before it reached a flow
+    # lost the end, and a retried abandon or delete ends nothing. The notice goes again
+    # after the clean-up; a flow hears it once.
+    test "abandoning a run whose first notice is lost still emits its turn once" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned, notice lost", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "abandon-notice-lost-thread"
+      run_id = "run-abandon-notice-lost-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      first_task_lost()
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+    end
+
+    test "a run abandoned with its notice heard twice starts a flow once" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned, heard twice", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "abandon-heard-twice-thread"
+      run_id = "run-abandon-heard-twice-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+      [_] = wait_runs(flow_id, 1)
+
+      # Both notices reached the flow's Live before its next call is answered.
+      _ = Flows.turn_finished(thread_id, run_id, "cancelled")
+      [{live, _}] = Registry.lookup(Flows.Registry, flow_id)
+      _ = :sys.get_state(live)
+      assert [_] = runs(flow_id)
+    end
+
+    test "deleting a thread whose first notice is lost still emits its cancelled turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Deleted, notice lost", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "delete-notice-lost-thread"
+      run_id = "run-delete-notice-lost-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Deleted mid-turn")
+
+      first_task_lost()
+
+      assert {:ok, %{"sequence" => _}} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-notice-lost-1",
+                 "threadId" => thread_id
+               })
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
     end
 
     test "deleting a thread while the task supervisor is down still emits its cancelled turn" do

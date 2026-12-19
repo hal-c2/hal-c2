@@ -3756,10 +3756,11 @@ defmodule HalC2.Orchestration do
   end
 
   # Run `run_id`'s end, heard by the turn triggers read just after it committed
-  # (`:armed`, read now without it), off this process. While `HalC2.Streams.Tasks` is
-  # down nothing hears it: `{:again, notice}` keeps the armed triggers for
-  # `notify_again/1`, once the clean-up after the end is done, since a retried end
-  # ends nothing.
+  # (`:armed`, read now without it), off this process. `{:again, notice}` keeps the
+  # armed triggers for `notify_again/1`, once the clean-up after the end is done, since
+  # a retried end ends nothing: `HalC2.Streams.Tasks` may be down now, or the worker it
+  # started go before it reaches a flow, and a flow hears a run's end once (its
+  # trigger's key, `HalC2.Flows.turn_finished/4`).
   defp notify_turn_finished(thread_id, run_id, status, opts) do
     case Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
       [] ->
@@ -3768,17 +3769,18 @@ defmodule HalC2.Orchestration do
       armed ->
         flow_opts = Keyword.put(opts, :armed, armed)
 
-        case HalC2.Streams.Tasks.start(fn ->
-               HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
-             end) do
-          {:ok, _pid} -> :ok
-          _stopped -> {:again, {thread_id, run_id, status, flow_opts}}
-        end
+        HalC2.Streams.Tasks.start(fn ->
+          HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
+        end)
+
+        {:again, {thread_id, run_id, status, flow_opts}}
     end
   end
 
-  defp notify_again({:again, {thread_id, run_id, status, opts}}),
-    do: notify_turn_finished(thread_id, run_id, status, opts)
+  defp notify_again({:again, {thread_id, run_id, status, opts}}) do
+    _again = notify_turn_finished(thread_id, run_id, status, opts)
+    :ok
+  end
 
   defp notify_again(_heard), do: :ok
 
