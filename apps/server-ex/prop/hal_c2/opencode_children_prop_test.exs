@@ -13,7 +13,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
   (whose parent is a child), or one naming a child's session under a parent that is not the
   thread's session. A turn can also run in another runtime mode, which relaunches the
   agent: the new process loads the session the children run in, or fails to and starts a
-  new session.
+  new session. A child can also read outside the project, which OpenCode asks about only
+  when its own `external_directory` rule says ask (upstream pingdotgg/t3code#35401).
 
   The promise: once a child's run ends, no call attached to it (the start and every steer
   that joined that run) is still running, each ends as the run did, and a steer that
@@ -22,6 +23,8 @@ defmodule HalC2.OpencodeChildrenPropTest do
   starts a run of its own that the next report ends. A relaunch that loads the children's
   session ends no child: each keeps running until its own report ends it. One that starts a
   new session instead ends every running child as interrupted, since no report would.
+  A child's read outside the project reaches the user only when the thread is not in Full
+  access: a Full access process starts with OpenCode's own rule allowing it.
 
   Turns run on `test/support/fake_acp_scripted.py`, which sends the `subagent` tool as
   `opencode acp` 2.2 does; the child's updates and reports go to the runtime as its
@@ -129,6 +132,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
          {:call, __MODULE__, :stray,
           [child, oneof(~w(completed failed interrupted)), oneof([:grandchild, :elsewhere])]}},
         {1, {:call, __MODULE__, :says, [child]}},
+        {1, {:call, __MODULE__, :outside, [child]}},
         {1, {:call, __MODULE__, :relaunch, [other, oneof([:loads, :lost])]}}
       ])
     end
@@ -175,6 +179,7 @@ defmodule HalC2.OpencodeChildrenPropTest do
   end
 
   def next_state(state, _result, {:call, _, :says, _}), do: state
+  def next_state(state, _result, {:call, _, :outside, _}), do: %{state | turns: state.turns + 1}
   def next_state(state, _result, {:call, _, :stray, _}), do: state
 
   # A relaunch runs a turn. One that loads the session ends no child: each keeps whatever
@@ -200,6 +205,9 @@ defmodule HalC2.OpencodeChildrenPropTest do
         turns: state.turns + 1
     }
   end
+
+  def postcondition(state, {:call, _, :outside, _} = call, {asked, seen}),
+    do: asked == (state.mode != "full-access") and postcondition(state, call, seen)
 
   def postcondition(state, call, seen) do
     model = next_state(state, nil, call)
@@ -278,6 +286,31 @@ defmodule HalC2.OpencodeChildrenPropTest do
     turn([], if(how == :lost, do: lost, else: %{}))
   end
 
+  # A turn in which child `child` reads outside the project, as OpenCode 2 forwards it on
+  # the thread's session; the fake asks only if the config its process started with leaves
+  # OpenCode's `external_directory` rule at ask. The user accepts. Returns whether the user
+  # was asked, and the thread once the turn ended.
+  def outside(child) do
+    path = "/srv/outside/#{child}.txt"
+
+    read = %{
+      "toolCallId" => "read-#{System.unique_integer([:positive])}",
+      "name" => "read",
+      "title" => "Explore: read #{path}",
+      "kind" => "read",
+      "locations" => [%{"path" => path}],
+      "rawInput" => %{"filePath" => path},
+      "_meta" => %{
+        "opencode/child-session" => %{"id" => session(child), "depth" => 1, "title" => "Explore"}
+      }
+    }
+
+    start_turn([%{"permission" => read, "rule" => "external_directory"}], %{})
+    deadline = System.monotonic_time(:millisecond) + @wait_ms
+    asked = answer(deadline)
+    {asked, settled(deadline)}
+  end
+
   # Something child `child` says, outside any turn of the thread.
   def says(child) do
     update = %{
@@ -290,6 +323,11 @@ defmodule HalC2.OpencodeChildrenPropTest do
   end
 
   defp turn(steps, extra \\ %{}) do
+    start_turn(steps, extra)
+    settled(System.monotonic_time(:millisecond) + @wait_ms)
+  end
+
+  defp start_turn(steps, extra) do
     config =
       Map.merge(extra, %{
         "version" => "2.2.0",
@@ -308,8 +346,6 @@ defmodule HalC2.OpencodeChildrenPropTest do
         "modelSelection" => @model,
         "dispatchMode" => %{"type" => "start_immediately"}
       })
-
-    settled(System.monotonic_time(:millisecond) + @wait_ms)
   end
 
   # Delivers OpenCode's `opencode/session/child_update` for `child` (a direct child of the
@@ -417,6 +453,37 @@ defmodule HalC2.OpencodeChildrenPropTest do
   defp call_number(other), do: {:other, other}
 
   defp current, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
+
+  # Accepts the thread's pending request once one comes; false if every run ends first.
+  defp answer(deadline) do
+    flush()
+    state = current()
+
+    case Enum.find(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")) do
+      %{"id" => id} ->
+        {:ok, _} =
+          Orchestration.dispatch(%{
+            "type" => "runtime-request.respond",
+            "commandId" => "cmd-#{System.unique_integer([:positive])}",
+            "threadId" => @tid,
+            "requestId" => id,
+            "decision" => "accept"
+          })
+
+        true
+
+      nil ->
+        if Enum.all?(StreamState.list(state, "run"), &(&1["status"] in @ended)) do
+          false
+        else
+          receive do
+            {:hal_c2_stream, @tid, _} -> answer(deadline)
+          after
+            max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
+          end
+        end
+    end
+  end
 
   # Waits until every run of the thread ended.
   defp settled(deadline) do
