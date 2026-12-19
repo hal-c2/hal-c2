@@ -900,7 +900,7 @@ Feature: Scheduled tasks
       And placeholder text inside the value is not filled in
 
     # Upstream #20447: mentions and slash commands written by whoever called the URL do nothing.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario Outline: A mention inside webhook request data stays inert
       Given a webhook task whose prompt is "<template>"
       When a request arrives whose text is "<text>"

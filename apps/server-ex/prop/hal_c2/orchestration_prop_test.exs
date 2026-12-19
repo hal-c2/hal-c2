@@ -42,8 +42,9 @@ defmodule HalC2.OrchestrationPropTest do
   held queue, or sends "Continue where you left off." when nothing was held.
 
   Codex can ask the user a question in its running turn, one it waits on or one
-  answered by message, which the user answers, answers with a number where text
-  belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
+  answered by message, which the user answers (also with context its text links to,
+  taken and refused as any answer, and kept on the message an answer by message
+  sends), answers with a number where text belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
   asked in ends however it ends, and at a restart, which ends the program that waited
   on it, is answered by message from then on (#19229); one answered by message
   outlives both, and its answer reaches the agent as the user's message, steering the
@@ -500,7 +501,7 @@ defmodule HalC2.OrchestrationPropTest do
         else: [
           {12,
            let(
-             [{t, r} <- oneof(asked), how <- oneof([:full, :full, :number])],
+             [{t, r} <- oneof(asked), how <- oneof([:full, :with_context, :number])],
              do: {:call, __MODULE__, :answer, [t, r, how]}
            )},
           {5, let({t, r} <- oneof(asked), do: {:call, __MODULE__, :dismiss, [t, r]})}
@@ -641,7 +642,7 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, :answer, [tid, rid, how]}) do
     case threads[tid] do
       %{status: :live, requests: %{^rid => request}} = thread ->
-        how != :full or request.kind == :live or request.status != "pending" or
+        how == :number or request.kind == :live or request.status != "pending" or
           (not held_queue?(thread) and
              case running(thread) do
                nil -> thread.queue == []
@@ -732,7 +733,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # An answer by message goes to the agent as the user's message: into the running
   # turn, or as the thread's next one.
-  defp step(state, _result, {:call, _, :answer, [tid, rid, :full]}) do
+  defp step(state, _result, {:call, _, :answer, [tid, rid, how]}) when how != :number do
     case state.threads[tid].requests[rid] do
       %{status: "pending", kind: :message} ->
         if off_refusal(state.threads[tid], state.threads[tid].instance),
@@ -2482,7 +2483,8 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
-  # Answers in text (`:full`), or a number where text belongs (`:number`).
+  # Answers in text (`:full`), in text linking to context (`:with_context`), or a number
+  # where text belongs (`:number`). An answer by message keeps its context.
   def answer(tid, rid, how) do
     request = request_of(current(tid), rid)
     # A question asked to be answered by message is "0"; one Codex waited on keeps its
@@ -2491,18 +2493,40 @@ defmodule HalC2.OrchestrationPropTest do
     by_message? = request["responseCapability"]["type"] == "message"
     ending = active_runs(tid)
 
+    context = %{
+      "version" => 1,
+      "records" => [%{"contextId" => "a1", "kind" => "preview-annotation", "comment" => "Big"}]
+    }
+
     result =
-      Orchestration.dispatch(%{
-        "type" => "runtime-request.respond",
-        "threadId" => tid,
-        "requestId" => request["id"],
-        "answers" => %{question => if(how == :number, do: 5432, else: "Red")}
-      })
+      Orchestration.dispatch(
+        %{
+          "type" => "runtime-request.respond",
+          "threadId" => tid,
+          "requestId" => request["id"],
+          "answers" => %{
+            question =>
+              case how do
+                :number -> 5432
+                :full -> "Red"
+                :with_context -> "Red [it](hal-c2-context://v1/preview-annotation/a1)"
+              end
+          }
+        }
+        |> then(&if(how == :with_context, do: Map.put(&1, "context", context), else: &1))
+      )
 
     # Only an answer by message steers the running turn, and so ends it.
     steers? =
-      match?({:ok, _}, result) and how == :full and by_message? and
+      match?({:ok, _}, result) and how != :number and by_message? and
         request["status"] == "pending"
+
+    message = StreamState.get(current(tid), "message")["async-answer:" <> request["id"]]
+
+    result =
+      if steers? and how == :with_context and message["context"] != context,
+        do: {:error, {:context_lost, message}},
+        else: result
 
     reply(result, if(steers?, do: ending, else: []))
   end
