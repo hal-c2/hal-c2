@@ -397,7 +397,7 @@ defmodule HalC2.PullRequestsTest do
               "reason" => "provider-unsupported",
               "provider" => "gitlab"
             }} =
-             PullRequests.detail(%{
+             PullRequests.activity(%{
                "projectId" => "p2",
                "repository" => "acme/app",
                "number" => 1
