@@ -227,6 +227,7 @@ ShellWindow {
         TapHandler {
             enabled: Qt.platform.os !== "osx"
 
+            // ljos-allow(focus-pointer-only): a double click on the title band is the pointer's shortcut for maximizing, which the system's own window shortcuts do from the keyboard
             onDoubleTapped: root.visibility === Window.Maximized ? root.showNormal() : root.showMaximized()
         }
     }
@@ -546,6 +547,7 @@ ShellWindow {
                 Slide {}
             }
             TapHandler {
+                // ljos-allow(focus-pointer-only): a click outside an open overlay; Escape on the body dismisses it from the keyboard
                 onTapped: root.dismissOverlays()
             }
         }
