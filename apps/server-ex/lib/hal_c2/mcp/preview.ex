@@ -44,7 +44,7 @@ defmodule HalC2.Mcp.Preview do
 
     case invoke(caller, "snapshot", input, tab: args["tabId"], timeout: args["timeoutMs"]) do
       {:ok, snapshot} ->
-        snapshot_content(snapshot, args)
+        snapshot |> HalC2.Mcp.Preview.Secrets.mask() |> snapshot_content(args)
 
       # A missing tab says what to do next, not just that it is missing.
       {:error, "PreviewAutomationTabNotFoundError", message} ->
