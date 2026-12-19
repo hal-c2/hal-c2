@@ -714,15 +714,13 @@ defmodule HalC2.ProjectClones do
     end
   end
 
-  defp git_cmd(args),
-    do:
-      (case HalC2.Git.env_prefix() do
-         [] ->
-           System.cmd("git", args, env: @git_env, stderr_to_stdout: true)
-
-         [cmd | rest] ->
-           System.cmd(cmd, rest ++ ["git" | args], env: @git_env, stderr_to_stdout: true)
-       end)
+  # Through `env`, which drops the repository-location variables the MC inherited.
+  defp git_cmd(args) do
+    System.cmd("env", HalC2.Git.env_prefix_args() ++ ["git" | args],
+      env: @git_env,
+      stderr_to_stdout: true
+    )
+  end
 
   # The paths of the commit git checks out, which exists once the fetch is done.
   # Before that git has written nothing outside `.git`.
