@@ -25,8 +25,20 @@ defmodule HalC2.RpcScopesTest do
              Rpc.handle_with_scopes("hal-c2.writeSettings", changed, ~w(orchestration:operate))
 
     assert "hal-c2.writeSettings" in Rpc.scoped_methods()
+    assert "hal-c2.addProviderInstance" in Rpc.scoped_methods()
     assert "plugins.saveSettings" in Rpc.scoped_methods()
     assert "plugins.call" in Rpc.scoped_methods()
+  end
+
+  # A new instance names a driver to run, as a settings write adding one does.
+  test "adding a provider instance needs terminal:operate" do
+    assert {:error,
+            %{"_tag" => "EnvironmentScopeRequiredError", "requiredScope" => "terminal:operate"}} =
+             Rpc.handle_with_scopes(
+               "hal-c2.addProviderInstance",
+               %{"driver" => "codex", "label" => "Work"},
+               ~w(orchestration:operate)
+             )
   end
 
   test "registering, moving or trusting a workspace needs terminal:operate" do

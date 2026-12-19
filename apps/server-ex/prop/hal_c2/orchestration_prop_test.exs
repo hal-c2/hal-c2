@@ -29,7 +29,9 @@ defmodule HalC2.OrchestrationPropTest do
   message that comes up naming its provider, and on again (restarted, after giving
   up); stop a run
   nothing drives any more, which
-  settles it as interrupted with its checkpoint; release a thread's provider session as
+  settles it as interrupted with its checkpoint, or one whose Codex takes the stop and
+  never ends the turn, which the runtime settles as interrupted at its deadline,
+  closing the questions the turn waited on and their cards (upstream #30695); release a thread's provider session as
   IdleSessions does; stop a thread as the plugin that started it does, after which no
   message queued at the stop ever starts, on it or on a task delegated from it, and the
   thread goes on as any other once the stop has passed it, also while a task below it
@@ -40,8 +42,9 @@ defmodule HalC2.OrchestrationPropTest do
   held queue, or sends "Continue where you left off." when nothing was held.
 
   Codex can ask the user a question in its running turn, one it waits on or one
-  answered by message, which the user answers, answers with a number where text
-  belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
+  answered by message, which the user answers (also with context its text links to,
+  taken and refused as any answer, and kept on the message an answer by message
+  sends), answers with a number where text belongs, or dismisses. A question Codex waits on is cancelled when the turn it was
   asked in ends however it ends, and at a restart, which ends the program that waited
   on it, is answered by message from then on (#19229); one answered by message
   outlives both, and its answer reaches the agent as the user's message, steering the
@@ -475,6 +478,7 @@ defmodule HalC2.OrchestrationPropTest do
           {4, {:call, __MODULE__, :end_stream, [oneof(running)]}},
           {4, {:call, __MODULE__, :end_stream_leaving, [oneof(running)]}},
           {4, {:call, __MODULE__, :stop_undriven, [oneof(running)]}},
+          {4, {:call, __MODULE__, :stop_stalled, [oneof(running)]}},
           {4, {:call, __MODULE__, :interrupt_unknown, [oneof(running)]}},
           {2, {:call, __MODULE__, :interrupt_behind_write, [oneof(running)]}},
           {1, {:call, __MODULE__, :interrupt_behind_thread_write, [oneof(running)]}},
@@ -497,7 +501,7 @@ defmodule HalC2.OrchestrationPropTest do
         else: [
           {12,
            let(
-             [{t, r} <- oneof(asked), how <- oneof([:full, :full, :number])],
+             [{t, r} <- oneof(asked), how <- oneof([:full, :with_context, :number])],
              do: {:call, __MODULE__, :answer, [t, r, how]}
            )},
           {5, let({t, r} <- oneof(asked), do: {:call, __MODULE__, :dismiss, [t, r]})}
@@ -587,7 +591,7 @@ defmodule HalC2.OrchestrationPropTest do
     do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, fun, [tid]})
-      when fun in [:end_stream, :end_stream_leaving, :stop_undriven],
+      when fun in [:end_stream, :end_stream_leaving, :stop_undriven, :stop_stalled],
       do: threads[tid] != nil and running(threads[tid]) != nil
 
   def precondition(%{threads: threads}, {:call, _, :steer_compacting, [tid, msg, _]}),
@@ -638,7 +642,7 @@ defmodule HalC2.OrchestrationPropTest do
   def precondition(%{threads: threads}, {:call, _, :answer, [tid, rid, how]}) do
     case threads[tid] do
       %{status: :live, requests: %{^rid => request}} = thread ->
-        how != :full or request.kind == :live or request.status != "pending" or
+        how == :number or request.kind == :live or request.status != "pending" or
           (not held_queue?(thread) and
              case running(thread) do
                nil -> thread.queue == []
@@ -729,7 +733,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   # An answer by message goes to the agent as the user's message: into the running
   # turn, or as the thread's next one.
-  defp step(state, _result, {:call, _, :answer, [tid, rid, :full]}) do
+  defp step(state, _result, {:call, _, :answer, [tid, rid, how]}) when how != :number do
     case state.threads[tid].requests[rid] do
       %{status: "pending", kind: :message} ->
         if off_refusal(state.threads[tid], state.threads[tid].instance),
@@ -1042,6 +1046,10 @@ defmodule HalC2.OrchestrationPropTest do
 
   # A stop settles a run nothing drives as a stop settles any run.
   defp step(state, result, {:call, module, :stop_undriven, [tid]}),
+    do: step(state, result, {:call, module, :interrupt, [tid]})
+
+  # So does the runtime's deadline for a stop Codex took and never ended (#30695).
+  defp step(state, result, {:call, module, :stop_stalled, [tid]}),
     do: step(state, result, {:call, module, :interrupt, [tid]})
 
   defp step(state, _result, {:call, _, :restart, []}) do
@@ -1436,7 +1444,12 @@ defmodule HalC2.OrchestrationPropTest do
        do: refusal(state, tid, fun) || :ok
 
   defp expected_reply(state, fun, [tid])
-       when fun in [:interrupt_by_agent, :interrupt_behind_write, :interrupt_behind_thread_write],
+       when fun in [
+              :interrupt_by_agent,
+              :interrupt_behind_write,
+              :interrupt_behind_thread_write,
+              :stop_stalled
+            ],
        do: refusal(state, tid, :interrupt) || :ok
 
   defp expected_reply(state, :interrupt_past_try, [tid, _how]),
@@ -2470,7 +2483,8 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
-  # Answers in text (`:full`), or a number where text belongs (`:number`).
+  # Answers in text (`:full`), in text linking to context (`:with_context`), or a number
+  # where text belongs (`:number`). An answer by message keeps its context.
   def answer(tid, rid, how) do
     request = request_of(current(tid), rid)
     # A question asked to be answered by message is "0"; one Codex waited on keeps its
@@ -2479,18 +2493,40 @@ defmodule HalC2.OrchestrationPropTest do
     by_message? = request["responseCapability"]["type"] == "message"
     ending = active_runs(tid)
 
+    context = %{
+      "version" => 1,
+      "records" => [%{"contextId" => "a1", "kind" => "preview-annotation", "comment" => "Big"}]
+    }
+
     result =
-      Orchestration.dispatch(%{
-        "type" => "runtime-request.respond",
-        "threadId" => tid,
-        "requestId" => request["id"],
-        "answers" => %{question => if(how == :number, do: 5432, else: "Red")}
-      })
+      Orchestration.dispatch(
+        %{
+          "type" => "runtime-request.respond",
+          "threadId" => tid,
+          "requestId" => request["id"],
+          "answers" => %{
+            question =>
+              case how do
+                :number -> 5432
+                :full -> "Red"
+                :with_context -> "Red [it](hal-c2-context://v1/preview-annotation/a1)"
+              end
+          }
+        }
+        |> then(&if(how == :with_context, do: Map.put(&1, "context", context), else: &1))
+      )
 
     # Only an answer by message steers the running turn, and so ends it.
     steers? =
-      match?({:ok, _}, result) and how == :full and by_message? and
+      match?({:ok, _}, result) and how != :number and by_message? and
         request["status"] == "pending"
+
+    message = StreamState.get(current(tid), "message")["async-answer:" <> request["id"]]
+
+    result =
+      if steers? and how == :with_context and message["context"] != context,
+        do: {:error, {:context_lost, message}},
+        else: result
 
     reply(result, if(steers?, do: ending, else: []))
   end
@@ -3499,6 +3535,36 @@ defmodule HalC2.OrchestrationPropTest do
     if run["status"] == "interrupted" and checkpoint == nil,
       do: {{:error, "the stopped run kept no checkpoint"}, projection},
       else: {outcome, projection}
+  end
+
+  # The user stops the running turn and Codex takes the stop but never ends the turn
+  # (the fake ends none while `ignore-interrupt` exists): the runtime settles it as
+  # interrupted at its deadline. Each question the turn waited on closes with it, its
+  # card too, so no client offers an answer to it (upstream #30695).
+  def stop_stalled(tid) do
+    ending = active_runs(tid)
+    File.touch!(Process.get(:ignore_interrupt))
+    Application.put_env(:hal_c2, :codex_interrupt_deadline_ms, 50)
+
+    {outcome, projection} =
+      reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid}), ending)
+
+    File.rm!(Process.get(:ignore_interrupt))
+    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
+    state = current(tid)
+
+    cancelled =
+      for r <- StreamState.list(state, "runtime-request"), r["status"] == "cancelled", do: r["id"]
+
+    open =
+      for item <- StreamState.list(state, "turn-item"),
+          item["requestId"] in cancelled,
+          item["status"] in ~w(pending running waiting),
+          do: item
+
+    if open == [],
+      do: {outcome, projection},
+      else: {{:error, "cards of cancelled questions still open: #{inspect(open)}"}, projection}
   end
 
   defp kill_stream(tid) do

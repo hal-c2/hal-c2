@@ -281,6 +281,51 @@ defmodule HalC2.GitActionsTest do
     assert %{"kind" => "action_failed", "phase" => "push"} = List.last(events)
   end
 
+  # Upstream #24473: a git outside the MC switched the branch while the commit message was
+  # being written, and the action committed and pushed there.
+  test "an action whose checkout moved while its message was written stops there", %{
+    repo: repo,
+    origin: origin,
+    tmp_dir: dir
+  } do
+    Application.put_env(
+      :hal_c2,
+      :text_claude_command,
+      Path.expand("../support/fake_text_cli.py", __DIR__)
+    )
+
+    [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+    for fifo <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    System.put_env("FAKE_TEXT_STARTED", started)
+    System.put_env("FAKE_TEXT_HOLD", hold)
+
+    on_exit(fn ->
+      System.delete_env("FAKE_TEXT_STARTED")
+      System.delete_env("FAKE_TEXT_HOLD")
+    end)
+
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    main = git!(repo, ~w(rev-parse main))
+    action = Task.async(fn -> run(%{"cwd" => repo, "action" => "commit_push"}) end)
+
+    "started" = HalC2.Test.Fifo.read!(started)
+    git!(repo, ~w(checkout -q main))
+    File.write!(hold, "go\n", [:raw])
+
+    assert {{:error, message}, _} = Task.await(action)
+    assert message =~ "moved from feature/tax to main"
+    assert git!(repo, ~w(rev-parse main)) == main
+    assert git!(repo, ~w(rev-parse feature/tax)) == git!(repo, ~w(rev-parse main))
+    assert git!(origin, ~w(rev-parse main)) == main
+
+    assert {_, 128} =
+             System.cmd("git", ~w(rev-parse --verify feature/tax),
+               cd: origin,
+               stderr_to_stdout: true
+             )
+  end
+
   test "a commit while another git holds the index says so", %{repo: repo} do
     File.write!(Path.join(repo, "b.txt"), "b\n")
     File.write!(Path.join(repo, ".git/index.lock"), "")

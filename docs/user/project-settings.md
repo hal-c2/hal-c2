@@ -60,6 +60,13 @@ working at once, so give every sender the new URL. If the URL changed since the
 editor showed it, the rotation is refused and the editor shows the URL the task
 has now.
 
+A webhook task's prompt can fill in values from the request, such as
+`{{body.text}}`. Each value reaches the agent marked as request data, and
+skills, files and commands mentioned in it do nothing: write the ones the task
+should use in the prompt itself. The marking does not stop the agent from
+following what the request says, so give a task that anyone can call only the
+access it needs.
+
 You can edit, pause, resume, run immediately, or delete a task from the list.
 Leaving an edited form asks before discarding unsaved changes. Each task is
 stored once on its environment, so every surface that shows it edits the

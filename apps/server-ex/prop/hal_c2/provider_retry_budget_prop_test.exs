@@ -10,7 +10,9 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
   deadline and all, by the later ones; the reply starting closes it and the retry reads
   "Provider recovered"; a deadline for the open window fails the turn with the retry's
   own failure, which a retry of the turn would not mend, while any other deadline
-  changes nothing; and the turn's one retry entry says how its retrying ended.
+  changes nothing; and the turn's one retry entry says how its retrying ended. A turn
+  whose latest notice was a 429 Too Many Requests fails at its deadline as a usage limit
+  (upstream #33130); any other fails as the provider error it was.
 
   Turns run on the fake app-server in `test/support/fake_codex.py`, which leaves a
   turn saying "wait" open and ends it as interrupted when it is stopped.
@@ -98,14 +100,16 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
 
   # running: whether a turn is open; window: whether its retry window is open; entry:
   # the latest turn's retry entry as {status, title}, nil before it retried; run: how
-  # the latest run ended, nil while it runs; spent: whether its retry budget ended it.
-  def initial_state, do: %{running: false, window: false, entry: nil, run: nil, spent: false}
+  # the latest run ended, nil while it runs; spent: whether its retry budget ended it;
+  # limited: whether the latest retry notice was a 429.
+  def initial_state,
+    do: %{running: false, window: false, entry: nil, run: nil, spent: false, limited: false}
 
   def command(%{running: false}), do: {:call, __MODULE__, :turn, []}
 
   def command(_state) do
     frequency([
-      {4, {:call, __MODULE__, :retry, []}},
+      {4, {:call, __MODULE__, :retry, [oneof([503, 429])]}},
       {2, {:call, __MODULE__, :reply, []}},
       {2, {:call, __MODULE__, :deadline, []}},
       {1, {:call, __MODULE__, :stale_deadline, []}},
@@ -120,14 +124,16 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
   def next_state(_state, _result, {:call, _, :turn, []}),
     do: initial_state() |> Map.put(:running, true)
 
-  def next_state(state, _result, {:call, _, :retry, []}),
-    do: %{state | window: true, entry: {"running", "Provider retry"}}
+  def next_state(state, _result, {:call, _, :retry, [status]}),
+    do: %{state | window: true, entry: {"running", "Provider retry"}, limited: status == 429}
 
   def next_state(%{window: true} = state, _result, {:call, _, :reply, []}),
     do: %{state | window: false, entry: {"completed", "Provider recovered"}}
 
-  def next_state(%{window: true} = state, _result, {:call, _, :deadline, []}),
-    do: %{ended(state, "failed", {"failed", "Provider error"}) | spent: true}
+  def next_state(%{window: true} = state, _result, {:call, _, :deadline, []}) do
+    title = if state.limited, do: "Usage limit reached", else: "Provider error"
+    %{ended(state, "failed", {"failed", title}) | spent: true}
+  end
 
   def next_state(state, _result, {:call, _, :end_turn, [:completed]}),
     do: ended(state, "completed", {"completed", "Provider recovered"})
@@ -149,20 +155,27 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
   def postcondition(_state, {:call, _, :turn, []}, seen), do: seen == :ok
 
   # The first notice opens a window; a later one keeps the open window's deadline.
-  def postcondition(state, {:call, _, :retry, []} = call, {before, now, seen}) do
+  def postcondition(state, {:call, _, :retry, [_]} = call, {before, now, seen}) do
     kept = if state.window, do: before == now, else: before == nil and now != nil
     kept and seen == expected(next_state(state, nil, call))
   end
 
   def postcondition(state, call, seen), do: seen == expected(next_state(state, nil, call))
 
-  # A spent budget fails the turn with the retry's own failure, never retryable.
+  # A spent budget fails the turn with the retry's own failure, never retryable: a
+  # usage limit after a 429, the dropped stream's transport error after any other.
   defp expected(state),
     do: %{
       entry: state.entry,
       run: state.run,
       window: state.window,
-      retryable: if(state.spent, do: false, else: :any)
+      retryable: if(state.spent, do: false, else: :any),
+      class:
+        cond do
+          not state.spent -> :any
+          state.limited -> "usage_limit"
+          true -> "transport_error"
+        end
     }
 
   # --- commands ------------------------------------------------------------------
@@ -185,8 +198,8 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
     )
   end
 
-  # Codex says the stream dropped and it will try again.
-  def retry do
+  # Codex says the stream dropped, answered `status`, and it will try again.
+  def retry(status) do
     before = token()
 
     notify("error", %{
@@ -195,8 +208,8 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
       "willRetry" => true,
       "error" => %{
         "message" => "Reconnecting... 1/5",
-        "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 503}},
-        "additionalDetails" => "stream disconnected before completion"
+        "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => status}},
+        "additionalDetails" => "stream disconnected before completion: #{status}"
       }
     })
 
@@ -291,6 +304,11 @@ defmodule HalC2.ProviderRetryBudgetPropTest do
       retryable:
         case entries do
           [%{"failure" => %{"retryable" => false}}] -> false
+          _ -> :any
+        end,
+      class:
+        case entries do
+          [%{"failure" => %{"retryable" => false, "class" => class}}] -> class
           _ -> :any
         end
     }

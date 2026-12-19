@@ -1831,7 +1831,7 @@ Feature: Codex
 
   # Upstream #33130: after its last reconnect Codex could send one more retry notice and then
   # nothing, so the turn and any task waiting on it ran forever.
-  @backlog @priority-high
+  @priority-high
   Scenario: A Codex turn that goes silent after a retry notice fails
     Given Codex said it is reconnecting after "429 Too Many Requests"
     When nothing more comes from Codex for ten minutes

@@ -6,6 +6,7 @@ import {
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { OrchestrationMessageContext } from "./composerContext.ts";
 
 export const ProviderApprovalPolicy = Schema.Literals([
   "untrusted",
@@ -80,5 +81,7 @@ export const UserInputAttachmentAnswerPayload = Schema.Struct({
   questionTextById: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   answers: ProviderUserInputAnswers,
   attachmentsByQuestionId: UserInputAttachments,
+  // The context the answers' links point at, kept so history shows the typed text.
+  context: Schema.optional(OrchestrationMessageContext),
 });
 export type UserInputAttachmentAnswerPayload = typeof UserInputAttachmentAnswerPayload.Type;

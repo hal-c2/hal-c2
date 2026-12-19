@@ -11,9 +11,15 @@ defmodule HalC2.GitActions do
 
   `start/2` runs an action in its own process and sends each event to the
   subscriber as `{:hal_c2_git_action, action_id, event}`.
+
+  An action has its checkout to itself while it runs (`HalC2.Vcs.CheckoutLock`): a
+  branch switch or another action there waits for it, and it for them. It stays on the
+  branch it started on: one that moved anyway (a git outside the MC) stops it before it
+  commits, pushes or opens a pull request there.
   """
 
   alias HalC2.{Git, GitHub, PullRequests, TextGeneration, Vcs}
+  alias HalC2.Vcs.CheckoutLock
   alias HalC2.SourceControl.{ChangeRequests, Forgejo}
   alias HalC2.TextGeneration.Style
 
@@ -45,7 +51,7 @@ defmodule HalC2.GitActions do
     Process.put(:git_action_thread, input["threadId"])
 
     try do
-      result = run_action(input, emit)
+      result = CheckoutLock.run(cwd, "git.runStackedAction", fn -> run_action(input, emit) end)
       link_created(input["threadId"], result["pr"])
       emit.(%{"kind" => "action_finished", "result" => result})
       {:ok, result}
@@ -187,6 +193,7 @@ defmodule HalC2.GitActions do
     push_step =
       if push? do
         phase!(emit, "push", "Pushing...")
+        on_branch!(cwd, branch)
 
         if remote_name,
           do: publish(cwd, branch, remote_name),
@@ -198,6 +205,7 @@ defmodule HalC2.GitActions do
     pr_step =
       if pr? do
         phase!(emit, "pr", "Preparing PR...")
+        on_branch!(cwd, branch)
         pull_request(cwd, branch, push_step["status"] == "pushed", republish != nil)
       else
         %{"status" => "skipped_not_requested"}
@@ -215,6 +223,20 @@ defmodule HalC2.GitActions do
   end
 
   # --- steps ----------------------------------------------------------------------
+
+  # The checkout is still on the branch the action works on (nil: a detached HEAD).
+  defp on_branch!(cwd, branch) do
+    case Git.current_branch(cwd) do
+      ^branch ->
+        :ok
+
+      now ->
+        fail!(
+          "The checkout moved from #{branch || "a detached HEAD"} to " <>
+            "#{now || "a detached HEAD"} while the action ran, so it stopped there."
+        )
+    end
+  end
 
   defp feature_branch(cwd, branch, input) do
     suggestion =
@@ -245,6 +267,7 @@ defmodule HalC2.GitActions do
 
       %{"subject" => subject, "body" => body} ->
         phase!(emit, "commit", "Committing...")
+        on_branch!(cwd, branch)
         args = ["commit", "-m", subject] ++ if(body == "", do: [], else: ["-m", body])
 
         case traced_commit(cwd, args, emit) do
