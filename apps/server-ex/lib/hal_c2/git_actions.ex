@@ -253,7 +253,16 @@ defmodule HalC2.GitActions do
     name =
       unique_branch(existing, suggestion["branch"] || feature_branch_name(suggestion["subject"]))
 
-    git!(cwd, ["checkout", "-b", name])
+    # `checkout -b` ends a merge in progress; pointing HEAD at a new branch at the
+    # same commit keeps MERGE_HEAD and the staged merge. Outside a merge `checkout -b`
+    # also works on an unborn branch.
+    if merging?(cwd) do
+      git!(cwd, ["branch", "--no-track", name])
+      git!(cwd, ["symbolic-ref", "-m", "feature branch #{name}", "HEAD", "refs/heads/#{name}"])
+    else
+      git!(cwd, ["checkout", "-b", name])
+    end
+
     {%{"status" => "created", "name" => name}, name, suggestion}
   end
 
@@ -422,14 +431,16 @@ defmodule HalC2.GitActions do
       [_ | _] = paths ->
         if merging?(cwd) do
           # The reset would end the merge, so a merge is committed whole: refused
-          # before the index changes when a file is left out.
+          # before the index changes when a file is left out. The picked paths still
+          # bound what is staged, so a file another writer changes after the check
+          # stays out.
           if left_out?(cwd, paths),
             do:
               fail!(
                 "A merge must be committed whole: include every changed file to finish the merge."
               )
 
-          git!(cwd, ["add", "-A"])
+          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
         else
           # A reset that fails (another git holds the index lock) stops the commit:
           # carrying on could commit files the user left out.
@@ -486,11 +497,15 @@ defmodule HalC2.GitActions do
   # committing part of one loses nothing).
   defp merging?(cwd), do: match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify MERGE_HEAD)))
 
-  # Whether any file changed anywhere in the repository (untracked included) is not
-  # among `paths`, which are relative to `cwd`.
+  # Whether any file changed anywhere in the repository (untracked included, and a
+  # submodule whatever `diff.ignoreSubmodules` says) is not among `paths`, which are
+  # relative to `cwd`.
   defp left_out?(cwd, paths) do
     excludes = Enum.map(paths, &":(exclude,literal)#{&1}")
-    args = ~w(status --porcelain -z --untracked-files=all --no-renames -- :\(top\)) ++ excludes
+
+    args =
+      ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\)) ++
+        excludes
 
     case Git.ok(cwd, args) do
       {:ok, out} -> out != ""
