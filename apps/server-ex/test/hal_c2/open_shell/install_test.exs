@@ -790,7 +790,9 @@ defmodule HalC2.OpenShell.InstallTest do
       File.rm!(old_unit)
       File.rm!(Path.join(ctx.bin, "active"))
       reapers = Service.reaper_paths(:systemd, state["instance"])
-      assert reapers != [] and Enum.all?(reapers, &File.exists?/1)
+      # The service and its timer: both are on disk, so the guard is not vacuous.
+      assert length(reapers) == 2
+      assert Enum.all?(reapers, &File.exists?/1)
       assert {:error, "[home-moved] " <> message} = install(ctx, "0.1.7")
       assert message =~ Service.reap_name(:timer, state["instance"])
 
@@ -842,7 +844,7 @@ defmodule HalC2.OpenShell.InstallTest do
       assert status["version"] == "0.1.6"
 
       for {name, result} <- results,
-          do: assert({name, {:error, "[busy]" <> _}} = {name, result})
+          do: assert({:error, "[busy]" <> _} = result, "#{name} was not busy: #{inspect(result)}")
 
       assert %{"version" => "0.1.7"} = OpenShell.state()
       assert File.read!(OpenShell.db_path()) == "the 0.1.6 database"
@@ -880,7 +882,7 @@ defmodule HalC2.OpenShell.InstallTest do
       assert_received {:contended, results}
 
       for {name, result} <- Keyword.delete(results, :status),
-          do: assert({name, {:error, "[busy]" <> _}} = {name, result})
+          do: assert({:error, "[busy]" <> _} = result, "#{name} was not busy: #{inspect(result)}")
 
       assert File.read!(Path.join(OpenShell.pki_dir(), "ca.crt")) == old_ca
     end
