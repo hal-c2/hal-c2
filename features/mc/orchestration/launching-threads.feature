@@ -301,10 +301,12 @@ Feature: Launching a thread with its first message
       | werkstatt    | werkstatt/baseline |
       | foo/bar      | foo                |
   # Upstream #30802: running hal-c2 thread start or list from inside a git worktree failed to find the parent project.
-  @backlog @mc
-  Scenario Outline: Command-line thread start and list resolve the project from inside its git worktrees
+  # The MC's command line has no `thread list`, so this is `thread start`'s project lookup, which
+  # `thread send` and `thread wait` share.
+  @mc
+  Scenario Outline: Command-line thread start resolves the project from inside its git worktrees
     Given <setup>
-    When the operator runs "hal-c2 thread start" or "hal-c2 thread list" from inside a git worktree of "shop"
+    When the operator runs "hal-c2 thread start" from inside a git worktree of "shop"
     Then <outcome>
 
     Examples:
@@ -313,10 +315,10 @@ Feature: Launching a thread with its first message
       | both "shop" and one of its worktrees are separately registered as projects         | the command reports the matching projects and asks the user to pick one |
   # Upstream #34529: CLI thread commands treated a stale server-runtime.json from a dead server as
   # live and failed with a connection error instead of reporting no server is running.
-  @backlog @mc
+  @mc
   Scenario: Thread CLI commands ignore a stale runtime file whose server process is gone
     Given the runtime state file names a process that is no longer running
-    When the operator runs "hal-c2 thread list"
+    When the operator starts a thread from the command line
     Then the command skips the dead server and reports that no server is running
 
   # Upstream #34696: "thread --wait" returned an interim reply in the gap after an awaited
@@ -330,7 +332,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #34812: threads launched in a project's main folder without an explicit branch left
   # their recorded branch empty instead of recording the folder's current git branch.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A thread launched in the project folder records its current git branch
     Given the project "demo" is checked out on branch "feature/payments"
     When a thread is launched in the project folder without specifying a branch
