@@ -2878,6 +2878,77 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       end)
     end
 
+    # Regression (PR #2919 review): the page a flow's agent opens from a project file,
+    # made or brought back from the trash, is the flow's write, not the file's; a page a
+    # person's caller opens, or the file's own sync, stays nobody's flow's.
+    test "a page a flow's agent opens from a project file is the flow's write", %{
+      tmp_dir: dir
+    } do
+      work = Path.join(dir, "work")
+      File.mkdir_p!(work)
+      File.write!(Path.join(work, "a.md"), "# A\n\nalpha\n")
+      File.write!(Path.join(work, "b.md"), "# B\n\nbeta\n")
+      start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Shell)
+      start_supervised!(HalC2.Space.Files)
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "open-file-project",
+          "title" => "Open file",
+          "workspaceRoot" => work
+        })
+
+      :ok = Streams.flush_shell("open-file-project")
+      :sys.get_state(HalC2.Shell)
+
+      {:ok, %{"id" => flow_a}} = Flows.create("Opening Flow")
+
+      {observer, _to, _wo} =
+        recording_flow("Observer", "trigger.page", %{"ignoreFlowWrites" => false})
+
+      thread_id = "open-file-thread-#{System.unique_integer([:positive])}"
+
+      seed_active_turn(thread_id, "run-open-file-flow",
+        project_id: "open-file-project",
+        run_extra: %{"ordinal" => 1, "status" => "running"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      open = fn path ->
+        HalC2.Mcp.Tools.Pages.run(
+          "hal_c2_page_open_file",
+          %{"projectId" => "open-file-project", "relativePath" => path},
+          %{thread_id: thread_id, row: %{"activeRunId" => "run-open-file-flow"}}
+        )
+      end
+
+      assert {:ok, _} = open.("a.md")
+      [_] = wait_runs(observer, 1)
+
+      assert %{"kind" => "created", "originFlowId" => ^flow_a, "fromFlow" => true} =
+               state_value(observer, "last")
+
+      space = Space.project_space_id("open-file-project")
+      {:ok, state} = Space.state(space)
+      [page] = StreamState.list(state, "page")
+      {:ok, _} = Space.trash_page(space, page["id"])
+      [_, _] = wait_runs(observer, 2)
+
+      assert {:ok, _} = open.("a.md")
+      [_, _, _] = wait_runs(observer, 3)
+
+      assert %{"kind" => "updated", "originFlowId" => ^flow_a, "fromFlow" => true} =
+               state_value(observer, "last")
+
+      assert {:ok, %{"created" => true}} = Space.open_file("open-file-project", "b.md")
+      [_, _, _, _] = wait_runs(observer, 4)
+      last = state_value(observer, "last")
+      assert last["kind"] == "created"
+      refute last["fromFlow"]
+    end
+
     test "native Claude and Codex subagent MCP page writes inherit spawning flow run origin while parent runs another turn" do
       {:ok, space} = Space.create("Subagent MCP Space")
       {:ok, page} = Space.create_page(space["id"], "Subagent MCP Doc")
