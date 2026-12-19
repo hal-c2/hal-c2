@@ -282,10 +282,12 @@ defmodule HalC2.Claude.Session do
   defp await_end(%{spawner: true} = state, _deadline), do: {true, state.exit}
   defp await_end(%{exit: status}, _deadline) when is_integer(status), do: {false, status}
 
-  # A program the MC keeps reported its status before the end of its output.
+  # A program the MC keeps reported its status before the end of its output. Only one
+  # that said nothing can be one the spawner could not exec.
   defp await_end(%{sub: %Subprocess{durable: %{}}} = state, deadline) do
     case Subprocess.exited(state.sub, 0) do
       {:ok, status} -> {false, status}
+      _ when state.heard -> {false, nil}
       _ -> await_spawner(state, deadline)
     end
   end
@@ -295,7 +297,7 @@ defmodule HalC2.Claude.Session do
 
     receive do
       {:subprocess_stderr, _reader, lines} ->
-        await_end(%{state | spawner: spawner?(lines)}, deadline)
+        await_end(%{state | spawner: not state.heard and spawner?(lines)}, deadline)
 
       {^ref, {:ok, status}} = exited ->
         _ = Subprocess.exit_status(state.sub, exited)

@@ -8,7 +8,8 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   stderr and the exit status come from three processes, so the spawner's line and the
   exit can reach the session before or after the end of the output or a failed write.
 
-  The program is one that runs (it may talk, never names the spawner, and exits 0,
+  The program is one that runs (it may talk, never names the spawner though a line
+  like the spawner's may follow its talk, and exits 0,
   another status, or 127 as `env` does when it cannot exec what it was to run) or
   one the spawner could not exec (it never talks, its stderr may carry the spawner's
   line, and it exits 125). A script whose interpreter is missing is the latter: the
@@ -152,7 +153,11 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   defp write_outcome(_state), do: :ok
 
   defp allowed?(%{kind: :unrunnable}, :stdout), do: false
-  defp allowed?(%{kind: :runs}, :spawner_line), do: false
+  # A program that runs never names the spawner, but once the session has heard it
+  # talk a line like the spawner's can still reach it, and must not hide how it exited.
+  defp allowed?(%{kind: :runs} = state, :spawner_line),
+    do: talked?(state) and not seen?(state, :spawner_line)
+
   defp allowed?(state, :spawner_line), do: not seen?(state, :spawner_line)
   defp allowed?(state, :eof), do: not seen?(state, :eof)
   defp allowed?(state, :exited), do: not state.exited
@@ -160,6 +165,12 @@ defmodule HalC2.ClaudeSessionStartPropTest do
   defp allowed?(_state, _name), do: true
 
   defp seen?(state, name), do: Enum.any?(state.events, &match?({^name, _}, &1))
+
+  # Whether the program talked before its output ended or a write failed.
+  defp talked?(state) do
+    {before, _} = Enum.split_while(state.events, &(&1 not in [{:eof, nil}, {:write, :epipe}]))
+    {:stdout, nil} in before
+  end
 
   @impl true
   def precondition(state, {:call, _, :write, [outcome]}), do: outcome in outcomes(state)

@@ -117,6 +117,20 @@ defmodule HalC2.Claude.SessionStartTest do
     assert ended(session) == :normal
   end
 
+  # Only a program that said nothing can be one the spawner could not exec: a line
+  # like the spawner's that reaches a session whose program talked does not hide how
+  # it exited.
+  test "a spawner-like line after a program talked keeps its failing exit status" do
+    %{session: session, exile: exile, exit_ref: exit_ref} = start_session()
+    send(session, {:subprocess_lines, exile, [@output]})
+    send(session, {:subprocess_eof, exile})
+    send(session, {:subprocess_stderr, exile, [@spawner_line]})
+    send(session, {exit_ref, {:ok, 1}})
+    send(session, :go)
+
+    assert ended(session) == {:shutdown, {:exited, 1, ""}}
+  end
+
   defp ended(session) do
     assert_receive {:DOWN, _, :process, ^session, reason}, 5_000
     reason
