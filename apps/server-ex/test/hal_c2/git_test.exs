@@ -849,8 +849,12 @@ defmodule HalC2.GitTest do
     File.mkdir_p!(watched)
     git = Path.join(dir, "git")
 
+    # `:git_command` is the whole VM's: a git the MC runs in the background meanwhile
+    # (a pull request sweep, a storage cleanup) runs this too. Only this run's call does
+    # the work, so no other one leaves its own `sleep` in `child` to outlive this run.
     File.write!(git, """
     #!/bin/sh
+    [ "$HAL_C2_BOUND_RUN" = #{sh(dir)} ] || exit 1
     sleep 60 &
     echo $! > #{sh(dir <> "/child")}
     head -c 2097152 /dev/zero > #{sh(watched <> "/big")}
@@ -874,7 +878,8 @@ defmodule HalC2.GitTest do
           timeout: 60_000,
           watch: watched,
           max_write_bytes: 1_048_576,
-          stop_children: {__MODULE__, dir}
+          stop_children: {__MODULE__, dir},
+          env: [{"HAL_C2_BOUND_RUN", dir}]
         )
       end)
 
