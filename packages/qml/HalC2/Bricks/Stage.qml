@@ -516,6 +516,7 @@ Rectangle {
                     // From the keyboard it is a Tab stop: the arrows move it, Enter evens the panes.
                     Accessible.name: qsTr("Resize the panes")
                     Accessible.role: Accessible.Splitter
+                    Accessible.onPressAction: stage.columnShare = 0.5
                     activeFocusOnTab: true
                     Keys.onLeftPressed: stage.columnShare = Math.max(0.15, stage.columnShare - 0.05)
                     Keys.onRightPressed: stage.columnShare = Math.min(0.85, stage.columnShare + 0.05)
@@ -552,6 +553,7 @@ Rectangle {
                     // From the keyboard it is a Tab stop: the arrows move it, Enter evens the panes.
                     Accessible.name: qsTr("Resize the panes")
                     Accessible.role: Accessible.Splitter
+                    Accessible.onPressAction: stage.rowShare = 0.5
                     activeFocusOnTab: true
                     Keys.onUpPressed: stage.rowShare = Math.max(0.15, stage.rowShare - 0.05)
                     Keys.onDownPressed: stage.rowShare = Math.min(0.85, stage.rowShare + 0.05)
