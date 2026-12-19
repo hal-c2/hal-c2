@@ -3004,7 +3004,9 @@ defmodule HalC2.Orchestration do
   waiting as `preparing` until it is ready.
 
   `plugin:` marks the thread as one a plugin started (`HalC2.Plugins.Host`); clients
-  cannot set it.
+  cannot set it. `start: :background` answers once the thread and its first run are
+  recorded, the run `starting`, and leaves its provider to start the turn after, as a
+  delegated task does so its caller is not held by a slow or stuck provider start.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3117,7 +3119,7 @@ defmodule HalC2.Orchestration do
     release_unused_worktree_claims(in_worktree, transacted)
 
     with {:ok, created, first} <- transacted,
-         do: launch_message(thread_id, strategy, command, titling, created, first)
+         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
   end
 
   # Releases uploads claimed and long text folded for a worktree launch whenever the
@@ -3213,7 +3215,7 @@ defmodule HalC2.Orchestration do
     })
   end
 
-  defp launch_message(thread_id, strategy, command, titling, created, first) do
+  defp launch_message(thread_id, strategy, command, titling, created, first, opts) do
     result = %{"threadId" => thread_id, "resumed" => created == :resumed}
 
     if titling,
@@ -3236,14 +3238,24 @@ defmodule HalC2.Orchestration do
         # Recorded with the thread rather than dispatched, so its command is answered
         # from a receipt like one `dispatch_once/1` ran.
         {:in_place, command, {:ok, _} = decided} ->
-          outcome = dispatched(thread_id, command, decided)
+          send_first = fn ->
+            outcome = dispatched(thread_id, command, decided)
 
-          with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
-            key = "command-receipt:" <> id
-            put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            with {:ok, %{} = sent} <- outcome, id when is_binary(id) <- command["commandId"] do
+              key = "command-receipt:" <> id
+              put_receipt(key, %{"ok" => sent, "threadId" => thread_id}, "launch:" <> key)
+            end
+
+            outcome
           end
 
-          outcome
+          # The turn's start is a recorded effect that runs whoever waits on it.
+          if opts[:start] == :background do
+            {:ok, _} = Task.start(fn -> start_in_background(thread_id, decided, send_first) end)
+            {:ok, %{"sequence" => sequence(thread_id)}}
+          else
+            send_first.()
+          end
 
         {project, command, {:ok, {:prepared, run_id}}} ->
           :ok = HalC2.WorktreeSetup.start(thread_id, run_id, project, strategy, command["text"])
@@ -3257,6 +3269,28 @@ defmodule HalC2.Orchestration do
       end
 
     with {:ok, _} <- launched, do: {:ok, result}
+  end
+
+  # A first message started after its launch answered has no caller to exit to: a
+  # handoff that exits instead (the effects worker stopping before it answered the
+  # turn's start) fails a run its provider never got, so a delegated task ends failed
+  # and wakes its parent rather than read "starting" with nothing left to start it.
+  defp start_in_background(thread_id, decided, send_first) do
+    send_first.()
+  catch
+    kind, reason ->
+      with {:ok, %{ids: %{run: run_id}}} <- decided,
+           %{"status" => "starting"} <-
+             StreamState.get(HalC2.Streams.state(thread_id), "run")[run_id] do
+        HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "failed", %{
+          "class" => "unknown",
+          "code" => "turn_start_lost",
+          "message" =>
+            "The turn could not start: its start was lost before the provider got it " <>
+              "(#{kind |> Exception.format_banner(reason) |> String.slice(0, 500)}).",
+          "retryable" => true
+        })
+      end
   end
 
   defp workspace_fields(%{"type" => "existing_worktree"} = strategy),
