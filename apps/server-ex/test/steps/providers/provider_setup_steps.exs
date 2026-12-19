@@ -1324,7 +1324,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "its update command does not finish within five minutes", context do
     World.put_app_env(:provider_update_timeout, 200)
     pid = Path.join(context.mc.home, "npm/update.pid")
-    context |> npm_update(~s(echo $$ > #{pid}\nexec sleep 600)) |> Map.put(:update_pid, pid)
+    context |> npm_update(~s(echo $$ > #{sh(pid)}\nexec sleep 600)) |> Map.put(:update_pid, pid)
   end
 
   step "the update fails as timed out", context do
@@ -1449,7 +1449,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "its update command succeeds but the provider's version cannot be read afterwards",
        context do
     codex = Path.join(context.mc.home, "npm/lib/node_modules/@openai/codex/bin/codex.js")
-    npm_update(context, ~s(printf '#!/bin/sh\\nexit 1\\n' > #{codex}))
+    npm_update(context, ~s(printf '#!/bin/sh\\nexit 1\\n' > #{sh(codex)}))
   end
 
   step "the user is told the update finished but the version could not be verified", context do
@@ -1475,7 +1475,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     npm_update(
       context,
-      ~s(read line < #{hold}\necho "$@" >> #{npm}/npm.log\necho 9.9.9 > #{npm}/lib/node_modules/@openai/codex/bin/version)
+      ~s(read line < #{sh(hold)}\necho "$@" >> #{sh(npm)}/npm.log\necho 9.9.9 > #{sh(npm)}/lib/node_modules/@openai/codex/bin/version)
     )
 
     test = self()

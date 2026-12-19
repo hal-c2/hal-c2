@@ -4690,7 +4690,7 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "Codex exits with code 1 when its app-server starts", context do
     if context[:printed_version] do
-      dying_codex(context, ~s(echo "codex-cli #{context.printed_version}"; exit 0))
+      dying_codex(context, "echo #{sh("codex-cli " <> context.printed_version)}; exit 0")
     else
       context
     end
@@ -4700,7 +4700,7 @@ Red"} <- StreamState.get(state, "message")[message],
        %{args: [answer]} = context do
     case answer do
       "prints \"" <> rest ->
-        dying_codex(context, ~s(echo "#{String.trim_trailing(rest, "\"")}"; exit 0))
+        dying_codex(context, "echo #{sh(String.trim_trailing(rest, "\""))}; exit 0")
 
       "exits with code 1" ->
         dying_codex(context, "exit 1")

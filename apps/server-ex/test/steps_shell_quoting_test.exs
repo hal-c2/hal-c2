@@ -3,7 +3,8 @@ defmodule HalC2.StepsShellQuotingTest do
 
   # A step that writes a `#!` script pastes test-derived text (a temp path holds the
   # scenario's name, `'` included) into shell, so each `#{...}` in such a heredoc, in a
-  # single-line `"#!/...\n..."` string, or in a string `<>`-joined to one goes
+  # single-line `"#!/...\n..."` string, in a string `<>`-joined to one, or in a body
+  # handed to a helper that adds the shebang (`@script_helpers`) goes
   # through `HalC2.Test.Shell.sh/1`. `inspect/1` is for the embedded Python's strings.
   # The rest interpolate shell code that quotes what it holds itself (`line` is
   # provider_setup_steps' `echo` text, with its own `sh`-quoted `$(cat ...)`) or a
@@ -26,7 +27,8 @@ defmodule HalC2.StepsShellQuotingTest do
     offenders =
       for file <- Path.wildcard(Path.join(__DIR__, "steps/**/*.exs")),
           {line, number} <-
-            script_lines(File.read!(file)) ++ string_script_lines(File.read!(file)),
+            script_lines(File.read!(file)) ++
+              string_script_lines(File.read!(file)) ++ helper_body_lines(File.read!(file)),
           [expr] <- Regex.scan(~r/#\{((?:[^{}]|\{[^{}]*\})*)\}/, line, capture: :all_but_first),
           not Enum.any?(@allowed, &String.starts_with?(expr <> "}", &1)),
           do: "#{Path.relative_to(file, __DIR__)}:#{number}: \#{#{expr}}"
@@ -48,6 +50,35 @@ defmodule HalC2.StepsShellQuotingTest do
         joined? = String.ends_with?(String.trim_trailing(line), "<>")
 
         {if(script?, do: [{line, number} | found], else: found), script? and joined?}
+      end)
+
+    Enum.reverse(found)
+  end
+
+  # Helpers that put the shebang on a body their callers pass in, so the body holds no
+  # `#!/` for the scanners above to find.
+  @script_helpers ["npm_update(", "npm_on_path(", "dying_codex("]
+
+  # The numbered lines of every call to a `@script_helpers` helper (not its `defp`), and
+  # of the lines after one left open on `(` up to its closing `)`.
+  defp helper_body_lines(source) do
+    {found, _} =
+      source
+      |> String.split("\n")
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], false}, fn {line, number}, {found, open} ->
+        trimmed = String.trim(line)
+
+        call? =
+          not String.starts_with?(trimmed, "defp ") and
+            Enum.any?(@script_helpers, &String.contains?(line, &1))
+
+        cond do
+          open and trimmed == ")" -> {found, false}
+          open -> {[{line, number} | found], true}
+          call? -> {[{line, number} | found], String.ends_with?(trimmed, "(")}
+          true -> {found, false}
+        end
       end)
 
     Enum.reverse(found)
