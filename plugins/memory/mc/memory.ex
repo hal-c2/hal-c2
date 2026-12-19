@@ -712,11 +712,15 @@ defmodule HalC2Plugins.Memory do
       case File.rename(path, aside) do
         result when result == :ok or result == {:error, :enoent} ->
           # The unreadable file's proposals and observations may still be on a page, or
-          # read again from the kept file: a new graph's ids never repeat them.
-          graph = Graph.new()
+          # read again from the kept file: a new graph's ids never repeat them. What it
+          # forgot is not known, so a flow's change read before is refused (`unforgotten/3`).
+          graph = Map.put(Graph.new(), "afresh", true)
 
-          {:reply, {:ok, %{"keptAs" => Path.basename(aside)}},
-           changed(%{state | held: nil}, graph)}
+          durable(
+            changed(%{state | held: nil}, graph),
+            {:ok, %{"keptAs" => Path.basename(aside)}},
+            "Memory started afresh until the MC stops, but not durably."
+          )
 
         {:error, reason} ->
           {:reply, {:error, "#{@file_name} could not be moved aside: #{reason}"}, state}
@@ -794,6 +798,7 @@ defmodule HalC2Plugins.Memory do
   # them (`inspect_thread/2`).
   @runs_kept 20
   @forgotten "That memory was forgotten after this change was proposed, so it is not saved."
+  @set_aside "Memory was started afresh after this change was proposed, so it is not saved."
 
   defp put_run(thread, %{"runId" => run_id} = event, earlier) when is_binary(run_id) do
     run = %{"runId" => run_id, "provider" => event["provider"], "model" => event["model"]}
@@ -803,16 +808,20 @@ defmodule HalC2Plugins.Memory do
   defp put_run(thread, _event, _earlier), do: Map.put(thread, "runs", [])
 
   # Whether a change read with `mark` may still go to scope `key`: not once it was
-  # forgotten after the mark. Marks count only within one memory: in memory started
-  # afresh since (or never written before a restart), any forgetting of the scope is
-  # taken to be after the mark. What memory set aside forgot, memory started afresh
-  # does not know.
+  # forgotten after the mark. Marks count only within one memory. Memory started afresh
+  # (`"afresh"`) does not know what the memory it set aside forgot, so it refuses every
+  # change read from another. A memory never written before a restart has a new `gen`
+  # too, with nothing forgotten: any forgetting of the scope is after the mark.
   defp unforgotten(graph, key, %{"gen" => gen, "next" => next}) do
     at = graph["forgotten"][key]
 
-    if at == nil or (gen == graph["gen"] and is_integer(next) and next > at),
-      do: :ok,
-      else: {:error, @forgotten}
+    cond do
+      gen == graph["gen"] and (at == nil or (is_integer(next) and next > at)) -> :ok
+      gen == graph["gen"] -> {:error, @forgotten}
+      graph["afresh"] == true -> {:error, @set_aside}
+      at == nil -> :ok
+      true -> {:error, @forgotten}
+    end
   end
 
   defp unforgotten(_graph, _key, _mark), do: :ok

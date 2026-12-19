@@ -8,7 +8,8 @@ defmodule HalC2Plugins.Memory.Graph do
         "pending" => [proposal],
         "gen" => string,
         "next" => integer,
-        "forgotten" => %{key => integer}
+        "forgotten" => %{key => integer},
+        "afresh" => true
       }
 
   Ids are `"<o|p><gen>-<next>"`: `gen` is drawn afresh for every new graph, so an id a
@@ -16,6 +17,8 @@ defmodule HalC2Plugins.Memory.Graph do
   names something in this one, whatever the clock did in between. `forgotten` holds,
   for each scope forgotten (`forgotten/2`), the `next` it was forgotten at: a change
   read from memory before then, a flow's waiting proposal say, is not saved to it.
+  `afresh` marks a graph Start afresh made: it cannot know what the one set aside
+  forgot, so nothing read from another graph is saved to it.
 
   A scope's key is `"user"` or a project's (`HalC2Plugins.Memory.Guard.project_key/2`).
   An entity is `%{"name", "type", "observations" => [observation]}`, an observation

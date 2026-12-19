@@ -1294,6 +1294,35 @@ defmodule HalC2.MemoryServerTest do
       File.rmdir!(file <> ".tmp")
     end
 
+    # Regression (review of #3023): Start afresh dropped what the memory set aside forgot,
+    # so a flow's candidate read before could make a forgotten scope again.
+    test "memory.save refuses a candidate read before memory was started afresh, and saves one read after",
+         %{memory_file: file} do
+      start_supervised!({Memory, %{}})
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+      waiting = extract_user_candidate()
+      {:ok, _} = Memory.call("forget", %{"key" => "user"}, %{})
+      stop_supervised!(Memory)
+      File.write!(file, "not memory")
+      start_supervised!({Memory, %{}})
+      {:ok, _} = Memory.call("startAfresh", %{}, %{})
+
+      assert {:error,
+              "Memory was started afresh after this change was proposed, so it is not saved."} =
+               Save.run(%{"candidate" => waiting}, %{}, %{})
+
+      # Over a restart too, as the file keeps that it was started afresh.
+      stop_supervised!(Memory)
+      start_supervised!({Memory, %{}})
+      assert {:error, _} = Save.run(%{"candidate" => waiting}, %{}, %{})
+      assert {:ok, %{"entities" => []}} = Read.run(%{}, %{"scope" => "user"}, %{})
+
+      :ok = new_conversation("t1", %{"runId" => "r1"})
+
+      assert {:ok, %{"result" => %{"created" => ["auth"]}}} =
+               Save.run(%{"candidate" => extract_user_candidate()}, %{}, %{})
+    end
+
     test "memory.search and memory.read take a wired Thread's project from the thread, not the configured one" do
       start_supervised!({Memory, %{}})
       # The configured project resolves; the wired thread names no project and has none.

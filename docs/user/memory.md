@@ -45,6 +45,8 @@ HAL-C2 to watch finished turns and suggest memories automatically:
 
 **Forget all** on the Memory page also covers proposals this flow is still
 waiting on: approving one afterwards saves nothing to the forgotten scope.
+**Start afresh** does the same for every proposal waiting from before it, as
+the new memory cannot know what the unreadable one forgot.
 
 Because it is an ordinary flow, you can edit it on the canvas (for example,
 switch its scope to `user`, insert an LLM summarization step, or build other

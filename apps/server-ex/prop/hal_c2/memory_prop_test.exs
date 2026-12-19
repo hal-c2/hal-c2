@@ -27,7 +27,8 @@ defmodule HalC2.MemoryPropTest do
   does nothing. A flow reads only a run of the conversation the plugin follows now,
   from a thread it may trust, and saves what it read as a flow's, unless the scope was
   forgotten since: as the page's proposals for it are dropped, the flow's is refused,
-  over restarts too.
+  over restarts too. Memory started afresh does not know what the memory it set aside
+  forgot, so it refuses every candidate read before.
 
   Turn events reach the plugin from a feed process of the test's, as the MC's feed
   calls the plugin's `observe/2`, with the thread's earlier turns judged as the
@@ -108,7 +109,8 @@ defmodule HalC2.MemoryPropTest do
   # threads tainted before the plugin heard them start; runs: the runs of each thread's
   # conversation the plugin follows, newest first; started: every {thread, run} that
   # started, and seq the next run's number; candidates: what flows read, in order, as
-  # {scope, entity, content, live?}, live? false once its scope was forgotten since.
+  # {scope, entity, content, live?}, live? false once its scope was forgotten since or
+  # memory was started afresh.
   def initial_state,
     do: %{
       runs: %{},
@@ -369,13 +371,14 @@ defmodule HalC2.MemoryPropTest do
   defp step(s, :stale, [_action, _index]), do: {s, :error}
   defp step(%{held: true} = s, :read_again, []), do: {s, :error}
   defp step(s, :read_again, []), do: {s, :ok}
-  # Memory started afresh knows nothing of what the memory set aside forgot.
+  # Memory started afresh knows nothing of what the memory set aside forgot, so no
+  # candidate read before is saved to it.
   defp step(%{held: true} = s, :start_afresh, []),
     do:
       {%{
          s
          | held: false,
-           candidates: Enum.map(s.candidates, &put_elem(&1, 3, true))
+           candidates: Enum.map(s.candidates, &put_elem(&1, 3, false))
        }, :ok}
 
   defp step(s, :start_afresh, []), do: {s, :ok}

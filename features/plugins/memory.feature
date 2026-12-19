@@ -405,6 +405,19 @@ Feature: Memory
       And the agent in "Auth" does not find "auth-service" in memory
 
     @mc
+    Scenario: Starting afresh refuses the turn-to-memory proposal waiting from before
+      Given the memory plugin's turn-to-memory flow is on
+      And a Codex thread "Auth" in "api"
+      When the turn in "Auth" finishes with "Remember: auth-service (service): Issues JWTs"
+      Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs"
+      When the memory plugin's file holds something that is not memory
+      And the memory plugin restarts
+      And the user starts afresh on the Memory page
+      And the user approves the turn-to-memory flow's proposal
+      Then the turn-to-memory flow run fails with "Memory was started afresh after this change was proposed, so it is not saved."
+      And the agent in "Auth" does not find "auth-service" in memory
+
+    @mc
     Scenario: A turn-to-memory flow that saves without asking marks what it saves as saved by a flow
       Given the memory plugin's turn-to-memory flow is on, set to apply its proposal without asking
       And a Codex thread "Auth" in "api"

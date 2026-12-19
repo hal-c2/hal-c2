@@ -65,7 +65,8 @@ a user enables it. It wires `trigger.turn` → `memory.extract` → core `propos
   `Graph.check/2` and persists them with original thread/provider/model
   provenance, `tier: "human-approved"` only when a person approved the proposal
   feeding it (`ctx.approved?`), `"flow"` otherwise. A candidate read before its
-  scope was forgotten (the graph's `"forgotten"` marks) is refused, and a change
+  scope was forgotten (the graph's `"forgotten"` marks), or read from memory a
+  Start afresh set aside (the graph's `"afresh"`), is refused, and a change
   memory could not write to disk fails the node.
 - `memory.search` / `memory.read` (read): search or outline shared memory from
   any flow.
