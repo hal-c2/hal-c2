@@ -8,6 +8,8 @@ defmodule HalC2.Application do
     # Before anything logs or serves a request: no log line or trace keeps a credential
     # from an address (`HalC2.Redact`), and requests are traced while tracing is on.
     :ok = observe()
+    # Owned by the application, so a crashed proxy's connections can still be closed.
+    :ok = HalC2.AgentSandbox.Proxy.connections_table()
 
     children =
       if Application.fetch_env!(:hal_c2, :start_mc) do

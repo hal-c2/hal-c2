@@ -87,14 +87,29 @@ defmodule HalC2.AgentSandbox.Proxy do
   Immediately closes every egress listener owned by `thread_id` and deletes its folder.
   Used when a review sandbox closes (deadline, token budget, or report) so any running
   process loses outbound access at once: when it returns, the listeners and every
-  connection through them are gone. With no proxy running there is nothing to close: a
-  thread's connections end with the proxy that tracked them.
+  connection through them are gone. It waits for the proxy however busy it is. When the
+  proxy is down, or goes down before it answers, the thread's connections are killed
+  here: the table that tracks them outlives the proxy (`connections_table/0`).
   """
   @spec close_thread(String.t()) :: :ok
   def close_thread(thread_id) when is_binary(thread_id) do
-    GenServer.call(__MODULE__, {:close_thread, thread_id})
+    GenServer.call(__MODULE__, {:close_thread, thread_id}, :infinity)
   catch
-    :exit, _ -> :ok
+    :exit, _ -> kill_thread_workers(thread_id)
+  end
+
+  @doc """
+  Makes the table of the connections the proxy tracks, owned by the caller:
+  `HalC2.Application.start/2`, so they can still be found and killed after the proxy
+  goes down. The sessions' table stays the proxy's, read back from the durable programs
+  each time it starts.
+  """
+  @spec connections_table() :: :ok
+  def connections_table do
+    if :ets.whereis(@workers) == :undefined,
+      do: :ets.new(@workers, [:named_table, :public, :bag, read_concurrency: true])
+
+    :ok
   end
 
   @doc """
@@ -222,8 +237,11 @@ defmodule HalC2.AgentSandbox.Proxy do
     if :ets.whereis(@sessions) == :undefined,
       do: :ets.new(@sessions, [:named_table, :public, :set, read_concurrency: true])
 
-    if :ets.whereis(@workers) == :undefined,
-      do: :ets.new(@workers, [:named_table, :public, :bag, read_concurrency: true])
+    :ok = connections_table()
+
+    # The connections of a proxy before this one end with it; they are gone before this
+    # one answers anything, so a close sent to it holds for them too.
+    :ok = kill_entries({:_, :_, :_})
 
     # The sessions that outlived the MC (or this proxy) keep the sandbox they started in.
     for {thread_id, key} <- HalC2.Subprocess.Durable.sandboxes(),
@@ -434,7 +452,7 @@ defmodule HalC2.AgentSandbox.Proxy do
              {:ok, socket, endpoint} <- bind(dir) do
           # A thread's listener refuses on its behalf (`through/4`), and tracks
           # its tunnel workers under `key` so `close_listener/2` kills active tunnels.
-          policy = %{hosts: hosts, thread: thread_id, key: key}
+          policy = %{hosts: hosts, thread: thread_id, key: key, proxy: self()}
           acceptor = HalC2.Pump.spawn_link(__MODULE__, {:accept, socket, policy})
           :ok = :gen_tcp.controlling_process(socket, acceptor)
 
@@ -566,7 +584,7 @@ defmodule HalC2.AgentSandbox.Proxy do
     # knows of could not be closed with its thread's listener.
     if is_map(policy) and Map.has_key?(policy, :key) do
       Process.put(:proxy_listener_key, policy.key)
-      Process.monitor(__MODULE__)
+      Process.monitor(Map.get(policy, :proxy, __MODULE__))
     end
 
     {:receive, %{client: true}, 5_000, state}
@@ -651,7 +669,18 @@ defmodule HalC2.AgentSandbox.Proxy do
         hosts -> {hosts, nil}
       end
 
+    proxy_up =
+      case policy do
+        %{proxy: proxy} -> Process.alive?(proxy)
+        _ -> true
+      end
+
     case target(head) do
+      # Registered before it got its client, so a connection whose proxy is still up
+      # here is one a close after the proxy's end finds (`close_thread/1`).
+      {:ok, _host, _port} when not proxy_up ->
+        close([client])
+
       {:ok, host, port} ->
         if allowed?(hosts, host, port) do
           {:call,
@@ -690,15 +719,19 @@ defmodule HalC2.AgentSandbox.Proxy do
     {:done, :ok}
   end
 
-  defp register_worker(%{key: key}, pid) when is_binary(key) and is_pid(pid) do
-    if :ets.whereis(@workers) != :undefined, do: :ets.insert(@workers, {key, pid})
+  defp register_worker(%{key: key} = policy, pid) when is_binary(key) and is_pid(pid) do
+    if :ets.whereis(@workers) != :undefined,
+      do: :ets.insert(@workers, {key, pid, Map.get(policy, :thread)})
+
     :ok
   end
 
   defp register_worker(_policy, _pid), do: :ok
 
   defp unregister_worker(%{key: key}, pid) when is_binary(key) and is_pid(pid) do
-    if :ets.whereis(@workers) != :undefined, do: :ets.delete_object(@workers, {key, pid})
+    if :ets.whereis(@workers) != :undefined,
+      do: :ets.match_delete(@workers, {key, pid, :_})
+
     :ok
   end
 
@@ -707,22 +740,31 @@ defmodule HalC2.AgentSandbox.Proxy do
   defp unregister_self do
     case Process.get(:proxy_listener_key) do
       key when is_binary(key) ->
-        if :ets.whereis(@workers) != :undefined, do: :ets.delete_object(@workers, {key, self()})
+        if :ets.whereis(@workers) != :undefined,
+          do: :ets.match_delete(@workers, {key, self(), :_})
 
       _ ->
         :ok
     end
   end
 
-  defp kill_workers(key) do
+  # Each entry goes once its process is gone, so a close cut short leaves the rest found.
+  defp kill_workers(key), do: kill_entries({key, :_, :_})
+  defp kill_thread_workers(thread_id), do: kill_entries({:_, :_, thread_id})
+
+  defp kill_entries(pattern) do
     if :ets.whereis(@workers) != :undefined do
-      for {^key, pid} <- :ets.take(@workers, key), do: kill_and_wait(pid)
+      for {_key, pid, _thread} = entry <- :ets.match_object(@workers, pattern) do
+        kill_and_wait(pid)
+        :ets.delete_object(@workers, entry)
+      end
     end
 
     :ok
   end
 
-  # `:kill` cannot be trapped, so the DOWN comes at once; the bound only satisfies HC001.
+  # `:kill` cannot be trapped, so the DOWN comes at once. The bound only satisfies HC001;
+  # a connection not seen gone by then is an error, never a close that returns.
   defp kill_and_wait(pid) do
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
@@ -730,7 +772,7 @@ defmodule HalC2.AgentSandbox.Proxy do
     receive do
       {:DOWN, ^ref, :process, _, _} -> :ok
     after
-      5_000 -> :ok
+      5_000 -> exit({:connection_still_open, pid})
     end
   end
 

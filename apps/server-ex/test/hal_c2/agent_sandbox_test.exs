@@ -160,6 +160,27 @@ defmodule HalC2.AgentSandboxTest do
       assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
     end
 
+    # A close the proxy never answers, because it was busy and then went down, still
+    # returns only once the thread's connections are gone.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "are gone when close_thread returns, even past a proxy that went down",
+         %{upstream: upstream, port: port} do
+      {client, server} = tunnel("t-down", upstream, port)
+
+      [{_key, worker, "t-down"}] =
+        :ets.match_object(:hal_c2_agent_sandbox_proxy_workers, {:_, :_, "t-down"})
+
+      proxy = Process.whereis(Proxy)
+      :ok = :sys.suspend(proxy)
+      closing = Task.async(fn -> Proxy.close_thread("t-down") end)
+      Process.exit(proxy, :kill)
+
+      assert Task.await(closing) == :ok
+      refute Process.alive?(worker)
+      assert :gen_tcp.recv(server, 0, 5_000) == {:error, :closed}
+      assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
+    end
+
     @tag skip: :os.type() != {:unix, :linux}
     test "end with the proxy that tracks them", %{upstream: upstream, port: port} do
       {client, server} = tunnel("t-crash", upstream, port)

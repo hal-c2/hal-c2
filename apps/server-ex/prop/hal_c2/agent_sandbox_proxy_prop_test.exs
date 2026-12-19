@@ -23,7 +23,9 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     they were, and its own listener lets connections through again;
   - a connection held open through a thread's listener relays until that listener
     closes or the proxy restarts, and is closed by then: by the time a close returns, or
-    once the proxy that tracked it is gone. An acceptor failing leaves it open;
+    once the proxy that tracked it is gone. A close of its thread that the proxy never
+    answers, because it went down first, still returns only once it is gone. An
+    acceptor failing leaves it open;
   - a connection is let through to a host only when its listener's allowlist names it
     on that port (`"*.b.test"` covers `x.b.test`, not `b.test`; `"a.test"` covers port
     443, not SSH's 22, which `"a.test:22"` names), and is refused with a 403
@@ -146,6 +148,10 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
           _ ->
             []
+        end ++
+        case for({_id, {_allowlist, thread}} <- state.tunnels, uniq: true, do: thread) do
+          [] -> []
+          threads -> [{1, {:call, __MODULE__, :close_crashing, [runtimes, oneof(threads)]}}]
         end
     )
   end
@@ -179,6 +185,11 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   def precondition(state, {:call, _, :restart, [runtimes]}),
     do: Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes))
 
+  def precondition(state, {:call, _, :close_crashing, [runtimes, thread]}),
+    do:
+      Enum.sort(runtimes) == Enum.sort(Map.keys(state.runtimes)) and
+        Enum.any?(state.tunnels, &match?({_id, {_allowlist, ^thread}}, &1))
+
   def precondition(state, {:call, _, :end_program, [thread]}),
     do: Map.has_key?(state.programs, thread)
 
@@ -194,7 +205,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
 
     tunnels =
       case call do
-        {:call, _, :restart, _} -> %{}
+        {:call, _, call, _} when call in [:restart, :close_crashing] -> %{}
         {:call, _, :hold, [key]} -> Map.put(state.tunnels, result, key)
         _ -> state.tunnels
       end
@@ -227,7 +238,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
   defp next_model(state, _result, {:call, _, :end_durable, [dir]}),
     do: %{state | durables: Map.delete(state.durables, dir)}
 
-  defp next_model(state, _result, {:call, _, :restart, _}),
+  defp next_model(state, _result, {:call, _, call, _}) when call in [:restart, :close_crashing],
     do: %{state | sessions: state.programs, runtimes: %{}}
 
   defp next_model(state, _result, {:call, _, :turn, [thread, wanted]}),
@@ -297,6 +308,7 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     do: proxy_survived? == true
 
   defp step?(_state, {:call, _, :hold, _}, id), do: is_integer(id)
+  defp step?(_state, {:call, _, :close_crashing, _}, gone?), do: gone? == true
   defp step?(_state, {:call, _, :launch_durable, _}, dir), do: File.dir?(dir)
   defp step?(_state, {:call, _, :adopt, _}, pid), do: is_pid(pid)
 
@@ -449,6 +461,32 @@ defmodule HalC2.AgentSandboxProxyPropTest do
     for pid <- runtimes, do: Process.exit(pid, :kill)
     :ok = HalC2.Prop.restart_service(Proxy)
     released()
+  end
+
+  # A close of `thread` sent to a proxy that is busy and then goes down with the MC:
+  # whether the thread's connections were gone when the close returned, checked before
+  # a new proxy starts.
+  def close_crashing(runtimes, thread) do
+    for pid <- runtimes, do: Process.exit(pid, :kill)
+
+    workers =
+      for {_key, pid, ^thread} <- :ets.tab2list(:hal_c2_agent_sandbox_proxy_workers), do: pid
+
+    :ok = :sys.suspend(Proxy)
+    closing = Task.async(fn -> Proxy.close_thread(thread) end)
+
+    :ok =
+      HalC2.Prop.restart_service(Proxy, fn ->
+        :ok = Task.await(closing, :infinity)
+
+        Process.put(
+          {__MODULE__, :gone?},
+          workers != [] and not Enum.any?(workers, &Process.alive?/1)
+        )
+      end)
+
+    released()
+    Process.delete({__MODULE__, :gone?})
   end
 
   # The durable agent a runtime launches in its folder, going out through the first
