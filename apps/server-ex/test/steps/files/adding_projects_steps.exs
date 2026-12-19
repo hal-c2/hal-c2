@@ -12,7 +12,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
-  alias HalC2.Test.{CloneGate, Mc}
+  alias HalC2.Test.{CallTrace, CloneGate, Mc}
   alias HalC2.Test.Mc.{Host, World}
 
   @fake_cli Path.expand("../../support/fake_gh.py", __DIR__)
@@ -673,9 +673,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   # its answer.
   step "the client disconnects while the user removes the project", context do
     id = context.clone.id
-    mutate = {HalC2.Projects, :mutate_for_client, 1}
-    :erlang.trace_pattern(mutate, true, [])
-    :erlang.trace(:new_processes, true, [:call])
+    CallTrace.calls({HalC2.Projects, :mutate_for_client, 1}, [[:_]])
 
     client =
       Mc.rpc(
@@ -691,8 +689,6 @@ defmodule HalC2.Steps.Files.AddingProjects do
                      [%{"type" => "project.delete", "projectId" => ^id}]}},
                    5_000
 
-    :erlang.trace(:new_processes, false, [:call])
-    :erlang.trace_pattern(mutate, false, [])
     context |> World.put_client(client) |> World.disconnect()
   end
 
