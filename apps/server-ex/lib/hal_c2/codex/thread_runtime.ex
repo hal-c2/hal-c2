@@ -332,7 +332,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        # turn waits for it to end (`stop_leftover/1`). The next turn stops it first.
        leftover: nil,
        # A usage-limit failure whose reset Codex had not named when the turn
-       # stopped: `%{item: failure item id}` while its reset is still unknown.
+       # stopped: `%{ids: the turn's ids}` while its reset is still unknown.
        usage_failure: nil,
        # Codex's goal for the native thread (`HalC2.Codex.Goals.from_codex/1`), the
        # provider thread it is shown on, the follow-up turn a goal's run waits for
@@ -2346,38 +2346,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     # A turn that stopped on a limit before Codex named its reset learns it from
     # this report; a reset already named does not move.
-    case Map.get(state, :usage_failure) do
-      %{item: item_id} ->
-        snapshot = Map.get(state, :rate_limits) || snapshot
-        at = DateTime.utc_now()
-
-        case usage_limit_reset(snapshot, at) do
-          nil ->
-            state
-
-          reset ->
-            message = usage_limit_message(snapshot, at)
-
-            commit(state, fn stream ->
-              [
-                Orchestration.upsert(stream, "turn-item", item_id, fn item ->
-                  failure =
-                    Map.merge(item["failure"] || %{}, %{
-                      "message" => message,
-                      "resetAt" => reset
-                    })
-
-                  Map.put(item, "failure", failure)
-                end)
-              ]
-            end)
-
-            Map.put(state, :usage_failure, nil)
-        end
-
-      _ ->
-        state
-    end
+    learn_reset(state, Map.get(state, :rate_limits) || snapshot)
   end
 
   # A background command ended, between turns or during a later one. Its output
@@ -3404,22 +3373,17 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     # A usage-limit stop whose reset Codex had not named learns it from a later
-    # report (`notification("account/rateLimits/updated", ...)`).
+    # report (`learn_reset/2`), the failure being the one the run ends with: a turn
+    # stopped at its retry deadline ends with the retry's (`retry_ending/3`).
     state =
-      case failure do
-        %{"class" => "usage_limit", "resetAt" => nil} ->
+      case retry_ending(state, status, failure) do
+        {"failed", %{"class" => "usage_limit"} = ending} ->
           # A sharing limit has no reset of its own: an ordinary usage
           # window's reset reported later is not taken as its.
-          if Map.get(state, :sharing_limit) do
+          if ending["resetAt"] != nil or Map.get(state, :sharing_limit) do
             state
           else
-            item =
-              HalC2.Orchestration.TurnWriter.item_id(
-                state.turn.ids,
-                "terminal-failure:#{Map.get(state.turn.ids, :provider_turn, state.turn.ids.run)}"
-              )
-
-            Map.put(state, :usage_failure, %{item: item})
+            Map.put(state, :usage_failure, %{ids: state.turn.ids})
           end
 
         _ ->
@@ -3445,7 +3409,29 @@ defmodule HalC2.Codex.ThreadRuntime do
     })
     |> Map.put(:last_turn_status, status)
     |> Map.put(:last_run, run_id)
+    # Windows reported while the turn was ending already name the reset.
+    |> learn_reset(Map.get(state, :rate_limits))
   end
+
+  # A turn that stopped on a limit before Codex named its reset (`usage_failure`)
+  # takes it from `snapshot`, the first reading of Codex's windows that names one, as
+  # if the windows had been there when it stopped: its failure, and with it the
+  # thread's `usageLimitResetAt` and limit recovery (`HalC2.Orchestration.LimitRecovery`).
+  defp learn_reset(%{usage_failure: %{ids: ids}} = state, snapshot) do
+    at = DateTime.utc_now()
+
+    case usage_limit_reset(snapshot, at) do
+      nil ->
+        state
+
+      reset ->
+        fields = %{"message" => usage_limit_message(snapshot, at), "resetAt" => reset}
+        commit(state, &learned_reset(&1, ids, fields))
+        Map.put(state, :usage_failure, nil)
+    end
+  end
+
+  defp learn_reset(state, _snapshot), do: state
 
   # --- Codex goals ------------------------------------------------------------------
   #

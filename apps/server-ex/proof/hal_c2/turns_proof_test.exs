@@ -89,6 +89,7 @@ defmodule HalC2.TurnsProofTest do
       # interrupt, whose end finish/3 turns into the retry's failure.
       "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
       "HalC2.Orchestration.TurnWriter.retry_deadline/2" => "interrupted",
+      "HalC2.Orchestration.TurnWriter.retry_ending/3" => "finish",
       "HalC2.Codex.ThreadRuntime handle_call :interrupt" => ~w(interrupted no-turn stop-work),
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         ~w(release-idle keep-turn archive-idle archive-keep),
@@ -197,6 +198,10 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
+      "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
+        "arms a usage limit's recovery on the thread of a run that already finished failed; no run changes",
+      "HalC2.Orchestration.TurnWriter.learned_reset/3" =>
+        "fills in a finished run's usage-limit reset once the provider reports it; no run changes",
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",
       "HalC2.Orchestration.TurnWriter.start_failure/2" => "the message a failed start ends with",

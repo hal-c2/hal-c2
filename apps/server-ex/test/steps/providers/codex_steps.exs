@@ -3935,6 +3935,30 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # The thread's row, not only the turn (hal-c2#2964): its reset, and the limit
+  # recovery that arms for it.
+  step "the thread says when the limit resets and can resume on its own then", context do
+    shell =
+      World.await_value(context, @thread, fn state ->
+        shell = HalC2.Projection.Shell.thread_shell(state)
+        if shell["usageLimitResetAt"] != nil, do: shell
+      end)
+
+    {:ok, reset, _} = DateTime.from_iso8601(shell["usageLimitResetAt"])
+    assert DateTime.to_unix(reset) == context.reset_unix
+    assert shell["lastErrorClass"] == "usage_limit"
+
+    assert %{"limitRecovery" => %{"resetAt" => at}} =
+             HalC2.Orchestration.LimitRecovery.command(
+               shell,
+               true,
+               System.system_time(:millisecond)
+             )
+
+    assert at == shell["usageLimitResetAt"]
+    context
+  end
+
   step "a Codex turn stopped on a usage limit that resets at 14:00", context do
     reset =
       DateTime.utc_now()
