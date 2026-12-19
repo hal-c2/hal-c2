@@ -680,7 +680,10 @@ defmodule HalC2.Flows.Run do
   rescue
     error -> {:error, Exception.message(error)}
   catch
-    :exit, reason -> {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
+    :exit, reason ->
+      # A cancel that stopped the node's git ends the run here, not as a failed node.
+      HalC2.Git.exit_if_stopped()
+      {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
   end
 
   defp put_preview(fields, spec, outputs) do

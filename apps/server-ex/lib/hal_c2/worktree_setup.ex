@@ -562,7 +562,11 @@ defmodule HalC2.WorktreeSetup do
   rescue
     error -> Logger.warning("worktree cleanup for #{thread_id}: #{Exception.message(error)}")
   catch
-    :exit, reason -> Logger.warning("worktree cleanup for #{thread_id}: #{inspect(reason)}")
+    :exit, reason ->
+      # The server's end stopping a step's git ends the cleanup, as it would have
+      # outside git, rather than going on to the next step.
+      HalC2.Git.exit_if_stopped()
+      Logger.warning("worktree cleanup for #{thread_id}: #{inspect(reason)}")
   end
 
   defp remove_workspace(thread_id, setup) do

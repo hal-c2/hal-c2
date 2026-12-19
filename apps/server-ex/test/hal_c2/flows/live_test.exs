@@ -3,6 +3,7 @@ defmodule HalC2.Flows.LiveTest do
 
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
   alias HalC2.Flows.{Live, Rpc}
+  alias HalC2.Test.FlowNodes
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -12,7 +13,7 @@ defmodule HalC2.Flows.LiveTest do
 
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :flow_node_types, HalC2.Test.FlowNodes.modules())
+    Application.put_env(:hal_c2, :flow_node_types, FlowNodes.modules() ++ [FlowNodes.InGit])
     Application.put_env(:hal_c2, :flow_test_hold, self())
 
     on_exit(fn ->
@@ -100,6 +101,23 @@ defmodule HalC2.Flows.LiveTest do
       assert %{"status" => "failed", "error" => "The flow stopped during this run."} =
                run(flow_id, run_id)
     end
+  end
+
+  # Regression (#2940): `Run.safely/1` caught the stop a cancel sent the run's task in
+  # the middle of a node's git, failed the node with "The node stopped" and walked on, so
+  # the cancelled run ended failed.
+  test "a run cancelled while a node's git runs ends cancelled" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Git")
+    manual = node(flow_id, "trigger.manual", 0)
+    step = node(flow_id, "test.inGit", 300)
+    wire(flow_id, manual, "event", step, "value")
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => manual})
+    assert_receive {:in_git, ^run_id, _}, @wait
+
+    assert {:ok, _} = Flows.cancel_run(%{"flowId" => flow_id, "runId" => run_id})
+
+    assert %{"status" => "cancelled", "nodes" => %{^step => entry}} = run(flow_id, run_id)
+    refute entry["status"] == "failed"
   end
 
   # Regression (found by the flows property): a Live that crashed with a run whose

@@ -487,6 +487,53 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "running"} = review()
   end
 
+  # Regression (#2940): the sweep's catch-all took the stop its owner's end sent it in
+  # the middle of a checkout's `git worktree remove` for that checkout failing to go,
+  # and swept on to the next.
+  test "a sweep stopped during a checkout's git ends there", context do
+    start_review()
+    %{"root" => root} = GenServer.call(@server, :reviews)[@key]
+    store = Path.join(HalC2.Plugins.Host.data_dir(@id), "checkouts")
+
+    orphans =
+      for n <- [8, 9] do
+        orphan = Path.join([store, "api", "pr-#{n}", "00000000-0000-4000-8000-00000000000#{n}"])
+        git!(root, ["worktree", "add", "-q", "--detach", orphan, context.shas[1]])
+        orphan
+      end
+
+    # The first `worktree remove` says it started, then waits on `hold`.
+    [started, hold, once] = for name <- ~w(started hold once), do: Path.join(context.dir, name)
+    for pipe <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [pipe])
+    git = Path.join(context.dir, "git-holds")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *"worktree remove"*)
+      if mkdir #{sh(once)} 2>/dev/null; then echo > #{sh(started)}; cat #{sh(hold)} > /dev/null; fi;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :git_command)
+      # Lets go of a `cat` left holding; opening the fifo read-write never blocks.
+      System.cmd("sh", ["-c", "exec 3<>\"$0\"; echo go >&3", hold])
+    end)
+
+    sweeper = spawn(&HalC2Plugins.CodeReview.sweep_checkouts/0)
+    HalC2.Test.Fifo.read!(started)
+    ref = Process.monitor(sweeper)
+
+    Process.exit(sweeper, :shutdown)
+
+    assert_receive {:DOWN, ^ref, :process, _, :shutdown}, Wait.ms()
+    for orphan <- orphans, do: assert(File.dir?(orphan), orphan)
+  end
+
   @tag sandbox: [hang: true]
   test "a sweep closes the sandbox of a checkout no review owns whose clone is gone",
        context do
