@@ -1,6 +1,9 @@
 Code.require_file("../../../../plugins/cliproxyapi/mc/usage.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/proxy.ex", __DIR__)
 Code.require_file("../../../../plugins/cliproxyapi/mc/hubs.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/instances.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/requests.ex", __DIR__)
+Code.require_file("../../../../plugins/cliproxyapi/mc/oauth.ex", __DIR__)
 
 defmodule HalC2.CliProxyApiPropTest do
   @moduledoc """
@@ -29,14 +32,14 @@ defmodule HalC2.CliProxyApiPropTest do
   (`cliproxyapi_port_prop_test.exs`). The rest of what it decides is what the proxy's
   management API, the MC's settings and the host answer it, so a model of it would be
   a model of the fake proxy; `features/plugins/cliproxyapi.feature` drives it through
-  each of those answers instead, and `HalC2Plugins.CliProxyApi.Instances`, the part
-  that decides on its own, is plain functions those scenarios cover.
+  each of those answers instead. Pure properties below also cover takeover restoration,
+  device sign-in transitions, and the recent-request sanitization boundary.
   """
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
 
-  alias HalC2Plugins.CliProxyApi.{Hubs, Proxy, Usage}
+  alias HalC2Plugins.CliProxyApi.{Hubs, Instances, OAuth, Proxy, Requests, Usage}
 
   @today ~D[2026-11-19]
   @accounts ["a1", "a2", "k1", "unknown"]
@@ -146,7 +149,10 @@ defmodule HalC2.CliProxyApiPropTest do
          "cachedTokens" =>
            if(is_integer(tokens["cached_tokens"]), do: tokens["cached_tokens"], else: 0),
          "reasoningTokens" => 0,
-         "totalTokens" => if(is_integer(total) and total > 0, do: total, else: input + output)
+         "totalTokens" => if(is_integer(total) and total > 0, do: total, else: input + output),
+         "latencyMs" => 0,
+         "latencySamples" => 0,
+         "estimatedCostUsd" => 0
        }}
     end
   end
@@ -163,6 +169,140 @@ defmodule HalC2.CliProxyApiPropTest do
     Enum.reduce(kept, %{}, fn {key, totals}, sums ->
       Map.update(sums, key, totals, &Map.merge(&1, totals, fn _field, a, b -> a + b end))
     end)
+  end
+
+  # -- Takeover, OAuth and recent requests ------------------------------------------
+
+  property "takeover suspension always restores standalone instead of dismissing it",
+    numtests: HalC2.Prop.numtests(200) do
+    forall rounds <- resize(8, list({integer(1, 4), boolean()})) do
+      {_entry, ok} =
+        Enum.reduce(rounds, {nil, true}, fn {port, released}, {entry, ok} ->
+          base = "http://127.0.0.1:#{18_400 + port}"
+          desired = Instances.desired("claude", base, "client-key", "/plugin/claude")
+          decision = Instances.decide(entry, nil, desired, released)
+          dismissed = Instances.decide(%{"state" => "dismissed"}, nil, desired, released)
+
+          suspended = %{
+            "state" => "suspended",
+            "digest" => Instances.digest(desired)
+          }
+
+          {suspended, ok and match?({:put, ^desired}, decision) and dismissed == :keep}
+        end)
+
+      ok
+    end
+  end
+
+  property "device sign-in moves only through waiting, error and completion",
+    numtests: HalC2.Prop.numtests(200) do
+    forall events <-
+             resize(10, list(elements([:pending, :complete, :error, :cancel, :restart]))) do
+      {_session, ok} =
+        Enum.reduce(events, {nil, true}, fn event, {session, ok} ->
+          {next, step_ok} = sign_in_step(session, event)
+          {next, ok and step_ok}
+        end)
+
+      ok
+    end
+  end
+
+  defp sign_in_step(_session, :restart), do: {device_session(), true}
+  defp sign_in_step(nil, _event), do: {nil, true}
+
+  defp sign_in_step(%{"status" => "wait"} = session, :pending) do
+    assert_oauth(OAuth.update(session, %{"status" => "pending"}), session, :waiting)
+  end
+
+  defp sign_in_step(%{"status" => "wait"} = session, :complete) do
+    {next, ok} = assert_oauth(OAuth.update(session, %{"status" => "ok"}), nil, :complete)
+    {next, ok}
+  end
+
+  defp sign_in_step(%{"status" => "wait"} = session, :error) do
+    {:error, next} = OAuth.update(session, %{"status" => "error", "error" => "denied"})
+
+    {next,
+     next["status"] == "error" and next["error"] == "denied" and
+       next["flow"] == "device" and next["userCode"] == "ABCD-1234"}
+  end
+
+  defp sign_in_step(_session, :cancel), do: {nil, true}
+
+  # Terminal sessions are no longer polled by the plugin.
+  defp sign_in_step(session, _event), do: {session, true}
+
+  defp assert_oauth({expected, next}, next, expected),
+    do: {next, next == nil or next["flow"] == "device"}
+
+  defp device_session do
+    {:ok, session} =
+      OAuth.start("kimi", %{
+        "flow" => "device",
+        "user_code" => "ABCD-1234",
+        "expires_in" => 900,
+        "url" => "https://example.invalid/device",
+        "state" => "state-1"
+      })
+
+    session
+  end
+
+  property "recent requests stay bounded, consistent and free of diagnostics",
+    numtests: HalC2.Prop.numtests(200) do
+    forall batches <- resize(6, list(resize(4, list(observation_input())))) do
+      Enum.reduce(batches, [], fn batch, items ->
+        items = Requests.add(items, batch)
+        summary = Requests.summary(items)
+        encoded = JSON.encode!(%{"items" => items, "summary" => summary})
+
+        true = length(items) <= Requests.limit()
+        true = summary["requests"] == length(items)
+        true = summary["failed"] == Enum.count(items, & &1["failed"])
+
+        true =
+          if items == [],
+            do: summary["successRate"] == nil,
+            else:
+              is_number(summary["successRate"]) and summary["successRate"] >= 0 and
+                summary["successRate"] <= 100
+
+        true = summary["tokens"] >= 0 and summary["inputTokens"] >= 0
+        true = summary["avgLatencyMs"] >= 0 and summary["p95LatencyMs"] >= 0
+        true = not String.contains?(encoded, "sk-live-secret")
+        true = not String.contains?(encoded, "response_headers")
+        true = not String.contains?(encoded, ~s("api_key":))
+        true = not String.contains?(encoded, ~s("body":))
+        items
+      end)
+
+      true
+    end
+  end
+
+  defp observation_input do
+    frequency([
+      {8,
+       let {failed, input, output, latency} <-
+             {boolean(), integer(0, 500), integer(0, 500), integer(0, 2_000)} do
+         %{
+           "request_id" => "request",
+           "failed" => failed,
+           "latency_ms" => latency,
+           "api_key" => "sk-live-secret",
+           "response_headers" => %{"authorization" => "Bearer sk-live-secret"},
+           "fail" => %{
+             "code" => "upstream_error",
+             "message" => "Bearer sk-live-secret",
+             "body" => %{"api_key" => "sk-live-secret"}
+           },
+           "tokens" => %{"input_tokens" => input, "output_tokens" => output}
+         }
+       end},
+      {1, elements([nil, "bad", 7, %{}])}
+    ])
   end
 
   # -- Hubs ----------------------------------------------------------------------

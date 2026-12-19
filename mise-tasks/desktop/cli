@@ -7,7 +7,7 @@ root="$(cd ../.. && pwd)"
 # or if they ever disagree. A crate on ljos-ui without a rev reads as "no rev".
 # Comments go first (no value here holds a '#'); pins are one-line tables.
 rev="$(awk '{ sub(/#.*/, "") }
-/git[ \t]*=[ \t]*"https:\/\/github\.com\/hal-c2\/ljos-ui"/ {
+/git[ \t]*=[ \t]*"https:\/\/(www\.)?github\.com\/hal-c2\/ljos-ui"/ {
   if (match($0, /rev[ \t]*=[ \t]*"[^"]*"/)) {
     pin = substr($0, RSTART, RLENGTH); sub(/^[^"]*"/, "", pin); sub(/"$/, "", pin); print pin
   } else print "no rev"

@@ -61,6 +61,9 @@ defmodule HalC2.Muse do
     unset =
       for {key, _} <- System.get_env(), String.upcase(key) == "META_API_KEY", do: key
 
+    {prepend, append} = HalC2.Acp.route_launch_args(instance)
+    serve = prepend ++ serve ++ append
+
     argv =
       if unset == [],
         do: [binary | serve],

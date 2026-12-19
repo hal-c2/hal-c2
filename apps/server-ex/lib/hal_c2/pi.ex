@@ -40,13 +40,15 @@ defmodule HalC2.Pi do
   `{:ok, args} | {:error, message}`. Arguments that pick Pi's mode or session
   belong to HAL-C2; positional prompts and unknown short flags are refused.
   """
-  def resolve_launch_args(text) when text in [nil, ""], do: {:ok, []}
+  def resolve_launch_args(text) when text in [nil, "", []], do: {:ok, []}
 
   def resolve_launch_args(text) when is_binary(text) do
+    text |> OptionParser.split() |> resolve_launch_args()
+  end
+
+  def resolve_launch_args(args) when is_list(args) do
     args =
-      text
-      |> OptionParser.split()
-      |> Enum.flat_map(fn arg ->
+      Enum.flat_map(args, fn arg ->
         case String.split(arg, "=", parts: 2) do
           [option, value] when option in @with_value -> [option, value]
           _ -> [arg]
@@ -102,6 +104,17 @@ defmodule HalC2.Pi do
     end
   end
 
+  @doc false
+  def resolve_instance_launch_args(instance) when is_binary(instance) do
+    {prepend, append} = HalC2.Acp.route_launch_args(instance)
+
+    with {:ok, base} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")),
+         {:ok, extra_pre} <- resolve_launch_args(prepend),
+         {:ok, extra_post} <- resolve_launch_args(append) do
+      {:ok, extra_pre ++ base ++ extra_post}
+    end
+  end
+
   @doc """
   The command line and environment of a Pi RPC process for `instance`, or
   `{:error, message}` when its launch arguments are refused. Options:
@@ -113,7 +126,7 @@ defmodule HalC2.Pi do
   `--approve` and Pi's own remembered trust), and `:extra` (arguments after HAL-C2's own).
   """
   def launch(instance, opts \\ []) do
-    with {:ok, args} <- resolve_launch_args(HalC2.Acp.setting(instance, "launchArgs")),
+    with {:ok, args} <- resolve_instance_launch_args(instance),
          :ok <- if(opts[:trusted] == false, do: HalC2.Acp.pi_floor(instance), else: :ok) do
       bare = Keyword.get(opts, :bare, false)
       ephemeral = Keyword.get(opts, :ephemeral, false)

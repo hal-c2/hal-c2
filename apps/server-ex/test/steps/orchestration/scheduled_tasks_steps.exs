@@ -270,6 +270,121 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "task {string} was created bound to thread {string} while {string} used {string}",
+       %{args: [name, thread, thread, provider]} = context do
+    model = selection(provider)
+    context = World.named_thread(context, thread, "demo", %{"modelSelection" => model})
+
+    context
+    |> task(name, %{"threadId" => World.thread_id(context, thread), "modelSelection" => model})
+    |> Map.put(:thread, thread)
+  end
+
+  step "the user has since switched {string} to {string}",
+       %{args: [thread, provider]} = context do
+    model = selection(provider)
+
+    context =
+      World.command(context, %{
+        "type" => "provider.switch",
+        "threadId" => World.thread_id(context, thread),
+        "modelSelection" => model
+      })
+
+    assert {:ok, _} = context.reply, "provider.switch failed: #{inspect(context.reply)}"
+    assert World.thread(context, thread)["modelSelection"] == model
+    context
+  end
+
+  step "its prompt runs on {string} with the model {string} uses now",
+       %{args: [provider, thread]} = context do
+    [name] = Map.keys(context.tasks)
+    id = task_id(context, name)
+
+    message =
+      Enum.find(World.entities(context, thread, "message"), &(&1["scheduledTaskId"] == id))
+
+    assert message, "no scheduled message for task #{name} in #{thread}"
+    run_id = message["runId"]
+
+    World.await_state(context, thread, &(&1.entities["run"][run_id]["status"] == "completed"))
+
+    run = World.state(context, thread).entities["run"][run_id]
+    expected = selection(provider)
+    assert run["providerInstanceId"] == provider
+    assert run["modelSelection"] == expected
+    assert World.thread(context, thread)["modelSelection"] == expected
+    context
+  end
+
+  step "{string} is not switched back to {string}", %{args: [thread, provider]} = context do
+    current = World.thread(context, thread)
+    refute current["providerInstanceId"] == provider
+    refute get_in(current, ["modelSelection", "instanceId"]) == provider
+    context
+  end
+
+  step "a thread-bound scheduled task has no explicit model override and queues a delivery while the thread is busy",
+       context do
+    thread = "t1"
+    context = World.running_turn(context, thread)
+
+    context =
+      context
+      |> task("queued-follow", %{
+        "threadId" => World.thread_id(context, thread),
+        "modelSelection" => selection("codex")
+      })
+      |> run_due("queued-follow")
+
+    [queued] = queued_copies(context, thread, "queued-follow")
+    assert queued["status"] == "queued"
+    assert queued["providerInstanceId"] == "codex"
+    assert queued["selectionPicked"] == false
+
+    context
+    |> Map.put(:thread, thread)
+    |> Map.put(:queued_run, queued["id"])
+  end
+
+  step "the user switches the thread's model before the queued delivery starts", context do
+    thread = context.thread
+    model = selection("claudeAgent")
+
+    context =
+      World.command(context, %{
+        "type" => "provider.switch",
+        "threadId" => World.thread_id(context, thread),
+        "modelSelection" => model
+      })
+
+    assert {:ok, _} = context.reply, "provider.switch failed: #{inspect(context.reply)}"
+
+    queued = World.state(context, thread).entities["run"][context.queued_run]
+    assert queued["status"] == "queued"
+    assert queued["providerInstanceId"] == "claudeAgent"
+    assert queued["modelSelection"] == model
+
+    context
+    |> World.complete_codex_turn(thread)
+    |> Map.put(:expected_selection, model)
+  end
+
+  step "the scheduled delivery runs on the thread's current provider and model", context do
+    thread = context.thread
+    run_id = context.queued_run
+    expected = context.expected_selection
+
+    World.await_state(context, thread, &(&1.entities["run"][run_id]["status"] == "completed"))
+
+    run = World.state(context, thread).entities["run"][run_id]
+    assert run["providerInstanceId"] == expected["instanceId"]
+    assert run["modelSelection"] == expected
+    assert World.thread(context, thread)["providerInstanceId"] == expected["instanceId"]
+    assert World.thread(context, thread)["modelSelection"] == expected
+    context
+  end
+
   step "task {string} is not bound to a thread and uses a new worktree",
        %{args: [name]} = context do
     task(context, name, %{
@@ -989,6 +1104,9 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   defp iso(at), do: DateTime.to_iso8601(at)
 
   defp every(hours), do: %{"type" => "interval", "everyMs" => hours * @hour}
+
+  defp selection("codex"), do: %{"instanceId" => "codex", "model" => "gpt-5.4"}
+  defp selection("claudeAgent"), do: %{"instanceId" => "claudeAgent", "model" => "claude-haiku"}
 
   defp unquoted(text), do: String.trim(text, "\"")
 

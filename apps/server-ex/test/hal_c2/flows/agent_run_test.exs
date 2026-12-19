@@ -460,6 +460,99 @@ defmodule HalC2.Flows.AgentRunTest do
     ended(thread_id)
   end
 
+  test "guard_cancel stops a committed turn and kills the process if fun raises after a cancel",
+       %{tmp_dir: dir} do
+    agent(dir)
+    test = self()
+    thread_id = "guard-cancel-#{System.unique_integer([:positive])}"
+    message_id = "flow-prompt:r:guard"
+
+    worker =
+      spawn(fn ->
+        try do
+          AgentRun.guard_cancel(thread_id, message_id, fn ->
+            {:ok, _} =
+              HalC2.Orchestration.launch_thread(%{
+                "threadId" => thread_id,
+                "projectId" => "p",
+                "title" => "guard cancel",
+                "commandId" => "flow:r:guard",
+                "createdBy" => "user",
+                "initialMessage" => %{
+                  "messageId" => message_id,
+                  "text" => "wait",
+                  "attachments" => []
+                }
+              })
+
+            send(test, :committed)
+
+            receive do
+              :continue -> raise "boom after commit"
+            end
+          end)
+        catch
+          kind, reason -> send(test, {:caught, kind, reason})
+        end
+      end)
+
+    ref = Process.monitor(worker)
+    assert_receive :committed, @wait
+    :ok = Streams.watch(thread_id, test)
+    until(thread_id, &Enum.any?(&1, fn r -> r["userMessageId"] == message_id and going?(r) end))
+
+    # Deliver a cancel signal while guard_cancel is trapping exits, then let fun raise.
+    :erlang.trace(worker, true, [:receive])
+    Process.exit(worker, :shutdown)
+    assert_receive {:trace, ^worker, :receive, {:EXIT, ^test, :shutdown}}, @wait
+    :erlang.trace(worker, false, [:receive])
+    send(worker, :continue)
+
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, @wait
+    refute_receive {:caught, _, _}, 50
+    ended(thread_id)
+  end
+
+  test "guard_cancel kills the process even when stop_turn fails and preserves errors without cancel" do
+    # Without a cancel signal, raised errors propagate and trap_exit is restored.
+    assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+
+    assert_raise RuntimeError, "plain failure", fn ->
+      AgentRun.guard_cancel("no-such-thread", "m", fn -> raise "plain failure" end)
+    end
+
+    assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+
+    # With a cancel signal, even if stop_turn raises (invalid thread_id), :kill still fires.
+    test = self()
+
+    worker =
+      spawn(fn ->
+        try do
+          AgentRun.guard_cancel(:invalid_thread_id, "m", fn ->
+            send(test, :ready)
+
+            receive do
+              :continue -> {:ok, :committed}
+            end
+          end)
+        catch
+          kind, reason -> send(test, {:caught, kind, reason})
+        end
+      end)
+
+    ref = Process.monitor(worker)
+    assert_receive :ready, @wait
+    :erlang.trace(worker, true, [:receive])
+    Process.exit(worker, :shutdown)
+    assert_receive {:trace, ^worker, :receive, {:EXIT, ^test, :shutdown}}, @wait
+    :erlang.trace(worker, false, [:receive])
+    send(worker, :continue)
+
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}, @wait
+    refute_receive {:caught, _, _}, 50
+  end
+
   defp await_flow(stream_id, check) do
     case check.() do
       {:ok, value} ->

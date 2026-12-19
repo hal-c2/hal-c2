@@ -1,0 +1,1790 @@
+pragma ComponentBehavior: Bound
+pragma Scripts: JavaScript
+import Ljos.Ui
+import Ljos.Core
+import Ljos.Controls as C
+import Ljos.Layout
+import Ljos.Components
+import Ljos.Charts as Charts
+import HalC2.Shell
+
+// CLIProxyAPI's observability and management page, for one MC at a time.
+//
+// Shows proxy health and binary version, KPI summary tiles (accounts, requests,
+// tokens/cost, latency/in-flight), traffic charts via Ljos.Charts, local
+// provider takeover and routing strategy controls, multi-provider OAuth
+// sign-in (redirect callback and device-code flows), account verification and
+// cooldown management, recent request telemetry with failure filtering,
+// upstream API keys with provider groups and model badges, usage limit hubs,
+// and a filterable live log console.
+//
+// Follows the plugin's `status`, `accounts`, `usage`, `requests`, `keys`,
+// `hubs` and `logs` topics, seeded once by `status` and pushed as they change.
+Rectangle {
+    id: page
+
+    property unknown plugin
+    property string environment: ""
+    property unknown watches: []
+    property unknown status: null
+    property unknown accounts: []
+    property unknown signIn: null
+    property unknown usage: []
+    property string usageNote: ""
+    property unknown requestsSummary: null
+    property unknown requestsItems: []
+    property unknown keys: []
+    property unknown hubs: []
+    property unknown logs: []
+    property string refusal: ""
+    property bool requestsOnlyFailed: false
+
+    readonly property string phase: status?.state ?? ""
+    readonly property bool running: phase === "running" || phase === "connected"
+    readonly property bool wide: width >= 760
+    readonly property bool narrow: width < 560
+    readonly property string monoFont: Theme.fontMono.length > 0 ? Theme.fontMono : "monospace"
+
+    readonly property unknown routingStrategies: ["round-robin", "weighted-round-robin", "fill-first"]
+    readonly property unknown routingStrategyLabels: [qsTr("Round robin"), qsTr("Weighted round robin"), qsTr("Fill first")]
+    readonly property int routingStrategyIndex: routingIndexFor(status)
+
+    readonly property unknown oauthProviderList: {
+        const list = status?.oauthProviders;
+        if (Array.isArray(list) && list.length > 0)
+            return list;
+        return [
+            { id: "claude", label: qsTr("Claude") },
+            { id: "codex", label: qsTr("Codex") }
+        ];
+    }
+
+    property unknown keyProviderList: defaultKeyProviders()
+
+    readonly property string selectedKeyProviderId: {
+        const idx = keyProviderSelect.currentIndex;
+        const entry = keyProviderList[idx];
+        return entry ? entry.id : "claude";
+    }
+
+    // --- KPI aggregations (prefers live `requests.summary`, falls back to 7d `usage`) ---
+    readonly property int activeAccountsCount: {
+        let active = 0;
+        for (const a of accounts) {
+            if (!a.disabled && !a.unavailable && a.status !== "error")
+                active += 1;
+        }
+        return active;
+    }
+
+    readonly property bool hasLiveRequestMetrics: Boolean(requestsSummary && Number(requestsSummary.requests) > 0)
+
+    readonly property int kpiTotalRequests: {
+        if (hasLiveRequestMetrics)
+            return Number(requestsSummary.requests) || 0;
+        let total = 0;
+        for (const row of usage)
+            total += Number(row.requests) || 0;
+        return total;
+    }
+
+    readonly property int kpiFailedRequests: {
+        if (hasLiveRequestMetrics)
+            return Number(requestsSummary.failed) || 0;
+        let total = 0;
+        for (const row of usage)
+            total += Number(row.failed) || 0;
+        return total;
+    }
+
+    readonly property int kpiSuccessRate: {
+        if (hasLiveRequestMetrics && requestsSummary.successRate !== undefined && requestsSummary.successRate !== null)
+            return Math.round(Number(requestsSummary.successRate));
+        if (kpiTotalRequests <= 0)
+            return -1;
+        return Math.round(((kpiTotalRequests - kpiFailedRequests) / kpiTotalRequests) * 100);
+    }
+
+    readonly property real kpiTotalTokens: {
+        if (hasLiveRequestMetrics)
+            return Number(requestsSummary.tokens) || 0;
+        let total = 0;
+        for (const row of usage)
+            total += Number(row.totalTokens) || 0;
+        return total;
+    }
+
+    readonly property real kpiCachedTokens: {
+        if (hasLiveRequestMetrics)
+            return Number(requestsSummary.cachedTokens) || 0;
+        let total = 0;
+        for (const row of usage)
+            total += Number(row.cachedTokens) || 0;
+        return total;
+    }
+
+    readonly property real kpiEstimatedCostUsd: {
+        if (hasLiveRequestMetrics)
+            return Number(requestsSummary?.estimatedCostUsd) || 0;
+        let total = 0;
+        for (const row of usage)
+            total += Number(row.estimatedCostUsd) || 0;
+        return total;
+    }
+
+    readonly property string kpiTokensSub: {
+        const parts = [];
+        if (kpiCachedTokens > 0)
+            parts.push(qsTr("%1 cached").arg(tokens(kpiCachedTokens)));
+        if (kpiEstimatedCostUsd > 0)
+            parts.push("~" + formatUsd(kpiEstimatedCostUsd));
+        else
+            parts.push(qsTr("no cost tracked"));
+        return parts.join(" · ");
+    }
+
+    readonly property string kpiLatencyValue: {
+        const avg = requestsSummary?.avgLatencyMs;
+        if (avg !== undefined && avg !== null && Number(avg) > 0)
+            return qsTr("%1 ms").arg(Math.round(Number(avg)));
+        return "—";
+    }
+
+    readonly property string kpiLatencySub: {
+        const parts = [];
+        const p95 = requestsSummary?.p95LatencyMs;
+        if (p95 !== undefined && p95 !== null && Number(p95) > 0)
+            parts.push(qsTr("p95 %1 ms").arg(Math.round(Number(p95))));
+        const inFlight = Number(requestsSummary?.inFlight ?? 0);
+        parts.push(qsTr("%1 in flight").arg(inFlight));
+        return parts.join(" · ");
+    }
+
+    // --- Chart series derived from 7d `usage` rows ---
+    readonly property unknown usageByDay: {
+        const map = {};
+        for (const row of usage) {
+            const day = String(row.day ?? "");
+            if (!day)
+                continue;
+            if (!map[day])
+                map[day] = { day: day, requests: 0, failed: 0, tokensK: 0 };
+            map[day].requests += Number(row.requests) || 0;
+            map[day].failed += Number(row.failed) || 0;
+            map[day].tokensK += Math.round((Number(row.totalTokens) || 0) / 100) / 10;
+        }
+        return Object.keys(map).sort().map(k => map[k]);
+    }
+    readonly property unknown usageChartDays: usageByDay.map(d => d.day.length > 5 ? d.day.slice(5) : d.day)
+    readonly property unknown usageChartRequests: usageByDay.map(d => d.requests)
+    readonly property unknown usageChartFailed: usageByDay.map(d => d.failed)
+
+    readonly property unknown filteredRequests: {
+        const items = Array.isArray(requestsItems) ? requestsItems : [];
+        return requestsOnlyFailed ? items.filter(r => Boolean(r.failed)) : items;
+    }
+
+    readonly property string filteredLogText: {
+        const source = logs.length > 0 ? logs : (status?.output ?? []);
+        const needle = logFilterInput.text.trim().toLowerCase();
+        if (needle.length === 0)
+            return source.join("\n");
+        return source.filter(line => String(line).toLowerCase().indexOf(needle) >= 0).join("\n");
+    }
+
+    function follow() {
+        if (!page.plugin || !page.plugin.environments)
+            return;
+        if (!page.plugin.environments.includes(page.environment))
+            page.environment = page.plugin.environments[0] ?? "";
+    }
+
+    function load() {
+        if (page.plugin) {
+            for (const watch of page.watches)
+                page.plugin.unwatch(watch);
+        }
+        page.watches = [];
+        page.status = null;
+        page.accounts = [];
+        page.signIn = null;
+        page.usage = [];
+        page.usageNote = "";
+        page.requestsSummary = null;
+        page.requestsItems = [];
+        page.keys = [];
+        page.hubs = [];
+        page.logs = [];
+        page.refusal = "";
+        page.requestsOnlyFailed = false;
+        // Typed for the environment just left: a key or sign-in address for it must
+        // not be sent to this one. A late reply is still dropped (see `start`).
+        apiKey.text = "";
+        baseUrl.text = "";
+        keyGroup.text = "";
+        address.text = "";
+        logFilterInput.text = "";
+        // An open hub dialog holds the old environment's typed key (or hub)
+        // too: accepting it now would send it to this environment.
+        addHubDialog.close();
+        hubUrl.text = "";
+        hubKey.text = "";
+        hubLabel.text = "";
+        removeHubDialog.close();
+        removeHubDialog.hubId = "";
+        removeHubDialog.label = "";
+        if (!page.plugin || page.environment.length === 0)
+            return;
+        const environment = page.environment;
+        page.plugin.call("status", {}, result => {
+            if (result && page.environment === environment && page.status === null)
+                page.take(result);
+        }, environment);
+        page.watches = [
+            page.plugin.watch("status", value => page.status = value, environment),
+            page.plugin.watch("accounts", value => {
+                page.accounts = value?.accounts ?? [];
+                page.signIn = value?.signIn ?? null;
+            }, environment),
+            page.plugin.watch("usage", value => {
+                page.usage = value?.rows ?? [];
+                page.usageNote = value?.note ?? "";
+            }, environment),
+            page.plugin.watch("requests", value => {
+                page.requestsSummary = value?.summary ?? null;
+                page.requestsItems = value?.items ?? [];
+            }, environment),
+            page.plugin.watch("keys", value => page.keys = value?.keys ?? [], environment),
+            page.plugin.watch("hubs", value => page.hubs = value?.hubs ?? [], environment),
+            page.plugin.watch("logs", value => page.logs = value?.lines ?? [], environment)
+        ];
+    }
+
+    // The answer of `status`, `refresh`, `retry`, `addInstance`, `setTakeOver`, `setRouting`.
+    function take(view) {
+        if (!view)
+            return;
+        if (view.status !== undefined)
+            page.status = view.status ?? null;
+        if (view.accounts !== undefined)
+            page.accounts = view.accounts ?? [];
+        if (view.signIn !== undefined)
+            page.signIn = view.signIn ?? null;
+        if (view.usage !== undefined)
+            page.usage = view.usage ?? [];
+        if (view.usageNote !== undefined)
+            page.usageNote = view.usageNote ?? "";
+        if (view.requests !== undefined) {
+            page.requestsSummary = view.requests?.summary ?? null;
+            page.requestsItems = view.requests?.items ?? [];
+        }
+        if (view.keys !== undefined)
+            page.keys = view.keys ?? [];
+        if (view.hubs !== undefined)
+            page.hubs = view.hubs ?? [];
+        if (view.logs !== undefined)
+            page.logs = view.logs ?? [];
+    }
+
+    // A reply from an environment the page has since left is dropped.
+    function start(method, input, done, onError) {
+        page.refusal = "";
+        if (!page.plugin)
+            return;
+        const environment = page.environment;
+        page.plugin.call(method, input, (result, error) => {
+            if (page.environment !== environment)
+                return;
+            if (error) {
+                page.refusal = error;
+                if (onError)
+                    onError(error);
+            } else if (done) {
+                done(result);
+            }
+        }, environment);
+    }
+
+    // An instance is "added" only once the MC listed it; "unknown" until it could.
+    function instanceLine(instance) {
+        switch (instance.state) {
+            case "routed":
+            return qsTr("%1 · routed through CLIProxyAPI").arg(instance.label);
+            case "conflict":
+            return qsTr("%1 · route conflict: %2").arg(instance.label).arg(instance.message ?? "");
+            case "not_installed":
+            return qsTr("%1 · not installed on this machine").arg(instance.label);
+            case "disabled":
+            return qsTr("%1 · disabled in Settings → Providers").arg(instance.label);
+            case "dismissed":
+            return qsTr("%1 · deleted from Settings → Providers").arg(instance.label);
+            case "taken":
+            case "withheld":
+            return qsTr("%1 · not added: %2").arg(instance.label).arg(instance.message ?? "");
+            case "remove_failed":
+            return qsTr("%1 · could not be removed: %2").arg(instance.label).arg(instance.message ?? "");
+            case "added":
+            return qsTr("%1 · in Settings → Providers").arg(instance.label);
+            default:
+            return instance.message ? qsTr("%1 · cannot be checked: %2").arg(instance.label).arg(instance.message) : qsTr("%1 · not checked yet").arg(instance.label);
+        }
+    }
+
+    function instanceBadgeText(instance) {
+        if (instance.state === "routed")
+            return qsTr("Routed");
+        if (instance.state === "added")
+            return qsTr("Added");
+        if (instance.state === "conflict")
+            return qsTr("Conflict");
+        if (instance.state === "not_installed")
+            return qsTr("Not installed");
+        if (instance.state === "disabled")
+            return qsTr("Disabled");
+        if (instance.state === "dismissed")
+            return qsTr("Removed");
+        if (instance.state === "taken" || instance.state === "withheld")
+            return qsTr("Not added");
+        if (instance.state === "remove_failed")
+            return qsTr("Error");
+        return qsTr("Checking");
+    }
+
+    function instanceBadgeColor(instance) {
+        if (instance.state === "routed")
+            return "primary";
+        if (instance.state === "added")
+            return "success";
+        if (instance.state === "conflict" || instance.state === "remove_failed" || instance.state === "taken" || instance.state === "withheld")
+            return "warning";
+        return "neutral";
+    }
+
+    function stateLine() {
+        // A version only for the binary the plugin downloaded; another is the user's.
+        const name = status?.version ? qsTr("CLIProxyAPI %1").arg(status.version) : qsTr("CLIProxyAPI");
+        switch (page.phase) {
+            case "running":
+            return qsTr("Running %1 at %2").arg(name).arg(status.address);
+            case "starting":
+            return qsTr("Starting %1…").arg(name);
+            case "restarting":
+            return qsTr("Restarting %1").arg(name);
+            case "downloading":
+            return qsTr("Downloading %1…").arg(name);
+            case "connected":
+            return qsTr("Connected to CLIProxyAPI at %1").arg(status.address);
+            case "connecting":
+            return qsTr("Connecting to CLIProxyAPI at %1…").arg(status.address);
+            case "unreachable":
+            return qsTr("CLIProxyAPI at %1 does not answer").arg(status.address);
+            case "blocked":
+            return qsTr("CLIProxyAPI refused the management key");
+            case "failed":
+            return qsTr("CLIProxyAPI did not start");
+            case "stopped":
+            return qsTr("CLIProxyAPI is stopped");
+            default:
+            return qsTr("Waiting for the CLIProxyAPI plugin…");
+        }
+    }
+
+    function phaseStatusColor() {
+        if (page.phase === "running" || page.phase === "connected")
+            return "success";
+        if (page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable")
+            return "error";
+        if (page.phase === "starting" || page.phase === "restarting" || page.phase === "downloading" || page.phase === "connecting")
+            return "warning";
+        return "neutral";
+    }
+
+    function providerLabel(provider) {
+        return ({
+            "claude": qsTr("Claude"),
+            "codex": qsTr("Codex"),
+            "gemini": qsTr("Gemini"),
+            "antigravity": qsTr("Antigravity"),
+            "devin": qsTr("Devin"),
+            "kimi": qsTr("Kimi"),
+            "kimi-ai": qsTr("Kimi AI"),
+            "qwen": qsTr("Qwen"),
+            "xai": qsTr("xAI"),
+            "meta": qsTr("Meta"),
+            "vertex": qsTr("Vertex AI"),
+            "interactions": qsTr("Interactions"),
+            "opencode": qsTr("OpenCode"),
+            "pi": qsTr("Pi"),
+            "iflow": qsTr("iFlow"),
+            "openai-compatibility": qsTr("OpenAI-compatible")
+        })[provider] ?? provider;
+    }
+
+    function tokens(count) {
+        const n = Number(count) || 0;
+        return n >= 1000000 ? qsTr("%1M").arg((n / 1000000).toFixed(1)) : n >= 1000 ? qsTr("%1k").arg((n / 1000).toFixed(1)) : String(n);
+    }
+
+    function formatUsd(amount) {
+        return "$" + Number(amount).toFixed(2);
+    }
+
+    function formatCountdown(seconds) {
+        const s = Math.max(0, Math.floor(Number(seconds) || 0));
+        const mins = Math.floor(s / 60);
+        const rem = s % 60;
+        return mins + ":" + (rem < 10 ? "0" + rem : String(rem));
+    }
+
+    function singleLine(text) {
+        return String(text ?? "").replace(/[\r\n]+/g, " ").trim();
+    }
+
+    function keyHeadline(k) {
+        const masked = (Array.isArray(k.keys) && k.keys.length > 0) ? k.keys.join(", ") : (k.masked ? String(k.masked) : "");
+        return [providerLabel(k.provider), masked, k.baseUrl ?? "", k.name ?? ""].filter(part => part.length > 0).join(" · ");
+    }
+
+    function hubLine(hub) {
+        return [qsTr("CLI Proxy"), hub.enabled ? "" : qsTr("Disabled"), hub.url].filter(part => part.length > 0).join(" · ");
+    }
+
+    function routingIndexFor(st) {
+        return Math.max(0, routingStrategies.indexOf(st?.routingStrategy ?? "round-robin"));
+    }
+
+    function environmentLabel(environment) {
+        const known = (Shell.state.mcPlugins?.environments ?? []).find(each => each.id === environment);
+        return known?.label ?? environment;
+    }
+
+    objectName: "cliproxyapiPage"
+    implicitWidth: 900
+    implicitHeight: 600
+    fill: Look.base100
+
+    function defaultKeyProviders() {
+        return [
+            { id: "claude", label: qsTr("Claude") },
+            { id: "codex", label: qsTr("Codex") },
+            { id: "gemini", label: qsTr("Gemini") },
+            { id: "openai-compatibility", label: qsTr("OpenAI-compatible") }
+        ];
+    }
+
+    function keyProvidersEqual(a, b) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+            return false;
+        for (let i = 0; i < a.length; i += 1) {
+            if (a[i]?.id !== b[i]?.id || a[i]?.label !== b[i]?.label)
+                return false;
+        }
+        return true;
+    }
+
+    function syncKeyProviderList() {
+        const incoming = (Array.isArray(status?.keyProviders) && status.keyProviders.length > 0)
+            ? status.keyProviders
+            : defaultKeyProviders();
+        if (keyProvidersEqual(keyProviderList, incoming))
+            return;
+        const prevId = keyProviderList[keyProviderSelect.currentIndex]?.id ?? "";
+        keyProviderList = incoming;
+        const nextIdx = incoming.findIndex(p => p.id === prevId);
+        keyProviderSelect.currentIndex = nextIdx >= 0 ? nextIdx : 0;
+    }
+
+    function syncEnvironmentSelect() {
+        envSelect.currentIndex = (page.plugin?.environments ?? []).indexOf(page.environment);
+    }
+
+    Component.onCompleted: {
+        follow();
+        syncEnvironmentSelect();
+        syncKeyProviderList();
+    }
+    onPluginChanged: {
+        follow();
+        syncEnvironmentSelect();
+    }
+    onEnvironmentChanged: {
+        syncEnvironmentSelect();
+        load();
+    }
+    onStatusChanged: {
+        takeOverSwitch.checked = Boolean(page.status?.takeOverLocalProviders);
+        routingSelect.currentIndex = page.routingIndexFor(page.status);
+        syncKeyProviderList();
+    }
+
+    Connections {
+        target: page.plugin ?? null
+
+        function onEnvironmentsChanged() {
+            page.follow();
+            page.syncEnvironmentSelect();
+        }
+    }
+
+    component KpiStat: Stat {
+        readonly property string sub: description
+        size: "xs"
+        padding: 10
+    }
+
+    component SectionCard: Card {
+        size: "sm"
+        padding: 12
+        ground: Look.base100
+        line: Look.base300
+        font.pixelSize: 14
+    }
+
+    Flickable {
+        id: scroller
+
+        anchors.fill: parent
+        clip: true
+        contentWidth: width
+        contentHeight: content.implicitHeight + 24
+        boundsBehavior: Flickable.StopAtBounds
+
+        C.ScrollBar.vertical: C.ScrollBar {}
+
+        Column {
+            id: content
+
+            x: 14
+            y: 12
+            width: Math.max(280, scroller.width - 28)
+            spacing: 10
+
+            // --- Header bar ---
+            Row {
+                width: content.width
+                spacing: 8
+
+                Status {
+                    color: page.phaseStatusColor()
+                    pulse: page.phase === "downloading" || page.phase === "starting" || page.phase === "restarting"
+                    size: "sm"
+                }
+
+                Text {
+                    id: stateText
+                    objectName: "cliproxyapiState"
+                    width: Math.max(120, parent.width - 18 - headerActions.width - 16)
+                    text: page.stateLine()
+                    color: page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable" ? Look.ink("error", 4.5) : Look.baseContent
+                    wrap: Text.Wrap
+                    font.size: 15
+                    font.weight: Font.DemiBold
+                }
+
+                Row {
+                    id: headerActions
+                    spacing: 6
+
+                    Select {
+                        id: envSelect
+                        objectName: "cliproxyapiEnvironmentSelect"
+                        visible: (page.plugin?.environments?.length ?? 0) > 1
+                        size: "sm"
+                        implicitWidth: 140
+                        model: (page.plugin?.environments ?? []).map(env => page.environmentLabel(env))
+                        onModelChanged: page.syncEnvironmentSelect()
+                        onActivated: idx => {
+                            if (page.plugin?.environments && page.plugin.environments[idx] !== undefined)
+                                page.environment = page.plugin.environments[idx];
+                        }
+                    }
+
+                    Button {
+                        objectName: "cliproxyapiRetry"
+                        visible: page.phase === "blocked" || page.phase === "failed" || page.phase === "unreachable"
+                        color: "primary"
+                        size: "sm"
+                        text: qsTr("Retry")
+                        onClicked: page.start("retry", {}, result => page.take(result))
+                    }
+
+                    Button {
+                        objectName: "cliproxyapiRefresh"
+                        variant: "outline"
+                        size: "sm"
+                        visible: page.running
+                        text: qsTr("Refresh")
+                        onClicked: page.start("refresh", {}, result => page.take(result))
+                    }
+                }
+            }
+
+            // --- Diagnostic alerts & metadata ---
+            Alert {
+                objectName: "cliproxyapiMessage"
+                width: content.width
+                visible: text.length > 0
+                padding: 10
+                color: page.phase === "restarting" || page.phase === "starting" ? "info" : "error"
+                text: page.status?.message ?? ""
+            }
+
+            Alert {
+                objectName: "cliproxyapiError"
+                width: content.width
+                visible: text.length > 0
+                padding: 10
+                color: "warning"
+                text: page.status?.error ?? ""
+            }
+
+            Alert {
+                objectName: "cliproxyapiProblem"
+                width: content.width
+                visible: text.length > 0
+                padding: 10
+                color: "warning"
+                text: page.refusal
+            }
+
+            Alert {
+                objectName: "cliproxyapiUpdate"
+                width: content.width
+                visible: text.length > 0
+                padding: 10
+                color: "warning"
+                text: page.status?.latest ? qsTr("CLIProxyAPI %1 is out. This plugin downloads %2, the version it was tested with, until the plugin is updated; set its binary to run another.").arg(page.status.latest).arg(page.status.pinned) : ""
+            }
+
+            Text {
+                objectName: "cliproxyapiBinary"
+                width: content.width
+                visible: text.length > 0
+                text: page.status?.binary ? qsTr("%1 (%2)").arg(page.status.binary).arg(({
+                    "setting": qsTr("from the plugin's settings"),
+                    "path": qsTr("from PATH"),
+                    "download": qsTr("downloaded")
+                })[page.status.source] ?? page.status.source) : ""
+                color: Look.muted
+                font.size: 11
+                wrap: Text.Wrap
+            }
+
+            // --- KPI summary strip ---
+            Stats {
+                objectName: "cliproxyapiKpiStrip"
+                width: content.width
+                vertical: page.narrow
+                label: qsTr("Proxy overview")
+
+                KpiStat {
+                    objectName: "cliproxyapiKpiAccounts"
+                    title: qsTr("Accounts")
+                    value: page.activeAccountsCount + "/" + page.accounts.length
+                    description: page.accounts.length === 0 ? qsTr("none signed in") : qsTr("%1 active").arg(page.activeAccountsCount)
+                    color: page.activeAccountsCount > 0 ? "success" : "base"
+                }
+
+                KpiStat {
+                    objectName: "cliproxyapiKpiRequests"
+                    title: page.hasLiveRequestMetrics ? qsTr("Recent requests") : qsTr("Requests (7d)")
+                    value: page.kpiTotalRequests > 0 ? (page.kpiTotalRequests + " · " + page.kpiSuccessRate + "%") : "0"
+                    description: page.kpiTotalRequests <= 0 ? qsTr("no requests yet") : page.kpiFailedRequests > 0 ? qsTr("%1 failed").arg(page.kpiFailedRequests) : qsTr("all succeeded")
+                    color: page.kpiFailedRequests > 0 ? "warning" : "primary"
+                }
+
+                KpiStat {
+                    objectName: "cliproxyapiKpiTokens"
+                    title: page.hasLiveRequestMetrics ? qsTr("Recent tokens") : qsTr("Tokens (7d)")
+                    value: page.tokens(page.kpiTotalTokens)
+                    description: page.kpiTokensSub
+                    color: "info"
+                }
+
+                KpiStat {
+                    objectName: "cliproxyapiKpiLatency"
+                    title: qsTr("Latency")
+                    value: page.kpiLatencyValue
+                    description: page.kpiLatencySub
+                    color: "base"
+                }
+            }
+
+            // --- Two-column dashboard grid (stacks vertically on narrow screens) ---
+            Flow {
+                id: mainGrid
+                width: content.width
+                spacing: 10
+
+                readonly property real colWidth: page.wide ? Math.floor((width - spacing) / 2) : width
+
+                // ==================== LEFT COLUMN ====================
+                Column {
+                    width: mainGrid.colWidth
+                    spacing: 10
+
+                    // --- Proxy routing & local provider takeover ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Routing & providers")
+
+                        Row {
+                            width: parent.width
+                            spacing: 8
+
+                            Switch {
+                                id: takeOverSwitch
+                                objectName: "cliproxyapiTakeOverSwitch"
+                                size: "sm"
+                                color: "primary"
+                                text: qsTr("Take over local providers")
+                                checked: false
+                                onToggled: page.start("setTakeOver", {
+                                    enabled: takeOverSwitch.checked
+                                }, result => page.take(result), () => {
+                                    takeOverSwitch.checked = Boolean(page.status?.takeOverLocalProviders);
+                                })
+                            }
+
+                            Select {
+                                id: routingSelect
+                                objectName: "cliproxyapiRoutingStrategy"
+                                size: "sm"
+                                implicitWidth: Math.min(180, Math.max(120, parent.width - takeOverSwitch.implicitWidth - 8))
+                                model: page.routingStrategyLabels
+                                currentIndex: page.routingStrategyIndex
+                                onActivated: idx => page.start("setRouting", {
+                                    strategy: page.routingStrategies[idx] ?? "round-robin"
+                                }, result => page.take(result), () => {
+                                    routingSelect.currentIndex = page.routingIndexFor(page.status);
+                                })
+                            }
+                        }
+
+                        Repeater {
+                            model: page.status?.instances ?? []
+
+                            delegate: Row {
+                                id: instanceRow
+
+                                required property unknown modelData
+
+                                objectName: "cliproxyapiInstance:" + modelData.name
+                                width: parent.width
+                                spacing: 6
+
+                                Badge {
+                                    objectName: "cliproxyapiInstanceBadge:" + instanceRow.modelData.name
+                                    size: "sm"
+                                    variant: "soft"
+                                    color: page.instanceBadgeColor(instanceRow.modelData)
+                                    text: page.instanceBadgeText(instanceRow.modelData)
+                                }
+
+                                Text {
+                                    objectName: "cliproxyapiInstanceText:" + instanceRow.modelData.name
+                                    width: Math.max(60, parent.width - badgeWidth - (addBackBtn.visible ? addBackBtn.width + 6 : 0) - 6)
+                                    readonly property real badgeWidth: parent.children[0]?.width ?? 56
+                                    text: page.instanceLine(instanceRow.modelData)
+                                    color: instanceRow.modelData.state === "added" || instanceRow.modelData.state === "routed" ? Look.baseContent : Look.muted
+                                    wrap: Text.Wrap
+                                    font.size: 12
+                                }
+
+                                Button {
+                                    id: addBackBtn
+                                    objectName: "cliproxyapiAddBack:" + instanceRow.modelData.name
+                                    visible: instanceRow.modelData.state === "dismissed"
+                                    variant: "outline"
+                                    size: "xs"
+                                    text: qsTr("Add back")
+                                    onClicked: page.start("addInstance", {
+                                        name: instanceRow.modelData.name
+                                    }, result => page.take(result))
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Accounts & multi-provider OAuth ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Accounts")
+
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+
+                            Repeater {
+                                model: page.oauthProviderList
+
+                                delegate: Button {
+                                    required property unknown modelData
+                                    objectName: "cliproxyapiSignIn:" + modelData.id
+                                    size: "xs"
+                                    variant: "soft"
+                                    color: "primary"
+                                    enabled: page.running && page.signIn?.status !== "wait"
+                                    text: qsTr("Sign in to %1").arg(modelData.label || page.providerLabel(modelData.id))
+                                    onClicked: page.start("signIn", {
+                                        provider: modelData.id
+                                    })
+                                }
+                            }
+                        }
+
+                        // Active OAuth sign-in panel (callback URL or device-code flow)
+                        Rectangle {
+                            objectName: "cliproxyapiSignInPanel"
+                            width: parent.width
+                            visible: page.signIn !== null
+                            implicitHeight: signInCol.implicitHeight + 16
+                            radius: Look.radiusBox
+                            fill: Look.base200
+                            border.width: Look.border
+                            border.color: Look.base300
+
+                            Column {
+                                id: signInCol
+                                x: 8
+                                y: 8
+                                width: parent.width - 16
+                                spacing: 6
+
+                                Text {
+                                    objectName: "cliproxyapiSignInHelp"
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    color: Look.baseContent
+                                    wrap: Text.Wrap
+                                    font.size: 12
+                                    text: {
+                                        if (page.signIn?.status !== "wait")
+                                            return "";
+                                        const name = page.signIn.label || page.providerLabel(page.signIn.provider);
+                                        if (page.signIn.flow === "device")
+                                            return qsTr("Open the verification page below and enter the code to sign in to %1.").arg(name);
+                                        return qsTr("Open this address in a browser on any device and sign in to %1. The browser then ends on a localhost page that does not load: copy that page's whole address and paste it below.").arg(name);
+                                    }
+                                }
+
+                                // Device-code banner
+                                Row {
+                                    width: parent.width
+                                    visible: page.signIn?.status === "wait" && page.signIn?.flow === "device"
+                                    spacing: 8
+
+                                    InlineCode {
+                                        objectName: "cliproxyapiDeviceCode"
+                                        text: page.signIn?.userCode ?? ""
+                                        font.pixelSize: 16
+                                        padding: 8
+                                    }
+
+                                    Button {
+                                        objectName: "cliproxyapiCopyDeviceCode"
+                                        size: "xs"
+                                        color: "primary"
+                                        text: qsTr("Copy code")
+                                        onClicked: Shell.setClipboardText(page.signIn?.userCode ?? "")
+                                    }
+
+                                    Text {
+                                        objectName: "cliproxyapiDeviceHint"
+                                        text: page.signIn?.expiresIn !== undefined && page.signIn?.expiresIn !== null ? qsTr("Code valid for %1").arg(page.formatCountdown(page.signIn.expiresIn)) : qsTr("Waiting for browser confirmation…")
+                                        color: Look.muted
+                                        font.size: 11
+                                    }
+                                }
+
+                                // Sign-in URL row
+                                Row {
+                                    width: parent.width
+                                    visible: page.signIn?.status === "wait"
+                                    spacing: 6
+
+                                    Input {
+                                        objectName: "cliproxyapiSignInUrl"
+                                        size: "sm"
+                                        width: Math.max(80, parent.width - openSignInBtn.width - 6)
+                                        readOnly: true
+                                        text: page.signIn?.url ?? ""
+                                    }
+
+                                    Button {
+                                        id: openSignInBtn
+                                        objectName: "cliproxyapiOpenSignIn"
+                                        size: "sm"
+                                        variant: "outline"
+                                        text: qsTr("Open")
+                                        onClicked: Shell.openWebLink(page.signIn.url)
+                                    }
+                                }
+
+                                // Callback paste row (hidden during device-code flow)
+                                Row {
+                                    width: parent.width
+                                    visible: page.signIn?.status === "wait" && page.signIn?.flow !== "device"
+                                    spacing: 6
+
+                                    Input {
+                                        id: address
+                                        objectName: "cliproxyapiSignInAddress"
+                                        size: "sm"
+                                        width: Math.max(80, parent.width - finishBtn.width - 6)
+                                        placeholder: qsTr("http://localhost:…/callback?code=…")
+                                        onAccepted: finishBtn.clicked()
+                                    }
+
+                                    Button {
+                                        id: finishBtn
+                                        objectName: "cliproxyapiFinishSignIn"
+                                        size: "sm"
+                                        color: "primary"
+                                        enabled: address.text.trim().length > 0
+                                        text: qsTr("Finish")
+                                        onClicked: page.start("finishSignIn", {
+                                            address: address.text
+                                        }, () => { address.text = ""; })
+                                    }
+                                }
+
+                                // Error / cancel row
+                                Row {
+                                    width: parent.width
+                                    spacing: 8
+
+                                    Text {
+                                        objectName: "cliproxyapiSignInError"
+                                        width: Math.max(60, parent.width - cancelSignInBtn.width - 8)
+                                        visible: text.length > 0
+                                        text: page.signIn?.status === "error" ? qsTr("The sign-in failed: %1").arg(page.signIn.error) : ""
+                                        color: Look.ink("error", 4.5)
+                                        wrap: Text.Wrap
+                                        font.size: 12
+                                    }
+
+                                    Button {
+                                        id: cancelSignInBtn
+                                        objectName: "cliproxyapiCancelSignIn"
+                                        size: "xs"
+                                        variant: "ghost"
+                                        text: page.signIn?.status === "wait" ? qsTr("Cancel") : qsTr("Dismiss")
+                                        onClicked: page.start("cancelSignIn", {})
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: page.accounts.length === 0 && page.signIn === null
+                            text: page.running ? qsTr("No accounts yet. Sign in to a provider above, or add an API key.") : ""
+                            color: Look.muted
+                            font.size: 12
+                            wrap: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: page.accounts
+
+                            delegate: Rectangle {
+                                id: accountCard
+
+                                required property unknown modelData
+
+                                objectName: "cliproxyapiAccount:" + modelData.name
+                                width: parent.width
+                                implicitHeight: accountCol.implicitHeight + 12
+                                radius: Look.radiusField
+                                fill: Look.base200
+                                border.width: Look.border
+                                border.color: Look.base300
+
+                                Column {
+                                    id: accountCol
+                                    x: 8
+                                    y: 6
+                                    width: parent.width - 16
+                                    spacing: 4
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: 6
+
+                                        Status {
+                                            size: "xs"
+                                            color: accountCard.modelData.disabled ? "neutral" : accountCard.modelData.unavailable ? "warning" : accountCard.modelData.status === "error" ? "error" : "success"
+                                        }
+
+                                        Text {
+                                            width: Math.max(60, parent.width - 14)
+                                            text: qsTr("%1 · %2").arg(page.providerLabel(accountCard.modelData.provider)).arg(accountCard.modelData.email || accountCard.modelData.name)
+                                            color: accountCard.modelData.disabled ? Look.muted : Look.baseContent
+                                            elide: Text.ElideRight
+                                            font.size: 13
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        visible: text.length > 0
+                                        text: [
+                                            accountCard.modelData.label ?? "",
+                                            accountCard.modelData.disabled ? qsTr("switched off") : accountCard.modelData.unavailable ? qsTr("resting after a limit") : (accountCard.modelData.status ?? ""),
+                                            accountCard.modelData.statusMessage || accountCard.modelData.message || "",
+                                            accountCard.modelData.note ?? ""
+                                        ].filter(part => String(part).length > 0).join(" · ")
+                                        color: Look.muted
+                                        font.size: 11
+                                        wrap: Text.Wrap
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: 4
+                                        visible: (accountCard.modelData.priority !== undefined && accountCard.modelData.priority !== null)
+                                            || (accountCard.modelData.weight !== undefined && accountCard.modelData.weight !== null)
+                                            || (accountCard.modelData.success ?? 0) > 0
+                                            || (accountCard.modelData.failed ?? 0) > 0
+                                            || (accountCard.modelData.nextRetryAfter ?? 0) > 0
+
+                                        Badge {
+                                            visible: accountCard.modelData.priority !== undefined && accountCard.modelData.priority !== null
+                                            size: "xs"
+                                            variant: "outline"
+                                            text: qsTr("P%1").arg(accountCard.modelData.priority ?? 0)
+                                        }
+                                        Badge {
+                                            visible: accountCard.modelData.weight !== undefined && accountCard.modelData.weight !== null
+                                            size: "xs"
+                                            variant: "outline"
+                                            text: qsTr("W%1").arg(accountCard.modelData.weight ?? 1)
+                                        }
+                                        Badge {
+                                            visible: (accountCard.modelData.success ?? 0) > 0 || (accountCard.modelData.failed ?? 0) > 0
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: (accountCard.modelData.failed ?? 0) > 0 ? "warning" : "success"
+                                            text: qsTr("%1 ok / %2 err").arg(accountCard.modelData.success ?? 0).arg(accountCard.modelData.failed ?? 0)
+                                        }
+                                        Badge {
+                                            visible: (accountCard.modelData.nextRetryAfter ?? 0) > 0
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "warning"
+                                            text: qsTr("Retry %1").arg(page.formatCountdown(accountCard.modelData.nextRetryAfter ?? 0))
+                                        }
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: 4
+
+                                        Button {
+                                            objectName: "cliproxyapiVerify:" + accountCard.modelData.name
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: qsTr("Verify")
+                                            onClicked: {
+                                                const payload = { name: accountCard.modelData.name };
+                                                if (accountCard.modelData.authIndex !== undefined && accountCard.modelData.authIndex !== null)
+                                                    payload.authIndex = accountCard.modelData.authIndex;
+                                                page.start("verifyAccount", payload);
+                                            }
+                                        }
+
+                                        Button {
+                                            objectName: "cliproxyapiRefreshAccount:" + accountCard.modelData.name
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: qsTr("Refresh")
+                                            onClicked: {
+                                                const payload = { name: accountCard.modelData.name };
+                                                if (accountCard.modelData.authIndex !== undefined && accountCard.modelData.authIndex !== null)
+                                                    payload.authIndex = accountCard.modelData.authIndex;
+                                                page.start("refreshAccount", payload);
+                                            }
+                                        }
+
+                                        Button {
+                                            objectName: "cliproxyapiResetCooldown:" + accountCard.modelData.name
+                                            visible: Boolean(accountCard.modelData.unavailable || (accountCard.modelData.nextRetryAfter ?? 0) > 0)
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "warning"
+                                            text: qsTr("Reset cooldown")
+                                            onClicked: {
+                                                const payload = accountCard.modelData.authIndex !== undefined && accountCard.modelData.authIndex !== null
+                                                    ? { authIndex: accountCard.modelData.authIndex }
+                                                    : { name: accountCard.modelData.name };
+                                                page.start("resetCooldown", payload);
+                                            }
+                                        }
+
+                                        Button {
+                                            objectName: "cliproxyapiToggle:" + accountCard.modelData.name
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: accountCard.modelData.disabled ? qsTr("Switch on") : qsTr("Switch off")
+                                            onClicked: page.start("toggleAccount", {
+                                                name: accountCard.modelData.name,
+                                                disabled: !accountCard.modelData.disabled
+                                            })
+                                        }
+
+                                        Button {
+                                            objectName: "cliproxyapiRemove:" + accountCard.modelData.name
+                                            size: "xs"
+                                            variant: "ghost"
+                                            color: "error"
+                                            text: qsTr("Remove")
+                                            onClicked: page.start("removeAccount", {
+                                                name: accountCard.modelData.name
+                                            })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Usage limit hubs ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Usage limit hubs")
+                        description: qsTr("Pools remote accounts into Limits on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
+
+                        Button {
+                            objectName: "cliproxyapiAddHub"
+                            size: "xs"
+                            variant: "soft"
+                            color: "primary"
+                            text: qsTr("Add hub")
+                            onClicked: addHubDialog.open()
+                        }
+
+                        Text {
+                            objectName: "cliproxyapiNoHubs"
+                            width: parent.width
+                            visible: page.hubs.length === 0
+                            text: qsTr("No usage providers configured.")
+                            color: Look.muted
+                            font.size: 12
+                        }
+
+                        Repeater {
+                            model: page.hubs
+
+                            delegate: Row {
+                                id: hubRow
+
+                                required property unknown modelData
+
+                                objectName: "cliproxyapiHub:" + modelData.id
+                                width: parent.width
+                                spacing: 6
+
+                                Column {
+                                    width: Math.max(80, parent.width - hubToggleBtn.width - hubRemoveBtn.width - 12)
+                                    spacing: 2
+
+                                    Text {
+                                        objectName: "cliproxyapiHubLabel:" + hubRow.modelData.id
+                                        width: parent.width
+                                        text: hubRow.modelData.label
+                                        color: Look.baseContent
+                                        elide: Text.ElideRight
+                                        font.size: 13
+                                        font.weight: Font.Medium
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        text: page.hubLine(hubRow.modelData)
+                                        color: Look.muted
+                                        elide: Text.ElideRight
+                                        font.size: 11
+                                    }
+                                }
+
+                                Button {
+                                    id: hubToggleBtn
+                                    objectName: "cliproxyapiHubToggle:" + hubRow.modelData.id
+                                    size: "xs"
+                                    variant: "ghost"
+                                    text: hubRow.modelData.enabled ? qsTr("Switch off") : qsTr("Switch on")
+                                    onClicked: page.start("toggleHub", {
+                                        id: hubRow.modelData.id,
+                                        enabled: !hubRow.modelData.enabled
+                                    }, result => page.take(result))
+                                }
+
+                                Button {
+                                    id: hubRemoveBtn
+                                    objectName: "cliproxyapiHubRemove:" + hubRow.modelData.id
+                                    size: "xs"
+                                    variant: "ghost"
+                                    color: "error"
+                                    text: qsTr("Remove")
+                                    onClicked: {
+                                        removeHubDialog.hubId = hubRow.modelData.id;
+                                        removeHubDialog.label = hubRow.modelData.label;
+                                        removeHubDialog.open();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ==================== RIGHT COLUMN ====================
+                Column {
+                    width: mainGrid.colWidth
+                    spacing: 10
+
+                    // --- Usage, last 7 days + Ljos.Charts ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Usage, last 7 days")
+
+                        Charts.Chart {
+                            id: usageChart
+                            objectName: "cliproxyapiUsageChart"
+                            visible: page.usageChartDays.length > 0
+                            width: parent.width
+                            implicitHeight: 130
+                            dark: Look.dark
+                            palette: ["#38bdf8", "#f87171"]
+
+                            Charts.Legend {
+                                top: "4"
+                            }
+
+                            Charts.Tooltip {
+                                trigger: "axis"
+                            }
+
+                            Charts.CategoryAxis {
+                                dimension: "x"
+                                categories: page.usageChartDays
+                            }
+
+                            Charts.ValueAxis {
+                                dimension: "y"
+                            }
+
+                            Charts.BarSeries {
+                                name: qsTr("Requests")
+                                values: page.usageChartRequests
+                            }
+
+                            Charts.LineSeries {
+                                name: qsTr("Failed")
+                                values: page.usageChartFailed
+                                smooth: true
+                            }
+                        }
+
+                        Text {
+                            objectName: "cliproxyapiNoUsage"
+                            width: parent.width
+                            visible: page.usage.length === 0 && page.usageNote.length === 0
+                            text: qsTr("Nothing used yet.")
+                            color: Look.muted
+                            font.size: 12
+                        }
+
+                        // A proxy without a usage queue (statistics off, an older release) says why.
+                        Text {
+                            objectName: "cliproxyapiUsageNote"
+                            width: parent.width
+                            visible: page.usageNote.length > 0
+                            text: qsTr("The proxy gives no usage: %1").arg(page.usageNote)
+                            color: Look.muted
+                            wrap: Text.Wrap
+                            font.size: 12
+                        }
+
+                        Repeater {
+                            model: page.usage
+
+                            delegate: Text {
+                                id: usageRow
+
+                                required property unknown modelData
+
+                                objectName: "cliproxyapiUsage:" + modelData.account
+                                width: parent.width
+                                text: {
+                                    const parts = [
+                                        usageRow.modelData.day,
+                                        usageRow.modelData.account,
+                                        usageRow.modelData.model,
+                                        qsTr("%n request(s)", "", usageRow.modelData.requests),
+                                        qsTr("%1 tokens").arg(page.tokens(usageRow.modelData.totalTokens))
+                                    ];
+                                    if (usageRow.modelData.failed > 0)
+                                        parts.push(qsTr("%n failed", "", usageRow.modelData.failed));
+                                    return parts.join(" · ");
+                                }
+                                color: Look.baseContent
+                                wrap: Text.Wrap
+                                font.size: 12
+                            }
+                        }
+                    }
+
+                    // --- Recent requests ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Recent requests")
+
+                        Row {
+                            width: parent.width
+                            spacing: 6
+
+                            Button {
+                                objectName: "cliproxyapiRequestsFailed"
+                                size: "xs"
+                                variant: page.requestsOnlyFailed ? "solid" : "outline"
+                                color: page.requestsOnlyFailed ? "error" : "base"
+                                text: page.requestsOnlyFailed ? qsTr("Failed only") : qsTr("Filter failed")
+                                onClicked: page.requestsOnlyFailed = !page.requestsOnlyFailed
+                            }
+
+                            Text {
+                                text: qsTr("%1 shown").arg(page.filteredRequests.length)
+                                color: Look.muted
+                                font.size: 11
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            visible: page.filteredRequests.length === 0
+                            text: page.requestsOnlyFailed ? qsTr("No failed requests.") : qsTr("No recent requests recorded.")
+                            color: Look.muted
+                            wrap: Text.Wrap
+                            font.size: 12
+                        }
+
+                        Repeater {
+                            model: page.filteredRequests
+
+                            delegate: Rectangle {
+                                id: reqRow
+
+                                required property unknown modelData
+
+                                objectName: "cliproxyapiRequest:" + modelData.id
+                                width: parent.width
+                                implicitHeight: reqCol.implicitHeight + 10
+                                radius: Look.radiusField
+                                fill: Look.base200
+                                border.width: Look.border
+                                border.color: reqRow.modelData.failed ? Look.ink("error", 3) : Look.base300
+
+                                // Child structure expected by tests:
+                                // reqRow.children[0] = reqCol
+                                // reqCol.children[0] = summary row
+                                // reqCol.children[1] = metadata row
+                                // reqCol.children[2] = sanitized single-line error Text
+                                Column {
+                                    id: reqCol
+                                    x: 8
+                                    y: 5
+                                    width: parent.width - 16
+                                    spacing: 3
+
+                                    Row {
+                                        width: parent.width
+                                        spacing: 6
+
+                                        Badge {
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: reqRow.modelData.failed ? "error" : "success"
+                                            text: String(reqRow.modelData.statusCode ?? (reqRow.modelData.failed ? "ERR" : "200"))
+                                        }
+
+                                        Text {
+                                            width: Math.max(60, parent.width - 54)
+                                            text: [
+                                                page.providerLabel(reqRow.modelData.provider ?? ""),
+                                                reqRow.modelData.model ?? "",
+                                                reqRow.modelData.account ?? ""
+                                            ].filter(p => String(p).length > 0).join(" · ")
+                                            color: Look.baseContent
+                                            elide: Text.ElideRight
+                                            font.size: 12
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: 4
+
+                                        Badge {
+                                            visible: (reqRow.modelData.latencyMs ?? 0) > 0
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: qsTr("%1 ms").arg(Math.round(reqRow.modelData.latencyMs ?? 0))
+                                        }
+                                        Badge {
+                                            visible: reqRow.modelData.ttftMs !== undefined && reqRow.modelData.ttftMs !== null
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: qsTr("TTFT %1 ms").arg(Math.round(reqRow.modelData.ttftMs ?? 0))
+                                        }
+                                        Badge {
+                                            visible: (reqRow.modelData.tokens ?? 0) > 0
+                                            size: "xs"
+                                            variant: "ghost"
+                                            text: qsTr("%1 tok").arg(page.tokens(reqRow.modelData.tokens ?? 0))
+                                        }
+                                        Badge {
+                                            visible: String(reqRow.modelData.reasoningEffort ?? "").length > 0
+                                            size: "xs"
+                                            variant: "outline"
+                                            color: "info"
+                                            text: String(reqRow.modelData.reasoningEffort ?? "")
+                                        }
+                                        Badge {
+                                            visible: String(reqRow.modelData.serviceTier ?? "").length > 0
+                                            size: "xs"
+                                            variant: "outline"
+                                            color: "primary"
+                                            text: String(reqRow.modelData.serviceTier ?? "")
+                                        }
+                                    }
+
+                                    Text {
+                                        width: parent.width
+                                        visible: text.length > 0
+                                        text: page.singleLine(reqRow.modelData.error ?? "")
+                                        color: Look.ink("error", 4.5)
+                                        elide: Text.ElideRight
+                                        font.size: 11
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Upstream API keys ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("API keys")
+                        description: qsTr("Upstream keys kept in the proxy's config on this machine and shown masked.")
+
+                        Repeater {
+                            model: page.keys
+
+                            delegate: Row {
+                                id: keyRow
+
+                                required property unknown modelData
+                                required property int index
+
+                                objectName: "cliproxyapiKey:" + modelData.provider + ":" + index
+                                width: parent.width
+                                spacing: 6
+
+                                // Child structure expected by tests:
+                                // keyRow.children[0] = Status dot
+                                // keyRow.children[1] = Column (children[0] = headline Text, children[1] = badges Flow)
+                                // keyRow.children[2] = Remove Button
+                                Status {
+                                    size: "xs"
+                                    color: keyRow.modelData.disabled ? "neutral" : "success"
+                                }
+
+                                Column {
+                                    width: Math.max(80, parent.width - removeKeyBtn.width - 20)
+                                    spacing: 3
+
+                                    Text {
+                                        width: parent.width
+                                        text: page.keyHeadline(keyRow.modelData)
+                                        color: keyRow.modelData.disabled ? Look.muted : Look.baseContent
+                                        elide: Text.ElideRight
+                                        font.size: 12
+                                    }
+
+                                    Flow {
+                                        width: parent.width
+                                        spacing: 4
+                                        visible: String(keyRow.modelData.groupName ?? "").length > 0
+                                            || (keyRow.modelData.priority !== undefined && keyRow.modelData.priority !== null)
+                                            || Boolean(keyRow.modelData.disabled)
+                                            || (Array.isArray(keyRow.modelData.models) && keyRow.modelData.models.length > 0)
+
+                                        Badge {
+                                            visible: String(keyRow.modelData.groupName ?? "").length > 0
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "info"
+                                            text: String(keyRow.modelData.groupName ?? "")
+                                        }
+                                        Badge {
+                                            visible: keyRow.modelData.priority !== undefined && keyRow.modelData.priority !== null
+                                            size: "xs"
+                                            variant: "outline"
+                                            text: qsTr("P%1").arg(keyRow.modelData.priority ?? 0)
+                                        }
+                                        Badge {
+                                            visible: Boolean(keyRow.modelData.disabled)
+                                            size: "xs"
+                                            variant: "soft"
+                                            color: "neutral"
+                                            text: qsTr("Disabled")
+                                        }
+                                        Repeater {
+                                            model: Array.isArray(keyRow.modelData.models) ? keyRow.modelData.models : []
+
+                                            delegate: Badge {
+                                                required property unknown modelData
+                                                size: "xs"
+                                                variant: "ghost"
+                                                text: modelData.alias ? (modelData.alias + " → " + modelData.name) : String(modelData.name ?? "")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    id: removeKeyBtn
+                                    objectName: "cliproxyapiRemoveKey:" + keyRow.modelData.provider + ":" + keyRow.modelData.id
+                                    size: "xs"
+                                    variant: "ghost"
+                                    color: "error"
+                                    text: (Array.isArray(keyRow.modelData.keys) && keyRow.modelData.keys.length > 1) ? qsTr("Remove group (%1)").arg(keyRow.modelData.keys.length) : qsTr("Remove")
+                                    onClicked: page.start("removeKey", {
+                                        provider: keyRow.modelData.provider,
+                                        id: keyRow.modelData.id
+                                    })
+                                }
+                            }
+                        }
+
+                        Flow {
+                            width: parent.width
+                            spacing: 6
+
+                            Select {
+                                id: keyProviderSelect
+                                objectName: "cliproxyapiKeyProvider"
+                                size: "sm"
+                                width: Math.min(160, parent.width)
+                                model: page.keyProviderList.map(p => p.label || page.providerLabel(p.id))
+                                currentIndex: 0
+                            }
+
+                            Input {
+                                id: keyGroup
+                                objectName: "cliproxyapiKeyGroup"
+                                visible: page.selectedKeyProviderId === "openai-compatibility"
+                                size: "sm"
+                                width: Math.min(140, parent.width)
+                                placeholder: qsTr("Group name")
+                            }
+
+                            Input {
+                                id: apiKey
+                                objectName: "cliproxyapiKeyValue"
+                                size: "sm"
+                                width: Math.max(120, Math.min(180, parent.width))
+                                echoMode: TextInput.Password
+                                placeholder: qsTr("API key")
+                            }
+
+                            Input {
+                                id: baseUrl
+                                objectName: "cliproxyapiKeyBase"
+                                size: "sm"
+                                width: Math.max(120, Math.min(180, parent.width))
+                                placeholder: qsTr("Base URL (optional)")
+                            }
+
+                            Button {
+                                objectName: "cliproxyapiAddKey"
+                                size: "sm"
+                                color: "primary"
+                                enabled: page.running && apiKey.text.trim().length > 0
+                                text: qsTr("Add key")
+                                onClicked: {
+                                    const payload = {
+                                        provider: page.selectedKeyProviderId,
+                                        apiKey: apiKey.text,
+                                        baseUrl: baseUrl.text
+                                    };
+                                    if (page.selectedKeyProviderId === "openai-compatibility")
+                                        payload.groupName = keyGroup.text.trim();
+                                    page.start("addKey", payload, () => {
+                                        apiKey.text = "";
+                                        baseUrl.text = "";
+                                        keyGroup.text = "";
+                                    });
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Live log console ---
+                    SectionCard {
+                        width: parent.width
+                        title: qsTr("Log")
+
+                        Row {
+                            width: parent.width
+                            spacing: 6
+
+                            Input {
+                                id: logFilterInput
+                                objectName: "cliproxyapiLogFilter"
+                                size: "sm"
+                                width: Math.max(100, parent.width - clearLogsBtn.width - 6)
+                                placeholder: qsTr("Filter log lines…")
+                            }
+
+                            Button {
+                                id: clearLogsBtn
+                                objectName: "cliproxyapiClearLogs"
+                                size: "sm"
+                                variant: "ghost"
+                                enabled: page.running && page.logs.length > 0
+                                text: qsTr("Clear")
+                                onClicked: page.start("clearLogs", {})
+                            }
+                        }
+
+                        Rectangle {
+                            width: parent.width
+                            implicitHeight: Math.max(44, logText.implicitHeight + 12)
+                            radius: Look.radiusField
+                            fill: Look.base200
+                            border.width: Look.border
+                            border.color: Look.base300
+
+                            Text {
+                                id: logText
+                                objectName: "cliproxyapiLog"
+                                x: 8
+                                y: 6
+                                width: parent.width - 16
+                                text: page.filteredLogText
+                                color: Look.muted
+                                wrap: Text.WrapAnywhere
+                                font.family: page.monoFont
+                                font.size: 11
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Add hub dialog ---
+    Dialog {
+        id: addHubDialog
+
+        readonly property bool complete: hubUrl.text.trim().length > 0 && hubKey.text.trim().length > 0
+
+        objectName: "cliproxyapiAddHubDialog"
+        size: "sm"
+        title: qsTr("Add a CLIProxyAPI hub")
+        description: qsTr("Shows the quota of every account the hub pools, next to the providers on %1. The management key stays on that machine.").arg(page.environmentLabel(page.environment))
+        onAboutToShow: {
+            hubUrl.text = "";
+            hubKey.text = "";
+            hubLabel.text = "";
+        }
+        onAccepted: page.start("addHub", {
+            url: hubUrl.text.trim(),
+            key: hubKey.text.trim(),
+            label: hubLabel.text.trim()
+        }, result => page.take(result))
+
+        Input {
+            id: hubUrl
+            objectName: "cliproxyapiHubUrl"
+            width: parent.width
+            label: qsTr("Hub URL")
+            placeholder: "https://hub.example.ts.net:8318"
+            onAccepted: if (addHubDialog.complete)
+                addHubDialog.accept()
+        }
+
+        Input {
+            id: hubKey
+            objectName: "cliproxyapiHubKey"
+            width: parent.width
+            label: qsTr("Management key")
+            echoMode: TextInput.Password
+            onAccepted: if (addHubDialog.complete)
+                addHubDialog.accept()
+        }
+
+        Input {
+            id: hubLabel
+            objectName: "cliproxyapiHubLabel"
+            width: parent.width
+            label: qsTr("Label (optional)")
+            placeholder: qsTr("Defaults to the hub's host name")
+            onAccepted: if (addHubDialog.complete)
+                addHubDialog.accept()
+        }
+
+        actions: [
+            Button {
+                objectName: "cliproxyapiAddHubCancel"
+                variant: "ghost"
+                text: qsTr("Cancel")
+                onClicked: addHubDialog.reject()
+            },
+            Button {
+                objectName: "cliproxyapiAddHubConfirm"
+                color: "primary"
+                enabled: addHubDialog.complete
+                text: qsTr("Add hub")
+                onClicked: addHubDialog.accept()
+            }
+        ]
+    }
+
+    // --- Remove hub confirmation dialog ---
+    Dialog {
+        id: removeHubDialog
+
+        property string hubId: ""
+        property string label: ""
+
+        objectName: "cliproxyapiRemoveHubDialog"
+        size: "sm"
+        alert: true
+        title: qsTr("Remove %1?").arg(label)
+        description: qsTr("Its management key is deleted from this machine. Its accounts leave Limits; the hub itself is untouched. Add it again with the URL and key to bring them back.")
+        onAccepted: page.start("removeHub", {
+            id: hubId
+        }, result => page.take(result))
+
+        actions: [
+            Button {
+                objectName: "cliproxyapiRemoveHubCancel"
+                variant: "ghost"
+                text: qsTr("Cancel")
+                onClicked: removeHubDialog.reject()
+            },
+            Button {
+                objectName: "cliproxyapiRemoveHubConfirm"
+                color: "error"
+                text: qsTr("Remove hub")
+                onClicked: removeHubDialog.accept()
+            }
+        ]
+    }
+}

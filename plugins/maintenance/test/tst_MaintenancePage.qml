@@ -167,6 +167,29 @@ Item {
             verify(find("maintenanceNext:acme/api").text.indexOf("next run") >= 0);
         }
 
+        function test_a_custom_schedule_without_next_run_does_not_say_runs_when_you_ask() {
+            plugin.publish(Object.assign({}, test.maintenance, {
+                repositories: [
+                    {
+                        repository: "acme/api",
+                        project: "api",
+                        nextRunAt: null,
+                        lastRunAt: null
+                    }
+                ],
+                schedule: {
+                    schedule: "custom",
+                    node: {
+                        runAt: "2020-01-01T00:00:00Z"
+                    }
+                }
+            }));
+            waitForRendering(loader.item);
+            const label = find("maintenanceNext:acme/api").text;
+            verify(label.indexOf("custom flow schedule") >= 0, label);
+            verify(label.indexOf("runs when you ask") < 0, label);
+        }
+
         function test_a_waiting_run_holds_its_repository() {
             verify(!find("maintenanceRunNow:acme/api").enabled);
             verify(find("maintenanceRunNow:acme/web").enabled);

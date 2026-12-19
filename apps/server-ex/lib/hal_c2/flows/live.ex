@@ -183,6 +183,14 @@ defmodule HalC2.Flows.Live do
   def call(flow_id, trigger), do: live_call(flow_id, {:fire, trigger, true}, :infinity)
 
   @doc """
+  Non-blocking `call/2` for callers waiting on `HalC2.Pump`: queues the run and
+  immediately returns `{:waiting, live_pid}` (or `{:error, ...}`), sending
+  `{:hal_c2_flow_call, ref, {:ok, run, tool_answer}}` to `pid` once the run ends.
+  """
+  def begin_call(flow_id, trigger, ref, pid \\ self()),
+    do: live_call(flow_id, {:fire, trigger, {:notify, pid, ref}}, 5_000)
+
+  @doc """
   `call/2` for a run that must not be lost: `{:error, :not_started}` when the flow's
   Live stopped before it took the run (`ensure/1` handed out a Live that was already
   gone or stopped with the call still unread), so the caller can fire it again. A
@@ -460,7 +468,12 @@ defmodule HalC2.Flows.Live do
         {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
 
       nil ->
-        waiters = if wait?, do: [from], else: []
+        waiters =
+          case wait? do
+            true -> [from]
+            {:notify, _pid, _ref} = notify -> [notify]
+            false -> []
+          end
 
         queued =
           case trigger.coalesce &&
@@ -481,7 +494,12 @@ defmodule HalC2.Flows.Live do
             # `take/2`'s caller learns the run is taken before it can start.
             if ref = trigger[:taken], do: send(elem(from, 0), {:taken, ref})
             state = next(state)
-            if wait?, do: {:noreply, state}, else: {:reply, {:ok, run_id}, state}
+
+            case wait? do
+              true -> {:noreply, state}
+              {:notify, _pid, _ref} -> {:reply, {:waiting, self()}, state}
+              false -> {:reply, {:ok, run_id}, state}
+            end
         end
     end
   end
@@ -850,7 +868,12 @@ defmodule HalC2.Flows.Live do
     %{state | queue: Enum.reject(state.queue, &(&1.run_id == entry.run_id))}
   end
 
-  defp answer_waiters(waiters, answer), do: Enum.each(waiters, &GenServer.reply(&1, answer))
+  defp answer_waiters(waiters, answer) do
+    Enum.each(waiters, fn
+      {:notify, pid, ref} -> send(pid, {:hal_c2_flow_call, ref, answer})
+      from -> GenServer.reply(from, answer)
+    end)
+  end
 
   # --- triggers ----------------------------------------------------------------------
 
