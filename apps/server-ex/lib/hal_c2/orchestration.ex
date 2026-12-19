@@ -871,6 +871,9 @@ defmodule HalC2.Orchestration do
               links
               |> Enum.map(&if(PullRequests.key(&1) == key, do: changed, else: &1))
               |> then(&pull_request_fields(thread, &1))
+              |> Map.merge(
+                if(Map.has_key?(command, "drop"), do: %{}, else: watch_started(thread, changed))
+              )
 
             # What it woke for before this write and after it, read in the write.
             {:reply, fields,
@@ -5647,7 +5650,15 @@ defmodule HalC2.Orchestration do
       pull_requests =
         kept_branch ++ Enum.reject(links, &(PullRequests.key(&1) == key)) ++ [link]
 
-      Map.put(pull_request_fields(thread, pull_requests), "updatedAt", at)
+      thread
+      |> pull_request_fields(pull_requests)
+      |> Map.put("updatedAt", at)
+      |> Map.merge(
+        if(command["automatic"] != true and source != "stack",
+          do: watch_started(thread, link),
+          else: %{}
+        )
+      )
     end
   end
 
@@ -5746,6 +5757,18 @@ defmodule HalC2.Orchestration do
          |> Map.take(~w(title))
          |> Map.merge(%{"titleRegeneration" => nil, "updatedAt" => at}),
        else: %{}
+  end
+
+  # A pull request the user or the agent starts watching (a link or a subscription that
+  # wakes the thread on some news) drops a settle the agent asked for earlier in its
+  # turn (upstream #34884): settling at the turn's end would stop the watch just
+  # started. Asking to settle again after it settles the thread as before. A link the
+  # MC makes on its own (a stack's layer, a handover, a pull request found opened)
+  # starts no watch of anyone's choosing and leaves the request be.
+  defp watch_started(thread, link) do
+    if thread["settleRequest"] != nil and HalC2.PullRequests.Wakes.subscribed(link) != [],
+      do: %{"settleRequest" => nil},
+      else: %{}
   end
 
   # Choices about resuming a thread stopped on a usage limit (`HalC2.Orchestration.LimitRecovery`)

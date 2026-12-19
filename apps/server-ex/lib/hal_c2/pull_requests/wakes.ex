@@ -957,10 +957,47 @@ defmodule HalC2.PullRequests.Wakes do
 
   defp said(%{"kind" => "review"} = activity) do
     state = activity["state"] && String.replace(activity["state"], "_", " ")
-    "New review from #{activity["author"]}#{if state, do: " (#{state})"}."
+    "New review from #{activity["author"]}#{if state, do: " (#{state})"}.#{quoted(activity)}"
   end
 
-  defp said(activity), do: "New comment from #{activity["author"]}."
+  defp said(activity), do: "New comment from #{activity["author"]}.#{quoted(activity)}"
+
+  defp quoted(%{"excerpt" => excerpt}) when is_binary(excerpt) and excerpt != "",
+    do: ~s( "#{excerpt}")
+
+  defp quoted(_activity), do: ""
+
+  # Upstream's snippet length (`SNIPPET_LENGTH` in its pullRequestWatch.ts), which
+  # counts the "..." of a cut quote.
+  @excerpt_length 200
+
+  @doc """
+  What a wake quotes of a review's or comment's `body` (`said/1`), kept on the
+  snapshot's activity as `"excerpt"` by the host reads: its text with HTML comments
+  dropped and whitespace run together, and past 200 characters cut to 197 and "..."; nil
+  when nothing is left. Characters are graphemes, so a cut keeps a flag, a joined or
+  skin-toned emoji and a combining accent whole (upstream #29633: half an emoji in
+  the quote made Codex and the Anthropic API refuse the wake). No provider limits the
+  length; the quote stays short because the agent reads the whole of it with `gh`.
+  """
+  def excerpt(body) when is_binary(body) do
+    text =
+      if String.valid?(body),
+        do:
+          body
+          |> String.replace(~r/<!--.*?-->/s, " ")
+          |> String.replace(~r/\s+/u, " ")
+          |> String.trim(),
+        else: ""
+
+    cond do
+      text == "" -> nil
+      String.length(text) <= @excerpt_length -> text
+      true -> String.slice(text, 0, @excerpt_length - 3) <> "..."
+    end
+  end
+
+  def excerpt(_body), do: nil
 
   defp name(link), do: "#{link["repository"]}##{link["number"]}"
 

@@ -1324,7 +1324,8 @@ defmodule HalC2.PullRequests do
   @doc """
   Summaries for pull requests on this MC's GitHub, Forgejo and Bitbucket Cloud hosts,
   keyed by the refs asked for (`%{"host", "repository", "number"}`, with `"projectId"`
-  when known). On GitHub they are read in one batch per host through any checkout
+  when known, and `"knownActivities"` for GitHub activities that quote what was said,
+  `HalC2.PullRequests.GitHub.summaries/3`). On GitHub they are read in one batch per host through any checkout
   there; on Forgejo through the ref's own checkout when it is on that server, else any
   checkout there (`HalC2.PullRequests.Forgejo`); on Bitbucket Cloud over its API, with
   no checkout (`HalC2.PullRequests.Bitbucket`). A ref the host left unanswered is
@@ -1405,8 +1406,19 @@ defmodule HalC2.PullRequests do
     |> Enum.flat_map(fn {host, refs} ->
       case checkouts[host] do
         [project | _] ->
+          # A ref's `"knownActivities"` (`HalC2.PullRequests.Sync`) asks for quotes.
+          known =
+            for %{"knownActivities" => seen} = ref <- refs,
+                is_list(seen),
+                into: %{},
+                do: {{ref["repository"], ref["number"]}, seen}
+
           found =
-            GitHub.summaries(ctx(project, nil), Enum.map(refs, &{&1["repository"], &1["number"]}))
+            GitHub.summaries(
+              ctx(project, nil),
+              Enum.map(refs, &{&1["repository"], &1["number"]}),
+              known
+            )
 
           for ref <- refs,
               summary = found[{String.downcase(ref["repository"]), ref["number"]}],

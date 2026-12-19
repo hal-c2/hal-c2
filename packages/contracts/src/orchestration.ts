@@ -273,6 +273,8 @@ const ThreadPullRequestActivity = Schema.Struct({
   author: Schema.String,
   kind: Schema.Literals(["review", "comment"]),
   state: Schema.optional(Schema.NullOr(Schema.String)),
+  // The start of its text that a wake quotes, cut on a whole character; absent when empty.
+  excerpt: Schema.optional(Schema.String),
 });
 
 /**
