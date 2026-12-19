@@ -97,9 +97,14 @@ defmodule HalC2.ProjectClones do
       else: :ok
   end
 
-  @doc "A clone address without the credentials pasted into it."
-  def redact(url) when is_binary(url),
-    do: Regex.replace(~r{^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]*@}, url, "\\1")
+  @doc """
+  A clone address as clients see it: a URL without the credentials, query or fragment
+  pasted into it (`UserFacingErrors.safe_url/1`); a path or `host:path` as given.
+  git is given the address as pasted, as it needs the token to fetch.
+  """
+  def redact(url) when is_binary(url) do
+    if url =~ ~r{^[a-zA-Z][a-zA-Z0-9+.-]*://}, do: UserFacingErrors.safe_url(url), else: url
+  end
 
   def redact(url), do: url
 
