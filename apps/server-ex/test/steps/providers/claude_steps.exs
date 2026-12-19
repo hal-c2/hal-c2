@@ -10112,7 +10112,8 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  step ~r/^the turn fails saying (?<says>Claude .+)$/, %{args: [says]} = context do
+  step ~r/^the turn fails saying (?<says>Claude (?:was terminated|exited) .+)$/,
+       %{args: [says]} = context do
     World.await_runs(context, @thread, ["failed"])
     assert String.starts_with?(turn_failure(context), says), turn_failure(context)
     context
