@@ -355,6 +355,61 @@ defmodule HalC2.CodeReviewFlowTest do
     assert review2["threadId"] == review1["threadId"]
   end
 
+  test "a flow trigger read before a run claimed a newer head leaves the running review at it",
+       context do
+    # Trigger A reads PR #1 at sha1, and its read is held before it reaches the plugin.
+    hold = Path.join(context.dir, "detail.hold")
+    File.write!(hold, "")
+    rules!(context, head: 1, hold: hold)
+
+    stale =
+      Task.async(fn ->
+        run_review_node(%{
+          "repository" => @repo,
+          "number" => 1,
+          "kind" => "opened",
+          "item" => %{"kind" => "pullRequest"}
+        })
+      end)
+
+    wait_until(fn -> File.exists?(hold <> ".reached") || nil end)
+
+    # Meanwhile sha2 is pushed and trigger B starts its review, which claims sha2.
+    push_remote!(context, 2)
+    rules!(context, head: 2)
+
+    assert {:ok, fresh} =
+             run_review_node(%{
+               "repository" => @repo,
+               "number" => 1,
+               "kind" => "pushed",
+               "headSha" => context.shas[2],
+               "item" => %{"kind" => "pullRequest"}
+             })
+
+    assert fresh["status"] in ~w(queued running)
+
+    sha2 = context.shas[2]
+
+    running =
+      wait_until(fn ->
+        case reviews()[@key] do
+          %{"status" => "running", "reviewedSha" => ^sha2} = r -> r
+          _ -> nil
+        end
+      end)
+
+    # A's read lands after the claim: it says nothing new of the review, which stays
+    # at the head its run checked out.
+    File.rm!(hold)
+    assert {:ok, out} = Task.await(stale, Wait.ms())
+    assert out["status"] == "running"
+
+    review = reviews()[@key]
+    assert review["headSha"] == context.shas[2]
+    assert review["threadId"] == running["threadId"]
+  end
+
   test "draft PRs, ignored authors, and oversized PRs are skipped cleanly", context do
     # Draft PR
     rules!(context, head: 1, draft: true)
@@ -860,6 +915,23 @@ defmodule HalC2.CodeReviewFlowTest do
       },
       %{"args" => ["api graphql"], "repository" => "acme/api", "pulls" => [pr]}
     ]
+
+    # `hold:` a path: the pull request's detail read touches `<hold>.reached`, then
+    # answers (with this head) only once the path is gone.
+    rules =
+      case opts[:hold] do
+        nil ->
+          rules
+
+        hold ->
+          wait =
+            "touch #{sh(hold <> ".reached")}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
+
+          Enum.map(rules, fn
+            %{"stdin" => ["viewerCanUpdateBranch"]} = rule -> Map.put(rule, "run", wait)
+            rule -> rule
+          end)
+      end
 
     File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(rules))
   end
