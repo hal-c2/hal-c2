@@ -14,6 +14,10 @@ defmodule HalC2.ScheduledTasks.Webhook do
   tag named afresh for every delivery, and a prompt that used any ends with a note to
   treat the tagged text as data. Placeholders are filled in one pass, so placeholder
   text inside a value is never filled in itself.
+
+  A value cannot run anything either (`inert/1`): the tag always comes before it, so it
+  never opens the prompt as a slash command, and the skill, file and context mentions
+  in it are broken, so neither the MC's adapters nor the provider read one.
   """
 
   @max_filters 16
@@ -254,7 +258,7 @@ defmodule HalC2.ScheduledTasks.Webhook do
     pieces = Regex.split(@placeholder, template, include_captures: true)
 
     with [_, _ | _] <- pieces,
-         {:ok, values} <- fills(template, request, budget - byte_size(template)) do
+         {:ok, values} <- fills(template, request, budget - byte_size(template), &inert/1) do
       tag = "request-data-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
       # Text and placeholders alternate, text first.
@@ -277,6 +281,23 @@ defmodule HalC2.ScheduledTasks.Webhook do
   end
 
   @doc """
+  `value` as it goes into a prompt: every currency sign and `@` is followed by a word
+  joiner (U+2060), and a `…-context:` or `…-citation:` link scheme is broken after its
+  dash. Every reader of a `$skill`, `@file` or `[label](hal-c2-context://…)` mention
+  wants a name or a scheme right after its sign (`HalC2.Claude.Skills.dispatch/2`,
+  `HalC2.Acp.cursor_skill_mentions/4`, `HalC2.Pi.expand_skills/2`,
+  `HalC2.ComposerContext`, and the providers' own), and here none is: a value carrying
+  joiners of its own gets one more. The joiner is invisible and the text reads the same.
+  Bytes that are not UTF-8 become U+FFFD, as a prompt is text.
+  """
+  def inert(value) do
+    value
+    |> String.replace_invalid()
+    |> String.replace(~r/[\p{Sc}@]/u, "\\0\u2060")
+    |> String.replace(~r/-(?=(?:context|citation):)/, "-\u2060")
+  end
+
+  @doc """
   The duplicate key a request fills in: nil when the request filled none of it, and
   `:too_large` past `budget` bytes.
   """
@@ -284,7 +305,7 @@ defmodule HalC2.ScheduledTasks.Webhook do
   def key(nil, _request, _budget), do: nil
 
   def key(template, request, budget) do
-    with {:ok, values} <- fills(template, request, budget) do
+    with {:ok, values} <- fills(template, request, budget, & &1) do
       if Enum.all?(values, &(&1 == "")) do
         nil
       else
@@ -301,15 +322,16 @@ defmodule HalC2.ScheduledTasks.Webhook do
     end
   end
 
-  # Each placeholder's value, in order, or `:too_large` as soon as they come to more
-  # than `budget` bytes. An expression is read from the request once however often
-  # the template names it, so a body copied into many placeholders costs one read.
-  defp fills(template, request, budget) do
+  # Each placeholder's value, in order and passed through `shape`, or `:too_large` as
+  # soon as they come to more than `budget` bytes. An expression is read from the
+  # request once however often the template names it, so a body copied into many
+  # placeholders costs one read.
+  defp fills(template, request, budget, shape) do
     @placeholder
     |> Regex.scan(template, capture: :all_but_first)
     |> Enum.reduce_while({[], %{}, 0}, fn [expression], {values, seen, size} ->
       expression = String.trim(expression)
-      value = Map.get_lazy(seen, expression, fn -> fill(expression, request) end)
+      value = Map.get_lazy(seen, expression, fn -> shape.(fill(expression, request)) end)
       size = size + byte_size(value)
 
       if size > budget,
