@@ -705,6 +705,15 @@ Feature: Checkpoints, diffs and rewinding
     Then the unfinished pack no longer takes up disk space
     And the repository keeps its other packs
 
+  # hal-c2#3110: a capture stopped part way left its private index in the user's .git, one
+  # file per stopped capture.
+  @mc
+  Scenario: An interrupted checkpoint leaves no temporary index in the repository
+    Given a checkpoint of a finished run is being captured
+    When the worker is stopped during the capture
+    Then the repository's metadata folder holds no leftover checkpoint files
+    And the user's staged files and HEAD are as they were
+
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
   @mc @priority-high
   Scenario: An interrupted restore leaves no checkpoint files staged

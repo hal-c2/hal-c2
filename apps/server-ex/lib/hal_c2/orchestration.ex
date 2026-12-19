@@ -785,16 +785,19 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # The agent's queued results go ahead of the user's messages (`queued_runs/1`), and
-  # stay there.
+  # The user orders their own messages; the agent's queued results keep their place, and
+  # a message moves ahead of none that was ahead of it (upstream #34620).
   def dispatch(
         %{"type" => "queued-run.reorder", "threadId" => thread_id, "runId" => run_id} = command
       ) do
     state = HalC2.Streams.state(thread_id)
-    before = StreamState.get(state, "run")[command["beforeRunId"]]
+    queued = queued_runs(state)
+    ids = Enum.map(queued, & &1["id"])
+    results = for run <- queued, automatic?(state, run), do: run["id"]
+    order = moved(ids, run_id, command["beforeRunId"])
 
     with :ok <- users_run(state, run_id, "reordered") do
-      if before && before["status"] == "queued" && automatic?(state, before),
+      if run_id in ids and ahead(ids, run_id, results) -- ahead(order, run_id, results) != [],
         do:
           {:error, "Queued messages cannot be reordered ahead of automatic completion delivery."},
         else: reorder(thread_id, run_id, command)
@@ -4258,21 +4261,48 @@ defmodule HalC2.Orchestration do
   defp dispatch_message(thread_id, command) do
     decide = fn state ->
       {changes, result} = decide_dispatch(state, thread_id, command)
-      {changes, {result, Selection.moved(state, thread_id, changes)}}
+      titling = if match?({:ok, d} when d != :sent, result), do: first_title(state, command)
+      changes = Enum.reject(changes ++ [titling], &is_nil/1)
+      {changes, {result, Selection.moved(state, thread_id, changes), titling != nil}}
     end
 
     case HalC2.Streams.transact(thread_id, :thread, decide) do
-      {{:ok, :sent} = decided, _moved} ->
+      {{:ok, :sent} = decided, _moved, _titling} ->
         {:sent, dispatched(thread_id, command, decided)}
 
-      {{:ok, _} = decided, moved} ->
+      {{:ok, _} = decided, moved, titling} ->
+        if titling, do: regenerate_title(thread_id)
+
         case dispatched(thread_id, command, decided) do
           {:ok, %{} = reply} -> {:ok, Map.merge(reply, revised(moved))}
           other -> other
         end
 
-      {{:error, _} = error, _moved} ->
+      {{:error, _} = error, _moved, _titling} ->
         error
+    end
+  end
+
+  # A thread an agent named before its first message (an MCP launch that tracks an
+  # issue, say) keeps that name when the user's first message arrives, and has it
+  # refined from the message in the background with the name as the previous title
+  # (Upstream #35117). The mark this returns is that title in flight. A launch's own
+  # first message is titled by the launch (`generateTitle`), the MC's own messages
+  # title nothing, and a fork has its source's messages, so it never takes this path.
+  defp first_title(state, %{"threadId" => thread_id} = command) do
+    thread = StreamState.get(state, "thread")[thread_id]
+
+    if thread["createdBy"] == "agent" and
+         String.trim(thread["title"] || "") not in ["", "New thread"] and
+         thread["titleRegeneration"] == nil and command["notification"] == nil and
+         not String.ends_with?(command["commandId"] || "", ":initial-message") and
+         not Enum.any?(StreamState.all(state, "message"), &(&1["role"] == "user")) do
+      mark = %{
+        "requestId" => command["commandId"] || command["messageId"],
+        "startedAt" => Entities.now()
+      }
+
+      upsert(state, "thread", thread_id, &Map.put(&1, "titleRegeneration", mark))
     end
   end
 
@@ -4853,19 +4883,25 @@ defmodule HalC2.Orchestration do
   end
 
   # Queue positions with `run_id` first and the other queued runs after it, in order,
-  # behind the agent's queued results (`queued_runs/1`). A run that is no longer queued
-  # keeps its place out of the queue.
+  # behind the agent's results at the head of the queue (`ahead_first/3`). A run that is
+  # no longer queued keeps its place out of the queue.
   defp first_in_queue(state, run_id) do
-    {automatic, users} = state |> queued_runs() |> Enum.split_with(&automatic?(state, &1))
-    {automatic, users} = {Enum.map(automatic, & &1["id"]), Enum.map(users, & &1["id"])}
+    queued = state |> queued_runs() |> Enum.reject(&(&1["id"] == run_id))
+    run = StreamState.get(state, "run")[run_id]
 
     order =
-      if run_id in users,
-        do: automatic ++ [run_id | List.delete(users, run_id)],
-        else: automatic ++ users
+      if run["status"] == "queued", do: ahead_first(state, queued, run), else: queued
 
-    for {id, position} <- Enum.with_index(order, 1),
+    for {%{"id" => id}, position} <- Enum.with_index(order, 1),
         do: upsert(state, "run", id, &Map.put(&1, "queuePosition", position))
+  end
+
+  # `queued` with `run` put first, behind only the agent's results that would start
+  # before any message of the user's: a restart or a promoted message goes next, and no
+  # sooner than a result already due.
+  defp ahead_first(state, queued, run) do
+    {results, rest} = Enum.split_while(queued, &automatic?(state, &1))
+    results ++ [run | rest]
   end
 
   # An edit that names no attachments keeps the message's, which a text too long to send
@@ -6257,21 +6293,28 @@ defmodule HalC2.Orchestration do
 
       # A run that already started, or never existed, has no place in the queue.
       if run_id in queued do
-        queued = List.delete(queued, run_id)
-
-        order =
-          case Enum.find_index(queued, &(&1 == command["beforeRunId"])) do
-            nil -> queued ++ [run_id]
-            index -> List.insert_at(queued, index, run_id)
-          end
-
-        for {id, position} <- Enum.with_index(order, 1),
+        for {id, position} <- Enum.with_index(moved(queued, run_id, command["beforeRunId"]), 1),
             do: upsert(state, "run", id, &Map.put(&1, "queuePosition", position))
       else
         []
       end
     end)
   end
+
+  # The queue's run ids with `run_id` moved before `before_id`, or last when that is not
+  # queued.
+  defp moved(ids, run_id, before_id) do
+    rest = List.delete(ids, run_id)
+
+    case Enum.find_index(rest, &(&1 == before_id)) do
+      nil -> rest ++ [run_id]
+      index -> List.insert_at(rest, index, run_id)
+    end
+  end
+
+  # Which of `among` stand ahead of `run_id` in `ids`.
+  defp ahead(ids, run_id, among),
+    do: ids |> Enum.take_while(&(&1 != run_id)) |> Enum.filter(&(&1 in among))
 
   # A deleted thread's provider sessions stop in the commit that deletes it; the
   # dispatcher then stops their processes.
@@ -6502,15 +6545,13 @@ defmodule HalC2.Orchestration do
          do: HalC2.Claude.ThreadRuntime.queued_run_cancelled(thread_id, id)
   end
 
-  # The queue in the order it starts: the agent's delegated results first, then the
-  # user's messages by position.
+  # The queue in the order it starts, by position: the order runs were queued in, with the
+  # user's own moves (upstream #34620).
   defp queued_runs(state) do
     state
     |> StreamState.list("run")
     |> Enum.filter(&(&1["status"] == "queued"))
-    |> Enum.sort_by(
-      &{if(automatic?(state, &1), do: 0, else: 1), &1["queuePosition"] || 0, &1["ordinal"] || 0}
-    )
+    |> Enum.sort_by(&{&1["queuePosition"] || 0, &1["ordinal"] || 0})
   end
 
   defp unarchived(thread_id) do
@@ -7245,14 +7286,9 @@ defmodule HalC2.Orchestration do
       })
       |> with_message_fields(command)
 
-    # A restart's message, or the agent's delegated result, goes ahead of the user's
-    # queued messages (behind the agent's results); anything else goes last.
-    {automatic, users} = Enum.split_with(queued, &automatic?(state, &1))
-
-    order =
-      if restart_of || command["delegatedCompletion"],
-        do: automatic ++ [run] ++ users,
-        else: queued ++ [run]
+    # A restart's message goes first (`ahead_first/3`); anything else, the agent's
+    # delegated results too, goes last, so the queue runs in request order.
+    order = if restart_of, do: ahead_first(state, queued, run), else: queued ++ [run]
 
     run = Map.put(run, "queuePosition", Enum.find_index(order, &(&1 == run)) + 1)
 
