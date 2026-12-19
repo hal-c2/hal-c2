@@ -334,8 +334,10 @@ defmodule HalC2.Plugins.Host do
          :ok <- valid(HalC2.Settings.validate(put.(HalC2.Settings.settings()))),
          :ok <- saved(HalC2.Settings.update(put)),
          # An instance of the user's that came in before the save is kept by it.
-         :ok <- not_users(HalC2.Settings.settings(), id, instance_id),
-         do: {:ok, %{"instanceId" => instance_id}}
+         :ok <- not_users(HalC2.Settings.settings(), id, instance_id) do
+      reprobe_instances([instance_id])
+      {:ok, %{"instanceId" => instance_id}}
+    end
   end
 
   def provider_instances(id, "remove", %{"name" => name}) do
@@ -366,6 +368,235 @@ defmodule HalC2.Plugins.Host do
 
   def provider_instances(_id, method, _input),
     do: {:error, "providerInstances has no method #{inspect(method)} taking that input."}
+
+  @doc """
+  Ephemeral in-memory routing overrides plugin `id` attaches to existing local or
+  user-owned provider instances (`HalC2.Plugins.ProviderRoutes`). Never writes to
+  `settings.json`, and vanishes immediately when the plugin stops, is disabled,
+  uninstalled, crashes out, or loses `providers:configure`. Needs
+  `providers:configure`.
+
+    * `"list"` → `%{"routes" => %{instanceId => route}}` owned by `id`.
+    * `"put"` `%{"routes" => %{instanceId => route}}` →
+      `%{"routed" => [instanceId], "conflicts" => %{instanceId => reason}}`.
+    * `"clear"` → `%{"cleared" => [instanceId]}`.
+    * `"targets"` → `%{"targets" => [%{...}]}` listing non-plugin local provider
+      targets on this MC (`instanceId`, `driver`, `agentId`, `installed`,
+      `enabled`, `displayName`).
+  """
+  def provider_routes(id, method, input \\ %{})
+
+  def provider_routes(id, "list", _input) do
+    with :ok <- permit(id, "providers:configure") do
+      {:ok, %{"routes" => HalC2.Plugins.ProviderRoutes.list(id)}}
+    end
+  end
+
+  def provider_routes(id, "put", %{"routes" => %{} = routes}) do
+    with :ok <- permit(id, "providers:configure"),
+         :ok <- HalC2.Plugins.ProviderRoutes.ensure_active(id),
+         :ok <- reject_plugin_owned_targets(routes),
+         {:ok, result, changed_ids} <- HalC2.Plugins.ProviderRoutes.put(id, routes) do
+      if changed_ids != [] do
+        reprobe_instances(changed_ids)
+        HalC2.Settings.notify_providers()
+      end
+
+      {:ok, result}
+    end
+  end
+
+  def provider_routes(id, "clear", _input) do
+    with :ok <- permit(id, "providers:configure"),
+         {:ok, %{"cleared" => cleared} = result} <- HalC2.Plugins.ProviderRoutes.clear(id) do
+      if cleared != [] do
+        reprobe_instances(cleared)
+        HalC2.Settings.notify_providers()
+      end
+
+      {:ok, result}
+    end
+  end
+
+  def provider_routes(id, "targets", _input) do
+    with :ok <- permit(id, "providers:configure") do
+      {:ok, %{"targets" => provider_route_targets()}}
+    end
+  end
+
+  def provider_routes(_id, method, _input),
+    do: {:error, "providerRoutes has no method #{inspect(method)} taking that input."}
+
+  @doc false
+  # Non-blocking re-probe of provider instances whose configuration or ephemeral
+  # route changed, so model catalogs and auth status refresh without waiting for the
+  # background timer.
+  def reprobe_instances(ids) when is_list(ids) do
+    ids = Enum.uniq(ids)
+
+    if ids != [] do
+      settings = HalC2.Settings.settings() || %{}
+      pairs = Enum.map(ids, &{&1, target_driver(settings, &1)})
+
+      claude_ids = for {inst_id, "claudeAgent"} <- pairs, do: inst_id
+
+      if claude_ids != [] do
+        try do
+          HalC2.Claude.Provider.forget_auth(claude_ids)
+        rescue
+          _ -> :ok
+        catch
+          _, _ -> :ok
+        end
+      end
+
+      Task.start(fn ->
+        for {inst_id, driver} <- pairs do
+          reprobe_instance(inst_id, driver)
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp reprobe_instance(id, "claudeAgent") do
+    HalC2.Claude.Provider.load([id])
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp reprobe_instance(id, "codex") do
+    if HalC2.Codex.Provider.installed?(id) do
+      HalC2.Codex.Provider.load(id)
+      HalC2.Settings.notify_providers()
+    end
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp reprobe_instance(id, _driver) do
+    if HalC2.Acp.installed?(id) do
+      HalC2.Acp.reload(id)
+    end
+  rescue
+    _ -> :ok
+  catch
+    _, _ -> :ok
+  end
+
+  defp target_driver(settings, id) do
+    case get_in(settings, ["providerInstances", id, "driver"]) do
+      driver when is_binary(driver) and driver != "" -> driver
+      _ -> id
+    end
+  end
+
+  defp reject_plugin_owned_targets(routes) do
+    settings = HalC2.Settings.settings() || %{}
+
+    plugin_owned =
+      for {plugin_id, _config} <- settings["plugins"] || %{},
+          inst_id <- added_instances(settings, plugin_id),
+          into: MapSet.new(),
+          do: inst_id
+
+    case Enum.find(Map.keys(routes), &MapSet.member?(plugin_owned, &1)) do
+      nil ->
+        :ok
+
+      inst_id ->
+        {:error,
+         "Route target #{inspect(inst_id)} is a plugin instance: providerRoutes only targets local or user-owned instances."}
+    end
+  end
+
+  defp provider_route_targets do
+    settings = HalC2.Settings.settings() || %{}
+
+    plugin_owned =
+      for {plugin_id, _config} <- settings["plugins"] || %{},
+          inst_id <- added_instances(settings, plugin_id),
+          into: MapSet.new(),
+          do: inst_id
+
+    instances = settings["providerInstances"] || %{}
+
+    builtin_ids = [
+      {"claudeAgent", "claudeAgent"},
+      {"codex", "codex"},
+      {"opencode", "opencode"},
+      {"pi", "pi"}
+    ]
+
+    extra_builtins =
+      for driver <- ~w(grok muse cursor antigravity),
+          HalC2.Acp.installed?(driver) or HalC2.Settings.switch(settings, driver) == true,
+          do: {driver, driver}
+
+    builtin_map =
+      for {id, driver} <- builtin_ids ++ extra_builtins, into: %{} do
+        entry = if is_map(instances[id]), do: instances[id], else: %{}
+        {id, build_route_target(id, driver, entry)}
+      end
+
+    ordered_builtins =
+      for {id, _driver} <- builtin_ids ++ extra_builtins, uniq: true, do: builtin_map[id]
+
+    ordered_users =
+      for {id, %{"driver" => driver} = entry} <- instances,
+          is_binary(driver),
+          not Map.has_key?(builtin_map, id),
+          not MapSet.member?(plugin_owned, id),
+          not String.starts_with?(id, "plugin_") do
+        {id, build_route_target(id, driver, entry)}
+      end
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(&elem(&1, 1))
+
+    ordered_builtins ++ ordered_users
+  end
+
+  defp build_route_target(id, driver, entry) do
+    agent_id =
+      case get_in(entry, ["config", "agentId"]) do
+        val when is_binary(val) and val != "" -> val
+        _ -> nil
+      end
+
+    display_name =
+      case entry["displayName"] do
+        val when is_binary(val) ->
+          case String.trim(val) do
+            "" -> nil
+            trimmed -> trimmed
+          end
+
+        _ ->
+          nil
+      end
+
+    %{
+      "instanceId" => id,
+      "driver" => driver,
+      "agentId" => agent_id,
+      "installed" => target_installed?(id, driver),
+      "enabled" => target_enabled?(id, driver),
+      "displayName" => display_name
+    }
+  end
+
+  defp target_installed?(id, "claudeAgent"), do: HalC2.Claude.Provider.installed?(id)
+  defp target_installed?(id, "codex"), do: HalC2.Codex.Provider.installed?(id)
+  defp target_installed?(id, _driver), do: HalC2.Acp.installed?(id)
+
+  defp target_enabled?(id, "claudeAgent"), do: HalC2.Settings.instance_enabled?(id, "claudeAgent")
+  defp target_enabled?(id, "codex"), do: HalC2.Settings.instance_enabled?(id, "codex")
+  defp target_enabled?(id, _driver), do: HalC2.Acp.enabled?(id)
 
   @doc """
   The ids of the provider instances the host recorded adding for plugin `id` in

@@ -17,8 +17,10 @@ defmodule HalC2.Flows.NodeType do
   or `{:ok, "rejected"}`, once they decided (`HalC2.Flows.Nodes.Proposal`); the run's
   process does not wait in the node's code meanwhile, but parks, and calls `run/3`
   again once decided, which answers the decision at once. `park` (nil in a for each's
-  items) parks the run's process the same way on a lock's wait (`HalC2.Flows.Nodes.Lock`).
-  `allowed?.(permission,
+  items) parks the run's process the same way on a lock's wait (`HalC2.Flows.Nodes.Lock`),
+  an agent turn (`HalC2.Flows.Nodes.AgentRun`), or a for each's agent items
+  (`HalC2.Flows.Nodes.ForEach`), handing back any plain-data state in `ctx.pending` when
+  the run wakes. `allowed?.(permission,
   name, value)` reads the node's grant as it stands now, so a revoke stops the node at
   its next check, and `counts.(%{what => n})` puts on the run what the node asked of a
   service that bills by the request. `bill.(what)` takes one such request from the

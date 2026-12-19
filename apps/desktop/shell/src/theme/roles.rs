@@ -178,6 +178,17 @@ fn relative_luminance(color: Color) -> f64 {
     0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
 }
 
+/// Black or white ink, whichever has higher WCAG contrast on `fill`.
+pub(super) fn contrast_ink(fill: Color) -> Color {
+    let dark = Color::from_rgba8(0x11, 0x11, 0x11, 0xff);
+    let light = Color::from_rgba8(0xff, 0xff, 0xff, 0xff);
+    if contrast_ratio(fill, dark) >= contrast_ratio(fill, light) {
+        dark
+    } else {
+        light
+    }
+}
+
 fn contrast_ratio(a: Color, b: Color) -> f64 {
     let la = relative_luminance(a);
     let lb = relative_luminance(b);

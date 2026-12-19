@@ -1658,10 +1658,20 @@ defmodule HalC2.ScheduledTasks do
 
   # A webhook run fills its prompt in from its request here, in the run, so a
   # request turned away never pays for it; a prompt over its size fails the run.
-  defp fire_run(task, %{prompt: {template, request}}, fire_key, thread_id) do
+  defp fire_run(task, %{prompt: {template, request}} = extras, fire_key, thread_id) do
     case Webhook.render(template, request) do
-      {:ok, prompt} -> fire(Map.put(task, "webhookPrompt", prompt), fire_key, thread_id)
-      {:error, _message} = failed -> failed
+      {:ok, prompt} ->
+        task =
+          task
+          |> Map.put("webhookPrompt", prompt)
+          |> then(
+            &if(is_binary(extras[:key]), do: Map.put(&1, "webhookKey", extras[:key]), else: &1)
+          )
+
+        fire(task, fire_key, thread_id)
+
+      {:error, _message} = failed ->
+        failed
     end
   end
 

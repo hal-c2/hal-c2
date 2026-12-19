@@ -61,6 +61,8 @@ ljos_quick3d.workspace = true
 # Qt.labs.lottieqt for a shell's LottieAnimation (the dashboard example's
 # cat), registered in register().
 ljos_lottie.workspace = true
+# Ljos.Charts for native charts in pages and plugins, registered in register().
+ljos_charts.workspace = true
 # The browser tabs (QtWebEngine: BrowserPanel): pages Chromium draws
 # off-screen through CEF. The cef crate fetches CEF's distribution once into
 # CEF_PATH (README, "Browser pages") and copies its runtime beside the
