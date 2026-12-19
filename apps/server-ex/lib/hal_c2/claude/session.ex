@@ -160,7 +160,7 @@ defmodule HalC2.Claude.Session do
             {:error, reason} ->
               # A program the spawner could not exec is gone before it is written to.
               stop = ended(%{sub: sub, heard: false, spawner: false, exit: nil}, reason)
-              Subprocess.stop(sub)
+              stop_program(sub)
               {:error, stop}
           end
         end
@@ -343,14 +343,18 @@ defmodule HalC2.Claude.Session do
     for {_id, from} <- state.pending, do: GenServer.reply(from, {:error, :closed})
 
     try do
-      Subprocess.stop(state.sub)
-    catch
-      # A program slow to report its exit (one whose core is being dumped) must not turn
-      # how the session ended into a timeout: Exile's process ends it with this one.
-      :exit, _ -> :ok
+      stop_program(state.sub)
     after
       cleanup_config(state)
     end
+  end
+
+  # A program slow to report its exit (one whose core is being dumped) must not turn
+  # how the session ended into a timeout: Exile's process ends it with this one.
+  defp stop_program(sub) do
+    Subprocess.stop(sub)
+  catch
+    :exit, _ -> :ok
   end
 
   # A session from an MC that still wrote Claude's MCP config to a file
