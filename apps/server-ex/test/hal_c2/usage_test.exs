@@ -59,11 +59,21 @@ defmodule HalC2.UsageTest do
         "usage" => %{
           "input_tokens" => 10,
           "cache_read_input_tokens" => opts[:cached] || 0,
-          "output_tokens" => output
+          "output_tokens" => output,
+          "iterations" => opts[:iterations] || []
         }
       }
     }) <> "\n"
   end
+
+  defp advisor(model, output),
+    do: %{
+      "type" => "advisor_message",
+      "model" => model,
+      "input_tokens" => 100,
+      "cache_read_input_tokens" => 20,
+      "output_tokens" => output
+    }
 
   defp codex_lines(session, outputs) do
     meta = %{"type" => "session_meta", "payload" => %{"id" => session}}
@@ -190,6 +200,65 @@ defmodule HalC2.UsageTest do
     models = for b <- summary["buckets"], b["provider"] == "claude", do: b["model"]
     assert Enum.uniq(models) == ["claude-fable-5"]
     assert output_tokens(summary) == 5
+  end
+
+  test "a Claude advisor call counts under the advisor's model, the executor once", ctx do
+    iterations = [
+      %{"type" => "message", "input_tokens" => 10, "output_tokens" => 5},
+      advisor("claude-opus-5", 40),
+      advisor("<synthetic>", 99),
+      advisor("claude-opus-5", 2)
+    ]
+
+    # Each content block repeats the message's usage, iterations included.
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 5, iterations: iterations) <>
+        claude_line(1, 5, iterations: iterations, block: "tool_use")
+    )
+
+    start(ctx.home, ctx.settings)
+
+    buckets =
+      for b <- summary()["buckets"], b["provider"] == "claude", into: %{}, do: {b["model"], b}
+
+    assert buckets["claude-fable-5"]["records"] == 1
+    assert buckets["claude-fable-5"]["totals"]["outputTokens"] == 5
+    assert buckets["claude-opus-5"]["records"] == 2
+    assert buckets["claude-opus-5"]["totals"]["outputTokens"] == 42
+    assert buckets["claude-opus-5"]["totals"]["uncachedInputTokens"] == 200
+    assert buckets["claude-opus-5"]["totals"]["cachedInputTokens"] == 40
+    assert Map.keys(buckets) |> Enum.sort() == ["claude-fable-5", "claude-opus-5"]
+  end
+
+  test "a scan cache from before advisor calls reads Claude transcripts again", ctx do
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 5, iterations: [advisor("claude-opus-5", 40)])
+    )
+
+    File.write!(Path.join(ctx.claude, "b.jsonl"), claude_line(2, 7))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 5 + 40 + 7
+
+    # The cache as the release before advisor calls left it: the executor's records only.
+    :ok = stop_supervised(HalC2.Usage)
+    cache = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+
+    files =
+      Map.new(cache.files, fn {path, entry} ->
+        {path, %{entry | records: Enum.reject(entry.records, &(elem(&1, 1) == "claude-opus-5"))}}
+      end)
+
+    File.write!(
+      HalC2.Usage.cache_path(),
+      :erlang.term_to_binary(%{cache | version: 2, files: files})
+    )
+
+    # A transcript the CLI deleted since keeps what the old cache counted.
+    File.rm!(Path.join(ctx.claude, "b.jsonl"))
+    start_supervised!(HalC2.Usage)
+    assert output_tokens(summary()) == 5 + 40 + 7
   end
 
   test "days are the requested zone's wall-clock days", ctx do

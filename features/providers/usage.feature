@@ -402,7 +402,7 @@ Feature: Usage
 
   # Upstream #24139: Claude's advisor calls appear only inside the executor's usage, so Usage
   # showed the executor's $0.13 and dropped the advisor's $0.75.
-  @mc @plugin-claude @backlog
+  @mc @plugin-claude
   Scenario: A Claude advisor call counts under the advisor's model
     Given a Claude turn whose executor consulted an advisor on another model
     When the user opens Usage

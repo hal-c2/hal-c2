@@ -21,9 +21,11 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
   # on a machine that refuses it): the sandbox sends it from the boot it runs before any
   # message, so its answer to `:sys` comes after, and the host's after it handled it.
   defp first_boot(id) do
-    :sys.get_state({:via, Registry, {HalC2.Plugins.Sandbox.Registry, id}})
+    :sys.get_state(sandbox(id))
     :sys.get_state(HalC2.Plugins)
   end
+
+  defp sandbox(id), do: {:via, Registry, {HalC2.Plugins.Sandbox.Registry, id}}
 
   step "{string} is marked as unable to start its sandbox, saying the machine's AppArmor blocks user namespaces",
        %{args: [id]} = context do
@@ -53,7 +55,16 @@ defmodule HalC2.Steps.Plugins.PluginSandbox do
     context
   end
 
-  step "the user follows the plugin list", context do
+  # Listing the plugins asks a refused sandbox to boot again at most once a minute
+  # (`HalC2.Plugins.Sandbox.wake/1`), and the listing as the package was enabled has
+  # spent that minute whenever the first boot's refusal reached the host before it. The
+  # sandbox's last wake moves a minute back, once it has handled every wake asked so far.
+  step "a minute later the user follows the plugin list", context do
+    :sys.replace_state(sandbox(context.plugin), fn
+      %{woken_at: nil} = state -> state
+      state -> %{state | woken_at: state.woken_at - 60_000}
+    end)
+
     HalC2.Plugins.subscribe(self())
     context
   end

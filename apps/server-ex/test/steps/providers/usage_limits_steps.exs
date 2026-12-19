@@ -146,7 +146,8 @@ defmodule HalC2.Steps.Providers.UsageLimits.Hub do
     %{
       "five_hour" => %{"utilization" => 40, "resets_at" => "2026-09-24T15:00:00Z"},
       "seven_day" => %{"utilization" => 60, "resets_at" => nil},
-      "limits" => scoped
+      "limits" => scoped,
+      "extra_usage" => hub[:extra_usage]
     }
   end
 
@@ -324,6 +325,81 @@ defmodule HalC2.Steps.Providers.UsageLimits do
   step "the windows from a minute ago are still shown", context do
     {limits, context} = usage_limits(context, "codex")
     assert limits == context.last_limits
+    context
+  end
+
+  step "Codex is signed in to an Enterprise workspace that reports only its allowance, 99% left",
+       context do
+    context = World.fake_providers(context)
+    World.put_env("FAKE_CODEX_PLAN", "enterprise")
+    World.put_env("FAKE_CODEX_INDIVIDUAL_LIMIT", "99")
+    # "the MC checks limits" checks the instance under test.
+    Map.put(context, :vendor_instance, "codex")
+  end
+
+  step "Codex reports a monthly credit limit 1% used, with the reset Codex gave", context do
+    {limits, context} = usage_limits(context, "codex")
+    refute Map.has_key?(limits, "unavailable")
+
+    assert [
+             %{
+               "id" => "individual",
+               "kind" => "monthly",
+               "label" => "Monthly credit limit",
+               "usedPercent" => used,
+               "resetsAt" => "2026-10-14T17:46:40.000Z"
+             }
+           ] = limits["windows"]
+
+    assert used == 1.0
+    context
+  end
+
+  # A check stamps its readings when it starts and runs inside the usage-limit service, so
+  # a live reading the service receives while the check is out waits for it and lands
+  # after it. The check is asked for first and the reading cast from this same process,
+  # so the service sees them in that order.
+  step "Claude's limits were read live at 10:05", context do
+    context = limits(context)
+    check = :gen_server.send_request(HalC2.ProviderUsageLimits, {:refresh, ["claudeAgent"]})
+
+    HalC2.ProviderUsageLimits.claude_event("claudeAgent", %{
+      "rateLimitType" => "five_hour",
+      "utilization" => 0.77,
+      "resetsAt" => 1_790_000_000
+    })
+
+    Map.put(context, :claude_check, check)
+  end
+
+  step "a check that Claude started at 10:00 returns its limits", context do
+    assert {:reply, :ok} = :gen_server.wait_response(context.claude_check, 60_000)
+    context
+  end
+
+  step "the limits read at 10:05 are still shown", context do
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {limits, context} = usage_limits(context, "claudeAgent")
+    assert %{"usedPercent" => used} = window(limits, "five_hour")
+    assert used == 77.0
+    context
+  end
+
+  step "a reading of 10:05 or later replaces them", context do
+    HalC2.ProviderUsageLimits.claude_event("claudeAgent", %{
+      "rateLimitType" => "five_hour",
+      "utilization" => 0.9,
+      "resetsAt" => 1_790_000_000
+    })
+
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {limits, context} = usage_limits(context, "claudeAgent")
+    assert window(limits, "five_hour")["usedPercent"] == 90.0
+
+    # A check started after the live reading replaces it too.
+    :ok = HalC2.ProviderUsageLimits.refresh(["claudeAgent"])
+    {limits, context} = usage_limits(context, "claudeAgent")
+    assert window(limits, "five_hour")["usedPercent"] == 30
     context
   end
 
@@ -753,6 +829,40 @@ defmodule HalC2.Steps.Providers.UsageLimits do
              %{"kind" => "weekly", "id" => "seven_day_sonnet", "usedPercent" => 70}
            ] = limits["windows"]
 
+    context
+  end
+
+  step "a hub Claude account with a monthly spending limit, 40 percent used", context do
+    context
+    |> add_hub()
+    |> put_hub(:extra_usage, %{
+      "is_enabled" => true,
+      "monthly_limit" => 5000,
+      "used_credits" => 2000,
+      "utilization" => 40
+    })
+  end
+
+  step "the account shows a monthly spending window 40 percent used", context do
+    assert %{"kind" => "monthly", "usedPercent" => 40} =
+             hub_claude_window(context.hubs, "monthly_spending")
+
+    context
+  end
+
+  step "a hub Claude account whose spending limit is turned off shows no monthly spending window",
+       context do
+    context =
+      put_hub(context, :extra_usage, %{
+        "is_enabled" => false,
+        "monthly_limit" => nil,
+        "used_credits" => nil,
+        "utilization" => 40
+      })
+
+    hubs = read_hubs()
+    assert %{"kind" => "session"} = hub_claude_window(hubs, "five_hour")
+    assert hub_claude_window(hubs, "monthly_spending") == nil
     context
   end
 
@@ -1287,6 +1397,11 @@ defmodule HalC2.Steps.Providers.UsageLimits do
     Map.put(context, :hub, %{url: "http://127.0.0.1:#{port}", state: state})
   end
 
+  defp hub_claude_window([%{"accounts" => accounts}], id) do
+    limits = Enum.find(accounts, &(&1["id"] == "claude-b"))["usageLimits"]
+    Enum.find(limits["windows"], &(&1["id"] == id))
+  end
+
   defp put_hub(context, key, value) do
     Agent.update(context.hub.state, &Map.put(&1, key, value))
     context
@@ -1448,6 +1563,26 @@ defmodule HalC2.Steps.Providers.UsageLimits do
         assert window(limits, "go_rolling")["windowDurationMins"] == 300
     end
 
+    context
+  end
+
+  step "Grok is signed in with a subscription as {string}", %{args: [email]} = context do
+    dir = Path.join(context.mc.home, "vendor-auth")
+
+    write_json(Path.join(dir, ".grok/auth.json"), %{
+      "https://accounts.x.ai/sign-in" => %{"key" => "vendor-token", "email" => email}
+    })
+
+    vendor_instance(context, "grok", %{"GROK_HOME" => Path.join(dir, ".grok")})
+  end
+
+  step "Grok's limits name the account {string}", %{args: [email]} = context do
+    # The probe records the account with a cast the refresh does not wait for.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {providers, context} = World.provider_list(context)
+    grok = Enum.find(providers, &(&1["instanceId"] == context.vendor_instance))
+    assert grok["auth"]["email"] == email
+    assert [%{"id" => "subscription"}] = grok["usageLimits"]["windows"]
     context
   end
 

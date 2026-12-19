@@ -26,7 +26,8 @@ defmodule HalC2.Usage do
   @mtime_slack_ms 36 * 60 * 60 * 1000
   @max_hourly_window_ms 24 * 60 * 60 * 1000
   @retention_ms 90 * 24 * 60 * 60 * 1000
-  @cache_version 2
+  # 3: Claude advisor calls are records of their own, which no older Claude entry holds.
+  @cache_version 3
   # A price table not fetched by the time transcripts are read counts as failed.
   @rates_timeout_ms 10_000
 
@@ -560,11 +561,15 @@ defmodule HalC2.Usage do
     case File.read(cache_path()) do
       {:ok, binary} ->
         case :erlang.binary_to_term(binary, [:safe]) do
-          %{version: @cache_version, files: %{} = files, sources: %{} = sources} ->
+          %{version: version, files: %{} = files, sources: %{} = sources}
+          when version in 2..@cache_version ->
             # An entry that is not a parsed transcript is dropped, so that one
             # transcript is read from the start while the rest stay cached.
             files =
-              for {path, entry} <- files, valid_entry?(path, entry), into: %{}, do: {path, entry}
+              for {path, entry} <- files,
+                  valid_entry?(path, entry),
+                  into: %{},
+                  do: {path, upgrade_entry(entry, version)}
 
             %{state | files: files, sources: sources, loaded: true}
 
@@ -594,6 +599,13 @@ defmodule HalC2.Usage do
        do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) == 6))
 
   defp valid_entry?(_path, _entry), do: false
+
+  # A Claude entry from before advisor calls is read again from the start while its
+  # transcript is there; one the CLI deleted keeps counting what it held.
+  defp upgrade_entry(%{provider: "claude"} = entry, version) when version < 3,
+    do: %{entry | size: -1, position: nil}
+
+  defp upgrade_entry(entry, _version), do: entry
 
   # Cleared only once the write lands, so a failed write is retried next scan.
   defp persist(%{dirty: false} = state), do: state

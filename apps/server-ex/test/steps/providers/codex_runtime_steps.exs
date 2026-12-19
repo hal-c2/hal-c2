@@ -378,7 +378,193 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- turns Codex ends as overloaded (upstream #25611) -------------------------------------
+  #
+  # The MC's wait before each retry is set far off (`:codex_overload_retry_ms`): a scenario
+  # lets a retry go itself (`release_overload_retry/1`), once it has seen the wait.
+
+  step "Codex ends the turn because its servers are overloaded", context do
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+    context = end_overloaded(context)
+    run = World.latest_run(context, @thread)
+    Map.put(context, :overload_wait, %{run: run, item: await_retry(context, 1)})
+  end
+
+  step "the MC retries the turn in the same Codex conversation without resending the message",
+       context do
+    [first] = turn_starts(context)
+    release_overload_retry(context)
+
+    retry =
+      World.await_provider_log(context, "codex", fn entry ->
+        get_in(entry, ["in", "method"]) == "turn/start" and
+          get_in(entry, ["in", "params", "input"]) == []
+      end)
+
+    assert get_in(retry, ["in", "params", "threadId"]) ==
+             get_in(first, ["in", "params", "threadId"])
+
+    # The retried turn is the run's next provider turn; the message went to Codex once.
+    {pid, _} = World.codex_runtime(context, @thread)
+
+    await_runtime(
+      pid,
+      &match?(%{turn: %{native_turn_id: id}, overload: %{hold: nil}} when id != nil, &1)
+    )
+
+    assert [_, _] = turn_starts(context)
+
+    state = World.await_runs(context, @thread, ["running"])
+    turns = StreamState.list(state, "provider-turn")
+    assert Enum.sort(Enum.map(turns, & &1["status"])) == ["failed", "running"]
+    context
+  end
+
+  step "the run stays active while it waits", context do
+    %{run: run, item: item} = context.overload_wait
+    assert run["status"] == "running"
+    assert item["status"] == "running"
+    assert item["retry"] == %{"attempt" => 1, "maxAttempts" => 5, "retryDelayMs" => 2_000}
+    assert %{"status" => "running"} = World.latest_run(context, @thread)
+    context
+  end
+
+  step "every Codex retry ends because its servers are overloaded", context do
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+
+    context
+    |> World.fake_providers()
+    |> World.launch_on(@thread, "codex", "overloaded")
+    |> Map.put(:thread, @thread)
+  end
+
+  step "the MC waits between 2 and 30 seconds before each retry", context do
+    delays =
+      for attempt <- 1..5 do
+        item = await_retry(context, attempt)
+        release_overload_retry(context)
+        item["retry"]["retryDelayMs"]
+      end
+
+    assert delays == [2_000, 4_000, 8_000, 16_000, 30_000]
+    context
+  end
+
+  step "after five retries the run fails", context do
+    state = World.await_runs(context, @thread, ["failed"])
+    turns = StreamState.list(state, "provider-turn")
+    assert length(turns) == 6 and Enum.all?(turns, &(&1["status"] == "failed"))
+
+    assert [retry] =
+             for(item <- StreamState.list(state, "turn-item"), item["retry"], do: item)
+
+    assert retry["status"] == "failed"
+    assert retry["retry"]["attempt"] == 5
+    assert length(turn_starts(context)) == 6
+    context
+  end
+
+  step "a Codex turn is waiting to retry after Codex was overloaded", context do
+    World.put_app_env(:codex_overload_retry_ms, 3_600_000)
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "codex", "wait for me")
+      |> Map.put(:thread, @thread)
+
+    World.await_running(context, @thread)
+    World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
+    context = end_overloaded(context)
+    await_retry(context, 1)
+    {_, %{overload: %{hold: hold}}} = World.codex_runtime(context, @thread)
+    Map.put(context, :overload_hold, hold)
+  end
+
+  step "the user steers \"also check docs\"", context do
+    {{:ok, _}, context} =
+      World.send_message(context, @thread, "also check docs", %{
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "steer_active"}
+      })
+
+    context
+  end
+
+  # The wait the Stop ended runs out after it: still no retry.
+  step "no retry is started and the run ends", context do
+    World.await_runs(context, @thread, ["interrupted"])
+    {pid, _} = World.codex_runtime(context, @thread)
+    send(pid, {:overload_retry, context.overload_hold})
+    await_runtime(pid, &(&1.turn == nil))
+    assert [_] = turn_starts(context)
+    assert %{"status" => "interrupted"} = World.latest_run(context, @thread)
+    context
+  end
+
+  step "the retried turn receives {string}", %{args: [text]} = context do
+    release_overload_retry(context)
+
+    retry =
+      World.await_provider_log(context, "codex", fn entry ->
+        get_in(entry, ["in", "method"]) == "turn/start" and
+          get_in(entry, ["in", "params", "input"]) != [] and
+          not (get_in(entry, ["in", "params", "input"])
+               |> inspect()
+               |> String.contains?("wait for me"))
+      end)
+
+    assert get_in(retry, ["in", "params", "input"]) == [%{"type" => "text", "text" => text}]
+    assert [_, _] = turn_starts(context)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
+
+  # Codex ending the running turn failed as overloaded, as the app-server would; returns
+  # once the runtime holds the run for the retry.
+  defp end_overloaded(context) do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    World.codex_notify(context, @thread, "turn/completed", %{
+      "threadId" => runtime.native_thread_id,
+      "turn" => %{
+        "id" => runtime.turn.native_turn_id,
+        "status" => "failed",
+        "error" => %{
+          "message" => "Selected model is at capacity. Please try a different model.",
+          "codexErrorInfo" => "serverOverloaded"
+        }
+      }
+    })
+
+    await_runtime(pid, &match?(%{overload: %{hold: hold}} when hold != nil, &1))
+    context
+  end
+
+  # The run's retry entry once it waits before retry `attempt`.
+  defp await_retry(context, attempt) do
+    World.await_value(context, @thread, fn state ->
+      Enum.find(
+        StreamState.list(state, "turn-item"),
+        &(&1["status"] == "running" and get_in(&1, ["retry", "attempt"]) == attempt)
+      )
+    end)
+  end
+
+  # Ends the MC's wait before the next retry now, as its timer would.
+  defp release_overload_retry(context) do
+    {pid, %{overload: %{hold: hold}}} = World.codex_runtime(context, @thread)
+    assert hold != nil
+    send(pid, {:overload_retry, hold})
+  end
+
+  defp turn_starts(context) do
+    context
+    |> World.provider_log("codex")
+    |> Enum.filter(&(get_in(&1, ["in", "method"]) == "turn/start"))
+  end
 
   # Kills the app-server by the pid its connection started (never found by name), and
   # returns once the thread's runtime has taken in its connection's end.

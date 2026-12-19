@@ -36,6 +36,7 @@
 #   apps/server-ex/lib/hal_c2/web/socket.ex (scheduledTasks subscription)
 #   apps/server-ex/test/mc_parity_test.exs (scheduledTasks.* aligned)
 #   packages/contracts/src/scheduledTask.ts (interval and fixed_time schedules, workspace strategies)
+#   packages/contracts/src/settings.ts (webhookBaseUrl: where senders reach this MC's webhooks)
 #   packages/contracts/src/rpc.ts (scheduledTasks.list, scheduledTasks.upsert, scheduledTasks.delete, scheduledTasks.setEnabled, scheduledTasks.runNow, scheduledTasks.subscribe, scheduledTasks.webhookUrl, scheduledTasks.rotateWebhookToken)
 #   apps/web/src/components/settings/ScheduledTasksSettings.tsx
 #   apps/web/src/components/settings/scheduledTasksSettings.logic.ts
@@ -1195,6 +1196,33 @@ Feature: Scheduled tasks
       And the user opens the task for editing
       When the user rotates the task's URL and confirms
       Then the editor shows the task's new webhook URL
+
+    # HAL-C2 #2872: a client knows only the address of the MC it reached. The MC a task lives
+    # on says where senders reach its webhooks (its webhookBaseUrl setting, "Webhook
+    # address"), and the URL it gives carries that address, so every machine shows it whole.
+    @mc
+    Scenario: A webhook task's URL is at the address its machine advertises
+      Given a task whose trigger is a webhook
+      And the machine's webhook address is "https://hooks.example.com/hal"
+      When a client reads the task's URL
+      Then the URL is the task's path at "https://hooks.example.com/hal"
+
+    # HAL-C2 #2872
+    @shared
+    Scenario: A webhook task on another machine shows its full URL
+      Given a webhook task on another machine whose webhook address is "https://hooks.example.com"
+      When the user opens that task for editing
+      Then the editor shows the task's URL at "https://hooks.example.com"
+      And the user can copy that URL
+
+    # HAL-C2 #2872: without an address this client cannot know where the other machine is
+    # reached, so it shows the path and says where to send it.
+    @shared
+    Scenario: A webhook task on another machine without a webhook address shows its path
+      Given a webhook task on another machine with no webhook address
+      When the user opens that task for editing
+      Then the editor shows the task's URL path
+      And the editor says to send requests to that path at the other machine's address
 
     # HAL-C2 #2850: the URL's token is its credential; a new one turns the old one away at
     # once and tells clients watching the tasks, so an editor showing the old URL reads the
