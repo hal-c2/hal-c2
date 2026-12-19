@@ -454,8 +454,8 @@ defmodule HalC2.PullRequests.GitHub do
 
   # `graphql/3` for a document whose fields may fail one by one: `{:ok, data, errors}`
   # with the answer's own `errors`, `[]` when there were none.
-  defp graphql_partial(ctx, query) do
-    input = JSON.encode!(%{"query" => query, "variables" => %{}})
+  defp graphql_partial(ctx, query, variables \\ %{}) do
+    input = JSON.encode!(%{"query" => query, "variables" => variables})
 
     case gh_json(ctx.cwd, ["api", "graphql", "--hostname", ctx.host, "--input", "-"],
            input: input,
@@ -1006,12 +1006,24 @@ defmodule HalC2.PullRequests.GitHub do
   summary}` with the repository lowercased: 25 aliased lookups to a read, so a sweep
   costs one `gh` call rather than one apiece. One GitHub answered nothing for is absent;
   one whose read failed is `{:error, reason}`.
+
+  The activities of a pull request in `known` (`%{{repository, number} => activities}`,
+  those its stored snapshot already has) carry the `"excerpt"` a wake quotes
+  (`with_excerpts/3`); those of one not in it carry none.
   """
-  def summaries(ctx, refs) do
+  def summaries(ctx, refs, known \\ %{}) do
+    known =
+      Map.new(known, fn {{repository, number}, seen} ->
+        {{String.downcase(repository), number}, seen}
+      end)
+
     refs
     |> Enum.uniq_by(fn {repository, number} -> {String.downcase(repository), number} end)
     |> Enum.chunk_every(25)
-    |> Task.async_stream(&{&1, summaries_chunk(ctx, &1)}, max_concurrency: 4, timeout: :infinity)
+    |> Task.async_stream(&{&1, ctx |> summaries_chunk(&1) |> with_excerpts(ctx, known)},
+      max_concurrency: 4,
+      timeout: :infinity
+    )
     |> Enum.reduce(%{}, fn
       {:ok, {_chunk, {:ok, found}}}, acc ->
         Map.merge(acc, found)
@@ -1030,7 +1042,7 @@ defmodule HalC2.PullRequests.GitHub do
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
   # The rollup's contexts ride the same read so a wake can name the checks
   # that failed (`failed_checks/1`); no extra host call is made for them.
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation bodyText author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation bodyText author { __typename login } } }"
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { id createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id state submittedAt authorAssociation author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
@@ -1170,7 +1182,8 @@ defmodule HalC2.PullRequests.GitHub do
   # The newest published review or comment by the repository's owner, a member or a
   # collaborator, or a trusted review bot (`activity`), and the newest by the signed-in
   # account (`ownActivity`), which may be the agent's own, each as
-  # `%{"at", "author", "kind", "state"}` (and `"excerpt"`, `with_excerpt/2`) or nil; and the newest review and the newest
+  # `%{"at", "author", "kind", "state"}` (and `"bodyId"`, which `with_excerpts/3` turns
+  # into its `"excerpt"`) or nil; and the newest review and the newest
   # comment of each (`activities`, `ownActivities`), so a subscriber to one kind still
   # hears it when the other lands after. One without an author is skipped.
   defp activity(pr, viewer) do
@@ -1228,17 +1241,88 @@ defmodule HalC2.PullRequests.GitHub do
         nil
 
       {node, at, kind, state} ->
-        %{"at" => at, "author" => author_login(node), "kind" => kind, "state" => state}
-        |> with_excerpt(node["bodyText"])
+        %{
+          "at" => at,
+          "author" => author_login(node),
+          "kind" => kind,
+          "state" => state,
+          "bodyId" => node["id"]
+        }
     end
   end
 
-  # What a wake quotes of it (`HalC2.PullRequests.Wakes.excerpt/1`), only when there is
-  # text: `bodyText` is the body as GitHub renders it to text, without its HTML.
-  defp with_excerpt(activity, body) do
-    case HalC2.PullRequests.Wakes.excerpt(body) do
-      nil -> activity
-      excerpt -> Map.put(activity, "excerpt", excerpt)
+  @activity_fields ~w(activity ownActivity activities ownActivities)
+  @known_by ~w(at author kind)
+  @bodies_query "query PullRequestBodies($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id bodyText } ... on PullRequestReview { id bodyText } } }"
+
+  # Each picked activity's `"excerpt"` (`HalC2.PullRequests.Wakes.excerpt/1`): the one
+  # the stored snapshot has for it (same time, author and kind, in `known`), else its
+  # text read in one `nodes` call for the whole chunk. Review bots write many KB, so
+  # the sweep reads no bodies: only news is read, and none on a sweep without any. An
+  # activity the snapshot has without a quote (an empty body, a failed read) is not
+  # read again; its wake has gone out. A failed read leaves the news unquoted.
+  defp with_excerpts({:ok, found}, ctx, known) do
+    ids =
+      for {key, summary} <- found,
+          seen = known[key],
+          activity <- picked(summary),
+          is_binary(activity["bodyId"]) and seen_as(seen, activity) == nil,
+          uniq: true,
+          do: activity["bodyId"]
+
+    bodies = if ids == [], do: %{}, else: bodies(ctx, ids)
+
+    {:ok,
+     Map.new(found, fn {key, summary} ->
+       {key,
+        Enum.reduce(@activity_fields, summary, fn field, summary ->
+          Map.update(summary, field, nil, fn
+            list when is_list(list) -> Enum.map(list, &excerpt(&1, known[key], bodies))
+            %{} = activity -> excerpt(activity, known[key], bodies)
+            other -> other
+          end)
+        end)}
+     end)}
+  end
+
+  defp with_excerpts(error, _ctx, _known), do: error
+
+  defp picked(summary),
+    do: for(field <- @activity_fields, activity <- List.wrap(summary[field]), do: activity)
+
+  defp seen_as(nil, _activity), do: nil
+
+  defp seen_as(seen, activity) do
+    same =
+      Enum.filter(
+        seen,
+        &(is_map(&1) and Map.take(&1, @known_by) == Map.take(activity, @known_by))
+      )
+
+    Enum.find(same, & &1["excerpt"]) || List.first(same)
+  end
+
+  defp excerpt(activity, seen, bodies) do
+    {id, activity} = Map.pop(activity, "bodyId")
+
+    excerpt =
+      case seen_as(seen, activity) do
+        %{} = known -> known["excerpt"]
+        nil -> HalC2.PullRequests.Wakes.excerpt(bodies[id])
+      end
+
+    if excerpt, do: Map.put(activity, "excerpt", excerpt), else: activity
+  end
+
+  # `bodyText` is the body as GitHub renders it to text, without its HTML.
+  defp bodies(ctx, ids) do
+    case graphql_partial(ctx, @bodies_query, %{"ids" => ids}) do
+      {:ok, %{"nodes" => nodes}, _errors} when is_list(nodes) ->
+        for %{"id" => id, "bodyText" => body} <- nodes, into: %{}, do: {id, body}
+
+      other ->
+        Logger.warning("pull request bodies on #{ctx.host} were not read: #{inspect(other)}")
+        %{}
     end
   end
 

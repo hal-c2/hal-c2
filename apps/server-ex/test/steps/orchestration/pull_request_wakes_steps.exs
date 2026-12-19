@@ -506,6 +506,19 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     assert String.valid?(text)
     assert text =~ ~s("#{@long_comment_kept}..."), "the message was:\n#{text}"
     refute text =~ "and the rest"
+
+    # The comment's text was read as news; sweeps once the link's snapshot holds it
+    # read none.
+    reads = fn ->
+      context
+      |> World.cli_calls("api graphql")
+      |> Enum.count(&(&1["stdin"] =~ "PullRequestBodies"))
+    end
+
+    read_as_news = reads.()
+    assert read_as_news > 0
+    context = read(context)
+    assert reads.() == read_as_news
     context
   end
 
@@ -976,6 +989,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   defp comment(pr, at, login, type, association) do
     node = %{
+      "id" => "comment-#{login}-#{at}",
       "createdAt" => at,
       "authorAssociation" => association,
       "author" => %{"__typename" => type, "login" => login}
@@ -986,6 +1000,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   defp review(pr, at, state, login, type, association) do
     node = %{
+      "id" => "review-#{login}-#{at}",
       "state" => state,
       "submittedAt" => if(state == "PENDING", do: nil, else: at),
       "authorAssociation" => association,
@@ -995,22 +1010,31 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     update_in(pr, ["reviews", "nodes"], &(&1 ++ [node]))
   end
 
-  # The fake's summary rule, replaced each time a pull request changes.
+  # The fake's summary rule, and the one answering the read of a comment's or review's
+  # text, replaced each time a pull request changes.
   defp serve(context) do
-    rule = %{
-      "args" => ["api graphql"],
-      "stdin" => ["PullRequestSummaries"],
-      "summaries" => context.prs,
-      "viewer" => "monalisa",
-      "pr-wakes" => true
-    }
+    rules = [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "summaries" => context.prs,
+        "viewer" => "monalisa",
+        "pr-wakes" => true
+      },
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestBodies"],
+        "bodies" => context.prs,
+        "pr-wakes" => true
+      }
+    ]
 
     existing =
       context.cli.rules |> File.read!() |> JSON.decode!() |> Enum.reject(& &1["pr-wakes"])
 
     # A slow host's rule stays ahead of the one answering every host.
     {slow, rest} = Enum.split_with(existing, & &1["slow"])
-    File.write!(context.cli.rules, JSON.encode!(slow ++ [rule | rest]))
+    File.write!(context.cli.rules, JSON.encode!(slow ++ rules ++ rest))
     context
   end
 

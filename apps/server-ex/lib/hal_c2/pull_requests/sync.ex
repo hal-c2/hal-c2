@@ -282,11 +282,12 @@ defmodule HalC2.PullRequests.Sync do
           do: {key, entries}
 
     refs =
-      Map.new(due, fn {key, [{row, link} | _]} ->
+      Map.new(due, fn {key, [{row, link} | _] = entries} ->
         {key,
          link
          |> Links.normalize()
-         |> Map.put("projectId", row["projectId"])}
+         |> Map.put("projectId", row["projectId"])
+         |> Map.put("knownActivities", known_activities(entries))}
       end)
 
     # Each host is read on its own and synced as soon as it answers, so a slow host
@@ -334,6 +335,15 @@ defmodule HalC2.PullRequests.Sync do
     :exit, reason ->
       Logger.warning("pull request sync of #{host} exited: #{inspect(reason)}")
       %{}
+  end
+
+  # The activities the links' snapshots already hold, with their quotes, so the read
+  # fetches the text of news only (`HalC2.PullRequests.GitHub.summaries/3`).
+  defp known_activities(entries) do
+    for {_row, %{"snapshot" => %{} = snapshot}} <- entries,
+        field <- ~w(activity ownActivity activities ownActivities),
+        %{} = activity <- List.wrap(snapshot[field]),
+        do: activity
   end
 
   @closed_horizon 24 * 60 * 60_000
