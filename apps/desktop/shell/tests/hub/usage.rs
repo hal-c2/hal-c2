@@ -205,6 +205,39 @@ fn a_proxy_source_shows_beside_the_totals_and_never_in_them() {
 }
 
 #[test]
+fn a_plugin_source_that_counts_joins_the_totals_after_the_agents() {
+    let (hub, _) = rig(&[("env-1", "", true)]);
+    open(&hub, "cost");
+    let mut gateway = source("gateway", "/data/plugins/gateway", 0);
+    gateway["label"] = json!("Gateway");
+    hub.mc.answer_on(
+        &hub.engine,
+        "env-1",
+        "server.getUsageSummary",
+        Ok(summary(
+            "2026-03-10T11:00:00Z",
+            vec![gateway, source("codex", "/home/a/.codex", 1)],
+            vec![
+                bucket("gateway", "gpt-5", "2026-03-10", 3000, 0.75),
+                bucket("codex", "gpt-5", "2026-03-10", 1000, 1.0),
+            ],
+        )),
+    );
+
+    let summary = &usage(&hub)["summary"];
+    assert_eq!(summary["costUsd"], 1.75);
+    assert_eq!(summary["totalTokens"], 4000.0);
+    let providers: Vec<(&str, &str)> = summary["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["id"].as_str().unwrap(), p["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(providers, [("codex", "Codex"), ("gateway", "Gateway")]);
+    assert_eq!(summary["beside"], json!([]));
+}
+
+#[test]
 fn an_environment_on_an_older_contract_or_failing_is_left_out_and_named() {
     let (hub, _) = rig(&[
         ("a", "Old", true),
