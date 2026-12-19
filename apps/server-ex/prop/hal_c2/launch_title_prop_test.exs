@@ -2,13 +2,15 @@ defmodule HalC2.LaunchTitlePropTest do
   @moduledoc """
   A state machine over the titles of threads launched empty
   (`HalC2.Orchestration.launch_thread/1` with no first message), as an agent's
-  `hal_c2_thread_launch` does, then sent messages (some of them again) and renamed.
+  `hal_c2_thread_launch` does, then sent messages (some of them again) and renamed,
+  sometimes while the message's title is being generated.
 
   The model is each thread's creator, title and whether it has a user message. The
   first user message on a thread an agent launched with a title of its own keeps that
   title and has it refined by the title model, which is given it as the previous
   title; no other message, and no thread a user launched or an agent left as "New
-  thread", asks the title model anything. Once the thread's effects drain, no title is
+  thread", asks the title model anything. A rename made while that title is generated
+  wins over it (hal-c2#3132). Once the thread's effects drain, no title is
   left marked in flight.
   """
 
@@ -92,7 +94,8 @@ defmodule HalC2.LaunchTitlePropTest do
     frequency([
       {2, {:call, __MODULE__, :launch, [oneof(@threads), oneof(~w(agent user)), title()]}},
       {5, {:call, __MODULE__, :send, [oneof(@threads), oneof(~w(m1 m2))]}},
-      {2, {:call, __MODULE__, :rename, [oneof(@threads), title()]}}
+      {2, {:call, __MODULE__, :rename, [oneof(@threads), title()]}},
+      {2, {:call, __MODULE__, :send_renaming, [oneof(@threads), oneof(~w(m1 m2)), title()]}}
     ])
   end
 
@@ -120,6 +123,13 @@ defmodule HalC2.LaunchTitlePropTest do
   def next_state(state, _result, {:call, _, :rename, [tid, title]}),
     do: put_in(state, [:threads, tid, :title], title)
 
+  # The title model is still asked; the rename made meanwhile is the title.
+  def next_state(state, result, {:call, m, :send_renaming, [tid, mid, title]}) do
+    state
+    |> next_state(result, {:call, m, :send, [tid, mid]})
+    |> put_in([:threads, tid, :title], title)
+  end
+
   # Whether the next user message on `thread` asks the title model.
   defp titles?(thread),
     do: thread.by == "agent" and thread.title != "New thread" and not thread.messaged
@@ -141,6 +151,11 @@ defmodule HalC2.LaunchTitlePropTest do
 
   def postcondition(state, {:call, _, :rename, [_, title]} = call, seen),
     do: check(call, match?({:ok, _}, seen.reply), seen, title, state.calls)
+
+  def postcondition(state, {:call, _, :send_renaming, [tid, _, title]} = call, seen) do
+    calls = if titles?(state.threads[tid]), do: state.calls + 1, else: state.calls
+    check(call, match?({:ok, _}, seen.reply), seen, title, calls)
+  end
 
   # The thread holds `title`, none is in flight, and the title model has been asked
   # `calls` times.
@@ -174,34 +189,73 @@ defmodule HalC2.LaunchTitlePropTest do
   end
 
   # Sends message `mid` to `tid`; a second send of it is a retry of the same command.
-  def send(tid, mid) do
-    reply =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "message.dispatch",
-        "commandId" => "cmd-#{tid}-#{mid}",
-        "threadId" => tid,
-        "messageId" => "msg-#{tid}-#{mid}",
-        "text" => "work on #{mid}",
-        "attachments" => [],
-        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-        "dispatchMode" => %{"type" => "start_immediately"},
-        "createdBy" => "user",
-        "creationSource" => "web"
-      })
+  def send(tid, mid), do: seen(tid, send_message(tid, mid))
 
-    seen(tid, reply)
+  defp send_message(tid, mid) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "message.dispatch",
+      "commandId" => "cmd-#{tid}-#{mid}",
+      "threadId" => tid,
+      "messageId" => "msg-#{tid}-#{mid}",
+      "text" => "work on #{mid}",
+      "attachments" => [],
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "dispatchMode" => %{"type" => "start_immediately"},
+      "createdBy" => "user",
+      "creationSource" => "web"
+    })
   end
 
-  def rename(tid, title) do
-    reply =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.metadata.update",
-        "commandId" => "rename-#{System.unique_integer([:positive])}",
-        "threadId" => tid,
-        "title" => title
-      })
+  def rename(tid, title), do: seen(tid, renamed(tid, title))
 
-    seen(tid, reply)
+  # Sends message `mid` to `tid` and renames it to `title` while the title the message
+  # asked for, if any, is being generated.
+  def send_renaming(tid, mid, title) do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold, [self()]})
+
+    try do
+      sent = send_message(tid, mid)
+
+      # A title the message marked in flight is held before it is generated.
+      thread = StreamState.get(HalC2.Streams.state(tid), "thread")[tid] || %{}
+
+      held =
+        if thread["titleRegeneration"] do
+          receive do
+            {:title_held, pid} -> pid
+          after
+            30_000 -> nil
+          end
+        end
+
+      renamed = renamed(tid, title)
+      if held, do: Kernel.send(held, :release)
+
+      reply = if match?({:ok, _}, sent), do: renamed, else: sent
+      seen(tid, reply)
+    after
+      Application.delete_env(:hal_c2, :effects_hook)
+    end
+  end
+
+  # Holds a title effect before it runs until it is sent `:release`.
+  def hold(test, :execute, %{"type" => "thread-title.generate"}) do
+    Kernel.send(test, {:title_held, self()})
+
+    receive do
+      :release -> :ok
+    end
+  end
+
+  def hold(_test, _stage, _record), do: :ok
+
+  defp renamed(tid, title) do
+    HalC2.Orchestration.dispatch(%{
+      "type" => "thread.metadata.update",
+      "commandId" => "rename-#{System.unique_integer([:positive])}",
+      "threadId" => tid,
+      "title" => title
+    })
   end
 
   # Once `tid`'s effects have run: the reply, the thread's title and title in flight,
