@@ -52,6 +52,14 @@ defmodule HalC2.FlowsPropTest do
   restart; and each goes on exactly once, down the branch decided for it, decided as
   the processes run or as they restart.
 
+  And a flow kept or not keeping its trigger's values, its run waiting on a proposal
+  through restarts, crashes, kills and reloads: a flow that does not keep them never
+  has the trigger's value in its run's outputs, checkpoint or receipt. Its run goes on
+  with the value whole while its process holds it; once a restart, crash or kill took
+  the process, it ends failed at the proposal, saying the flow does not keep its
+  trigger's values, and what did not need the value runs either way. A flow that keeps
+  them waits on as the fifth does.
+
   The sixth is a for each (`HalC2.Flows.Nodes.ForEach`) whose items are let go in any
   order: no more than its limit are ever going at once, and as many as it allows are;
   no item starts twice; and it answers every item's result in the list's order, or
@@ -1324,6 +1332,228 @@ defmodule HalC2.FlowsPropTest do
     after
       0 -> []
     end
+  end
+
+  # --- a flow that does not keep its trigger's values --------------------------------
+
+  @secret %{"body" => "the launch is in May", "n" => 12}
+
+  property "a flow not keeping its trigger's values stores none, and a run that lost them fails",
+    numtests: HalC2.Prop.numtests(30) do
+    forall {keep, steps} <-
+             {boolean(),
+              resize(
+                6,
+                list(
+                  frequency([
+                    {2, {:decide, oneof(~w(approved rejected))}},
+                    {2, :restart},
+                    {2, :crash},
+                    {2, :kill},
+                    {1, :reload}
+                  ])
+                )
+              )} do
+      steps = at_most(steps, :restart, 2)
+
+      trap_exit do
+        start()
+        HalC2.Prop.put_env(:flow_node_types, [Probe])
+        HalC2.Prop.put_env(:flow_test_probe, self())
+
+        try do
+          HalC2.Prop.explain(fn -> keep_case(keep, steps) end, fn -> flow_report(steps) end)
+        after
+          HalC2.Prop.stop_services()
+        end
+      end
+    end
+  end
+
+  # The model: the run `:waits`, was `{:decided, choice}`, or `:lost` the values its
+  # process held, which only a flow not keeping them can.
+  defp keep_case(keep, steps) do
+    {flow, run_id} = keep_run(keep)
+
+    {state, broke} =
+      Enum.reduce(steps, {:waits, stored(keep, flow, run_id)}, fn step, {state, broke} ->
+        {state, more} = keep_step(step, state, keep, flow, run_id)
+        step_done(step, state)
+        {state, broke ++ Enum.map(more ++ stored(keep, flow, run_id), &{step, &1})}
+      end)
+
+    {state, broke} =
+      case state do
+        :waits ->
+          {state, more} = keep_step({:decide, "approved"}, state, keep, flow, run_id)
+          {state, broke ++ more ++ stored(keep, flow, run_id)}
+
+        _ ->
+          {state, broke}
+      end
+
+    run = receipt(flow.id, run_id)
+    proposal = run["nodes"][flow.proposal]
+
+    {status, expected, node_ok?} =
+      case state do
+        {:decided, choice} ->
+          {"completed", [{choice, @secret}, {"below", "Fix 12"}],
+           proposal["status"] == "completed"}
+
+        :lost ->
+          {"failed", [{"below", "Fix 12"}],
+           proposal["status"] == "failed" and
+             proposal["error"] =~ "does not keep its trigger's values"}
+      end
+
+    ran = ran()
+
+    broke =
+      broke ++
+        if(ran == expected, do: [], else: [{:ran, ran}]) ++
+        if(run["status"] == status, do: [], else: [{:run, run["status"]}]) ++
+        if(node_ok?, do: [], else: [{:proposal, Map.take(proposal, ~w(status error))}])
+
+    (broke == [])
+    |> when_fail(IO.inspect(%{keep: keep, broke: broke}, limit: :infinity))
+    |> aggregate([{:keep, keep} | Enum.map(steps, &if(is_tuple(&1), do: elem(&1, 0), else: &1))])
+  end
+
+  # A flow that is on, keeping its trigger's values or not: a manual trigger feeds a
+  # lock, which passes the value on to a proposal whose "approved" and "rejected"
+  # outputs each feed a probe, and a template that feeds a probe "below", which waits
+  # its turn after the proposal.
+  defp keep_run(keep) do
+    {:ok, %{"id" => flow_id}} = Flows.create("Keep")
+    Process.put({__MODULE__, :flow}, flow_id)
+    {:ok, _} = Flows.set_keep_trigger_values(flow_id, keep)
+
+    add = fn type, config, y ->
+      {:ok, node} =
+        Flows.add_node(%{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => 0, "y" => y},
+          "config" => config
+        })
+
+      node["id"]
+    end
+
+    wire = fn from, from_port, to, to_port ->
+      {:ok, _} =
+        Flows.connect(%{
+          "flowId" => flow_id,
+          "from" => %{"nodeId" => from, "port" => from_port},
+          "to" => %{"nodeId" => to, "port" => to_port}
+        })
+    end
+
+    trigger = add.("trigger.manual", %{}, 0)
+    lock = add.("lock", %{"key" => "prop-keep-{{n}}"}, 1)
+    template = add.("text.template", %{"template" => "Fix {{n}}"}, 2)
+    proposal = add.("proposal", %{"text" => "Close issue 12"}, 3)
+    below = add.("prop.probe", %{"branch" => "below"}, 5)
+
+    for branch <- ~w(approved rejected),
+        probe = add.("prop.probe", %{"branch" => branch}, 4),
+        do: wire.(proposal, branch, probe, "value")
+
+    wire.(trigger, "event", lock, "value")
+    wire.(lock, "value", proposal, "value")
+    wire.(trigger, "event", template, "variables")
+    wire.(template, "text", below, "value")
+
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => @secret})
+    flow = %{id: flow_id, proposal: proposal}
+    {flow, await_receipt(flow_id, run_id, &Flows.Run.proposal_waits?/1) && run_id}
+  end
+
+  defp keep_step({:decide, choice}, state, _keep, flow, run_id) do
+    answer =
+      Flows.decide_run(%{
+        "flowId" => flow.id,
+        "runId" => run_id,
+        "nodeId" => flow.proposal,
+        "decision" => choice
+      })
+
+    case {state, answer} do
+      {:waits, {:ok, _}} ->
+        ok? = await_receipt(flow.id, run_id, &(&1["status"] in ~w(completed failed)))
+        {{:decided, choice}, if(ok?, do: [], else: [:did_not_end])}
+
+      {:waits, other} ->
+        {state, [{:not_decided, other}]}
+
+      {_, {:error, _}} ->
+        {state, []}
+
+      {_, other} ->
+        {state, [{:decided_after_end, other}]}
+    end
+  end
+
+  defp keep_step(:reload, :waits, keep, flow, run_id),
+    do: keep_waits(:waits, keep, flow, run_id, reload_and_purge())
+
+  defp keep_step(:restart, state, keep, flow, run_id) do
+    :ok = HalC2.Prop.restart_service(HalC2.Flows.Supervisor)
+    keep_waits(lose(state, keep), keep, flow, run_id, [])
+  end
+
+  defp keep_step(how, state, keep, flow, run_id) when how in [:crash, :kill] do
+    case live(flow.id) do
+      nil ->
+        {state, []}
+
+      live ->
+        refs = monitor_live(live)
+
+        if how == :crash,
+          do: catch_exit(GenServer.call(live, :no_such_call)),
+          else: Process.exit(live, :kill)
+
+        downs = Enum.flat_map(refs, &await_down/1)
+        {state, more} = keep_waits(lose(state, keep), keep, flow, run_id, [])
+        {state, downs ++ more}
+    end
+  end
+
+  defp keep_step(_step, state, _keep, _flow, _run_id), do: {state, []}
+
+  # A waiting run whose process went: a flow that keeps its trigger's values takes it
+  # up whole, one that does not has lost them.
+  defp lose(:waits, false), do: :lost
+  defp lose(state, _keep), do: state
+
+  # The run as the model says, once the flows' processes took it up again.
+  defp keep_waits(state, _keep, flow, run_id, broke) do
+    ok? =
+      case state do
+        :waits -> await_receipt(flow.id, run_id, &Flows.Run.proposal_waits?/1)
+        :lost -> await_receipt(flow.id, run_id, &(&1["status"] == "failed"))
+        {:decided, _} -> receipt(flow.id, run_id)["status"] == "completed"
+      end
+
+    {state,
+     broke ++ if(ok?, do: [], else: [{:receipt, state, run_summary(receipt(flow.id, run_id))}])}
+  end
+
+  # The trigger's value, wherever the run stored it, for a flow that does not keep it.
+  defp stored(true, _flow, _run_id), do: []
+
+  defp stored(false, flow, run_id) do
+    json =
+      JSON.encode!([
+        Flows.State.outputs(flow.id, run_id),
+        Flows.State.checkpoint(flow.id, run_id),
+        receipt(flow.id, run_id)
+      ])
+
+    if String.contains?(json, @secret["body"]), do: [{:stored, json}], else: []
   end
 
   property "runs of one flow wait on their proposals at once, and each goes on once",

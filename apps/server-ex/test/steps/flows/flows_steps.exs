@@ -1429,6 +1429,41 @@ defmodule HalC2.Steps.Flows.Flows do
     end
   end
 
+  step "{string} does not keep its trigger's values", %{args: [name]} = context do
+    payload = %{"flowId" => flow_id(context, name), "keepTriggerValues" => false}
+    {_, context} = World.call!(context, "flow.setKeepTriggerValues", payload)
+    context
+  end
+
+  step "that run of {string} stored nothing of {string}", %{args: [name, text]} = context do
+    id = flow_id(context, name)
+    [run] = ended_runs(context, name, 1)
+    refute JSON.encode!(HalC2.Flows.State.outputs(id, run["id"])) =~ text
+    refute JSON.encode!(run) =~ text
+    context
+  end
+
+  step "the turn trigger's text in that run of {string} shows as not kept",
+       %{args: [name]} = context do
+    id = flow_id(context, name)
+    [run] = ended_runs(context, name, 1)
+    trigger = node_id(context, "trigger")
+    assert "text" in run["nodes"][trigger]["notKept"]
+    assert HalC2.Flows.State.output(id, run["id"], trigger, "text")["kept"] == false
+
+    {reply, context} =
+      World.call(context, "flow.run.value", %{
+        "flowId" => id,
+        "runId" => run["id"],
+        "nodeId" => trigger,
+        "port" => "text"
+      })
+
+    assert {:error, message, %{"_tag" => "FlowNotFound"}} = reply
+    assert message =~ "does not keep its trigger's values"
+    context
+  end
+
   step "{string} has run once with the text {string}", %{args: [name, text]} = context do
     assert [_] = ended_runs(context, name, 1)
     assert HalC2.Flows.State.read(flow_id(context, name))["last"] =~ text

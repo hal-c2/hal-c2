@@ -33,6 +33,7 @@
         "id": "memory",
         "name": "Remember from turns",
         "path": "flows/memory.json",
+        "keepTriggerValues": false,
         "description": "Extracts candidate memories when a turn finishes, asks you to approve them, and saves approved entries to the memory graph with secret redaction and provenance."
       }
     ],
