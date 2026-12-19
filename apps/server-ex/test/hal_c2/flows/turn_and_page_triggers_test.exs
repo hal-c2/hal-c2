@@ -1252,6 +1252,42 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert length(runs(flow_id)) == 1
     end
 
+    # Regression (PR #2919 review): the clean-up after a delete (here its effects
+    # worker going while the delete waits on it) cannot lose the end the delete
+    # committed, which a retried delete no longer ends.
+    test "deleting a thread whose clean-up fails still emits its cancelled turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Cancelled despite clean-up", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "delete-cleanup-fails-thread"
+      run_id = "run-delete-cleanup-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Deleted mid-turn")
+
+      effects =
+        spawn(fn ->
+          receive do
+            {:"$gen_call", _, _} -> exit(:effects_gone)
+          end
+        end)
+
+      Process.register(effects, HalC2.Orchestration.Effects)
+
+      assert {:effects_gone, _} =
+               catch_exit(
+                 Orchestration.dispatch(%{
+                   "type" => "thread.delete",
+                   "commandId" => "cmd-delete-cleanup-1",
+                   "threadId" => thread_id
+                 })
+               )
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
     test "failing a prepared run before provider start emits failed to trigger.turn" do
       {flow_id, _t, _w} =
         recording_flow("Failed before start", "trigger.turn", %{"statuses" => ["failed"]})

@@ -632,8 +632,15 @@ defmodule HalC2.Orchestration do
             (target || %{})["status"] in @active_statuses}}
         end)
 
-      # The turn triggers a run ended before its start may wake (`turn_triggers/0`).
-      armed = if before_start, do: turn_triggers(), else: []
+      # A run ended before its start is heard first, by the turn triggers armed as it
+      # ended (`turn_triggers/0`): what follows can fail. It never started, so it has no
+      # answer.
+      with {run_id, finished_at} <- before_start do
+        notify_turn_finished(thread_id, run_id, "interrupted",
+          finished_at: finished_at,
+          answer: ""
+        )
+      end
 
       # Stopping a turn also stops its delegated tasks from waking it later.
       HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
@@ -654,8 +661,8 @@ defmodule HalC2.Orchestration do
       interrupted =
         cond do
           before_start != nil ->
-            {run_id, finished_at} = before_start
-            interrupted_before_start(thread_id, run_id, finished_at: finished_at, armed: armed)
+            {run_id, _finished_at} = before_start
+            interrupted_before_start(thread_id, run_id)
 
           limited? and not active? ->
             :ok
@@ -1013,9 +1020,17 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.transact(thread_id, :thread, &thread_update(&1, command, thread_id, at))
       end)
 
-    armed = if type == "thread.delete", do: turn_triggers(), else: []
-
     with {:ok, moved, extra, cancelled_runs} <- result do
+      # The runs the delete ended are heard first, by the turn triggers armed as it
+      # committed: the clean-up after can fail, and a retried delete ends none.
+      if type == "thread.delete" do
+        armed = turn_triggers()
+
+        for run_id <- cancelled_runs do
+          notify_turn_finished(thread_id, run_id, "cancelled", finished_at: at, armed: armed)
+        end
+      end
+
       if type == "thread.metadata.update" and command["regenerateTitle"] == true,
         do: regenerate_title(thread_id)
 
@@ -1034,10 +1049,6 @@ defmodule HalC2.Orchestration do
         HalC2.Orchestration.Effects.enqueue(thread_id, "attachment.cleanup", %{})
         # A page that asked this thread to work says it no longer is.
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-
-        for run_id <- cancelled_runs do
-          notify_turn_finished(thread_id, run_id, "cancelled", finished_at: at, armed: armed)
-        end
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -3516,26 +3527,23 @@ defmodule HalC2.Orchestration do
         end
       end)
 
-    armed = if match?({:ok, _}, result), do: turn_triggers(), else: []
+    # Heard first, by the turn triggers armed as the end committed: the queue moving on
+    # can fail. It never started, so it has no answer.
+    with {:ok, finished_at} <- result do
+      notify_turn_finished(thread_id, run_id, status, finished_at: finished_at, answer: "")
+    end
+
     start_next(thread_id)
 
     # A child that never starts has no turn to report; a task waiting on it ends here.
     # Apart, so that one failing cannot lose the other's report.
     case result do
-      {:ok, finished_at} ->
+      {:ok, _finished_at} ->
         HalC2.Streams.Tasks.start(fn ->
           HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
         end)
 
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-
-        # It never started, so it has no answer.
-        notify_turn_finished(thread_id, run_id, status,
-          finished_at: finished_at,
-          armed: armed,
-          answer: ""
-        )
-
         :ok
 
       error ->
@@ -3682,10 +3690,11 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # What follows a run stopped before its agent started, as for one whose workspace
-  # failed (`fail_prepared/5`): its setup stops as a cancel stops it, the queue moves on
-  # unless the stop held it, and a task or page waiting on the run hears it ended.
-  defp interrupted_before_start(thread_id, run_id, opts) do
+  # What follows a run stopped before its agent started, once flows heard it, as for
+  # one whose workspace failed (`fail_prepared/5`): its setup stops as a cancel stops
+  # it, the queue moves on unless the stop held it, and a task or page waiting on the
+  # run hears it ended.
+  defp interrupted_before_start(thread_id, run_id) do
     HalC2.WorktreeSetup.interrupted(thread_id, run_id)
     start_next(thread_id)
 
@@ -3694,8 +3703,6 @@ defmodule HalC2.Orchestration do
     end)
 
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-    # It never started, so it has no answer.
-    notify_turn_finished(thread_id, run_id, "interrupted", Keyword.put(opts, :answer, ""))
     :ok
   end
 
