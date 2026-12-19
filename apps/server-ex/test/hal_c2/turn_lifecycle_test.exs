@@ -160,6 +160,47 @@ defmodule HalC2.TurnLifecycleTest do
     assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
   end
 
+  # In the agent sandbox the nice prelude outside sees only bubblewrap, which starts;
+  # the check inside, before the agent, reports the missing interpreter the same way
+  # (hal-c2/hal-c2#2887).
+  @bwrap (case HalC2.AgentSandbox.Bubblewrap.check() do
+            :ok -> false
+            {:error, why} -> why
+          end)
+  @tag skip: @bwrap
+  test "a sandboxed Claude turn whose binary's interpreter is missing says where to fix it",
+       %{work: work, dir: dir} do
+    sockets = Path.join(System.tmp_dir!(), "e#{System.unique_integer([:positive])}")
+    Application.put_env(:hal_c2, :agent_sandbox_socket_dir, sockets)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
+      File.rm_rf!(sockets)
+    end)
+
+    start_supervised!(HalC2.AgentSandbox.Proxy)
+    {settings, version} = HalC2.Settings.get()
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        Map.put(settings, "projectSettingsOverrides", %{
+          "project-1" => %{"agentSandbox" => "os"}
+        }),
+        version
+      )
+
+    claude = Path.join(dir, "orphaned-claude")
+    File.write!(claude, "#!/nonexistent/interp\n")
+    File.chmod!(claude, 0o755)
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    [run] = await_statuses(thread_id, ["failed"])
+
+    assert run["failure"] =~ "Claude could not start"
+    assert run["failure"] =~ "Settings → Providers → Claude → Binary path"
+  end
+
   # The same for the agents that speak ACP and for Pi: a binary the spawner cannot exec
   # ends the program at once (exit 125), and the run names where to fix the path.
   test "an ACP turn whose binary is not executable says where to fix it", %{work: work, dir: dir} do

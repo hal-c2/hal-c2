@@ -1071,6 +1071,37 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     Map.merge(context, %{hook: path, old_hook: context.hook})
   end
 
+  # HAL-C2 #2872: the MC a task lives on says where senders reach its webhooks.
+  step ~r/^the machine's webhook address is "(?<base>[^"]+)"$/, %{args: [base]} = context do
+    Mc.ensure(HalC2.Settings)
+
+    {{:ok, %{"settings" => settings, "version" => version}}, context} =
+      World.call(context, "hal-c2.readSettings", %{})
+
+    {reply, context} =
+      World.call(context, "hal-c2.writeSettings", %{
+        "settings" => Map.put(settings, "webhookBaseUrl", base),
+        "version" => version
+      })
+
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "a client reads the task's URL", context do
+    {reply, context} =
+      World.call(context, "scheduledTasks.webhookUrl", %{"id" => context.task["id"]})
+
+    Map.put(context, :reply, reply)
+  end
+
+  step ~r/^the URL is the task's path at "(?<base>[^"]+)"$/, %{args: [base]} = context do
+    assert {:ok, %{"path" => path, "url" => url}} = context.reply
+    assert path == context.hook
+    assert url == base <> path
+    context
+  end
+
   step "a client rotates the URL the task had before", context do
     {reply, context} =
       World.call(context, "scheduledTasks.rotateWebhookToken", %{

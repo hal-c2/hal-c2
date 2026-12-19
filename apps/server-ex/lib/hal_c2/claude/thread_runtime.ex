@@ -2090,8 +2090,11 @@ defmodule HalC2.Claude.ThreadRuntime do
       log: state.thread_id
     ]
 
-    with {:ok, opts} <- in_sandbox(opts, turn, state),
-         :ok <- startable(opts[:command], opts[:env], opts[:cd], turn),
+    # One read of the binary path, for both the check and the launch.
+    claude = claude(turn)
+
+    with {:ok, opts} <- in_sandbox(opts, turn, state, claude),
+         :ok <- startable(claude, opts[:env], opts[:cd], turn),
          {:ok, session} <- Session.start_link(opts) do
       spent = if Map.get(turn, :sandbox) == true, do: Budget.new(opts[:resume] != nil)
 
@@ -2163,7 +2166,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # only: no instance command, variables or home of this machine's, no project
   # environment (none is even loaded), no attachments directory, and nothing durable,
   # since an exec stream ends with the MC.
-  defp in_sandbox(opts, %{sandbox: true} = turn, _state) do
+  defp in_sandbox(opts, %{sandbox: true} = turn, _state, _claude) do
     env = %{
       "MCP_TOOL_TIMEOUT" => to_string(HalC2.Mcp.tool_timeout_ms()),
       # Its policy lets through the model's requests alone (`HalC2.OpenShell.Policy`).
@@ -2180,7 +2183,9 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
-  defp in_sandbox(opts, turn, state) do
+  defp in_sandbox(opts, turn, state, claude) do
+    command = command(turn, claude)
+
     {:ok,
      Keyword.merge(opts,
        cd: turn.cwd,
@@ -2188,11 +2193,11 @@ defmodule HalC2.Claude.ThreadRuntime do
        add_dirs: [HalC2.Attachments.dir()],
        # The instance's variables in settings (such as CLAUDE_CONFIG_DIR) reach Claude,
        # over the project's environment when the project loads it.
-       env: HalC2.ProjectEnvironment.for_turn(turn, session_env(turn), command(turn)),
+       env: HalC2.ProjectEnvironment.for_turn(turn, session_env(turn), command),
        durable: state.thread_id,
        # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
        contain: Map.get(turn, :contain),
-       command: command(turn)
+       command: command
      )}
   end
 
@@ -2222,13 +2227,17 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The `claude` the turn's instance runs: its binary path in settings, else the one on PATH.
   # Session variables of a Claude session the MC was started from do not reach it.
-  defp command(turn) do
-    instance = Entities.instance(turn.ids)
+  defp command(turn), do: command(turn, claude(turn))
 
-    instance
+  defp command(turn, claude),
+    do: HalC2.Claude.Provider.scrubbed_command(claude, Entities.instance(turn.ids))
+
+  # That `claude` itself, which `startable/4` checks: not the `env` it may run through.
+  defp claude(turn) do
+    turn.ids
+    |> Entities.instance()
     |> HalC2.Settings.instance_command(HalC2.Claude.Provider.default_command())
     |> HalC2.Claude.Provider.resolve_command()
-    |> HalC2.Claude.Provider.scrubbed_command(instance)
   end
 
   # A fork's first turn resumes the source session at the fork point, as a new session.

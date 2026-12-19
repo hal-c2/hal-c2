@@ -47,7 +47,7 @@ defmodule HalC2.ProviderUsageLimits.Acp do
     env = env(instance)
 
     case HalC2.Acp.driver(instance) do
-      "grok" -> grok(env, checked_at)
+      "grok" -> grok(instance, env, checked_at)
       "cursor" -> cursor(instance, env, checked_at)
       "opencode" -> opencode(instance, env, checked_at)
     end
@@ -65,7 +65,7 @@ defmodule HalC2.ProviderUsageLimits.Acp do
 
   # --- Grok ------------------------------------------------------------------------
 
-  defp grok(env, checked_at) do
+  defp grok(instance, env, checked_at) do
     home = present(env["GROK_HOME"]) || Path.join(home(env), ".grok")
 
     cond do
@@ -80,6 +80,7 @@ defmodule HalC2.ProviderUsageLimits.Acp do
 
         with {:ok, %{} = credentials} <- JSON.decode(auth),
              credential = Enum.find_value(@grok_accounts, &credentials[&1]),
+             :ok <- grok_account(instance, credential),
              token when is_binary(token) <- grok_token(credential) do
           case http(:get, grok_url(), token) do
             {:ok, %{"config" => %{"creditUsagePercent" => used} = config}} when is_number(used) ->
@@ -125,6 +126,17 @@ defmodule HalC2.ProviderUsageLimits.Acp do
       )
     )
   end
+
+  # The sign-in's email names the account whose quota is read, so clients merge one
+  # account seen on several environments.
+  defp grok_account(instance, %{"email" => email}) do
+    if email = present(email),
+      do: HalC2.ProviderUsageLimits.remember_account(instance, %{"email" => email})
+
+    :ok
+  end
+
+  defp grok_account(_instance, _credential), do: :ok
 
   defp grok_token(%{"auth_mode" => "api_key"}), do: nil
   defp grok_token(%{"key" => key}), do: present(key)

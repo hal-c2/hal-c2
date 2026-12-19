@@ -10,12 +10,12 @@ import {
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
-import { errorText, type Machine } from "./shared.ts";
+import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
 // Scheduled tasks: a saved prompt the MC sends to a project on a timer. The
 // page lists a machine's tasks (all projects or one), and its editor creates
 // and changes them. The MC owns the schedule; this only asks it
-// (`scheduledTasks.*`) and follows this machine's list as it changes.
+// (`scheduledTasks.*`) and follows the listed machine's tasks as they change.
 
 export type WorkspaceMode = "root" | "worktree" | "existing_worktree";
 
@@ -399,6 +399,8 @@ interface Editor {
    * longer work, and is not offered to copy).
    */
   webhookPath: string | null;
+  /** The full URL, when the task's MC advertises an address for its webhooks. */
+  webhookAdvertised: string | null;
   webhookError: string;
   /** The last URL read or rotation sent: an earlier one answered late is dropped. */
   webhookSeq: number;
@@ -428,6 +430,15 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   /** The machine whose tasks are listed; null until the machines are read (this one). */
   let machineId: string | null = null;
   const listings = new Map<string, Listing>();
+  /** Each machine's webhook address (`webhookBaseUrl`), once read; "" when it has none. */
+  const webhookBases = new Map<string, string>();
+  /** The latest read or save of each machine's address; an older answer must not overwrite it. */
+  const webhookSeq = new Map<string, number>();
+  const nextWebhookSeq = (machineId: string) => {
+    const seq = (webhookSeq.get(machineId) ?? 0) + 1;
+    webhookSeq.set(machineId, seq);
+    return seq;
+  };
   let projectScope: string | null = null;
   let editor: Editor | null = null;
   let picker: Picker | null = null;
@@ -437,7 +448,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   let linkMissing = false;
   let editorSeq = 0;
   let generation = 0;
-  let unsubscribe: (() => void) | null = null;
+  /** The follow of the listed machine's tasks, keyed by the machine and whether it was reachable. */
+  let following: { readonly key: string; readonly stop: () => void } | null = null;
   /** Branch reads, so a slow one for an earlier filter does not replace a later one. */
   let branchGeneration = 0;
 
@@ -519,11 +531,13 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       client
         .mcCall<{
           readonly path: string;
+          readonly url?: string;
         }>("scheduledTasks.webhookUrl", { id }, target(open.machineId))
         .then(
           (result) => {
             if (!current()) return null;
             open.webhookPath = result.path;
+            open.webhookAdvertised = result.url || null;
             open.webhookError = "";
             host.refresh();
             return result.path;
@@ -553,6 +567,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       client
         .mcCall<{
           readonly path: string;
+          readonly url?: string;
         }>("scheduledTasks.rotateWebhookToken", { id, path }, target(open.machineId))
         .then(
           (result) => {
@@ -563,6 +578,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
             );
             if (editor === open && open.webhookSeq === seq) {
               open.webhookPath = result.path;
+              open.webhookAdvertised = result.url || null;
               open.webhookError = "";
             }
             host.refresh();
@@ -600,9 +616,82 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const onConnected = (open: Editor) =>
     machines.find((machine) => machine.id === open.machineId)?.local === true;
 
-  /** The URL to give a sender: the path on the MC this terminal reached, when it is its task. */
+  /**
+   * The URL to give a sender: at the address the task's MC advertises, else the path on the MC
+   * this terminal reached when it is its task, else the path alone.
+   */
   const webhookUrl = (open: Editor, path: string) =>
-    host.origin && onConnected(open) ? `${host.origin.replace(/\/+$/, "")}${path}` : path;
+    open.webhookAdvertised ??
+    (host.origin && onConnected(open) ? `${host.origin.replace(/\/+$/, "")}${path}` : path);
+
+  const readWebhookBase = (machine: Machine) => {
+    const asked = generation;
+    const seq = nextWebhookSeq(machine.id);
+    return host.track(
+      readSettings(client, machine).then(
+        (document) => {
+          if (asked !== generation || seq !== webhookSeq.get(machine.id)) return;
+          const base = document.settings.webhookBaseUrl;
+          webhookBases.set(machine.id, typeof base === "string" ? base : "");
+          host.refresh();
+        },
+        () => undefined,
+      ),
+    );
+  };
+
+  /** Where senders reach the machine's webhooks: saved on that machine, read by its tasks. */
+  const editWebhookBase = (machine: Machine) =>
+    host.ask(
+      {
+        label: `Webhook address for ${machine.label}`,
+        value: webhookBases.get(machine.id) ?? "",
+        placeholder: "https://hooks.example.com",
+      },
+      (text) => {
+        const asked = generation;
+        const seq = nextWebhookSeq(machine.id);
+        void host.track(
+          changeSettings(client, machine, (current) => ({ ...current, webhookBaseUrl: text })).then(
+            () => {
+              if (asked !== generation) return;
+              if (seq === webhookSeq.get(machine.id)) webhookBases.set(machine.id, text);
+              host.status(text ? "Webhook address saved." : "Webhook address cleared.", "success");
+              host.refresh();
+            },
+            (cause: unknown) => {
+              if (asked !== generation) return;
+              host.status(`Could not save the webhook address: ${errorText(cause)}`, "error");
+            },
+          ),
+        );
+      },
+    );
+
+  const unfollow = () => {
+    following?.stop();
+    following = null;
+  };
+
+  /**
+   * Follows the listed machine's tasks, this machine's or a cluster member's, in place of
+   * the one followed before: an open editor then shows a change (a run, a skip, an edit)
+   * as it happens. A machine that is not reachable is not followed; the next read of the
+   * machines follows it once it is.
+   */
+  const follow = (machine: Machine | null) => {
+    const key = machine?.online ? machine.id : null;
+    if (following?.key === key) return;
+    unfollow();
+    if (!machine || key === null) return;
+    following = {
+      key,
+      stop: client.subscribeScheduledTasks(
+        (tasks) => setTasks(machine.id, tasks),
+        target(machine.id),
+      ),
+    };
+  };
 
   const readTasks = (machine: Machine) => {
     if (!machine.online) {
@@ -615,6 +704,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     }
     const asked = generation;
     if (!listings.has(machine.id)) listings.set(machine.id, { status: "loading" });
+    void readWebhookBase(machine);
     void host.track(
       client
         .mcCall<{ readonly tasks: ReadonlyArray<ScheduledTask> }>(
@@ -643,13 +733,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           if (asked !== generation) return;
           machines = nextMachines;
           models = nextModels;
-          const here = local();
-          if (here && unsubscribe === null) {
-            // Lives until the section closes or opens anew, which unsubscribe it; a
-            // reload for a changed machine list keeps it.
-            unsubscribe = client.subscribeScheduledTasks((tasks) => setTasks(here.id, tasks));
-          }
           const machine = selected();
+          // Lives until the section closes, opens anew or another machine is listed.
+          follow(machine);
           if (machine) readTasks(machine);
           host.refresh();
         },
@@ -678,6 +764,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       history: null,
       historyError: "",
       webhookPath: null,
+      webhookAdvertised: null,
       webhookError: "",
       webhookSeq: 0,
       rotating: false,
@@ -1155,9 +1242,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         : "Loading the webhook URL…";
       return [{ kind: "note", text: note, tone: open.webhookError ? "error" : "dim" }];
     }
-    const items: SectionItem[] = [{ kind: "note", text: `URL ${webhookUrl(open, path)}` }];
-    // This terminal knows only the address of the MC it reached, not another machine's.
-    if (!onConnected(open)) {
+    const url = webhookUrl(open, path);
+    const items: SectionItem[] = [{ kind: "note", text: `URL ${url}` }];
+    // Without an advertised address this terminal knows only the address of the MC it reached.
+    if (url === path) {
       const machine = machines.find((candidate) => candidate.id === open.machineId);
       items.push({
         kind: "note",
@@ -1257,6 +1345,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           const next = machines[(machines.indexOf(machine) + 1) % machines.length]!;
           machineId = next.id;
           linkMissing = false;
+          follow(next);
           readTasks(next);
           host.refresh();
         },
@@ -1283,6 +1372,17 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       items.push({ kind: "note", text: listing.message, tone: "warning" });
       items.push({ kind: "row", id: "retry", label: "Try again", run: load });
       return items;
+    }
+    if (machine) {
+      // Read by the editor of each webhook task on the machine, on every machine.
+      items.push({
+        kind: "row",
+        id: "webhook-address",
+        label: "Webhook address",
+        value: webhookBases.get(machine.id) || "Not set",
+        tone: webhookBases.get(machine.id) ? "text" : "dim",
+        run: () => editWebhookBase(machine),
+      });
     }
     if (machine?.local !== false) {
       items.push({ kind: "row", id: "new", label: "+ New task", tone: "accent", run: create });
@@ -1357,9 +1457,10 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       },
     ],
     open: (payload) => {
-      unsubscribe?.();
-      unsubscribe = null;
+      unfollow();
       listings.clear();
+      webhookBases.clear();
+      webhookSeq.clear();
       editor = null;
       picker = null;
       linkMissing = false;
@@ -1373,8 +1474,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     },
     close: () => {
       generation += 1;
-      unsubscribe?.();
-      unsubscribe = null;
+      unfollow();
       editor = null;
       picker = null;
     },

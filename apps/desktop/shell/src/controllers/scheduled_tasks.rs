@@ -25,9 +25,10 @@
 //! detail (the error, or the reason it skipped), when (local "YYYY-MM-DD
 //! HH:MM")}]}, webhook (a saved webhook task's URL, read with
 //! scheduledTasks.webhookUrl alone, never sent with the list): null | {url
-//! (empty until read), note ("Loading the webhook URL…", why it could not
-//! load or refresh, or where to send a path when the origin is not this
-//! connection's), copyable (false after a failed refresh: the URL may no
+//! (empty until read; the address its MC advertises before the path, else
+//! this connection's origin when the task is on its MC, else the path),
+//! note ("Loading the webhook URL…", why it could not load or refresh, or
+//! where to send a path no address is known for), copyable (false after a failed refresh: the URL may no
 //! longer work), rotating (a rotation waits on its answer)}}.
 //!
 //! A draft is {title, prompt, enabled, scheduleMode: fixed | interval | once
@@ -317,6 +318,9 @@ struct Editor {
     /// path then may no longer work, and is not offered to copy).
     webhook_path: Option<String>,
     webhook_error: String,
+    /// The full URL the task's MC gave with the path, at the address it
+    /// says senders reach it at (its `webhookBaseUrl`).
+    webhook_advertised: Option<String>,
     /// A rotation waits on its answer: no other rotation or read starts.
     rotating: bool,
 }
@@ -845,6 +849,8 @@ impl ScheduledTasks {
                     match result {
                         Ok(answer) if c.webhook_request == request => {
                             c.editor.webhook_path = Some(at(&answer, "path").to_owned());
+                            c.editor.webhook_advertised =
+                                Some(at(&answer, "url").to_owned()).filter(|url| !url.is_empty());
                             c.editor.webhook_error.clear();
                         }
                         Ok(_) => {}
@@ -862,10 +868,13 @@ impl ScheduledTasks {
         );
     }
 
-    /// The edited webhook task's URL: the connection's origin before the
-    /// path when the task's environment is the one connected to, the path
-    /// alone otherwise.
+    /// The edited webhook task's URL: the one its MC gave at the address it
+    /// advertises, else the connection's origin before the path when the
+    /// task's environment is the one connected to, else the path alone.
     fn webhook_url(&self, path: &str) -> String {
+        if let Some(url) = &self.editor.webhook_advertised {
+            return url.clone();
+        }
         match self.mc.origin() {
             Some(origin) if self.editor.environment_id == self.mc.environment() => {
                 format!("{}{path}", origin.trim_end_matches('/'))

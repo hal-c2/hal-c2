@@ -227,6 +227,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.provider_usage_limits/3" => @host,
       "HalC2.Plugins.Host.usage_limits_unavailable/3" => @host,
       "HalC2.Plugins.Host.provider_plan_label/2" => @host,
+      "HalC2.Plugins.Host.oauth_callback/3" => @host,
       "HalC2.Plugins.Host.usage_limit_sources_changed/1" => @host,
       "HalC2.Plugins.Host.stop_thread/2" => @agent,
       "HalC2.Plugins.Host.projects/1" => @look,

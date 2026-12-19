@@ -2767,6 +2767,16 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         end,
         {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => Result}};
     answer(<<"code-review">>, untake, [Ask]) ->
+        serially(fun() -> untake(Ask) end),
+        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => {ok, nil}}};
+    answer(_, _, _) ->
+        none.
+    %% A take and a withdrawal each read the rows and asks, then write them, and each
+    %% comes in a call of its own: one at a time, as the laptop's server answers them,
+    %% or a withdrawal of an older take that read before a newer take landed drops the
+    %% newer one's row once it writes.
+    serially(Fun) -> global:trans({cr_peer_rows, self()}, Fun, [node()]).
+    untake(Ask) ->
         Key = <<(maps:get(<<"repository">>, Ask))/binary, "#", (integer_to_binary(maps:get(<<"number">>, Ask)))/binary>>,
         Asks = persistent_term:get(cr_peer_asks, \#{}),
         Taken = maps:get(Key, Asks, none),
@@ -2776,13 +2786,11 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             _ ->
                 persistent_term:put(cr_peer_asks, maps:remove(Key, Asks)),
                 persistent_term:put(cr_peer_rows, maps:remove(Key, persistent_term:get(cr_peer_rows, \#{})))
-        end,
-        {ok, \#{<<"machine">> => persistent_term:get(cr_peer_machine), <<"result">> => {ok, nil}}};
-    answer(_, _, _) ->
-        none.
+        end.
     %% A take withdrawn before it landed is refused, as the laptop's server remembers
     %% the ask it was told of.
-    take(Ask) ->
+    take(Ask) -> serially(fun() -> take_now(Ask) end).
+    take_now(Ask) ->
         case lists:member(maps:get(<<"ask">>, Ask, nil), persistent_term:get(cr_peer_withdrawn, [])) of
             true -> {error, <<"The machine that asked stopped waiting for this answer.">>};
             false ->

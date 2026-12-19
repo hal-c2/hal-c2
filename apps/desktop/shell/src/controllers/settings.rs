@@ -117,6 +117,7 @@ static ROWS: &[Row] = rows![
     "continueThreadsAfterServerUpdate", false, false;
     "newWorktreesStartFromOrigin", false, true;
     "addProjectBaseDirectory", false, "";
+    "webhookBaseUrl", false, "";
     "enableAgentBrowserAccess", false, true;
     // MCP connectors (McpConnectorsSettings): the whole list is one value.
     "mcpConnectors", false, [];

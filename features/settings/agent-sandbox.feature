@@ -5,6 +5,7 @@
 #   "Clean-Room Requirements and System Design" (Tiered Containment Broker, the OS tier)
 #   docs/user/project-settings.md (Agent sandbox)
 #   hal-c2/hal-c2#1995 (git over SSH through the egress proxy)
+#   hal-c2/hal-c2#2887 (a missing binary or interpreter checked inside the sandbox)
 #   apps/server-ex/lib/hal_c2/agent_sandbox.ex, agent_sandbox/bubblewrap.ex,
 #     agent_sandbox/seatbelt.ex, agent_sandbox/proxy.ex, apps/server-ex/lib/hal_c2/bwrap.ex
 #   apps/server-ex/lib/hal_c2/subprocess.ex (:contain)
@@ -52,6 +53,15 @@ Feature: Running agents in a sandbox
     When a sandboxed agent of "shop" writes a file in its checkout and one outside it
     Then the file in the checkout is written
     And the file outside the checkout is not
+
+  # The check before the agent runs inside the sandbox, so a claude script whose `#!`
+  # interpreter is missing there says so rather than closing its stream (hal-c2/hal-c2#2887).
+  @mc @plugin-claude
+  Scenario: A sandboxed Claude whose interpreter is missing says where its path is set
+    Given the claude command is a script whose interpreter is not installed
+    And the MC was started on its own, with the project's agents in a sandbox
+    When the user sends Claude a message
+    Then the turn fails saying Claude could not start and where its binary path is set
 
   @mc
   Scenario: A sandboxed agent does not see the user's home folder

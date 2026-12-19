@@ -35,8 +35,12 @@ static THEMES: LazyLock<[SyntectTheme; 2]> = LazyLock::new(|| {
     ]
 });
 
-static THEME_HIGHLIGHTERS: LazyLock<[ThemeHighlighter<'static>; 2]> =
-    LazyLock::new(|| [ThemeHighlighter::new(&THEMES[0]), ThemeHighlighter::new(&THEMES[1])]);
+static THEME_HIGHLIGHTERS: LazyLock<[ThemeHighlighter<'static>; 2]> = LazyLock::new(|| {
+    [
+        ThemeHighlighter::new(&THEMES[0]),
+        ThemeHighlighter::new(&THEMES[1]),
+    ]
+});
 
 /// Which of the two colourings: for code on a light background or a dark one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +91,8 @@ impl Highlighter {
     }
 
     fn new(syntax: &'static SyntaxReference) -> Self {
-        let state = |index: usize| HighlightState::new(&THEME_HIGHLIGHTERS[index], ScopeStack::new());
+        let state =
+            |index: usize| HighlightState::new(&THEME_HIGHLIGHTERS[index], ScopeStack::new());
         Highlighter {
             parse: ParseState::new(syntax),
             states: [state(0), state(1)],
@@ -126,7 +131,9 @@ impl Highlighter {
             let highlighter = &THEME_HIGHLIGHTERS[index];
             let plain = THEMES[index].settings.foreground;
             let mut at = self.offset;
-            for (style, piece, _) in RangedHighlightIterator::new(&mut self.states[index], &ops, line, highlighter) {
+            for (style, piece, _) in
+                RangedHighlightIterator::new(&mut self.states[index], &ops, line, highlighter)
+            {
                 let len = utf16_len(piece);
                 let shown = piece.trim_end_matches(['\n', '\r']);
                 let fonts = style.font_style;
@@ -163,7 +170,9 @@ pub fn highlight(language: &str, text: &str) -> Vec<Span> {
 fn syntax_for_language(language: &str) -> Option<&'static SyntaxReference> {
     let token = language.trim().to_ascii_lowercase();
     let name = match token.as_str() {
-        "" | "text" | "txt" | "plain" | "plaintext" | "mermaid" | "math" | "latex" | "tex" => return None,
+        "" | "text" | "txt" | "plain" | "plaintext" | "mermaid" | "math" | "latex" | "tex" => {
+            return None;
+        }
         "ts" | "typescript" | "mts" | "cts" => "TypeScript",
         "tsx" => "TypeScriptReact",
         "js" | "javascript" | "mjs" | "cjs" | "node" => "JavaScript",
@@ -208,8 +217,14 @@ fn syntax_for_language(language: &str) -> Option<&'static SyntaxReference> {
         _ => "",
     };
     let set = &*SYNTAXES;
-    let found = if name.is_empty() { None } else { set.find_syntax_by_name(name) };
-    found.or_else(|| set.find_syntax_by_token(&token)).filter(|syntax| syntax.name != "Plain Text")
+    let found = if name.is_empty() {
+        None
+    } else {
+        set.find_syntax_by_name(name)
+    };
+    found
+        .or_else(|| set.find_syntax_by_token(&token))
+        .filter(|syntax| syntax.name != "Plain Text")
 }
 
 /// The syntax for a file: its whole name (`Dockerfile`, `Makefile`), then its
@@ -231,13 +246,18 @@ fn utf16_len(text: &str) -> u32 {
 }
 
 fn argb(color: Color) -> u32 {
-    (u32::from(color.a) << 24) | (u32::from(color.r) << 16) | (u32::from(color.g) << 8) | u32::from(color.b)
+    (u32::from(color.a) << 24)
+        | (u32::from(color.r) << 16)
+        | (u32::from(color.g) << 8)
+        | u32::from(color.b)
 }
 
 /// A VS Code theme's `tokenColors` as a syntect theme, as Shiki reads them.
 fn vscode_theme(json: &str) -> SyntectTheme {
     let value: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
-    let foreground = value["colors"]["editor.foreground"].as_str().and_then(parse_color);
+    let foreground = value["colors"]["editor.foreground"]
+        .as_str()
+        .and_then(parse_color);
     let mut scopes = Vec::new();
     for rule in value["tokenColors"].as_array().into_iter().flatten() {
         let settings = &rule["settings"];
@@ -248,9 +268,11 @@ fn vscode_theme(json: &str) -> SyntectTheme {
         };
         let selectors = match &rule["scope"] {
             serde_json::Value::String(scope) => scope.clone(),
-            serde_json::Value::Array(scopes) => {
-                scopes.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(", ")
-            }
+            serde_json::Value::Array(scopes) => scopes
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", "),
             _ => continue,
         };
         if let Ok(scope) = ScopeSelectors::from_str(&selectors) {
@@ -260,26 +282,40 @@ fn vscode_theme(json: &str) -> SyntectTheme {
     SyntectTheme {
         name: value["name"].as_str().map(str::to_owned),
         author: None,
-        settings: ThemeSettings { foreground, ..ThemeSettings::default() },
+        settings: ThemeSettings {
+            foreground,
+            ..ThemeSettings::default()
+        },
         scopes,
     }
 }
 
 fn font_style(text: &str) -> FontStyle {
-    text.split_whitespace().fold(FontStyle::empty(), |style, word| match word {
-        "bold" => style | FontStyle::BOLD,
-        "italic" => style | FontStyle::ITALIC,
-        "underline" => style | FontStyle::UNDERLINE,
-        _ => style,
-    })
+    text.split_whitespace()
+        .fold(FontStyle::empty(), |style, word| match word {
+            "bold" => style | FontStyle::BOLD,
+            "italic" => style | FontStyle::ITALIC,
+            "underline" => style | FontStyle::UNDERLINE,
+            _ => style,
+        })
 }
 
 fn parse_color(text: &str) -> Option<Color> {
     let hex = text.strip_prefix('#')?;
     let byte = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
     match hex.len() {
-        6 => Some(Color { r: byte(0)?, g: byte(2)?, b: byte(4)?, a: 0xff }),
-        8 => Some(Color { r: byte(0)?, g: byte(2)?, b: byte(4)?, a: byte(6)? }),
+        6 => Some(Color {
+            r: byte(0)?,
+            g: byte(2)?,
+            b: byte(4)?,
+            a: 0xff,
+        }),
+        8 => Some(Color {
+            r: byte(0)?,
+            g: byte(2)?,
+            b: byte(4)?,
+            a: byte(6)?,
+        }),
         _ => None,
     }
 }

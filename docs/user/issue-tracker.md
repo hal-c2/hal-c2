@@ -50,6 +50,29 @@ applied, or dismissed. A proposal that only partly reaches GitHub — a label
 refused, say — stays waiting and names the issues that failed, so applying
 again retries what is missing.
 
+## Automatic triage flow
+
+The plugin also ships a **Triage opened issues** flow in **Flows**, turned off
+by default. While untouched, the **Issues** page behaves as before. To triage
+new issues automatically:
+
+1. Open **Triage opened issues** in **Flows**.
+2. Set the `owner/name` repository on the **Issue opened** (`trigger.github`)
+   node.
+3. Turn the flow on.
+
+When a new issue opens on that repository (pull requests are skipped), the flow
+runs `issue-tracker.triage` (defaulting to follow-up, configurable to summarise
+or prioritise, with an optional prompt override). If the agent proposes labels
+or a comment, the flow pauses at the **Review triage proposal** node; approving
+it runs `issue-tracker.apply` to write to GitHub with the same crash-safe
+idempotency as the **Issues** page, and rejecting it leaves GitHub untouched.
+If the agent reports nothing to change, the flow finishes without proposing.
+
+You can edit or override the flow in the node editor — for example switching
+the triage action, changing the prompt, or replacing `issue-tracker.triage`
+with your own nodes wired into `proposal` and `issue-tracker.apply`.
+
 ## Choosing the agents
 
 Each of the four actions has its own agent, model, the model's options (its

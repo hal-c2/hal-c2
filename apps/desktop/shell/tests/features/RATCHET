@@ -2331,6 +2331,8 @@ settings/scheduled-tasks.feature: A task's schedule is described in words [at 09
 settings/scheduled-tasks.feature: A task's schedule is described in words [at 18:30 on Saturday and Sunday, Sun, Sat at 18:30]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 15 minutes, Every 15 min]
 settings/scheduled-tasks.feature: A task's schedule is described in words [every 90 seconds, Every 90 sec]
+settings/scheduled-tasks.feature: A webhook task on another machine shows its full URL
+settings/scheduled-tasks.feature: A webhook task on another machine without a webhook address shows its path
 settings/scheduled-tasks.feature: A webhook task's editor shows its URL to copy
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [on an environment that is disconnected, Reconnect this environment before saving]
 settings/scheduled-tasks.feature: An incomplete task cannot be saved [that runs every 0 minutes, Invalid interval]

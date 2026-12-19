@@ -134,6 +134,8 @@ defmodule HalC2.Application do
       HalC2.Preview,
       # Dev servers on another MC, reached from this machine's browser.
       HalC2.PreviewForward,
+      # Loopback OAuth callback listeners across the cluster for plugin sign-ins.
+      HalC2.OAuthCallback,
       HalC2.PreviewAutomation,
       HalC2.LocalServers,
       HalC2.Devices,

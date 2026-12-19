@@ -3,7 +3,7 @@
   "name": "Issue Tracker",
   "version": "0.1.0",
   "apiVersion": 1,
-  "description": "The triage queue in front of your GitHub issues. Agents you pick prioritise the queue, draft follow-up questions for reporters and summarise issues; what they want to change waits as a proposal until you apply it. Implementing an issue starts an agent on it in a worktree of its own, asked to open a pull request that closes it.",
+  "description": "The triage queue in front of your GitHub issues. Agents you pick prioritise the queue, draft follow-up questions for reporters and summarise issues; what they want to change waits as a proposal until you apply it. Implementing an issue starts an agent on it in a worktree of its own, asked to open a pull request that closes it. It also ships triage and apply nodes and a flow that triages newly opened issues through a proposal.",
   "author": { "name": "HAL-C2", "url": "https://github.com/hal-c2/hal-c2" },
   "homepage": "https://github.com/hal-c2/hal-c2/tree/main/plugins/issue-tracker",
   "license": "MIT",
@@ -130,6 +130,28 @@
   ],
   "contributes": {
     "pages": [{ "id": "issue-tracker", "title": "Issues", "qml": "ui/IssuesPage.qml" }],
-    "settingsPage": "ui/IssueTrackerSettings.qml"
+    "settingsPage": "ui/IssueTrackerSettings.qml",
+    "flows": [
+      {
+        "id": "triage",
+        "name": "Triage opened issues",
+        "path": "flows/triage.json",
+        "description": "Triages each newly opened GitHub issue, pauses on a proposal for you to approve or reject, and applies the approved labels or comment to GitHub. Ships turned off; set the repository on the GitHub trigger and turn it on to run automatically."
+      }
+    ],
+    "nodeTypes": [
+      {
+        "type": "triage",
+        "label": "Triage issue",
+        "description": "Runs the issue tracker's triage agent (follow-up, summary, or queue prioritisation) and validates its structured report.",
+        "permissions": ["projects:read", "issues:read", "threads:create", "agentTools"]
+      },
+      {
+        "type": "apply",
+        "label": "Apply triage proposal",
+        "description": "Applies an approved triage proposal's labels and comments to GitHub with crash-safe idempotency.",
+        "permissions": ["projects:read", "issues:read", "issues:write"]
+      }
+    ]
   }
 }

@@ -243,7 +243,8 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
             "rate_limits" => %{
               "five_hour" => usage["five_hour"],
               "seven_day" => usage["seven_day"],
-              "model_scoped" => scoped
+              "model_scoped" => scoped,
+              "extra_usage" => usage["extra_usage"]
             }
           },
           checked_at

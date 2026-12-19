@@ -57,9 +57,13 @@ export interface TuiSettingsClient {
    * null when the MC lists no scopes or is not reachable yet.
    */
   readonly getSessionScopes?: () => Promise<ReadonlyArray<string> | null>;
-  /** This machine's scheduled tasks: the whole list now and after every change. */
+  /**
+   * A machine's scheduled tasks: the whole list now and after every change
+   * (`environmentId` as for `subscribeStoreSpace`).
+   */
   readonly subscribeScheduledTasks: (
     onTasks: (tasks: ReadonlyArray<ScheduledTask>) => void,
+    environmentId?: string,
   ) => () => void;
   /**
    * This machine's server settings: as they are on each (re)connection, then
@@ -242,11 +246,16 @@ export function makeTuiSettingsClient(
       });
       if (!response.ok) throw new Error(`The MC refused the upload (${response.status}).`);
     },
-    subscribeScheduledTasks: (onTasks) =>
+    subscribeScheduledTasks: (onTasks, environmentId) =>
       drain(
-        subscribe(WS_METHODS.scheduledTasksSubscribe, {}).pipe(
-          Stream.tap((result) => Effect.sync(() => onTasks(result.tasks))),
-        ),
+        (environmentId === undefined
+          ? subscribe(WS_METHODS.scheduledTasksSubscribe, {})
+          : onMachine(environmentId, (member) =>
+              member.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(
+                Stream.catchCause(() => Stream.empty),
+              ),
+            )
+        ).pipe(Stream.tap((result) => Effect.sync(() => onTasks(result.tasks)))),
       ),
     subscribeServerSettings: (onSettings) =>
       drain(

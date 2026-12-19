@@ -189,6 +189,28 @@ defmodule HalC2Plugins.IssueTracker.Triage do
   def operations(_report, _current), do: []
 
   @doc """
+  A proposal as the person reads it when deciding whether to apply a triage
+  report: its summary followed by one line per proposed change.
+  """
+  def proposal_text(%{"summary" => summary} = report) when is_binary(summary) do
+    changes =
+      Enum.map(operations(report, %{}), fn
+        {:labels, repository, number, labels} ->
+          "- Label #{key(repository, number)}: #{Enum.join(labels, ", ")}"
+
+        {:comment, repository, number, text} ->
+          "- Comment on #{key(repository, number)}: #{text}"
+      end)
+
+    case changes do
+      [] -> summary
+      lines -> Enum.join([summary, "" | lines], "\n")
+    end
+  end
+
+  def proposal_text(_report), do: ""
+
+  @doc """
   A comment as an apply posts it: `text`, then a hidden line naming the run and
   the operation (`comment:owner/name#7`) that posted it, so a retry can tell it
   already landed.
