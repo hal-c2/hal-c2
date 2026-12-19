@@ -1777,6 +1777,36 @@ defmodule HalC2.Orchestration.Delegation do
         "acceptedAt" => nil
       }
     }
+    |> with_flow_origin(state, parent_id, tasks)
+  end
+
+  # A wake carries on the runs that started its tasks (results that join it later
+  # share its run, `queued_wake/2`), so its message keeps their flow provenance
+  # (`flowId`, `fromFlow`), as a provider's wake does (`HalC2.Orchestration.Wake`):
+  # flows read it there rather than walking back through every wake before it, a walk
+  # they cut short (`HalC2.Flows.run_origin/3`). It is a flow's if any of them is.
+  defp with_flow_origin(command, state, parent_id, tasks) do
+    runs = StreamState.get(state, "run")
+
+    tasks
+    |> Enum.map(& &1["runId"])
+    |> Enum.uniq()
+    |> Enum.find_value(fn run_id ->
+      with %{} = run <- runs[run_id],
+           {_origin, true} = found <- HalC2.Flows.run_origin(state, run, parent_id),
+           do: found,
+           else: (_ -> nil)
+    end)
+    |> case do
+      {origin, true} when is_binary(origin) ->
+        Map.merge(command, %{"flowId" => origin, "fromFlow" => true})
+
+      {nil, true} ->
+        Map.put(command, "fromFlow", true)
+
+      nil ->
+        command
+    end
   end
 
   defp mailbox_steers?(run, thread) do

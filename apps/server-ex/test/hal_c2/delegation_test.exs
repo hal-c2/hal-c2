@@ -1798,6 +1798,40 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert kinds == [:message, :delivered]
       assert woken?()
     end
+
+    # PR #2919 review: a wake keeps the flow provenance of the run that started its
+    # task, so a chain of wakes longer than the origin walk still counts as the flow's.
+    test "carries the flow provenance of the run that started its task" do
+      delegate("completed")
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          run("pr", 1, "running", %{"userMessageId" => "m-pr"}),
+          {"message", "m-pr",
+           %{"s" => %{"id" => "m-pr", "runId" => "pr", "role" => "user", "flowId" => "flow-a"}}}
+        ])
+
+      Delegation.finished("c", "cr", "completed")
+
+      assert %{"flowId" => "flow-a", "fromFlow" => true} = wake_message()
+    end
+
+    test "carries no flow provenance when the run that started its task is a person's" do
+      delegate("completed")
+      Delegation.finished("c", "cr", "completed")
+
+      message = wake_message()
+      refute Map.has_key?(message, "flowId")
+      refute Map.has_key?(message, "fromFlow")
+    end
+  end
+
+  defp wake_message do
+    "p"
+    |> HalC2.Streams.ensure()
+    |> HalC2.Streams.Server.state()
+    |> StreamState.get("message")
+    |> Map.fetch!("message:delegate-result:task")
   end
 
   describe "a task that ends after two wakes for its caller's turn ended (hal-c2/hal-c2#892)" do
