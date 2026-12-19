@@ -701,7 +701,8 @@ defmodule HalC2.Store do
 
     with_query(path, sql, args, fn db, stmt ->
       step_reduce(db, stmt, acc, fn [seq, kind, entity, patch, at], acc ->
-        fun.(%{seq: seq, kind: kind, entity: entity, patch: decode_patch(patch), at: at}, acc)
+        patch = read_patch(patch, path, stream_id, seq, kind, entity)
+        fun.(%{seq: seq, kind: kind, entity: entity, patch: patch, at: at}, acc)
       end)
     end)
   end
@@ -727,8 +728,11 @@ defmodule HalC2.Store do
     tail =
       with_query(path, tail_sql, [seq], fn db, stmt ->
         case Sqlite3.step(db, stmt) do
-          {:row, [kind, entity, patch, at]} -> {kind, entity, decode_patch(patch), at}
-          :done -> nil
+          {:row, [kind, entity, patch, at]} ->
+            {kind, entity, read_patch(patch, path, stream_id, seq, kind, entity), at}
+
+          :done ->
+            nil
         end
       end)
 
@@ -1711,10 +1715,46 @@ defmodule HalC2.Store do
       else: json
   end
 
-  defp decode_patch(<<0, compressed::binary>>),
-    do: compressed |> :zstd.decompress() |> IO.iodata_to_binary() |> JSON.decode!()
+  # A stored patch that is not a JSON object (a torn or hand-edited row) reads as the
+  # void patch (`HalC2.StreamState.void?/1`), which every reader of the log already
+  # skips, and is logged: one bad row must not stop its stream loading, and with it
+  # the MC starting (upstream #36898). The row stays in the log as it was, so every
+  # replay across it reads it again (resumes, compaction, rollback, paging): it is
+  # logged once per database and seq for the MC's run, keyed in `:persistent_term`,
+  # since such rows are rare and the key is written once and never replaced.
+  defp read_patch(stored, path, stream_id, seq, kind, entity) do
+    case decode_patch(stored) do
+      {:ok, %{} = patch} ->
+        patch
 
-  defp decode_patch(json), do: JSON.decode!(json)
+      other ->
+        key = {__MODULE__, :unreadable, path, seq}
+
+        if :persistent_term.get(key, false) == false do
+          HalC2.PersistentTerm.put(key, true)
+
+          Logger.error(
+            "unreadable patch at seq #{seq} of stream #{stream_id} " <>
+              "(#{kind} #{entity}), read as changing nothing: #{unreadable(other)}"
+          )
+        end
+
+        %{"s" => nil}
+    end
+  end
+
+  defp decode_patch(<<0, compressed::binary>>) do
+    compressed |> :zstd.decompress() |> IO.iodata_to_binary() |> JSON.decode()
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp decode_patch(json) when is_binary(json), do: JSON.decode(json)
+  defp decode_patch(_stored), do: {:error, "not text"}
+
+  defp unreadable({:ok, _not_an_object}), do: "not a JSON object"
+  defp unreadable({:error, reason}) when is_binary(reason), do: reason
+  defp unreadable({:error, reason}), do: inspect(reason)
 
   # Entity kinds are interpolated into SQL, so only plain identifiers are allowed.
   defp safe_kind!(kind) do

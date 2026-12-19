@@ -401,7 +401,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        usage_instance: nil,
        # A turn Claude runs by itself (`wake/2`) that no run follows yet:
        # `%{open: bool, buffer: [message] | nil}`, `open` until its `result`, `buffer` its
-       # messages newest first, nil once the thread refused it a run.
+       # messages newest first, nil once the thread refused it a run; `refused: true`
+       # when that refusal came while a turn ran, to be handled when the turn ends.
        wake: nil,
        # Why the thread was last told Full access asks (`announce_bypass/2`), if it was.
        bypass_notice: nil,
@@ -970,6 +971,13 @@ defmodule HalC2.Claude.ThreadRuntime do
     state = %{state | wake: if(wake.open, do: %{wake | buffer: nil})}
     {:noreply, replay(state, wake, Enum.reverse(buffer))}
   end
+
+  # A wake Claude ended before a user's turn started waits through that turn for its
+  # run (`take_wake/2`); refused meanwhile, it goes on as between turns once the turn
+  # ends (`end_turn/4`). Dropped here, it would wait for good, every later wake joining it
+  # (Upstream #28173).
+  def handle_info(:wake_refused, %{wake: %{buffer: [_ | _]} = wake} = state),
+    do: {:noreply, %{state | wake: Map.put(wake, :refused, true)}}
 
   def handle_info(:wake_refused, state), do: {:noreply, state}
 
@@ -5176,9 +5184,11 @@ defmodule HalC2.Claude.ThreadRuntime do
       end)
     end
 
-    finish(state, status, failure)
-    # Only a wake waiting for its own run outlives the turn.
+    # Only a wake waiting for its own run outlives the turn; one the thread refused it
+    # meanwhile goes on as between turns next, before anything sees the run end.
     wake = if match?(%{buffer: [_ | _]}, state.wake), do: state.wake
+    if match?(%{refused: true}, wake), do: send(self(), :wake_refused)
+    finish(state, status, failure)
     %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}, wake: wake}
   end
 

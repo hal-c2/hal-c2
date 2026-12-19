@@ -20,8 +20,8 @@ defmodule HalC2.Orchestration.Settlement do
   automatic settlement off for (`thread.auto-settle.set`) is never settled here.
 
   Threads are swept every minute, when the settlement settings change, and one at a
-  time when a run ends or their pull requests change. `sweep/0` runs a sweep now and
-  returns when it is done.
+  time when a run or the background work it waits on ends, or their pull requests
+  change. `sweep/0` runs a sweep now and returns when it is done.
   """
 
   use GenServer
@@ -31,6 +31,7 @@ defmodule HalC2.Orchestration.Settlement do
   import HalC2.Projection.JS, only: [epoch_ms: 1, iso: 1]
 
   alias HalC2.Projection.PullRequests, as: Links
+  alias HalC2.PullRequests.Wakes
 
   @interval 60_000
   @day 24 * 60 * 60 * 1_000
@@ -96,12 +97,14 @@ defmodule HalC2.Orchestration.Settlement do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # What can make a thread settle: its runs, what it waits on, its pull requests and
-  # whether auto-settle is on for it.
+  # What can make a thread settle: its runs, what it waits on (the user, or background
+  # work the agent marked, such as CI after a merge), its pull requests and whether
+  # auto-settle is on for it.
   defp watched(row),
     do:
       {row["status"], row["activityRunStatus"], row["pendingRuntimeRequest"],
-       row["branchPullRequest"], row["autoSettleDisabledAt"],
+       (row["pendingBackgroundTasks"] || []) != [], row["branchPullRequest"],
+       row["autoSettleDisabledAt"],
        for(
          link <- row["pullRequests"] || [],
          do: {link["number"], link["source"], link["snapshot"]["state"]}
@@ -126,14 +129,22 @@ defmodule HalC2.Orchestration.Settlement do
             candidate?(row, now),
             do: row
 
+      # The host plugin gates the wakes' holds read, once for the whole sweep.
+      gates =
+        if resolved(settings, nil, %{}).wakes,
+          do: Wakes.host_gates_of(Enum.flat_map(candidates, &(&1["pullRequests"] || []))),
+          else: %{}
+
+      rules = &resolved(settings, &1, gates)
+
       # Inactivity and synced links need no host; only threads with neither are looked up.
       lookups =
         for row <- candidates,
-            not settle(row, nil, settings, now),
+            not settle(row, nil, rules, now),
             Links.visible(row["pullRequests"] || []) == [],
             do: row
 
-      if lookups != [], do: look_up(lookups, settings, now)
+      if lookups != [], do: look_up(lookups, rules, now)
     end
 
     state
@@ -147,7 +158,7 @@ defmodule HalC2.Orchestration.Settlement do
   # lookup holds back only the threads that needed it. Each project's remote is read
   # once a sweep, so a thread whose branch has no pull request costs only the cached
   # branch answer.
-  defp look_up(rows, settings, now) do
+  defp look_up(rows, rules, now) do
     refs = for row <- rows, ref = summary_ref(row), uniq: true, do: ref
 
     summaries =
@@ -167,7 +178,7 @@ defmodule HalC2.Orchestration.Settlement do
     |> Task.async_stream(
       fn row ->
         guarded([row], false, fn ->
-          settle_looked_up(row, projects[row["projectId"]], summaries, settings, now)
+          settle_looked_up(row, projects[row["projectId"]], summaries, rules, now)
         end)
       end,
       max_concurrency: 8,
@@ -177,7 +188,7 @@ defmodule HalC2.Orchestration.Settlement do
     |> Stream.run()
   end
 
-  defp settle_looked_up(row, checkout, summaries, settings, now) do
+  defp settle_looked_up(row, checkout, summaries, rules, now) do
     pull_request =
       case summary_ref(row) do
         nil ->
@@ -188,13 +199,13 @@ defmodule HalC2.Orchestration.Settlement do
           with %{} = summary <- summaries[ref] do
             summary
             |> Map.take(~w(number state mergedAt closedAt))
-            |> reused_branch(row, checkout, settings, now)
+            |> reused_branch(row, checkout, rules, now)
           else
             _ -> nil
           end
       end
 
-    pull_request != nil and settle(row, pull_request, settings, now)
+    pull_request != nil and settle(row, pull_request, rules, now)
   end
 
   # A legacy link no reader can read (`Links.legacy_link/1`) is not asked about: the
@@ -210,10 +221,10 @@ defmodule HalC2.Orchestration.Settlement do
   # open one in the project's repository: the branch was used again. A held open answer
   # is trusted, unless it is this very pull request from before it finished; anything else
   # is asked fresh, once, as the thread is about to settle.
-  defp reused_branch(%{"state" => state} = finished, row, checkout, settings, now)
+  defp reused_branch(%{"state" => state} = finished, row, checkout, rules, now)
        when state != "open" do
     with true <- row["branch"] != nil,
-         true <- settled_at(row, finished, now, resolved(settings, row["projectId"])) != nil,
+         true <- settled_at(row, finished, now, rules.(row["projectId"])) != nil,
          %{"state" => "open"} = open <-
            open_or_nil(branch_pull_request(row, checkout, []), finished["number"]) ||
              branch_pull_request(row, checkout, fresh: true) do
@@ -223,7 +234,7 @@ defmodule HalC2.Orchestration.Settlement do
     end
   end
 
-  defp reused_branch(pull_request, _row, _checkout, _settings, _now), do: pull_request
+  defp reused_branch(pull_request, _row, _checkout, _rules, _now), do: pull_request
 
   defp open_or_nil(%{"state" => "open", "number" => number} = pull_request, finished)
        when number != finished,
@@ -273,8 +284,9 @@ defmodule HalC2.Orchestration.Settlement do
     fallback
   end
 
-  defp settle(row, pull_request, settings, now) do
-    case settled_at(row, pull_request, now, resolved(settings, row["projectId"])) do
+  # `rules` gives a project's settling rules (`resolved/3`).
+  defp settle(row, pull_request, rules, now) do
+    case settled_at(row, pull_request, now, rules.(row["projectId"])) do
       nil ->
         false
 
@@ -300,22 +312,31 @@ defmodule HalC2.Orchestration.Settlement do
 
   @doc """
   Whether the thread of sidebar row `row` settles on its own now, by the current
-  settings, from its synced links; a thread without links is not looked up.
+  settings, from its synced links; a thread without links is not looked up. `gates`
+  are its links' host plugin gates (`HalC2.PullRequests.Wakes.host_gates_of/1`), read
+  by the caller beforehand, so this stays pure inside a stream transaction.
   """
-  def settles_now?(row) do
-    rules = resolved(HalC2.Settings.settings(), row["projectId"])
+  def settles_now?(row, gates) do
+    rules = resolved(HalC2.Settings.settings(), row["projectId"], gates)
     settled_at(row, nil, System.system_time(:millisecond), rules) != nil
   end
 
   @doc """
   When a thread settles, as an ISO time, or nil (`resolveAutoSettlementAt`), by `rules`
-  (`%{on_merge, after_days, keep}`, see `resolved/2`). `pull_request`
+  (`%{on_merge, after_days, keep, wakes, gates}`, see `resolved/3`). `pull_request`
   (`%{"state", "mergedAt", "closedAt"}`) stands in for a thread without visible links;
   linked threads decide from their snapshots. A link not synced yet, or merged or closed
   with no time from its host yet (`HalC2.Projection.PullRequests.untimed?/1`), holds the
   thread, so no other link's time and no inactivity settles it first; an
   open one holds back settling on a merge or close, and inactivity too while the user
   keeps threads with a pull request (`sidebarAutoSettleKeepPullRequests`, upstream #24617).
+  A close the wakes (`rules.wakes`) are still to tell the agent of
+  (`HalC2.PullRequests.Wakes.untold_close?/2`, by the host plugin gates in `rules.gates`)
+  holds back settling on it the same way: the thread settles once the agent's turn for
+  it ends. A merge does not: work the
+  thread still waits on, its checks or the agent's own wait on CI after it, holds it
+  only as background work the agent marked (`candidate?/2`), never by the merged pull
+  request's own pending checks (upstream #26395, #33214).
   """
   def settled_at(row, pull_request, now, rules) do
     visible = Links.visible(row["pullRequests"] || [])
@@ -327,6 +348,10 @@ defmodule HalC2.Orchestration.Settlement do
       pull_request =
         cond do
           Enum.any?(links, &(&1["snapshot"]["state"] == "open")) ->
+            nil
+
+          Map.get(rules, :wakes, false) and
+              Enum.any?(links, &Wakes.untold_close?(&1, Map.get(rules, :gates, %{}))) ->
             nil
 
           links == [] ->
@@ -481,20 +506,25 @@ defmodule HalC2.Orchestration.Settlement do
 
   # The settling rules for a project, its overrides winning when set: `on_merge`,
   # `after_days` (nil for never) and `keep`, whether inactivity spares a thread with a
-  # pull request.
-  defp resolved(settings, project_id) do
+  # pull request; `wakes`, whether a close is told before it settles, by the host
+  # plugin `gates` read beforehand.
+  defp resolved(settings, project_id, gates) do
     override = get_in(settings, ["projectSettingsOverrides", project_id]) || %{}
     value = &Map.get(override, &1, Map.get(settings, &1, &2))
 
     %{
       on_merge: value.("sidebarAutoSettleOnMerge", true) != false,
       after_days: value.("sidebarAutoSettleAfterDays", @default_after_days),
-      keep: value.("sidebarAutoSettleKeepPullRequests", false) == true
+      keep: value.("sidebarAutoSettleKeepPullRequests", false) == true,
+      wakes:
+        settings["pullRequestWakesEnabled"] != false and
+          Application.get_env(:hal_c2, :auto_actions, true),
+      gates: gates
     }
   end
 
   defp configured?(settings) do
-    %{on_merge: on_merge, after_days: after_days} = resolved(settings, nil)
+    %{on_merge: on_merge, after_days: after_days} = resolved(settings, nil, %{})
 
     on_merge or after_days != nil or
       Enum.any?(Map.values(settings["projectSettingsOverrides"] || %{}), fn entry ->
@@ -502,7 +532,8 @@ defmodule HalC2.Orchestration.Settlement do
       end)
   end
 
-  # Everything settlement reads from the settings, so other edits do not start a sweep.
+  # Everything settlement reads from the settings, so other edits do not start a sweep:
+  # turning the wakes off releases a thread held for a close they were to tell.
   defp settings_key(settings) do
     overrides =
       for {project, entry} <- settings["projectSettingsOverrides"] || %{},
@@ -510,6 +541,6 @@ defmodule HalC2.Orchestration.Settlement do
           touched != %{},
           do: {project, touched}
 
-    {Map.take(settings, @rule_keys), Enum.sort(overrides)}
+    {Map.take(settings, ["pullRequestWakesEnabled" | @rule_keys]), Enum.sort(overrides)}
   end
 end

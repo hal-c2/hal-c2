@@ -959,6 +959,39 @@ defmodule HalC2.TurnLifecycleTest do
     await_statuses(thread_id, ["completed", "failed", "completed"])
   end
 
+  # Upstream #28173: a wake Claude ended before the user's turn started waits for a run
+  # of its own through that turn. The thread refusing that run while the turn runs
+  # must not leave the wake waiting for good, swallowing every later wake.
+  test "a Claude wake refused while a user turn runs leaves the next wake a run of its own",
+       %{work: work, dir: dir} do
+    gate = Path.join(dir, "gate")
+    File.mkdir_p!(gate)
+    command = Application.get_env(:hal_c2, :claude_command)
+    Application.put_env(:hal_c2, :claude_command, ["env", "FAKE_CLAUDE_GATE=#{gate}" | command])
+    thread_id = create_thread(work, "claudeAgent", "claude-haiku-4-5")
+    {:ok, _} = send_message(thread_id, "m1", "hello")
+    await_statuses(thread_id, ["completed"])
+    [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, thread_id)
+    session = :sys.get_state(runtime).session
+
+    refuse_wakes(hold: true)
+    send(runtime, {:claude, session, {:message, claude_text("m-wake", "The build passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    assert_receive {:wake_held, task}, 5_000
+    {:ok, _} = send_message(thread_id, "m2", "hold the turn")
+    await_statuses(thread_id, ["completed", "running"])
+    await_refused(task)
+    File.write!(Path.join(gate, "turn-released"), "")
+    await_statuses(thread_id, ["completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+
+    Application.delete_env(:hal_c2, :wake_hook)
+    send(runtime, {:claude, session, {:message, claude_text("m-wake-2", "The tests passed")}})
+    send(runtime, {:claude, session, {:message, %{"type" => "result", "subtype" => "success"}}})
+    await_statuses(thread_id, ["completed", "completed", "completed"])
+    assert %{turn: nil, wake: nil} = :sys.get_state(runtime)
+  end
+
   # Regressions prop/hal_c2/pi_steer_prop_test.exs found: a Pi wake whose own run never
   # came stuck in the runtime, so Pi's next wake got no run and the idle runtime would
   # not let Pi go. Here the thread refuses the wake's run outright, which is the same

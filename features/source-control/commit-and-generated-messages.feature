@@ -503,7 +503,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #35132: committing could accidentally commit unresolved conflict markers in unmerged
   # files, while a naive check for "=======" falsely rejected Markdown or text headings.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Committing refuses unmerged files that still hold conflict markers but accepts resolved headings
     Given an unmerged file still contains conflict markers with opening and closing boundaries
     When the user tries to commit
