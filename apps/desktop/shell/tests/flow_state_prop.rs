@@ -154,7 +154,9 @@ fn index_copy(state: &mut FlowsState, machine: usize, listed: &[bool; 3], offset
 }
 
 /// What the editor shows: nodes, edges, grants, and the run.
-fn view(published: &Value) -> (Vec<String>, Vec<String>, Vec<String>, Value) {
+type View = (Vec<String>, Vec<String>, Vec<String>, Value);
+
+fn view(published: &Value) -> View {
     (
         ids(&published["nodes"]),
         ids(&published["edges"]),
@@ -184,7 +186,7 @@ proptest! {
         let mut had_copy = false;
         let mut open_listed = false;
         // What an open flow on an offline machine showed when it went.
-        let mut frozen: Option<(Vec<String>, Vec<String>, Vec<String>, Value)> = None;
+        let mut frozen: Option<View> = None;
         let mut runs = false;
         let mut started = 0;
         let online = |machine: usize, studio_online: bool| machine == 0 || studio_online;
