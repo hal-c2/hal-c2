@@ -722,11 +722,22 @@ Feature: Checkpoints, diffs and rewinding
     Then temporary staging is cleared and HEAD remains unchanged
 
   # Upstream #36308: reverting restores files marked skip-worktree.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Reverting restores files marked skip-worktree
     Given a tracked file marked skip-worktree changed after a checkpoint
     When the user restores the checkpoint's files
     Then the file on disk matches the checkpoint
+    And the user's index still marks that file skip-worktree
+
+  # Upstream #36308: a sparse checkout marks the files it leaves out skip-worktree too; a restore
+  # writes back only the flagged files its rules select.
+  @mc @priority-high
+  Scenario: Reverting in a sparse checkout keeps the folders it leaves out
+    Given the worktree of "t1" is a sparse checkout that leaves out the folder "docs"
+    And a tracked file marked skip-worktree changed after a checkpoint
+    When the user restores the checkpoint's files
+    Then the file on disk matches the checkpoint
+    And the files of "docs" are still left out of the worktree
 
   # Upstream #24140: deleting threads left their checkpoint refs in Git forever, slowing fetches
   # as thousands of orphaned checkpoint refs accumulated.
