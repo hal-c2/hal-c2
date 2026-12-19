@@ -104,13 +104,18 @@ defmodule HalC2.Steps.Common do
   end
 
   # A scenario that gave the MC a launcher's environment (`HalC2.Test.Launch`) has it
-  # read the login shell as boot does; `context.booted` is what it then runs with.
+  # read the login shell as boot does; `context.booted` is what it then runs with. One
+  # given a damaged database starts an MC of its own on it (mc-startup.feature).
   step "the MC starts", context do
-    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    if context[:damaged] do
+      HalC2.Steps.Platform.NodeStartup.boot_damaged(context)
+    else
+      context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
-    if launch = context[:launch],
-      do: Map.put(context, :booted, HalC2.Test.Launch.boot(launch)),
-      else: context
+      if launch = context[:launch],
+        do: Map.put(context, :booted, HalC2.Test.Launch.boot(launch)),
+        else: context
+    end
   end
 
   # --- shared outcomes -----------------------------------------------------------------

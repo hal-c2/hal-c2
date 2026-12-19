@@ -2,6 +2,7 @@ defmodule HalC2.Application do
   @moduledoc false
 
   use Application
+  require Logger
 
   @impl true
   def start(_type, _args) do
@@ -20,6 +21,7 @@ defmodule HalC2.Application do
         :ok = prepare_files()
         # A failure to open the file leaves the console log as it was.
         _ = HalC2.LogFile.install()
+        :ok = check_store()
         children()
       else
         []
@@ -253,6 +255,28 @@ defmodule HalC2.Application do
         )
 
         System.halt(@home_in_use)
+    end
+  end
+
+  # The exit status of an MC whose state database is damaged (EX_DATAERR). Starting it
+  # again fails the same way until the user moves the file aside or restores it.
+  @store_damaged 65
+
+  # The first read of the state database, before any service opens it: a damaged file
+  # stops the start with one message, in the log file and on the console, rather than
+  # an SQLite error in the store's crash reports.
+  defp check_store do
+    case HalC2.Store.check_file(HalC2.Store.home_path()) do
+      :ok ->
+        :ok
+
+      {:error, message} ->
+        Logger.error(message)
+        # The handlers write from processes of their own, which the halt would cut off.
+        for %{id: id, module: :logger_std_h} <- :logger.get_handler_config(),
+            do: :logger_std_h.filesync(id)
+
+        System.halt(@store_damaged)
     end
   end
 

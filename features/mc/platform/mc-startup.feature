@@ -727,7 +727,7 @@ Feature: Starting the MC
 
   # Upstream #35057: a damaged or non-SQLite state database crashed startup with an untyped
   # "file is not a database" error and no recovery guidance.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A damaged state database fails startup naming its path and how to recover
     Given the MC's state database file is damaged or not a valid SQLite database
     When the MC starts
