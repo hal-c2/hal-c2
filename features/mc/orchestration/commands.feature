@@ -252,8 +252,9 @@ Feature: How the engine accepts commands
 
   # Upstream #35027: an unresponsive provider holding the single global effect slot blocked
   # orchestration effects for every other thread; effects now serialize per thread and yield
-  # the slot if a provider hangs for more than 30 seconds.
-  @backlog @mc @priority-high
+  # the slot if a provider hangs for more than 30 seconds. The MC has no global slot: each
+  # thread's effects run on their own lane, so nothing waits for the hung provider to yield.
+  @mc @priority-high
   Scenario: An unresponsive provider on one thread does not stall effects for other threads
     Given thread "t1" has a provider effect that hangs for more than 30 seconds
     When another thread "t2" dispatches commands or effects during that time

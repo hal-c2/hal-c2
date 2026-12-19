@@ -251,6 +251,122 @@ defmodule HalC2.EffectsPropTest do
     end
   end
 
+  # A provider that never answers on one thread (upstream #35027). Its turn start hangs
+  # with no time limit while work lands on every thread. The other threads' work runs to
+  # the end, in order, while it hangs; the hung thread's own work waits behind it. When
+  # the provider answers, the thread's work runs after it in order. When the server
+  # process ends instead, the restart cancels the hung start (it was bound to a provider
+  # process) and runs the thread's waiting work again, still in order.
+  property "a provider that hangs holds back only its own thread's effects",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [work, ending] <- [
+             list(
+               {oneof(Enum.map(~w(t1 t2 t3), &exactly/1)),
+                oneof([exactly("terminal.cleanup"), exactly("unknown.kind")])}
+             ),
+             oneof([exactly(:answer), exactly(:restart)])
+           ] do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            home = services()
+            Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hang_start, [self()]})
+
+            {:ok, hung} = Effects.enqueue("t1", "provider-turn.start", %{"runId" => "run-x"})
+
+            holder =
+              receive do
+                {:hung_start, ^hung, pid} -> pid
+              after
+                10_000 -> raise "the turn start never ran"
+              end
+
+            enqueued =
+              for {thread, type} <- work do
+                {:ok, id} = Effects.enqueue(thread, type, args(type, thread, home))
+                {thread, id}
+              end
+
+            others_done =
+              Enum.all?(~w(t2 t3), fn thread ->
+                mine = for {^thread, id} <- enqueued, do: id
+                :ok == Effects.drain(thread, 30_000) and executed(thread) == mine
+              end)
+
+            mine = for {"t1", id} <- enqueued, do: id
+            held_back = executed("t1") == [] and pending?("t1", mine)
+
+            {t1_ok, seen} =
+              case ending do
+                :answer ->
+                  send(holder, {:answer, hung})
+                  :ok = Effects.drain(nil, 30_000)
+                  # The start ran first (`held_back`); what waited behind it runs now.
+                  seen = executed("t1")
+                  {seen == mine, seen}
+
+                :restart ->
+                  sup = Process.get({HalC2.Prop, :services})
+                  :ok = Supervisor.terminate_child(sup, HalC2.Orchestration.Effects)
+                  {:ok, _} = Supervisor.restart_child(sup, HalC2.Orchestration.Effects)
+                  :ok = Effects.drain(nil, 30_000)
+
+                  seen = executed("t1")
+
+                  {match?(
+                     %{"status" => "cancelled", "error" => @process_ended},
+                     Enum.find(Effects.effects("t1"), &(&1["id"] == hung))
+                   ) and seen == mine, seen}
+              end
+
+            records = Effects.effects("t1")
+            Application.delete_env(:hal_c2, :effects_hook)
+            HalC2.Prop.stop_services()
+
+            (others_done and held_back and t1_ok)
+            |> when_fail(
+              IO.puts("""
+              others_done=#{others_done} held_back=#{held_back} t1_ok=#{t1_ok}
+              t1 queued: #{inspect(mine)}
+              t1 ran:    #{inspect(seen)}
+              t1 left:   #{inspect(Enum.map(records, &Map.take(&1, ~w(id type status error createdAt))))}
+              """)
+            )
+          end,
+          fn -> %{work: work, ending: ending} end
+        )
+      end
+    end
+  end
+
+  @doc false
+  def hang_start(test, :execute, %{"type" => "provider-turn.start", "id" => id}) do
+    send(test, {:hung_start, id, self()})
+
+    receive do
+      {:answer, ^id} -> :ok
+    after
+      60_000 -> :ok
+    end
+  end
+
+  def hang_start(test, :execute, record),
+    do: send(test, {:executed, record["threadId"], record["id"]})
+
+  # The effects of `thread` that ran since the last look, in the order they ran.
+  defp executed(thread, acc \\ []) do
+    receive do
+      {:executed, ^thread, id} -> executed(thread, [id | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp pending?(thread, ids) do
+    records = Map.new(Effects.effects(thread), &{&1["id"], &1["status"]})
+    Enum.all?(ids, &(records[&1] == "pending"))
+  end
+
   @doc false
   def hang(test, :execute, %{"type" => "provider-turn.interrupt"} = record) do
     if record["attempts"] <= hangs(record["args"]["hangs"]) do
