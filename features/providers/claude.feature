@@ -2254,7 +2254,7 @@ Feature: Claude
     And the running background work is untouched
     And Stop still allows the change
 
-  @backlog
+  @mc
   Scenario Outline: A Claude setting the running session can take is applied without ending background work
     Given Claude has a background agent or workflow still running
     When the user sends a message with <change>
@@ -2269,7 +2269,7 @@ Feature: Claude
 
   # Upstream #22272: changing only effort or Fast mode also resent the model, which overrode the
   # model a custom claude binary chose.
-  @backlog
+  @mc
   Scenario: Changing only Claude's effort keeps the model the session runs
     Given a running Claude thread whose session runs the model its claude binary chose
     When the user changes only the effort or fast mode and sends a message
@@ -2277,7 +2277,7 @@ Feature: Claude
     And the session's model is not set again
     And after a failed change the model is set again with the next change
 
-  @backlog
+  @mc
   Scenario Outline: A Claude change that needs a new session is still refused while background work runs
     Given Claude has a background agent or workflow still running
     When the user sends a message with <change>
@@ -3054,14 +3054,14 @@ Feature: Claude
     And the notice asks the user to send it again if it is needed
 
   # Upstream #34563: an effort change waited for the next turn.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Changing Claude's effort applies to the running turn
     Given a Claude turn is running at high effort
     When the user switches the effort to extra high
     Then the running turn continues at extra high effort
 
   # Upstream #34564: a model change sent with a steer was not applied to the turn it joined.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A model change sent with a steer applies to the running turn
     Given a Claude turn is running on Claude Sonnet 5.5
     When the user switches to Claude Haiku 5.5 and steers with "what model are you?"

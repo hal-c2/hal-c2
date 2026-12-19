@@ -973,6 +973,9 @@ defmodule HalC2.Orchestration do
       if type == "thread.runtime-mode.set",
         do: runtime_mode_changed(thread_id, command["runtimeMode"])
 
+      if type == "thread.model-selection.set",
+        do: selection_changed(thread_id, command["modelSelection"])
+
       # The archived threads are read from the sidebar rows, which a stream writes a
       # moment after its events: this one is in place before the reply, so a client
       # that lists them next sees the change.
@@ -1207,6 +1210,8 @@ defmodule HalC2.Orchestration do
         if message != nil and runs[queued["id"]]["status"] == "queued" and
              runs[target["id"]]["status"] in @active_statuses do
           at = Entities.now()
+          # What was picked when it was queued (upstream #23240), kept on its run.
+          picked = queued_selection(runs[queued["id"]])
 
           changes =
             Enum.reject(
@@ -1222,8 +1227,7 @@ defmodule HalC2.Orchestration do
                   })
                 ),
                 upsert(state, "message", message["id"], &Map.put(&1, "runId", target["id"])),
-                # What was picked when it was queued (upstream #23240).
-                steered_selection(state, thread_id, queued_selection(queued))
+                steered_selection(state, thread_id, picked)
               ] ++
                 steer_changes(
                   state,
@@ -1240,17 +1244,19 @@ defmodule HalC2.Orchestration do
           # long as its timeout, and the runs behind keep their places meanwhile.
           positions = with_changes(state, changes) |> renumber()
           changes = changes ++ Enum.reject(positions, &is_nil/1)
-          {changes, {:promoted, message, Selection.moved(state, thread_id, changes)}}
+          {changes, {:promoted, message, picked, Selection.moved(state, thread_id, changes)}}
         else
           {[], runs[queued["id"]]["status"]}
         end
       end)
 
     case promoted do
-      {:promoted, message, moved} ->
+      {:promoted, message, picked, moved} ->
         instance = target["providerInstanceId"] || "codex"
+        # The running turn takes the promoted message's pick, as it does a steer's.
+        input = steer_input(Map.merge(message, picked))
 
-        case ask_steer(instance, thread_id, target["id"], steer_input(message)) do
+        case ask_steer(instance, thread_id, target["id"], input) do
           answer when answer in [:ok, :held] ->
             :ok =
               HalC2.Streams.transact(thread_id, :thread, &{written_over(&1, message), :ok})
@@ -3867,6 +3873,17 @@ defmodule HalC2.Orchestration do
        do: runtime.set_runtime_mode(thread_id, mode)
   end
 
+  # The thread's model selection changed. A runtime that can switch a running turn
+  # (`apply_selection/2`, which must not block) is told now, so the turn goes on with it
+  # (Upstream #34563); otherwise the next turn starts with it.
+  defp selection_changed(thread_id, selection) do
+    runtime = active_runtime(thread_id, nil)
+
+    if is_map(selection) && runtime && Code.ensure_loaded?(runtime) &&
+         function_exported?(runtime, :apply_selection, 2),
+       do: runtime.apply_selection(thread_id, selection)
+  end
+
   @doc """
   Whether a stop pinned to `run_id` reaching a runtime between turns names a run
   that started before `latest`, the run of the runtime's latest turn, or one the
@@ -5027,7 +5044,10 @@ defmodule HalC2.Orchestration do
     %{
       text: HalC2.ComposerContext.for_provider(message["text"] || "", message["context"]),
       attachments: provider_attachments(message["attachments"]),
-      priority: if(deferred_steer?(message), do: :next, else: :now)
+      priority: if(deferred_steer?(message), do: :next, else: :now),
+      # The model the user steers on, which a runtime that can switch the running turn
+      # takes for it; an agent's or the MC's steer picks none.
+      selection: if(message["createdBy"] in [nil, "user"], do: message["modelSelection"])
     }
   end
 
