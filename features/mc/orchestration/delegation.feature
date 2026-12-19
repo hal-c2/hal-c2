@@ -1359,7 +1359,9 @@ Feature: Delegating tasks to subagents
       | a task it delegated finished but that result has not reached it   | working              |
 
   # Upstream #22709: the task was only looked at again when a run of the subagent ended, so
-  # work that settled later left it running until the MC restarted.
+  # work that settled later left it running until the MC restarted. hal-c2#2988: a subagent
+  # Codex spawned that ended after the subagent's turn left the task waiting on its children,
+  # holding its worktree.
   @mc @priority-high
   Scenario Outline: A task finishes when the work its subagent left behind settles
     Given the agent in "parent" delegated a task
@@ -1372,6 +1374,7 @@ Feature: Delegating tasks to subagents
       | owed                                               |
       | a command it started was running in the background |
       | a task it delegated itself was still running       |
+      | a subagent Codex spawned for it was still running  |
 
   # Upstream #27468: a monitor the subagent left running, though it said it was not waiting on it,
   # kept the task from finishing until the user next spoke in the parent.
