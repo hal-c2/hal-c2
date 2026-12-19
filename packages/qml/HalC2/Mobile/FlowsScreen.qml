@@ -7,7 +7,9 @@ import HalC2.Shell
 import HalC2.Bricks
 
 // The flows in the phone layout (route `flows`, FlowsController's `flows`):
-// the environment's flows, and the open one as an outline (FlowOutline), its
+// the flows of every machine in the cluster, each naming its machine when
+// there is more than one (unavailable while it is offline; a new one is made
+// on the machine picked), and the open one as an outline (FlowOutline), its
 // nodes' settings in a sheet, its wires made from pick lists. Which shows is
 // the controller's: a flow is open or it is not. Every change is the flow.*
 // action of the same name, and the stream's patch is what moves the view.
@@ -18,6 +20,9 @@ Item {
 
     readonly property var model: Shell.state.flows ?? null
     readonly property var flows: model ? model.flows : []
+    // The cluster's machines, this one first: {id, label, online, own}.
+    readonly property var machines: model ? (model.machines ?? []) : []
+    readonly property bool clustered: machines.length > 1
     readonly property string openFlowId: model ? model.openFlowId : ""
     readonly property var flow: model ? model.flow : null
     readonly property var nodes: model ? model.nodes : []
@@ -58,8 +63,20 @@ Item {
         return flow.enabled ? qsTr("On") : qsTr("Off");
     }
 
+    // The machine a flow is on, and whether it is offline.
+    function machineLine(flow) {
+        return flow.available === false ? qsTr("%1 · offline").arg(flow.environmentLabel) : flow.environmentLabel;
+    }
+
+    // A new flow's name, after which machine it goes on when there is a choice.
     function askNewFlow() {
-        text.ask({ title: qsTr("New flow"), placeholder: qsTr("Name"), action: qsTr("Create") }, name => Shell.dispatch("flow.create", { name: name }));
+        const online = machines.filter(machine => machine.online);
+        const named = environmentId => text.ask({ title: qsTr("New flow"), placeholder: qsTr("Name"), action: qsTr("Create") }, name => Shell.dispatch("flow.create", environmentId ? { name: name, environmentId: environmentId } : { name: name }));
+        if (online.length < 2) {
+            named("");
+            return;
+        }
+        sheet.ask([{ id: "", label: qsTr("Make the flow on"), enabled: false }].concat(online.map(machine => ({ id: machine.id, label: machine.label, icon: "server" }))), named);
     }
 
     function flowMenu(flow) {
@@ -206,10 +223,13 @@ Item {
 
                 objectName: "flowRow:" + modelData.name
                 width: ListView.view.width
-                implicitHeight: 60
+                implicitHeight: screen.clustered ? 72 : 60
                 leftPadding: 16
                 rightPadding: 4
-                Accessible.name: modelData.name
+                // Its machine offline: listed, but nothing it does can reach it.
+                enabled: modelData.available !== false || modelData.id === screen.openFlowId
+                opacity: enabled ? 1 : 0.55
+                Accessible.name: screen.clustered ? qsTr("%1, on %2").arg(modelData.name).arg(screen.machineLine(modelData)) : modelData.name
                 onClicked: Shell.dispatch("flow.open", { flowId: modelData.id })
                 onPressAndHold: screen.flowMenu(modelData)
 
@@ -231,6 +251,16 @@ Item {
                             text: flowRow.modelData.name
                             elide: Text.ElideRight
                             font.pixelSize: Math.round(15 * Theme.fontScale)
+                        }
+
+                        Label {
+                            objectName: "flowMachine"
+                            Layout.fillWidth: true
+                            visible: screen.clustered
+                            text: screen.machineLine(flowRow.modelData)
+                            color: screen.muted
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(12 * Theme.fontScale)
                         }
 
                         Label {

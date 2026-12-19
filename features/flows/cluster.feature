@@ -56,37 +56,46 @@ Feature: Flows across a cluster
       And it follows the second member's flows again
       Then the second member's flows hold "There" and not "Here"
 
-  @desktop @backlog
+  @desktop @mobile @backlog
   Rule: The Flows page lists every member's flows
 
     Scenario: The Flows page lists every member's flows, each naming its machine
-      Given this machine is clustered with "studio"
+      Given the machine "studio" is in this machine's cluster
       And the flow "Here" on this machine
       And the flow "There" on "studio"
       When the user opens the Flows page
-      Then the flow "Here" is listed on "This machine"
+      Then the flow "Here" is listed on this machine
       And the flow "There" is listed on "studio"
 
     Scenario: What the user does with a flow goes to the machine that owns it
-      Given this machine is clustered with "studio"
+      Given the machine "studio" is in this machine's cluster
       And the flow "There" on "studio"
-      When the user opens the Flows page
-      And the user opens the flow "There"
-      And the user renames the open flow to "Garden"
-      Then "studio" was asked to rename the flow
+      When the user opens the flow "There"
+      And the user renames the flow "There" to "Garden"
+      Then the machine "studio" was asked to rename the flow
       And this machine was not asked to rename it
 
     Scenario: A new flow is made on the machine the user picks
-      Given this machine is clustered with "studio"
-      When the user opens the Flows page
-      And the user creates a flow "Made there" on "studio"
+      Given the machine "studio" is in this machine's cluster
+      When the user creates a flow "Made there" on "studio"
       Then the flow "Made there" is listed on "studio"
 
     Scenario: An offline machine's flows stay listed, unavailable, until it is back
-      Given this machine is clustered with "studio"
+      Given the machine "studio" is in this machine's cluster
       And the flow "There" on "studio"
       When the user opens the Flows page
-      And "studio" goes offline
+      And the machine "studio" goes offline
       Then the flow "There" is listed on "studio" as unavailable
-      When "studio" comes back
+      When the machine "studio" comes back
       Then the flow "There" is listed on "studio" as available
+
+  @tui @backlog
+  Rule: The TUI's Flows section lists every member's flows
+
+    Scenario: The TUI lists every member's flows and acts on each where it lives
+      Given the machine "studio" is in this machine's cluster
+      And the flow "There" on "studio"
+      When the user opens the Flows section
+      Then the flow "There" is listed on "studio"
+      When the user renames the flow "There" to "Garden"
+      Then the machine "studio" was asked to rename the flow
