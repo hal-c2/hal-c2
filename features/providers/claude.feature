@@ -1342,7 +1342,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -1352,7 +1352,7 @@ Feature: Claude
     And the reply is shown in the thread without starting a parent turn
 
   # Upstream #23657: approval feedback is text only and the draft is kept when it cannot be sent.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An approval reply that cannot be sent keeps the draft
     Given a Claude thread waiting on a command approval
     When the user's feedback for the approval cannot be delivered

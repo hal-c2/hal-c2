@@ -265,7 +265,9 @@ function toEntry(activity: OrchestrationThreadActivity): MutableEntry {
   };
 
   const detail = extractToolDetail(payload, title ?? activity.summary);
-  if (detail) entry.detail = detail;
+  const reply = asTrimmedString(payload?.feedback);
+  const shown = reply ? [`You said: ${reply}`, detail].filter(Boolean).join(" · ") : detail;
+  if (shown) entry.detail = shown;
   if (typeof payload?.diff === "string" && payload.diff.length > 0) entry.diff = payload.diff;
   if (command) entry.command = command;
   if (changedFiles.length > 0) entry.changedFiles = changedFiles;
