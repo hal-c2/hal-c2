@@ -281,10 +281,11 @@ defmodule HalC2.Import.V2 do
             source_bytes: acc.source_bytes + byte_size(json)
         }
 
-        # An event whose payload is not an object cannot be read: skip it.
+        # An event whose payload is not an object, or not JSON at all, cannot be read:
+        # skip it.
         acc =
-          case JSON.decode!(json) do
-            %{} = payload -> diff_event(acc, type, acc.rewrite.(payload), occurred_at)
+          case JSON.decode(json) do
+            {:ok, %{} = payload} -> diff_event(acc, type, acc.rewrite.(payload), occurred_at)
             _ -> acc
           end
 

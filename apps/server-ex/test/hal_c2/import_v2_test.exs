@@ -37,7 +37,7 @@ defmodule HalC2.Import.V2Test do
   end
 
   @tag :tmp_dir
-  test "an event whose payload is not an object is skipped and the import goes on",
+  test "an event whose payload is not an object or not JSON is skipped and the import goes on",
        %{tmp_dir: dir} do
     source = Path.join(dir, "node.sqlite")
     thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
@@ -49,12 +49,13 @@ defmodule HalC2.Import.V2Test do
       {"thread", "thread-1", "turn-item.updated", 3},
       {"thread", "thread-1", "thread.visited", ["a", "list"]},
       {"thread", "thread-1", "thread.visited", nil},
+      {"thread", "thread-1", "thread.visited", {:raw, ~s({"id": "thread-1", "title":)}},
       {"thread", "thread-1", "thread.visited", renamed}
     ])
 
     store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
     assert {:ok, report} = HalC2.Import.V2.run(source, store)
-    assert report.source_events == 6
+    assert report.source_events == 7
     assert report.events == 2
 
     {kind, id, entity} = HalC2.Import.V2.entity("thread.visited", renamed)
@@ -332,6 +333,10 @@ defmodule HalC2.Import.V2Test do
     Sqlite3.close(db)
   end
 
+  # `{:raw, text}` stores the text as is, for a payload that is not JSON.
+  defp payload_json({:raw, text}), do: text
+  defp payload_json(payload), do: IO.iodata_to_binary(JSON.encode_to_iodata!(payload))
+
   # In one transaction: thousands of separate commits take minutes on a slow disk.
   defp insert_events(db, events) do
     :ok = Sqlite3.execute(db, "BEGIN")
@@ -348,7 +353,7 @@ defmodule HalC2.Import.V2Test do
           agg,
           stream,
           type,
-          IO.iodata_to_binary(JSON.encode_to_iodata!(payload)),
+          payload_json(payload),
           "2026-09-01T12:00:00.000Z",
           if(agg == "project", do: nil, else: 2)
         ])
