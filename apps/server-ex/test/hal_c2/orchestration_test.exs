@@ -1554,6 +1554,43 @@ defmodule HalC2.OrchestrationTest do
       await_thread(thread_id, &(&1["titleRegeneration"] == nil))
     end
 
+    # hal-c2#3132: the generated title landed unguarded, over the user's rename.
+    test "a rename while a title is generating keeps the user's title", %{tmp_dir: dir} do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      Application.put_env(:hal_c2, :text_codex_command, titling_codex(dir, "Generated"))
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-regen")
+      assert_receive {:title_held, held}, 5_000
+      {:ok, _} = rename(thread_id, "Mine")
+      ref = Process.monitor(held)
+      send(held, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+
+      assert %{"title" => "Mine", "titleRegeneration" => nil} = thread(thread_id)
+    end
+
+    test "a stale title failure leaves a newer request in flight" do
+      thread_id = launch("list the files")
+      _ = await_run(thread_id, "completed")
+      hold_titles()
+
+      {:ok, _} = regenerate(thread_id, "cmd-first")
+      assert_receive {:title_held, first}, 5_000
+      {:ok, _} = regenerate(thread_id, "cmd-second")
+      assert_receive {:title_held, second}, 5_000
+
+      # No text generator is installed in tests, so the first attempt fails.
+      ref = Process.monitor(first)
+      send(first, :release)
+      assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+
+      assert %{"titleRegeneration" => %{"requestId" => "cmd-second"}} = thread(thread_id)
+      send(second, :release)
+      await_thread(thread_id, &(&1["titleRegeneration"] == nil))
+    end
+
     test "codex in plan mode proposes a plan and keeps a todo list; implementing completes it" do
       thread_id = launch("make a plan", "codex", "full-access", "plan")
       state = await_run(thread_id, "completed")
@@ -6563,6 +6600,65 @@ defmodule HalC2.OrchestrationTest do
         {:hal_c2_stream, ^thread_id, _} -> await_thread(thread_id, done?)
       end
     end
+  end
+
+  defp thread(thread_id), do: StreamState.get(current(thread_id), "thread")[thread_id]
+
+  defp regenerate(thread_id, command_id),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => command_id,
+        "threadId" => thread_id,
+        "regenerateTitle" => true
+      })
+
+  defp rename(thread_id, title),
+    do:
+      Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => thread_id,
+        "title" => title
+      })
+
+  # Holds each title effect before it runs until it is sent `:release`.
+  defp hold_titles do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :effects_hook)
+      Application.delete_env(:hal_c2, :text_codex_command)
+    end)
+  end
+
+  def hold_title(test, :execute, %{"type" => "thread-title.generate"}) do
+    send(test, {:title_held, self()})
+
+    receive do
+      :release -> :ok
+    end
+  end
+
+  def hold_title(_test, _stage, _record), do: :ok
+
+  # A `codex exec` for text generation that titles every thread `title`.
+  defp titling_codex(dir, title) do
+    script = Path.join(dir, "text-codex")
+
+    File.write!(script, """
+    #!/usr/bin/env python3
+    import json, sys
+    args = sys.argv[1:]
+    if args[:2] == ["mcp", "list"]:
+        print("[]")
+        sys.exit(0)
+    sys.stdin.read()
+    with open(args[args.index("--output-last-message") + 1], "w") as f:
+        f.write(json.dumps({"title": #{inspect(title)}, "needsRefinement": False}))
+    """)
+
+    File.chmod!(script, 0o755)
+    script
   end
 
   defp await_runs(thread_id, count) do

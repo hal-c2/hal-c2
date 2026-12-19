@@ -234,6 +234,49 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  step "title generation waits until it is released", context do
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hold_title, [self()]})
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :effects_hook) end)
+    context
+  end
+
+  step "the user renames the thread to {string} before its title arrives",
+       %{args: [title]} = context do
+    assert_receive {:title_held, held}, 5_000
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => World.thread_id(context, "new"),
+        "title" => title
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :held, held)
+  end
+
+  step "the thread keeps the title {string} once title generation ends",
+       %{args: [title]} = context do
+    ref = Process.monitor(context.held)
+    send(context.held, :release)
+    assert_receive {:DOWN, ^ref, _, _, _}, 10_000
+    await_title_tasks(context)
+    assert [_] = text_calls(context)
+    assert %{"title" => ^title, "titleRegeneration" => nil} = World.thread(context, "new")
+    context
+  end
+
+  # Holds a title effect before it runs until it is sent `:release`.
+  def hold_title(test, :execute, %{"type" => "thread-title.generate"}) do
+    send(test, {:title_held, self()})
+
+    receive do
+      :release -> :ok
+    end
+  end
+
+  def hold_title(_test, _stage, _record), do: :ok
+
   # --- new worktrees -----------------------------------------------------------------
 
   step "a client launches a thread in {string} in a new worktree with message {string}",
