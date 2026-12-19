@@ -241,13 +241,19 @@ defmodule HalC2.UsageTest do
     start(ctx.home, ctx.settings)
     assert output_tokens(summary()) == 5 + 40 + 7
 
-    # The cache as the release before advisor calls left it: the executor's records only.
+    # The cache as the release before advisor calls left it: the executor's records only,
+    # without the speed that served them.
     :ok = stop_supervised(HalC2.Usage)
     cache = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
 
     files =
       Map.new(cache.files, fn {path, entry} ->
-        {path, %{entry | records: Enum.reject(entry.records, &(elem(&1, 1) == "claude-opus-5"))}}
+        records =
+          for record <- entry.records,
+              elem(record, 1) != "claude-opus-5",
+              do: Tuple.delete_at(record, 6)
+
+        {path, %{entry | records: records}}
       end)
 
     File.write!(
@@ -259,6 +265,99 @@ defmodule HalC2.UsageTest do
     File.rm!(Path.join(ctx.claude, "b.jsonl"))
     start_supervised!(HalC2.Usage)
     assert output_tokens(summary()) == 5 + 40 + 7
+  end
+
+  test "a fast or ultrafast request is priced at its tier's rate" do
+    alias HalC2.Usage.Pricing
+
+    table =
+      Pricing.parse(%{
+        # Claude's fast mode bills a multiple of every rate.
+        "claude-opus-5-5" => %{
+          "input_cost_per_token" => 4.0e-6,
+          "output_cost_per_token" => 2.0e-5,
+          "cache_read_input_token_cost" => 2.0e-7,
+          "cache_creation_input_token_cost" => 5.0e-6,
+          "provider_specific_entry" => %{"fast" => 2}
+        },
+        # OpenAI's Fast tier is its priority rates; one without a cache rate of its own
+        # keeps the standard tier's ratio to input.
+        "gpt-5.5" => %{
+          "input_cost_per_token" => 5.0e-6,
+          "output_cost_per_token" => 3.0e-5,
+          "cache_read_input_token_cost" => 5.0e-7,
+          "input_cost_per_token_priority" => 1.25e-5,
+          "output_cost_per_token_priority" => 7.5e-5,
+          "input_cost_per_token_ultrafast" => 2.5e-5,
+          "output_cost_per_token_ultrafast" => 1.5e-4,
+          "cache_read_input_token_cost_ultrafast" => 1.0e-6
+        }
+      })
+
+    totals = {1000, 1000, 100, 100, 0}
+    cost = fn model, speed -> elem(Pricing.price(table, %{}, model, totals, nil, speed), 0) end
+
+    opus = 1000 * 4.0e-6 + 1000 * 2.0e-7 + 100 * 5.0e-6 + 100 * 2.0e-5
+    assert_in_delta cost.("claude-opus-5-5", nil), opus, 1.0e-12
+    assert_in_delta cost.("claude-opus-5-5", "standard"), opus, 1.0e-12
+    assert_in_delta cost.("claude-opus-5-5", "fast"), 2 * opus, 1.0e-12
+    # A tier the model has no rate for is the standard tier.
+    assert_in_delta cost.("claude-opus-5-5", "ultrafast"), opus, 1.0e-12
+
+    assert_in_delta cost.("gpt-5.5", "fast"),
+                    1000 * 1.25e-5 + 1000 * 1.25e-6 + 100 * 1.25e-5 + 100 * 7.5e-5,
+                    1.0e-12
+
+    assert_in_delta cost.("gpt-5.5", "ultrafast"),
+                    1000 * 2.5e-5 + 1000 * 1.0e-6 + 100 * 2.5e-5 + 100 * 1.5e-4,
+                    1.0e-12
+
+    # A custom price applies as entered at every speed.
+    overrides = %{"gpt-5.5" => {1.0e-6, 1.0e-6, 1.0e-6, 1.0e-6}}
+
+    assert_in_delta elem(Pricing.price(table, overrides, "gpt-5.5", totals, nil, "fast"), 0),
+                    2200 * 1.0e-6,
+                    1.0e-12
+  end
+
+  test "a Codex request carries the tier its rollout recorded, else the turn's" do
+    alias HalC2.Usage.Transcripts
+
+    count = %{
+      "type" => "event_msg",
+      "timestamp" => "2026-08-01T10:00:00Z",
+      "payload" => %{
+        "type" => "token_count",
+        "info" => %{"last_token_usage" => %{"input_tokens" => 10, "output_tokens" => 1}}
+      }
+    }
+
+    settings = fn tier ->
+      %{
+        "type" => "event_msg",
+        "payload" => %{
+          "type" => "thread_settings_applied",
+          "thread_settings" => %{"service_tier" => tier}
+        }
+      }
+    end
+
+    lines = [
+      %{"type" => "session_meta", "payload" => %{"id" => "s"}},
+      %{"type" => "turn_context", "payload" => %{"turn_id" => "t1", "model" => "gpt-5.5"}},
+      count,
+      settings.("priority"),
+      put_in(count, ["payload", "info", "last_token_usage", "output_tokens"], 2),
+      settings.("ultrafast"),
+      put_in(count, ["payload", "info", "last_token_usage", "output_tokens"], 3),
+      settings.("default"),
+      put_in(count, ["payload", "info", "last_token_usage", "output_tokens"], 4)
+    ]
+
+    {records, _} =
+      Enum.flat_map_reduce(lines, Transcripts.codex_state(), &Transcripts.codex/2)
+
+    assert Enum.map(records, &elem(&1, 6)) == [{:asked, "t1"}, "fast", "ultrafast", "standard"]
   end
 
   test "days are the requested zone's wall-clock days", ctx do

@@ -7,7 +7,12 @@ defmodule HalC2.UsagePropTest do
   bytes (mid-line included) and resumed from each read's position. The transcripts are
   Codex rollouts mixing per-request counts, running totals, repeated and re-sent
   counts, requests written only as their own record, and lines longer than the line
-  limit, with and without usage in them.
+  limit, with and without usage in them, and the turns and service tiers each request
+  ran under.
+
+  Pricing: a request is priced at the rate of the tier that served it, the one its
+  rollout recorded or else the one HAL-C2 asked for its turn, and at the standard rate
+  when the model has no rate for that tier.
 
   Scanning: requests that wait on a scan under way are answered once each, by a scan
   of their own window under their own settings; identical ones share one scan, and a
@@ -18,7 +23,7 @@ defmodule HalC2.UsagePropTest do
   use ExUnit.Case, async: false
   use PropCheck
 
-  alias HalC2.Usage.Transcripts
+  alias HalC2.Usage.{Aggregator, Pricing, Transcripts}
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -84,7 +89,9 @@ defmodule HalC2.UsagePropTest do
           {1, {:resend}},
           {1, {:restart, integer(1, 9)}},
           {1, {:noise, integer(1, 900), boolean()}},
-          {1, {:garbled}}
+          {1, {:garbled}},
+          {1, {:turn, integer(1, 3)}},
+          {1, {:tier, oneof(["default", "priority", "fast", "ultrafast", "flex", nil])}}
         ])
       )
     )
@@ -96,7 +103,8 @@ defmodule HalC2.UsagePropTest do
   # one without it, `:record` a request written only as its own record, `:repeat` the
   # last count again, `:resend` the first count again, `:restart` a new process whose
   # total is its first request, `:noise` a tool output (past the line limit when long,
-  # holding a usage marker when asked), `:garbled` a count cut short.
+  # holding a usage marker when asked), `:garbled` a count cut short, `:turn` a new
+  # turn, `:tier` the thread's service tier changing.
   defp rollout(events) do
     meta = %{"type" => "session_meta", "payload" => %{"id" => "prop"}}
     turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-prop"}}
@@ -157,6 +165,24 @@ defmodule HalC2.UsagePropTest do
   defp line({:garbled}, s),
     do: {[{:raw, ~s({"type":"event_msg","payload":{"type":"token_count")}], s}
 
+  defp line({:turn, n}, s),
+    do:
+      {[%{"type" => "turn_context", "payload" => %{"turn_id" => "t#{n}", "model" => "gpt-prop"}}],
+       s}
+
+  defp line({:tier, tier}, s),
+    do:
+      {[
+         %{
+           "type" => "event_msg",
+           "timestamp" => iso(s.at),
+           "payload" => %{
+             "type" => "thread_settings_applied",
+             "thread_settings" => %{"model" => "gpt-prop", "service_tier" => tier}
+           }
+         }
+       ], s}
+
   defp count(at, input, output, total) do
     last = %{"input_tokens" => input, "output_tokens" => output}
 
@@ -179,6 +205,128 @@ defmodule HalC2.UsagePropTest do
   defp line_bytes(line), do: JSON.encode!(line) <> "\n"
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+  # --- pricing ----------------------------------------------------------------------------------
+
+  property "a request is priced at the rate of the tier that served it",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {entry, records, asked} <- {entry(), priced_records(), asked_tiers()} do
+      acc =
+        Aggregator.new(
+          time_zone: "Etc/UTC",
+          since_day: "2026-01-01",
+          until_day: "2027-12-31",
+          rates: Pricing.parse(%{"gpt-prop" => document(entry)}),
+          asked_tiers: asked
+        )
+
+      acc =
+        Enum.reduce(records, acc, fn {speed, totals}, acc ->
+          {true, acc} =
+            Aggregator.add(acc, "codex", {@t0, "gpt-prop", "s", totals, nil, nil, speed})
+
+          acc
+        end)
+
+      cost = acc |> Aggregator.finish() |> Enum.map(& &1["costUsd"]) |> Enum.sum()
+      expected = records |> Enum.map(&modelled_cost(entry, asked, &1)) |> Enum.sum()
+
+      (abs(cost - expected) <= 1.0e-9 * max(1, abs(expected)))
+      |> when_fail(IO.puts("Cost #{cost}, modelled #{expected}"))
+    end
+  end
+
+  # A model's rates: the standard tier's `{input, output, cache_read, cache_creation}`,
+  # a Fast tier that is a multiple of it (Claude) or priority rates (OpenAI), with or
+  # without a cache read rate of its own, and maybe Ultrafast rates.
+  defp entry do
+    rate = integer(1, 9)
+
+    {{rate, rate, rate, rate},
+     oneof([
+       :none,
+       {:multiple, integer(2, 3)},
+       {:priority, rate, rate, oneof([nil, rate])}
+     ]), oneof([:none, {rate, rate}])}
+  end
+
+  defp priced_records do
+    speed = oneof([nil, "standard", "fast", "ultrafast", {:asked, oneof(["t1", "t2"])}])
+    tokens = integer(0, 50)
+    resize(10, list({speed, {tokens, tokens, tokens, tokens, 0}}))
+  end
+
+  defp asked_tiers do
+    let tiers <- {oneof([nil, "fast", "ultrafast"]), oneof([nil, "fast", "ultrafast"])} do
+      for {turn, tier} <- Enum.zip(["t1", "t2"], Tuple.to_list(tiers)),
+          tier,
+          into: %{},
+          do: {turn, tier}
+    end
+  end
+
+  # The LiteLLM entry for `entry`.
+  defp document({{input, output, read, write}, fast, ultrafast}) do
+    standard = %{
+      "input_cost_per_token" => input,
+      "output_cost_per_token" => output,
+      "cache_read_input_token_cost" => read,
+      "cache_creation_input_token_cost" => write
+    }
+
+    standard =
+      case fast do
+        :none ->
+          standard
+
+        {:multiple, k} ->
+          Map.put(standard, "provider_specific_entry", %{"fast" => k})
+
+        {:priority, i, o, r} ->
+          Map.merge(standard, %{
+            "input_cost_per_token_priority" => i,
+            "output_cost_per_token_priority" => o,
+            "cache_read_input_token_cost_priority" => r
+          })
+      end
+
+    case ultrafast do
+      :none ->
+        standard
+
+      {i, o} ->
+        Map.merge(standard, %{
+          "input_cost_per_token_ultrafast" => i,
+          "output_cost_per_token_ultrafast" => o
+        })
+    end
+  end
+
+  defp modelled_cost({standard, fast, ultrafast}, asked, {speed, totals}) do
+    speed = with {:asked, turn} <- speed, do: asked[turn]
+    {input, _, read, write} = standard
+    # A tier's cache rate it does not list keeps the standard ratio to input.
+    tier = fn i, o, r -> {i, o, r || read / input * i, write / input * i} end
+
+    rate =
+      case {speed, fast, ultrafast} do
+        {"fast", {:multiple, k}, _} ->
+          standard |> Tuple.to_list() |> Enum.map(&(&1 * k)) |> List.to_tuple()
+
+        {"fast", {:priority, i, o, r}, _} ->
+          tier.(i, o, r)
+
+        {"ultrafast", _, {i, o}} ->
+          tier.(i, o, nil)
+
+        _ ->
+          standard
+      end
+
+    {uncached, cached, creation, output, _} = totals
+    {i, o, r, w} = rate
+    uncached * i + cached * r + creation * w + output * o
+  end
 
   # --- scanning ---------------------------------------------------------------------------------
 
@@ -285,8 +433,11 @@ defmodule HalC2.UsagePropTest do
         {i, :left}
 
       _ ->
+        # A request never answered fails the property rather than hanging it.
         receive do
           {:reply, ^i, reply} -> {i, reply}
+        after
+          60_000 -> {i, :unanswered}
         end
     end
   end

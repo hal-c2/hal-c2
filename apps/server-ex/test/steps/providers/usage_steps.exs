@@ -815,6 +815,126 @@ defmodule HalC2.Steps.Providers.Usage do
     context
   end
 
+  # --- speeds ------------------------------------------------------------------------------------
+
+  # LiteLLM's Opus 5.5 and GPT-5.5 entries: Claude's fast mode bills a multiple of every
+  # rate, OpenAI's Fast tier its priority rates.
+  @speed_rates %{
+    "anthropic/claude-opus-5-5" => %{
+      "input_cost_per_token" => 4.0e-6,
+      "output_cost_per_token" => 2.0e-5,
+      "cache_read_input_token_cost" => 2.0e-7,
+      "cache_creation_input_token_cost" => 5.0e-6,
+      "provider_specific_entry" => %{"fast" => 2, "us" => 1.1}
+    },
+    "openai/gpt-5.5" => %{
+      "input_cost_per_token" => 5.0e-6,
+      "output_cost_per_token" => 3.0e-5,
+      "cache_read_input_token_cost" => 5.0e-7,
+      "input_cost_per_token_priority" => 1.25e-5,
+      "output_cost_per_token_priority" => 7.5e-5,
+      "cache_read_input_token_cost_priority" => 1.25e-6
+    }
+  }
+
+  step "a Claude request on Opus 5.5 in fast mode that costs $0.28 at the standard rate",
+       context do
+    context = rates(context, @speed_rates)
+
+    # 20,000 input tokens at $4/M and 10,000 output tokens at $20/M.
+    line =
+      claude_line("fast", now() - 60_000, model: "claude-opus-5-5", input: 20_000, output: 10_000)
+      |> put_in(["message", "usage", "speed"], "fast")
+
+    claude(context.usage_dirs.claude, "fast", [line])
+    context
+  end
+
+  step "the request is priced at ${float}", %{args: [usd]} = context do
+    bucket = bucket(context.usage, "claude", "claude-opus-5-5")
+    assert bucket["costSource"] == "modelPriced"
+    assert_in_delta bucket["costUsd"], usd, 1.0e-9
+    context
+  end
+
+  @fast_thread "Fast Codex work"
+
+  step "a Codex thread was started on the Fast service tier", context do
+    context =
+      context
+      |> rates(@speed_rates)
+      |> World.create_project("usage")
+      |> World.fake_providers()
+
+    selection = %{
+      "instanceId" => "codex",
+      "model" => "gpt-5.5",
+      "options" => [%{"id" => "serviceTier", "value" => "fast"}]
+    }
+
+    context =
+      World.launch_on(context, @fast_thread, "codex", "hello", %{"modelSelection" => selection})
+
+    World.await_running(context, @fast_thread)
+    native = &get_in(&1, [&2, "nativeId"])
+    [provider_thread] = World.entities(context, @fast_thread, "provider-thread")
+    [turn] = World.entities(context, @fast_thread, "provider-turn")
+
+    Map.put(
+      context,
+      :fast_turn,
+      {native.(provider_thread, "nativeThreadRef"), native.(turn, "nativeTurnRef")}
+    )
+  end
+
+  step "Codex's transcript does not record a tier for that turn", context do
+    {thread, turn} = context.fast_turn
+
+    # 10,000 input and 1,000 output tokens: $0.08 at Standard, $0.20 at Fast.
+    lines = [
+      %{"type" => "session_meta", "payload" => %{"id" => thread}},
+      %{"type" => "turn_context", "payload" => %{"turn_id" => turn, "model" => "gpt-5.5"}},
+      codex_count(now() - 60_000, input: 10_000, output: 1_000)
+    ]
+
+    path =
+      Path.join([context.usage_dirs.codex, "sessions", "2026", "09", "26", "rollout-fast.jsonl"])
+
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Enum.map_join(lines, &(JSON.encode!(&1) <> "\n")))
+    Map.put(context, :fast_rollout, path)
+  end
+
+  step "that turn is priced at the Fast rate", context do
+    assert_in_delta bucket(context.usage, "codex", "gpt-5.5")["costUsd"], 0.20, 1.0e-9
+    context
+  end
+
+  step "a tier Codex did record wins over the one the thread asked for", context do
+    # Codex records the thread's tier as Standard, then serves another request in the turn
+    # that asked for Fast: $0.11 at the standard rate.
+    settings = %{
+      "type" => "event_msg",
+      "payload" => %{
+        "type" => "thread_settings_applied",
+        "thread_settings" => %{"model" => "gpt-5.5", "service_tier" => "default"}
+      }
+    }
+
+    File.write!(
+      context.fast_rollout,
+      Enum.map_join(
+        [settings, codex_count(now() - 30_000, input: 10_000, output: 2_000)],
+        &(JSON.encode!(&1) <> "\n")
+      ),
+      [:append]
+    )
+
+    context = summary(context)
+    assert_in_delta bucket(context.usage, "codex", "gpt-5.5")["costUsd"], 0.20 + 0.11, 1.0e-9
+    context
+  end
+
   step "the user refreshed Usage and prices were fetched ten seconds ago", context do
     context = snapshot(context, @rates, 10_000)
     {{:ok, pricing}, context} = World.call(context, "server.refreshUsageRates")

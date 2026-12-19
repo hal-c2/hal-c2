@@ -4,9 +4,11 @@ defmodule HalC2.Usage.Transcripts do
   `projects/**/*.jsonl`, Codex's `sessions/**/*.jsonl`, Grok's
   `sessions/**/updates.jsonl`) for `HalC2.Usage`.
 
-  A record is `{timestamp_ms, model, session_id, totals, reported_cost_usd, dedupe_key}`
-  with `totals` as `{uncached_input, cached_input, cache_creation, output, reasoning}`;
-  `reasoning` is a subset of `output`. Files stream line by line, and `read/3` reports
+  A record is `{timestamp_ms, model, session_id, totals, reported_cost_usd, dedupe_key,
+  speed}` with `totals` as `{uncached_input, cached_input, cache_creation, output,
+  reasoning}`; `reasoning` is a subset of `output`. `speed` is the tier that served the
+  request ("standard", "fast" or "ultrafast"), nil when unknown, or `{:asked, turn_id}`
+  for a Codex turn whose rollout recorded no tier. Files stream line by line, and `read/3` reports
   the byte position it stopped at so a later read of a file that only grew resumes
   there and parses just the appended lines.
   """
@@ -324,7 +326,8 @@ defmodule HalC2.Usage.Transcripts do
          ~s("token_count"),
          ~s("token_usage_record"),
          ~s("turn_context"),
-         ~s("session_meta")
+         ~s("session_meta"),
+         ~s("thread_settings_applied")
        ]) do
       case decode(line) do
         nil ->
@@ -371,11 +374,11 @@ defmodule HalC2.Usage.Transcripts do
             is_binary(advisor) and advisor != "" and advisor != "<synthetic>",
             do:
               {ts, :binary.copy(advisor), session, claude_tokens(call), nil,
-               if(key, do: "#{key}:advisor:#{index}")}
+               if(key, do: "#{key}:advisor:#{index}"), nil}
 
       [
         {ts, :binary.copy(model), session, claude_tokens(usage), if(is_number(cost), do: cost),
-         key}
+         key, if(usage["speed"] == "fast", do: "fast")}
         | advisors
       ]
     else
@@ -401,7 +404,9 @@ defmodule HalC2.Usage.Transcripts do
       anchor: 0,
       total: nil,
       pending: [],
-      start: nil
+      start: nil,
+      tier: nil,
+      turn: nil
     }
 
   @doc """
@@ -431,10 +436,22 @@ defmodule HalC2.Usage.Transcripts do
   end
 
   def codex(%{"type" => "turn_context", "payload" => %{} = payload}, state) do
+    state = if turn = string(payload["turn_id"]), do: %{state | turn: copy(turn)}, else: state
+
     if model = string(payload["model"]),
       do: {[], %{state | model: :binary.copy(model)}},
       else: {[], state}
   end
+
+  # The tier the thread runs at from here; Codex can leave the first turn's out.
+  def codex(
+        %{
+          "type" => "event_msg",
+          "payload" => %{"type" => "thread_settings_applied", "thread_settings" => %{} = settings}
+        },
+        state
+      ),
+      do: {[], %{state | tier: tier(settings["service_tier"])}}
 
   # A request's own record; ones that carry a response id are not read (the totals
   # cover them).
@@ -565,8 +582,16 @@ defmodule HalC2.Usage.Transcripts do
         totals =
           {max(0, input - cached - creation), cached, creation, output, min(output, reasoning)},
         total(totals) > 0,
-        do: {ts, model, state.session, totals, nil, nil}
+        do: {ts, model, state.session, totals, nil, nil, state.tier || asked(state.turn)}
   end
+
+  @doc "The speed a Codex service tier bills at: Fast is also called priority."
+  def tier(tier) when tier in ["fast", "priority"], do: "fast"
+  def tier("ultrafast"), do: "ultrafast"
+  def tier(_), do: "standard"
+
+  defp asked(nil), do: nil
+  defp asked(turn), do: {:asked, turn}
 
   defp forked?(payload) do
     is_binary(payload["forked_from_id"]) or
@@ -634,7 +659,7 @@ defmodule HalC2.Usage.Transcripts do
               true -> nil
             end
 
-          {ts, model, session, totals, cost, key.(model)}
+          {ts, model, session, totals, cost, key.(model), nil}
         end
     end
   rescue

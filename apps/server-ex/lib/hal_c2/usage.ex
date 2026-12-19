@@ -27,7 +27,10 @@ defmodule HalC2.Usage do
   @max_hourly_window_ms 24 * 60 * 60 * 1000
   @retention_ms 90 * 24 * 60 * 60 * 1000
   # 3: Claude advisor calls are records of their own, which no older Claude entry holds.
-  @cache_version 3
+  # 4: records carry the speed that served them, which no older entry read.
+  @cache_version 4
+  # The tier HAL-C2 asked Codex for, by Codex turn id (`asked_codex_tier/2`).
+  @asked_tier "usage.codexTier:"
   # A price table not fetched by the time transcripts are read counts as failed.
   @rates_timeout_ms 10_000
 
@@ -196,7 +199,8 @@ defmodule HalC2.Usage do
         until_day: window.until,
         window: window.hours,
         rates: state.rates.table,
-        overrides: Pricing.overrides(settings)
+        overrides: Pricing.overrides(settings),
+        asked_tiers: asked_tiers(cutoff)
       )
 
     host = host_id()
@@ -396,10 +400,10 @@ defmodule HalC2.Usage do
   defp dedupe(records, seen) do
     {kept, seen} =
       Enum.reduce(records, {[], seen}, fn
-        {_, _, _, _, _, nil} = record, {kept, seen} ->
+        {_, _, _, _, _, nil, _} = record, {kept, seen} ->
           {[record | kept], seen}
 
-        {_, _, _, _, _, key} = record, {kept, seen} ->
+        {_, _, _, _, _, key, _} = record, {kept, seen} ->
           if MapSet.member?(seen, key),
             do: {kept, seen},
             else: {[record | kept], MapSet.put(seen, key)}
@@ -497,11 +501,11 @@ defmodule HalC2.Usage do
 
   # A moved or copied rollout repeats its events; the nth equal event of a session
   # is the same event in every copy, while repeats within one rollout stay distinct.
-  defp codex_key("codex", {ts, model, session, totals, cost, nil}, occurrences)
+  defp codex_key("codex", {ts, model, session, totals, cost, nil, speed}, occurrences)
        when session != "" do
     event = {session, ts, model, totals}
     n = Map.get(occurrences, event, 0) + 1
-    {{ts, model, session, totals, cost, {event, n}}, Map.put(occurrences, event, n)}
+    {{ts, model, session, totals, cost, {event, n}, speed}, Map.put(occurrences, event, n)}
   end
 
   defp codex_key(_provider, record, occurrences), do: {record, occurrences}
@@ -596,16 +600,70 @@ defmodule HalC2.Usage do
        when is_binary(path) and is_integer(size) and is_integer(mtime) and is_binary(provider) and
               is_list(records) and is_list(tail) and is_integer(malformed) and
               (is_nil(position) or is_tuple(position)),
-       do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) == 6))
+       do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) in [6, 7]))
 
   defp valid_entry?(_path, _entry), do: false
 
-  # A Claude entry from before advisor calls is read again from the start while its
-  # transcript is there; one the CLI deleted keeps counting what it held.
-  defp upgrade_entry(%{provider: "claude"} = entry, version) when version < 3,
-    do: %{entry | size: -1, position: nil}
+  # An entry from before a record kind it lacks (advisor calls, speeds) is read again
+  # from the start while its transcript is there; one the CLI deleted keeps counting
+  # what it held, at the standard speed.
+  defp upgrade_entry(entry, 4), do: entry
 
-  defp upgrade_entry(entry, _version), do: entry
+  defp upgrade_entry(%{provider: provider} = entry, _version) do
+    entry = %{
+      entry
+      | records: Enum.map(entry.records, &widen/1),
+        tail: Enum.map(entry.tail, &widen/1)
+    }
+
+    if provider in ["claude", "codex"],
+      do: %{entry | size: -1, position: nil},
+      else: entry
+  end
+
+  defp widen(record) when tuple_size(record) == 6, do: Tuple.insert_at(record, 6, nil)
+  defp widen(record), do: record
+
+  @doc """
+  Remembers that HAL-C2 asked Codex to run `turn` (Codex's turn id) at `tier`, which
+  prices the turn when Codex's rollout records no tier for it. Standard is not kept.
+  """
+  def asked_codex_tier(turn, tier) when is_binary(turn) do
+    case Transcripts.tier(tier) do
+      "standard" ->
+        :ok
+
+      speed ->
+        HalC2.Store.put_meta(
+          @asked_tier <> turn,
+          "#{speed} #{System.system_time(:millisecond)}"
+        )
+    end
+  end
+
+  def asked_codex_tier(_turn, _tier), do: :ok
+
+  # The asked tiers by turn; ones older than the retained history are dropped.
+  defp asked_tiers(cutoff) do
+    {tiers, stale} =
+      for {@asked_tier <> turn = key, value} <-
+            HalC2.Store.metas(HalC2.Store.path(), @asked_tier),
+          reduce: {%{}, []} do
+        {tiers, stale} ->
+          with [speed, at] <- String.split(value, " "),
+               {at, ""} when at >= cutoff <- Integer.parse(at) do
+            {Map.put(tiers, turn, speed), stale}
+          else
+            _ -> {tiers, [{key, nil} | stale]}
+          end
+      end
+
+    if stale != [], do: HalC2.Store.change_metas(stale)
+    tiers
+  catch
+    # No store on this node (a test that starts usage alone).
+    :exit, _ -> %{}
+  end
 
   # Cleared only once the write lands, so a failed write is retried next scan.
   defp persist(%{dirty: false} = state), do: state
