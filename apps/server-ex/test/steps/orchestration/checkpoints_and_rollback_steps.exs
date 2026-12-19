@@ -2392,6 +2392,82 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- a capture stopped part way ---------------------------------------------------------
+
+  # Run 1 has finished, so run 2 starts from its checkpoint and takes no baseline of
+  # its own; run 2's checkpoint is held at its `git add` into the capture's private
+  # index. The held git says so down a fifo (a receipt, not a poll) and never goes on.
+  step "a checkpoint of a finished run is being captured", context do
+    context = complete(context, "t1", "write run-1.txt")
+    cwd = cwd(context, "t1")
+    File.write!(Path.join(cwd, "staged.txt"), "staged\n")
+    git(cwd, ~w(add staged.txt))
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "capture-stop")
+    notify = Path.join(dir, "notify")
+    gate = Path.join(dir, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(dir, "git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-checkpoint-index-*)
+      case " $* " in *" add "*) echo held > #{sh(notify)}; read _ < #{sh(gate)}; exit 1;; esac;;
+    esac
+    exec #{sh(System.find_executable("git"))} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    context = World.send_turn(context, "t1", "write run-2.txt")
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+
+    Map.merge(context, %{
+      run_title: "t1",
+      staged_before: git(cwd, ~w(diff --cached --name-only)),
+      head_before: git(cwd, ~w(rev-parse HEAD))
+    })
+  end
+
+  # Stopping the capture's effect kills the process running it where it stands, the
+  # way an MC that stops does; its guard's receipt says the capture stopped.
+  step "the worker is stopped during the capture", context do
+    id = World.thread_id(context, "t1")
+
+    [effect] =
+      for effect <- HalC2.Orchestration.Effects.effects(id),
+          effect["type"] == "checkpoint.capture" and effect["status"] == "running",
+          do: effect
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :capture_stopped],
+        fn _event, _measurements, metadata, _ -> send(test, {:capture_stopped, metadata}) end,
+        nil
+      )
+
+    :ok = HalC2.Orchestration.Effects.cancel(effect["id"])
+    assert_receive {:capture_stopped, %{operation: :capture, index: index}}, 15_000
+    :telemetry.detach(handler)
+    refute File.exists?(index)
+    refute File.exists?(index <> ".lock")
+    context
+  end
+
+  step "the user's staged files and HEAD are as they were", context do
+    cwd = cwd(context, "t1")
+    assert git(cwd, ~w(diff --cached --name-only)) == context.staged_before
+    assert context.staged_before == "staged.txt\n"
+    assert git(cwd, ~w(rev-parse HEAD)) == context.head_before
+    context
+  end
+
   # --- a message sent while a rewind runs ---------------------------------------------
 
   # The restore gate is installed with the runs, so the rewind a later step

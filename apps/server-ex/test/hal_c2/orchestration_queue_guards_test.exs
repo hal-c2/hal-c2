@@ -70,6 +70,42 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert [%{"status" => "running", "queuePosition" => nil}] = runs(current(thread_id))
   end
 
+  # Upstream #34620: a delegated result waits behind what was queued before it, the user's
+  # own moves are kept, and nothing queued after the result is moved ahead of it.
+  test "a delegated result queues in request order and keeps its place", %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    [running] = await_statuses(thread_id, ["running"])
+    for id <- ~w(a b), do: {:ok, _} = send_message(thread_id, id)
+    {:ok, _} = reorder(thread_id, "b", "a")
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => thread_id,
+        "messageId" => "result",
+        "text" => "The delegated tasks finished.",
+        "attachments" => [],
+        "createdBy" => "system",
+        "creationSource" => "server",
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "delegatedCompletion" => %{
+          "parentRunId" => running["id"],
+          "taskIds" => ["task-1"],
+          "acceptedAt" => nil
+        }
+      })
+
+    {:ok, _} = send_message(thread_id, "c")
+    assert queue(thread_id) == ~w(b a result c)
+
+    assert {:error, "Queued messages cannot be reordered ahead of automatic completion delivery."} =
+             reorder(thread_id, "c", "a")
+
+    # A message ahead of the result may still go behind it.
+    {:ok, _} = reorder(thread_id, "a", nil)
+    assert queue(thread_id) == ~w(b result c a)
+  end
+
   test "promoting a run that is not queued refuses and leaves the turn running",
        %{thread_id: thread_id} do
     {:ok, _} = send_message(thread_id, "m1")
@@ -421,6 +457,28 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
       "attachments" => [],
       "dispatchMode" => %{"type" => mode}
     })
+  end
+
+  # Moves the run of message `message_id` before that of `before_id` (last for `nil`).
+  defp reorder(thread_id, message_id, before_id) do
+    messages = StreamState.get(current(thread_id), "message")
+
+    Orchestration.dispatch(%{
+      "type" => "queued-run.reorder",
+      "threadId" => thread_id,
+      "runId" => messages[message_id]["runId"],
+      "beforeRunId" => before_id && messages[before_id]["runId"]
+    })
+  end
+
+  # The queued messages' ids, in the order they start.
+  defp queue(thread_id) do
+    state = current(thread_id)
+    messages = StreamState.get(state, "message")
+
+    for run <- state |> StreamState.list("run") |> Enum.sort_by(& &1["queuePosition"]),
+        run["status"] == "queued",
+        do: messages[run["userMessageId"]]["id"]
   end
 
   # What a restart does to one thread: its provider process goes with the MC, and boot

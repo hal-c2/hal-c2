@@ -107,9 +107,10 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then it offers Space, Flows, Pull requests, Usage, Add project and Settings
       And the More menu offers the desktop update while one is shown
 
-    # On macOS they are in the More menu only, and settings in the app menu.
+    # On every platform: settings are also in macOS's app menu, but the app's
+    # pages have no other one-click way in.
     @desktop
-    Scenario: Off macOS the sidebar's footer keeps settings and the app's pages
+    Scenario: The sidebar's footer keeps settings and the app's pages
       When the user looks at the sidebar's footer
       Then its footer offers Settings, Pull requests, Usage, Space and Flows
       When the user opens settings from the sidebar

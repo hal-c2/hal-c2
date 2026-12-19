@@ -576,7 +576,7 @@ Feature: Agents drive the preview browser
       Then the screenshot shows the page as it is now, not as it was last drawn
 
     # Upstream #20446: snapshots mask what password fields hold, in every frame.
-    @mc @desktop @backlog-mc @priority-high
+    @mc @desktop @priority-high
     Scenario: A snapshot never shows what a password field holds
       Given an agent's current tab shows a sign-in form with a password typed in
       When the agent takes a snapshot

@@ -433,7 +433,7 @@ Feature: Queueing, steering and restarting
     And the thread's latest run is the run for "A"
 
   # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A later delegated result waits behind an earlier queued message
     Given "t1" has a running turn and a queued message "Next"
     And a delegated task finishes after "Next" was queued
@@ -441,13 +441,15 @@ Feature: Queueing, steering and restarting
     Then "Next" starts before the turn carrying the task result
 
   # Upstream #34620: queued messages and task results now run in request order, preserving manual reordering.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Ordering delegated results by request time preserves manual message order
     Given the user moved queued message "B" ahead of "A" while a turn was running
     When a delegated task finishes and the running turn ends
     Then "B" runs before "A" and both precede the later result
 
-  @mc
+  # Dropped for upstream #34620: a task result now waits behind what was queued before it
+  # ("A later delegated result waits behind an earlier queued message").
+  @dropped @mc
   Scenario: A queued delegated task result runs before the user's queued messages
     Given "t1" has a running turn and a queued message "Next"
     And a delegated task of "t1" finished, so its result is queued after "Next"
