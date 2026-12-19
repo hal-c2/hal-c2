@@ -1030,7 +1030,7 @@ defmodule HalC2.PullRequests.GitHub do
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
   # The rollup's contexts ride the same read so a wake can name the checks
   # that failed (`failed_checks/1`); no extra host call is made for them.
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation author { __typename login } } }"
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { createdAt lastEditedAt authorAssociation bodyText author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { state submittedAt authorAssociation bodyText author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
@@ -1170,7 +1170,7 @@ defmodule HalC2.PullRequests.GitHub do
   # The newest published review or comment by the repository's owner, a member or a
   # collaborator, or a trusted review bot (`activity`), and the newest by the signed-in
   # account (`ownActivity`), which may be the agent's own, each as
-  # `%{"at", "author", "kind", "state"}` or nil; and the newest review and the newest
+  # `%{"at", "author", "kind", "state"}` (and `"excerpt"`, `with_excerpt/2`) or nil; and the newest review and the newest
   # comment of each (`activities`, `ownActivities`), so a subscriber to one kind still
   # hears it when the other lands after. One without an author is skipped.
   defp activity(pr, viewer) do
@@ -1229,6 +1229,16 @@ defmodule HalC2.PullRequests.GitHub do
 
       {node, at, kind, state} ->
         %{"at" => at, "author" => author_login(node), "kind" => kind, "state" => state}
+        |> with_excerpt(node["bodyText"])
+    end
+  end
+
+  # What a wake quotes of it (`HalC2.PullRequests.Wakes.excerpt/1`), only when there is
+  # text: `bodyText` is the body as GitHub renders it to text, without its HTML.
+  defp with_excerpt(activity, body) do
+    case HalC2.PullRequests.Wakes.excerpt(body) do
+      nil -> activity
+      excerpt -> Map.put(activity, "excerpt", excerpt)
     end
   end
 

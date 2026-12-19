@@ -24,6 +24,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29633
 #   https://github.com/pingdotgg/t3code/pull/24599
 #   apps/server-ex/lib/hal_c2/pull_requests/wakes.ex
+#   apps/server-ex/lib/hal_c2/orchestration.ex (a watch started drops a settle asked for in the turn)
 #   apps/server-ex/lib/hal_c2/pull_requests/sync.ex (the sweep that reads each link's host state)
 #   apps/server-ex/lib/hal_c2/pull_requests/github.ex (@summary_selection: the review and comment marker)
 #   https://github.com/hal-c2/hal-c2/issues/662
@@ -265,7 +266,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #29633: a long comment cut inside an emoji kept half of it, and Codex and the Anthropic
   # API refused the wake.
-  @backlog @mc @priority-high
+  @mc
   Scenario: A long comment is shortened in the wake without splitting an emoji
     Given a trusted reviewer comments on "acme/app#12" at length with an emoji where the wake shortens it
     When the MC reads "acme/app#12" again
@@ -619,12 +620,19 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the watch keeps waiting until the queued workflow run completes instead of waking as all checks passed
   # Upstream #34884: when an agent started watching a pull request after a mid-turn self-settle
   # request had already been deferred, turn end still settled the thread and stopped the new watch.
-  @backlog @mc @priority-high
+  @mc
   Scenario: Starting a pull request watch cancels a deferred mid-turn settle
     Given a running turn asked to settle the thread at turn end
     When the agent starts watching a pull request later in the same turn
     Then the deferred settle is cancelled
     And when the turn ends, the thread stays open and the pull request watch stays active
+
+  @mc
+  Scenario: Asking to settle again after starting a watch settles the thread at turn end
+    Given a running turn asked to settle the thread at turn end
+    And the agent starts watching a pull request later in the same turn
+    When the running turn asks to settle the thread again before it ends
+    Then when the turn ends, the thread settles
 
   # Upstream #35109: a sync pass that saw changes on several watched PRs sent one wake per PR,
   # flooding the thread with back-to-back turns; combined wakes now fire once whether idle or queued,
