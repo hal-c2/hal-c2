@@ -98,6 +98,15 @@ Feature: Launching a thread with its first message
     When a client launches a thread with an empty message asking for a generated title
     Then no title is generated
 
+  # hal-c2#3132: the generated title landed unguarded, over a rename the user made while
+  # it was being generated.
+  @mc
+  Scenario: A rename during title generation keeps the user's title
+    Given title generation waits until it is released
+    When a client launches a thread asking for a generated title
+    And the user renames the thread to "Parser work" before its title arrives
+    Then the thread keeps the title "Parser work" once title generation ends
+
   @mc
   Scenario: Launching in a new worktree holds the first run until the worktree is ready
     When a client launches a thread in "demo" in a new worktree with message "Hello"
