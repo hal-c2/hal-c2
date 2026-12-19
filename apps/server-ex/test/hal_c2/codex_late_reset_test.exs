@@ -78,6 +78,12 @@ defmodule HalC2.CodexLateResetTest do
 
   test "a limit the user stopped the turn on is not resumed on its own once its reset is known",
        %{work: work} do
+    # The fake acknowledges the stop without ending the turn, so the turn ends only on
+    # the `turn/completed` below, after the limit: on its own it could end the turn
+    # first, with no limit to learn a reset for.
+    System.put_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    on_exit(fn -> System.delete_env("FAKE_CODEX_IGNORE_INTERRUPT") end)
+
     {pid, runtime} = running_turn(work)
     run = runtime.turn.ids.run
 

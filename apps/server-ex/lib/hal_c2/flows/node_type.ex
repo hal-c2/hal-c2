@@ -60,7 +60,19 @@ defmodule HalC2.Flows.NodeType do
   """
   @callback branches?() :: boolean
 
-  @optional_callbacks needs: 1, consent: 3, validate: 1, branches?: 0
+  @doc """
+  For a trigger whose flow does not keep its values (`HalC2.Flows.Run`): the few ids its
+  fired `outputs` can be read again by, kept in their place, or nil when they cannot.
+  """
+  @callback ref(outputs :: map) :: map | nil
+
+  @doc """
+  The trigger's outputs read again by `ref` (`c:ref/1`), as `run/3` answered them, for a
+  run resumed after a restart that did not keep them.
+  """
+  @callback reread(ref :: map, config :: map) :: {:ok, map} | {:error, String.t()}
+
+  @optional_callbacks needs: 1, consent: 3, validate: 1, branches?: 0, ref: 1, reread: 2
 
   @doc "An input port; `optional` ones may be left unconnected."
   def input(id, label, type, optional \\ false),

@@ -2958,6 +2958,7 @@ defmodule HalC2.Plugins do
              plugin_id: id,
              flow_id: flow_id,
              name: flow["name"] || flow_id,
+             keep_trigger_values: flow["keepTriggerValues"] != false,
              revision: revision,
              base: entry
            }}
