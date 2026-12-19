@@ -10,6 +10,7 @@ import {
   actionsFor,
   applyTracker,
   canApply,
+  changedRuns,
   changeText,
   HEALTHS,
   keptChanges,
@@ -107,6 +108,8 @@ export function plannerSection(host: SectionHost): SettingsSection {
     | { kind: "runs" }
     | { kind: "run"; id: string }
     | null = null;
+  // A run just started, which the `runs` topic has not published yet.
+  let starting: string | null = null;
   const applies = applyTracker();
 
   const changed = () => working !== null && !sameView(working, base);
@@ -529,7 +532,10 @@ export function plannerSection(host: SectionHost): SettingsSection {
       const run = (result as { run?: { id?: string } } | undefined)?.run;
       if (!run?.id) return;
       pane = { kind: "run", id: run.id };
-      host.select("apply");
+      const known = runOf(run.id);
+      // The reply may beat the `runs` topic: the page waits for the run, and the topic opens it.
+      if (known) host.select(canApply(known) ? "apply" : "discard");
+      else starting = run.id;
     });
 
   const actionsPage = (itemId: string | null): SectionPage => {
@@ -675,6 +681,7 @@ export function plannerSection(host: SectionHost): SettingsSection {
       choice = null;
       runs = [];
       pane = null;
+      starting = null;
       const asked = generation;
       unwatchRuns = host.client.subscribePluginTopic(
         PLUGIN,
@@ -683,8 +690,15 @@ export function plannerSection(host: SectionHost): SettingsSection {
           if (asked !== generation) return;
           const next = (value as { runs?: ReadonlyArray<Run> } | null)?.runs;
           // Nothing published yet: no run has been asked for.
+          const before = runs;
           runs = next ?? [];
-          if (pane?.kind === "run" && !runOf(pane.id)) pane = { kind: "runs" };
+          for (const id of changedRuns(before, runs)) applies.forget(id);
+          if (pane?.kind === "run" && pane.id === starting && runOf(pane.id)) {
+            // The run just started has arrived: open it the way its row would.
+            starting = null;
+            host.select(canApply(runOf(pane.id)!) ? "apply" : "discard");
+          } else if (pane?.kind === "run" && pane.id !== starting && !runOf(pane.id))
+            pane = { kind: "runs" };
           host.refresh();
         },
         environment,
@@ -782,6 +796,11 @@ export function plannerSection(host: SectionHost): SettingsSection {
       if (pane?.kind === "run") {
         const run = runOf(pane.id);
         if (run) return runPage(run);
+        if (pane.id === starting)
+          return {
+            title: "Run",
+            items: [{ kind: "note", text: "Waiting for the run…" }],
+          };
         pane = null;
       }
       const item = task ? itemOf(task.id) : null;

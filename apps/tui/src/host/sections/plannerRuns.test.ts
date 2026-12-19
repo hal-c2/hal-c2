@@ -4,6 +4,7 @@ import {
   actionsFor,
   applyTracker,
   canApply,
+  changedRuns,
   changeText,
   runLabel,
   runTasks,
@@ -94,5 +95,28 @@ describe("applyTracker", () => {
     expect(applies.refusal("a")).toBeNull();
     applies.answer("a", null);
     expect(applies.refusal("a")).toBeNull();
+  });
+});
+
+describe("changedRuns", () => {
+  const base = (id: string, changes: Run["changes"] = []): Run => ({
+    id,
+    label: id,
+    status: "proposed",
+    itemIds: [],
+    changes,
+  });
+
+  test("a run proposing something else, or gone, loses its old refusal", () => {
+    const applies = applyTracker();
+    applies.answer("a", "refused");
+    applies.answer("b", "refused");
+    applies.answer("c", "refused");
+    const before = [base("a", [{ op: "remove", itemId: "x" }]), base("b"), base("c")];
+    const after = [base("a", [{ op: "remove", itemId: "y" }]), base("b")];
+    for (const id of changedRuns(before, after)) applies.forget(id);
+    expect(applies.refusal("a")).toBeNull();
+    expect(applies.refusal("c")).toBeNull();
+    expect(applies.refusal("b")).toBe("refused");
   });
 });
