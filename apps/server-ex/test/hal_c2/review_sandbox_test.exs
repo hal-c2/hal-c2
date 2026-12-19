@@ -279,8 +279,17 @@ defmodule HalC2.ReviewSandboxTest do
       File.mkdir_p!(home)
       System.put_env("HOME", home)
 
+      # The MC's folders, outside that home whatever `:home` an earlier test left.
+      prev_mc = Application.fetch_env(:hal_c2, :home)
+      Application.put_env(:hal_c2, :home, {:root, Path.join(tmp, "hal-c2")})
+
       on_exit(fn ->
         if prev_home, do: System.put_env("HOME", prev_home), else: System.delete_env("HOME")
+
+        case prev_mc do
+          {:ok, mc} -> Application.put_env(:hal_c2, :home, mc)
+          :error -> Application.delete_env(:hal_c2, :home)
+        end
       end)
 
       data = Path.expand(HalC2.Paths.data_dir())
