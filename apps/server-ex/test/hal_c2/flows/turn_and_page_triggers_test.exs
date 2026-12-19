@@ -23,6 +23,36 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     :ok
   end
 
+  # `HalC2.Streams.Tasks` is down (its name unregistered, so `Streams.Tasks.start/1`
+  # answers `:stopped`) until the first call to a stand-in effects worker, which
+  # answers that call and every later one `:ok`: the clean-up after an end runs with
+  # the task supervisor back.
+  defp tasks_back_on_first_effect_call do
+    tasks = Process.whereis(Streams.Tasks)
+    Process.unregister(Streams.Tasks)
+
+    effects =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", from, _call} ->
+            Process.register(tasks, Streams.Tasks)
+            GenServer.reply(from, :ok)
+            answer_effects()
+        end
+      end)
+
+    on_exit(fn -> Process.exit(effects, :kill) end)
+    Process.register(effects, HalC2.Orchestration.Effects)
+  end
+
+  defp answer_effects do
+    receive do
+      {:"$gen_call", from, _call} -> GenServer.reply(from, :ok)
+    end
+
+    answer_effects()
+  end
+
   defp add_node(flow_id, type, config, x) do
     {:ok, node} =
       Flows.add_node(%{
@@ -1358,6 +1388,52 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       assert {:effects_gone, _} =
                catch_exit(TurnWriter.abandon(thread_id, run_id, "cancelled", nil))
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #3026 review): an end whose notice finds the task supervisor down
+    # keeps its armed triggers and submits it again once the clean-up after it is
+    # done; a retried abandon or delete ends nothing, so a notice dropped then is lost.
+    test "abandoning a run while the task supervisor is down still emits its turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned while tasks down", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "abandon-tasks-down-thread"
+      run_id = "run-abandon-tasks-down-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      tasks_back_on_first_effect_call()
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    test "deleting a thread while the task supervisor is down still emits its cancelled turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Deleted while tasks down", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "delete-tasks-down-thread"
+      run_id = "run-delete-tasks-down-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Deleted mid-turn")
+
+      tasks_back_on_first_effect_call()
+
+      assert {:ok, %{"sequence" => _}} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-tasks-down-1",
+                 "threadId" => thread_id
+               })
 
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
