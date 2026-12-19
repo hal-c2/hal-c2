@@ -626,9 +626,10 @@ defmodule HalC2.ScheduledTasks do
   defp webhook_base_url do
     with base when is_binary(base) <- HalC2.Settings.settings()["webhookBaseUrl"],
          base = base |> String.trim() |> String.trim_trailing("/"),
-         %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}
-         when scheme in ["http", "https"] and is_binary(host) and host != "" <- URI.parse(base),
-         false <- String.contains?(base, [" ", "?", "#"]) do
+         {:ok,
+          %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil}}
+         when scheme in ["http", "https"] and is_binary(host) and host != "" and
+                (is_nil(port) or port in 1..65_535) <- URI.new(base) do
       base
     else
       _ -> nil

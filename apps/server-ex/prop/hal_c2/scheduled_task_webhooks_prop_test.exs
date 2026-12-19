@@ -73,7 +73,10 @@ defmodule HalC2.ScheduledTaskWebhooksPropTest do
     " http://10.0.0.5:3780 " => "http://10.0.0.5:3780",
     "hooks.example.com" => nil,
     "https://user:pass@hooks.example.com" => nil,
-    "https://hooks.example.com/?x=1" => nil
+    "https://hooks.example.com/?x=1" => nil,
+    "https://hooks.example.com:65536" => nil,
+    "https://hooks.example.com/a\nb" => nil,
+    "https://@hooks.example.com" => nil
   }
 
   property "a webhook task lets through what it promises, across restarts",

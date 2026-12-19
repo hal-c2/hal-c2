@@ -432,6 +432,13 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const listings = new Map<string, Listing>();
   /** Each machine's webhook address (`webhookBaseUrl`), once read; "" when it has none. */
   const webhookBases = new Map<string, string>();
+  /** The latest read or save of each machine's address; an older answer must not overwrite it. */
+  const webhookSeq = new Map<string, number>();
+  const nextWebhookSeq = (machineId: string) => {
+    const seq = (webhookSeq.get(machineId) ?? 0) + 1;
+    webhookSeq.set(machineId, seq);
+    return seq;
+  };
   let projectScope: string | null = null;
   let editor: Editor | null = null;
   let picker: Picker | null = null;
@@ -529,7 +536,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           (result) => {
             if (!current()) return null;
             open.webhookPath = result.path;
-            open.webhookAdvertised = result.url ?? null;
+            open.webhookAdvertised = result.url || null;
             open.webhookError = "";
             host.refresh();
             return result.path;
@@ -570,7 +577,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
             );
             if (editor === open && open.webhookSeq === seq) {
               open.webhookPath = result.path;
-              open.webhookAdvertised = result.url ?? null;
+              open.webhookAdvertised = result.url || null;
               open.webhookError = "";
             }
             host.refresh();
@@ -618,10 +625,11 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
 
   const readWebhookBase = (machine: Machine) => {
     const asked = generation;
+    const seq = nextWebhookSeq(machine.id);
     return host.track(
       readSettings(client, machine).then(
         (document) => {
-          if (asked !== generation) return;
+          if (asked !== generation || seq !== webhookSeq.get(machine.id)) return;
           const base = document.settings.webhookBaseUrl;
           webhookBases.set(machine.id, typeof base === "string" ? base : "");
           host.refresh();
@@ -640,15 +648,20 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
         placeholder: "https://hooks.example.com",
       },
       (text) => {
+        const asked = generation;
+        const seq = nextWebhookSeq(machine.id);
         void host.track(
           changeSettings(client, machine, (current) => ({ ...current, webhookBaseUrl: text })).then(
             () => {
-              webhookBases.set(machine.id, text);
+              if (asked !== generation) return;
+              if (seq === webhookSeq.get(machine.id)) webhookBases.set(machine.id, text);
               host.status(text ? "Webhook address saved." : "Webhook address cleared.", "success");
               host.refresh();
             },
-            (cause: unknown) =>
-              host.status(`Could not save the webhook address: ${errorText(cause)}`, "error"),
+            (cause: unknown) => {
+              if (asked !== generation) return;
+              host.status(`Could not save the webhook address: ${errorText(cause)}`, "error");
+            },
           ),
         );
       },
@@ -1424,6 +1437,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       unsubscribe?.();
       unsubscribe = null;
       listings.clear();
+      webhookBases.clear();
+      webhookSeq.clear();
       editor = null;
       picker = null;
       linkMissing = false;

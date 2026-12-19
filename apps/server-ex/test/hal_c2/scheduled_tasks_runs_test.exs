@@ -536,7 +536,17 @@ defmodule HalC2.ScheduledTasksRunsTest do
           "https://a:b@h.example",
           "https://h.example/?x=1",
           "https://h.example/#top",
-          "https://"
+          "https://",
+          "https://h.example:abc",
+          "https://h.example:0",
+          "https://h.example:65536",
+          "https://@h.example",
+          "https://h.example/a\nb",
+          "https://h.example/a\tb",
+          "https://h.example\\evil",
+          "http://[invalid",
+          "https://h.example?",
+          "https://h.example#"
         ] do
       assert advertise.(wrong) == nil, "#{inspect(wrong)} is not an address senders can use"
     end
