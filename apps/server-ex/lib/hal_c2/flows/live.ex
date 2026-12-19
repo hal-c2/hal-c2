@@ -856,6 +856,15 @@ defmodule HalC2.Flows.Live do
         waiters: waiters
       }
 
+      # An agent's tool call runs its source only as the call matched it: renamed or
+      # edited while the call waits behind another run, it fails instead
+      # (`Run.execute/5`).
+      entry =
+        case armed do
+          [{"trigger.mcpTool", config}] -> Map.put(entry, :expect, {"trigger.mcpTool", config})
+          _ -> entry
+        end
+
       {run_id, %{state | queue: state.queue ++ [entry]}}
     end
   end
@@ -964,7 +973,8 @@ defmodule HalC2.Flows.Live do
             state.flow_id,
             entry.run_id,
             entry.node_id,
-            entry.payload
+            entry.payload,
+            entry[:expect]
           ])
 
     running = %{run_id: entry.run_id, ref: task.ref, pid: task.pid, waiters: entry.waiters}

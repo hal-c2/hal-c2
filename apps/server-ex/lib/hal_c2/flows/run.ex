@@ -17,7 +17,8 @@ defmodule HalC2.Flows.Run do
   that did not run is skipped, however it is wired. The run fails when any node failed.
 
   A run whose trigger left the flow while it was queued fails saying so, rather than
-  skip every node and report that it completed.
+  skip every node and report that it completed; so does an agent's tool call whose
+  tool was renamed or edited while it was queued.
 
   A node whose type branches (`c:HalC2.Flows.NodeType.branches?/0`) and completed
   without a value on one of its outputs feeds nothing down that output's edges: a
@@ -71,15 +72,26 @@ defmodule HalC2.Flows.Run do
   @doc """
   Runs the flow for its queued run `run_id`, fired by the source `node_id` with
   `payload`. Answers the ended receipt and what its tool answer took, if it has one.
+  With `expect`, `{type, config}`, the source runs only while it is still that (an
+  agent's tool call, held to the tool it matched), and the run fails otherwise.
   """
-  def execute(flow_id, run_id, node_id, payload) do
+  def execute(flow_id, run_id, node_id, payload, expect \\ nil) do
     # The flow's Live waits for this task to be gone before it takes over the flow's runs.
     Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
 
-    if graph.nodes[node_id],
-      do: walk(flow_id, run_id, graph, node_id, payload),
-      else: {orphaned(flow_id, run_id), nil}
+    node = graph.nodes[node_id]
+
+    cond do
+      node == nil ->
+        {orphaned(flow_id, run_id), nil}
+
+      expect != nil and {node["type"], node["config"] || %{}} != expect ->
+        {failed(flow_id, run_id, "The tool it was called as changed before it ran."), nil}
+
+      true ->
+        walk(flow_id, run_id, graph, node_id, payload)
+    end
   end
 
   defp walk(flow_id, run_id, graph, node_id, payload) do
@@ -312,14 +324,12 @@ defmodule HalC2.Flows.Run do
     end)
   end
 
-  defp orphaned(flow_id, run_id) do
+  defp orphaned(flow_id, run_id),
+    do: failed(flow_id, run_id, "Its trigger was removed from the flow before it ran.")
+
+  defp failed(flow_id, run_id, error) do
     update(flow_id, run_id, fn run ->
-      %{
-        run
-        | "status" => "failed",
-          "endedAt" => Entities.now(),
-          "error" => "Its trigger was removed from the flow before it ran."
-      }
+      %{run | "status" => "failed", "endedAt" => Entities.now(), "error" => error}
     end)
   end
 

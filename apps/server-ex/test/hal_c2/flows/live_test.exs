@@ -746,6 +746,52 @@ defmodule HalC2.Flows.LiveTest do
     assert run(flow_id, run_id)["trigger"]["nodeId"] == tool
   end
 
+  # Regression (PR #3026 review): a tool call queued behind another run kept only its
+  # node, so a rename committed while it waited ran the renamed source with its
+  # arguments. The queued run holds the call to the tool it matched and fails instead.
+  test "a tool call queued behind a run, its tool renamed meanwhile, runs nothing" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Queued renamed tool")
+    tool = node(flow_id, "trigger.mcpTool", 0)
+    hold = node(flow_id, "test.hold", 300)
+    config = %{"flowId" => flow_id, "nodeId" => tool}
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "digest"}))
+    wire(flow_id, tool, "arguments", hold, "value")
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+
+    first = Task.async(fn -> Flows.call_tool("digest", %{"n" => 1}) end)
+    assert_receive {:flow_held, first_run, first_pid}, @wait
+
+    1 = :erlang.trace(live, true, [:receive])
+    second = Task.async(fn -> Flows.call_tool("digest", %{"n" => 2}) end)
+
+    try do
+      assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, @wait
+    after
+      :erlang.trace(live, false, [:all])
+    end
+
+    # Handled once the Live answers a call behind it: the second call waits, queued.
+    assert [%{run_id: queued}] = :sys.get_state(live).queue
+    {:ok, _} = Flows.update_node(Map.put(config, "config", %{"name" => "summarize"}))
+
+    send(first_pid, :let_go)
+    assert {:ok, _} = Task.await(first, @wait)
+
+    assert {:error, "flow_failed", "The tool it was called as changed before it ran."} =
+             Task.await(second, @wait)
+
+    refute_received {:flow_held, _, _}
+    assert %{"status" => "failed", "nodes" => nodes} = run(flow_id, queued)
+    assert nodes == %{}
+    assert run(flow_id, first_run)["status"] == "completed"
+
+    # A call that still matches its tool runs as before.
+    third = Task.async(fn -> Flows.call_tool("summarize", %{}) end)
+    send(held_next(), :let_go)
+    assert {:ok, _} = Task.await(third, @wait)
+  end
+
   # Regression: a Live upgraded from before diffed trigger registrations has no
   # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`;
   # one from before activations holds its turn and page triggers without them.
