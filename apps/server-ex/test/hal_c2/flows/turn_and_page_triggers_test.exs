@@ -3515,7 +3515,10 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       refute state_value(watcher, "last")["fromFlow"]
     end
 
-    test "Codex identical MCP calls in a flow parent turn and a subagent each claim their own run" do
+    # Regression (PR #2919 review): identical calls of different runs could be either
+    # run's, so the request counts as the ordinary one's, and the call that started first
+    # is used up.
+    test "Codex identical MCP calls in a flow parent turn and an ordinary subagent count as ordinary" do
       {:ok, space} = Space.create("Codex Parent Subagent Collision Space")
       {:ok, page} = Space.create_page(space["id"], "Collision Doc")
 
@@ -3608,7 +3611,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         })
       end)
 
-      # The first request takes the call that started first, the parent's.
+      # The first request could be either's: it is the ordinary subagent's write, which
+      # every page trigger hears, Flow A's too.
       assert {:ok, _} =
                HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", shared_args, %{
                  thread_id: thread_id,
@@ -3620,13 +3624,12 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                })
 
       wait_runs(observer, 1)
-      assert state_value(observer, "last")["originFlowId"] == flow_a
-      assert state_value(observer, "last")["fromFlow"] == true
-      Process.sleep(80)
-      assert runs(flow_a) == []
-      assert runs(watcher) == []
+      assert state_value(observer, "last")["originFlowId"] == nil
+      assert state_value(observer, "last")["fromFlow"] != true
+      wait_runs(flow_a, 1)
+      wait_runs(watcher, 1)
 
-      # The second identical request is the subagent's.
+      # It used up the parent's call, which started first; the subagent's is left.
       assert {:ok, "run-sub-user"} =
                HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
                  thread_id,
@@ -3738,6 +3741,144 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  "hal_c2_page_block_insert",
                  shared_args
                )
+    end
+
+    # Regression (PR #2919 review): Codex names no call in its MCP requests, so when a
+    # flow subagent's call starts first and the ordinary parent's identical request
+    # reaches the MC first, the request is not taken for the flow's: the person's write
+    # still fires a page trigger that ignores flow writes. Calls of one run stay FIFO.
+    test "Codex identical MCP calls arriving in reverse start order keep the parent's write heard" do
+      {:ok, space} = Space.create("Codex Reverse Order Space")
+      {:ok, page} = Space.create_page(space["id"], "Reverse Order Doc")
+      {:ok, %{"id" => flow_b}} = Flows.create("Flow B")
+
+      {watcher, _tw, _ww} =
+        recording_flow("Watcher", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"]
+        })
+
+      ensure_registry(HalC2.Codex.Registry)
+      thread_id = "codex-reverse-order-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-rev", "title" => "Reverse"}}},
+          {"message", "msg-sub-flow",
+           %{
+             "s" => %{
+               "id" => "msg-sub-flow",
+               "role" => "user",
+               "text" => "flow sub",
+               "flowId" => flow_b
+             }
+           }},
+          {"run", "run-sub-flow",
+           %{
+             "s" => %{
+               "id" => "run-sub-flow",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-sub-flow",
+               "status" => "completed",
+               "ordinal" => 1
+             }
+           }},
+          {"message", "msg-parent-user",
+           %{"s" => %{"id" => "msg-parent-user", "role" => "user", "text" => "user parent"}}},
+          {"run", "run-parent-user",
+           %{
+             "s" => %{
+               "id" => "run-parent-user",
+               "threadId" => thread_id,
+               "userMessageId" => "msg-parent-user",
+               "status" => "running",
+               "ordinal" => 2
+             }
+           }}
+        ])
+
+      {:ok, codex_pid} = HalC2.Codex.ThreadRuntime.start_link(thread_id)
+      on_exit(fn -> stop_runtime(codex_pid) end)
+
+      shared_args = %{
+        "spaceId" => space["id"],
+        "pageId" => page["id"],
+        "kind" => "paragraph",
+        "text" => "Reverse order identical call"
+      }
+
+      # The flow subagent's call started first.
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          turn: %{ids: %{run: "run-parent-user"}},
+          mcp_calls: %{
+            "parent-mcp-1" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 2}
+          },
+          subagents: %{
+            "sub-flow-thread" => %{
+              sub: %{run: "run-sub-flow"},
+              done: false,
+              origin_run_id: "run-sub-flow",
+              mcp_calls: %{
+                "sub-mcp-1" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 1}
+              }
+            }
+          }
+        })
+      end)
+
+      # The parent's request arrives first.
+      assert {:ok, _} =
+               HalC2.Mcp.Tools.Pages.run("hal_c2_page_block_insert", shared_args, %{
+                 thread_id: thread_id,
+                 instance: "codex",
+                 row: %{"activeRunId" => "run-parent-user"},
+                 tool_use_id: nil,
+                 tool_name: "hal_c2_page_block_insert",
+                 tool_arguments: shared_args
+               })
+
+      wait_runs(watcher, 1)
+      assert state_value(watcher, "last")["originFlowId"] == nil
+      assert state_value(watcher, "last")["fromFlow"] != true
+
+      # Identical calls of one run are claimed in start order, one request each.
+      :sys.replace_state(codex_pid, fn st ->
+        Map.merge(st, %{
+          mcp_calls: %{
+            "parent-mcp-2" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 3}
+          },
+          subagents: %{
+            "sub-user-thread" => %{
+              sub: %{run: "run-parent-user"},
+              done: false,
+              origin_run_id: "run-parent-user",
+              mcp_calls: %{
+                "sub-mcp-2" => %{tool: "hal_c2_page_block_insert", arguments: shared_args, seq: 4}
+              }
+            }
+          }
+        })
+      end)
+
+      for _ <- 1..2 do
+        assert {:ok, "run-parent-user"} =
+                 HalC2.Codex.ThreadRuntime.mcp_origin_run_id(
+                   thread_id,
+                   "hal_c2_page_block_insert",
+                   shared_args
+                 )
+      end
+
+      claimed =
+        :sys.get_state(codex_pid)
+        |> then(
+          &[&1.mcp_calls["parent-mcp-2"], &1.subagents["sub-user-thread"].mcp_calls["sub-mcp-2"]]
+        )
+        |> Enum.map(& &1[:claimed])
+
+      assert claimed == [true, true]
     end
 
     test "Claude interrupt while idle clears wake_origins after releasing notices" do

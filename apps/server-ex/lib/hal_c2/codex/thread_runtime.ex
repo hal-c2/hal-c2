@@ -179,7 +179,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   @doc false
   @spec mcp_origin_run_id(String.t(), String.t() | nil, map | nil) ::
-          {:ok, String.t()} | {:candidates, [String.t()]} | :none
+          {:ok, String.t()}
+          | {:candidates, [String.t()]}
+          | {:ambiguous, [String.t()]}
+          | :none
   def mcp_origin_run_id(thread_id, tool_name, arguments) do
     if Process.whereis(HalC2.Codex.Registry) do
       case Registry.lookup(HalC2.Codex.Registry, thread_id) do
@@ -595,7 +598,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_call({:mcp_origin_run_id, tool_name, arguments}, _from, state) do
     case claim_mcp_call(state, tool_name, arguments) do
-      {origin, state} -> {:reply, {:ok, origin}, state}
+      {reply, state} -> {:reply, reply, state}
       nil -> {:reply, mcp_origin_guess(state, tool_name, arguments), state}
     end
   end
@@ -4430,9 +4433,16 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex names no call in its MCP requests, so a request is matched to a tool call
   # Codex said it started with the same tool and arguments, of the parent's turn or a
-  # running subagent: the earliest started that no request has claimed yet. Each call
-  # answers one request, so of a parent and a subagent making the same call, each is
-  # told its own run rather than both being told the pair.
+  # running subagent, that no request has claimed yet. When every such call is of one
+  # run, the request is that run's. When they are of different runs, the request could
+  # be any of theirs, since requests need not arrive in the order the calls started:
+  # it is `{:ambiguous, runs}` (in start order), and the page tools then take it for
+  # a run that is not a flow's, as missing a person's write would lose it silently,
+  # while a flow hearing its own write once is bounded by its trigger rules.
+  #
+  # Either way the earliest started call is marked claimed, so each call answers one
+  # request. That keeps the next request exact when requests do come in start order,
+  # the usual case: the call left is the one it made.
   defp claim_mcp_call(_state, tool_name, _arguments) when not is_binary(tool_name), do: nil
 
   defp claim_mcp_call(state, tool_name, arguments) do
@@ -4455,13 +4465,19 @@ defmodule HalC2.Codex.ThreadRuntime do
     |> Enum.filter(fn {call, _origin, _path} ->
       call[:tool] == tool_name and call[:arguments] == arguments and call[:claimed] != true
     end)
-    |> Enum.min_by(fn {call, _origin, _path} -> call[:seq] || 0 end, fn -> nil end)
+    |> Enum.sort_by(fn {call, _origin, _path} -> call[:seq] || 0 end)
     |> case do
-      nil ->
+      [] ->
         nil
 
-      {call, origin, path} ->
-        {origin, put_in(state, Enum.map(path, &Access.key(&1)), Map.put(call, :claimed, true))}
+      [{call, origin, path} | _] = matching ->
+        reply =
+          case matching |> Enum.map(&elem(&1, 1)) |> Enum.uniq() do
+            [^origin] -> {:ok, origin}
+            origins -> {:ambiguous, origins}
+          end
+
+        {reply, put_in(state, Enum.map(path, &Access.key(&1)), Map.put(call, :claimed, true))}
     end
   end
 

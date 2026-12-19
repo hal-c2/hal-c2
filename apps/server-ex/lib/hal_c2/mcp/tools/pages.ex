@@ -155,7 +155,7 @@ defmodule HalC2.Mcp.Tools.Pages do
   defp claude_subagent_origin_run_id(thread_id, caller) do
     case HalC2.Claude.ThreadRuntime.mcp_origin_run_id(thread_id, caller[:tool_use_id]) do
       {:ok, run_id} when is_binary(run_id) -> run_id
-      {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
+      {:candidates, run_ids} -> pick_run_id(thread_id, run_ids, true)
       :none -> nil
     end
   end
@@ -167,7 +167,8 @@ defmodule HalC2.Mcp.Tools.Pages do
            caller[:tool_arguments]
          ) do
       {:ok, run_id} when is_binary(run_id) -> run_id
-      {:candidates, run_ids} -> pick_candidate_run_id(thread_id, run_ids)
+      {:candidates, run_ids} -> pick_run_id(thread_id, run_ids, true)
+      {:ambiguous, run_ids} -> pick_run_id(thread_id, run_ids, false)
       :none -> nil
     end
   end
@@ -187,15 +188,19 @@ defmodule HalC2.Mcp.Tools.Pages do
 
   defp caller_driver(_caller), do: nil
 
-  defp pick_candidate_run_id(_thread_id, []), do: nil
-  defp pick_candidate_run_id(_thread_id, [single]), do: single
+  # Of the runs a request may be for, the first that is a flow's (`from_flow?` true) or
+  # not (false), else the first. A Codex request matching identical calls of different
+  # runs (`{:ambiguous, runs}`) takes a run that is not a flow's, so page triggers hear
+  # the write; when every run is a flow's, the write is a flow's whichever it is.
+  defp pick_run_id(_thread_id, [], _from_flow?), do: nil
+  defp pick_run_id(_thread_id, [single], _from_flow?), do: single
 
-  defp pick_candidate_run_id(thread_id, run_ids) do
+  defp pick_run_id(thread_id, [first | _] = run_ids, from_flow?) do
     stream = HalC2.Streams.state(thread_id)
 
-    Enum.find(run_ids, List.first(run_ids), fn run_id ->
+    Enum.find(run_ids, first, fn run_id ->
       case StreamState.fetch(stream, "run", run_id) do
-        %{} = run -> match?({_, true}, HalC2.Flows.run_origin(stream, run, thread_id))
+        %{} = run -> match?({_, ^from_flow?}, HalC2.Flows.run_origin(stream, run, thread_id))
         _ -> false
       end
     end)
