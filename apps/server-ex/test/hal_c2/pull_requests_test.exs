@@ -408,6 +408,79 @@ defmodule HalC2.PullRequestsTest do
              PullRequests.detail(%{@ref | "repository" => "someone/else"})
   end
 
+  # The pipeline's jobs are read after the merge request, so a push in between makes
+  # GraphQL's head pipeline the new head's. Those jobs are not the reported head's.
+  test "a GitLab merge request's checks are of the head it was read at", %{dir: dir} do
+    glab = Path.join(dir, "glab")
+    File.ln_s!(@fake_gh, glab)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    on_exit(fn -> Application.delete_env(:hal_c2, :glab_command) end)
+    project!(dir, "p2", "https://gitlab.com/acme/app.git")
+    ref = %{"projectId" => "p2", "repository" => "acme/app", "number" => 3}
+
+    merge_request = %{
+      "cmd" => "glab",
+      "args" => ["api projects/acme%2Fapp/merge_requests/3"],
+      "stdout" => %{
+        "iid" => 3,
+        "state" => "opened",
+        "sha" => "aaa111",
+        "web_url" => "https://gitlab.com/acme/app/-/merge_requests/3",
+        "head_pipeline" => %{
+          "id" => 31,
+          "project_id" => 9,
+          "sha" => "aaa111",
+          "status" => "failed",
+          "web_url" => "https://gitlab.com/acme/app/-/pipelines/31"
+        }
+      }
+    }
+
+    head_pipeline = fn sha ->
+      job = %{"name" => "unit", "status" => "SUCCESS", "webPath" => "/acme/app/-/jobs/1"}
+
+      stage = %{
+        "name" => "test",
+        "status" => "success",
+        "jobs" => %{"nodes" => [job], "pageInfo" => %{"hasNextPage" => false}}
+      }
+
+      pipeline = %{
+        "sha" => sha,
+        "path" => "/acme/app/-/pipelines/32",
+        "stages" => %{"nodes" => [stage], "pageInfo" => %{"hasNextPage" => false}}
+      }
+
+      %{
+        "cmd" => "glab",
+        "args" => ["api graphql", "headPipeline"],
+        "stdout" => %{
+          "data" => %{"project" => %{"mergeRequest" => %{"headPipeline" => pipeline}}}
+        }
+      }
+    end
+
+    bridges = %{"cmd" => "glab", "args" => ["/pipelines/31/bridges"], "stdout" => []}
+
+    rules!(dir, [merge_request, head_pipeline.("bbb222"), bridges])
+
+    pipeline = %{
+      "name" => "Pipeline",
+      "status" => "failure",
+      "description" => nil,
+      "url" => "https://gitlab.com/acme/app/-/pipelines/31"
+    }
+
+    assert {:ok, %{"headSha" => "aaa111", "checks" => [^pipeline]}} = PullRequests.detail(ref)
+    assert {:ok, %{"checks" => [^pipeline]}} = PullRequests.checks(ref)
+
+    # The same head's pipeline is a check per job.
+    rules!(dir, [merge_request, head_pipeline.("aaa111"), bridges])
+
+    assert {:ok, %{"checks" => [%{"name" => "test / unit", "status" => "success"}]}} =
+             PullRequests.detail(ref)
+  end
+
   test "detail and checks read the pull request, its permissions and base comparison", %{dir: dir} do
     rules!(dir, [viewer_rule(), core_rule("WRITE")])
 
