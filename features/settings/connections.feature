@@ -44,6 +44,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27692
 #   https://github.com/pingdotgg/t3code/pull/31723
 #   https://github.com/pingdotgg/t3code/pull/35543
+#   https://github.com/hal-c2/hal-c2/issues/2994 (a thread mid-turn picks up a rotated secret after its turn)
 
 Feature: Connections settings
   The Connections page shows this machine's server, the devices allowed to reach it, and the
@@ -1509,6 +1510,14 @@ Feature: Connections settings
       When the user refreshes the Claude provider in Settings
       Then the MC reads the references again
       And only the instances whose values changed start again
+
+    @mc
+    Scenario: A thread mid-turn picks up a rotated secret at its next turn
+      Given the reference behind "ANTHROPIC_API_KEY" now holds a new value
+      And the Claude thread is in the middle of a turn
+      When the user refreshes the Claude provider in Settings
+      Then the thread's turn goes on in the session it started in
+      And once that turn ends, its session stops so the thread's next turn starts with the new value
 
     @mc
     Scenario: A secret read that fails keeps the value that worked
