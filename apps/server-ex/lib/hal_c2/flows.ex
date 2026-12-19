@@ -973,7 +973,7 @@ defmodule HalC2.Flows do
         stream = Streams.state(thread_id)
         thread = StreamState.get(stream, "thread")[thread_id] || %{}
         run = StreamState.get(stream, "run")[run_id] || %{}
-        {origin_flow_id, from_flow?} = run_flow_origin(stream, run, thread_id)
+        {origin_flow_ids, from_flow?} = run_flow_origin(stream, run, thread_id)
 
         event =
           %{
@@ -986,7 +986,7 @@ defmodule HalC2.Flows do
             "text" => Keyword.get_lazy(opts, :answer, fn -> turn_answer(stream, run_id) end),
             "finishedAt" => opts[:finished_at] || run["completedAt"] || Entities.now()
           }
-          |> put_flow_origin(origin_flow_id, from_flow?)
+          |> put_flow_origin(origin_flow_ids, from_flow?)
 
         dispatch_turn_event(armed, event, thread_id, run_id)
     end
@@ -1101,8 +1101,27 @@ defmodule HalC2.Flows do
   @max_origin_depth 16
   @active_run_statuses ~w(preparing starting running waiting)
 
-  @doc false
+  @doc """
+  Where `run` of `thread_id` came from: `{flow_ids, from_flow?}`, the flows (or
+  scheduled tasks) it carries on the work of, oldest first, and whether a flow started
+  it at all (a flow's turn whose flow is unknown has no ids). A wake answering several
+  flows' notices carries on each of them (`HalC2.Orchestration.Wake`).
+  """
   def run_origin(stream, run, thread_id \\ nil), do: run_flow_origin(stream, run, thread_id)
+
+  @doc """
+  The provenance a message continuing work of `origin` (`run_origin/3`) carries:
+  `flowId` names the first flow, `flowIds` every one when there are several, and
+  `fromFlow` says a flow started it. Flows read it back from the message
+  (`run_origin/3`) rather than walking back through the runs it continues.
+  """
+  def origin_fields({[first | rest] = flow_ids, true}) do
+    fields = %{"flowId" => first, "fromFlow" => true}
+    if rest == [], do: fields, else: Map.put(fields, "flowIds", flow_ids)
+  end
+
+  def origin_fields({[], true}), do: %{"fromFlow" => true}
+  def origin_fields(_origin), do: %{}
 
   defp run_flow_origin(stream, %{} = run, thread_id) do
     tid = thread_id || run["threadId"]
@@ -1110,39 +1129,39 @@ defmodule HalC2.Flows do
     resolve_run_origin(stream, run, tid, visited, @max_origin_depth)
   end
 
-  defp run_flow_origin(_stream, _run, _thread_id), do: {nil, false}
+  defp run_flow_origin(_stream, _run, _thread_id), do: {[], false}
 
   defp resolve_run_origin(_stream, _run, _thread_id, _visited, depth) when depth <= 0,
-    do: {nil, false}
+    do: {[], false}
 
   defp resolve_run_origin(stream, %{} = run, thread_id, visited, depth) do
     case within_thread_run_origin(stream, run, MapSet.new(), @max_origin_depth) do
       {_origin, true} = found -> found
-      {nil, false} -> ancestor_flow_origin(stream, thread_id, visited, depth)
+      {[], false} -> ancestor_flow_origin(stream, thread_id, visited, depth)
     end
   end
 
-  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {nil, false}
+  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {[], false}
 
-  defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {nil, false}
+  defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {[], false}
 
   defp within_thread_run_origin(stream, %{} = run, seen, depth) do
     run_id = run["id"]
 
     if is_binary(run_id) and MapSet.member?(seen, run_id) do
-      {nil, false}
+      {[], false}
     else
       seen = if is_binary(run_id), do: MapSet.put(seen, run_id), else: seen
       message = run_user_message(stream, run)
 
       case direct_run_origin(run, message) do
         {_origin, true} = found -> found
-        {nil, false} -> follow_continued_run(stream, run, message, seen, depth)
+        {[], false} -> follow_continued_run(stream, run, message, seen, depth)
       end
     end
   end
 
-  defp within_thread_run_origin(_stream, _run, _seen, _depth), do: {nil, false}
+  defp within_thread_run_origin(_stream, _run, _seen, _depth), do: {[], false}
 
   defp run_user_message(stream, %{"userMessageId" => id}) when is_binary(id),
     do: StreamState.fetch(stream, "message", id)
@@ -1152,24 +1171,28 @@ defmodule HalC2.Flows do
   defp direct_run_origin(%{"userMessageId" => id}, message) when is_binary(id),
     do: message_flow_origin(message, id)
 
-  defp direct_run_origin(_run, _message), do: {nil, false}
+  defp direct_run_origin(_run, _message), do: {[], false}
 
   # The runs a continuation turn continues. A delegated completion may deliver the
-  # results of tasks that different runs started, so it continues each of them, and
-  # it is a flow's if any of them is (the same tie-break as
-  # `HalC2.Mcp.Tools.Pages`): a flow never hears its own results as an ordinary turn.
+  # results of tasks that different runs started, and a wake may answer notices of
+  # work different runs started, so it continues each of them: it carries on every
+  # flow any of them came from, and is a flow's if any of them is (the same tie-break
+  # as `HalC2.Mcp.Tools.Pages`): a flow never hears its own results as an ordinary turn.
   defp follow_continued_run(stream, run, message, seen, depth) do
     runs = StreamState.get(stream, "run")
 
     stream
     |> continued_run_ids(run, message)
     |> Enum.uniq()
-    |> Enum.find_value({nil, false}, fn parent_run_id ->
-      with %{} = parent_run <- runs[parent_run_id],
-           {_origin, true} = found <-
-             within_thread_run_origin(stream, parent_run, seen, depth - 1),
-           do: found,
-           else: (_ -> nil)
+    |> Enum.reduce({[], false}, fn parent_run_id, {flow_ids, from_flow?} ->
+      case runs[parent_run_id] do
+        %{} = parent_run ->
+          {more, more_from_flow?} = within_thread_run_origin(stream, parent_run, seen, depth - 1)
+          {Enum.uniq(flow_ids ++ more), from_flow? or more_from_flow?}
+
+        _ ->
+          {flow_ids, from_flow?}
+      end
     end)
   end
 
@@ -1183,13 +1206,18 @@ defmodule HalC2.Flows do
           [parent_run_id | task_run_ids(stream, completion["taskIds"])]
 
         _ ->
-          [
-            run["usageLimitContinuationOfRunId"] ||
-              message_map["usageLimitContinuationOfRunId"] ||
-              message_map["resumedRunId"] ||
-              message_map["originRunId"] ||
-              restart_continuation_run_id(run)
-          ]
+          case run["usageLimitContinuationOfRunId"] ||
+                 message_map["usageLimitContinuationOfRunId"] ||
+                 message_map["resumedRunId"] do
+            continued when is_binary(continued) ->
+              [continued]
+
+            _ ->
+              case wake_origin_run_ids(message_map) do
+                [] -> [restart_continuation_run_id(run)]
+                ids -> ids
+              end
+          end
       end
 
     case Enum.filter(continued, &is_binary/1) do
@@ -1197,6 +1225,12 @@ defmodule HalC2.Flows do
       ids -> ids
     end
   end
+
+  # The runs a wake's message answers (`HalC2.Orchestration.Wake`): `originRunIds` when
+  # it answers several, else its one `originRunId`.
+  defp wake_origin_run_ids(%{"originRunIds" => [_ | _] = ids}), do: Enum.filter(ids, &is_binary/1)
+  defp wake_origin_run_ids(%{"originRunId" => id}) when is_binary(id), do: [id]
+  defp wake_origin_run_ids(_message), do: []
 
   defp restart_continuation_run_id(%{"userMessageId" => "message:restart-continuation:" <> id})
        when id != "",
@@ -1235,7 +1269,7 @@ defmodule HalC2.Flows do
   defp subagent_run_id(_subagents, _runs, _task_id), do: nil
 
   defp ancestor_flow_origin(_stream, _thread_id, _visited, depth) when depth <= 1,
-    do: {nil, false}
+    do: {[], false}
 
   defp ancestor_flow_origin(stream, thread_id, visited, depth) when is_binary(thread_id) do
     case StreamState.get(stream, "thread")[thread_id] do
@@ -1243,15 +1277,15 @@ defmodule HalC2.Flows do
         if lineage["relationshipToParent"] in ["subagent", nil] do
           follow_lineage(lineage, thread_id, visited, depth)
         else
-          {nil, false}
+          {[], false}
         end
 
       _ ->
-        {nil, false}
+        {[], false}
     end
   end
 
-  defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {nil, false}
+  defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {[], false}
 
   defp follow_lineage(lineage, child_id, visited, depth) do
     parent_id = lineage["parentThreadId"]
@@ -1265,7 +1299,7 @@ defmodule HalC2.Flows do
         thread_flow_origin(root_id, visited, depth - 1)
 
       true ->
-        {nil, false}
+        {[], false}
     end
   end
 
@@ -1296,7 +1330,7 @@ defmodule HalC2.Flows do
             thread_flow_origin(root_id, visited, depth - 1)
 
           true ->
-            {nil, false}
+            {[], false}
         end
     end
   end
@@ -1322,11 +1356,11 @@ defmodule HalC2.Flows do
 
   defp thread_flow_origin(thread_id, visited \\ MapSet.new(), depth \\ @max_origin_depth)
 
-  defp thread_flow_origin(_thread_id, _visited, depth) when depth <= 0, do: {nil, false}
+  defp thread_flow_origin(_thread_id, _visited, depth) when depth <= 0, do: {[], false}
 
   defp thread_flow_origin(thread_id, visited, depth) when is_binary(thread_id) do
     if MapSet.member?(visited, thread_id) do
-      {nil, false}
+      {[], false}
     else
       stream = safe_stream_state(thread_id)
       visited = MapSet.put(visited, thread_id)
@@ -1338,7 +1372,7 @@ defmodule HalC2.Flows do
     end
   end
 
-  defp thread_flow_origin(_thread_id, _visited, _depth), do: {nil, false}
+  defp thread_flow_origin(_thread_id, _visited, _depth), do: {[], false}
 
   defp latest_run(stream) do
     runs = StreamState.list(stream, "run")
@@ -1371,11 +1405,15 @@ defmodule HalC2.Flows do
   end
 
   defp message_flow_origin(%{} = message, id) do
-    origin = message["flowId"] || message["scheduledTaskId"]
-    {origin, is_binary(origin) or message["fromFlow"] == true or flow_message_id?(id)}
+    flow_ids =
+      [message["flowId"] || message["scheduledTaskId"] | List.wrap(message["flowIds"])]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+
+    {flow_ids, flow_ids != [] or message["fromFlow"] == true or flow_message_id?(id)}
   end
 
-  defp message_flow_origin(_message, id), do: {nil, flow_message_id?(id)}
+  defp message_flow_origin(_message, id), do: {[], flow_message_id?(id)}
 
   defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
   defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
@@ -1405,10 +1443,13 @@ defmodule HalC2.Flows do
     end
   end
 
-  defp put_flow_origin(event, origin, true) do
-    event = Map.put(event, "fromFlow", true)
-    if is_binary(origin), do: Map.put(event, "originFlowId", origin), else: event
-  end
+  # `originFlowId` names the first flow the event came from, `originFlowIds` every one
+  # (a wake may answer several flows' notices); the triggers test membership.
+  defp put_flow_origin(event, [first | _] = flow_ids, true),
+    do:
+      Map.merge(event, %{"fromFlow" => true, "originFlowId" => first, "originFlowIds" => flow_ids})
+
+  defp put_flow_origin(event, [], true), do: Map.put(event, "fromFlow", true)
 
   defp put_flow_origin(event, _origin, _from_flow?), do: event
 
