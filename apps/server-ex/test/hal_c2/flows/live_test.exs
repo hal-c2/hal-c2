@@ -386,11 +386,15 @@ defmodule HalC2.Flows.LiveTest do
     fire = Task.async(fn -> Live.fire(flow_id, turn.("r4")) end)
     assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, @wait
 
-    # Answered in turn: the run's end, the turn's own read, the append's.
+    # Answered in turn: the run's end, the turn's own read, the append's. The Live is
+    # held while the index answers the run's end, so it cannot take the turn and have
+    # its read answered before the index is held again.
+    true = :erlang.suspend_process(live)
     :ok = :sys.resume(index)
 
     assert_receive {:trace, ^index, :send, {_, %{"enabled" => true}}, ^live}, @wait
     :ok = :sys.suspend(index)
+    true = :erlang.resume_process(live)
     answer_read(index, live, flow_id, :suspended)
     answer_read(index, stream, flow_id, :running)
 
