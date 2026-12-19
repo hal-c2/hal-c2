@@ -216,7 +216,7 @@ defmodule HalC2.Test.AcpFixtures do
   @doc "Every entry the fake agent `name` logged, oldest first."
   def log(ctx, name) do
     case File.read(Path.join(dir(ctx), name <> ".log")) do
-      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
       {:error, :enoent} -> []
     end
   end

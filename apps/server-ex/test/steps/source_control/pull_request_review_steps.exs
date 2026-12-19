@@ -1204,14 +1204,15 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       %{
         "cmd" => "glab",
         "args" => ["api projects/", "/merge_requests/#{gl.number}"],
-        "stdout" => %{
-          "iid" => gl.number,
-          "state" => "opened",
-          "web_url" =>
-            "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
-          "diff_refs" => %{"head_sha" => "head-#{gl.head}"},
-          "head_pipeline" => pipeline
-        }
+        "stdout" =>
+          Map.merge(context[:gitlab_mr] || %{}, %{
+            "iid" => gl.number,
+            "state" => "opened",
+            "web_url" =>
+              "https://gitlab.com/#{context.pr_repository}/-/merge_requests/#{gl.number}",
+            "diff_refs" => %{"head_sha" => "head-#{gl.head}"},
+            "head_pipeline" => pipeline
+          })
       },
       %{"cmd" => "glab", "args" => ["api graphql", "headPipeline"], "stdout" => stages},
       %{
@@ -1221,6 +1222,81 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       }
     ])
   end
+
+  # `context.gitlab_mr` is what the fake `glab` answers of the merge request beyond what
+  # `answer_ci/1` puts in.
+  step "a GitLab merge request was not read in the last minute", context do
+    context
+    |> Map.put(:gitlab_mr, %{
+      "title" => "Cart totals",
+      "description" => "Totals the cart.",
+      "author" => %{"username" => "tanuki", "name" => "Tanuki"},
+      "source_branch" => "feature/cart",
+      "target_branch" => "main",
+      "sha" => "head-1",
+      "created_at" => "2026-12-01T00:00:00Z",
+      "updated_at" => "2026-12-02T00:00:00Z",
+      "labels" => [%{"name" => "backend", "color" => "#428BCA"}],
+      "changes_count" => "3"
+    })
+    |> pipeline("failed", [
+      ci_stage("test", [ci_job("unit", "FAILED", 1), ci_job("lint", "SUCCESS", 2)], "failed")
+    ])
+  end
+
+  step "the user opens it and its checks are shown", context do
+    context = open_gitlab(context)
+
+    assert %{
+             "provider" => "gitlab",
+             "title" => "Cart totals",
+             "author" => %{"login" => "tanuki"},
+             "headSha" => "head-1",
+             "changedFiles" => 3,
+             "labels" => [%{"name" => "backend"}],
+             "checks" => [
+               %{"name" => "test / unit", "status" => "failure"},
+               %{"name" => "test / lint", "status" => "success"}
+             ]
+           } = context.detail
+
+    context
+  end
+
+  step "GitLab is asked for the merge request once", context do
+    assert [_] = merge_request_reads(context)
+    context
+  end
+
+  # The user retitles it on GitLab, as no change to it is made through the MC yet, then
+  # refreshes it.
+  step "a change the user makes to it, or a refresh, reads it afresh", context do
+    context =
+      context
+      |> put_in([:gitlab_mr, "title"], "Cart totals, rounded")
+      |> answer_ci()
+      |> open_gitlab()
+
+    assert context.detail["title"] == "Cart totals, rounded"
+    assert [_, _] = merge_request_reads(context)
+
+    {reply, context} =
+      World.call(context, "pullRequests.invalidate", %{"reference" => context.gitlab.ref})
+
+    assert {:ok, _} = reply
+    context = open_gitlab(context)
+    assert [_, _, _] = merge_request_reads(context)
+    context
+  end
+
+  defp open_gitlab(context) do
+    {reply, context} = World.call(context, "pullRequests.detail", context.gitlab.ref)
+    assert {:ok, detail} = reply
+    Map.put(context, :detail, detail)
+  end
+
+  defp merge_request_reads(context),
+    do: World.cli_calls(context, "/merge_requests/#{context.gitlab.number}")
 
   # --- code ----------------------------------------------------------------------------------
 

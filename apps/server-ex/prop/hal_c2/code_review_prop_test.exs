@@ -453,6 +453,18 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # From the main check on 2d99163fa0: the Stop freed a slot, the queued acme/web#1
+  # started and held at its own fetch before Stop returned, and that fetch was taken for
+  # the stopped review's.
+  test "a review queued behind a stopped one may hold its own fetch as the Stop returns" do
+    replay([
+      {:save, [{"activation", "automatic"}]},
+      {:save_mid_read, [{"trustedLogins", :relisted}]},
+      {:hold, [true]},
+      {:stop, ["acme/api#2"]}
+    ])
+  end
+
   # hal-c2/hal-c2#2139: a run killed while the server held its claim was taken for one
   # that began, and its review stayed running with no agent.
   test "a run killed inside the lock of its claim fails its review" do
@@ -2185,7 +2197,9 @@ defmodule HalC2.CodeReviewPropTest do
   # A run held at its fetch is ended by the Stop (#1855): it goes, and its held git
   # with it, rather than fetching on to its deadline. Every run the server still tracks
   # once the plugin settled is one held at its fetch or one behind it on the clone's
-  # fetch lock, which holds no git: only the first takes a marker with it.
+  # fetch lock, which holds no git: only the first takes a marker with it. Only `key`'s
+  # own fetches count: the Stop frees a slot, and a review queued behind it may start
+  # and hold its fetch before Stop returns.
   def stop(key) do
     server = Process.whereis(@server)
 
@@ -2193,7 +2207,7 @@ defmodule HalC2.CodeReviewPropTest do
       with true <- is_pid(server),
            %{reviews: reviews, runs: runs} <- :sys.get_state(server),
            thread when is_binary(thread) <- get_in(reviews, [key, "threadId"]) do
-        held = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+        held = if File.exists?(fx_path("fetch.hold")), do: fetches(key), else: []
         pids = for {pid, %{review: %{"threadId" => ^thread}}} <- runs, do: pid
         {held, Enum.map(pids, &Process.monitor/1), Enum.count(pids, &holds_a_fetch?/1)}
       else
@@ -2210,7 +2224,7 @@ defmodule HalC2.CodeReviewPropTest do
       end
     end
 
-    left = if File.exists?(fx_path("fetch.hold")), do: markers(), else: []
+    left = if File.exists?(fx_path("fetch.hold")), do: fetches(key), else: []
 
     if length(left) > length(fetching) - holders,
       do: problem("the fetch of #{key} outlived its Stop: #{inspect(left)}")
@@ -3277,6 +3291,25 @@ defmodule HalC2.CodeReviewPropTest do
         not File.exists?(Path.join(holds, "go-" <> git)),
         running?(git),
         do: git
+  end
+
+  # The held fetches of `key`'s pull request: those whose git names its repository and
+  # its head.
+  defp fetches(key) do
+    {repo, number} = @prs[key]
+
+    Enum.filter(markers(), fn git ->
+      case File.read("/proc/#{git}/cmdline") do
+        {:ok, cmdline} ->
+          args = String.split(cmdline, <<0>>)
+
+          Enum.any?(args, &String.ends_with?(&1, "/acme/#{repo}.git")) and
+            "+refs/pull/#{number}/head:refs/head" in args
+
+        _ ->
+          false
+      end
+    end)
   end
 
   defp running?(pid) do

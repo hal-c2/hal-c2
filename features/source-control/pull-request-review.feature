@@ -2978,8 +2978,7 @@ Feature: Reviewing a pull request
 
   # Upstream #24392: opening a GitLab merge request read it twice, for its detail and again for
   # its checks, spending the shared GitLab request budget.
-  # Left for the MC: it serves no GitLab merge request detail yet, only its checks.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Opening a GitLab merge request reads it once for its detail and its checks
     Given a GitLab merge request was not read in the last minute
     When the user opens it and its checks are shown

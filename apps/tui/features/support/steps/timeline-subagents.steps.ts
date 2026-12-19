@@ -383,9 +383,18 @@ step("the approval is listed there", async (ctx: TurnWorld) => {
   expect(screen).toContain("npm test");
 });
 
+/** The MC's answer to an approval, which the TUI does not wait for: steps wait for it. */
+let answering: Promise<void> = Promise.resolve();
+const answerWith = (ctx: TurnWorld, answer: (requestId: string) => Promise<void>) => {
+  ctx.respond!.approve = (_thread, requestId) => {
+    answering = answer(String(requestId));
+    return answering;
+  };
+};
+
 step("the user answers it", async (ctx: TurnWorld) => {
   // The MC hands the answer to the subagent and closes the request.
-  ctx.respond!.approve = async (_thread, requestId) => {
+  answerWith(ctx, async (requestId) => {
     await setRequest(ctx, requestId, { status: "resolved", resolvedAt: time(NOW_MS) });
     await setItem(ctx, "approval-1", { status: "completed" });
     await setItem(
@@ -395,8 +404,9 @@ step("the user answers it", async (ctx: TurnWorld) => {
         status: "running",
       },
     );
-  };
+  });
   await pressKey(ctx, "Ctrl+A");
+  await answering;
   await settle();
 });
 
@@ -437,14 +447,15 @@ step("five subagents each wait for approval in the parent thread", async (ctx: T
 
 step("the user declines the fifth", async (ctx: TurnWorld) => {
   // The MC hands the decline to the fifth subagent alone and closes only its request.
-  ctx.respond!.approve = async (_thread, requestId) => {
-    const n = String(requestId).replace("request-", "");
-    await setRequest(ctx, String(requestId), { status: "resolved", resolvedAt: time(NOW_MS) });
+  answerWith(ctx, async (requestId) => {
+    const n = requestId.replace("request-", "");
+    await setRequest(ctx, requestId, { status: "resolved", resolvedAt: time(NOW_MS) });
     await setItem(ctx, `approval-${n}`, { status: "completed" });
     await setItem(ctx, `subagent-${n}`, { status: "running" });
-  };
+  });
   for (let i = 0; i < 4; i += 1) await pressKey(ctx, "Down");
   await pressKey(ctx, "Ctrl+R");
+  await answering;
   await settle();
   expect(recorded(ctx, "approve")).toEqual([["t1", "request-5", "decline"]]);
 });
@@ -452,8 +463,15 @@ step("the user declines the fifth", async (ctx: TurnWorld) => {
 step("only the fifth subagent goes on", async (ctx: TurnWorld) => {
   await settle();
   // What the TUI shows of it: the fifth's request is answered in the timeline and the
-  // other four are not. A subagent row reads "Working" whether it waits or runs (#3010),
-  // so the rows themselves cannot tell which one went on.
+  // other four are not, and the fifth's row reads "Working" where the others still need approval.
+  const rows = linesOf(lastOf(ctx, "work")).filter((line) => line.startsWith("◈ Helper"));
+  expect(rows.map((row) => /(Working|Needs approval)/.exec(row)?.[1])).toEqual([
+    "Needs approval",
+    "Needs approval",
+    "Needs approval",
+    "Needs approval",
+    "Working",
+  ]);
   const answered = linesOf(lastOf(ctx, "work")).filter((line) =>
     line.startsWith("✦ Approval requested ✓"),
   );

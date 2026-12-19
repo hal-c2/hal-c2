@@ -1360,7 +1360,8 @@ defmodule HalC2.TurnLifecycleTest do
         "pi" -> {"log.jsonl", &match?(%{"recv" => %{"type" => "prompt"}}, &1)}
       end
 
-    for line <- File.read!(Path.join(dir, file)) |> String.split("\n", trim: true),
+    # The fake is still running, so a line it is still writing is left out.
+    for line <- File.read!(Path.join(dir, file)) |> HalC2.Test.Jsonl.lines(),
         entry = JSON.decode!(line),
         prompt?.(entry),
         do: line

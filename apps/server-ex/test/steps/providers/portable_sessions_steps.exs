@@ -1296,7 +1296,8 @@ defmodule HalC2.Steps.Providers.PortableSessions do
         %{home: home} -> Path.join([home, "fake-pi", "log.jsonl"])
       end
 
-    for line <- path |> File.read!() |> String.split("\n", trim: true), do: JSON.decode!(line)
+    # The fake Pi outlives the reply and may still be appending.
+    path |> File.read!() |> HalC2.Test.Jsonl.decode()
   end
 
   # The working directories a session records: every Claude entry's, Codex's session
