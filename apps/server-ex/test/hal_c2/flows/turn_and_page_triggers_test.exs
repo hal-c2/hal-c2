@@ -1315,6 +1315,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
           end
         end)
 
+      # Gone with the test if the delete never calls it.
+      on_exit(fn -> Process.exit(effects, :kill) end)
       Process.register(effects, HalC2.Orchestration.Effects)
 
       assert {:effects_gone, _} =
@@ -1325,6 +1327,37 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                    "threadId" => thread_id
                  })
                )
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #2919 review): an abandoned run's end is heard before the pending
+    # start is cancelled, so the effects worker going then cannot lose it; a retried
+    # abandon ends nothing.
+    test "abandoning a run whose pending start cannot be cancelled still emits its turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned despite clean-up", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "abandon-cleanup-fails-thread"
+      run_id = "run-abandon-cleanup-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      effects =
+        spawn(fn ->
+          receive do
+            {:"$gen_call", _, {:cancel_matching, _, _, _}} -> exit(:effects_gone)
+          end
+        end)
+
+      on_exit(fn -> Process.exit(effects, :kill) end)
+      Process.register(effects, HalC2.Orchestration.Effects)
+
+      assert {:effects_gone, _} =
+               catch_exit(TurnWriter.abandon(thread_id, run_id, "cancelled", nil))
 
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id

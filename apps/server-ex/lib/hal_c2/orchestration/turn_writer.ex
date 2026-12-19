@@ -1444,14 +1444,19 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # Flows watching turns hear this one end, whether or not any plugin is observing.
     # Only the turn triggers armed as the end committed (`turn_triggers/0`) hear it.
-    with [_ | _] = armed <- Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
-      run_id = ids.run
-      flow_opts = [armed: armed, finished_at: Keyword.get(opts, :finished_at)]
+    armed = Keyword.get_lazy(opts, :armed, &turn_triggers/0)
+    notify_flows(thread_id, ids.run, status, armed, Keyword.get(opts, :finished_at))
+  end
 
-      HalC2.Streams.Tasks.start(fn ->
-        HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
-      end)
-    end
+  # Flows' turn triggers `armed` as a run's end committed hear it end, off this process.
+  defp notify_flows(_thread_id, _run_id, _status, [], _finished_at), do: :ok
+
+  defp notify_flows(thread_id, run_id, status, armed, finished_at) do
+    flow_opts = [armed: armed, finished_at: finished_at]
+
+    HalC2.Streams.Tasks.start(fn ->
+      HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
+    end)
 
     :ok
   end
@@ -1616,12 +1621,14 @@ defmodule HalC2.Orchestration.TurnWriter do
         :ok
 
       {state, queue?, closed} ->
-        armed = turn_triggers()
+        # Heard first, by the turn triggers armed as the end committed: cancelling the
+        # start below can fail, and a retried abandon ends nothing.
+        notify_flows(thread_id, run_id, status, turn_triggers(), at)
         # A start still in flight for the run (its runtime stopped answering)
         # must not hold the thread's work behind it.
         HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
         observe_closed(state, closed, status)
-        finished(state, status, failure, queue?, armed: armed, finished_at: at)
+        finished(state, status, failure, queue?, armed: [], finished_at: at)
     end
   end
 
