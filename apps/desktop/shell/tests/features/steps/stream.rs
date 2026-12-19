@@ -562,12 +562,29 @@ pub fn look_at_thread(world: &mut World, project: &str) -> Outcome {
     look(world, &format!("{environment}:{THREAD}"), true)
 }
 
+/// Where the fake keeps `stream` of `environment`: a member's flows (the
+/// `flows` index and each `flow:<id>`) apart from this MC's, every other
+/// stream by its name alone, as the scenarios that use them expect.
+pub fn keyed(mc: &FakeMc, environment: &str, stream: &str) -> String {
+    let per_machine = stream == "flows" || stream.starts_with("flow:");
+    if !per_machine || environment.is_empty() || environment == mc.environment_id {
+        stream.to_owned()
+    } else {
+        format!("{environment}\n{stream}")
+    }
+}
+
+/// Where the fake keeps the stream a `stream` shape follows.
+pub fn shape_key(mc: &FakeMc, shape: &Value) -> String {
+    keyed(mc, &text(&shape["environment"]), &text(&shape["stream"]))
+}
+
 /// Answers a `sub` to a thread's stream as the MC does
 /// (lib/hal_c2/streams/server.ex): the events since its offset when it
 /// resumes the MC's log, else a snapshot of what its view holds; then
 /// `live`.
 pub fn answer(mc: &mut FakeMc, id: i64, shape: &Value, sub: &Value) {
-    let thread = text(&shape["stream"]);
+    let thread = shape_key(mc, shape);
     let fake = mc.part::<FakeStreams>();
     let lacked = fake.unfollowed.remove(&thread).unwrap_or(0);
     let sent_before = fake.sent.len();
@@ -655,7 +672,8 @@ pub fn answer(mc: &mut FakeMc, id: i64, shape: &Value, sub: &Value) {
 /// Answers `more`: the runs before the follower's window, as a page that
 /// moves its floor down. Held while the scenario holds `pages`.
 fn send_page(mc: &mut FakeMc, id: i64, items: i64) {
-    let thread = text(&mc.shape_of(id)["stream"]);
+    let shape = mc.shape_of(id);
+    let thread = shape_key(mc, &shape);
     let fake = mc.part::<FakeStreams>();
     let Some(view) = fake.views.get(&id).cloned() else {
         return;

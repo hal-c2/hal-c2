@@ -1,8 +1,12 @@
 //! What the `flows` controller knows, apart from the MC and the engine: the
-//! `flows` index and the open flow's `flow:<id>` stream (each a
-//! [`SpaceStream`]), the node type catalog, the value asked for, the last
-//! refusal and the answers to tokened actions. [`FlowsState::json`] is the
-//! published `flows`.
+//! machines of the cluster, each one's `flows` index and the open flow's
+//! `flow:<id>` stream (each a [`SpaceStream`]), each machine's node type
+//! catalog, the value asked for, the last refusal and the answers to tokened
+//! actions. [`FlowsState::json`] is the published `flows`.
+//!
+//! A flow lives on one machine, whose MC owns its documents: the flows are
+//! every machine's index together, each row naming its machine. A machine
+//! that goes offline keeps its copy, its rows unavailable until it is back.
 //!
 //! The open flow's subscription has a generation: [`FlowsState::open`] and
 //! [`FlowsState::close`] start a new one, and a frame or answer from an
@@ -10,7 +14,7 @@
 //! one switched to.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
@@ -62,17 +66,41 @@ pub fn refusal(message: &str, detail: &Json) -> String {
     }
 }
 
+/// Whether an error frame says the stream's MC is out of reach, as the MC
+/// says when a member goes down: what was had stays, unavailable.
+pub fn unreachable(frame: &Frame) -> bool {
+    frame.get("t").and_then(Value::as_str) == Some("error")
+        && frame
+            .get("reason")
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.starts_with("MC unavailable"))
+}
+
+/// A machine of the cluster: its environment, what the user knows it as,
+/// and whether its MC is online.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    pub id: String,
+    pub label: String,
+    pub online: bool,
+}
+
 pub struct FlowsState {
-    pub index: Rc<RefCell<SpaceStream>>,
+    /// Each machine's `flows` index, by environment.
+    indexes: BTreeMap<String, Rc<RefCell<SpaceStream>>>,
     pub flow: Rc<RefCell<SpaceStream>>,
-    /// The open flow, "" for none.
+    /// This machine first.
+    machines: Vec<Machine>,
+    /// The open flow's machine and id, "" for none.
+    open_environment: String,
     open: String,
     /// Whether the index has listed the open flow: one just created may
     /// open before it does.
     listed: bool,
     runs: bool,
     generation: u64,
-    node_types: Vec<Json>,
+    /// Each machine's node types, by environment.
+    node_types: BTreeMap<String, Vec<Json>>,
     value: Json,
     error: String,
     replies: VecDeque<(String, Json)>,
@@ -81,13 +109,15 @@ pub struct FlowsState {
 impl Default for FlowsState {
     fn default() -> Self {
         FlowsState {
-            index: Rc::new(RefCell::new(SpaceStream::new())),
+            indexes: BTreeMap::new(),
             flow: Rc::new(RefCell::new(SpaceStream::new())),
+            machines: Vec::new(),
+            open_environment: String::new(),
             open: String::new(),
             listed: false,
             runs: false,
             generation: 0,
-            node_types: Vec::new(),
+            node_types: BTreeMap::new(),
             value: Json::Null,
             error: String::new(),
             replies: VecDeque::new(),
@@ -100,6 +130,65 @@ impl FlowsState {
         &self.open
     }
 
+    /// The open flow's machine, "" for none.
+    pub fn open_environment(&self) -> &str {
+        &self.open_environment
+    }
+
+    pub fn machines(&self) -> &[Machine] {
+        &self.machines
+    }
+
+    /// This machine's environment, "" before it is known.
+    pub fn own(&self) -> &str {
+        self.machines.first().map_or("", |m| m.id.as_str())
+    }
+
+    pub fn online(&self, environment: &str) -> bool {
+        self.machines
+            .iter()
+            .any(|m| m.id == environment && m.online)
+    }
+
+    /// The machines, this one first; true when they changed. A machine that
+    /// left the cluster takes its flows with it (one offline keeps them),
+    /// and its open flow closes.
+    pub fn set_machines(&mut self, machines: Vec<Machine>) -> bool {
+        if machines == self.machines {
+            return false;
+        }
+        self.indexes
+            .retain(|id, _| machines.iter().any(|m| &m.id == id));
+        self.node_types
+            .retain(|id, _| machines.iter().any(|m| &m.id == id));
+        let left = !machines.iter().any(|m| m.id == self.open_environment);
+        self.machines = machines;
+        if left {
+            self.close();
+        }
+        true
+    }
+
+    /// `environment`'s index, made on first asking.
+    pub fn index(&mut self, environment: &str) -> Rc<RefCell<SpaceStream>> {
+        self.indexes
+            .entry(environment.to_owned())
+            .or_insert_with(|| Rc::new(RefCell::new(SpaceStream::new())))
+            .clone()
+    }
+
+    /// The machine whose index lists `flow_id` (ids are unique across
+    /// machines), else the open flow's when it is that one.
+    pub fn environment_of(&self, flow_id: &str) -> Option<String> {
+        if !flow_id.is_empty() && flow_id == self.open {
+            return Some(self.open_environment.clone());
+        }
+        self.indexes
+            .iter()
+            .find(|(_, index)| index.borrow().has("flow", flow_id))
+            .map(|(id, _)| id.clone())
+    }
+
     pub fn follows_runs(&self) -> bool {
         self.runs
     }
@@ -108,13 +197,13 @@ impl FlowsState {
         self.generation
     }
 
-    /// Opens `flow_id`; true when its subscription is to be made again
-    /// (another flow, or the run kinds changed).
-    pub fn open(&mut self, flow_id: &str, runs: bool) -> bool {
-        if flow_id.is_empty() {
+    /// Opens `flow_id` on `environment`; true when its subscription is to
+    /// be made again (another flow, or the run kinds changed).
+    pub fn open(&mut self, environment: &str, flow_id: &str, runs: bool) -> bool {
+        if flow_id.is_empty() || environment.is_empty() {
             return false;
         }
-        if self.open == flow_id && self.runs == runs {
+        if self.open == flow_id && self.open_environment == environment && self.runs == runs {
             return false;
         }
         // Another flow, or the same with other kinds: the copy is of the
@@ -123,7 +212,8 @@ impl FlowsState {
         self.flow.borrow_mut().clear();
         self.value = Json::Null;
         self.open = flow_id.to_owned();
-        self.listed = self.index.borrow().has("flow", flow_id);
+        self.open_environment = environment.to_owned();
+        self.listed = self.index(environment).borrow().has("flow", flow_id);
         self.runs = runs;
         self.generation += 1;
         true
@@ -135,6 +225,7 @@ impl FlowsState {
             return false;
         }
         self.open.clear();
+        self.open_environment.clear();
         self.runs = false;
         self.flow.borrow_mut().clear();
         self.value = Json::Null;
@@ -142,13 +233,14 @@ impl FlowsState {
         true
     }
 
-    /// A frame of the `flows` index; true when what is published changed.
-    /// The open flow going from the index (deleted here or elsewhere)
-    /// closes it.
-    pub fn receive_index(&mut self, frame: &Frame) -> bool {
-        let changed = self.index.borrow_mut().receive(frame);
-        if changed && !self.open.is_empty() {
-            let listed = self.index.borrow().has("flow", &self.open);
+    /// A frame of `environment`'s `flows` index; true when what is
+    /// published changed. The open flow going from its index (deleted here
+    /// or elsewhere) closes it.
+    pub fn receive_index(&mut self, environment: &str, frame: &Frame) -> bool {
+        let index = self.index(environment);
+        let changed = index.borrow_mut().receive(frame);
+        if changed && environment == self.open_environment && !self.open.is_empty() {
+            let listed = index.borrow().has("flow", &self.open);
             if listed {
                 self.listed = true;
             } else if self.listed {
@@ -159,8 +251,10 @@ impl FlowsState {
     }
 
     /// A frame of the open flow's stream from subscription `generation`.
+    /// Its machine going out of reach keeps the copy, to be followed again
+    /// when it is back.
     pub fn receive_flow(&mut self, generation: u64, frame: &Frame) -> bool {
-        if generation != self.generation || self.open.is_empty() {
+        if generation != self.generation || self.open.is_empty() || unreachable(frame) {
             return false;
         }
         let t = frame.get("t").and_then(Value::as_str).unwrap_or("");
@@ -170,12 +264,37 @@ impl FlowsState {
         self.flow.borrow_mut().receive(frame)
     }
 
-    pub fn set_node_types(&mut self, node_types: Vec<Json>) {
-        self.node_types = node_types;
+    pub fn set_node_types(&mut self, environment: &str, node_types: Vec<Json>) {
+        self.node_types.insert(environment.to_owned(), node_types);
     }
 
-    pub fn has_node_types(&self) -> bool {
-        !self.node_types.is_empty()
+    pub fn has_node_types(&self, environment: &str) -> bool {
+        self.node_types
+            .get(environment)
+            .is_some_and(|t| !t.is_empty())
+    }
+
+    /// The machine whose node types the editor offers: the open flow's,
+    /// else this one's.
+    pub fn types_environment(&self) -> &str {
+        if self.open.is_empty() {
+            self.own()
+        } else {
+            &self.open_environment
+        }
+    }
+
+    /// `entity` with its machine named: `environmentId`,
+    /// `environmentLabel`, and `available` while its MC is online.
+    fn on_machine(&self, environment: &str, mut entity: Entity) -> Entity {
+        let machine = self.machines.iter().find(|m| m.id == environment);
+        entity.insert("environmentId".into(), json!(environment));
+        entity.insert(
+            "environmentLabel".into(),
+            json!(machine.map_or(environment, |m| m.label.as_str())),
+        );
+        entity.insert("available".into(), json!(machine.is_some_and(|m| m.online)));
+        entity
     }
 
     /// An action's answer: a success clears the last refusal, a refusal
@@ -241,12 +360,17 @@ impl FlowsState {
         !std::mem::replace(&mut self.value, Json::Null).is_null()
     }
 
-    /// The flows, by name then id.
+    /// Every machine's flows, each naming its machine, by name then id.
     pub fn flows(&self) -> Vec<Entity> {
-        sorted(
-            self.index.borrow().of("flow").values().cloned().collect(),
-            "name",
-        )
+        let mut flows = Vec::new();
+        for machine in &self.machines {
+            if let Some(index) = self.indexes.get(&machine.id) {
+                for flow in index.borrow().of("flow").values() {
+                    flows.push(self.on_machine(&machine.id, flow.clone()));
+                }
+            }
+        }
+        sorted(flows, "name")
     }
 
     /// The open flow's runs, newest first.
@@ -278,16 +402,20 @@ impl FlowsState {
     pub fn json(&self) -> Json {
         let flows: Vec<Json> = self.flows().into_iter().map(Value::Object).collect();
         let open = !self.open.is_empty();
-        let flow = if open {
-            let index = self.index.borrow();
-            index
-                .of("flow")
-                .get(&self.open)
-                .cloned()
-                .map_or(Json::Null, Value::Object)
-        } else {
-            Json::Null
-        };
+        let flow = self
+            .indexes
+            .get(&self.open_environment)
+            .filter(|_| open)
+            .and_then(|index| index.borrow().of("flow").get(&self.open).cloned())
+            .map_or(Json::Null, |f| {
+                Value::Object(self.on_machine(&self.open_environment, f))
+            });
+        let machines: Vec<Json> = self
+            .machines
+            .iter()
+            .enumerate()
+            .map(|(i, m)| json!({"id": m.id, "label": m.label, "online": m.online, "own": i == 0}))
+            .collect();
         let runs: Vec<Json> = if open {
             self.runs().into_iter().map(Value::Object).collect()
         } else {
@@ -297,6 +425,8 @@ impl FlowsState {
         json!({
             "flows": flows,
             "openFlowId": self.open,
+            "openEnvironmentId": self.open_environment,
+            "machines": machines,
             "flow": flow,
             "loading": open && !self.flow.borrow().has_copy(),
             "nodes": if open { self.shown("flowNode") } else { Vec::new() },
@@ -304,7 +434,7 @@ impl FlowsState {
             "grants": if open { self.shown("flowGrant") } else { Vec::new() },
             "run": runs.first().cloned().unwrap_or(Json::Null),
             "runs": runs,
-            "nodeTypes": self.node_types,
+            "nodeTypes": self.node_types.get(self.types_environment()).cloned().unwrap_or_default(),
             "value": self.value,
             "error": self.error,
             "followsRuns": open && self.runs,
