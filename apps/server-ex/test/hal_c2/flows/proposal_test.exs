@@ -160,9 +160,11 @@ defmodule HalC2.Flows.ProposalTest do
     flow = branching()
     run_id = waiting(flow)
     [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
-    assert Map.has_key?(:sys.get_state(live).parked, run_id)
     [{pid, _}] = Registry.lookup(Flows.Registry, {:run, flow.flow, run_id})
+    # The run shows "waiting" before it tells its Live (`Live.waits/2`); once it has
+    # parked, that message is in the Live's mailbox ahead of this call.
     settled(pid)
+    assert Map.has_key?(:sys.get_state(live).parked, run_id)
 
     for module <- [Run, Flows.Nodes.Proposal] do
       {^module, binary, file} = :code.get_object_code(module)

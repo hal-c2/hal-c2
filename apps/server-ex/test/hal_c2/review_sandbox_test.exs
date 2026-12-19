@@ -23,6 +23,11 @@ defmodule HalC2.ReviewSandboxTest do
 
     on_exit(fn -> File.rm_rf(tmp) end)
 
+    # A Linux machine with bubblewrap and socat, whatever this one has: these tests never
+    # run them, and the namespace probe runs `true`.
+    HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+    HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+
     {:ok, tmp: tmp, checkout: checkout, clone: clone}
   end
 
@@ -283,12 +288,6 @@ defmodule HalC2.ReviewSandboxTest do
         base: "http://127.0.0.1:8317",
         key: "cliproxyapi-key"
       })
-
-      # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
-      # runs them, and the namespace probe runs `true`.
-      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
-      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
-      :ok
     end
 
     defp open_review(thread_id, checkout, clone, tokens) do
