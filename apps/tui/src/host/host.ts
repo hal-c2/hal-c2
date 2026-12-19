@@ -361,6 +361,7 @@ export function createHost(options: HostOptions): Host {
     plugins: { items: [], disabled: [], sources: {} } satisfies TuiPluginsState,
     pluginTabs: NO_PLUGIN_TABS,
     pluginExtras: NO_PLUGIN_EXTRAS,
+    plannerHeader: null,
     problems: { items: [] },
     connection: connectionState("connecting"),
     graphics: {
@@ -1631,6 +1632,8 @@ export function createHost(options: HostOptions): Host {
         return true;
       }
       // Ctrl+PageDown / Ctrl+PageUp; with no plugin pages they are left to the view.
+      case "planner.applyRun":
+        return pluginParts.applyRun();
       case "pluginTabs.leave":
         pluginParts.select("");
         return true;
