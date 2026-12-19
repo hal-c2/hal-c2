@@ -1,8 +1,9 @@
 defmodule HalC2.Steps.Orchestration.RunsRetries do
   @moduledoc """
   Steps for the provider-retry deadline scenarios of `features/mc/orchestration/runs.feature`
-  (`HalC2.Orchestration.TurnWriter.retrying/2`). Time is the runtime's retry window timer:
-  a step reads how long it has left and fires it, so no scenario waits for minutes.
+  and `features/providers/codex.feature` (`HalC2.Orchestration.TurnWriter.retrying/2`). Time
+  is the runtime's retry window timer: a step reads how long it has left and fires it, so no
+  scenario waits for minutes.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -17,6 +18,60 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
   # "t1" works on a task the agent in "parent" delegated without waiting.
   step "the provider announced a retry in {int} seconds for the running turn of {string}",
        %{args: [seconds, thread]} = context do
+    context
+    |> delegated_turn(thread)
+    |> retry_notice("Reconnecting... 1/5 (retrying in #{seconds}s)")
+    |> await_retry_running()
+  end
+
+  # --- Codex: a retry on 429 that goes silent (upstream #33130) -------------------------
+
+  # As Codex reports a reconnect after a 429: its status in the error info, the status
+  # line in the details.
+  step "Codex said it is reconnecting after {string}", %{args: [status]} = context do
+    {code, _} = Integer.parse(status)
+
+    context
+    |> delegated_turn("t1")
+    |> retry_notice("Reconnecting... 1/5", %{
+      "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => code}},
+      "additionalDetails" => "exceeded retry limit, last status: #{status}"
+    })
+    |> await_retry_running()
+  end
+
+  # The deadline is ten minutes from the notice, not sooner: it fires once they pass.
+  step "nothing more comes from Codex for ten minutes", context do
+    left = elapse(context, 10 * 60_000)
+    assert left > 9 * 60_000, "the retry deadline is only #{left} ms away"
+    context
+  end
+
+  step "the turn fails as out of usage", context do
+    state = World.await_runs(context, context.thread, ["failed"])
+
+    assert [
+             %{
+               "status" => "failed",
+               "title" => "Usage limit reached",
+               "failure" => %{"class" => "usage_limit", "retryable" => false} = failure
+             }
+           ] = retry_items(state)
+
+    assert failure["message"] =~ "429 Too Many Requests"
+    assert StreamState.get(state, "run")[context.running]["failure"] =~ "429 Too Many Requests"
+    context
+  end
+
+  step "a task waiting on the thread is told it failed", context do
+    assert_parent_heard_failed(context)
+  end
+
+  # --- Codex: a retry that never ends (helpers) -----------------------------------------
+
+  # `thread` works on a task the agent in "parent" delegated without waiting, its turn
+  # running on Codex.
+  defp delegated_turn(context, thread) do
     context = World.running_turn(context, "parent")
 
     assert {:ok, %{"taskId" => task_id}} =
@@ -40,11 +95,7 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
       |> Map.merge(%{thread: thread, task_id: task_id})
 
     run = World.await_running(context, thread)
-    context = Map.put(context, :running, run["id"])
-
-    context
-    |> retry_notice("Reconnecting... 1/5 (retrying in #{seconds}s)")
-    |> await_retry_running()
+    Map.put(context, :running, run["id"])
   end
 
   step "a running turn enters a provider retry loop that never recovers", context do
@@ -73,17 +124,22 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
   step "the provider sends nothing more for {int} minutes and {int} seconds",
        %{args: [minutes, seconds]} = context do
     elapse(context, (minutes * 60 + seconds) * 1_000)
+    context
   end
 
   step "the turn stays stuck in provider retries for {int} minutes",
        %{args: [minutes]} = context do
     elapse(context, minutes * 60_000)
+    context
   end
 
   step "a parent waiting on {string} as a delegated task hears that it failed",
        %{args: [_thread]} = context do
     assert_retry_failed(context)
+    assert_parent_heard_failed(context)
+  end
 
+  defp assert_parent_heard_failed(context) do
     state =
       World.await_state(context, "parent", fn state ->
         StreamState.get(state, "subagent")[context.task_id]["status"] == "failed" and
@@ -184,13 +240,14 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
 
   # --- helpers -------------------------------------------------------------------------
 
-  defp retry_notice(context, message) do
+  @dropped %{
+    "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 503}},
+    "additionalDetails" => "stream disconnected before completion"
+  }
+
+  defp retry_notice(context, message, error \\ @dropped) do
     World.codex_notify(context, context.thread, "error", %{
-      "error" => %{
-        "message" => message,
-        "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 503}},
-        "additionalDetails" => "stream disconnected before completion"
-      },
+      "error" => Map.put(error, "message", message),
       "willRetry" => true,
       "turnId" => elem(World.codex_runtime(context, context.thread), 1).turn.native_turn_id
     })
@@ -211,14 +268,14 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
     do: elem(World.codex_runtime(context, context.thread), 1).turn[:retry_window]
 
   # The window's deadline falls within `ms` of the time that passes: it is fired now
-  # in place of its timer.
+  # in place of its timer. How long it had left.
   defp elapse(context, ms) do
     {pid, _} = World.codex_runtime(context, context.thread)
     %{token: token, timer: timer} = window(context)
     left = Process.cancel_timer(timer)
     assert is_integer(left) and left <= ms, "the retry deadline is #{inspect(left)} ms away"
     send(pid, {:retry_deadline, token})
-    context
+    left
   end
 
   # The run failed with the retry's own failure, which a retry of the turn would not mend.
