@@ -1,18 +1,26 @@
-//! `flows`: the Flows page and its node editor. Follows the `flows` index
-//! while the route is `flows` or a flow is open, and the open flow's
-//! `flow:<id>` stream (its nodes and edges, and its runs for the run
-//! overlay), and sends the editor's intents as `flow.*` calls. Nothing is
-//! applied ahead of the MC: the stream's patches move the view.
+//! `flows`: the Flows page and its node editor. Follows every online
+//! machine's `flows` index while the route is `flows` or a flow is open, and
+//! the open flow's `flow:<id>` stream on its machine (its nodes and edges,
+//! and its runs for the run overlay), and sends the editor's intents as
+//! `flow.*` calls to the machine that owns the flow. Nothing is applied
+//! ahead of the MC: the stream's patches move the view. A machine that goes
+//! offline keeps its flows listed, unavailable, and is followed again when
+//! it is back: the MC drops a stream of a member it lost and never sends it
+//! again.
 //!
 //! Publishes `flows` ([`state::FlowsState::json`]): {flows, openFlowId,
-//! flow, loading, nodes, edges, grants, run, runs, nodeTypes, value, error,
-//! followsRuns, replies}. The node type catalog is asked for once per
-//! connection.
+//! openEnvironmentId, machines, flow, loading, nodes, edges, grants, run,
+//! runs, nodeTypes, value, error, followsRuns, replies}. Each flow and
+//! `flow` carry `environmentId`, `environmentLabel` and `available`. Each
+//! machine's node type catalog is asked for once per connection.
 //!
 //! Actions are the RPC names, the open flow's id filled in when the payload
-//! names none: `flow.open {flowId, runs = true}`, `flow.close`, `flow.create
-//! {name}` (opens it), `flow.rename`, `flow.delete` (closes it),
-//! `flow.setEnabled`, `flow.setKeepTriggerValues`, `flow.node.add|update|move|remove`,
+//! names none, sent to the payload's `environmentId`, else the machine
+//! listing the flow: `flow.open {flowId, runs = true}`, `flow.close`,
+//! `flow.create {name, environmentId = this machine}` (opens it),
+//! `flow.rename`, `flow.delete` (closes it),
+//! `flow.setEnabled`, `flow.setKeepTriggerValues`,
+//! `flow.node.add|update|move|remove`,
 //! `flow.edge.connect|disconnect`, `flow.runNow`, `flow.run.cancel`,
 //! `flow.run.decide {runId, nodeId, decision}`,
 //! `flow.node.reset`, `flow.reset`, `flow.duplicate {name}` (opens the
@@ -24,6 +32,7 @@
 
 pub mod state;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ljos::prelude::Engine;
@@ -36,8 +45,11 @@ use crate::controllers::navigation::{Navigation, Route, at_kind};
 use crate::controllers::toasts::{self, Toasts};
 use crate::json::Json;
 use crate::mc::{Frame, Mc, McError, SubId};
+use crate::store;
 
-use state::{FlowsState, INDEX_STREAM, flow_kinds, flow_stream, refusal, shape};
+use state::{
+    FlowsState, INDEX_STREAM, Machine, flow_kinds, flow_stream, refusal, shape, unreachable,
+};
 
 pub const OPEN: &str = "flows.open";
 const NO_FLOW: &str = "Open a flow first.";
@@ -87,11 +99,13 @@ pub struct Flows {
     /// The route is `flows`.
     shown: bool,
     state: FlowsState,
-    index_subscription: Option<SubId>,
+    /// Each online machine's index subscription, by environment.
+    index_subscriptions: BTreeMap<String, SubId>,
     flow_subscription: Option<SubId>,
     /// The generation `flow_subscription` was made for.
     followed: u64,
-    types_asked: bool,
+    /// The machines whose node types were asked for on this connection.
+    types_asked: BTreeSet<String>,
 }
 
 impl Controller for Flows {
@@ -103,10 +117,10 @@ impl Controller for Flows {
             active: false,
             shown: false,
             state: FlowsState::default(),
-            index_subscription: None,
+            index_subscriptions: BTreeMap::new(),
             flow_subscription: None,
             followed: 0,
-            types_asked: false,
+            types_asked: BTreeSet::new(),
         }
     }
 
@@ -136,14 +150,24 @@ impl Controller for Flows {
         let me = self.me.clone();
         self.mc.on_ready_changed(Box::new(move |engine, ready| {
             me.run(engine, move |c, engine| {
-                c.types_asked = false;
+                c.types_asked.clear();
                 if ready {
+                    c.machines_changed(engine);
                     c.follow(engine);
                 }
             });
         }));
+        let me = self.me.clone();
+        store::on_changed(engine, move |engine| {
+            me.run_after(engine, |c, engine| {
+                if c.machines_changed(engine) {
+                    c.follow(engine);
+                }
+            });
+        });
         let route = self.bridge.published(engine, "route");
         self.shown = route.is_some_and(|r| at_kind(&r, "flows"));
+        self.machines_changed(engine);
         self.follow(engine);
         self.publish(engine);
     }
@@ -161,12 +185,15 @@ impl Controller for Flows {
                 });
                 let flow_id = str_of(payload, "flowId").to_owned();
                 if !flow_id.is_empty() {
-                    self.open(engine, &flow_id, true);
+                    let environment = self.environment_for(payload, &flow_id);
+                    self.open(engine, &environment, &flow_id, true);
                 }
             }
             "flow.open" => {
                 let runs = payload.get("runs").and_then(Json::as_bool).unwrap_or(true);
-                self.open(engine, str_of(payload, "flowId"), runs);
+                let flow_id = str_of(payload, "flowId");
+                let environment = self.environment_for(payload, flow_id);
+                self.open(engine, &environment, flow_id, runs);
             }
             "flow.close" => {
                 if self.state.close() {
@@ -187,30 +214,101 @@ impl Controller for Flows {
 }
 
 impl Flows {
-    fn open(&mut self, engine: &Engine, flow_id: &str, runs: bool) {
-        if self.state.open(flow_id, runs) {
+    fn open(&mut self, engine: &Engine, environment: &str, flow_id: &str, runs: bool) {
+        if self.state.open(environment, flow_id, runs) {
             self.follow(engine);
         }
     }
 
-    /// Makes the subscriptions match what is wanted: the index while the
-    /// page shows or a flow is open, the open flow's stream while one is.
+    /// The machine a payload is for: its `environmentId`, else the one
+    /// listing `flow_id`, else this one.
+    fn environment_for(&self, payload: &Json, flow_id: &str) -> String {
+        match str_of(payload, "environmentId") {
+            "" => self
+                .state
+                .environment_of(flow_id)
+                .unwrap_or_else(|| self.mc.environment()),
+            named => named.to_owned(),
+        }
+    }
+
+    /// Reads the machines from the store, this one first (as "This
+    /// machine") and online while the connection is; true when they
+    /// changed.
+    fn machines_changed(&mut self, engine: &Engine) -> bool {
+        let own = self.mc.environment();
+        let ready = self.mc.is_ready();
+        let machines = store::with(engine, |s| {
+            let label = |id: &str| {
+                s.environment(id)
+                    .get("label")
+                    .and_then(Json::as_str)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+            };
+            let mut machines = Vec::new();
+            if !own.is_empty() {
+                machines.push(Machine {
+                    id: own.clone(),
+                    label: "This machine".into(),
+                    online: ready,
+                });
+            }
+            for id in s.environments() {
+                if id == own || machines.iter().any(|m: &Machine| m.id == id) {
+                    continue;
+                }
+                machines.push(Machine {
+                    label: label(&id).unwrap_or_else(|| id.clone()),
+                    online: ready && s.environment_online(&id),
+                    id,
+                });
+            }
+            machines
+        });
+        self.state.set_machines(machines)
+    }
+
+    /// Makes the subscriptions match what is wanted: each online machine's
+    /// index while the page shows or a flow is open, the open flow's stream
+    /// while one is open and its machine online. One whose machine went
+    /// offline is left (the MC dropped it) and made again when it is back,
+    /// resuming the copy kept.
     fn follow(&mut self, engine: &Engine) {
         let open = self.state.open_id().to_owned();
         let index_wanted = self.mc.is_ready() && (self.shown || !open.is_empty());
-        if !index_wanted {
-            if let Some(id) = self.index_subscription.take() {
+        let online: Vec<String> = self
+            .state
+            .machines()
+            .iter()
+            .filter(|m| index_wanted && m.online)
+            .map(|m| m.id.clone())
+            .collect();
+        let left: Vec<String> = self
+            .index_subscriptions
+            .keys()
+            .filter(|id| !online.contains(id))
+            .cloned()
+            .collect();
+        for environment in left {
+            if let Some(id) = self.index_subscriptions.remove(&environment) {
                 self.mc.unsubscribe(id);
             }
-        } else if self.index_subscription.is_none() {
+        }
+        for environment in online {
+            if self.index_subscriptions.contains_key(&environment) {
+                continue;
+            }
             let me = self.me.clone();
-            let stream = self.state.index.clone();
-            self.index_subscription = Some(self.mc.subscribe(
-                shape(&self.mc.environment(), INDEX_STREAM, &[]),
+            let stream = self.state.index(&environment);
+            let from = environment.clone();
+            let id = self.mc.subscribe(
+                shape(&environment, INDEX_STREAM, &[]),
                 Box::new(move |engine: &Engine, frame: &Frame| {
                     let frame = frame.clone();
+                    let from = from.clone();
                     me.run_after(engine, move |c, engine| {
-                        if c.state.receive_index(&frame) {
+                        if c.state.receive_index(&from, &frame) {
                             c.follow(engine);
                         }
                     });
@@ -221,10 +319,13 @@ impl Flows {
                         .map(|mut s| s.subscribing().as_object().cloned().unwrap_or_default())
                         .unwrap_or_default()
                 })),
-            ));
+            );
+            self.index_subscriptions.insert(environment, id);
         }
         let generation = self.state.generation();
-        let flow_wanted = self.mc.is_ready() && !open.is_empty();
+        let flow_environment = self.state.open_environment().to_owned();
+        let flow_wanted =
+            self.mc.is_ready() && !open.is_empty() && self.state.online(&flow_environment);
         if (!flow_wanted || self.followed != generation)
             && let Some(id) = self.flow_subscription.take()
         {
@@ -236,12 +337,14 @@ impl Flows {
             let stream = self.state.flow.clone();
             let kinds = flow_kinds(self.state.follows_runs());
             self.flow_subscription = Some(self.mc.subscribe(
-                shape(&self.mc.environment(), &flow_stream(&open), &kinds),
+                shape(&flow_environment, &flow_stream(&open), &kinds),
                 Box::new(move |engine: &Engine, frame: &Frame| {
                     let frame = frame.clone();
                     me.run_after(engine, move |c, engine| {
                         // The MC never had the flow: it closes, and says why.
+                        // Its machine out of reach is not that.
                         let never_had = (frame.get("t").and_then(Json::as_str) == Some("error")
+                            && !unreachable(&frame)
                             && generation == c.state.generation()
                             && !c.state.open_id().is_empty())
                         .then(
@@ -268,18 +371,21 @@ impl Flows {
                 })),
             ));
         }
-        if index_wanted && !self.types_asked {
-            self.ask_types(engine);
+        let types = self.state.types_environment().to_owned();
+        if index_wanted && self.state.online(&types) && !self.types_asked.contains(&types) {
+            self.ask_types(&types);
         }
         self.publish(engine);
     }
 
-    fn ask_types(&mut self, _engine: &Engine) {
-        self.types_asked = true;
+    /// Asks `environment` for its node types: each machine has the plugins
+    /// it runs.
+    fn ask_types(&mut self, environment: &str) {
+        self.types_asked.insert(environment.to_owned());
         let me = self.me.clone();
-        let environment = self.mc.environment();
+        let from = environment.to_owned();
         self.mc.call(
-            &environment,
+            environment,
             "flow.nodeTypes",
             json!({}),
             Box::new(move |engine: &Engine, result: Result<Json, McError>| {
@@ -290,22 +396,30 @@ impl Flows {
                             .and_then(Json::as_array)
                             .cloned()
                             .unwrap_or_default();
-                        c.state.set_node_types(types);
+                        c.state.set_node_types(&from, types);
                         c.publish(engine);
                     }
                     // Asked again with the next connection or page shown.
-                    Err(_) => c.types_asked = c.state.has_node_types(),
+                    Err(_) => {
+                        if !c.state.has_node_types(&from) {
+                            c.types_asked.remove(&from);
+                        }
+                    }
                 });
             }),
         );
     }
 
-    /// Sends `method` with the open flow's id when the payload names none.
+    /// Sends `method` with the open flow's id when the payload names none,
+    /// to the machine that owns the flow (a new one's: the payload's, else
+    /// this one).
     fn send(&mut self, engine: &Engine, method: &str, payload: &Json) {
         let mut payload = payload.clone();
         let token = str_of(&payload, "token").to_owned();
+        let named_environment = str_of(&payload, "environmentId").to_owned();
         if let Some(map) = payload.as_object_mut() {
             map.remove("token");
+            map.remove("environmentId");
             let named = map
                 .get("flowId")
                 .and_then(Value::as_str)
@@ -317,19 +431,24 @@ impl Flows {
         let flow_id = str_of(&payload, "flowId").to_owned();
         if flow_id.is_empty() && method != "flow.create" {
             // Answered like the MC's refusals, so whoever waits on the token hears.
-            self.answered(engine, method, "", &token, Err(McError::new(NO_FLOW)));
+            self.answered(engine, method, "", "", &token, Err(McError::new(NO_FLOW)));
             return;
         }
+        let environment = match (named_environment.as_str(), method) {
+            ("", "flow.create") => self.mc.environment(),
+            ("", _) => self.environment_for(&Json::Null, &flow_id),
+            (named, _) => named.to_owned(),
+        };
         let method_owned = method.to_owned();
         let me = self.me.clone();
-        let environment = self.mc.environment();
+        let to = environment.clone();
         self.mc.call(
             &environment,
             method,
             payload,
             Box::new(move |engine: &Engine, result: Result<Json, McError>| {
                 me.run(engine, move |c, engine| {
-                    c.answered(engine, &method_owned, &flow_id, &token, result);
+                    c.answered(engine, &method_owned, &to, &flow_id, &token, result);
                 });
             }),
         );
@@ -339,6 +458,7 @@ impl Flows {
         &mut self,
         engine: &Engine,
         method: &str,
+        environment: &str,
         flow_id: &str,
         token: &str,
         result: Result<Json, McError>,
@@ -349,9 +469,13 @@ impl Flows {
                 match method {
                     "flow.create" | "flow.duplicate" => {
                         let created = str_of(&answer, "flowId").to_owned();
-                        self.open(engine, &created, true);
+                        self.open(engine, environment, &created, true);
                     }
-                    "flow.delete" if flow_id == self.state.open_id() && self.state.close() => {
+                    "flow.delete"
+                        if flow_id == self.state.open_id()
+                            && environment == self.state.open_environment()
+                            && self.state.close() =>
+                    {
                         self.follow(engine);
                     }
                     _ => {}
@@ -383,7 +507,7 @@ impl Flows {
         self.publish(engine);
         let generation = self.state.generation();
         let me = self.me.clone();
-        let environment = self.mc.environment();
+        let environment = self.environment_for(payload, &flow_id);
         self.mc.call(
             &environment,
             "flow.run.value",
