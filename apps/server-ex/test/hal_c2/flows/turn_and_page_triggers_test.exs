@@ -2303,6 +2303,34 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       end
     end
 
+    # Regression (PR #2919 review): a launch's lineage names the parent whose flow origin
+    # its turns inherit (`HalC2.Flows.thread_flow_origin/2`), so only the MC sets it.
+    test "orchestration.launchThread ignores a client's lineage" do
+      thread_id = "forged-lineage-launch"
+
+      assert {:ok, _} =
+               Orchestration.handle("orchestration.launchThread", %{
+                 "commandId" => "cmd-#{thread_id}",
+                 "threadId" => thread_id,
+                 "projectId" => "proj-spoof",
+                 "title" => "Forged lineage",
+                 "lineage" => %{
+                   "parentThreadId" => "flow-thread",
+                   "relationshipToParent" => "subagent",
+                   "rootThreadId" => "flow-thread"
+                 },
+                 "modelSelection" => %{"provider" => "codex", "model" => "gpt-5"}
+               })
+
+      thread = StreamState.fetch(Streams.state(thread_id), "thread", thread_id)
+
+      assert thread["lineage"] == %{
+               "parentThreadId" => nil,
+               "relationshipToParent" => nil,
+               "rootThreadId" => thread_id
+             }
+    end
+
     test "prepared-run.fail transitions a preparing run to failed and emits to trigger.turn" do
       {flow_id, _t, _w} =
         recording_flow("Prepared run fail", "trigger.turn", %{"statuses" => ["failed"]})

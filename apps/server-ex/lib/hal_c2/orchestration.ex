@@ -57,9 +57,11 @@ defmodule HalC2.Orchestration do
   # and continuations; a client's command never carries them, so the runs flows read
   # their origin from (`HalC2.Flows.run_origin/3`) name only what the MC said. A
   # client resumes a run with `manualContinuationOfRunId`, which the MC resolves itself.
+  # A launch's `lineage` is the delegation's (`HalC2.Orchestration.Delegation`), whose
+  # parent a thread's turns inherit a flow origin from.
   @internal_command_fields ~w(flowId fromFlow originRunId scheduledTaskId delegatedCompletion
                               providerWake notification resumedRunId
-                              usageLimitContinuationOfRunId)
+                              usageLimitContinuationOfRunId lineage)
   # Message ids only the MC mints: a flow step's and a restart's continuation, whose
   # runs flows also read their origin from.
   @internal_message_ids [
