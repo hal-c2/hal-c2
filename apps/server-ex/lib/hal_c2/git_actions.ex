@@ -395,6 +395,8 @@ defmodule HalC2.GitActions do
   # Stages the chosen files (or everything) and writes the message; nil when
   # nothing is staged.
   defp suggestion(cwd, branch, input, include_branch) do
+    refuse_conflict_markers!(cwd, input["filePaths"])
+
     case input["filePaths"] do
       [_ | _] = paths ->
         # A reset that fails (another git holds the index lock) stops the commit:
@@ -446,6 +448,56 @@ defmodule HalC2.GitActions do
       end
     end
   end
+
+  # Staging marks an unmerged path resolved, so a file still holding a conflict would
+  # be committed as it is and git's own refusal never fires. Checked before the
+  # staging (and before the reset of a picked-files commit, which would drop the
+  # unmerged state), for the paths being committed.
+  defp refuse_conflict_markers!(cwd, paths) do
+    pathspec =
+      case paths do
+        [_ | _] ->
+          ["--literal-pathspecs", "diff", "--name-only", "-z", "--diff-filter=U", "--"] ++ paths
+
+        _ ->
+          ~w(diff --name-only -z --diff-filter=U)
+      end
+
+    with {:ok, out} when out != "" <- Git.ok(cwd, pathspec),
+         {:ok, top} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+      top = String.trim(top)
+
+      unresolved =
+        out
+        |> String.split(<<0>>, trim: true)
+        |> Enum.uniq()
+        |> Enum.filter(&unresolved?(Path.join(top, &1)))
+
+      if unresolved != [],
+        do:
+          fail!(
+            "Cannot commit: #{Enum.join(unresolved, ", ")} still #{if match?([_], unresolved), do: "has", else: "have"} unresolved conflict markers. Resolve the conflicts first."
+          )
+    end
+  end
+
+  # The path is one git lists as unmerged in the repository the user is committing.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unresolved?(path) do
+    case File.read(path) do
+      {:ok, text} -> conflict_markers?(text)
+      # Deleted on one side and not restored: nothing to read.
+      {:error, _} -> false
+    end
+  end
+
+  @doc """
+  Whether `text` holds a conflict block git left: an opening `<<<<<<<` line and a
+  closing `>>>>>>>` line after it. A lone `=======` line, as under a Markdown
+  heading, is not one.
+  """
+  def conflict_markers?(text) when is_binary(text),
+    do: Regex.match?(~r/^<{7}(?: |\r?$).*^>{7}(?: |\r?$)/ms, text)
 
   defp custom_message(nil), do: nil
 
