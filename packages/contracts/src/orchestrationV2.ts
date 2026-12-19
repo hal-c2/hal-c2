@@ -2846,6 +2846,9 @@ export const OrchestrationV2Command = Schema.Union([
     decision: Schema.optional(ProviderApprovalDecision),
     answers: Schema.optional(ProviderUserInputAnswers),
     attachmentsByQuestionId: Schema.optional(UserInputAttachments),
+    // The records the answers' context links point at, as a message carries them. The
+    // provider reads each typed answer with its records in full.
+    context: Schema.optional(OrchestrationMessageContext),
     // Text only: declines the approval and tells the agent why. Refused for a request
     // or provider that cannot take it, so the client keeps the draft.
     feedback: Schema.optional(Schema.String),

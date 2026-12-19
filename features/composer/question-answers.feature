@@ -454,7 +454,7 @@ Feature: Answering the agent's questions from the composer
     Then the typed XML remains and the provider's context envelope is hidden
 
   # Upstream #36357: a preview annotation reaches the agent with the answer.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A preview annotation reaches the agent with the answer
     Given the user attaches a preview annotation with a long comment to a free-text answer
     When the user submits the answer
