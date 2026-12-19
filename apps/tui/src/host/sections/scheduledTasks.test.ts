@@ -2,6 +2,9 @@ import { describe, expect, it } from "bun:test";
 
 import type { ScheduledTask } from "@hal-c2/contracts";
 
+import { fakeClient } from "../../../features/support/fakeClient.ts";
+import { createHost } from "../host.ts";
+
 import { draftToUpsert, localDateTime, parseLocalDateTime, taskToDraft } from "./scheduledTasks.ts";
 
 describe("one-time run dates", () => {
@@ -68,5 +71,65 @@ describe("saving a task whose trigger has no form here", () => {
     const input = "input" in saved ? saved.input : {};
     expect(input.title).toBe("Triage pull requests");
     expect("schedule" in input).toBe(false);
+  });
+});
+
+describe("following the tasks of a machine of the cluster", () => {
+  const member = (connected: boolean) => ({
+    id: "env-laptop",
+    label: "Laptop",
+    addresses: ["env-laptop.example:47730"],
+    version: "1.4.0",
+    connected,
+  });
+
+  // An MC clustered with a laptop; `connected` says whether the laptop is reachable.
+  function boot(connected: boolean) {
+    const fake = fakeClient();
+    fake.settings.on("scheduledTasks.list", () => ({ tasks: [] }));
+    fake.cluster.members = [member(connected)];
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    const laptop = () => fake.settings.scheduledTaskWatchers("env-laptop");
+    return { fake, host, laptop, all: () => fake.settings.scheduledTaskWatchers() };
+  }
+
+  it("does not follow a machine that is offline, and follows it once a read finds it back", async () => {
+    const { fake, host, laptop, all } = boot(false);
+    fake.connect();
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(laptop()).toBe(0);
+    expect(all()).toBe(0);
+
+    fake.cluster.members = [member(true)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(1);
+  });
+
+  it("drops the watcher of a followed machine that goes offline, and takes it up again when it returns", async () => {
+    const { fake, host, laptop } = boot(true);
+    fake.connect();
+    host.dispatch("section.open", { id: "scheduledTasks" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "machine" });
+    await host.settled();
+    expect(laptop()).toBe(1);
+
+    fake.cluster.members = [member(false)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(0);
+
+    fake.cluster.members = [member(true)];
+    fake.emitCluster();
+    await host.settled();
+    expect(laptop()).toBe(1);
   });
 });

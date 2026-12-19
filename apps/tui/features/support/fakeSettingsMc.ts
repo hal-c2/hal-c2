@@ -34,10 +34,15 @@ export interface FakeSettingsMc {
   readonly callsTo: (method: string) => FakeMcCall[];
   /** Scopes `/api/auth/session` reports for this session (null: MC omits scopes). */
   sessionScopes: ReadonlyArray<string> | null;
-  /** Push this machine's scheduled tasks to whoever watches them. */
-  readonly emitScheduledTasks: (tasks: ReadonlyArray<ScheduledTask>) => void;
-  /** Called when the client starts watching scheduled tasks. */
-  onScheduledTasksSubscribe: (() => void) | null;
+  /** Push a machine's scheduled tasks (this one's when no environment) to whoever watches them. */
+  readonly emitScheduledTasks: (
+    tasks: ReadonlyArray<ScheduledTask>,
+    environmentId?: string,
+  ) => void;
+  /** Called when the client starts watching a machine's scheduled tasks. */
+  onScheduledTasksSubscribe: ((environmentId: string | undefined) => void) | null;
+  /** How many clients watch a machine's scheduled tasks right now. */
+  readonly scheduledTaskWatchers: (environmentId?: string) => number;
   readonly emitTelemetry: (snapshot: ResourceTelemetrySnapshot) => void;
   /** The OpenShell operation running or last run; set it, then `emitOpenShellOperation`. */
   openShellOperation: OpenShellOperationState;
@@ -109,7 +114,10 @@ export interface FakeSettingsMc {
 export function fakeSettingsMc(): FakeSettingsMc {
   const handlers = new Map<string, FakeMcHandler>();
   const calls: FakeMcCall[] = [];
-  const taskWatchers = new Set<(tasks: ReadonlyArray<ScheduledTask>) => void>();
+  const taskWatchers = new Set<{
+    readonly environmentId: string;
+    readonly onTasks: (tasks: ReadonlyArray<ScheduledTask>) => void;
+  }>();
   const telemetryWatchers = new Set<(snapshot: ResourceTelemetrySnapshot) => void>();
   const limitWatchers = new Set<(snapshot: UsageLimitsSnapshot) => void>();
   const accessWatchers = new Set<(event: AuthAccessStreamEvent) => void>();
@@ -174,10 +182,14 @@ export function fakeSettingsMc(): FakeSettingsMc {
       "access:write",
       "terminal:operate",
     ],
-    emitScheduledTasks: (tasks) => {
-      for (const watcher of taskWatchers) watcher(tasks);
+    emitScheduledTasks: (tasks, environmentId) => {
+      for (const watcher of taskWatchers) {
+        if (watcher.environmentId === (environmentId ?? "")) watcher.onTasks(tasks);
+      }
     },
     onScheduledTasksSubscribe: null,
+    scheduledTaskWatchers: (environmentId) =>
+      [...taskWatchers].filter((watcher) => watcher.environmentId === (environmentId ?? "")).length,
     emitTelemetry: (snapshot) => {
       for (const watcher of telemetryWatchers) watcher(snapshot);
     },
@@ -208,11 +220,12 @@ export function fakeSettingsMc(): FakeSettingsMc {
         if (!handler) throw new Error("unsupported");
         await handler({ relativeUrl, bytes, mimeType }, undefined);
       },
-      subscribeScheduledTasks: (onTasks) => {
-        taskWatchers.add(onTasks);
-        fake.onScheduledTasksSubscribe?.();
+      subscribeScheduledTasks: (onTasks, environmentId) => {
+        const watcher = { environmentId: environmentId ?? "", onTasks };
+        taskWatchers.add(watcher);
+        fake.onScheduledTasksSubscribe?.(environmentId);
         return () => {
-          taskWatchers.delete(onTasks);
+          taskWatchers.delete(watcher);
         };
       },
       // Nothing at once: the host reads the settings with `getServerConfig`, which steps fake.

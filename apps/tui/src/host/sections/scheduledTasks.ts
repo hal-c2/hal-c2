@@ -15,7 +15,7 @@ import { errorText, type Machine } from "./shared.ts";
 // Scheduled tasks: a saved prompt the MC sends to a project on a timer. The
 // page lists a machine's tasks (all projects or one), and its editor creates
 // and changes them. The MC owns the schedule; this only asks it
-// (`scheduledTasks.*`) and follows this machine's list as it changes.
+// (`scheduledTasks.*`) and follows the listed machine's tasks as they change.
 
 export type WorkspaceMode = "root" | "worktree" | "existing_worktree";
 
@@ -437,7 +437,8 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   let linkMissing = false;
   let editorSeq = 0;
   let generation = 0;
-  let unsubscribe: (() => void) | null = null;
+  /** The follow of the listed machine's tasks, keyed by the machine and whether it was reachable. */
+  let following: { readonly key: string; readonly stop: () => void } | null = null;
   /** Branch reads, so a slow one for an earlier filter does not replace a later one. */
   let branchGeneration = 0;
 
@@ -604,6 +605,31 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const webhookUrl = (open: Editor, path: string) =>
     host.origin && onConnected(open) ? `${host.origin.replace(/\/+$/, "")}${path}` : path;
 
+  const unfollow = () => {
+    following?.stop();
+    following = null;
+  };
+
+  /**
+   * Follows the listed machine's tasks, this machine's or a cluster member's, in place of
+   * the one followed before: an open editor then shows a change (a run, a skip, an edit)
+   * as it happens. A machine that is not reachable is not followed; the next read of the
+   * machines follows it once it is.
+   */
+  const follow = (machine: Machine | null) => {
+    const key = machine?.online ? machine.id : null;
+    if (following?.key === key) return;
+    unfollow();
+    if (!machine || key === null) return;
+    following = {
+      key,
+      stop: client.subscribeScheduledTasks(
+        (tasks) => setTasks(machine.id, tasks),
+        target(machine.id),
+      ),
+    };
+  };
+
   const readTasks = (machine: Machine) => {
     if (!machine.online) {
       listings.set(machine.id, {
@@ -643,13 +669,9 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           if (asked !== generation) return;
           machines = nextMachines;
           models = nextModels;
-          const here = local();
-          if (here && unsubscribe === null) {
-            // Lives until the section closes or opens anew, which unsubscribe it; a
-            // reload for a changed machine list keeps it.
-            unsubscribe = client.subscribeScheduledTasks((tasks) => setTasks(here.id, tasks));
-          }
           const machine = selected();
+          // Lives until the section closes, opens anew or another machine is listed.
+          follow(machine);
           if (machine) readTasks(machine);
           host.refresh();
         },
@@ -1257,6 +1279,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
           const next = machines[(machines.indexOf(machine) + 1) % machines.length]!;
           machineId = next.id;
           linkMissing = false;
+          follow(next);
           readTasks(next);
           host.refresh();
         },
@@ -1357,8 +1380,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       },
     ],
     open: (payload) => {
-      unsubscribe?.();
-      unsubscribe = null;
+      unfollow();
       listings.clear();
       editor = null;
       picker = null;
@@ -1373,8 +1395,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
     },
     close: () => {
       generation += 1;
-      unsubscribe?.();
-      unsubscribe = null;
+      unfollow();
       editor = null;
       picker = null;
     },

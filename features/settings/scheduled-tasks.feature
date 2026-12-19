@@ -374,6 +374,16 @@ Feature: Scheduled tasks
         | ran on its schedule and its prompt still waits in its thread's queue | its next run on its schedule comes   | Skipped: its last prompt is still waiting in the thread's queue. |
         | runs on a webhook and is still running its last request              | another request reaches its webhook  | The task is still running its last request. Send it again later. |
 
+    # HAL-C2 #2865: the TUI followed the tasks of the machine it reached only, so an editor open on
+    # a task of another machine of the cluster listed a new run only once it was read again.
+    @tui
+    Scenario: An editor open on another machine's task lists a skipped run as it happens
+      Given the task "Check Sentry" on the machine "Laptop" ran on its schedule and its prompt still waits in its thread's queue
+      And the user edits the task "Check Sentry" on "Laptop"
+      When its next run on its schedule comes on "Laptop"
+      Then its recent runs list the skipped run first, saying "Skipped: its last prompt is still waiting in the thread's queue.", without the editor being reopened
+      And only the tasks of "Laptop" are followed, until the user leaves the page
+
     # #2142: a task whose flow cannot start stays on and its task view carries
     # `triggerError` until the flow starts (#2135). The MC's half is the ExUnit test of this
     # name in apps/server-ex/test/hal_c2/scheduled_tasks_flows_test.exs.
