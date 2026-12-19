@@ -27,4 +27,33 @@ defmodule HalC2.CommandTest do
                output: :truncate
              )
   end
+
+  # The program writes its pid before it hangs; `kill -0` fails only once it has exited
+  # and been reaped, so no wait is needed after `run/3` returns.
+  @overruns [{"one that ignores SIGTERM", "trap '' TERM; "}, {"a well-behaved one", ""}]
+
+  for {label, trap} <- @overruns do
+    test "a command that overruns is gone when the run returns: #{label}", %{tmp_dir: dir} do
+      pid_file = Path.join(dir, "pid")
+      script = "#{unquote(trap)}echo $$ >\"$1\"; exec sleep 600"
+
+      assert {:error, {:timed_out, _}} =
+               HalC2.Command.run("sh", ["-c", script, "sh", pid_file], timeout: 1_000)
+
+      pid = pid_file |> File.read!() |> String.trim()
+      assert {_, code} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+      assert code != 0, "pid #{pid} is still running"
+    end
+  end
+
+  test "input reaches the command and its output comes back" do
+    assert {:ok, %{code: 0, stdout: "hi\n"}} = HalC2.Command.run("cat", [], input: "hi\n")
+  end
+
+  test "a command that writes past the limit fails and is stopped" do
+    assert {:error, {:output_limit, message}} =
+             HalC2.Command.run("sh", ["-c", "trap '' TERM; exec yes"], max_bytes: 1_000)
+
+    assert message =~ "more than 1000 bytes to stdout"
+  end
 end
