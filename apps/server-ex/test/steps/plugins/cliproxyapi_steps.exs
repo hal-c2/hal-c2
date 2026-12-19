@@ -14,6 +14,9 @@ defmodule HalC2.Steps.Plugins.CliProxyApi do
   topic.
   """
   use Cucumber.StepDefinition
+
+  # The plugin installs when a scenario enables it, so its modules are not compiled yet.
+  @compile {:no_warn_undefined, [HalC2Plugins.CliProxyApi, HalC2Plugins.CliProxyApi.Proxy]}
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
