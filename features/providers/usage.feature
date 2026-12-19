@@ -621,7 +621,7 @@ Feature: Usage
     Then the turn's usage says it covers the main agent only
     And it says subagents ran
 
-  @backlog @mc @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: Fast and Ultrafast Codex cost what they bill
     Given Codex usage at Fast or Ultrafast speed
     When the Usage tab prices it
