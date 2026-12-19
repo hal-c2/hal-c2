@@ -55,10 +55,12 @@ These are the mistakes the first upstream batch (hal-c2/hal-c2#10) made and revi
   scenario that already passes, tagged `@backlog`, makes the ledger contradict itself.
 - **One behaviour per scenario.** Do not bundle an invariant the MC already passes with a
   new one; the combined scenario gets the wrong status. Split it.
-- **Status from evidence.** A new or changed scenario is `@backlog` unless it tags only
-  `@mc` and `mise run features:mc <file>` runs it and passes. Client scenarios stay
-  `@backlog` here: no runner covers every surface `@shared` names (there is no mobile runner,
-  and the desktop one reads only its own files), so the backlog job clears them per surface.
+- **Status from evidence.** A new or changed scenario is `@backlog` unless a runner shows it
+  passing: `mise run features:mc <file>` for `@mc`, and for each client surface that
+  surface's runner (`features/README.md`), which must select the file and pass it (the
+  desktop's and the phone's hold what passes in their `RATCHET`). A surface whose runner does
+  not gets `@backlog-<surface>`; `mise run features:check` catches one missed. Upstream
+  behaviour is usually new to the clients, so its client scenarios are usually `@backlog`.
 - **A priority for new backlog work.** Give each new backlog scenario `@priority-high`,
   `@priority-low` or nothing (normal) by the rubric in `features/README.md`, consistent with
   its neighbours; a scenario added under a group tag inherits it.
