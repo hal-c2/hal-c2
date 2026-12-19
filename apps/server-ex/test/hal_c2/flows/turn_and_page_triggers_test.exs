@@ -2417,6 +2417,48 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                |> Enum.filter(&(&1["text"] == "Written while the thread stalls"))
     end
 
+    # Regression (PR #3026 review): a page change by an agent read the agent's thread
+    # for the flow it is for with no bound, so a stalled thread held its delivery; past
+    # `:page_origin_timeout` it is nobody's flow's, and still delivered.
+    test "a page change by an agent whose thread stalls still reaches page triggers" do
+      Application.put_env(:hal_c2, :page_origin_timeout, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_origin_timeout) end)
+      {:ok, space} = Space.create("Stalled origin")
+      {:ok, page} = Space.create_page(space["id"], "Stalled origin doc")
+
+      {watcher, _, _} =
+        recording_flow("Stalled origin", "trigger.page", %{"spaceId" => space["id"]})
+
+      thread_id = "stalled-origin-thread-#{System.unique_integer([:positive])}"
+      seed_active_turn(thread_id, "run-stalled-origin")
+      thread = Streams.ensure(thread_id)
+      :ok = :sys.suspend(thread)
+
+      try do
+        event = %{
+          "type" => "page.changed",
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "kind" => "updated",
+          "title" => "Stalled origin doc",
+          "revision" => "rev-stalled-origin",
+          "author" => %{
+            "type" => "agent",
+            "threadId" => thread_id,
+            "runId" => "run-stalled-origin"
+          }
+        }
+
+        delivery = Task.async(fn -> Flows.page_event(event) end)
+        assert {:ok, :ok} = Task.yield(delivery, @wait)
+      after
+        if Process.alive?(thread), do: :sys.resume(thread)
+      end
+
+      [_] = wait_runs(watcher, 1)
+      refute Map.has_key?(state_value(watcher, "last"), "fromFlow")
+    end
+
     test "trigger.turn and trigger.page validate string filter config types" do
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => nil})
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => "proj-1"})

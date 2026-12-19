@@ -1435,21 +1435,28 @@ defmodule HalC2.Flows do
   defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
   defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
 
+  # An agent's change reads its thread (and its ancestors) for the flow it is for. A
+  # stalled thread must not hold the delivery until the activations it was armed for
+  # are gone, so past `:page_origin_timeout` (ms) the change is nobody's flow's.
   defp with_page_flow_origin(
-         %{"author" => %{"type" => "agent", "threadId" => thread_id, "runId" => run_id}} = event
+         %{"author" => %{"type" => "agent", "threadId" => thread_id} = author} = event
        )
-       when is_binary(thread_id) and is_binary(run_id) do
-    {origin, from_flow?} = run_id_flow_origin(thread_id, run_id)
-    put_flow_origin(event, origin, from_flow?)
-  end
-
-  defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
        when is_binary(thread_id) do
-    {origin, from_flow?} = thread_flow_origin(thread_id)
+    {origin, from_flow?} =
+      within_time(
+        fn -> author_flow_origin(thread_id, author["runId"]) end,
+        Application.get_env(:hal_c2, :page_origin_timeout, 1_000)
+      )
+
     put_flow_origin(event, origin, from_flow?)
   end
 
   defp with_page_flow_origin(event), do: event
+
+  defp author_flow_origin(thread_id, run_id) when is_binary(run_id),
+    do: run_id_flow_origin(thread_id, run_id)
+
+  defp author_flow_origin(thread_id, _run_id), do: thread_flow_origin(thread_id)
 
   defp run_id_flow_origin(thread_id, run_id) do
     stream = safe_stream_state(thread_id)
