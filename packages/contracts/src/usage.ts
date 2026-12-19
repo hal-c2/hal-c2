@@ -7,6 +7,10 @@
  * orchestration projections, so usage stays complete even for turns that were
  * never driven through HAL-C2. This mirrors the approach `ccusage` takes.
  *
+ * Usage-source plugins add sources of their own, such as the requests a proxy
+ * the agents route through has seen; their buckets carry the plugin's id as
+ * the provider.
+ *
  * Environments return pre-aggregated `(day, hourStart?, provider, model)`
  * buckets. Raw transcript records never cross the wire.
  *
@@ -21,19 +25,25 @@ import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
  * client renders partial coverage when an environment reports an older version
  * rather than failing the whole page.
  */
-export const USAGE_CONTRACT_VERSION = 5 as const;
+export const USAGE_CONTRACT_VERSION = 6 as const;
 
 /**
  * Oldest {@link UsageSummary} version a current client will still merge.
  *
- * v5 only adds `grok` to {@link UsageProviderKind}; v4 Claude/Codex buckets
- * remain valid, so mixed-version environments keep those totals instead of
- * treating every older server as stale.
+ * v5 only adds `grok` to {@link UsageProviderKind}, and v6 only adds plugin
+ * sources ({@link UsageSource} `label` and `countsInTotals`); v4 Claude/Codex
+ * buckets remain valid, so mixed-version environments keep those totals instead
+ * of treating every older server as stale.
  */
 export const USAGE_MERGE_COMPATIBLE_SINCE = 4 as const;
 
+/** The providers whose transcripts the MC reads itself. */
 export const UsageProviderKind = Schema.Literals(["claude", "codex", "grok"]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
+
+/** A transcript provider, or the id of the usage-source plugin a bucket came from. */
+export const UsageProvider = TrimmedNonEmptyString;
+export type UsageProvider = typeof UsageProvider.Type;
 
 /**
  * A calendar day in the reporting time zone, formatted `YYYY-MM-DD`.
@@ -91,7 +101,7 @@ export type UsageTokenTotals = typeof UsageTokenTotals.Type;
 export const UsageBucket = Schema.Struct({
   day: UsageDay,
   hourStart: Schema.optional(TrimmedNonEmptyString),
-  provider: UsageProviderKind,
+  provider: UsageProvider,
   model: TrimmedNonEmptyString,
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
@@ -119,7 +129,7 @@ export type UsageBucket = typeof UsageBucket.Type;
  */
 export const UsageSourceFingerprint = Schema.Struct({
   hostId: TrimmedNonEmptyString,
-  provider: UsageProviderKind,
+  provider: UsageProvider,
   resolvedHomePath: TrimmedNonEmptyString,
   /**
    * Filesystem identity of the transcript directory, as `device:inode`.
@@ -151,6 +161,14 @@ export const UsageSource = Schema.Struct({
    */
   distinctSessions: NonNegativeInt,
   message: Schema.NullOr(TrimmedNonEmptyString),
+  /** A plugin source's name. Transcript sources are named by their provider. */
+  label: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * `false` for a source whose usage other sources already count, such as a
+   * proxy the agents send their requests through: clients show it beside the
+   * totals, never in them. Absent means it counts.
+   */
+  countsInTotals: Schema.optional(Schema.Boolean),
 });
 export type UsageSource = typeof UsageSource.Type;
 

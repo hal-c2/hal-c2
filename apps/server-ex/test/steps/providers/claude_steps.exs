@@ -2214,6 +2214,122 @@ defmodule HalC2.Steps.Providers.Claude do
     |> Map.get("tokenUsage")
   end
 
+  # A compaction Claude reports while it runs (status compacting): the timeline marks it
+  # until Claude ends it, on the same item (#2908).
+  step "a Claude thread whose conversation is about to pass its compaction size", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait for it")
+
+    World.await_running(context, @thread)
+    context
+  end
+
+  step "Claude starts compacting on its own", context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => "compacting",
+      "uuid" => "status-compacting"
+    })
+
+    context
+  end
+
+  step "the timeline marks {string} while it runs", %{args: [title]} = context do
+    World.await_state(context, @thread, fn _state -> compactions(context) != [] end)
+    assert [%{"title" => ^title, "status" => "running"} = marker] = compactions(context)
+    Map.put(context, :compaction, marker["id"])
+  end
+
+  step "the same marker reads {string} with the token counts when it ends",
+       %{args: [title]} = context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "compact_boundary",
+      "uuid" => "compact-boundary",
+      "compact_metadata" => %{
+        "trigger" => "auto",
+        "pre_tokens" => 205_000,
+        "post_tokens" => 42_000
+      }
+    })
+
+    # Claude Code ends the status after the boundary, with the compaction's result.
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => nil,
+      "compact_result" => "success"
+    })
+
+    World.await_state(context, @thread, fn _state ->
+      match?([%{"status" => "completed"}], compactions(context))
+    end)
+
+    assert [
+             %{
+               "id" => id,
+               "title" => ^title,
+               "beforeTokenCount" => 205_000,
+               "afterTokenCount" => 42_000
+             }
+           ] = compactions(context)
+
+    assert id == context.compaction
+    context
+  end
+
+  # Claude reports the compaction a steer cut short as failed ("API Error: Request was
+  # aborted."), which is only a stop (Upstream #33291).
+  step "Claude is compacting the conversation of {string}", %{args: [title]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(title, "claudeAgent", "compact, then wait")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "compaction" and &1["status"] == "running")
+      )
+    end)
+
+    [run] = World.runs(context, title)
+    Map.merge(context, %{thread: title, active_run: run["id"]})
+  end
+
+  step "the user steers {string} with a new message", %{args: [title]} = context do
+    context =
+      World.send_turn(context, title, "Look at this instead", %{
+        "dispatchMode" => %{"type" => "steer_active", "targetRunId" => context.active_run}
+      })
+
+    World.await_runs(context, title, ["completed"])
+    context
+  end
+
+  step "the compaction reads {string}", %{args: [title]} = context do
+    assert [%{"title" => ^title, "status" => "cancelled"}] = thread_compactions(context)
+    context
+  end
+
+  step "no compaction failure or error is recorded", context do
+    items = World.entities(context, context.thread, "turn-item")
+    refute Enum.any?(items, &(&1["status"] == "failed" or &1["type"] == "error"))
+    refute Enum.any?(thread_compactions(context), &((&1["summary"] || "") =~ "aborted"))
+    assert Enum.all?(World.runs(context, context.thread), &(&1["status"] == "completed"))
+    context
+  end
+
+  defp thread_compactions(context),
+    do:
+      Enum.filter(
+        World.entities(context, context.thread, "turn-item"),
+        &(&1["type"] == "compaction")
+      )
+
   # Opus 5.5 always runs with a 1M window.
   step ~r/^Claude is set to compact the conversation at (?<size>[\d,]+) tokens on a model with a larger window$/,
        %{args: [size]} = context do
@@ -3481,6 +3597,43 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :error_text, text)
   end
 
+  # The refused answer, with no rate-limit event before it (Claude already knew the
+  # window was spent), then a result giving up on it as an API error.
+  step ~r/^Claude refuses a turn saying "(?<text>[^"]+)" and gives up on it as an API error (?<result>that repeats it in its result|with nothing in its result)$/,
+       %{args: [text, result]} = context do
+    context = running_turn(context)
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "error" => "rate_limit",
+      "message" => %{
+        "id" => "m-weekly-limit",
+        "model" => "<synthetic>",
+        "content" => [%{"type" => "text", "text" => text}]
+      }
+    })
+
+    claude_says(context, %{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => true,
+      "terminal_reason" => "api_error",
+      "result" => if(result == "that repeats it in its result", do: text, else: "")
+    })
+
+    World.await_runs(context, @thread, ["failed"])
+    context
+  end
+
+  step "the turn fails on a usage limit saying {string}", %{args: [text]} = context do
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit", "message" => ^text}} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    context
+  end
+
   # The failure is Claude's text, cut to 500 characters.
   step "the thread's failure reads {string}", %{args: [text]} = context do
     items = StreamState.list(World.stream(context, @thread), "turn-item")
@@ -4187,6 +4340,19 @@ defmodule HalC2.Steps.Providers.Claude do
     assert reset_s in (context.ended_from_s + cooldown)..(System.system_time(:second) + cooldown)
 
     context |> Map.put(:limit_reset_s, reset_s) |> Map.put(:limited_row, row)
+  end
+
+  # A gateway's "API Error: <status> {json}" is the wire error, not Claude's words about
+  # the limit, so it is not what the user or a delegating parent reads.
+  step "the limit's message is not the gateway's raw error", context do
+    World.await_runs(context, @thread, ["failed"])
+    items = StreamState.list(World.stream(context, @thread), "turn-item")
+
+    assert %{"failure" => %{"class" => "usage_limit", "message" => message}} =
+             Enum.find(items, &(&1["type"] == "error"))
+
+    refute message =~ "API Error"
+    context
   end
 
   step "it resumes on its own then if resuming after usage limits is on", context do

@@ -538,7 +538,8 @@ defmodule HalC2Plugins.CodeReview do
     else
       settings = server(:settings)
       host = Keyword.get(opts, :host)
-      begun = now()
+      # On the clock of the claims it is weighed against (`before_claim?/3`), as a look's.
+      begun = System.monotonic_time()
 
       case find_with_project(settings, repository, number, host) do
         {:ok, pr, project} ->
@@ -950,8 +951,11 @@ defmodule HalC2Plugins.CodeReview do
       gate_reason = gated(settings, review)
 
       cond do
+        # Read before this machine's run claimed the commit: it says nothing new of the
+        # review, and a head other than the one claimed is left to a fresh look.
         before_claim?(state, meta.found, review_key) ->
           current = state.reviews[review_key] || review
+          state = if disputed?(state, meta.found, pr), do: look_again(state), else: state
 
           {:reply,
            {:ok,

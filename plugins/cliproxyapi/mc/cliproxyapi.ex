@@ -17,7 +17,8 @@ defmodule HalC2Plugins.CliProxyApi do
 
   Everything it keeps is in the plugin's data folder: the management secret and the
   client key agents use (`0600`), the config it starts the proxy with, the port it
-  picked, the accounts (`auths/`), the downloaded release, the usage, its ledger of
+  picked, the accounts (`auths/`), the downloaded release, the usage, which it
+  reports to HAL-C2's usage page as a usage source (`usage_sources/1`), its ledger of
   instances, and its hubs (`hubs.json` and their keys), whose pooled accounts it
   reports to Limits as a usage limit source (`UsageLimits`).
 
@@ -33,6 +34,7 @@ defmodule HalC2Plugins.CliProxyApi do
   @behaviour HalC2.Plugins.Kind
   @behaviour HalC2.Plugins.Extension.Own
   @behaviour HalC2.Plugins.UsageLimitSource.Own
+  @behaviour HalC2.Plugins.UsageSource.Own
 
   alias HalC2.Plugins.Host
 
@@ -163,6 +165,26 @@ defmodule HalC2Plugins.CliProxyApi do
     dir = Host.data_dir(@id)
     Hubs.migrate_legacy(dir, settings)
     {:ok, UsageLimits.sources(dir)}
+  end
+
+  # What the proxy's accounts used, for HAL-C2's usage page, read from the plugin's
+  # own file in the scan's process. Kept out of the page's totals: the agents that
+  # route through the proxy already count those turns from their transcripts, and a
+  # request does not say which client sent it.
+  @impl HalC2.Plugins.UsageSource.Own
+  def usage_sources(_settings) do
+    dir = Host.data_dir(@id)
+    usage = Usage.load(read_json(dir, "usage.json", []))
+
+    {:ok,
+     [
+       %{
+         "id" => dir,
+         "label" => "CLIProxyAPI",
+         "countsInTotals" => false,
+         "records" => Usage.records(usage)
+       }
+     ]}
   end
 
   @impl HalC2.Plugins.UsageLimitSource.Own
@@ -936,7 +958,7 @@ defmodule HalC2Plugins.CliProxyApi do
         usage = Usage.add(state.usage, records, Date.utc_today())
 
         if usage != state.usage,
-          do: private(Path.join(state.dir, "usage.json"), JSON.encode!(Usage.dump(usage)))
+          do: replace(Path.join(state.dir, "usage.json"), JSON.encode!(Usage.dump(usage)))
 
         {:ok,
          %{state | usage: usage, requests: Requests.add(state.requests, records), usage_note: nil}}
@@ -2049,6 +2071,14 @@ defmodule HalC2Plugins.CliProxyApi do
     File.write!(path, "")
     File.chmod!(path, 0o600)
     File.write!(path, contents)
+  end
+
+  # `private/2` for a file another process reads (`usage_sources/1`): it is renamed
+  # into place whole, so that reader never finds it empty.
+  defp replace(path, contents) do
+    tmp = path <> ".tmp"
+    private(tmp, contents)
+    File.rename!(tmp, path)
   end
 
   defp read_json(dir, name, default) do
