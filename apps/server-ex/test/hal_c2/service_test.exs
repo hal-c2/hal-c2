@@ -136,6 +136,17 @@ defmodule HalC2.ServiceTest do
     refute pending.()
   end
 
+  # systemd takes the unit as started only once the MC says so (`HalC2.Service.Notify`),
+  # which may be after it waited for another MC on its home, however long that runs.
+  test "the unit waits for the MC to say it is up" do
+    {:ok, %{"unitPath" => path}} = Service.install()
+    unit = File.read!(path)
+
+    assert SystemdUnit.values(unit, "Type") == ["notify"]
+    assert SystemdUnit.values(unit, "NotifyAccess") == ["all"]
+    assert SystemdUnit.values(unit, "TimeoutStartSec") == ["infinity"]
+  end
+
   # The programs a leaving MC kept, under the home it runs on now.
   defp kept_program(thread) do
     {:ok, sub} = HalC2.Subprocess.start(["sh", "-c", "while read l; do :; done"], durable: thread)
