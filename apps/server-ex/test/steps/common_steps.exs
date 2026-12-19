@@ -1958,10 +1958,16 @@ defmodule HalC2.Steps.Common do
     |> World.numbered_run(thread, n, "waiting")
   end
 
+  # An approval choice answers the pending approval (`the user chooses`); any other
+  # answer goes to the pending questions.
   step "the user answers {string}", %{args: [answer]} = context do
-    context = World.answer_questions(context, context.thread, answer)
-    assert {:ok, _} = context.reply, "answering failed: #{inspect(context.reply)}"
-    context
+    if answer in @approval_choices do
+      choose_approval(context, answer)
+    else
+      context = World.answer_questions(context, context.thread, answer)
+      assert {:ok, _} = context.reply, "answering failed: #{inspect(context.reply)}"
+      context
+    end
   end
 
   # Five minutes on the MC's clock: its five-minute timers fire, as their message

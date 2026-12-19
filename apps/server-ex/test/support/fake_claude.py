@@ -12,7 +12,8 @@
 # ends the turn while they run; "subagent leaves work running" runs a subagent that starts a background
 # command and returns "Dev server started" while the command runs on; "subagent approve
 # run: CMD" runs a subagent that asks permission for CMD and returns "ran CMD" when
-# allowed, "was not allowed to run CMD" otherwise. Rules a
+# allowed, "was not allowed to run CMD" otherwise; "subagent and parent approve run: CMD"
+# has the subagent ask for CMD while the parent asks for "git push". Rules a
 # permission answer adds for the session (updatedPermissions) let later matching
 # commands run without asking; "call a skill" calls the demo skill twice, with
 # and without arguments; "edit a file" writes edited.txt through a Write call. "mcp
@@ -113,6 +114,7 @@ goal = None  # the objective "/goal OBJECTIVE" set, until "/goal clear"
 pending_elicit = None  # (request id, asks again after an accept) of an MCP elicitation waiting on its answer
 dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
+both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
 
 def prompt_blocked(text):
     try:
@@ -221,6 +223,23 @@ for line in sys.stdin:
         if reply["behavior"] in ("completed", "cancelled"):
             send({"type": "assistant", "session_id": session, "message": {"id": "m-dialog", "role": "assistant", "content": [{"type": "text", "text": "resume " + reply.get("result", "cancelled")}]}})
             send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+            continue
+        # A subagent's and the parent's asks are answered one by one; the turn ends
+        # once both are, and each answer goes to whoever asked.
+        if msg["response"].get("request_id") in both_asking:
+            agent, cmd = both_asking.pop(msg["response"]["request_id"])
+            if reply["behavior"] == "allow":
+                report = f"ran {cmd}"
+            else:
+                report = f"was not allowed to run {cmd}: {reply.get('message', '')}"
+            send({"type": "user", "session_id": session, "parent_tool_use_id": agent, "message": {"role": "user", "content": [{"type": "tool_result",
+                  "tool_use_id": f"{agent or 'parent'}-bash-{turn}", "content": report, "is_error": reply["behavior"] != "allow"}]}})
+            if agent:
+                send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": agent,
+                      "content": [{"type": "text", "text": f"The subagent {report}"}]}]}})
+            if not both_asking:
+                send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "text", "text": "Both asks answered"}]}})
+                send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
             continue
         allowed = reply["behavior"] == "allow"
         if asking_subagent:
@@ -663,6 +682,23 @@ for line in sys.stdin:
               "content": [{"type": "text", "text": "The tests pass"}]}]}})
         send({"type": "assistant", "session_id": session, "parent_tool_use_id": None, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}u", "role": "assistant", "content": [{"type": "text", "text": "The subagent says the tests pass"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
+    # "subagent and parent approve run: CMD": a subagent (agent-N) asks to run CMD while
+    # the parent asks to run "git push" beside it; both wait on their own answer.
+    if text.startswith("subagent and parent approve run: "):
+        agent, cmd = f"agent-{turn}", text.split("run: ", 1)[1]
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}s", "role": "assistant", "content": [
+            {"type": "tool_use", "id": agent, "name": "Agent", "input": {"description": "Helper", "prompt": f"run {cmd}", "subagent_type": "general-purpose"}},
+            {"type": "tool_use", "id": f"parent-bash-{turn}", "name": "Bash", "input": {"command": "git push"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+              "description": "Helper", "task_type": "local_agent", "prompt": f"run {cmd}", "is_backgrounded": False})
+        send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"m{turn}t", "role": "assistant", "content": [
+            {"type": "tool_use", "id": f"{agent}-bash-{turn}", "name": "Bash", "input": {"command": cmd}}]}})
+        both_asking = {f"perm-{agent}": (agent, cmd), "perm-parent": (None, "git push")}
+        send({"type": "control_request", "request_id": f"perm-{agent}", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": cmd},
+              "tool_use_id": f"{agent}-bash-{turn}", "agent_id": f"sub-{agent}"}})
+        send({"type": "control_request", "request_id": "perm-parent", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "git push"},
+              "tool_use_id": f"parent-bash-{turn}"}})
         continue
     if text.startswith("subagent "):
         agent, bash = f"agent-{turn}", f"bash-{turn}"
