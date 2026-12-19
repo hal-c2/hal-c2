@@ -489,11 +489,28 @@ defmodule HalC2.Flows.GitHubPoll do
     on = for flow <- Flows.list(), flow["enabled"] == true, into: MapSet.new(), do: flow["id"]
 
     for {meta, text} <- Store.metas(Store.path(), "flow-github-arm:"),
-        [_, flow_id, node_id] <- [String.split(meta, ":")],
+        {:ok, flow_id, node_id} <- [parse_arm_meta(meta)],
         flow_id in on,
         {:ok, %{"key" => key} = arm} <- [JSON.decode(text)],
         do: {flow_id, node_id, key, arm}
   end
+
+  # A shipped flow id holds colons (`plugin:<pluginId>:<flowId>`), so split off only
+  # the fixed prefix and the trailing `:<nodeId>`.
+  defp parse_arm_meta("flow-github-arm:" <> rest) do
+    case Enum.split(String.split(rest, ":"), -1) do
+      {[_ | _] = flow_parts, [node_id]} when node_id != "" ->
+        case Enum.join(flow_parts, ":") do
+          "" -> :error
+          flow_id -> {:ok, flow_id, node_id}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_arm_meta(_meta), do: :error
 
   # Every flow that is on with no Live (the flows still starting, a Live that crashed
   # or could not start) is started: it arms its triggers, the GitHub ones from their
