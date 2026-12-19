@@ -2215,6 +2215,122 @@ defmodule HalC2.Steps.Providers.Claude do
     |> Map.get("tokenUsage")
   end
 
+  # A compaction Claude reports while it runs (status compacting): the timeline marks it
+  # until Claude ends it, on the same item (#2908).
+  step "a Claude thread whose conversation is about to pass its compaction size", context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(@thread, "claudeAgent", "wait for it")
+
+    World.await_running(context, @thread)
+    context
+  end
+
+  step "Claude starts compacting on its own", context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => "compacting",
+      "uuid" => "status-compacting"
+    })
+
+    context
+  end
+
+  step "the timeline marks {string} while it runs", %{args: [title]} = context do
+    World.await_state(context, @thread, fn _state -> compactions(context) != [] end)
+    assert [%{"title" => ^title, "status" => "running"} = marker] = compactions(context)
+    Map.put(context, :compaction, marker["id"])
+  end
+
+  step "the same marker reads {string} with the token counts when it ends",
+       %{args: [title]} = context do
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "compact_boundary",
+      "uuid" => "compact-boundary",
+      "compact_metadata" => %{
+        "trigger" => "auto",
+        "pre_tokens" => 205_000,
+        "post_tokens" => 42_000
+      }
+    })
+
+    # Claude Code ends the status after the boundary, with the compaction's result.
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "status",
+      "status" => nil,
+      "compact_result" => "success"
+    })
+
+    World.await_state(context, @thread, fn _state ->
+      match?([%{"status" => "completed"}], compactions(context))
+    end)
+
+    assert [
+             %{
+               "id" => id,
+               "title" => ^title,
+               "beforeTokenCount" => 205_000,
+               "afterTokenCount" => 42_000
+             }
+           ] = compactions(context)
+
+    assert id == context.compaction
+    context
+  end
+
+  # Claude reports the compaction a steer cut short as failed ("API Error: Request was
+  # aborted."), which is only a stop (Upstream #33291).
+  step "Claude is compacting the conversation of {string}", %{args: [title]} = context do
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(title, "claudeAgent", "compact, then wait")
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "compaction" and &1["status"] == "running")
+      )
+    end)
+
+    [run] = World.runs(context, title)
+    Map.merge(context, %{thread: title, active_run: run["id"]})
+  end
+
+  step "the user steers {string} with a new message", %{args: [title]} = context do
+    context =
+      World.send_turn(context, title, "Look at this instead", %{
+        "dispatchMode" => %{"type" => "steer_active", "targetRunId" => context.active_run}
+      })
+
+    World.await_runs(context, title, ["completed"])
+    context
+  end
+
+  step "the compaction reads {string}", %{args: [title]} = context do
+    assert [%{"title" => ^title, "status" => "cancelled"}] = thread_compactions(context)
+    context
+  end
+
+  step "no compaction failure or error is recorded", context do
+    items = World.entities(context, context.thread, "turn-item")
+    refute Enum.any?(items, &(&1["status"] == "failed" or &1["type"] == "error"))
+    refute Enum.any?(thread_compactions(context), &((&1["summary"] || "") =~ "aborted"))
+    assert Enum.all?(World.runs(context, context.thread), &(&1["status"] == "completed"))
+    context
+  end
+
+  defp thread_compactions(context),
+    do:
+      Enum.filter(
+        World.entities(context, context.thread, "turn-item"),
+        &(&1["type"] == "compaction")
+      )
+
   # Opus 5.5 always runs with a 1M window.
   step ~r/^Claude is set to compact the conversation at (?<size>[\d,]+) tokens on a model with a larger window$/,
        %{args: [size]} = context do

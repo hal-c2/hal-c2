@@ -320,12 +320,17 @@ defmodule HalC2.CodeReviewFlowTest do
     assert reviews()[@key]["status"] == "ready"
     assert reviews()[@key]["threadId"] == nil
 
-    # User approves PR #1 on the Reviews page -> starts and completes the review of sha1.
+    # User approves PR #1 on the Reviews page -> its run claims sha1 in a sandbox, even
+    # with reviewTrustedOnThisMachine on. This MC runs no sandbox server, so the run
+    # fails there rather than running the fork's code on this machine. Its agent never
+    # starts, so nothing can report: waiting on "running" would race that failure (#2945).
     {:ok, _} =
       call("approve", %{"key" => @key, "headSha" => context.shas[1], "baseBranch" => "main"})
 
-    review1 = finish_review!(@key)
-    assert review1["reviewedSha"] == context.shas[1]
+    review1 = await_review_status(@key, "failed", context.shas[1])
+    assert review1["sandboxed"] == true
+    assert review1["unboxed"] == true
+    assert review1["error"] =~ "sandboxes are not running"
 
     # A new commit (sha2) is pushed -> previous approval is invalidated and the flow gates it again.
     push_remote!(context, 2)
@@ -342,8 +347,67 @@ defmodule HalC2.CodeReviewFlowTest do
     run2 = await_run(@flow_id, 2)
     assert run2["status"] == "completed"
     assert run_output(@flow_id, run2, "review", "status") == "gated"
-    assert reviews()[@key]["reviewedSha"] == context.shas[1]
-    assert reviews()[@key]["status"] == "waiting"
+    # The approval was for sha1 only, and no new run started.
+    review2 = reviews()[@key]
+    assert review2["approved"] == nil
+    assert review2["status"] == "failed"
+    assert review2["reviewedSha"] == context.shas[1]
+    assert review2["threadId"] == review1["threadId"]
+  end
+
+  test "a flow trigger read before a run claimed a newer head leaves the running review at it",
+       context do
+    # Trigger A reads PR #1 at sha1, and its read is held before it reaches the plugin.
+    hold = Path.join(context.dir, "detail.hold")
+    File.write!(hold, "")
+    rules!(context, head: 1, hold: hold)
+
+    stale =
+      Task.async(fn ->
+        run_review_node(%{
+          "repository" => @repo,
+          "number" => 1,
+          "kind" => "opened",
+          "item" => %{"kind" => "pullRequest"}
+        })
+      end)
+
+    wait_until(fn -> File.exists?(hold <> ".reached") || nil end)
+
+    # Meanwhile sha2 is pushed and trigger B starts its review, which claims sha2.
+    push_remote!(context, 2)
+    rules!(context, head: 2)
+
+    assert {:ok, fresh} =
+             run_review_node(%{
+               "repository" => @repo,
+               "number" => 1,
+               "kind" => "pushed",
+               "headSha" => context.shas[2],
+               "item" => %{"kind" => "pullRequest"}
+             })
+
+    assert fresh["status"] in ~w(queued running)
+
+    sha2 = context.shas[2]
+
+    running =
+      wait_until(fn ->
+        case reviews()[@key] do
+          %{"status" => "running", "reviewedSha" => ^sha2} = r -> r
+          _ -> nil
+        end
+      end)
+
+    # A's read lands after the claim: it says nothing new of the review, which stays
+    # at the head its run checked out.
+    File.rm!(hold)
+    assert {:ok, out} = Task.await(stale, Wait.ms())
+    assert out["status"] == "running"
+
+    review = reviews()[@key]
+    assert review["headSha"] == context.shas[2]
+    assert review["threadId"] == running["threadId"]
   end
 
   test "draft PRs, ignored authors, and oversized PRs are skipped cleanly", context do
@@ -851,6 +915,23 @@ defmodule HalC2.CodeReviewFlowTest do
       },
       %{"args" => ["api graphql"], "repository" => "acme/api", "pulls" => [pr]}
     ]
+
+    # `hold:` a path: the pull request's detail read touches `<hold>.reached`, then
+    # answers (with this head) only once the path is gone.
+    rules =
+      case opts[:hold] do
+        nil ->
+          rules
+
+        hold ->
+          wait =
+            "touch #{sh(hold <> ".reached")}; while [ -e #{sh(hold)} ]; do sleep 0.05; done"
+
+          Enum.map(rules, fn
+            %{"stdin" => ["viewerCanUpdateBranch"]} = rule -> Map.put(rule, "run", wait)
+            rule -> rule
+          end)
+      end
 
     File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(rules))
   end
