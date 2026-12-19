@@ -594,22 +594,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: {:reply, {state.conn, state.native_thread_id, state.conn_instance}, state}
 
   def handle_call({:mcp_origin_run_id, tool_name, arguments}, _from, state) do
-    active_subagents =
-      state
-      |> Map.get(:subagents, %{})
-      |> Map.values()
-      |> Enum.reject(& &1[:done])
-
-    reply =
-      resolve_subagent_mcp_origin(
-        active_subagents,
-        state.turn,
-        Map.get(state, :mcp_calls, %{}),
-        tool_name,
-        arguments
-      )
-
-    {:reply, reply, state}
+    case claim_mcp_call(state, tool_name, arguments) do
+      {origin, state} -> {:reply, {:ok, origin}, state}
+      nil -> {:reply, mcp_origin_guess(state, tool_name, arguments), state}
+    end
   end
 
   def handle_call({:upload_feedback, reason}, _from, state) do
@@ -2501,7 +2489,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           mcp_calls =
             entry
             |> Map.get(:mcp_calls, %{})
-            |> Map.put(native, %{tool: item["tool"], arguments: item["arguments"]})
+            |> Map.put(native, mcp_call(item))
 
           Map.put(entry, :mcp_calls, mcp_calls)
 
@@ -2766,7 +2754,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     mcp_calls =
       state
       |> Map.get(:mcp_calls, %{})
-      |> Map.put(native, %{tool: item["tool"], arguments: item["arguments"]})
+      |> Map.put(native, mcp_call(item))
 
     state =
       state
@@ -4410,8 +4398,71 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: subagents} |> wake_finished_subagents(finished)
   end
 
+  # A tool call Codex started, as `claim_mcp_call/3` matches requests to it.
+  defp mcp_call(item),
+    do: %{
+      tool: item["tool"],
+      arguments: item["arguments"],
+      seq: System.unique_integer([:monotonic])
+    }
+
   defp subagent_origin_run_id(entry) do
     get_in(entry, [:sub, :run]) || entry[:origin_run_id]
+  end
+
+  # With no started call left to claim (`claim_mcp_call/3`), the runs the request may
+  # be for, from the calls running now.
+  defp mcp_origin_guess(state, tool_name, arguments) do
+    active_subagents =
+      state
+      |> Map.get(:subagents, %{})
+      |> Map.values()
+      |> Enum.reject(& &1[:done])
+
+    resolve_subagent_mcp_origin(
+      active_subagents,
+      state.turn,
+      Map.get(state, :mcp_calls, %{}),
+      tool_name,
+      arguments
+    )
+  end
+
+  # Codex names no call in its MCP requests, so a request is matched to a tool call
+  # Codex said it started with the same tool and arguments, of the parent's turn or a
+  # running subagent: the earliest started that no request has claimed yet. Each call
+  # answers one request, so of a parent and a subagent making the same call, each is
+  # told its own run rather than both being told the pair.
+  defp claim_mcp_call(_state, tool_name, _arguments) when not is_binary(tool_name), do: nil
+
+  defp claim_mcp_call(state, tool_name, arguments) do
+    parent_run = get_in(state, [:turn, :ids, :run])
+
+    parent =
+      for {native, call} <- Map.get(state, :mcp_calls, %{}),
+          is_binary(parent_run),
+          do: {call, parent_run, [:mcp_calls, native]}
+
+    subagents =
+      for {key, entry} <- Map.get(state, :subagents, %{}),
+          not entry[:done],
+          origin <- [subagent_origin_run_id(entry)],
+          is_binary(origin),
+          {native, call} <- Map.get(entry, :mcp_calls, %{}),
+          do: {call, origin, [:subagents, key, :mcp_calls, native]}
+
+    (parent ++ subagents)
+    |> Enum.filter(fn {call, _origin, _path} ->
+      call[:tool] == tool_name and call[:arguments] == arguments and call[:claimed] != true
+    end)
+    |> Enum.min_by(fn {call, _origin, _path} -> call[:seq] || 0 end, fn -> nil end)
+    |> case do
+      nil ->
+        nil
+
+      {call, origin, path} ->
+        {origin, put_in(state, Enum.map(path, &Access.key(&1)), Map.put(call, :claimed, true))}
+    end
   end
 
   defp resolve_subagent_mcp_origin(

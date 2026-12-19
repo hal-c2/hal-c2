@@ -289,32 +289,20 @@ defmodule HalC2.Flows.Live do
   """
   def armed(kind) do
     if Process.whereis(HalC2.Flows.Triggers) do
-      for {_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind),
-          do: normalize_armed(kind, entry)
+      for {_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind), do: entry
     else
       []
     end
   end
 
-  @doc false
-  def armed_entries(kind) when kind in [:turn, :page] do
-    if Process.whereis(HalC2.Flows.Triggers) do
-      for {_pid, entry} <- Registry.lookup(HalC2.Flows.Triggers, kind) do
-        case entry do
-          {flow_id, node_id, config, armed_at} -> {flow_id, node_id, config, armed_at}
-          {flow_id, node_id, config} -> {flow_id, node_id, config, nil}
-        end
-      end
-    else
-      []
-    end
-  end
-
-  defp normalize_armed(kind, {flow_id, node_id, config, _armed_at})
-       when kind in [:turn, :page],
-       do: {flow_id, node_id, config}
-
-  defp normalize_armed(_kind, entry), do: entry
+  @doc """
+  The `:turn` or `:page` triggers armed right now, each `{flowId, nodeId, config, id}`
+  with the id of its activation: an arming of the node that a re-enable, a hold let go
+  or new settings replace with a new id. Read just after an event commits, it is the
+  set that event may start (`fire/2` with `:activation`). Kept under its own registry
+  key, so `armed/1`'s entries stay the `{flowId, nodeId, config}` builds before matched.
+  """
+  def activations(kind) when kind in [:turn, :page], do: armed({:activation, kind})
 
   def receipt_prefix(flow_id), do: "flow-receipt:#{flow_id}:"
 
@@ -477,10 +465,17 @@ defmodule HalC2.Flows.Live do
     # Live armed the flow's latest turning on, waits for the poller to read it anew;
     # so does one whose node has settings this Live has not armed again for yet
     # (`queue/3`).
+    #
+    # A turn or page event starts only the activation it was read under
+    # (`activations/1`): one this Live has since dropped, re-armed or not yet armed
+    # for the flow's latest turning on has no such registration.
     stale? =
-      Map.has_key?(trigger, :arm) and
-        (state.github[trigger.node_id] != trigger.arm or
-           state.armed != (flow || %{})["enabledId"])
+      (Map.has_key?(trigger, :arm) and
+         (state.github[trigger.node_id] != trigger.arm or
+            state.armed != (flow || %{})["enabledId"])) or
+        (Map.has_key?(trigger, :activation) and
+           (state.armed != (flow || %{})["enabledId"] or
+              not MapSet.member?(state.registrations, trigger.activation)))
 
     case receipt_run(Store.meta(Store.path(), receipt)) do
       run_id when is_binary(run_id) ->
@@ -593,6 +588,15 @@ defmodule HalC2.Flows.Live do
     end
   end
 
+  def handle_info(:rearm, state) do
+    flow = Flows.get(state.flow_id)
+
+    state =
+      if match?(%{"enabled" => true}, flow), do: arm(state), else: state
+
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   # A run that parked (`Run.parked/3`) walks on with no task frames left to answer, and
@@ -602,8 +606,11 @@ defmodule HalC2.Flows.Live do
 
   # A Live from before runs waiting on a proposal gave up their turn has none parked,
   # and one from before diffed trigger registrations reads its live ones from the registry.
+  # It arms again once upgraded, so its turn and page triggers gain their activations.
   @impl true
   def code_change(_old, state, _extra) do
+    send(self(), :rearm)
+
     {:ok,
      state
      |> Map.put_new(:parked, %{})
@@ -960,7 +967,7 @@ defmodule HalC2.Flows.Live do
     # Register new/changed triggers before removing stale ones, leaving unchanged
     # registrations untouched so synchronous setup above never opens a zero-trigger gap.
     current = Map.get_lazy(state, :registrations, &current_registrations/0)
-    desired = stamp_timed_triggers(desired, current, System.monotonic_time())
+    desired = with_activations(desired, current, state.armed == flow["enabledId"])
 
     for {kind, entry} <- MapSet.difference(desired, current),
         do: Registry.register(HalC2.Flows.Triggers, kind, entry)
@@ -1074,30 +1081,26 @@ defmodule HalC2.Flows.Live do
 
   defp arm_node(_flow_id, _flow, _node, tasks, regs), do: {tasks, regs}
 
-  # Stamps `:turn` and `:page` entries with the monotonic time they were armed, keeping
-  # the existing entry (and its `armed_at`, or legacy 3-tuple) whenever `{kind, flow,
-  # node, config}` is unchanged.
-  defp stamp_timed_triggers(desired, current, armed_now) do
-    existing =
-      for {kind, entry} <- current,
-          kind in [:turn, :page],
-          into: %{} do
-        case entry do
-          {flow_id, node_id, config, _armed_at} -> {{kind, flow_id, node_id, config}, entry}
-          {flow_id, node_id, config} -> {{kind, flow_id, node_id, config}, entry}
-        end
-      end
+  # Each `:turn` and `:page` registration with its activation (`activations/1`): the
+  # one it had while its `{kind, flow, node, config}` is unchanged under the same
+  # turning on, a new id otherwise.
+  defp with_activations(desired, current, same_turning_on?) do
+    held =
+      for {{:activation, kind}, {flow_id, node_id, config, id}} <- current,
+          same_turning_on?,
+          into: %{},
+          do: {{kind, flow_id, node_id, config}, id}
 
-    MapSet.new(desired, fn
-      {kind, {flow_id, node_id, config}} when kind in [:turn, :page] ->
-        {kind,
-         Map.get_lazy(existing, {kind, flow_id, node_id, config}, fn ->
-           {flow_id, node_id, config, armed_now}
-         end)}
+    for {kind, {flow_id, node_id, config}} <- desired,
+        kind in [:turn, :page],
+        into: desired do
+      id =
+        Map.get_lazy(held, {kind, flow_id, node_id, config}, fn ->
+          System.unique_integer([:positive, :monotonic])
+        end)
 
-      other ->
-        other
-    end)
+      {{:activation, kind}, {flow_id, node_id, config, id}}
+    end
   end
 
   # This Live's arm records, each only while it still names this Live's arm.
@@ -1110,7 +1113,7 @@ defmodule HalC2.Flows.Live do
   end
 
   defp disarm(state) do
-    for kind <- @trigger_kinds,
+    for kind <- @trigger_kinds ++ [{:activation, :turn}, {:activation, :page}],
         do: Registry.unregister(HalC2.Flows.Triggers, kind)
 
     disable_timers(state.flow_id)

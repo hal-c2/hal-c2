@@ -2505,6 +2505,11 @@ defmodule HalC2.FlowsPropTest do
                     {:turn, oneof(~w(proj-a proj-b)),
                      oneof(~w(completed failed interrupted cancelled)), oneof(~w(r1 r2 r3 r4)),
                      oneof([:user, :flow_a, :flow_b, :flow_c, :legacy_flow])}},
+                   # A turn that committed before a flow went off and on again: the
+                   # flow armed since is a new activation, which it never starts.
+                   {2,
+                    {:stale_turn, oneof([:flow_a, :flow_b, :flow_c]), oneof(~w(proj-a proj-b)),
+                     oneof(~w(completed failed)), oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
                    {1, :restart}
                  ])
                )
@@ -2551,51 +2556,74 @@ defmodule HalC2.FlowsPropTest do
           {model, broke}
 
         {:turn, project, status, run_id, origin}, {model, broke} ->
-          event =
-            %{
-              "type" => "turn.finished",
-              "threadId" => "t-#{run_id}",
-              "runId" => run_id,
-              "projectId" => project,
-              "threadTitle" => "Thread #{run_id}",
-              "status" => status,
-              "text" => "Done #{run_id}",
-              "finishedAt" => "2026-01-01T00:00:00Z"
-            }
-            |> with_trigger_origin(origin, flow_ids)
-
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
           :ok = Flows.turn_event(event)
+          turn_step_check(flows, model, broke, event, nil)
 
-          {model, more} =
-            Enum.reduce(flows, {model, []}, fn flow, {model, more} ->
-              heard? = turn_model_hears?(flow, event)
-              seen? = MapSet.member?(model.seen[flow.tag], run_id)
-
-              model =
-                if heard? and not seen? do
-                  %{
-                    model
-                    | seen: Map.update!(model.seen, flow.tag, &MapSet.put(&1, run_id)),
-                      expected: model.expected ++ [{flow.branch, run_id}]
-                  }
-                else
-                  model
-                end
-
-              expected_count = MapSet.size(model.seen[flow.tag])
-              settled? = await_flow_runs_settled(flow.id, expected_count)
-
-              more =
-                if settled?,
-                  do: more,
-                  else: more ++ [{:unsettled, flow.tag, run_id, expected_count}]
-
-              {model, more}
-            end)
-
-          {model, broke ++ more}
+        {:stale_turn, tag, project, status, run_id, origin}, {model, broke} ->
+          event = turn_step_event(project, status, run_id, origin, flow_ids)
+          # The activations armed when the turn committed, read before the flow goes
+          # off and on again, as `HalC2.Orchestration.TurnWriter` reads them.
+          armed = HalC2.Flows.Live.activations(:turn)
+          {:ok, _} = Flows.set_enabled(flow_ids[tag], false)
+          {:ok, _} = Flows.set_enabled(flow_ids[tag], true)
+          :ok = Flows.turn_event(event, armed: armed)
+          turn_step_check(flows, model, broke, event, tag)
       end)
 
+    turn_trigger_verdict(steps, flows, model, broke)
+  end
+
+  defp turn_step_event(project, status, run_id, origin, flow_ids) do
+    %{
+      "type" => "turn.finished",
+      "threadId" => "t-#{run_id}",
+      "runId" => run_id,
+      "projectId" => project,
+      "threadTitle" => "Thread #{run_id}",
+      "status" => status,
+      "text" => "Done #{run_id}",
+      "finishedAt" => "2026-01-01T00:00:00Z"
+    }
+    |> with_trigger_origin(origin, flow_ids)
+  end
+
+  # Each flow hears `event` as the model says, but the one turned off and on again
+  # after the event committed (`deaf`) hears nothing.
+  defp turn_step_check(flows, model, broke, event, deaf) do
+    run_id = event["runId"]
+
+    {model, more} =
+      Enum.reduce(flows, {model, []}, fn flow, {model, more} ->
+        heard? = flow.tag != deaf and turn_model_hears?(flow, event)
+        seen? = MapSet.member?(model.seen[flow.tag], run_id)
+
+        model =
+          if heard? and not seen? do
+            %{
+              model
+              | seen: Map.update!(model.seen, flow.tag, &MapSet.put(&1, run_id)),
+                expected: model.expected ++ [{flow.branch, run_id}]
+            }
+          else
+            model
+          end
+
+        expected_count = MapSet.size(model.seen[flow.tag])
+        settled? = await_flow_runs_settled(flow.id, expected_count)
+
+        more =
+          if settled?,
+            do: more,
+            else: more ++ [{:unsettled, flow.tag, run_id, expected_count}]
+
+        {model, more}
+      end)
+
+    {model, broke ++ more}
+  end
+
+  defp turn_trigger_verdict(steps, flows, model, broke) do
     got =
       ran()
       |> Enum.map(fn {branch, %{"runId" => run_id}} -> {branch, run_id} end)

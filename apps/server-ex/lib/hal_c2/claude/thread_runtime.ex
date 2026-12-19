@@ -906,7 +906,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # The thread would not run the wake (`wake/2`): its messages go on as between turns.
   def handle_info(:wake_refused, %{turn: nil, wake: %{buffer: [_ | _] = buffer} = wake} = state) do
     state = %{state | wake: if(wake.open, do: %{wake | buffer: nil})}
-    {:noreply, buffer |> Enum.reverse() |> Enum.reduce(state, &message/2)}
+    {:noreply, replay(state, wake, Enum.reverse(buffer))}
   end
 
   def handle_info(:wake_refused, state), do: {:noreply, state}
@@ -2507,8 +2507,23 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp work_origin(%{sub: %{run: run_id}}) when is_binary(run_id), do: run_id
   defp work_origin(_work), do: nil
 
+  # The run work Claude starts now came from: a wake's while its messages replay
+  # (`replay/3`), the turn's, else the last run's.
   defp work_origin_run_id(state) do
-    (state.turn && state.turn.ids.run) || fallback_origin_run_id(state)
+    case Map.get(state, :replaying) do
+      %{origin_run_id: origin} when is_binary(origin) -> origin
+      _ -> (state.turn && state.turn.ids.run) || fallback_origin_run_id(state)
+    end
+  end
+
+  # Handles the messages a wake held (`wake/2`) once its run will not show them: work
+  # they start is the wake's (`work_origin_run_id/1`), and the tasks they end were the
+  # wake's to answer, so they leave nothing in `:wake_origins` for a later wake.
+  defp replay(state, wake, messages) do
+    previous = Map.get(state, :replaying)
+    state = Map.put(state, :replaying, %{origin_run_id: wake[:origin_run_id]})
+    state = Enum.reduce(messages, state, &message/2)
+    if previous, do: Map.put(state, :replaying, previous), else: Map.delete(state, :replaying)
   end
 
   defp fallback_origin_run_id(state) do
@@ -2546,7 +2561,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         wake: if(wake.open, do: %{wake | buffer: nil})
     }
 
-    Enum.reduce(buffer, state, &message/2)
+    replay(state, wake, buffer)
   end
 
   # A user's turn that starts while Claude runs a wake takes it over: what the wake said
@@ -2556,10 +2571,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   # its messages for its own run.
   defp take_wake(%{wake: %{open: true} = wake} = state, session) do
     state =
-      (wake.buffer || [])
-      |> Enum.reverse()
-      |> Enum.reject(&result?/1)
-      |> Enum.reduce(%{state | wake: nil}, &message/2)
+      replay(
+        %{state | wake: nil},
+        wake,
+        (wake.buffer || []) |> Enum.reverse() |> Enum.reject(&result?/1)
+      )
 
     if state.session == session,
       do: {%{state | wake: %{open: true, buffer: []}}, [priority: "now"]},
@@ -4735,7 +4751,8 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     state =
-      if state.turn == nil and Keyword.get(opts, :record_wake_origin?, true) do
+      if state.turn == nil and Keyword.get(opts, :record_wake_origin?, true) and
+           not Map.has_key?(state, :replaying) do
         case work_origin(work) do
           origin when is_binary(origin) ->
             Map.update(state, :wake_origins, [origin], &(&1 ++ [origin]))

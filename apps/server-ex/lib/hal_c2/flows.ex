@@ -880,15 +880,17 @@ defmodule HalC2.Flows do
   @doc """
   Starts the flows whose turn triggers hear `run_id` of `thread_id` end with `status`
   (`HalC2.Orchestration.TurnWriter`). Does nothing when no `trigger.turn` node is armed.
+
+  Options: `:armed`, the `Live.activations(:turn)` read just after the end committed
+  (read now when absent), the only activations the end may start; `:answer`, the
+  turn's answer when its caller knows it (a run that never started has none), read
+  from the thread otherwise; `:finished_at`.
   """
   def turn_finished(thread_id, run_id, status, opts \\ [])
 
   def turn_finished(thread_id, run_id, status, opts)
       when is_binary(thread_id) and is_binary(run_id) and is_binary(status) and is_list(opts) do
-    occurred_at = Keyword.get(opts, :occurred_at)
-    finished_at = Keyword.get(opts, :finished_at)
-
-    case Live.armed_entries(:turn) |> eligible_armed(occurred_at) do
+    case Keyword.get_lazy(opts, :armed, fn -> Live.activations(:turn) end) do
       [] ->
         :ok
 
@@ -906,8 +908,8 @@ defmodule HalC2.Flows do
             "projectId" => thread["projectId"],
             "threadTitle" => thread["title"],
             "status" => status,
-            "text" => turn_answer(stream, run_id),
-            "finishedAt" => finished_at || run["completedAt"] || Entities.now()
+            "text" => Keyword.get_lazy(opts, :answer, fn -> turn_answer(stream, run_id) end),
+            "finishedAt" => opts[:finished_at] || run["completedAt"] || Entities.now()
           }
           |> put_flow_origin(origin_flow_id, from_flow?)
 
@@ -917,15 +919,16 @@ defmodule HalC2.Flows do
 
   def turn_finished(_thread_id, _run_id, _status, _opts), do: :ok
 
-  @doc "Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`)."
+  @doc """
+  Starts the flows whose turn triggers hear `event` (`HalC2.Flows.Nodes.Turn`), of
+  the activations in `:armed` (`turn_finished/4`).
+  """
   def turn_event(event, opts \\ [])
 
   def turn_event(%{"runId" => run_id, "threadId" => thread_id} = event, opts)
       when is_binary(run_id) and is_binary(thread_id) and is_list(opts) do
-    occurred_at = Keyword.get(opts, :occurred_at)
-
-    Live.armed_entries(:turn)
-    |> eligible_armed(occurred_at)
+    opts
+    |> Keyword.get_lazy(:armed, fn -> Live.activations(:turn) end)
     |> dispatch_turn_event(event, thread_id, run_id)
   end
 
@@ -935,10 +938,11 @@ defmodule HalC2.Flows do
     status = event["status"] || "ended"
     where = event["threadTitle"] || thread_id
 
-    for {flow_id, node_id, config} <- armed,
+    for {flow_id, node_id, config, _id} = activation <- armed,
         HalC2.Flows.Nodes.Turn.hears?(config, event, flow_id) do
       fire_trigger(flow_id, %{
         node_id: node_id,
+        activation: {{:activation, :turn}, activation},
         payload: event,
         key: "turn:#{node_id}:#{run_id}",
         summary: "Turn #{status} in #{where}",
@@ -956,14 +960,16 @@ defmodule HalC2.Flows do
     :ok
   end
 
-  @doc "Starts the flows whose page triggers hear `event` (`HalC2.Flows.Nodes.Page`)."
+  @doc """
+  Starts the flows whose page triggers hear `event` (`HalC2.Flows.Nodes.Page`), of
+  the activations in `:armed`: the `Live.activations(:page)` read just after the
+  change committed (`HalC2.Space`), read now when absent.
+  """
   def page_event(event, opts \\ [])
 
   def page_event(%{"pageId" => page_id, "spaceId" => space_id, "kind" => kind} = event, opts)
       when is_binary(page_id) and is_binary(space_id) and is_binary(kind) and is_list(opts) do
-    occurred_at = Keyword.get(opts, :occurred_at)
-
-    case Live.armed_entries(:page) |> eligible_armed(occurred_at) do
+    case Keyword.get_lazy(opts, :armed, fn -> Live.activations(:page) end) do
       [] -> :ok
       armed -> dispatch_page_event(armed, with_page_flow_origin(event), page_id, kind)
     end
@@ -971,22 +977,15 @@ defmodule HalC2.Flows do
 
   def page_event(_event, _opts), do: :ok
 
-  # A deferred event whose `occurred_at` precedes a trigger's `armed_at` belongs to before
-  # that activation existed; entries without `armed_at` (hot-upgraded) remain eligible.
-  defp eligible_armed(entries, occurred_at) do
-    for {flow_id, node_id, config, armed_at} <- entries,
-        not (is_integer(occurred_at) and is_integer(armed_at) and occurred_at < armed_at),
-        do: {flow_id, node_id, config}
-  end
-
   defp dispatch_page_event(armed, event, page_id, kind) do
     revision = event["revision"] || event["changedAt"] || ""
     title = event["title"] || page_id
 
-    for {flow_id, node_id, config} <- armed,
+    for {flow_id, node_id, config, _id} = activation <- armed,
         HalC2.Flows.Nodes.Page.hears?(config, event, flow_id) do
       fire_trigger(flow_id, %{
         node_id: node_id,
+        activation: {{:activation, :page}, activation},
         payload: event,
         key: "page:#{node_id}:#{page_id}:#{revision}",
         summary: "Page #{kind}: #{title}",

@@ -430,8 +430,9 @@ defmodule HalC2.Flows.LiveTest do
   end
 
   # Regression: a Live upgraded from before diffed trigger registrations has no
-  # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`.
-  test "code_change/3 migrates missing :registrations from live registry entries without duplicating" do
+  # `:registrations` field in state, while already holding entries in `HalC2.Flows.Triggers`;
+  # one from before activations holds its turn and page triggers without them.
+  test "code_change/3 migrates :registrations from the registry and arms activations" do
     {:ok, %{"id" => flow_id}} = Flows.create("Upgrade registrations")
     turn_node = node(flow_id, "trigger.turn", 0)
     page_node = node(flow_id, "trigger.page", 0, 200)
@@ -445,8 +446,15 @@ defmodule HalC2.Flows.LiveTest do
     assert [{^flow_id, ^page_node, page_config}] =
              Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
 
-    # Simulate an older Live state that pre-dates `:registrations` and `:parked`.
-    :sys.replace_state(pid, fn state -> Map.drop(state, [:registrations, :parked]) end)
+    # Simulate an older Live state that pre-dates `:registrations`, `:parked` and
+    # activations.
+    :sys.replace_state(pid, fn state ->
+      Registry.unregister(HalC2.Flows.Triggers, {:activation, :turn})
+      Registry.unregister(HalC2.Flows.Triggers, {:activation, :page})
+      Map.drop(state, [:registrations, :parked])
+    end)
+
+    assert [] == activations(:turn, flow_id)
 
     :ok = :sys.suspend(pid)
 
@@ -456,20 +464,20 @@ defmodule HalC2.Flows.LiveTest do
       :sys.resume(pid)
     end
 
+    # `:rearm`, sent by the upgrade, is handled before this.
     migrated = :sys.get_state(pid)
     assert migrated.parked == %{}
 
-    assert [{:turn, {^flow_id, ^turn_node, ^turn_config, turn_armed_at}}] =
+    assert [{:turn, {^flow_id, ^turn_node, ^turn_config}}] =
              Enum.filter(migrated.registrations, &match?({:turn, _}, &1))
 
-    assert is_integer(turn_armed_at)
+    assert [{^flow_id, ^turn_node, ^turn_config}] =
+             Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
 
-    assert [{:page, {^flow_id, ^page_node, ^page_config, page_armed_at}}] =
-             Enum.filter(migrated.registrations, &match?({:page, _}, &1))
+    assert [{^flow_id, ^turn_node, ^turn_config, turn_id}] = activations(:turn, flow_id)
+    assert [{^flow_id, ^page_node, ^page_config, page_id}] = activations(:page, flow_id)
 
-    assert is_integer(page_armed_at)
-
-    # Updating one trigger preserves the other's armed_at; removing the other drops it cleanly.
+    # New settings give the node a new activation; the other keeps its own.
     {:ok, _} =
       Flows.update_node(%{
         "flowId" => flow_id,
@@ -477,8 +485,12 @@ defmodule HalC2.Flows.LiveTest do
         "config" => %{"projectId" => "proj-migrated"}
       })
 
-    assert [{^flow_id, ^page_node, ^page_config, ^page_armed_at}] =
-             Enum.filter(Live.armed_entries(:page), &(elem(&1, 0) == flow_id))
+    assert [{^flow_id, ^page_node, ^page_config, ^page_id}] = activations(:page, flow_id)
+
+    assert [{^flow_id, ^turn_node, %{"projectId" => "proj-migrated"}, new_turn_id}] =
+             activations(:turn, flow_id)
+
+    assert new_turn_id != turn_id
 
     {:ok, _} = Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [page_node]})
 
@@ -486,7 +498,56 @@ defmodule HalC2.Flows.LiveTest do
              Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
 
     assert [] == Enum.filter(Live.armed(:page), &(elem(&1, 0) == flow_id))
+    assert [] == activations(:page, flow_id)
   end
+
+  # Regression (PR #2919 review): a trigger turned off and on again under the same
+  # settings is a new activation, so an event read under the first starts nothing.
+  test "a turn trigger turned off and on again gets a new activation that refuses old events" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Re-enabled activation")
+    turn_node = node(flow_id, "trigger.turn", 0)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    assert [{^flow_id, ^turn_node, config, first} = before] = activations(:turn, flow_id)
+
+    # An unchanged flow arms again under the same activation.
+    :ok = GenServer.call(live(flow_id), :rearm)
+    assert [^before] = activations(:turn, flow_id)
+
+    {:ok, _} = Flows.set_enabled(flow_id, false)
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+
+    assert [{^flow_id, ^turn_node, ^config, second}] = activations(:turn, flow_id)
+    assert second != first
+
+    fire = fn activation ->
+      Live.fire(flow_id, %{
+        node_id: turn_node,
+        activation: {{:activation, :turn}, activation},
+        payload: %{},
+        key: "turn:#{turn_node}:#{System.unique_integer([:positive])}",
+        summary: "Test",
+        coalesce: false
+      })
+    end
+
+    assert {:error, :rearmed} = fire.(before)
+    assert {:ok, run_id} = fire.({flow_id, turn_node, config, second})
+    assert is_binary(run_id)
+
+    # The same Live arming under a turning on it had not armed for (the flow went off
+    # and on before it heard) mints one too.
+    pid = live(flow_id)
+    :sys.replace_state(pid, &%{&1 | armed: "an-earlier-turning-on"})
+    :ok = GenServer.call(pid, :rearm)
+
+    assert [{^flow_id, ^turn_node, ^config, third}] = activations(:turn, flow_id)
+    assert third != second
+    assert {:error, :rearmed} = fire.({flow_id, turn_node, config, second})
+  end
+
+  defp activations(kind, flow_id),
+    do: Enum.filter(Live.activations(kind), &(elem(&1, 0) == flow_id))
 
   defp trigger(node_id, key),
     do: %{node_id: node_id, payload: %{}, key: key, summary: "Test", coalesce: true}

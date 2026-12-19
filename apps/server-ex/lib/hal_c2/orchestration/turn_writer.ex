@@ -1142,16 +1142,15 @@ defmodule HalC2.Orchestration.TurnWriter do
               checkpoint_changes(stream, state.turn, checkpoint, at) ++
               ended(stream, state.turn.ids, status, failure, checkpoint, at)
 
-          {Enum.filter(changes, &is_tuple/1),
-           {:ended, queue_starts?(stream, state.thread_id), System.monotonic_time()}}
+          {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
         else
           {[], {:already, recorded?(stream, checkpoint)}}
         end
       end)
 
     case ended do
-      {:ended, queue?, occurred_at} ->
-        finished(state, status, failure, queue?, occurred_at: occurred_at, finished_at: at)
+      {:ended, queue?} ->
+        finished(state, status, failure, queue?, armed: turn_triggers(), finished_at: at)
 
       # Deleted, or abandoned, before the provider's turn ended: that end stands.
       {:already, recorded?} ->
@@ -1436,13 +1435,10 @@ defmodule HalC2.Orchestration.TurnWriter do
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
 
     # Flows watching turns hear this one end, whether or not any plugin is observing.
-    if HalC2.Flows.Live.armed(:turn) != [] do
+    # Only the turn triggers armed as the end committed (`turn_triggers/0`) hear it.
+    with [_ | _] = armed <- Keyword.get_lazy(opts, :armed, &turn_triggers/0) do
       run_id = ids.run
-
-      flow_opts = [
-        occurred_at: Keyword.get(opts, :occurred_at) || System.monotonic_time(),
-        finished_at: Keyword.get(opts, :finished_at)
-      ]
+      flow_opts = [armed: armed, finished_at: Keyword.get(opts, :finished_at)]
 
       HalC2.Streams.Tasks.start(fn ->
         HalC2.Flows.turn_finished(thread_id, run_id, status, flow_opts)
@@ -1451,6 +1447,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     :ok
   end
+
+  # The turn triggers armed now; read straight after a run's end commits, the ones
+  # that end may start (`HalC2.Flows.turn_finished/4`).
+  defp turn_triggers, do: HalC2.Flows.Live.activations(:turn)
 
   # Plugins that hear turns hear this one end, from the process that drove it, after
   # its items, with the run's place in its thread (`Host.history/3`'s ordinals). The
@@ -1580,8 +1580,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                 )
 
             {Enum.filter(changes, &is_tuple/1),
-             {state, queue_starts?(stream, thread_id), closed_items(open),
-              System.monotonic_time()}}
+             {state, queue_starts?(stream, thread_id), closed_items(open)}}
 
           # Its runtime went as its end recorded: what it kept running went with it.
           %{} = run when not keep? ->
@@ -1608,12 +1607,13 @@ defmodule HalC2.Orchestration.TurnWriter do
         unless recorded?, do: drop_capture(cwd, checkpoint)
         :ok
 
-      {state, queue?, closed, occurred_at} ->
+      {state, queue?, closed} ->
+        armed = turn_triggers()
         # A start still in flight for the run (its runtime stopped answering)
         # must not hold the thread's work behind it.
         HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
         observe_closed(state, closed, status)
-        finished(state, status, failure, queue?, occurred_at: occurred_at, finished_at: at)
+        finished(state, status, failure, queue?, armed: armed, finished_at: at)
     end
   end
 
@@ -1754,8 +1754,7 @@ defmodule HalC2.Orchestration.TurnWriter do
                 open ++ ended(stream, turn.ids, "completed", nil, checkpoint, at)
 
             {Enum.filter(changes, &is_tuple/1),
-             {state, queue_starts?(stream, thread_id), closed_items(open),
-              System.monotonic_time()}}
+             {state, queue_starts?(stream, thread_id), closed_items(open)}}
 
           _ ->
             {[], nil}
@@ -1763,9 +1762,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
 
     case completed do
-      {state, queue?, closed, occurred_at} ->
+      {state, queue?, closed} ->
+        armed = turn_triggers()
         observe_closed(state, closed, "completed")
-        finished(state, "completed", nil, queue?, occurred_at: occurred_at, finished_at: at)
+        finished(state, "completed", nil, queue?, armed: armed, finished_at: at)
 
       nil ->
         :ok
