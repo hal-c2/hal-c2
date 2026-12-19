@@ -70,9 +70,14 @@ defmodule HalC2.Orchestration do
     "flow-message:",
     "message:restart-continuation:"
   ]
+  # Commands only the MC sends itself: a client's gets the answer an unknown one does.
+  @internal_commands ~w(thread.title.regeneration.complete)
 
   @doc "Handles one client RPC by method name; see `packages/contracts/src/orchestrationV2.ts`."
   @spec handle(String.t(), map) :: {:ok, term} | {:error, String.t() | map}
+  def handle("orchestration.dispatchCommand", %{"type" => type}) when type in @internal_commands,
+    do: {:error, "#{type} is not supported by this MC yet"}
+
   def handle("orchestration.dispatchCommand", command) do
     case internal_message_id(command) do
       nil -> dispatch_rpc(strip_internal_command_fields(command))
@@ -3212,7 +3217,13 @@ defmodule HalC2.Orchestration do
     result = %{"threadId" => thread_id, "resumed" => created == :resumed}
 
     if titling,
-      do: generate_title(thread_id, command["text"] || "", command["attachments"] || [])
+      do:
+        generate_title(
+          thread_id,
+          titling["requestId"],
+          command["text"] || "",
+          command["attachments"] || []
+        )
 
     launched =
       case first do
@@ -3306,14 +3317,17 @@ defmodule HalC2.Orchestration do
   # `attachments`, or, regenerating, from its user and assistant messages and
   # its `previous` title. The thread keeps its title until a new one arrives;
   # generation that fails or keeps the title clears the thread's in-flight
-  # mark (`titleRegeneration`). It is an effect on its own lane, so it neither
-  # waits for nor delays the thread's provider work; a first title that fails
-  # is retried by the effect worker, a regeneration is tried once.
-  defp generate_title(thread_id, text, attachments, previous \\ nil, fork_source \\ nil) do
+  # mark (`titleRegeneration`). Both land only while `request` is still the
+  # mark's, so a rename or a newer request made meanwhile wins. It is an effect
+  # on its own lane, so it neither waits for nor delays the thread's provider
+  # work; a first title that fails is retried by the effect worker, a
+  # regeneration is tried once.
+  defp generate_title(thread_id, request, text, attachments, previous \\ nil, fork_source \\ nil) do
     HalC2.Orchestration.Effects.enqueue(
       thread_id,
       "thread-title.generate",
       %{
+        "requestId" => request,
         "text" => text,
         "attachments" => attachments,
         "previous" => previous,
@@ -3352,20 +3366,14 @@ defmodule HalC2.Orchestration do
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
       {:ok, %{"title" => title}} when title != "New thread" ->
-        if previous != nil and String.trim(title) == String.trim(previous) do
-          title_settled(thread_id)
-        else
-          dispatch(%{
-            "type" => "thread.metadata.update",
-            "threadId" => thread_id,
-            "title" => title
-          })
-        end
+        if previous != nil and String.trim(title) == String.trim(previous),
+          do: title_settled(thread_id, args),
+          else: title_settled(thread_id, args, title)
 
         :ok
 
       {:ok, _} ->
-        title_settled(thread_id)
+        title_settled(thread_id, args)
         :ok
 
       failure ->
@@ -3376,19 +3384,38 @@ defmodule HalC2.Orchestration do
         else
           require Logger
           Logger.warning(message)
-          title_settled(thread_id)
+          title_settled(thread_id, args)
           {:error, message}
         end
     end
   end
 
-  defp title_settled(thread_id),
+  # Lands `title`, or with none clears the mark, only while the effect's request
+  # is the thread's in-flight one. An effect enqueued by a release that did not
+  # carry its request lands as it did then, unguarded.
+  defp title_settled(thread_id, args, title \\ nil)
+
+  defp title_settled(thread_id, %{"requestId" => request}, title),
     do:
-      dispatch(%{
-        "type" => "thread.metadata.update",
-        "threadId" => thread_id,
-        "regenerateTitle" => false
-      })
+      dispatch(
+        %{
+          "type" => "thread.title.regeneration.complete",
+          "threadId" => thread_id,
+          "requestId" => request
+        }
+        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+      )
+
+  defp title_settled(thread_id, _args, title),
+    do:
+      dispatch(
+        %{
+          "type" => "thread.metadata.update",
+          "threadId" => thread_id,
+          "regenerateTitle" => false
+        }
+        |> then(&if(title, do: Map.put(&1, "title", title), else: &1))
+      )
 
   defp regenerate_title(thread_id) do
     # The first message counts, so older runs' are read too.
@@ -3400,12 +3427,16 @@ defmodule HalC2.Orchestration do
 
     {messages, fork_source} = fork_title_context(thread, messages, ordinals)
 
-    case HalC2.TextGeneration.Prompts.thread_context(messages) do
-      {"", []} ->
-        title_settled(thread_id)
+    # The request in flight; one renamed away already has nothing left to title.
+    case {thread["titleRegeneration"], HalC2.TextGeneration.Prompts.thread_context(messages)} do
+      {%{"requestId" => request}, {"", []}} ->
+        title_settled(thread_id, %{"requestId" => request})
 
-      {text, attachments} ->
-        generate_title(thread_id, text, attachments, thread["title"] || "", fork_source)
+      {%{"requestId" => request}, {text, attachments}} ->
+        generate_title(thread_id, request, text, attachments, thread["title"] || "", fork_source)
+
+      {_, _} ->
+        :ok
     end
   end
 
