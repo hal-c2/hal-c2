@@ -4811,7 +4811,12 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
           st
           | turn: nil,
             last_ids: %{run: "run-user-ordinary"},
-            wake: %{open: false, buffer: [notice], origin_run_id: "run-flow-wake"},
+            wake: %{
+              open: false,
+              buffer: [notice],
+              origin_run_id: "run-flow-wake",
+              message_id: "message-refused-wake"
+            },
             tasks: %{"task-refused-1" => "tool-refused-1"},
             work: %{
               "tool-refused-1" => %{
@@ -4825,7 +4830,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         }
       end)
 
-      send(pid, :wake_refused)
+      send(pid, {:wake_refused, "message-refused-wake"})
       wait_until(fn -> :sys.get_state(pid).work == %{} end)
 
       state = :sys.get_state(pid)
