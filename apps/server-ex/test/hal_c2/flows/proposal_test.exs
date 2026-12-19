@@ -37,9 +37,42 @@ defmodule HalC2.Flows.ProposalTest do
     end
   end
 
+  # Tells the test whether a person approved what its value came from.
+  defmodule Witness do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.witness",
+        "label" => "Witness",
+        "description" => "Says whether its value was approved.",
+        "category" => "effect",
+        "role" => "sink",
+        "inputs" => [input("value", "Value", "any")],
+        "outputs" => [],
+        "config" => []
+      })
+    end
+
+    @impl true
+    def run(_inputs, _config, ctx) do
+      send(Application.get_env(:hal_c2, :flow_test_probe), {:approved?, ctx.approved?.("value")})
+      {:ok, %{}}
+    end
+  end
+
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :flow_node_types, HalC2.Test.FlowNodes.modules() ++ [Probe])
+
+    Application.put_env(
+      :hal_c2,
+      :flow_node_types,
+      HalC2.Test.FlowNodes.modules() ++ [Probe, Witness]
+    )
+
     Application.put_env(:hal_c2, :flow_test_probe, self())
 
     on_exit(fn ->
@@ -151,6 +184,34 @@ defmodule HalC2.Flows.ProposalTest do
     assert run["nodes"][flow.proposal]["decision"] == "approved"
     assert run["nodes"][flow.approved]["status"] == "completed"
     assert run["nodes"][flow.rejected]["status"] == "skipped"
+  end
+
+  # Regression (CodeRabbit on #3023): `memory.save` trusted anything a proposal fed as a
+  # person's approval, though a proposal set to apply passes its value on unasked.
+  test "a node knows its value was approved only when a person decided so in this run" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Witnessed")
+    trigger = node(flow_id, "trigger.manual")
+    proposal = node(flow_id, "proposal")
+    witness = node(flow_id, "test.witness")
+    wire(flow_id, trigger, "event", proposal, "value")
+    wire(flow_id, proposal, "approved", witness, "value")
+    flow = %{flow: flow_id, proposal: proposal}
+
+    run_id = waiting(flow)
+    assert {:ok, %{}} = decide(flow, run_id, "approved")
+    assert ended(flow_id, run_id)["status"] == "completed"
+    assert_received {:approved?, true}
+
+    {:ok, _} =
+      Flows.update_node(%{
+        "flowId" => flow_id,
+        "nodeId" => proposal,
+        "config" => %{"apply" => true}
+      })
+
+    {:ok, %{"runId" => applied}} = Flows.run_now(%{"flowId" => flow_id})
+    assert ended(flow_id, applied)["status"] == "completed"
+    assert_received {:approved?, false}
   end
 
   # Regression (#2202): a run waiting on a proposal kept frames of `Run` and

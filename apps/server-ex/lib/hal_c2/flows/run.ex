@@ -393,6 +393,7 @@ defmodule HalC2.Flows.Run do
       park: fn wait -> park(flow_id, run_id, id, wait, checkpoint(graph, acc)) end,
       pending: pending,
       propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
+      approved?: fn port -> approved?(flow_id, run_id, graph, id, port) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
       allowed?: fn permission, name, value ->
@@ -483,6 +484,19 @@ defmodule HalC2.Flows.Run do
       decided ->
         decided
     end
+  end
+
+  # Whether input `port` of node `id` comes straight from the "approved" output of a
+  # proposal a person approved in this run: `decide/4` is all that puts a decision on a
+  # node's entry, so a proposal set to apply, which approves with no one asked, is not.
+  defp approved?(flow_id, run_id, graph, id, port) do
+    nodes = (Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) || %{})["nodes"] || %{}
+
+    Enum.any?(Graph.inputs(graph, id), fn %{"from" => from, "to" => to} ->
+      to["port"] == port and from["port"] == "approved" and
+        (graph.nodes[from["nodeId"]] || %{})["type"] == "proposal" and
+        (nodes[from["nodeId"]] || %{})["decision"] == "approved"
+    end)
   end
 
   # The decision on the proposal node `id`, `:waits` while there is none.
