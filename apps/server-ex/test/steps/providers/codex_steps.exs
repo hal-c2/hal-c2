@@ -3429,9 +3429,7 @@ Red"} <- StreamState.get(state, "message")[message],
     subagent = subagent_entity(context)
     child_id = subagent["childThreadId"]
 
-    World.await_value(context, @thread, fn _state ->
-      child = HalC2.Streams.Server.state(HalC2.Streams.ensure(child_id))
-
+    World.await_stream(child_id, fn child ->
       Enum.find(
         StreamState.list(child, "message"),
         &(&1["role"] == "user" and &1["text"] == "also check the tests")
