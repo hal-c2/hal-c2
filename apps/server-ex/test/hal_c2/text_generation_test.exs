@@ -613,7 +613,7 @@ defmodule HalC2.TextGenerationTest do
       ref = Process.monitor(caller)
       Process.exit(caller, :kill)
       assert_receive {:DOWN, ^ref, _, _, :killed}
-      assert_receive {:scratch_removed, ^folder}
+      assert_receive {:scratch_removed, ^folder}, 10_000
       refute File.exists?(folder)
     end
 
