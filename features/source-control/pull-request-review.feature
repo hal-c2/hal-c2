@@ -3001,6 +3001,12 @@ Feature: Reviewing a pull request
       | is not     | a failure |
       | is allowed | neutral   |
 
+  @mc @priority-low
+  Scenario: A GitLab trigger job without a name is not listed
+    Given the pipeline of a GitLab merge request has a trigger job without a name that started a child pipeline
+    When the user reads its checks
+    Then "Pipeline" is the only check listed
+
   # Upstream #25195: a pipeline waiting on a delayed job read as neutral, as if it had finished.
   @mc @priority-low
   Scenario Outline: A GitLab pipeline state is read as a check state

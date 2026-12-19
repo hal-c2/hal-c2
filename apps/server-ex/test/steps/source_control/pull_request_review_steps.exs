@@ -1022,6 +1022,22 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     |> answer_ci()
   end
 
+  step "the pipeline of a GitLab merge request has a trigger job without a name that started a child pipeline",
+       context do
+    context
+    |> pipeline("success", :unreadable)
+    |> put_in([:gitlab_ci, :bridges], [
+      bridge(nil, false, "failed"),
+      bridge("  ", false, "failed")
+    ])
+    |> answer_ci()
+  end
+
+  step "{string} is the only check listed", %{args: [name]} = context do
+    assert [%{"name" => ^name}] = context.checks
+    context
+  end
+
   step ~r/^the child pipeline failed, and the trigger job (?<allowed>is not|is allowed) to fail$/,
        %{args: [allowed]} = context do
     [%{"name" => name}] = context.gitlab_ci.bridges

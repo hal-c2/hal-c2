@@ -2080,9 +2080,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
     hosted_project(context, "GitLab", [h(1, %{"pipeline" => status}), h(2)])
   end
 
-  step ~r/^a GitLab merge request whose latest pipeline (?<pipeline>was canceled|is running)$/,
+  step ~r/^a GitLab merge request whose latest pipeline (?<pipeline>was canceled|is running|is being cancelled|is scheduled)$/,
        %{args: [pipeline]} = context do
-    status = if pipeline == "was canceled", do: "canceled", else: "running"
+    status =
+      %{
+        "was canceled" => "canceled",
+        "is running" => "running",
+        "is being cancelled" => "canceling",
+        "is scheduled" => "scheduled"
+      }[pipeline]
+
     hosted_project(context, "GitLab", [h(1, %{"pipeline" => status}), h(2)])
   end
 
