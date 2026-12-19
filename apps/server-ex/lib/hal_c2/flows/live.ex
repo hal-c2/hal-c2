@@ -512,6 +512,9 @@ defmodule HalC2.Flows.Live do
           :edited ->
             {:reply, {:error, :rearmed}, state} |> idle()
 
+          :off ->
+            {:reply, {:error, %{"message" => "The flow is turned off."}}, state} |> idle()
+
           {run_id, state} ->
             put_receipt(receipt, run_id)
             # `take/2`'s caller learns the run is taken before it can start.
@@ -699,6 +702,9 @@ defmodule HalC2.Flows.Live do
   # node is gone or now has another type or settings than this Live armed it with:
   # an edit commits before its flow's Live arms again (`Flows.transact/2`), so that is
   # decided in the flow's stream with the run's append, which no edit comes between.
+  # So is `:off`, for a run not by hand once the flow is off or held: it is read there
+  # too, so a run is appended only for a flow that was on as it was taken, however late
+  # after `fire`'s own read the turning off committed.
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
 
@@ -730,15 +736,21 @@ defmodule HalC2.Flows.Live do
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
         node = Flows.graph(stream).nodes[trigger.node_id]
 
-        if armed != nil and armed != [node && {node["type"], node["config"] || %{}}] do
-          {[], :edited}
-        else
-          gone = pruned(stream, @runs_kept - 1)
+        cond do
+          not (Map.get(trigger, :by_hand, false) or
+                   match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))) ->
+            {[], :off}
 
-          {[
-             {"flowRun", run_id, Patch.diff(nil, run)}
-             | Enum.map(gone, &{"flowRun", &1, Patch.delete()})
-           ], {:ok, gone}}
+          armed != nil and armed != [node && {node["type"], node["config"] || %{}}] ->
+            {[], :edited}
+
+          true ->
+            gone = pruned(stream, @runs_kept - 1)
+
+            {[
+               {"flowRun", run_id, Patch.diff(nil, run)}
+               | Enum.map(gone, &{"flowRun", &1, Patch.delete()})
+             ], {:ok, gone}}
         end
       end)
 

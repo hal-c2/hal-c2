@@ -216,6 +216,37 @@ defmodule HalC2.Flows.LiveTest do
     held(run_id)
   end
 
+  # Regression (PR #2919 review): a Live that read its flow as on just before it was
+  # turned off still appended an automatic run, after the flow went off.
+  test "a trigger read as its flow is turned off is refused, not run after it" do
+    {flow_id, a, _b} = two_sources()
+    {:ok, _} = Flows.set_enabled(flow_id, true)
+    live = live(flow_id)
+    [{index, _}] = Registry.lookup(HalC2.Streams.Registry, Flows.index())
+
+    # The flows' index holds both reads until the Live has read the flow as on and the
+    # turning off is the next thing it takes.
+    1 = :erlang.trace(index, true, [:receive])
+    :ok = :sys.suspend(index)
+    fire = Task.async(fn -> Live.fire(flow_id, trigger(a, "k1")) end)
+
+    assert_receive {:trace, ^index, :receive,
+                    {:"$gen_call", {^live, _}, {:get, "flow", ^flow_id}}},
+                   @wait
+
+    off = Task.async(fn -> Flows.set_enabled(flow_id, false) end)
+    assert_receive {:trace, ^index, :receive, {:"$gen_call", _, {:transact, :flow, _, _}}}, @wait
+    :erlang.trace(index, false, [:receive])
+    :ok = :sys.resume(index)
+
+    assert {:error, %{"message" => "The flow is turned off."}} = Task.await(fire, @wait)
+    assert {:ok, %{"enabled" => false}} = Task.await(off, @wait)
+    assert runs(flow_id) == []
+
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "nodeId" => a})
+    held(run_id)
+  end
+
   # Regression (review): a run whose trigger was removed while it was queued skipped
   # every node and reported that it completed.
   test "a run whose trigger was removed before it ran fails saying so" do
