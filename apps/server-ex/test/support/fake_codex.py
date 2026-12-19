@@ -6,7 +6,8 @@
 # the turn ran on and whether handed-off history or merged work came with the message; "exit before
 # starting" makes the process exit on turn/start, and "refuse to start" refuses it ("... without a reason" with no message). With FAKE_CODEX_LOG set, every request the MC sends
 # is appended to that file as one JSON line, and every answer to our own requests as
-# {"method": "response", "params": {"id": ..., "result": ...}}; while the file FAKE_CODEX_REJECT_STEER
+# {"method": "response", "params": {"id": ..., "result": ...}} (an error answer as "error-response",
+# with "error"); while the file FAKE_CODEX_REJECT_STEER
 # names exists, turn/steer is refused, and while FAKE_CODEX_HOLD_STEER's exists it waits. "stream ..." turns pace themselves by gate files
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
@@ -61,7 +62,7 @@ def boot_id():
         return None
 
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
-       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY")})
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
 
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
@@ -283,6 +284,9 @@ for line in sys.stdin:
     elif os.environ.get("FAKE_CODEX_LOG") and "result" in msg:
         with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
             f.write(json.dumps({"method": "response", "params": {"id": mid, "result": msg["result"]}}) + "\n")
+    elif os.environ.get("FAKE_CODEX_LOG") and "error" in msg:
+        with open(os.environ["FAKE_CODEX_LOG"], "a") as f:
+            f.write(json.dumps({"method": "error-response", "params": {"id": mid, "error": msg["error"]}}) + "\n")
     if mid is None:
         continue
     # FAKE_CODEX_REQUEST_LOG collects the method of every request, one per line.
