@@ -63,7 +63,7 @@ defmodule HalC2.AgentSandboxTest do
 
   describe "the egress proxy's listeners" do
     setup %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
       # A socket path must fit in 108 bytes, even with a long external TMPDIR.
       sockets =
         Path.join(
@@ -75,7 +75,6 @@ defmodule HalC2.AgentSandboxTest do
 
       on_exit(fn ->
         Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-        Application.delete_env(:hal_c2, :home)
         File.rm_rf!(sockets)
       end)
 
@@ -143,7 +142,7 @@ defmodule HalC2.AgentSandboxTest do
 
   describe "a thread's tunnels" do
     setup %{tmp_dir: dir} do
-      Application.put_env(:hal_c2, :home, dir)
+      HalC2.Test.Mc.World.put_app_env(:home, dir)
 
       sockets =
         Path.join(
@@ -155,7 +154,6 @@ defmodule HalC2.AgentSandboxTest do
 
       on_exit(fn ->
         Application.delete_env(:hal_c2, :agent_sandbox_socket_dir)
-        Application.delete_env(:hal_c2, :home)
         File.rm_rf!(sockets)
       end)
 

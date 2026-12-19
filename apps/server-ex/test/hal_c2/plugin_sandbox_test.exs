@@ -87,8 +87,7 @@ defmodule HalC2.PluginSandboxTest do
   '''
 
   setup %{tmp_dir: dir} do
-    Application.put_env(:hal_c2, :home, Path.join(dir, "home"))
-    on_exit(fn -> Application.delete_env(:hal_c2, :home) end)
+    HalC2.Test.Mc.World.put_app_env(:home, Path.join(dir, "home"))
     pure = Path.join(dir, "pure")
     File.mkdir_p!(pure)
     File.write!(Path.join(pure, "probe.ex"), @probe)
