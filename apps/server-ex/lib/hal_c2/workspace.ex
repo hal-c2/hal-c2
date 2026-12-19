@@ -99,8 +99,6 @@ defmodule HalC2.Workspace do
         )
         |> Enum.filter(&(input["imageOnly"] != true or image?(&1["path"])))
         |> rank(root, String.downcase(query))
-        |> Stream.reject(linked_protected(root))
-        |> Enum.take(limit + 1)
 
       {:ok, %{"entries" => Enum.take(matches, limit), "truncated" => length(matches) > limit}}
     end
@@ -112,12 +110,7 @@ defmodule HalC2.Workspace do
       case input["directoryPath"] do
         nil ->
           with {:ok, {entries, truncated}} <- index(root, "ProjectListEntriesError"),
-               do:
-                 {:ok,
-                  %{
-                    "entries" => Enum.reject(entries, linked_protected(root)),
-                    "truncated" => truncated
-                  }}
+               do: {:ok, %{"entries" => entries, "truncated" => truncated}}
 
         directory ->
           list_directory(root, directory)
@@ -343,19 +336,6 @@ defmodule HalC2.Workspace do
       else: matches
   end
 
-  # Whether an index entry is a link into the MC's own directories: the index is
-  # names (`scan/1`), and a link is the one entry whose name does not say where it
-  # leads. Git and the walk never enter a linked folder, so only the entry's own name
-  # can be one.
-  defp linked_protected(root) do
-    protected? = mc_protected_check()
-
-    fn %{"path" => path} ->
-      full = Path.join(root, path)
-      match?({:ok, _}, :prim_file.read_link(full)) and protected?.(full)
-    end
-  end
-
   @doc "A path under `root` that stays under it once symlinks resolve (asset URLs)."
   def resolve(root, relative) do
     inside(Path.expand(root), relative, fn _failure, message ->
@@ -399,14 +379,18 @@ defmodule HalC2.Workspace do
     files = Enum.reject(files, &String.starts_with?(&1, ".git/"))
 
     # Names only here, so the lexical path decides: no per-file symlink walk over a
-    # whole checkout. A link into the MC's directories is dropped where entries go
-    # out (`linked_protected/1`), and reads re-check resolved paths.
+    # whole checkout, and reads re-check resolved paths.
     ctx = protection(mc_roots())
 
     files =
       if overlaps_protected?(root, ctx),
         do: Enum.reject(files, &protected_with?(Path.expand(Path.join(root, &1)), ctx)),
         else: files
+
+    # A link is the one name that does not say where it leads, so a link into the MC's
+    # directories goes here, once a scan, and the cached index never holds one. Git and
+    # the walk never enter a linked folder: only a listed file can be a link.
+    files = Enum.reject(files, &linked_protected?(Path.join(root, &1), ctx))
 
     directories =
       files
@@ -420,6 +404,9 @@ defmodule HalC2.Workspace do
 
     {Enum.take(entries, @max_entries), length(entries) > @max_entries}
   end
+
+  defp linked_protected?(path, ctx),
+    do: match?({:ok, _}, :prim_file.read_link(path)) and protected_with?(real(path), ctx)
 
   defp ancestors("."), do: []
   defp ancestors(dir), do: [dir | ancestors(Path.dirname(dir))]
