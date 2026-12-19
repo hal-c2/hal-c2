@@ -281,6 +281,16 @@ Feature: CLIProxyAPI
       Then the proxy lets agents in with "their-key" and the plugin's client key
 
     @mc
+    Scenario: Sandboxed reviews find the proxy again after the MC's provider routes restart
+      Given the fake CLIProxyAPI lets agents in with the key "their-key"
+      When the user connects the CLIProxyAPI plugin to it with the management key "their-secret"
+      Then sandboxed reviews go through the plugin's proxy
+      When the MC's provider routes restart
+      Then sandboxed reviews have no proxy of the plugin's
+      When the page refreshes
+      Then sandboxed reviews go through the plugin's proxy
+
+    @mc
     Scenario: A management key refused part way through a drain is not sent again
       Given the fake CLIProxyAPI answers the next "GET /observability/logs" with 401 saying "invalid management key"
       When the user connects the CLIProxyAPI plugin to it with the management key "their-secret"

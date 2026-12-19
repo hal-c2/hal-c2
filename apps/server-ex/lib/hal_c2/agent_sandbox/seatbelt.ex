@@ -43,22 +43,32 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     home = HalC2.Paths.user_home()
 
     rw =
-      Enum.uniq(
-        [spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs(spec.provider, lookup)
-      )
+      Enum.uniq([spec.workspace | spec.writable] ++ AgentSandbox.provider_dirs_for(spec, lookup))
 
-    ssh = AgentSandbox.ssh(lookup)
+    ssh =
+      if Map.get(spec, :ssh, true),
+        do: AgentSandbox.ssh(lookup),
+        else: %{agent: nil, known_hosts: nil}
+
     ro = Enum.uniq(spec.readable ++ Paths.for_launch(argv, lookup) ++ List.wrap(ssh.known_hosts))
+
+    # A review hides the MC's own folders outside the home folder as it hides the home.
+    hidden = if Map.get(spec, :review, false), do: Paths.hidden_for_review(), else: []
+
+    network_ports =
+      [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]
+      |> Enum.uniq()
+      |> Enum.map_join(" ", &~s[(remote ip "localhost:#{&1}")])
 
     """
     (version 1)
     (allow default)
-    (deny file-read* (subpath #{string(home)}))
+    (deny file-read* #{subpaths([home | hidden])})
     (allow file-read* #{subpaths(ro ++ rw)})
     (deny file-write*)
     (allow file-write* #{subpaths(rw)} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
     #{protect(spec.protected)}(deny network*)
-    (allow network* (remote ip "localhost:#{spec.endpoint.port}") (remote ip "localhost:#{spec.mc_port}"))
+    (allow network* #{network_ports})
     #{agent(ssh.agent)}
     """
   end

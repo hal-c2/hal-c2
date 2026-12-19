@@ -13,15 +13,22 @@ plugin API: copy the folder into an MC's `plugins` folder to install it.
 
 ## The package
 
-- `plugin.json`: the name, description, the permissions it asks for and why, and
-  the page it adds.
-- `mc/memory.ex`: the MC part. It offers the agent tools, follows turns, decides
-  whether a write is kept or waits for review, keeps the graph on disk and
-  publishes the `memory` topic the page follows.
+- `plugin.json`: the name, description, the permissions it asks for and why,
+  the page it adds, the shipped `Remember from turns` flow, and the four flow
+  node types it contributes.
+- `mc/memory.ex`: the MC part. It offers the agent tools, follows turns
+  synchronously (`observe/2` + `Host.await_feed/2`), decides whether a write is
+  kept or waits for review, keeps the graph on disk and publishes the `memory`
+  topic the page follows.
 - `mc/graph.ex`: the graph and its proposals as plain functions: validating
   writes, applying them, search, open and read.
 - `mc/guard.ex`: secrets redacted, the tools that bring outside content in, and
   the key of a project's memory.
+- `mc/nodes.ex`: the plugin's flow node types (`memory.extract`, `memory.save`,
+  `memory.search`, `memory.read`).
+- `flows/memory.json`: the shipped `Remember from turns` flow
+  (`trigger.turn` → `memory.extract` → `proposal` → `memory.save`), installed
+  turned off by default.
 - `ui/MemoryPage.qml`: the **Memory** page. `test/tst_MemoryPage.qml` runs it
   against a fake MC part.
 
@@ -37,6 +44,36 @@ call is bounded: 20 search hits, 20 entities opened across both scopes, 50 entri
 in each list written (entities, relations, each entity's observations),
 2,000 characters an observation, 200 observations an entity, 2,000 entities
 and 5,000 relations a scope.
+
+## The shipped flow and flow nodes
+
+The plugin ships `flows/memory.json` (`plugin:memory:memory`, **Remember from
+turns**), installed turned off by default so existing setups are unchanged until
+a user enables it. It wires `trigger.turn` → `memory.extract` → core `proposal`
+→ `memory.save`:
+
+- `memory.extract` (transform, branching): checks the plugin's synchronous taint
+  guard for the thread's finished run (a run of a conversation the plugin no
+  longer follows is skipped), extracts explicit candidate entities/observations
+  from completed turn text, redacts each marked line whole before splitting it,
+  and emits `candidate` (or `skipped` on tainted, unfollowed, non-completed or
+  empty turns so downstream nodes are skipped cleanly). With no text wired it
+  reads the run's answer itself, so the shipped flow's trigger keeps no turn
+  text in the run (`includeText: false`). The candidate holds only the
+  observations its summary shows within the proposal's 2 KiB.
+- `memory.save` (effect): validates and redacts approved candidates through
+  `Graph.check/2` and persists them with original thread/provider/model
+  provenance, `tier: "human-approved"` only when a person approved the proposal
+  feeding it (`ctx.approved?`), `"flow"` otherwise. A candidate read before its
+  scope was forgotten (the graph's `"forgotten"` marks), or read from memory a
+  Start afresh set aside (the graph's `"afresh"`), is refused, and a change
+  memory could not write to disk fails the node.
+- `memory.search` / `memory.read` (read): search or outline shared memory from
+  any flow.
+
+Synchronous taint tracking (`observe/2` + `Host.await_feed/2` gating every MCP
+write) remains strictly synchronous in `mc/memory.ex` and is never delegated to
+an asynchronous flow.
 
 ## Scopes
 

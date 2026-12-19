@@ -102,9 +102,10 @@ Feature: General settings
       Then the thread is not settled for the merge
 
     # The switch is in the shared General rows (desktop and phone) and the
-    # TUI has its own page for it; no client runner proves the toggle yet.
+    # TUI has its own page for it, which its runner proves; the desktop and
+    # phone runners do not prove the toggle yet.
     # What it gates is in mc/orchestration/pull-request-wakes.feature.
-    @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+    @desktop @mobile @tui @backlog-desktop @backlog-mobile
     Scenario: Pull request wakes can be turned off and on again
       Given "Pull request wakes" is on
       When the user turns "Pull request wakes" off

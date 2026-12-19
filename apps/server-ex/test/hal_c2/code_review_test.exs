@@ -196,8 +196,10 @@ defmodule HalC2.CodeReviewTest do
           "reviewNewPushes" => false,
           "readReviewMd" => false,
           # The fake agents run here: these tests review trusted pull requests on
-          # this machine unless they say otherwise.
-          "reviewTrustedOnThisMachine" => true
+          # this machine unless they say otherwise, and the sandboxed tests below
+          # exercise the OpenShell gateway unless they explicitly test AgentSandbox.
+          "reviewTrustedOnThisMachine" => true,
+          "sandbox" => "openshell"
         }
       })
 
@@ -543,6 +545,30 @@ defmodule HalC2.CodeReviewTest do
 
     refute File.exists?(checkout)
     assert %{"status" => "waiting", "checkout" => nil} = GenServer.call(@server, :reviews)[@key]
+  end
+
+  # Found by the code-review claims property (#2579): a host switch drops the reviews
+  # not started, and one the limits held back at a new push still kept the checkout
+  # its last run made for its agent. The switch left that checkout on disk.
+  test "a host switch drops a held-back review with the checkout kept for its agent",
+       context do
+    report_findings()
+    %{"checkout" => checkout} = review()
+    assert File.dir?(checkout)
+
+    save_settings(%{"reviewNewPushes" => true, "reviewsPerAuthorPerDay" => 1})
+    rules!(context, head: 2)
+    refresh()
+    assert %{"status" => "ready", "limited" => %{}, "checkout" => ^checkout} = review()
+
+    save_settings(%{
+      "reviewNewPushes" => true,
+      "reviewsPerAuthorPerDay" => 1,
+      "host" => "forgejo"
+    })
+
+    refute File.exists?(checkout)
+    refute Map.has_key?(GenServer.call(@server, :reviews), @key)
   end
 
   test "a pull request closed while its review runs keeps the checkout its agent works in",
@@ -3511,6 +3537,26 @@ defmodule HalC2.CodeReviewTest do
     refute match?(%{"status" => status} when status in ~w(queued running), review())
   end
 
+  # The machine handing a review over chose its sandbox's tier: one that can open only
+  # another tier must not run it behind that one's boundary. This one opens OpenShell
+  # sandboxes, and no microVM ones without a CLIProxyAPI.
+  test "a review handed over to be sandboxed in a tier this machine cannot open is refused",
+       context do
+    sandboxed!(context)
+
+    ask = %{
+      "repository" => "acme/api",
+      "number" => 1,
+      "trigger" => "watch",
+      "sandbox" => true,
+      "sandboxTier" => "microvm"
+    }
+
+    assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
+    settle()
+    refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
   # A run under way chose its sandbox when it started: marking the review sandboxed
   # leaves that run as it is, so the machine handing it over must not read it as taken.
   test "a review handed over to be sandboxed is refused while it runs here unsandboxed",
@@ -3620,7 +3666,8 @@ defmodule HalC2.CodeReviewTest do
     send(@server, {:nodeup, laptop.node})
     await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
 
-    assert %{"sandbox" => true, "ask" => ask} =
+    # With the tier this machine chose, which the laptop sandboxes it in.
+    assert %{"sandbox" => true, "sandboxTier" => "openshell", "ask" => ask} =
              :erpc.call(laptop.node, :persistent_term, :get, [:taken])
 
     assert is_binary(ask)
@@ -5972,6 +6019,83 @@ defmodule HalC2.CodeReviewTest do
     assert [_] = apply(@server, :starts, [])
   end
 
+  describe "built-in AgentSandbox reviews" do
+    setup do
+      if Process.whereis(HalC2.AgentSandbox.Proxy) == nil,
+        do: start_supervised!(HalC2.AgentSandbox.Proxy)
+
+      if Process.whereis(HalC2.ReviewSandbox) == nil,
+        do: start_supervised!(HalC2.ReviewSandbox)
+
+      :ok
+    end
+
+    test "settings exposes sandboxMachines, agentSandboxable for Antigravity, and validates sandbox tier" do
+      {:ok, payload} = call("settings", %{})
+      assert %{"os" => %{"ready" => _}, "microvm" => %{"ready" => _}} = payload["sandboxMachines"]
+
+      providers = Map.new(payload["providers"], &{&1["instanceId"], &1})
+      assert providers["antigravity"]["agentSandboxable"] == true
+      assert providers["antigravity"]["sandboxable"] == false
+      assert providers["codex"]["agentSandboxable"] == true
+      assert providers["codex"]["sandboxable"] == true
+
+      for provider <- payload["providers"] do
+        assert provider["agentSandboxable"] ==
+                 HalC2.ReviewSandbox.supported?(provider["driverKind"])
+
+        assert provider["sandboxable"] ==
+                 HalC2.OpenShell.Review.supported?(provider["driverKind"])
+      end
+
+      for valid <- ~w(os microvm openshell) do
+        assert {:ok, _} = save_settings_answer(%{"sandbox" => valid})
+      end
+
+      assert {:error, %{"message" => msg}} = save_settings_answer(%{"sandbox" => "invalid-tier"})
+      assert msg =~ "sandbox"
+    end
+
+    test "untrusted pull requests run in HAL-C2's built-in OS sandbox without OpenShell",
+         context do
+      # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
+      # runs them, and the namespace probe runs `true`.
+      HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
+      HalC2.Test.Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
+
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+        base: "http://127.0.0.1:8317",
+        key: "cliproxyapi-key"
+      })
+
+      rules!(context, head: 1, association: "NONE")
+      save_settings(%{"sandbox" => "os"})
+
+      # OpenShell is NOT installed / started in this test.
+      refute HalC2.OpenShell.Review.ready?()
+
+      start_untrusted()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      assert is_binary(thread_id)
+
+      # Wait for the background start task to open the sandbox and launch the thread.
+      :ok = HalC2.Streams.watch(thread_id, self())
+      await_state(thread_id, fn s -> HalC2.StreamState.get(s, "thread")[thread_id] != nil end)
+      HalC2.Streams.Server.unsubscribe(thread_id, self())
+
+      # Thread is marked for built-in AgentSandbox ("agent"), with a live ReviewSandbox lease.
+      t = thread(thread_id)
+      assert t["plugin"]["sandboxed"] == true
+      assert t["plugin"]["sandboxBackend"] == "agent"
+      assert %{tier: "os", driver: "codex"} = HalC2.ReviewSandbox.binding(thread_id)
+
+      # Stopping the review closes the ReviewSandbox lease cleanly.
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      assert HalC2.ReviewSandbox.binding(thread_id) == nil
+    end
+  end
+
   # --- helpers ----------------------------------------------------------------------------
 
   # Reports findings from the review's thread, starting a run first if there is none.
@@ -6167,15 +6291,17 @@ defmodule HalC2.CodeReviewTest do
     HalC2.Plugins.handle("saveSettings", %{"id" => @id, "settings" => settings})
   end
 
-  # While the stop waits on the agent, which `hold_interrupts/1` keeps from answering, its
-  # next pass cannot cancel what is queued. So `start_next/1`, which is what the end of a
-  # run calls, starts the message, and the stop's next pass interrupts it before the stop
-  # answers.
+  # `hold_interrupts/1` keeps the agent from answering the stop, so the run stays active.
+  # The runtime asks for the interrupt without waiting on that answer, so the stop keeps
+  # passing meanwhile: its next pass may cancel the message before anything starts it
+  # (#2946). Otherwise `start_next/1`, which is what the end of a run calls, starts the
+  # message, and the stop's next pass interrupts it before the stop answers. Either way
+  # nothing is left queued or running once the stop answers.
   defp assert_stop_stops_what_was_queued_meanwhile(review, thread_id, hold) do
     :ok = HalC2.Streams.watch(thread_id, self())
     stop = Task.async(fn -> HalC2.Orchestration.stop_plugin_thread(review["threadId"], @id) end)
     await_interrupt_requested(thread_id)
-    queue_message(thread_id, "mid-stop")
+    queue_message(thread_id, "mid-stop", ~w(queued cancelled))
 
     {:ok, _} =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -6535,7 +6661,7 @@ defmodule HalC2.CodeReviewTest do
 
     settle()
     assert %{"status" => "waiting", "publishError" => error} = review()
-    assert error =~ ~r/hal_c2_laptop429_\d+@127\.0\.0\.1 did not answer whether it posted/
+    assert error =~ ~r/hal_c2_laptop429_\d+_\d+@127\.0\.0\.1 did not answer whether it posted/
 
     # A look within the poll interval spends no retry.
     refresh()
@@ -6746,7 +6872,7 @@ defmodule HalC2.CodeReviewTest do
     hold
   end
 
-  defp queue_message(thread_id, message_id) do
+  defp queue_message(thread_id, message_id, statuses \\ ["queued"]) do
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -6757,7 +6883,7 @@ defmodule HalC2.CodeReviewTest do
         "dispatchMode" => %{"type" => "queue_after_active"}
       })
 
-    assert run_of(HalC2.Streams.state(thread_id), message_id)["status"] == "queued"
+    assert run_of(HalC2.Streams.state(thread_id), message_id)["status"] in statuses
   end
 
   defp run_of(state, message_id) do
@@ -7281,21 +7407,23 @@ defmodule HalC2.CodeReviewTest do
   # until released while it is `:hold`, and answers as a machine without the plugin
   # once released while it is `:absent`, and has no shared starts.
   # `prefix` starts its node name. It stops with the test, and the distribution started
-  # for it too.
+  # for it too. Names carry the OS pid, as test runs in other checkouts share epmd, and
+  # a peer whose name is taken never boots (hal-c2/hal-c2#2948).
   defp start_laptop(prefix) do
     alive? = Node.alive?()
 
     unless alive? do
       {_, 0} = System.cmd("epmd", ["-daemon"])
-      name = :"hal_c2_test#{System.unique_integer([:positive])}@127.0.0.1"
+      name = :"hal_c2_test#{System.pid()}_#{System.unique_integer([:positive])}@127.0.0.1"
       {:ok, _} = Node.start(name, :longnames)
     end
 
     {:ok, pid, node} =
       :peer.start_link(%{
-        name: :"#{prefix}#{System.unique_integer([:positive])}",
+        name: :"#{prefix}#{System.pid()}_#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
+        wait_boot: Wait.ms(),
         args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]
       })
 
@@ -7309,10 +7437,24 @@ defmodule HalC2.CodeReviewTest do
         :exit, _ -> :ok
       end
 
-      unless alive?, do: Node.stop()
+      unless alive?, do: stop_distribution()
     end)
 
     %{pid: pid, node: node}
+  end
+
+  # `Node.stop/0` can return while `auth` and `net_kernel` are still going: `kernel_sup`
+  # kills the distribution's supervisor once its second of shutdown is up, and the kill
+  # reaches them later. The next laptop then finds the node alive and asks a dying `auth`
+  # for the cookie (hal-c2/hal-c2#2948), so this waits for them to be gone.
+  defp stop_distribution do
+    refs =
+      for name <- [:net_kernel, :auth, :erl_epmd],
+          pid = Process.whereis(name),
+          do: Process.monitor(pid)
+
+    Node.stop()
+    for ref <- refs, do: assert_receive({:DOWN, ^ref, :process, _, _}, Wait.ms())
   end
 
   defp stub do

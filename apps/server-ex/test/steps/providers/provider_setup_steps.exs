@@ -9,6 +9,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   (`https://acme.test/login`) and is signed in once the user accepts.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
 
   import ExUnit.Assertions
 
@@ -101,12 +102,12 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     cellar = Path.join(brew, "Cellar/#{name}/#{version}/bin/#{name}")
     File.mkdir_p!(Path.dirname(cellar))
-    line = String.replace(format, "%s", "$(cat #{version_file})")
+    line = String.replace(format, "%s", "$(cat #{sh(version_file)})")
 
     File.write!(cellar, """
     #!/bin/sh
     if [ "$1" = "--version" ]; then echo "#{line}"; exit 0; fi
-    exec python3 -u #{fake} "$@"
+    exec python3 -u #{sh(fake)} "$@"
     """)
 
     File.chmod!(cellar, 0o755)
@@ -123,13 +124,13 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
       File.write!(Path.join(bin, "brew"), """
       #!/bin/sh
-      echo "start $2" >> #{log}
-      if [ -p #{brew}/$2.hold ]; then read line < #{brew}/$2.hold; fi
-      if [ -f #{brew}/$2.upgrade ]; then cp #{brew}/$2.upgrade #{brew}/$2.version; fi
-      echo "end $2" >> #{log}
+      echo "start $2" >> #{sh(log)}
+      if [ -p #{sh(brew)}/$2.hold ]; then read line < #{sh(brew)}/$2.hold; fi
+      if [ -f #{sh(brew)}/$2.upgrade ]; then cp #{sh(brew)}/$2.upgrade #{sh(brew)}/$2.version; fi
+      echo "end $2" >> #{sh(log)}
       """)
 
-      File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{log}\n")
+      File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{sh(log)}\n")
       for tool <- ["brew", "npm"], do: File.chmod!(Path.join(bin, tool), 0o755)
       System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     end
@@ -1206,7 +1207,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     bin = Path.join(context.mc.home, "path-bin")
     log = Path.join(context.mc.home, "npm-view.log")
     File.mkdir_p!(bin)
-    File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"$*\" >> #{log}\n#{answer}\n")
+    File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"$*\" >> #{sh(log)}\n#{answer}\n")
     File.chmod!(Path.join(bin, "npm"), 0o755)
     World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     context
@@ -1323,7 +1324,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "its update command does not finish within five minutes", context do
     World.put_app_env(:provider_update_timeout, 200)
     pid = Path.join(context.mc.home, "npm/update.pid")
-    context |> npm_update(~s(echo $$ > #{pid}\nexec sleep 600)) |> Map.put(:update_pid, pid)
+    context |> npm_update(~s(echo $$ > #{sh(pid)}\nexec sleep 600)) |> Map.put(:update_pid, pid)
   end
 
   step "the update fails as timed out", context do
@@ -1448,7 +1449,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   step "its update command succeeds but the provider's version cannot be read afterwards",
        context do
     codex = Path.join(context.mc.home, "npm/lib/node_modules/@openai/codex/bin/codex.js")
-    npm_update(context, ~s(printf '#!/bin/sh\\nexit 1\\n' > #{codex}))
+    npm_update(context, ~s(printf '#!/bin/sh\\nexit 1\\n' > #{sh(codex)}))
   end
 
   step "the user is told the update finished but the version could not be verified", context do
@@ -1474,7 +1475,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     npm_update(
       context,
-      ~s(read line < #{hold}\necho "$@" >> #{npm}/npm.log\necho 9.9.9 > #{npm}/lib/node_modules/@openai/codex/bin/version)
+      ~s(read line < #{sh(hold)}\necho "$@" >> #{sh(npm)}/npm.log\necho 9.9.9 > #{sh(npm)}/lib/node_modules/@openai/codex/bin/version)
     )
 
     test = self()
@@ -1560,8 +1561,8 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     File.write!(path, """
     #!/bin/sh
-    echo "$@" >> #{log}
-    echo 9.9.9 > #{codex_dir}/version
+    echo "$@" >> #{sh(log)}
+    echo 9.9.9 > #{sh(codex_dir)}/version
     """)
 
     File.chmod!(path, 0o755)

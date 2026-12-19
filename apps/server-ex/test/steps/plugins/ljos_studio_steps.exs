@@ -10,6 +10,7 @@ defmodule HalC2.Steps.Plugins.LjosStudio do
   and does goes through `plugins.call`, as the page's calls do.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Steps.Plugins.Fixtures
@@ -356,7 +357,7 @@ defmodule HalC2.Steps.Plugins.LjosStudio do
 
     File.write!(program, """
     #!/bin/sh
-    FAKE_STUDIO_LOG=#{log(home)} exec python3 -I #{@fake} "$@"
+    FAKE_STUDIO_LOG=#{sh(log(home))} exec python3 -I #{sh(@fake)} "$@"
     """)
 
     File.chmod!(program, 0o755)

@@ -6,6 +6,7 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
   `/opt/grok/bin/grok`) is created under the scenario's home.
   """
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.AcpFixtures, as: Acp
@@ -393,9 +394,9 @@ defmodule HalC2.Steps.Providers.ProviderInstances do
 
     File.write!(binary, """
     #!/bin/sh
-    if [ "$1" = "--version" ]; then echo "#{version}"; exit 0; fi
-    printf '{"event":"launch","argv0":"%s","cwd":"%s"}\\n' "$0" "$(pwd -P)" >> #{log}
-    exec python3 -u #{Path.expand("../../support/#{fake}", __DIR__)} "$@"
+    if [ "$1" = "--version" ]; then echo #{sh(version)}; exit 0; fi
+    printf '{"event":"launch","argv0":"%s","cwd":"%s"}\\n' "$0" "$(pwd -P)" >> #{sh(log)}
+    exec python3 -u #{sh(Path.expand("../../support/#{fake}", __DIR__))} "$@"
     """)
 
     File.chmod!(binary, 0o755)

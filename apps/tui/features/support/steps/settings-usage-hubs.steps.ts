@@ -282,6 +282,36 @@ step("Codex could not read its limits", (ctx: SettingsWorld) => {
   ]);
 });
 
+// The MC's own message for a Codex that needs signing in (providers/codex usage limits).
+const CODEX_SIGN_IN_MESSAGE = "Codex CLI is not authenticated. Run `codex login` and try again.";
+
+step("Codex is not signed in", (ctx: SettingsWorld) => {
+  setProviders(ctx, [
+    codexHere("sam@example.com", {
+      checkedAt: iso(NOW_MS),
+      windows: [],
+      unavailable: { reason: "probeFailed", message: CODEX_SIGN_IN_MESSAGE },
+    }),
+  ]);
+});
+
+step(
+  "the Codex limit says to sign in with {string}",
+  async (ctx: SettingsWorld, command: string) => {
+    await settle(ctx);
+    // A long notice wraps across lines of the page.
+    const page = sectionState(ctx)
+      .lines.map((line) => line.trim())
+      .join(" ");
+    expect(page).toContain(`Codex: ${CODEX_SIGN_IN_MESSAGE}`);
+    expect(page).toContain(command);
+  },
+);
+
+step("it does not say {string}", (ctx: SettingsWorld, text: string) => {
+  expect(pageText(ctx)).not.toContain(text);
+});
+
 step("no provider reports limits", (ctx: SettingsWorld) => {
   setProviders(ctx, []);
 });

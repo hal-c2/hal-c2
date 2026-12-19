@@ -18,7 +18,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   its share of the limits until the two meet. The commands set and clear those rows,
   restart the laptop's plugin, stop it answering and let it answer again (telling no
   one), cut the laptop off and connect it again, push, look,
-  ask for reviews, hold checkouts at the fetch, report, stop a run at the agent's usage
+  ask for reviews, have a flow hand one in (`flow_review`, the watch's own review,
+  under its limits), hold checkouts at the fetch, report, stop a run at the agent's usage
   limit, publish, crash the plugin, and put a review on GitHub as the laptop or this
   machine would have just before its plugin stopped, before it saved that it posted
   (or as another user's HAL-C2 would, under their own login). A change of the
@@ -479,6 +480,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp after_case([]), do: ""
   defp after_case(left), do: "\nAfter the last step:\n" <> Enum.join(left, "\n") <> "\n"
 
+  # #2579 (main check): #1's run stops at the agent's usage limit while the laptop is
+  # silent, and the limits hold it back as ready with the checkout its run kept. The
+  # host switch dropped it and left that checkout on disk.
+  test "a host switch drops a held-back review's checkout with it" do
+    replay(
+      [
+        {:silent, [true]},
+        {:limited, [{"acme/api#1", 1}]},
+        {:limit_look, [reset: [88, 22]]},
+        {:host_change, []}
+      ],
+      auto: true
+    )
+  end
+
   # #2584, #2661: this machine's plugin crashes while the laptop holds the take of #1.
   # Its run had not claimed the commit, so the review is queued again and handed to
   # the laptop again, rather than failed; the laptop answers the run that is gone, then
@@ -877,6 +893,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       [
         {if(retrying == [], do: 3, else: 8), {:call, __MODULE__, :refresh, []}},
         {3, {:call, __MODULE__, :start, [key]}},
+        {2, {:call, __MODULE__, :flow_review, [key, oneof(["opened", "pushed"])]}},
         {3, {:call, __MODULE__, :push, [key]}},
         {if(waiting == [], do: 2, else: 6), {:call, __MODULE__, :publish, [published]}},
         {2, {:call, __MODULE__, :hold, [boolean()]}},
@@ -1073,6 +1090,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {m |> queue(key, true) |> pump(), :ok}
     end
   end
+
+  # A flow hands in the pull request (`review_from_flow/3`): it is looked at alone, as
+  # a look would, and a review it queues starts, or steps back from the laptop's claim,
+  # as the watch's own does. It ends no pause and no rate limit's wait.
+  defp step(m, {:call, _, :flow_review, [key, _kind]}),
+    do: {m |> look_at(key, :flow) |> pump(), :ok}
 
   defp step(m, {:call, _, :push, [key]}),
     do: {%{m | prs: Map.update!(m.prs, key, &(3 - &1))}, :ok}
@@ -1533,44 +1556,50 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     gone = fn {key, r} -> key in m.closed and r.status == :ready end
     m = %{m | reviews: Map.reject(m.reviews, gone)}
 
-    Enum.reduce(@keys -- m.closed, m, fn key, m ->
-      head = m.prs[key]
-      known = m.reviews[key]
-      reviewed = known && known.reviewed
-
-      kept = handed_there(m, key, known, head)
-      other = laptop_status(m, key, head) || away(m, known, head)
-
-      {other, kept} =
-        if other, do: {other, still_handed?(known, head)}, else: {kept, kept != nil}
-
-      seen = %{(known || fresh(head)) | seen: head, trust: head, elsewhere: nil}
-      seen = Map.put(seen, :handed, kept)
-
-      cond do
-        known && known.status in [:queued, :running] ->
-          put_review(m, key, seen)
-
-        other && reviewed != head ->
-          put_review(m, key, %{seen | elsewhere: other})
-
-        known && known.status == :failed && reviewed == nil && known.seen == head ->
-          put_review(m, key, seen)
-
-        reviewed == head ->
-          put_review(m, key, seen)
-
-        # A review a limit held back today waits for the user's ask, or one held for the
-        # laptop until the laptop is back.
-        held_back?(m, seen) ->
-          put_review(m, key, seen)
-
-        true ->
-          m |> put_review(key, seen) |> queue(key, false)
-      end
-    end)
+    Enum.reduce(@keys -- m.closed, m, &look_at(&2, &1, :look))
     |> pump()
     |> republish()
+  end
+
+  # What a look (`:look`), or a flow handing in the pull request (`:flow`), makes of
+  # `key` at its head now. A flow's review is the watch's own, held by the limits; it
+  # starts a review that failed at the head it saw again, where a look leaves it.
+  defp look_at(m, key, how) do
+    head = m.prs[key]
+    known = m.reviews[key]
+    reviewed = known && known.reviewed
+
+    kept = handed_there(m, key, known, head)
+    other = laptop_status(m, key, head) || away(m, known, head)
+
+    {other, kept} =
+      if other, do: {other, still_handed?(known, head)}, else: {kept, kept != nil}
+
+    seen = %{(known || fresh(head)) | seen: head, trust: head, elsewhere: nil}
+    seen = Map.put(seen, :handed, kept)
+
+    cond do
+      known && known.status in [:queued, :running] ->
+        put_review(m, key, seen)
+
+      other && reviewed != head ->
+        put_review(m, key, %{seen | elsewhere: other})
+
+      how == :look && known && known.status == :failed && reviewed == nil &&
+          known.seen == head ->
+        put_review(m, key, seen)
+
+      reviewed == head ->
+        put_review(m, key, seen)
+
+      # A review a limit held back today waits for the user's ask, or one held for the
+      # laptop until the laptop is back.
+      held_back?(m, seen) ->
+        put_review(m, key, seen)
+
+      true ->
+        m |> put_review(key, seen) |> queue(key, false)
+    end
   end
 
   # Starts the oldest queued review while none runs and the queue is not paused, unless
@@ -1830,6 +1859,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   def start(key),
     do: observe(reply(call("start", %{"repository" => "acme/api", "number" => @numbers[key]})))
+
+  # A flow's `code-review.review` node handing in the pull request on `kind`.
+  def flow_review(key, kind),
+    do:
+      observe(
+        reply(apply(@server, :review_from_flow, ["acme/api", @numbers[key], [event_kind: kind]]))
+      )
 
   def push(key) do
     world = Process.get(:cr_world)

@@ -23,7 +23,7 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
       entries =
         [{workspace, :rw, :directory, true}] ++
           Enum.map(
-            spec.writable ++ AgentSandbox.provider_dirs(spec.provider, lookup),
+            spec.writable ++ AgentSandbox.provider_dirs_for(spec, lookup),
             &{&1, :rw, nil, false}
           ) ++
           Enum.map(Map.get(spec, :no_delete, []), &{&1, :rw_no_delete, nil, false}) ++

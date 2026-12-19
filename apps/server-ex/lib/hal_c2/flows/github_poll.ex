@@ -1062,19 +1062,21 @@ defmodule HalC2.Flows.GitHubPoll do
   defp put(issues, fields), do: %{issues | next: Map.merge(issues.next, fields)}
 
   # Pull request head commits that moved since the last look, when some node here or
-  # on a peer hears `pushed`: `{pushes, issues, first failure or nil}`. Only pull requests changed
-  # since the cursor (and any waiting retry in `pushPending`) are read, bounded to
-  # `@event_pages` reads per look; an opening pull request records its first head
-  # without also firing `pushed`, and a closed pull request drops its saved head.
+  # on a peer hears `pushed`: `{pushes, issues, first failure or nil}`. The heads of the
+  # pull requests open when `pushed` came to be heard are read first (`baseline/4`),
+  # so a later comment or label on one is not taken for a push: a pull request with
+  # no head saved was opened since, and its first head is recorded without firing.
+  # Only pull requests changed since the cursor (and any waiting retry in
+  # `pushPending`) are read, bounded to `@event_pages` reads per look, the baseline's
+  # pages included; a closed pull request drops its saved head.
   defp pushes(repo, repository, listeners, issues, peer_hears_pushed?) do
     if peer_hears_pushed? or
          Enum.any?(listeners, fn {_, _, config, _} ->
            Nodes.GitHub.hears_kind?(config, "pushed")
          end) do
-      heads = issues.feed.feed["heads"] || %{}
-      pending = issues.feed.feed["pushPending"] || []
+      feed = issues.feed.feed
+      pending = feed["pushPending"] || []
       waiting = MapSet.new(pending, &hd/1)
-      opened = MapSet.new(issues.opened, & &1["number"])
       by_number = Map.new(issues.rows, &{&1["number"], item(&1, repository)})
 
       new_prs =
@@ -1085,17 +1087,59 @@ defmodule HalC2.Flows.GitHubPoll do
 
       todo = pending ++ for(n <- new_prs, n not in waiting, do: [n, issues.low])
 
-      {found, heads, left, missed} =
-        scan_pushes(repo, repository, by_number, opened, todo, @event_pages, {[], heads, [], nil})
+      {heads, page, left, base_missed} =
+        baseline(repo, feed["heads"], feed["headsPage"], @event_pages)
+
+      {found, heads, kept, missed} =
+        scan_pushes(repo, repository, by_number, todo, left, {[], heads, [], nil})
 
       next =
         issues.next
-        |> put_or_drop("heads", heads, heads == %{})
-        |> put_or_drop("pushPending", left, left == [])
+        |> Map.put("heads", heads)
+        |> put_or_drop("headsPage", page, page == nil)
+        |> put_or_drop("pushPending", kept, kept == [])
 
-      {Enum.reverse(found), %{issues | next: next}, missed}
+      {Enum.reverse(found), %{issues | next: next}, base_missed || missed}
     else
-      {[], %{issues | next: Map.drop(issues.next, ["heads", "pushPending"])}, nil}
+      {[], %{issues | next: Map.drop(issues.next, ["heads", "headsPage", "pushPending"])}, nil}
+    end
+  end
+
+  # The saved heads once the open pull requests' are read in: `{heads, page or nil,
+  # reads left, failure or nil}`. Read once, when no heads are saved, a page of open
+  # pull requests a read; a baseline cut short by `left` or a read GitHub refused goes
+  # on from its `page` on the next look.
+  defp baseline(_repo, heads, nil, left) when is_map(heads), do: {heads, nil, left, nil}
+  defp baseline(repo, heads, page, left), do: base_pages(repo, heads || %{}, page || 1, left)
+
+  defp base_pages(_repo, heads, page, left) when left <= 0, do: {heads, page, left, nil}
+
+  defp base_pages(repo, heads, page, left) do
+    endpoint =
+      "repos/#{repo["owner"]}/#{repo["name"]}/pulls?state=open&sort=created&direction=asc" <>
+        "&per_page=#{per_page()}" <> if(page > 1, do: "&page=#{page}", else: "")
+
+    case api(repo, endpoint, nil) do
+      {:ok, pulls, _tag} when is_list(pulls) ->
+        read =
+          for %{"number" => number, "head" => %{"sha" => sha}} <- pulls,
+              is_integer(number) and is_binary(sha) and sha != "",
+              into: %{},
+              do: {Integer.to_string(number), sha}
+
+        # A head a look recorded while the baseline was cut short stays: one read
+        # later in its place would swallow the push between the two.
+        heads = Map.merge(read, heads)
+
+        if length(pulls) < per_page(),
+          do: {heads, nil, left - 1, nil},
+          else: base_pages(repo, heads, page + 1, left - 1)
+
+      other ->
+        reason = with {:error, reason} <- other, do: reason, else: (_ -> @unreadable)
+
+        {heads, page, left - 1,
+         "Could not read the open pull requests of #{repo["owner"]}/#{repo["name"]} on GitHub: #{reason}"}
     end
   end
 
@@ -1106,7 +1150,6 @@ defmodule HalC2.Flows.GitHubPoll do
          _repo,
          _repository,
          _by_number,
-         _opened,
          todo,
          left,
          {found, heads, kept, missed}
@@ -1118,7 +1161,6 @@ defmodule HalC2.Flows.GitHubPoll do
          repo,
          repository,
          by_number,
-         opened,
          [[number, _floor] = entry | rest],
          left,
          {found, heads, kept, missed}
@@ -1141,7 +1183,7 @@ defmodule HalC2.Flows.GitHubPoll do
           end
 
         push =
-          if pr["state"] == "open" and number not in opened and is_binary(sha) and sha != "" and
+          if pr["state"] == "open" and is_binary(prev) and is_binary(sha) and sha != "" and
                sha != prev do
             GitHubEvents.pushed(pr, item)
           end
@@ -1152,7 +1194,6 @@ defmodule HalC2.Flows.GitHubPoll do
           repo,
           repository,
           by_number,
-          opened,
           rest,
           left - 1,
           {found, heads, kept, missed}
@@ -1165,7 +1206,6 @@ defmodule HalC2.Flows.GitHubPoll do
             repo,
             repository,
             by_number,
-            opened,
             rest,
             left - 2,
             {found, Map.delete(heads, key), kept, missed}
@@ -1179,7 +1219,6 @@ defmodule HalC2.Flows.GitHubPoll do
             repo,
             repository,
             by_number,
-            opened,
             rest,
             left - 1,
             {found, heads, kept ++ [entry], missed}
@@ -1195,7 +1234,6 @@ defmodule HalC2.Flows.GitHubPoll do
           repo,
           repository,
           by_number,
-          opened,
           rest,
           left - 1,
           {found, heads, kept ++ [entry], missed}

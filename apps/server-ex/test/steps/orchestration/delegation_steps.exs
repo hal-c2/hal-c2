@@ -2438,9 +2438,44 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     Map.put(context, :left_behind, :task)
   end
 
+  # Codex's own subagent (`spawnAgent`) carries on in its own thread after the turn.
+  step "the subagent answered {string} while a subagent Codex spawned for it was still running",
+       %{args: [answer]} = context do
+    World.await_runs(context, "subagent", ["running"])
+    {_pid, runtime} = World.codex_runtime(context, "subagent")
+    at = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+
+    World.codex_notify(
+      context,
+      "subagent",
+      "item/started",
+      Map.put(at, "item", %{
+        "type" => "collabAgentToolCall",
+        "id" => "collab-1",
+        "tool" => "spawnAgent",
+        "prompt" => "List the modules in lib",
+        "senderThreadId" => runtime.native_thread_id,
+        "receiverThreadIds" => ["native-child-1"],
+        "status" => "completed",
+        "agentsStates" => %{"native-child-1" => %{"status" => "running"}}
+      })
+    )
+
+    end_turn(context, answer)
+    World.await_runs(context, "subagent", ["completed"])
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] != []))
+    assert task(context)["status"] == "running"
+    Map.put(context, :left_behind, :native)
+  end
+
   # The work ends, and the subagent's turn about it ends without a word, so its answer
-  # stays the task's result.
+  # stays the task's result. Codex's own subagent ends in its own thread, which wakes no
+  # turn of the subagent's.
   step "that work settles", context do
+    if context.left_behind == :native, do: end_native(context), else: settle_left_behind(context)
+  end
+
+  defp settle_left_behind(context) do
     case context.left_behind do
       :command ->
         {_pid, runtime} = World.codex_runtime(context, "subagent")
@@ -5567,6 +5602,22 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
     end_turn(context, answer)
     World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] != []))
+    context
+  end
+
+  # Codex's own subagent answers in its own thread and ends its turn there.
+  defp end_native(context) do
+    child = %{"threadId" => "native-child-1", "turnId" => "native-child-turn-1"}
+    said = %{"type" => "agentMessage", "id" => "child-msg", "text" => "lib has three modules"}
+    World.codex_notify(context, "subagent", "item/completed", Map.put(child, "item", said))
+
+    World.codex_notify(
+      context,
+      "subagent",
+      "turn/completed",
+      Map.put(child, "turn", %{"id" => child["turnId"], "status" => "completed"})
+    )
+
     context
   end
 

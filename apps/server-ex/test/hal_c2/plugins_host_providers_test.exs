@@ -173,7 +173,7 @@ defmodule HalC2.PluginsHostProvidersTest do
 
     for {_, entry} <- entries do
       assert Map.keys(entry) --
-               ~w(instanceId name driverKind enabled installed status availability auth sandboxable sandboxRefusal models) ==
+               ~w(instanceId name driverKind enabled installed status availability auth sandboxable agentSandboxable sandboxRefusal models) ==
                []
     end
   end

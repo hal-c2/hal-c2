@@ -965,6 +965,16 @@ defmodule HalC2.Steps.Orchestration.Runs do
     })
   end
 
+  # The runtime goes without its terminate/2, as a crashed one does: the run's end is
+  # TurnWatch's (hal-c2#2935).
+  step "the provider's session dies while it retries", context do
+    {pid, _runtime} = World.codex_runtime(context, context.thread)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}, 5_000
+    context
+  end
+
   step "the retry's entry in the turn's work log reads {string}",
        %{args: [title]} = context do
     state =

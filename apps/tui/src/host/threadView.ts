@@ -75,6 +75,10 @@ export interface ThreadViewOptions {
   readonly cellPixels?: () => CellPixels | null;
   /** The terminal size (the image viewer fills it). */
   readonly size: () => TuiSize;
+  /** The prompt's text: what Alt+R tells the agent when it declines an approval. */
+  readonly promptText?: () => string;
+  /** Empty the prompt's text (its attachments stay) once a reply was sent. */
+  readonly clearPromptText?: () => void;
   /** The composer's width (the question panel inside it clips to it). */
   readonly composerWidth?: () => number;
   /** The open question appeared, moved, or was set aside or answered. */
@@ -630,6 +634,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         ? [
             ...(count > 1 ? ["↑/↓ select"] : []),
             ...options.map((option) => `${option.key} ${option.label}`),
+            // The prompt's text goes with a decline as the reply.
+            ...(options.some((option) => option.decision === "decline")
+              ? ["Alt+R Deny with reply"]
+              : []),
           ].join(" · ")
         : "",
     });
@@ -753,7 +761,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     cancel: ["Cancelling…", "Request cancelled.", "Cancel failed"],
   };
 
-  const answerApproval = (decision: ProviderApprovalDecision) => {
+  const answerApproval = (decision: ProviderApprovalDecision, reply?: string) => {
     const approval = activeApproval();
     if (!detail || !approval) return;
     if (approval.notResumable) {
@@ -762,8 +770,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     const [busy, done, failed] = APPROVAL_STATUS[decision];
     store.setStatus(busy, "busy");
-    client.approve(detail.id as never, approval.requestId as never, decision).then(
-      () => store.setStatus(done, "success"),
+    // A reply is the user's draft: it leaves the prompt only once the MC took it, so a
+    // provider that refuses it (every one but Claude) leaves it to edit, or to ^R without.
+    client.approve(detail.id as never, approval.requestId as never, decision, reply).then(
+      () => {
+        if (reply !== undefined) options.clearPromptText?.();
+        store.setStatus(reply === undefined ? done : "Declined with your reply.", "success");
+      },
       (error) => store.setStatus(`${failed}: ${errorText(error)}`, "error"),
     );
   };
@@ -1157,6 +1170,17 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (approvals.length === 0) return false;
         answerApproval("decline");
         return true;
+      // Declines with the prompt's text as the reason the agent is told.
+      case "approval.reply": {
+        if (approvals.length === 0) return false;
+        const reply = (options.promptText?.() ?? "").trim();
+        if (reply === "") {
+          store.setStatus("Type what to tell the agent first.", "error");
+          return true;
+        }
+        answerApproval("decline", reply);
+        return true;
+      }
       // Offered only when the provider (or the default set) has the choice.
       case "approval.approveSession":
       case "approval.cancel": {

@@ -473,14 +473,23 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
                   "resetsAt" => 1_790_000_000
                 }
               }}},
-            if(in_turn?,
-              do: %{turn: %{sandbox: true, ids: ids}, wake: nil, last_ids: nil},
-              else: %{turn: nil, wake: nil, last_ids: ids, launch: %{sandbox: true}}
+            claude_runtime(
+              if(in_turn?,
+                do: %{turn: %{sandbox: true, ids: ids}},
+                else: %{last_ids: ids, launch: %{sandbox: true}}
+              )
             )
           )
       end
 
     settle()
+  end
+
+  # A Claude runtime's own fresh state (`init/1`) with `fields` over it, so the stand-in
+  # carries every field the runtime reads (#2906 added `:interrupted`).
+  defp claude_runtime(fields) do
+    {:ok, state} = HalC2.Claude.ThreadRuntime.init("thread-usage-limits-prop")
+    Map.merge(state, fields)
   end
 
   # The cast `claude_event/1` sent before instances were routed; one can sit

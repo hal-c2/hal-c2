@@ -64,8 +64,10 @@ defmodule HalC2.ProjectEnvironment do
     project = Map.get(context, :project_id)
     cwd = Map.get(context, :cwd)
 
+    sandboxed = Map.get(context, :sandbox, false) or Map.get(context, :review_sandbox, false)
+
     loaded =
-      if is_binary(project) and is_binary(cwd) do
+      if not sandboxed and is_binary(project) and is_binary(cwd) do
         settings = HalC2.Settings.for_project(project)
 
         trust = if source(settings) == "auto", do: HalC2.Projects.trust(project), else: true

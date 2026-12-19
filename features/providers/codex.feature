@@ -1229,6 +1229,7 @@ Feature: Codex
     Given a Codex turn stopped on a usage limit before Codex said when the limit resets
     When Codex then reports its usage windows
     Then the stopped turn shows the reset time from those windows
+    And the thread says when the limit resets and can resume on its own then
 
   @mc
   Scenario: A Codex usage limit's reset time does not move once it is known

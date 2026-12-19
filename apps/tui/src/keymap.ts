@@ -82,6 +82,11 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       { keys: "^Y", description: "Implement the proposed plan", chords: ["ctrl+y"] },
       { keys: "^A / ^R", description: "Approve / decline a request", chords: ["ctrl+a", "ctrl+r"] },
       {
+        keys: "Alt+R",
+        description: "Decline a request, telling the agent the prompt's text (Claude only)",
+        chords: ["alt+r"],
+      },
+      {
         keys: "^S / ^X",
         description: "Always allow a request this session / cancel it",
         chords: ["ctrl+s", "ctrl+x"],
@@ -334,6 +339,7 @@ const COMPOSE: KeymapLayer = {
   "ctrl+y": "plan.implement",
   "ctrl+a": "approval.approve",
   "ctrl+r": "approval.decline",
+  "alt+r": "approval.reply",
   "ctrl+s": "approval.approveSession",
   "ctrl+x": "approval.cancel",
   "ctrl+u": "userInput.reopen",

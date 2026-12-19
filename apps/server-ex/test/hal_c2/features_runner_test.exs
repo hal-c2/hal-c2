@@ -71,6 +71,50 @@ defmodule HalC2.FeaturesRunnerTest do
     assert map_size(registry) == 1
   end
 
+  @tag :tmp_dir
+  test "a step file calling a helper defined in a file that loads later raises no warning",
+       %{tmp_dir: dir} do
+    # The first file sorts first and calls a module the second defines (#2997): loaded
+    # one by one, that call was warned about as undefined.
+    first = Path.join(dir, "a_steps.exs")
+    second = Path.join(dir, "z_helper.exs")
+
+    File.write!(first, """
+    defmodule HalC2.FeaturesRunnerTest.CallsLater do
+      use Cucumber.StepDefinition
+
+      step "a helper call", context do
+        {:ok, Map.put(context, :value, HalC2.FeaturesRunnerTest.DefinedLater.value())}
+      end
+    end
+    """)
+
+    File.write!(second, """
+    defmodule HalC2.FeaturesRunnerTest.DefinedLater do
+      def value, do: 5
+    end
+    """)
+
+    assert %{step_registry: registry} =
+             HalC2.Test.Features.discover!(features: [], steps: [first, second], support: [])
+
+    assert map_size(registry) == 1
+  end
+
+  @tag :tmp_dir
+  test "a step file that does not compile says which file and line", %{tmp_dir: dir} do
+    file = Path.join(dir, "broken_steps.exs")
+    File.write!(file, "defmodule HalC2.FeaturesRunnerTest.Broken do\n  def x, do: 1 +\nend\n")
+
+    error =
+      assert_raise CompileError, fn ->
+        HalC2.Test.Features.discover!(features: [], steps: [file], support: [])
+      end
+
+    assert error.file =~ "broken_steps.exs"
+    assert error.line in [2, 3]
+  end
+
   test "Mc.request returns a 503 with retry-after as sent" do
     {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
     {:ok, port} = :inet.port(listener)

@@ -102,7 +102,8 @@ defmodule HalC2.Environment do
   @doc """
   `server.refreshProviders`: probes the providers again, for one instance or all,
   reading their secret references again first when `reloadSecrets` asks (only a
-  user's refresh does, since unlocking a vault can prompt on the host),
+  user's refresh does, since unlocking a vault can prompt on the host; the instances
+  whose values changed start again, `restart/1`),
   and announces the new list to every client, then returns it. Each ACP agent is started again to read its
   version, sign-in and models; `refreshModels` also reads Codex's and Claude's model
   lists again.
@@ -119,11 +120,45 @@ defmodule HalC2.Environment do
         HalC2.SecretResolver.reload(
           if(is_binary(input["instanceId"]), do: [input["instanceId"]], else: :all)
         )
+        |> restart()
 
     case refresh(input) do
       :ok -> {:ok, %{"providers" => providers()}}
       {:error, _} = error -> error
     end
+  end
+
+  @doc """
+  `server.checkSecretSource`: reads a secret reference fresh, as Settings' check does,
+  and answers whether it resolved or why not, never with its value. When it resolved,
+  the instances that read it are refreshed: those whose value changed start again
+  (`restart/1`), and each is probed again as a refresh of it would.
+  """
+  def check_secret_source(source) do
+    case HalC2.SecretResolver.check(source) do
+      {:ok, changed} ->
+        restart(changed)
+        settings = HalC2.Settings.settings() || %{}
+
+        Enum.each(
+          HalC2.SecretProviders.readers(settings, [source]),
+          &refresh(%{"instanceId" => &1})
+        )
+
+        {:ok, %{"_tag" => "Resolved"}}
+
+      {:error, detail} ->
+        {:ok, %{"_tag" => "Failed", "detail" => detail}}
+    end
+  end
+
+  # Instances whose secrets changed start again: each thread's session on one stops,
+  # and its next message starts the provider with the value now held.
+  defp restart([]), do: :ok
+
+  defp restart(instances) do
+    HalC2.Orchestration.release_instances(instances, "Its secrets changed.")
+    :ok
   end
 
   defp refresh(input) do

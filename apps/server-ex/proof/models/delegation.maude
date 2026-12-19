@@ -19,7 +19,8 @@ mod DELEGATION is
   ops nowait waiting got timedout dead : -> Wait [ctor] .
   ops up down b1 b2 b3 b4 : -> Phase [ctor] .
   --- The child's provider: one that wakes itself when background work ends (Codex,
-  --- Claude), or one that does not (Grok).
+  --- Claude), or one that does not (Grok, and a subagent Codex spawned for the child,
+  --- whose end the Codex runtime reports as Grok's does).
   ops wakes-itself grok : -> Prov [ctor] .
 
   --- The parent: whether its own run is active.

@@ -244,9 +244,10 @@ defmodule HalC2.CodexOverloadPropTest do
 
   # The run fails with the store's refusal once the store takes it again; the retry
   # Codex started went with the runtime, which stopped, and was never recorded. The run's
-  # end TurnWatch records fails the open entry, its title as it was.
+  # end TurnWatch records fails the open entry, which reads as a run that failed with it
+  # open does (hal-c2#2935).
   def next_state(state, _result, {:call, _, :release_unrecorded, []}) do
-    state = ended(state, "failed", "Provider retry")
+    state = ended(state, "failed", "Provider error")
 
     %{state | phase: :gone, starts: state.starts + 1, input: state.steers, steers: []}
   end

@@ -13,8 +13,9 @@ defmodule HalC2.MixProject do
       # suite and run in their own environment: `mix prop`. The Maude proofs run in
       # theirs too, so neither Maude nor ex_maude reaches the MC: `mix proof`.
       test_paths: test_paths(Mix.env()),
-      # Step definitions are Cucumber glue, loaded by test_helper.exs, not test files.
-      test_ignore_filters: [~r{^test/steps/}],
+      # Step definitions are Cucumber glue, loaded by test_helper.exs, and fixtures are
+      # plugin sources the tests copy: neither is a test file.
+      test_ignore_filters: [~r{^test/steps/}, ~r{^test/fixtures/}],
       aliases: [
         features: &features/1,
         prop: &prop/1,

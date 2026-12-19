@@ -680,7 +680,7 @@ Feature: Plans and subagents
     And the user can answer it again
 
   # Upstream #28516: declining one of several waiting subagents settles only that one.
-  @mc @shared @backlog-tui
+  @mc @shared
   Scenario: Answering one of several subagents' approvals leaves the others waiting
     Given five subagents each wait for approval in the parent thread
     When the user declines the fifth

@@ -160,6 +160,8 @@ export const FlowNode = Schema.Struct({
   hidden: Schema.Boolean,
   /** The MC's: when a GitHub trigger was last pointed at its repository, or away. */
   boundAt: Schema.optional(Schema.String),
+  /** The MC's: new each time the node is added or gets another type, settings or visibility. */
+  revision: Schema.optional(Schema.String),
 });
 export type FlowNode = typeof FlowNode.Type;
 

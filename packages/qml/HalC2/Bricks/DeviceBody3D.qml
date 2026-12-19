@@ -185,34 +185,56 @@ Item {
         duration: 350
         easing.type: Easing.OutCubic
     }
+    function settleBack() {
+        settleYaw.to = Math.round(root.yaw / 360) * 360;
+        settleYaw.start();
+        settlePitch.start();
+    }
     readonly property bool settling: settleYaw.running || settlePitch.running
     property alias settle: settleYaw
 
-    MouseArea {
-        Accessible.role: Accessible.Grip
-        Accessible.name: qsTr("Turn the device")
+    // The arrows turn it 15 degrees, Home settles it facing front again.
+    KeyGrip {
+        objectName: "deviceTurnArea"
+        name: qsTr("Turn the device")
+        activeFocusOnTab: true
+        alongX: true
+        alongY: true
+        color: "transparent"
+        ringInset: 2
         anchors.fill: parent
-        property real lastX: 0
-        property real lastY: 0
-
-        onPressed: event => {
+        onMoved: (dx, dy) => {
             settleYaw.stop();
             settlePitch.stop();
-            lastX = event.x;
-            lastY = event.y;
+            root.yaw += dx * 15;
+            root.pitch = Math.max(-60, Math.min(60, root.pitch + dy * 10));
         }
-        onPositionChanged: event => {
-            if (!pressed)
-                return;
-            root.yaw += (event.x - lastX) * 0.5;
-            root.pitch = Math.max(-60, Math.min(60, root.pitch + (event.y - lastY) * 0.3));
-            lastX = event.x;
-            lastY = event.y;
+        onJumped: toEnd => {
+            if (!toEnd)
+                root.settleBack();
         }
-        onReleased: {
-            settleYaw.to = Math.round(root.yaw / 360) * 360;
-            settleYaw.start();
-            settlePitch.start();
+
+        MouseArea {
+            Accessible.ignored: true
+            anchors.fill: parent
+            property real lastX: 0
+            property real lastY: 0
+
+            onPressed: event => {
+                settleYaw.stop();
+                settlePitch.stop();
+                lastX = event.x;
+                lastY = event.y;
+            }
+            onPositionChanged: event => {
+                if (!pressed)
+                    return;
+                root.yaw += (event.x - lastX) * 0.5;
+                root.pitch = Math.max(-60, Math.min(60, root.pitch + (event.y - lastY) * 0.3));
+                lastX = event.x;
+                lastY = event.y;
+            }
+            onReleased: root.settleBack()
         }
     }
 }

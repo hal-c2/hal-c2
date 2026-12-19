@@ -693,7 +693,7 @@ Feature: Claude
     Then Claude compacts the conversation and the timeline says so
 
   # Upstream #15631: Claude's automatic compaction showed only after it had finished.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's automatic compaction shows while it runs
     Given a Claude thread whose conversation is about to pass its compaction size
     When Claude starts compacting on its own
@@ -1342,7 +1342,7 @@ Feature: Claude
 
   # Upstream #23657: a reply typed while a subagent's command waited declined every approval and
   # went to the parent as a new message, so the subagent never got the feedback.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A reply to a Claude subagent's approval goes to the subagent
     Given a Claude subagent waits on approval to run a command
     And the parent thread waits on an approval of its own
@@ -1352,7 +1352,7 @@ Feature: Claude
     And the reply is shown in the thread without starting a parent turn
 
   # Upstream #23657: approval feedback is text only and the draft is kept when it cannot be sent.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: An approval reply that cannot be sent keeps the draft
     Given a Claude thread waiting on a command approval
     When the user's feedback for the approval cannot be delivered
@@ -2961,7 +2961,7 @@ Feature: Claude
 
   # Upstream #33291: Claude reports an interrupted compaction as failed, so steering during
   # /compact read "Context compaction failed · API Error: Request was aborted."
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Steering while Claude compacts shows the compaction stopped, not failed
     Given Claude is compacting the conversation of "t1"
     When the user steers "t1" with a new message

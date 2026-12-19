@@ -23,7 +23,12 @@
 # sign-in, form values, and input no schema describes. "which tools" names the MCP
 # servers the host handed over (mcp_set_servers), and "run env" runs `env` as a child
 # process, the way Claude runs a shell command, a hook or a local MCP server, and
-# answers with what it printed.
+# answers with what it printed. "compact, then wait" starts compacting the conversation
+# (status compacting) and stays open; a steer or an interrupt aborts the compaction,
+# which Claude reports as a failed one ("API Error: Request was aborted."). A steer
+# that waits for the next tool boundary (priority "next") waits while it compacts, until
+# the test reaches that boundary (the gate file "tool-boundary" in FAKE_CLAUDE_GATE):
+# Claude then takes it into the turn and answers "folded: TEXT", the turn going on.
 # Each turn's message text is appended to
 # $FAKE_CLAUDE_LOG when it is set.
 import json, os, re, subprocess, sys, threading, time, uuid
@@ -118,6 +123,36 @@ pending_elicit = None  # (request id, asks again after an accept) of an MCP elic
 dialogs = []  # the dialog kinds the host said it can show (initialize)
 mcp_servers = {}  # the MCP servers the host handed over stdin (mcp_set_servers)
 both_asking = {}  # a "subagent and parent approve" turn's open asks: request id -> (subagent tool id | None, command)
+compacting = False  # a "compact, then wait" turn is compacting the conversation
+
+# Claude gives up the compaction it is at when the user steers or stops the turn, and
+# reports it as failed.
+def abort_compaction():
+    global compacting
+    if compacting:
+        send({"type": "system", "subtype": "status", "status": None, "compact_result": "failed",
+              "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
+        compacting = False
+
+held = []  # `next` steers a compacting turn holds until its next tool boundary
+
+# Claude takes a held steer in at the next tool boundary, in the same turn. A turn the
+# user steers or stops first drops it.
+def deliver_at_boundary(msg):
+    gate = os.path.join(os.environ.get("FAKE_CLAUDE_GATE", ""), "tool-boundary")
+    for _ in range(3000):  # bounded: 30 s at most
+        if os.path.exists(gate) or msg not in held:
+            break
+        time.sleep(0.01)
+    if not os.path.exists(gate) or msg not in held:
+        return
+    held.remove(msg)
+    if msg.get("uuid"):
+        send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
+    content = msg["message"]["content"]
+    text = content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))
+    send({"type": "assistant", "session_id": session, "message": {"id": f"m-next-{uuid.uuid4()}", "role": "assistant",
+          "content": [{"type": "text", "text": "folded: " + text}]}})
 
 def prompt_blocked(text):
     try:
@@ -375,11 +410,13 @@ for line in sys.stdin:
                 stopped["terminal_reason"] = stop_spec[1]
             send(stopped)
         elif sub == "interrupt" and not os.environ.get("FAKE_CLAUDE_HOLD_INTERRUPT"):
+            abort_compaction()
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": session})
         # A stopped turn's elicitation is no longer waiting on its answer, nor its tool.
         if sub == "interrupt":
             pending_elicit = None
             pending_tool = None
+            held.clear()
         continue
     if msg.get("type") != "user":
         continue
@@ -391,6 +428,11 @@ for line in sys.stdin:
         with open(os.environ["FAKE_CLAUDE_PROMPT_LOG"], "a") as prompt_log:
             content = msg["message"]["content"]
             prompt_log.write(json.dumps(content if isinstance(content, str) else "".join(b.get("text", "") for b in content if isinstance(b, dict))) + "\n")
+    if msg.get("priority") == "next" and compacting:
+        msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "queued"})
+        held.append(msg)
+        threading.Thread(target=deliver_at_boundary, args=(msg,), daemon=True).start()
+        continue
     # A steer cuts the running turn short and answers the new message in the same turn.
     if msg.get("priority") == "now":
         # Content blocks read as their text, then how many images came with it.
@@ -405,6 +447,8 @@ for line in sys.stdin:
         if steer_text.startswith("ask once"):
             ask_once()
             continue
+        abort_compaction()
+        held.clear()
         # A steer saying "fold" is folded into the running turn instead: no result
         # cuts that turn short, and the one result answers both.
         # Claude does not run the tool call a steer cuts off, and marks it so.
@@ -487,6 +531,12 @@ for line in sys.stdin:
         send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": "", "session_id": session,
               **({"user_message_uuids": [msg["uuid"]]} if msg.get("uuid") else {})})
         lifecycle("completed")
+        continue
+    # "compact, then wait": Claude starts compacting the conversation and stays at it.
+    if text.endswith("compact, then wait"):
+        lifecycle("started")
+        compacting = True
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
         continue
     # "/goal OBJECTIVE": Claude Code's own goal command. It says "Goal set" in a synthetic
     # message, works on it, and its Stop hook finds it unmet once ("Stop hook feedback")

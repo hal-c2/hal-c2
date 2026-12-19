@@ -29,15 +29,15 @@ defmodule HalC2.PluginsHostCallerTest do
     start_supervised!(HalC2.Settings)
     start_supervised!(Plugins)
 
-    # "granted" may read projects; "other" may not.
-    worker_package("granted", ["projects:read"])
+    # "granted" may read projects and start threads; "other" may do neither.
+    worker_package("granted", ["projects:read", "threads:create"])
     worker_package("other", [])
     Plugins.handle("rescan", %{})
 
     assert {:ok, _} =
              Plugins.handle("enable", %{
                "id" => "granted",
-               "acceptPermissions" => ["projects:read"]
+               "acceptPermissions" => ["projects:read", "threads:create"]
              })
 
     assert {:ok, _} = Plugins.handle("enable", %{"id" => "other", "acceptPermissions" => []})
@@ -68,6 +68,24 @@ defmodule HalC2.PluginsHostCallerTest do
     assert {:error, message} = Host.projects("other")
     assert message =~ "other was not granted"
     assert denied("granted") == []
+  end
+
+  # A built-in review sandbox mounts the checkout and clone a plugin names, so it names
+  # only folders in its own data, however the path reaches them.
+  test "a plugin's built-in review sandbox mounts no folder outside its own data",
+       %{tmp_dir: dir} do
+    outside = Path.join(dir, "elsewhere")
+    File.mkdir_p!(outside)
+    link = Path.join(Host.data_dir("granted"), "link")
+    File.ln_s!(outside, link)
+    own = Path.join(Host.data_dir("granted"), "checkout")
+    File.mkdir_p!(own)
+
+    for {checkout, clone} <- [{outside, nil}, {link, nil}, {own, outside}, {own, link}] do
+      spec = %{tier: "os", instance: "antigravity", checkout: checkout, clone: clone}
+      assert {:error, message} = Host.open_sandbox("granted", "review-thread", spec)
+      assert message =~ "only folders in its plugin's own data"
+    end
   end
 
   test "a provider's thread processes under a plugin's run act as the MC" do

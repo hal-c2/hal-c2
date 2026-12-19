@@ -53,6 +53,34 @@ defmodule HalC2.SecretProviders do
     Enum.uniq(instances ++ drivers)
   end
 
+  @doc """
+  The provider instances that read one of `refs`: those whose variables or config name
+  one, and for a driver's setting (`providers.<driver>`) its built-in instance and each
+  instance added for the driver that does not set that field itself.
+  """
+  @spec readers(map, [secret_reference]) :: [String.t()]
+  def readers(settings, refs) do
+    keys = MapSet.new(refs, &Map.take(&1, ["provider", "reference"]))
+    reads? = &(reference?(&1) and Map.take(&1, ["provider", "reference"]) in keys)
+    instances = map(settings["providerInstances"])
+
+    own =
+      for {id, %{} = instance} <- instances,
+          Enum.any?(instance_references(instance), reads?),
+          do: id
+
+    inherited =
+      for {driver, %{} = entry} <- map(settings["providers"]),
+          {field, value} <- entry,
+          reads?.(value),
+          id <- Enum.uniq([driver | Map.keys(instances)]),
+          id == driver or match?(%{"driver" => ^driver}, instances[id]),
+          not Map.has_key?(map(get_in(instances, [id, "config"])), field),
+          do: id
+
+    Enum.uniq(own ++ inherited)
+  end
+
   defp instance_references(instance) do
     variables =
       for %{"secret" => ref} <- List.wrap(instance["environment"]), reference?(ref), do: ref

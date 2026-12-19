@@ -288,7 +288,9 @@ defmodule HalC2.Pi.ThreadRuntime do
        # runs on (`steered/3`).
        refused: [],
        # Pi at work by itself between turns: `%{open, buffer, ids}` (see Wakes above).
-       wake: nil
+       wake: nil,
+       # The last run this runtime took on, so background wakes keep its origin.
+       last_run_id: nil
      }}
   end
 
@@ -320,6 +322,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # The run of a wake: nothing is sent to Pi. The part of the wake it takes (Wakes,
   # above) is replayed into it, and it follows Pi to its settle.
   def handle_call({:start_turn, %{wake: true} = turn}, _from, state) do
+    prev_last_run = Map.get(state, :last_run_id)
     {part, left} = wake_part(state.wake, turn.ids.message)
     state = %{begin_turn(state, turn) | wake: nil, turn_active: true}
 
@@ -331,15 +334,23 @@ defmodule HalC2.Pi.ThreadRuntime do
       # if it is still at it.
       :ended when part != nil and part.open ->
         if state.conn, do: Connection.notify(state.conn, "abort", %{})
-        {:reply, :ok, %{state | turn: nil, wake: %{open: true, buffer: nil, ids: []}}}
+
+        {:reply, :ok,
+         %{
+           state
+           | turn: nil,
+             last_run_id: prev_last_run,
+             wake: %{open: true, buffer: nil, ids: []}
+         }}
 
       :ended ->
-        {:reply, :ok, left_wake(%{state | turn: nil}, left)}
+        {:reply, :ok, left_wake(%{state | turn: nil, last_run_id: prev_last_run}, left)}
     end
   end
 
   def handle_call({:start_turn, turn}, _from, state) do
     conn = state.conn
+    prev_last_run = Map.get(state, :last_run_id)
     state = begin_turn(state, turn)
     turn = state.turn
 
@@ -362,7 +373,7 @@ defmodule HalC2.Pi.ThreadRuntime do
            state |> sync_session_name() |> send_prompt(turn) |> show_extension_errors()}
 
         :ended ->
-          {:reply, :ok, %{state | turn: nil}}
+          {:reply, :ok, %{state | turn: nil, last_run_id: prev_last_run}}
       end
     else
       {:error, reason, state} ->
@@ -375,7 +386,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
         finish(state, "failed", "Pi could not start: #{why}")
         # A Pi that could not finish setting up its session is not left running.
-        {:reply, :ok, stop_session(%{state | turn: nil})}
+        {:reply, :ok, stop_session(%{state | turn: nil, last_run_id: prev_last_run})}
     end
   end
 
@@ -892,7 +903,19 @@ defmodule HalC2.Pi.ThreadRuntime do
   def code_change(_old, state, _extra), do: {:ok, migrate(state)}
 
   # Every older state shape migrates forward here.
-  defp migrate(%{v: @state_version} = state), do: state
+  defp migrate(%{v: @state_version} = state) do
+    if Map.has_key?(state, :last_run_id) do
+      state
+    else
+      run_id =
+        case Map.get(state, :turn) do
+          %{ids: %{run: id}} -> id
+          _ -> nil
+        end
+
+      Map.put(state, :last_run_id, run_id)
+    end
+  end
 
   defp migrate(%{v: 11} = state), do: state |> Map.merge(%{v: 12, wake: nil}) |> migrate()
   # A wake's deliveries were refs, which name nothing once the runtime is gone.
@@ -962,6 +985,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
     state |> Map.merge(%{v: 3, steers: steers, refused: []}) |> migrate()
   end
+
+  defp migrate(state) when is_map(state), do: Map.put_new(state, :last_run_id, nil)
 
   # Stops the session's Pi process, leaving the runtime to open a fresh one.
   defp stop_session(state) do
@@ -1071,11 +1096,21 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
   defp open(state, turn) do
+    sandboxed = Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true
+
+    trusted =
+      if sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id, state.trusted)
+
     if state.conn != nil and state.instance == turn.instance and
          state.mode == turn.runtime_mode and
-         state.trusted == HalC2.Projects.trusted?(turn.project_id, state.trusted),
+         state.trusted == trusted,
        do: switch(state, turn.native_thread_id),
-       else: launch(state, turn, HalC2.Projects.trusted?(turn.project_id))
+       else:
+         launch(
+           state,
+           turn,
+           if(sandboxed, do: false, else: HalC2.Projects.trusted?(turn.project_id))
+         )
   end
 
   defp launch(state, turn, trusted) do
@@ -1547,6 +1582,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     %{
       state
       | turn: %{turn | ids: ids},
+        last_run_id: ids.run,
         items: %{},
         interrupted: false,
         turn_active: false,
@@ -1561,14 +1597,24 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Pi started work by itself: a wake of its own, whose run its delivery asks for.
   defp wake(state, type, event) do
-    {state, id} = deliver_wake(state)
-    %{state | wake: %{open: true, buffer: [{type, event}], ids: [id]}}
+    origin_run_id = Map.get(state, :last_run_id)
+    {state, id} = deliver_wake(state, origin_run_id)
+
+    %{
+      state
+      | wake: %{
+          open: true,
+          buffer: [{type, event}],
+          ids: [id],
+          origin_run_id: origin_run_id
+        }
+    }
   end
 
   # Asks the thread for a run of the wake: a message from the agent, whose run
   # (`handle_call({:start_turn, %{wake: true}})`) queues behind any other and carries
   # the message's id. Off this process, since starting the run calls back into it.
-  defp deliver_wake(state) do
+  defp deliver_wake(state, origin_run_id) do
     runtime = self()
     id = HalC2.Orchestration.Entities.new_id("message")
 
@@ -1586,6 +1632,7 @@ defmodule HalC2.Pi.ThreadRuntime do
       },
       instance: state.instance,
       message_id: id,
+      origin_run_id: origin_run_id || Map.get(state, :last_run_id),
       on_dropped: fn -> send(runtime, {:wake_refused, id}) end
     )
 
@@ -1596,11 +1643,17 @@ defmodule HalC2.Pi.ThreadRuntime do
   # joins that wake, less its settle, with a delivery of its own.
   defp buffer_wake(%{wake: %{open: false} = earlier} = state, "agent_start", event) do
     kept = Enum.reject(earlier.buffer, &match?({"agent_settled", _}, &1))
-    {state, id} = deliver_wake(state)
+    origin_run_id = earlier[:origin_run_id] || Map.get(state, :last_run_id)
+    {state, id} = deliver_wake(state, origin_run_id)
 
     %{
       state
-      | wake: %{open: true, buffer: [{"agent_start", event} | kept], ids: [id | earlier.ids]}
+      | wake: %{
+          open: true,
+          buffer: [{"agent_start", event} | kept],
+          ids: [id | earlier.ids],
+          origin_run_id: origin_run_id
+        }
     }
   end
 
@@ -1650,7 +1703,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # Puts back the wake a run left: one with work but no delivery left asks for another.
   defp left_wake(state, %{ids: [], buffer: [_ | _]} = wake) do
-    {state, id} = deliver_wake(state)
+    {state, id} = deliver_wake(state, wake[:origin_run_id])
     %{state | wake: %{wake | ids: [id]}}
   end
 
@@ -2237,25 +2290,43 @@ defmodule HalC2.Pi.ThreadRuntime do
     if used == state.live_tokens do
       state
     else
-      token_usage(state, %{
-        "usedTokens" => used,
-        "maxTokens" => window,
-        "inputTokens" => usage["input"],
-        "cachedInputTokens" => usage["cacheRead"],
-        "outputTokens" => usage["output"]
-      })
+      token_usage(
+        state,
+        %{
+          "usedTokens" => used,
+          "maxTokens" => window,
+          "inputTokens" => usage["input"],
+          "cachedInputTokens" => usage["cacheRead"],
+          "outputTokens" => usage["output"]
+        },
+        :live
+      )
       |> Map.put(:live_tokens, used)
     end
   end
 
   defp live_usage(state, _usage), do: state
 
-  defp token_usage(state, usage) do
+  # `scope` is what Pi counted: `:live` one message's context while it streams,
+  # `:session` the whole session's totals, every earlier turn's included.
+  defp token_usage(state, usage, scope) do
     usage =
       usage
       |> Enum.reject(fn {_k, v} -> v == nil end)
       |> Map.new()
       |> Map.put("updatedAt", Entities.now())
+
+    spent =
+      max(
+        usage["usedTokens"] || 0,
+        Enum.sum([
+          usage["inputTokens"] || 0,
+          usage["cachedInputTokens"] || 0,
+          usage["outputTokens"] || 0
+        ])
+      )
+
+    if spent > 0 and is_map(state.turn), do: review_spent(state.thread_id, scope, spent)
 
     commit(state, fn stream ->
       [
@@ -2269,6 +2340,17 @@ defmodule HalC2.Pi.ThreadRuntime do
     end)
 
     state
+  end
+
+  # A review sandbox's budget (`HalC2.ReviewSandbox.spent/3` keeps each key's last
+  # count): a session total replaces the last one and the live count it now includes,
+  # so no turn is counted twice; the next turn's messages count on top of it.
+  defp review_spent(thread_id, :live, spent),
+    do: HalC2.ReviewSandbox.spent(thread_id, "live", spent)
+
+  defp review_spent(thread_id, :session, spent) do
+    HalC2.ReviewSandbox.spent(thread_id, "live", 0)
+    HalC2.ReviewSandbox.spent(thread_id, "session", spent)
   end
 
   # --- extension dialogs ---------------------------------------------------------
@@ -2701,13 +2783,17 @@ defmodule HalC2.Pi.ThreadRuntime do
         when is_integer(used) and is_integer(window) and window > 0 ->
           totals = stats["tokens"] || %{}
 
-          token_usage(state, %{
-            "usedTokens" => used,
-            "maxTokens" => window,
-            "inputTokens" => totals["input"],
-            "cachedInputTokens" => totals["cacheRead"],
-            "outputTokens" => totals["output"]
-          })
+          token_usage(
+            state,
+            %{
+              "usedTokens" => used,
+              "maxTokens" => window,
+              "inputTokens" => totals["input"],
+              "cachedInputTokens" => totals["cacheRead"],
+              "outputTokens" => totals["output"]
+            },
+            :session
+          )
 
         _ ->
           state

@@ -1,6 +1,7 @@
 defmodule HalC2.Steps.Platform.HttpAndHosting do
   @moduledoc "Steps for features/mc/platform/http-and-hosting.feature."
   use Cucumber.StepDefinition
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
   alias HalC2.Test.Mc
@@ -281,9 +282,9 @@ defmodule HalC2.Steps.Platform.HttpAndHosting do
     #!/bin/sh
     case " $* " in
       *" remote.origin.url "*)
-        if [ "$(pwd -P)" = "$(cd "#{root}" && pwd -P)" ] && mkdir "#{home}/git-held" 2>/dev/null; then
-          echo held > "#{ready}"
-          read _ < "#{release}"
+        if [ "$(pwd -P)" = "$(cd #{sh(root)} && pwd -P)" ] && mkdir #{sh(home)}"/git-held" 2>/dev/null; then
+          echo held > #{sh(ready)}
+          read _ < #{sh(release)}
         fi ;;
     esac
     exec git "$@"
