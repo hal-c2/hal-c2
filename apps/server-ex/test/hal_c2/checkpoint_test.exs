@@ -379,6 +379,53 @@ defmodule HalC2.CheckpointTest do
       refute File.exists?(Path.join(dir, "docs"))
       assert git!(dir, @raw_bits ++ ~w(src/a.ts docs/guide.md)) == "S docs/guide.md\nS src/a.ts\n"
     end
+
+    # Left flagged, the one file the checkout keeps gave `git restore -- .`
+    # nothing to match, and the restore failed before writing it back.
+    if expect do
+      test "a #{mode} sparse checkout whose every kept file is flagged restores it", %{dir: dir} do
+        git!(dir, ~w(rm -q a.txt))
+        File.mkdir_p!(Path.join(dir, "src"))
+        File.mkdir_p!(Path.join(dir, "docs"))
+        File.write!(Path.join(dir, "src/a.ts"), "a\n")
+        File.write!(Path.join(dir, "docs/guide.md"), "guide\n")
+        git!(dir, ~w(add src docs))
+        git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m sparse))
+        git!(dir, ["sparse-checkout", "set" | unquote(rules)])
+        git!(dir, ~w(config sparse.expectFilesOutsideOfPatterns true))
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/test/sparse")
+        git!(dir, ~w(update-index --skip-worktree src/a.ts))
+        File.write!(Path.join(dir, "src/a.ts"), "later\n")
+
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/sparse")
+
+        assert File.read!(Path.join(dir, "src/a.ts")) == "a\n"
+        refute File.exists?(Path.join(dir, "docs"))
+        assert git!(dir, ~w(ls-files -v)) == "S docs/guide.md\nS src/a.ts\n"
+      end
+    end
+  end
+
+  # A workspace folder's flagged files are named from the repository's top;
+  # `update-index` reads its paths relative to where it runs.
+  test "a sparse checkout restores a flagged file in a workspace folder", %{dir: dir} do
+    File.mkdir_p!(Path.join(dir, "ws/src"))
+    File.mkdir_p!(Path.join(dir, "ws/docs"))
+    File.write!(Path.join(dir, "ws/src/a.ts"), "a\n")
+    File.write!(Path.join(dir, "ws/docs/guide.md"), "guide\n")
+    git!(dir, ~w(add ws))
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m ws))
+    git!(dir, ~w(sparse-checkout set --cone ws/src))
+    git!(dir, ~w(config sparse.expectFilesOutsideOfPatterns true))
+    ws = Path.join(dir, "ws")
+    :ok = Checkpoint.capture(ws, "refs/hal-c2/test/ws")
+    git!(dir, ~w(update-index --skip-worktree ws/src/a.ts))
+    File.write!(Path.join(dir, "ws/src/a.ts"), "later\n")
+
+    assert :ok = Checkpoint.restore(ws, "refs/hal-c2/test/ws")
+
+    assert File.read!(Path.join(dir, "ws/src/a.ts")) == "a\n"
+    refute File.exists?(Path.join(dir, "ws/docs"))
   end
 
   test "a workspace folder its repository ignores gets missing checkpoints", %{dir: dir} do

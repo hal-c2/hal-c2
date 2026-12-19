@@ -14,7 +14,7 @@ defmodule HalC2.CheckpointPropTest do
 
   @paths ["a.txt", "b.txt", "src/c.txt", "src/d.txt", "docs/e.md"]
   # The paths a cone sparse checkout of `src` keeps.
-  @inside @paths -- ["docs/e.md"]
+  @kept (@paths -- ["docs/e.md"]) ++ ["README.md"]
   @readme {"README.md", "readme\n"}
 
   # Every case is a few git processes (a fraction of a second, more on a busy machine),
@@ -55,31 +55,57 @@ defmodule HalC2.CheckpointPropTest do
 
   # The same law with files the user marked skip-worktree (`git update-index
   # --skip-worktree`), in a plain checkout or a cone sparse one that leaves out
-  # `docs/`: the flagged files come back as captured, the folder the sparse
-  # checkout leaves out stays out, and the user's index keeps every flag.
+  # `docs/`, with or without `sparse.expectFilesOutsideOfPatterns`: the flagged
+  # files come back as captured, the folder the sparse checkout leaves out stays
+  # out, and the user's index keeps every flag. HEAD holds either one content for
+  # every path or the first snapshot itself, where each flagged file the first
+  # checkpoint holds matches its index entry (so git keeps its flag), and every
+  # file the checkout keeps may be flagged.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint puts back files marked skip-worktree",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, second, flagged, sparse] <-
-             [snapshot(), snapshot(), flagged(), boolean()] do
-      skip_worktree_round_trip(first, second, flagged, sparse)
+    forall [first, second, flagged, mode, head] <-
+             [snapshot(), snapshot(), flagged(), checkout(), oneof([:base, :first])] do
+      skip_worktree_round_trip(first, second, flagged, mode, head)
     end
   end
 
-  defp flagged,
-    do: let(flags <- vector(4, boolean()), do: for({p, true} <- Enum.zip(@inside, flags), do: p))
+  defp flagged do
+    frequency([
+      {1, exactly(:all)},
+      {1, let(flags <- vector(5, boolean()), do: for({p, true} <- Enum.zip(@kept, flags), do: p))}
+    ])
+  end
 
-  defp skip_worktree_round_trip(first, second, flagged, sparse) do
+  defp checkout, do: frequency([{1, :plain}, {1, :sparse}, {2, :sparse_expect}])
+
+  defp skip_worktree_round_trip(first, second, flagged, mode, head) do
     dir = scratch_dir()
+    sparse = mode != :plain
     {first, second} = if sparse, do: {inside(first), inside(second)}, else: {first, second}
+
+    committed =
+      case head do
+        :base -> Map.new(@paths ++ ["README.md"], &{&1, "base\n"})
+        :first -> Map.merge(if(sparse, do: %{"docs/e.md" => "base\n"}, else: %{}), first)
+      end
+
+    flagged = if flagged == :all, do: @kept, else: flagged
 
     try do
       git!(dir, ~w(init -q -b main))
-      write_snapshot(dir, Map.new(@paths ++ ["README.md"], &{&1, "base\n"}))
+      write_snapshot(dir, committed)
       git!(dir, ~w(add -A))
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
       if sparse, do: git!(dir, ~w(sparse-checkout set --cone src))
-      for path <- flagged, do: git!(dir, ["update-index", "--skip-worktree", path])
+
+      if mode == :sparse_expect,
+        do: git!(dir, ~w(config sparse.expectFilesOutsideOfPatterns true))
+
+      for path <- flagged,
+          Map.has_key?(committed, path),
+          do: git!(dir, ["update-index", "--skip-worktree", path])
+
       # The bits the user's index file holds: a sparse checkout's git hides those
       # of present files as it reads them.
       flags = ~w(-c sparse.expectFilesOutsideOfPatterns=true ls-files -v)

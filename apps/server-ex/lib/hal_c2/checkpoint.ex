@@ -349,25 +349,17 @@ defmodule HalC2.Checkpoint do
   # file behind a flag the user set by hand (`git update-index --skip-worktree`),
   # so putting the checkpoint back writes those too. Outside a sparse checkout
   # every such flag is manual. In one, the flags on files its rules leave out are
-  # its exclusions and stay out of the worktree; only the flagged files the rules
-  # select are written, as a capture tells them apart (`reuse_index/4`).
+  # its exclusions and stay out of the worktree; only the flags on files the rules
+  # select are cleared in the private index, as a capture tells them apart
+  # (`reuse_index/4`), so one restore writes those with everything else. (Left
+  # flagged, a workspace whose every file is flagged gives git nothing to match.)
   defp restore_tracked(cwd, commit, opts) do
     restore = @private_index ++ ~w(restore --source #{commit} --worktree --staged)
 
     if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
-      with {:ok, _} = done <- git(cwd, restore ++ ~w(-- .), opts) do
-        case manually_skipped(cwd, opts) do
-          [] ->
-            done
-
-          names ->
-            git(
-              cwd,
-              restore ++
-                ~w(--ignore-skip-worktree-bits --pathspec-from-file=- --pathspec-file-nul),
-              [input: Enum.map_join(names, &":(top,literal)#{&1}\0")] ++ opts
-            )
-        end
+      with {:ok, names} <- manually_skipped(cwd, opts),
+           {:ok, _} <- clear_flag(cwd, opts, @private_index, "--no-skip-worktree", names) do
+        git(cwd, restore ++ ~w(-- .), opts)
       end
     else
       git(cwd, restore ++ ~w(--ignore-skip-worktree-bits -- .), opts)
@@ -375,22 +367,18 @@ defmodule HalC2.Checkpoint do
   end
 
   # The skip-worktree files under the workspace that a sparse checkout's rules
-  # select. A git that cannot list or check them keeps the plain restore's answer.
+  # select. A git without `check-rules` (before 2.42) keeps the plain restore.
   defp manually_skipped(cwd, opts) do
     with {:ok, listing} <-
-           git(cwd, @private_index ++ ~w(ls-files --full-name --sparse -v -z -- .), opts),
-         skipped =
-           for(
-             <<tag, _space, name::binary>> <- String.split(listing, <<0>>, trim: true),
-             tag in [?S, ?s],
-             # A sparse index's folder entry is an exclusion.
-             not String.ends_with?(name, "/"),
-             do: name
-           ),
-         names when is_list(names) <- sparse_selected(cwd, opts, skipped) do
-      names
-    else
-      _ -> []
+           git(cwd, @private_index ++ ~w(ls-files --full-name --sparse -v -z -- .), opts) do
+      skipped =
+        for <<tag, _space, name::binary>> <- String.split(listing, <<0>>, trim: true),
+            tag in [?S, ?s],
+            # A sparse index's folder entry is an exclusion.
+            not String.ends_with?(name, "/"),
+            do: name
+
+      {:ok, sparse_selected(cwd, opts, skipped) || []}
     end
   end
 
@@ -837,16 +825,20 @@ defmodule HalC2.Checkpoint do
   end
 
   # Clears one index flag on `names` in the private index.
-  defp unflag(_cwd, _opts, _flag, []), do: true
+  defp unflag(cwd, opts, flag, names),
+    do: match?({:ok, _}, clear_flag(cwd, opts, @index_config, flag, names))
 
-  defp unflag(cwd, opts, flag, names) do
-    case git(
-           cwd,
-           @index_config ++ ["update-index", flag, "-z", "--stdin"],
-           [input: Enum.join(names, <<0>>) <> <<0>>] ++ opts
-         ) do
-      {:ok, _} -> true
-      _ -> false
+  defp clear_flag(_cwd, _opts, _config, _flag, []), do: {:ok, ""}
+
+  # `names` are relative to the repository's top (`ls-files --full-name`), and
+  # `update-index --stdin` reads paths relative to where it runs.
+  defp clear_flag(cwd, opts, config, flag, names) do
+    with {:ok, top} <- git(cwd, ~w(rev-parse --show-toplevel)) do
+      git(
+        String.trim_trailing(top, "\n"),
+        config ++ ["update-index", flag, "-z", "--stdin"],
+        [input: Enum.join(names, <<0>>) <> <<0>>] ++ opts
+      )
     end
   end
 
