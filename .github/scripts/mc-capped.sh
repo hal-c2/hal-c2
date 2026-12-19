@@ -258,11 +258,13 @@ watch() {
     fi
     if [ "$elapsed" -ge "$next" ]; then
       # Each note names the tests that failed since the one before, so the notes name
-      # every failure once, as it happens.
+      # every failure once, as it happens, and the tests running now: a runner lost
+      # mid-test leaves only the last note to say what took it.
       now=$(failed)
       line=$(
         progress $((elapsed / 60))
         [ "$now" -gt "$noted" ] && failures $((noted + 1)) "$now"
+        running | head -n 3 | cut -c1-300 | sed 's/^ */mc-capped: running /'
       )
       noted=$now
       post "Running: $((elapsed / 60)) min" "$line"
