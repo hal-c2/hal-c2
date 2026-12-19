@@ -3513,6 +3513,26 @@ defmodule HalC2.CodeReviewTest do
     refute match?(%{"status" => status} when status in ~w(queued running), review())
   end
 
+  # The machine handing a review over chose its sandbox's tier: one that can open only
+  # another tier must not run it behind that one's boundary. This one opens OpenShell
+  # sandboxes, and no microVM ones without a CLIProxyAPI.
+  test "a review handed over to be sandboxed in a tier this machine cannot open is refused",
+       context do
+    sandboxed!(context)
+
+    ask = %{
+      "repository" => "acme/api",
+      "number" => 1,
+      "trigger" => "watch",
+      "sandbox" => true,
+      "sandboxTier" => "microvm"
+    }
+
+    assert take(ask) == {:error, "Review sandboxes can't run on this machine either."}
+    settle()
+    refute match?(%{"status" => status} when status in ~w(queued running), review())
+  end
+
   # A run under way chose its sandbox when it started: marking the review sandboxed
   # leaves that run as it is, so the machine handing it over must not read it as taken.
   test "a review handed over to be sandboxed is refused while it runs here unsandboxed",
@@ -3622,7 +3642,8 @@ defmodule HalC2.CodeReviewTest do
     send(@server, {:nodeup, laptop.node})
     await_review(&match?(%{"elsewhere" => %{"handed" => true}}, &1))
 
-    assert %{"sandbox" => true, "ask" => ask} =
+    # With the tier this machine chose, which the laptop sandboxes it in.
+    assert %{"sandbox" => true, "sandboxTier" => "openshell", "ask" => ask} =
              :erpc.call(laptop.node, :persistent_term, :get, [:taken])
 
     assert is_binary(ask)

@@ -1014,7 +1014,13 @@ defmodule HalC2.Plugins.Host do
           mark
         end
 
-      mark = if opts[:tools] == :plugin, do: Map.put(mark, "tools", "plugin"), else: mark
+      # A built-in review sandbox's agent reads untrusted code: it gets its plugin's tools
+      # alone, never the user's connectors and their credentials (`HalC2.Mcp.kept_to/1`).
+      mark =
+        if opts[:tools] == :plugin or mark["sandboxBackend"] == "agent",
+          do: Map.put(mark, "tools", "plugin"),
+          else: mark
+
       mark = if Plugins.threads_stay?(id), do: Map.put(mark, "stays", true), else: mark
 
       input
@@ -1035,22 +1041,48 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
-  Makes the OpenShell sandbox thread `thread_id` will review in, before the thread
-  is launched with `sandboxed: true` (`HalC2.OpenShell.Review.open/1`, whose `spec`
-  this takes without `:thread_id`). `{:ok, %{sandbox, deadline}}` or
-  `{:error, message}`.
+  Makes the sandbox thread `thread_id` will review in, before the thread is launched
+  with `sandboxed: true`: `HalC2.ReviewSandbox.open/1` for the `"os"` and `"microvm"`
+  tiers, whose checkout and clone must be in the plugin's `data_dir/1`, else
+  `HalC2.OpenShell.Review.open/1` (`spec` is theirs without `:thread_id`).
+  `{:ok, %{sandbox, deadline}}` or `{:error, message}`.
   """
   def open_sandbox(id, thread_id, spec) do
-    with :ok <- permit(id, "threads:create"),
-         :ok <- own_thread(id, thread_id) do
-      args = Map.merge(spec, %{thread_id: thread_id, owner: id})
-      tier = Map.get(args, :tier) || Map.get(args, "tier") || "openshell"
+    args = Map.merge(spec, %{thread_id: thread_id, owner: id})
+    tier = Map.get(args, :tier) || Map.get(args, "tier") || "openshell"
+    agent = HalC2.ReviewSandbox.tier?(tier)
 
-      if HalC2.ReviewSandbox.tier?(tier),
+    with :ok <- permit(id, "threads:create"),
+         :ok <-
+           if(agent,
+             do: own_paths(id, [args[:checkout] || args[:workspace], args[:clone]]),
+             else: :ok
+           ),
+         :ok <- own_thread(id, thread_id) do
+      if agent,
         do: HalC2.ReviewSandbox.open(Map.put(args, :tier, tier)),
         else: HalC2.OpenShell.Review.open(args)
     end
   end
+
+  # A built-in tier mounts the checkout and the clone into the sandbox, so a plugin
+  # names only folders of its own: real paths inside its `data_dir/1`.
+  defp own_paths(id, paths) do
+    with {:ok, own} <- HalC2.Paths.real(data_dir(id)) do
+      if Enum.all?(paths, &(&1 == nil or own_path?(&1, own))),
+        do: :ok,
+        else: {:error, "A review sandbox mounts only folders in its plugin's own data."}
+    end
+  end
+
+  defp own_path?(path, own) when is_binary(path) do
+    case HalC2.Paths.real(path) do
+      {:ok, real} -> real == own or String.starts_with?(real, own <> "/")
+      _ -> false
+    end
+  end
+
+  defp own_path?(_path, _own), do: false
 
   @doc """
   Whether this machine can open the plugin's sandboxes for `tier` (`"os"`, `"microvm"`,

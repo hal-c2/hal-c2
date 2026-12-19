@@ -2247,20 +2247,26 @@ defmodule HalC2.Pi.ThreadRuntime do
     if used == state.live_tokens do
       state
     else
-      token_usage(state, %{
-        "usedTokens" => used,
-        "maxTokens" => window,
-        "inputTokens" => usage["input"],
-        "cachedInputTokens" => usage["cacheRead"],
-        "outputTokens" => usage["output"]
-      })
+      token_usage(
+        state,
+        %{
+          "usedTokens" => used,
+          "maxTokens" => window,
+          "inputTokens" => usage["input"],
+          "cachedInputTokens" => usage["cacheRead"],
+          "outputTokens" => usage["output"]
+        },
+        :live
+      )
       |> Map.put(:live_tokens, used)
     end
   end
 
   defp live_usage(state, _usage), do: state
 
-  defp token_usage(state, usage) do
+  # `scope` is what Pi counted: `:live` one message's context while it streams,
+  # `:session` the whole session's totals, every earlier turn's included.
+  defp token_usage(state, usage, scope) do
     usage =
       usage
       |> Enum.reject(fn {_k, v} -> v == nil end)
@@ -2277,9 +2283,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         ])
       )
 
-    if spent > 0 and is_map(state.turn) do
-      HalC2.ReviewSandbox.spent(state.thread_id, state.turn.ids.provider_turn || "main", spent)
-    end
+    if spent > 0 and is_map(state.turn), do: review_spent(state.thread_id, scope, spent)
 
     commit(state, fn stream ->
       [
@@ -2293,6 +2297,17 @@ defmodule HalC2.Pi.ThreadRuntime do
     end)
 
     state
+  end
+
+  # A review sandbox's budget (`HalC2.ReviewSandbox.spent/3` keeps each key's last
+  # count): a session total replaces the last one and the live count it now includes,
+  # so no turn is counted twice; the next turn's messages count on top of it.
+  defp review_spent(thread_id, :live, spent),
+    do: HalC2.ReviewSandbox.spent(thread_id, "live", spent)
+
+  defp review_spent(thread_id, :session, spent) do
+    HalC2.ReviewSandbox.spent(thread_id, "live", 0)
+    HalC2.ReviewSandbox.spent(thread_id, "session", spent)
   end
 
   # --- extension dialogs ---------------------------------------------------------
@@ -2725,13 +2740,17 @@ defmodule HalC2.Pi.ThreadRuntime do
         when is_integer(used) and is_integer(window) and window > 0 ->
           totals = stats["tokens"] || %{}
 
-          token_usage(state, %{
-            "usedTokens" => used,
-            "maxTokens" => window,
-            "inputTokens" => totals["input"],
-            "cachedInputTokens" => totals["cacheRead"],
-            "outputTokens" => totals["output"]
-          })
+          token_usage(
+            state,
+            %{
+              "usedTokens" => used,
+              "maxTokens" => window,
+              "inputTokens" => totals["input"],
+              "cachedInputTokens" => totals["cacheRead"],
+              "outputTokens" => totals["output"]
+            },
+            :session
+          )
 
         _ ->
           state

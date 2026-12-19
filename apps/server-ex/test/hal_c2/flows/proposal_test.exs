@@ -161,9 +161,10 @@ defmodule HalC2.Flows.ProposalTest do
     run_id = waiting(flow)
     [{live, _}] = Registry.lookup(Flows.Registry, flow.flow)
     [{pid, _}] = Registry.lookup(Flows.Registry, {:run, flow.flow, run_id})
-    # The run shows "waiting" before it tells its Live (`Live.waits/2`); once it has
-    # parked, that message is in the Live's mailbox ahead of this call.
-    settled(pid)
+    # The run shows "waiting" before it tells its Live (`Live.waits/2`), and may wait
+    # on the stream's reply then; once it hibernates it has parked, and that message is
+    # in the Live's mailbox ahead of this call.
+    hibernated(pid)
     assert Map.has_key?(:sys.get_state(live).parked, run_id)
 
     for module <- [Run, Flows.Nodes.Proposal] do
@@ -180,12 +181,17 @@ defmodule HalC2.Flows.ProposalTest do
     assert run["nodes"][flow.approved]["status"] == "completed"
   end
 
-  # Once `pid` waits for a message, past what it did as its receipt changed.
-  defp settled(pid, tries \\ 10_000) do
+  # Once `pid` hibernates, the one wait a parked run makes (`Run.parked/3`).
+  defp hibernated(pid, tries \\ 10_000) do
     cond do
-      Process.info(pid, :status) == {:status, :waiting} -> :ok
-      tries == 0 -> flunk("the run's process did not settle")
-      true -> settled(pid, :erlang.yield() && tries - 1)
+      Process.info(pid, :current_function) == {:current_function, {:erlang, :hibernate, 3}} ->
+        :ok
+
+      tries == 0 ->
+        flunk("the run's process did not park")
+
+      true ->
+        hibernated(pid, :erlang.yield() && tries - 1)
     end
   end
 
