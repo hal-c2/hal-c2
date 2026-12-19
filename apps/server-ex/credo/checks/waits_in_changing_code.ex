@@ -21,6 +21,10 @@ defmodule HalC2.Credo.WaitsInChangingCode do
 
         * a `receive` with no `after`, or `after :infinity`, and
           `Process.sleep(:infinity)`: it waits forever in this module's code.
+        * a `receive` whose `after` clause (with a non-zero timeout) recurses back
+          into the same function with a local call: it keeps waiting on the old
+          version of this module across timeouts. Run the wait on `HalC2.Pump` or
+          hibernate instead.
         * a loop a process spawned in this module runs (a function reached from a
           `spawn`, `spawn_link`, `spawn_monitor`, `Task.start` or `:proc_lib` entry
           that calls itself again): it lives in this module's code. Run it on
@@ -195,18 +199,30 @@ defmodule HalC2.Credo.WaitsInChangingCode do
   # --- waits with no end ------------------------------------------------------------
 
   defp endless_waits(defs) do
-    for {fun, {_line, bodies}} <- defs, {line, message} <- endless(bodies) do
+    for {fun, {_line, bodies}} <- defs, {line, message} <- endless(bodies, fun) do
       {line, fun, :wait, message}
     end
   end
 
-  defp endless(ast) do
+  defp endless(ast, fun) do
     {_, found} =
       Macro.prewalk(ast, [], fn
         {:receive, meta, [blocks]} = node, acc when is_list(blocks) ->
-          if endless?(blocks[:after]),
-            do: {node, [{meta[:line], "`receive` waits with no end in code that changes"} | acc]},
-            else: {node, acc}
+          cond do
+            endless?(blocks[:after]) ->
+              {node, [{meta[:line], "`receive` waits with no end in code that changes"} | acc]}
+
+            rearms_locally?(blocks[:after], fun) ->
+              {node,
+               [
+                 {meta[:line],
+                  "`receive` re-arms with a local call to `#{fun}` in code that changes: run the wait on `HalC2.Pump` or hibernate"}
+                 | acc
+               ]}
+
+            true ->
+              {node, acc}
+          end
 
         {{:., _, [mod, :sleep]}, meta, [:infinity]} = node, acc
         when mod == :timer or (is_tuple(mod) and elem(mod, 2) == [:Process]) ->
@@ -222,6 +238,20 @@ defmodule HalC2.Credo.WaitsInChangingCode do
   defp endless?(nil), do: true
   defp endless?([{:->, _, [[:infinity], _]}]), do: true
   defp endless?(_), do: false
+
+  # A non-zero `after` clause that recurses into `fun` by local call stays on the
+  # same old version of the module across timeouts (`after 0` is a non-blocking drain).
+  defp rearms_locally?([{:->, _, [[timeout], body]}], fun) when timeout != 0 do
+    {_, found} =
+      Macro.prewalk(body, false, fn
+        {^fun, _, args} = node, _ when is_list(args) -> {node, true}
+        node, acc -> {node, acc}
+      end)
+
+    found
+  end
+
+  defp rearms_locally?(_, _fun), do: false
 
   # --- loops of processes spawned here ---------------------------------------------
 

@@ -14,9 +14,11 @@ defmodule HalC2.MaintenancePropTest do
     run is never published, and a run has finished exactly when its status says its
     turn is over;
   - the schedule's laws: a slot is at or before now and the next one after it, one
-    period apart, a run is due only for a slot later than the one handled, and a
-    plan starts no more due repositories than there is room for, keeping the rest
-    due for a later plan;
+    period apart, a run is due only for a slot later than the one handled, a plan
+    starts no more due repositories than there is room for, keeping the rest due for
+    a later plan, settings round-trip with the shipped flow's `trigger.schedule`
+    node config (including string weekdays written by the inspector), and non-local
+    or malformed slot stamps are never due and heal on plan;
   - redaction: a redacted text keeps no token it was given and redacting again
     changes nothing.
 
@@ -227,6 +229,72 @@ defmodule HalC2.MaintenancePropTest do
     end
   end
 
+  property "daily and weekly settings round-trip with trigger.schedule node config",
+    numtests: HalC2.Prop.numtests(200) do
+    forall settings <- schedule() do
+      {:ok, config} = Schedule.to_node_config(settings)
+      {:ok, back} = Schedule.from_node_config(config)
+
+      expected =
+        if settings["schedule"] == "daily",
+          do: Map.take(settings, ~w(schedule time)),
+          else: Map.take(settings, ~w(schedule weekday time))
+
+      string_config =
+        Map.update!(config, "weekdays", fn days -> Enum.map(days, &" #{&1} ") end)
+
+      back == expected and
+        Schedule.from_node_config(string_config) == {:ok, expected} and
+        Schedule.to_node_config(%{settings | "schedule" => "manual"}) == :manual and
+        Schedule.from_node_config(%{"everyMinutes" => 60}) == :custom and
+        Schedule.from_node_config(%{"timeOfDay" => "06:00", "weekdays" => [1, 3]}) == :custom and
+        Schedule.from_node_config(%{"timeOfDay" => "06:00", "weekdays" => ["1", "3"]}) == :custom and
+        Schedule.from_node_config(%{"runAt" => "2026-05-01T06:00:00Z"}) == :custom
+    end
+  end
+
+  property "normalize_weekdays parses integer and trimmed string weekdays identically",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {days, pad_left, pad_right} <-
+             {list(integer(0, 6)), elements(["", " ", "  "]), elements(["", " ", "\t"])} do
+      as_strings = Enum.map(days, &"#{pad_left}#{&1}#{pad_right}")
+      mixed = Enum.zip_with(days, as_strings, fn i, s -> if rem(i, 2) == 0, do: i, else: s end)
+      expected = {:ok, days |> Enum.uniq() |> Enum.sort()}
+
+      Schedule.normalize_weekdays(days) == expected and
+        Schedule.normalize_weekdays(as_strings) == expected and
+        Schedule.normalize_weekdays(mixed) == expected and
+        Schedule.normalize_weekdays(["7"]) == :error and
+        Schedule.normalize_weekdays(["-1"]) == :error and
+        Schedule.normalize_weekdays(["fri"]) == :error
+    end
+  end
+
+  defp non_local_or_bad_stamp do
+    oneof([
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "Z"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> ".000Z"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "+02:00"),
+      let(m <- moment(), do: NaiveDateTime.to_iso8601(m) <> "-05:00"),
+      elements(["", "not-a-timestamp", "2026-02-30T06:00:00", "2026-01-06T06:00:00\n", 123, nil])
+    ])
+  end
+
+  property "non-local and malformed slot stamps are never due and heal safely on plan",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {settings, now, bad_stamp} <- {schedule(), moment(), non_local_or_bad_stamp()} do
+      stamp = NaiveDateTime.to_iso8601(Schedule.last_slot(settings, now))
+
+      {starting, planned} =
+        Schedule.plan(settings, ["acme/a"], %{"acme/a" => bad_stamp}, now, fn _ -> false end, 1)
+
+      not Schedule.local_slot?(bad_stamp) and
+        not Schedule.due?(settings, bad_stamp, now) and
+        starting == [] and
+        planned == %{"acme/a" => stamp}
+    end
+  end
+
   @repositories ~w(acme/a acme/b acme/c acme/d)
 
   # Repositories with the slot each last handled (or none yet), the ones held by a
@@ -273,6 +341,32 @@ defmodule HalC2.MaintenancePropTest do
     end
   end
 
+  property "a custom flow trigger starts each unhandled, unheld repository once per stamp",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {_settings, now, slots, held, room} <- plan_input() do
+      held? = &MapSet.member?(held, &1)
+      stamp = NaiveDateTime.to_iso8601(now)
+      {starting, planned} = Schedule.plan_custom(@repositories, slots, stamp, held?, room)
+
+      startable =
+        Enum.filter(@repositories, &(slots[&1] != stamp and not held?.(&1)))
+
+      waiting = startable -- starting
+
+      # Repeating the same stamp starts only what was kept waiting for room, never duplicates.
+      {later, after_later} =
+        Schedule.plan_custom(@repositories, planned, stamp, held?, length(waiting))
+
+      {again, _} =
+        Schedule.plan_custom(@repositories, after_later, stamp, held?, length(@repositories))
+
+      starting == Enum.take(startable, max(room, 0)) and
+        Enum.all?(starting, &(planned[&1] == stamp)) and
+        later == waiting and
+        again == []
+    end
+  end
+
   # A start refused for the runs at once gives back the slot it was planned from. When
   # the schedule changed meanwhile that slot is nil, and the repository must come back
   # as new, stamped and due on the next slot, never stuck on a nil slot.
@@ -291,6 +385,54 @@ defmodule HalC2.MaintenancePropTest do
             Schedule.due?(settings, replanned[repository], NaiveDateTime.add(later, 1))
         end
       end)
+    end
+  end
+
+  property "next_node_run computes future instants for custom flow schedules",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {now_local, minutes, weekdays, hours, mins, delta_secs} <-
+             {moment(), integer(1, 1_440), non_empty(list(integer(0, 6))), integer(0, 23),
+              integer(0, 59), integer(1, 86_400)} do
+      now_utc = DateTime.from_naive!(now_local, "Etc/UTC")
+
+      time =
+        String.pad_leading("#{hours}", 2, "0") <> ":" <> String.pad_leading("#{mins}", 2, "0")
+
+      {:ok, expected_time} = Time.from_iso8601(time <> ":00")
+      uniq_days = weekdays |> Enum.uniq() |> Enum.sort()
+
+      {:utc, interval_next} =
+        Schedule.next_node_run(%{"everyMinutes" => minutes}, now_local, now_utc)
+
+      {:local, fixed_next} =
+        Schedule.next_node_run(
+          %{"timeOfDay" => time, "weekdays" => uniq_days},
+          now_local,
+          now_utc
+        )
+
+      future_at = DateTime.add(now_utc, delta_secs, :second)
+      past_at = DateTime.add(now_utc, -delta_secs, :second)
+
+      DateTime.diff(interval_next, now_utc, :millisecond) == minutes * 60_000 and
+        NaiveDateTime.compare(fixed_next, now_local) == :gt and
+        NaiveDateTime.diff(fixed_next, now_local) <= 7 * 86_400 and
+        NaiveDateTime.to_time(fixed_next) == expected_time and
+        rem(Date.day_of_week(fixed_next), 7) in uniq_days and
+        Schedule.next_node_run(
+          %{"runAt" => DateTime.to_iso8601(future_at)},
+          now_local,
+          now_utc
+        ) == {:utc, future_at} and
+        Schedule.next_node_run(
+          %{"runAt" => DateTime.to_iso8601(past_at)},
+          now_local,
+          now_utc
+        ) == nil and
+        Schedule.next_node_run(%{"webhook" => %{"secret" => "x"}}, now_local, now_utc) == nil and
+        Schedule.next_node_run(%{"webhook" => true}, now_local, now_utc) == nil and
+        Schedule.from_node_config(%{"webhook" => %{"secret" => "x"}}) == :custom and
+        Schedule.from_node_config(%{"webhook" => true}) == :custom
     end
   end
 

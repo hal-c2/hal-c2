@@ -274,24 +274,9 @@ defmodule HalC2.Web.Router do
   end
 
   # The `hal-c2` MCP server for agents; each thread's agent has its own bearer.
-  post "/mcp" do
-    {:ok, body, conn} = read_body(conn, length: 10_000_000)
-    authorization = conn |> get_req_header("authorization") |> List.first()
-
-    headers =
-      Map.new(
-        ~w(mcp-session-id mcp-protocol-version),
-        &{&1, conn |> get_req_header(&1) |> List.first()}
-      )
-
-    {status, reply_headers, reply} = HalC2.Mcp.handle_request(authorization, headers, body)
-    conn = Enum.reduce(reply_headers, conn, fn {k, v}, c -> put_resp_header(c, k, v) end)
-
-    case reply do
-      nil -> send_resp(conn, status, "")
-      reply -> json(conn, status, reply)
-    end
-  end
+  # Real HTTP traffic enters `HalC2.Mcp.serve/1` directly from `HalC2.Web.Entry`
+  # without a router frame on the stack; this clause keeps direct router calls working.
+  post "/mcp", do: HalC2.Mcp.serve(conn)
 
   # No server-initiated stream: every answer comes back on its request.
   get "/mcp", do: send_resp(conn, 405, "")

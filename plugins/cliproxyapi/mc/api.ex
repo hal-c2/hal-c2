@@ -44,7 +44,13 @@ defmodule HalC2Plugins.CliProxyApi.Api do
 
     # The key goes with every request, so a redirect, which `:httpc` would follow with
     # it, is answered as a refusal instead.
-    options = [timeout: @timeout, connect_timeout: 3_000, autoredirect: false]
+    timeout =
+      case Map.get(conn, :timeout) do
+        ms when is_integer(ms) and ms > 0 -> ms
+        _ -> @timeout
+      end
+
+    options = [timeout: timeout, connect_timeout: min(3_000, timeout), autoredirect: false]
 
     options =
       if String.starts_with?(url, "https:"),

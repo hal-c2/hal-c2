@@ -20,7 +20,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ljos::item::Font;
-use ljos::prelude::{Atom, Color, Cx, Engine, ObjectId, QmlObject, Value, qml_impl, qml_singleton};
+use ljos::ljos_engine::{OverrideContent, OverrideId, RestoreMode};
+use ljos::prelude::{
+    Atom, Color, Cx, Engine, ObjectId, PropIndex, QmlObject, Value, qml_impl, qml_singleton,
+};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::bridge::Bridge;
@@ -261,6 +264,7 @@ struct ThemeState {
     /// The config directory's watcher, while there is one.
     watcher: RefCell<Option<RecommendedWatcher>>,
     tokens: RefCell<Option<tokens::Tokens>>,
+    design_overrides: RefCell<Vec<(ObjectId, PropIndex, OverrideId)>>,
     changes: Arc<Changes>,
 }
 
@@ -857,7 +861,7 @@ fn show(engine: &Engine) {
     // ShellRuntime::applyWindowTheme: what the window and the application
     // take from the theme. After the borrows: the platform's answer can run
     // bindings.
-    let (loaded, dark) = (file.loaded, d.appearance != "light");
+    let (loaded, dark, link) = (file.loaded, d.appearance != "light", d.link);
     let (transparent, blur, glass) = (
         file.window_transparent,
         file.window_blur,
@@ -865,6 +869,7 @@ fn show(engine: &Engine) {
     );
     let follows_system = file.follows_system_appearance;
     drop((d, base, file));
+    sync_design_colors(engine, dark, link);
     set_application_font(engine);
     platform_window::apply_window_theme(
         engine,
@@ -874,6 +879,82 @@ fn show(engine: &Engine) {
         follows_system,
         dark,
     );
+}
+
+/// Keeps `Ljos.Design.Colors` aligned with `HalC2.Shell.Theme` so
+/// `Ljos.Components` (`Look`) and `Ljos.Charts` follow HAL-C2's active theme
+/// and light/dark appearance override rather than OS-only `theme.json`.
+fn sync_design_colors(engine: &Engine, dark: bool, link: Color) {
+    let Some(colors) = engine.singleton_by_name("Ljos.Design", "Colors") else {
+        return;
+    };
+    let state = ThemeState::of(engine);
+    let first = |roles: &[&str]| roles.iter().find_map(|role| drawn_color(engine, role));
+    let mut entries: Vec<(&'static str, Value)> = Vec::with_capacity(22);
+    entries.push(("dark", Value::Bool(dark)));
+    let push_color =
+        |entries: &mut Vec<(&'static str, Value)>, name: &'static str, color: Option<Color>| {
+            if let Some(c) = color {
+                entries.push((name, Value::Color(c)));
+            }
+        };
+    push_color(&mut entries, "canvas", first(&["canvas"]));
+    push_color(&mut entries, "surface", first(&["surface"]));
+    push_color(&mut entries, "surfaceRaised", first(&["surfaceRaised"]));
+    push_color(
+        &mut entries,
+        "surfaceHover",
+        first(&["toolbarControlHover", "sidebarRowHover"]),
+    );
+    push_color(
+        &mut entries,
+        "surfaceSelected",
+        first(&["secondary", "surfaceRaised"]),
+    );
+    push_color(&mut entries, "border", first(&["border"]));
+    push_color(&mut entries, "borderStrong", first(&["borderStrong"]));
+    push_color(&mut entries, "focusRing", first(&["focus", "accent"]));
+    push_color(&mut entries, "accent", first(&["accent"]));
+    if let Some(fg) = first(&["accentForeground"]) {
+        entries.push(("textOnAccent", Value::Color(fg)));
+    } else if let Some(accent) = first(&["accent"]) {
+        entries.push(("textOnAccent", Value::Color(roles::contrast_ink(accent))));
+    }
+    push_color(&mut entries, "text", first(&["text"]));
+    push_color(&mut entries, "textMuted", first(&["textMuted"]));
+    entries.push(("link", Value::Color(link)));
+    if let Some(c) = first(&["error"]) {
+        entries.push(("danger", Value::Color(c)));
+        entries.push(("textOnDanger", Value::Color(roles::contrast_ink(c))));
+    }
+    if let Some(c) = first(&["warning"]) {
+        entries.push(("warning", Value::Color(c)));
+        entries.push(("textOnWarning", Value::Color(roles::contrast_ink(c))));
+    }
+    if let Some(c) = first(&["success"]) {
+        entries.push(("success", Value::Color(c)));
+        entries.push(("textOnSuccess", Value::Color(roles::contrast_ink(c))));
+    }
+    if let Some(c) = first(&["update", "accent"]) {
+        entries.push(("info", Value::Color(c)));
+        entries.push(("textOnInfo", Value::Color(roles::contrast_ink(c))));
+    }
+    push_color(&mut entries, "scrim", first(&["scrim"]));
+
+    engine.batch(|| {
+        for (obj, prop, id) in state.design_overrides.take() {
+            let _ = engine.remove_override(obj, prop, id, RestoreMode::BindingOrValue);
+        }
+        let mut applied = Vec::with_capacity(entries.len());
+        for (name, value) in entries {
+            if let Some(prop) = engine.find_property(colors, name)
+                && let Ok(id) = engine.push_override(colors, prop, OverrideContent::Value(value))
+            {
+                applied.push((colors, prop, id));
+            }
+        }
+        *state.design_overrides.borrow_mut() = applied;
+    });
 }
 
 #[cfg(test)]
