@@ -310,7 +310,7 @@ defmodule HalC2.Checkpoint do
          :ok <- index_unlocked(real) do
       index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
 
-      guarded(:restore, index, fn ->
+      guarded(:restore, index, nil, fn ->
         with :ok <- copy_index(real, index) do
           restore_through(cwd, commit, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
         end
@@ -403,21 +403,38 @@ defmodule HalC2.Checkpoint do
     File.rm(index <> ".lock")
   end
 
-  # Runs `fun`, a capture or restore (`operation`) staging into the private `index`,
-  # and removes the index when it ends. Its git runs with `stop_children:
-  # {__MODULE__, index}`. A caller killed where it stands (a turn or effect stopped,
-  # the MC stopping) runs no `after`: the guard watching it stops the git it left
-  # running, removes the index and says so with a receipt naming the operation,
-  # `[:hal_c2, :checkpoint, :capture_stopped | :restore_stopped]`, metadata
-  # `%{index: index, operation: operation}`. One that ends kills its guard.
-  defp guarded(operation, index, fun) do
+  # A capture's private object directory, a name of `capture_once/3`'s own inside the
+  # repository's object directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp make_objects(objects), do: File.mkdir_p(objects)
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove_objects(objects), do: objects && File.rm_rf(objects)
+
+  # Runs `fun`, a capture or restore (`operation`) staging into the private `index`
+  # (and, for a capture, writing into the private object directory `objects`), and
+  # removes both when it ends. Its git runs with `stop_children: {__MODULE__, index}`.
+  # A caller killed where it stands (a turn or effect stopped, the MC stopping) runs
+  # no `after`: the guard watching it stops the git it left running, removes the index
+  # and the objects (a pack git was part way through writing among them) and says so
+  # with a receipt naming the operation, `[:hal_c2, :checkpoint, :capture_stopped |
+  # :restore_stopped]`, metadata `%{index: index, objects: objects, operation:
+  # operation}`. One that ends kills its guard.
+  defp guarded(operation, index, objects, fun) do
     guard =
-      HalC2.Pump.spawn(__MODULE__, %{index: index, operation: operation, caller: self(), ref: nil})
+      HalC2.Pump.spawn(__MODULE__, %{
+        index: index,
+        objects: objects,
+        operation: operation,
+        caller: self(),
+        ref: nil
+      })
 
     try do
       fun.()
     after
       remove_index(index)
+      remove_objects(objects)
       Process.exit(guard, :kill)
     end
   end
@@ -430,14 +447,18 @@ defmodule HalC2.Checkpoint do
     do: {:receive, %{DOWN: true}, :infinity, %{guard | ref: Process.monitor(caller)}}
 
   def step(
-        %{index: index, operation: operation, ref: ref},
+        %{index: index, operation: operation, ref: ref} = guard,
         {:message, {:DOWN, ref, :process, _, _}}
       ) do
+    # A guard from before captures had their own objects has none.
+    objects = guard[:objects]
     HalC2.Git.stop_children({__MODULE__, index})
     remove_index(index)
+    remove_objects(objects)
 
     :telemetry.execute([:hal_c2, :checkpoint, @stopped[operation]], %{}, %{
       index: index,
+      objects: objects,
       operation: operation
     })
 
@@ -592,16 +613,33 @@ defmodule HalC2.Checkpoint do
     end
   end
 
+  # The capture writes its objects into a private object directory that reads the
+  # repository's as an alternate, and moves them into the repository's once the
+  # commit is whole, before the ref names it. A capture stopped part way (a large
+  # file streaming into a temporary pack, say) leaves nothing in the repository's.
   defp capture_once(cwd, ref, durable) do
-    with {:ok, common} <- git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-      index = Path.join(String.trim(common), "hal-c2-checkpoint-index-#{Entities.new_id("i")}")
+    with {:ok, paths} <-
+           git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
+         [common, shared] <- String.split(paths, "\n", trim: true) do
+      id = Entities.new_id("i")
+      index = Path.join(common, "hal-c2-checkpoint-index-#{id}")
+      shared = Path.expand(shared, cwd)
+      objects = Path.join(shared, "hal-c2-checkpoint-objects-#{id}")
+
+      env = [
+        {"GIT_INDEX_FILE", index},
+        {"GIT_OBJECT_DIRECTORY", objects},
+        {"GIT_ALTERNATE_OBJECT_DIRECTORIES", alternate(shared)} | @identity
+      ]
+
       # The git writing the private index stops with the capture; the ref's update
       # is left to finish, so a stop never leaves its lock behind.
-      opts = [env: [{"GIT_INDEX_FILE", index} | @identity], stop_children: {__MODULE__, index}]
+      opts = [env: env, stop_children: {__MODULE__, index}]
       sparse = sparse_checkout?(cwd)
 
-      guarded(:capture, index, fn ->
-        with :ok <- seed_index(cwd, index, opts, sparse),
+      guarded(:capture, index, objects, fn ->
+        with :ok <- make_objects(objects),
+             :ok <- seed_index(cwd, index, opts, sparse),
              :ok <- stage(cwd, opts, sparse, durable),
              {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], opts),
              {:ok, commit} <-
@@ -611,11 +649,57 @@ defmodule HalC2.Checkpoint do
                    ["commit-tree", String.trim(tree), "-m", "hal-c2 checkpoint ref=#{ref}"],
                  opts
                ),
+             :ok <- publish(objects, shared),
              {:ok, _} <- git(cwd, durable ++ ["update-ref", ref, String.trim(commit)]) do
           :ok
         end
       end)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, "git did not name the repository's object directory"}
     end
+  end
+
+  # `GIT_ALTERNATE_OBJECT_DIRECTORIES` for one directory, quoted the way git reads it,
+  # so a path holding the list separator stays whole.
+  defp alternate(dir), do: ~s("#{String.replace(dir, ["\\", "\""], &("\\" <> &1))}")
+
+  # Moves what a capture wrote in `objects` into the repository's `shared` objects:
+  # loose objects under their fan-out folders, then each finished pack, its index
+  # last, since git takes a pack for there once its index is. An object already
+  # there is the same object, and stays. git flushed each file as it wrote it.
+  # Both are the capture's own paths under the repository's object directory.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp publish(objects, shared) do
+    loose =
+      for dir <- Path.wildcard(Path.join(objects, "[0-9a-f][0-9a-f]")),
+          file <- Path.wildcard(Path.join(dir, "*")),
+          not String.starts_with?(Path.basename(file), "tmp_"),
+          do: Path.join(Path.basename(dir), Path.basename(file))
+
+    packs =
+      for idx <- Path.wildcard(Path.join(objects, "pack/pack-*.idx")),
+          base = Path.rootname(Path.basename(idx)),
+          ext <- ~w(.pack .rev .idx),
+          File.exists?(Path.join([objects, "pack", base <> ext])),
+          do: Path.join("pack", base <> ext)
+
+    Enum.reduce_while(loose ++ packs, :ok, fn name, :ok ->
+      to = Path.join(shared, name)
+
+      with false <- File.exists?(to),
+           :ok <- File.mkdir_p(Path.dirname(to)),
+           :ok <- File.rename(Path.join(objects, name), to) do
+        {:cont, :ok}
+      else
+        true ->
+          {:cont, :ok}
+
+        {:error, reason} ->
+          {:halt,
+           {:error, "could not publish checkpoint object #{name}: #{:file.format_error(reason)}"}}
+      end
+    end)
   end
 
   # Whether the worktree is a sparse checkout this git can stage sparsely

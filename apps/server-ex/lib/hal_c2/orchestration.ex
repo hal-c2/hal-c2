@@ -2514,6 +2514,9 @@ defmodule HalC2.Orchestration do
     }
 
   defp start_turn_now(thread_id, turn) do
+    # Files a rollback is putting back in this checkout (or one overlapping it) would
+    # change under the provider's work.
+    HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
     leave_marked(thread_id, turn)
     turn = refresh_provider_thread(thread_id, turn)
     # What plugins add to a new conversation, or what the one it resumes was given.

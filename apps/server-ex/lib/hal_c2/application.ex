@@ -96,6 +96,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.TurnWatch,
       # What running commands have printed lately; never written to a thread's log.
       HalC2.Orchestration.CommandTail,
+      # The checkouts rollbacks are restoring files in, which starting turns wait on.
+      HalC2.Checkpoint.Restores,
       # The recorded side effects of accepted commands, replayed or cancelled
       # for what the last boot left unfinished.
       HalC2.Orchestration.Effects,

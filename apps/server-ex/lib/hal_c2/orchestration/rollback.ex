@@ -10,6 +10,7 @@ defmodule HalC2.Orchestration.Rollback do
   thread uses.
   """
 
+  alias HalC2.Checkpoint.Restores
   alias HalC2.Orchestration
   alias HalC2.Orchestration.Entities
   alias HalC2.StreamState
@@ -24,9 +25,7 @@ defmodule HalC2.Orchestration.Rollback do
     # conversation as it was, still matching what the thread shows. The provider drops
     # its turns second, and if it cannot, the files return to where they were.
     with {:ok, plan} <- HalC2.Streams.transact(thread_id, :thread, &{[], plan(&1, command)}),
-         :ok <- check_isolated(plan),
-         {:ok, undo} <- restore(plan),
-         {:ok, patch} <- rewind_checked(plan) |> reported(plan) |> or_undo(plan, undo),
+         {:ok, undo, patch} <- restore_and_rewind(plan),
          :ok <- HalC2.Streams.transact(thread_id, :thread, &{settle(&1, plan, patch), :ok}) do
       for checkpoint <- plan.stale, do: HalC2.Checkpoint.delete_ref(plan.cwd, checkpoint["ref"])
       if undo, do: HalC2.Checkpoint.delete_ref(plan.cwd, undo)
@@ -40,6 +39,18 @@ defmodule HalC2.Orchestration.Rollback do
 
       :ok
     end
+  end
+
+  # A turn starting in this checkout, or one overlapping it, waits until the files are
+  # back and the provider has rewound (or the files returned).
+  defp restore_and_rewind(%{restore: false} = plan), do: rewound(plan)
+  defp restore_and_rewind(plan), do: Restores.hold(plan.cwd, fn -> rewound(plan) end)
+
+  defp rewound(plan) do
+    with :ok <- check_isolated(plan),
+         {:ok, undo} <- restore(plan),
+         {:ok, patch} <- rewind_checked(plan) |> reported(plan) |> or_undo(plan, undo),
+         do: {:ok, undo, patch}
   end
 
   # A provider that rewound must say where its conversation now stands: an
@@ -407,12 +418,12 @@ defmodule HalC2.Orchestration.Rollback do
   # before it moved elsewhere, makes the workspace shared, since restoring
   # would reset the whole checkout under both.
   defp isolated?(plan) do
-    cwd = real(plan.cwd)
+    cwd = Restores.real(plan.cwd)
 
-    plan.worktree != nil and cwd == real(plan.worktree) and
+    plan.worktree != nil and cwd == Restores.real(plan.worktree) and
       not Enum.any?(other_threads(plan.thread_id), fn {id, row} ->
-        (row["worktreePath"] != nil and real(row["worktreePath"]) == cwd) or
-          Enum.any?(scope_cwds(id), &(&1 != nil and real(&1) == cwd))
+        (row["worktreePath"] != nil and Restores.real(row["worktreePath"]) == cwd) or
+          Enum.any?(scope_cwds(id), &(&1 != nil and Restores.real(&1) == cwd))
       end)
   end
 
@@ -450,20 +461,5 @@ defmodule HalC2.Orchestration.Rollback do
     |> Map.values()
     |> Enum.map(& &1["cwd"])
     |> Enum.uniq()
-  end
-
-  # The path with its symlinks resolved (macOS temp paths go through /var -> /private/var).
-  defp real(path) do
-    path
-    |> Path.expand()
-    |> Path.split()
-    |> Enum.reduce("/", fn part, dir ->
-      next = Path.join(dir, part)
-
-      case :file.read_link_all(next) do
-        {:ok, target} -> Path.expand(to_string(target), dir)
-        _ -> next
-      end
-    end)
   end
 end
