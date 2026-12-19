@@ -249,7 +249,7 @@ defmodule HalC2.Usage do
       {dirs, state} ->
         provider = if driver == "claudeAgent", do: "claude", else: driver
         subdir = if provider == "claude", do: "projects", else: "sessions"
-        home = home(driver, map(instance["config"]), env(instance["environment"]))
+        home = home(driver, map(instance["config"]), instance["environment"])
         directory = Path.expand(subdir, home)
         previous = state.sources[{provider, directory}]
 
@@ -289,36 +289,48 @@ defmodule HalC2.Usage do
     end
   end
 
-  defp home("codex", config, env) do
+  # A shadow home's sessions are those of the home it is made over, as
+  # `HalC2.Codex.Home.env/1` makes it: the instance's own `CODEX_HOME`, else its
+  # `homePath`, else `~/.codex` (upstream #35912).
+  defp home("codex", %{"shadowHomePath" => shadow} = config, variables)
+       when is_binary(shadow) and shadow != "" do
+    home = trim(own_env(variables)["CODEX_HOME"])
+    home = if home == "", do: trim(config["homePath"]), else: home
+    expand_home(home, ".codex")
+  end
+
+  defp home("codex", config, variables) do
     home = trim(config["homePath"])
-
-    home =
-      if home == "" and trim(config["shadowHomePath"]) == "",
-        do: trim(env["CODEX_HOME"]),
-        else: home
-
-    Path.expand(if home == "", do: "~/.codex", else: home)
+    home = if home == "", do: trim(env(variables)["CODEX_HOME"]), else: home
+    expand_home(home, ".codex")
   end
 
-  defp home("claudeAgent", config, env) do
+  defp home("claudeAgent", config, variables) do
     home = trim(config["homePath"])
-    home = if home == "", do: trim(env["CLAUDE_CONFIG_DIR"]), else: home
-    Path.expand(if home == "", do: "~/.claude", else: home)
+    home = if home == "", do: trim(env(variables)["CLAUDE_CONFIG_DIR"]), else: home
+    expand_home(home, ".claude")
   end
 
-  defp home("grok", _config, env) do
-    home = trim(env["GROK_HOME"])
-    Path.expand(if home == "", do: "~/.grok", else: home)
-  end
+  defp home("grok", _config, variables),
+    do: expand_home(trim(env(variables)["GROK_HOME"]), ".grok")
 
-  defp env(variables) when is_list(variables) do
+  # `$HOME` (`HalC2.Paths.user_home/1`), as the provider CLIs read it, not the home the VM
+  # started with.
+  defp expand_home("", default), do: Path.join(HalC2.Paths.user_home(), default)
+  defp expand_home("~", _default), do: HalC2.Paths.user_home()
+  defp expand_home("~/" <> rest, _default), do: Path.join(HalC2.Paths.user_home(), rest)
+  defp expand_home(home, _default), do: Path.expand(home)
+
+  defp env(variables), do: Map.merge(System.get_env(), own_env(variables))
+
+  defp own_env(variables) when is_list(variables) do
     for %{"name" => name, "value" => value} <- variables,
         is_binary(name) and is_binary(value),
-        into: System.get_env(),
+        into: %{},
         do: {name, value}
   end
 
-  defp env(_), do: System.get_env()
+  defp own_env(_), do: %{}
 
   defp retained?(files, provider, dir, cutoff) do
     Enum.any?(files, fn {path, entry} ->

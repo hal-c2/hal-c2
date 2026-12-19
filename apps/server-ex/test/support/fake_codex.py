@@ -455,6 +455,24 @@ for line in sys.stdin:
             lacking = re.findall(r'"([^"]+)"', text.split(". ", 1)[0])
             say(ctx, "say " + json.dumps({field: f"the {field}" for field in lacking}))
             continue
+        # "hook EVENT stops: REASON" has a Codex hook on EVENT stop the turn with REASON
+        # (and a warning beside it), and Codex end the turn interrupted.
+        hook = re.match(r"hook (\S+) stops: (.*)$", text, re.S)
+        if hook:
+            entries = [{"kind": "warning", "text": "Unrelated hook diagnostic"}, {"kind": "stop", "text": hook.group(2)}]
+            send({"method": "hook/completed", "params": {**ctx, "run": {
+                "id": "hook-1", "eventName": hook.group(1), "source": "project", "sourcePath": ".codex/hooks.json",
+                "scope": "turn", "executionMode": "sync", "handlerType": "command", "status": "stopped", "entries": entries}}})
+            send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "interrupted"}}})
+            continue
+        # "spend N tokens" writes a request of N output tokens to the session's rollout,
+        # as Codex records its usage there.
+        spend = re.match(r"spend (\d+) tokens$", text)
+        if spend:
+            usage = {"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": int(spend.group(1))}
+            rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
+            say(ctx, "say spent")
+            continue
         if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
         if "stream paragraphs" in text or "stream a reply" in text:
@@ -673,6 +691,14 @@ for line in sys.stdin:
         if "ask nothing" in text:
             pending_ctx = ctx
             send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": []}})
+            continue
+        # 'ask under the id "ID"' asks its question under ID, exactly as written.
+        asked_under = re.search(r'ask under the id ("[^"]*")', text)
+        if asked_under:
+            pending_ctx = ctx
+            hold_after_answer = False
+            send({"id": "input-1", "method": "item/tool/requestUserInput", "params": {**ctx, "itemId": ASK_ID, "questions": [
+                {"id": json.loads(asked_under.group(1)), "header": "Color", "question": "Which color?", "options": [{"label": "Red", "description": "Warm"}]}]}})
             continue
         if "ask" in text:
             pending_ctx = ctx
