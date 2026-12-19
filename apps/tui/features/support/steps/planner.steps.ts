@@ -88,6 +88,8 @@ interface Planner {
   /** The calls the page made, as `method` and its input. */
   calls: Array<{ method: string; input: any; environment: string }>;
   publish: () => void;
+  /** Answers the call a step is holding in flight (`hold`), once the step is done acting. */
+  release?: ((error?: Error) => void) | undefined;
 }
 
 /** A machine besides this one that also runs the plugin: its tasks and runs. */
@@ -827,6 +829,155 @@ step(
     expect(pageText(ctx)).toContain("The canvas's prompt.");
     await pressKey(ctx, "Escape");
     await settle(ctx);
+  },
+);
+
+/**
+ * Holds the plugin's reply to its next call of `method` (after it took effect) until
+ * `release`: a save answered but not yet read back, or a save not yet answered. Resolves
+ * once the call is in flight.
+ */
+async function hold(
+  ctx: PlannerWorld,
+  method: "settings" | "saveActions",
+  act: () => Promise<void>,
+) {
+  const held = mc(ctx).hold(
+    "plugins.call",
+    (payload: { method: string }) => payload.method === method,
+  );
+  planner(ctx).release = held.release;
+  // As `settle` has it: a request left unanswered is not waited for.
+  ctx.held = (ctx.held ?? 0) + 1;
+  await act();
+  await held.arrived;
+  await settle(ctx);
+}
+
+/** Lets the held call answer (or fail), and the page take the answer. */
+async function release(ctx: PlannerWorld, error?: Error) {
+  planner(ctx).release?.(error);
+  planner(ctx).release = undefined;
+  ctx.held = (ctx.held ?? 1) - 1;
+  await settle(ctx);
+}
+
+const idOf = (ctx: PlannerWorld, label: string) =>
+  planner(ctx).actions.find((each) => each.label === label)!.id;
+
+step(
+  "the canvas changes the prompt of {string}, then the user changes its label and saves, then changes it again before the settings are read back",
+  async (ctx: PlannerWorld, label: string) => {
+    planner(ctx).stored[idOf(ctx, label)]!.prompt = "The canvas's prompt.";
+    await hold(ctx, "settings", async () => {
+      await inAction(ctx, label, async () => {
+        await choose(ctx, "Label");
+        await fillField(ctx, "Move it");
+      });
+      await choose(ctx, "Save settings");
+    });
+    // The list already shows the label the user just saved.
+    await inAction(ctx, "Move it", async () => {
+      await choose(ctx, "Label");
+      await fillField(ctx, "Move it later");
+    });
+  },
+);
+
+step(
+  "saving again labels it {string} and keeps the canvas's prompt",
+  async (ctx: PlannerWorld, now: string) => {
+    await release(ctx);
+    await choose(ctx, "Save settings");
+    const id = idOf(ctx, "Reschedule");
+    expect(SAVED(ctx).at(-1)).toEqual({ actions: { [id]: { label: now } }, reset: [] });
+    expect(planner(ctx).stored[id]).toMatchObject({
+      label: now,
+      prompt: "The canvas's prompt.",
+    });
+  },
+);
+
+step(
+  "the user resets {string}, changes its prompt and saves, then resets it again before the save is answered",
+  async (ctx: PlannerWorld, label: string) => {
+    const reset = () =>
+      inAction(ctx, label, async () => {
+        await choose(ctx, "Reset to the plugin's");
+      });
+    await reset();
+    await setPrompt(ctx, label, "Mine.");
+    await hold(ctx, "saveActions", () => choose(ctx, "Save settings"));
+    await reset();
+  },
+);
+
+step("saving again resets {string}", async (ctx: PlannerWorld, label: string) => {
+  await release(ctx);
+  await choose(ctx, "Save settings");
+  expect(SAVED(ctx).at(-1)).toMatchObject({ reset: [idOf(ctx, label)] });
+});
+
+step(
+  "the user changes the prompt of {string} and saves, then changes it again before the settings are read back",
+  async (ctx: PlannerWorld, label: string) => {
+    await hold(ctx, "settings", async () => {
+      await setPrompt(ctx, label, "First.");
+      await choose(ctx, "Save settings");
+    });
+    await setPrompt(ctx, label, "Second.");
+  },
+);
+
+/** The action's page shows `text` as its prompt, and the settings offer to save it. */
+async function leftToSave(ctx: PlannerWorld, label: string, text: string) {
+  await release(ctx);
+  await choose(ctx, label);
+  expect(pageText(ctx)).toContain(text);
+  await pressKey(ctx, "Escape");
+  await settle(ctx);
+  expect(pageText(ctx)).toContain("Save settings");
+}
+
+step(
+  "the prompt of {string} holds the second change, left to save",
+  (ctx: PlannerWorld, label: string) => leftToSave(ctx, label, "Second."),
+);
+
+const PLUGIN_PROMPT = (label: string) => `The plugin's prompt for ${label}.`;
+
+step(
+  "the user saves a change to the prompt of {string}, then undoes it and tries to save again before the settings are read back",
+  async (ctx: PlannerWorld, label: string) => {
+    await hold(ctx, "settings", async () => {
+      await setPrompt(ctx, label, "First.");
+      await choose(ctx, "Save settings");
+    });
+    await setPrompt(ctx, label, PLUGIN_PROMPT(label));
+    // The read-back is not in: the settings offer no save, so there is none to ask for.
+    expect(pageText(ctx)).toContain("Saving…");
+    expect(pageText(ctx)).not.toContain("Save settings");
+  },
+);
+
+step(
+  "the user saves a change to the prompt of {string}, then undoes it before a read-back that fails",
+  async (ctx: PlannerWorld, label: string) => {
+    await hold(ctx, "settings", async () => {
+      await setPrompt(ctx, label, "First.");
+      await choose(ctx, "Save settings");
+    });
+    await setPrompt(ctx, label, PLUGIN_PROMPT(label));
+    await release(ctx, new Error("offline"));
+  },
+);
+
+step(
+  "the prompt of {string} is the plugin's again, left to save",
+  async (ctx: PlannerWorld, label: string) => {
+    await leftToSave(ctx, label, PLUGIN_PROMPT(label));
+    // Only the first save went out; the undone prompt is waiting for the next.
+    expect(SAVED(ctx)).toHaveLength(1);
   },
 );
 
