@@ -19,7 +19,8 @@ defmodule HalC2.ClaudeWakePropTest do
   wake fails on a gateway's limit with the conversation's window all but full, and the
   next user turn starts a new conversation, which stops Claude's session; a wake that
   user turn takes over is then held by a runtime without a session, and its run
-  replays what Claude said, cut short (#2736).
+  replays what Claude said, cut short (#2736). Or the CLI exits while such a wake waits
+  for its run, and the subagent the wake launched goes with it (#2740).
 
   The promise: every run ends once Claude has said all it will, with no run left
   running or queued, no subagent or command left running, and the runtime holding no
@@ -148,7 +149,16 @@ defmodule HalC2.ClaudeWakePropTest do
       {2, {:call, __MODULE__, :wake, [oneof([:at_once, :after_its_run_started])]}},
       {8,
        {:call, __MODULE__, :take_over,
-        [n, frequency([{6, :ended_with_subagent}, {1, :steer}, {1, :fold}, {1, :ended}])]}},
+        [
+          n,
+          frequency([
+            {6, :ended_with_subagent},
+            {1, :exited_with_subagent},
+            {1, :steer},
+            {1, :fold},
+            {1, :ended}
+          ])
+        ]}},
       {1,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
@@ -162,7 +172,8 @@ defmodule HalC2.ClaudeWakePropTest do
       {2, {:call, __MODULE__, :user_turn, [n]}},
       {2, {:call, __MODULE__, :wake, [oneof([:at_once, :after_its_run_started])]}},
       {3,
-       {:call, __MODULE__, :take_over, [n, oneof([:steer, :fold, :ended, :ended_with_subagent])]}},
+       {:call, __MODULE__, :take_over,
+        [n, oneof([:steer, :fold, :ended, :ended_with_subagent, :exited_with_subagent])]}},
       {2,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
@@ -274,16 +285,33 @@ defmodule HalC2.ClaudeWakePropTest do
   # turn has started. After a full window the user's turn starts a new conversation,
   # which first releases the held runtime (`leave_conversation`): Claude's session
   # stops, and the subagent with it, so nothing reports it finished.
+  # `:exited_with_subagent` launches the subagent too, and then the CLI exits before the
+  # user's turn starts, taking the subagent with it: the user's turn starts a new process.
   def take_over(n, how) do
     runs = run_count()
     pid = runtime_pid()
+    session = :sys.get_state(pid).session
     :ok = :sys.suspend(pid)
     claude_says(assistant("m-wake-#{runs}", "The build passed"))
     agent = "agent-wake-#{runs}"
-    if how == :ended_with_subagent, do: Enum.each(launch(agent), &claude_says/1)
 
-    if how in [:ended, :ended_with_subagent],
+    if how in [:ended_with_subagent, :exited_with_subagent],
+      do: Enum.each(launch(agent), &claude_says/1)
+
+    if how in [:ended, :ended_with_subagent, :exited_with_subagent],
       do: claude_says(%{"type" => "result", "subtype" => "success", "is_error" => false})
+
+    # The exit reaches the held runtime ahead of the user's turn.
+    if how == :exited_with_subagent do
+      ref = Process.monitor(session)
+      Process.exit(session, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, ^session, _} -> :ok
+      after
+        @wait_ms -> raise "the CLI never exited"
+      end
+    end
 
     text = if how == :fold, do: "fold this in", else: "hello"
     # The runtime receiving the turn's start is traced, to send after it.
