@@ -738,6 +738,63 @@ defmodule HalC2.Steps.Platform.EventStore do
     context
   end
 
+  # One user message whose stored patch is cut off mid-JSON, as a torn write or a
+  # bad disk leaves it, and a valid queued message after it. The thread's snapshot
+  # is gone too, so the next start folds the log through the bad row.
+  step "a stored user message has a malformed payload alongside a valid queued message",
+       context do
+    id = World.thread_id(context, "main")
+
+    context =
+      context
+      |> World.add_message("main", "user", "an earlier message", nil, %{"id" => "msg-malformed"})
+      |> World.add_message("main", "user", "the queued message", nil, %{"id" => "msg-queued"})
+      |> World.add_run("main", "queued", nil, %{
+        "id" => "run-queued",
+        "userMessageId" => "msg-queued",
+        "startedAt" => nil
+      })
+
+    [%{seq: bad}] =
+      for %{kind: "message", entity: "msg-malformed"} = event <- log(context, id), do: event
+
+    Map.merge(context, %{malformed: bad, stream: id})
+  end
+
+  step "the MC starts and reads the queue", context do
+    corrupt = fn ->
+      sql!(context, """
+      UPDATE events SET patch = '{"s":{"id":"msg-malformed","role":"user","text":"an ear'
+      WHERE seq = #{context.malformed};
+      DELETE FROM hot_snapshots WHERE stream = #{key(context.stream)};
+      DELETE FROM snapshots WHERE stream = #{key(context.stream)};
+      DELETE FROM cold WHERE stream = #{key(context.stream)};
+      """)
+    end
+
+    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, corrupt) end)
+    context = %{context | mc: mc, clients: %{}}
+
+    {:ok, queue} =
+      World.mcp_tool(context, "main", "hal_c2_queue_list", %{"threadId" => context.stream})
+
+    Map.merge(context, %{queue: queue, log: log})
+  end
+
+  step "it reports one queued message", context do
+    assert [%{"queuedRunId" => "run-queued", "text" => "the queued message"}] =
+             context.queue["items"]
+
+    # The rest of the thread is there, and the row it could not read is named in the log.
+    state = thread_state(context)
+    assert state.seq >= context.malformed
+    assert StreamState.get(state, "message")["msg-queued"]["text"] == "the queued message"
+    refute StreamState.get(state, "message")["msg-malformed"]
+    assert context.log =~ "#{context.malformed}"
+    assert context.log =~ "msg-malformed"
+    context
+  end
+
   # --- sidebar rows ---------------------------------------------------------------------
 
   step "a thread's title changes", context do

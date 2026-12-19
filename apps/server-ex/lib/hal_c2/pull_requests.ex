@@ -3,8 +3,9 @@ defmodule HalC2.PullRequests do
   Pull requests for this MC's projects (`pullRequests.*`). A project's repository is
   its checkout's primary remote; GitHub repositories are read and changed through `gh`
   (`HalC2.PullRequests.GitHub`). The listing also reads GitLab, Forgejo, Azure DevOps
-  and Bitbucket projects (`HalC2.PullRequests.Hosts`) and GitLab ones are previewed
-  through `glab`; other operations on those hosts are answered with
+  and Bitbucket projects (`HalC2.PullRequests.Hosts`), and a GitLab merge request's
+  preview, detail, checks, conversation and diff are read through `glab`
+  (`HalC2.PullRequests.GitLab`); other operations on those hosts are answered with
   `PullRequestUnavailableError` (`provider-unsupported`).
 
   A reference names a project and a repository. The project's own repository is
@@ -44,6 +45,12 @@ defmodule HalC2.PullRequests do
     missing:
       "GitHub CLI (`gh`) is required to browse change requests on this host. Install it from https://cli.github.com/ and reload.",
     unauthenticated: "GitHub CLI is not authenticated. Run `gh auth login` and retry."
+  }
+
+  @gitlab_requirements %{
+    missing:
+      "GitLab CLI (`glab`) is required to read merge requests on this host. Install it from https://gitlab.com/gitlab-org/cli and reload.",
+    unauthenticated: "GitLab CLI is not authenticated. Run `glab auth login` and retry."
   }
 
   @forgejo_requirements %{
@@ -1007,42 +1014,58 @@ defmodule HalC2.PullRequests do
     end)
   end
 
+  # A GitLab merge request is read once for its detail and its checks; who is signed in
+  # there is not asked, as nothing it lets a reader do is served yet.
   def detail(ref) do
-    read(ref, "detail", fn project, ctx ->
-      at = System.system_time(:millisecond)
-      token = Held.token()
-      read_at = now()
+    read(
+      ref,
+      "detail",
+      fn project, ctx ->
+        at = System.system_time(:millisecond)
+        token = Held.token()
+        read_at = now()
+        gitlab? = project.kind == "gitlab"
 
-      [detail, identity] =
-        Task.await_many(
-          [Task.async(fn -> GitHub.detail(ctx) end), Task.async(fn -> identity(project) end)],
-          :infinity
-        )
+        [detail, identity] =
+          Task.await_many(
+            [
+              Task.async(fn ->
+                if gitlab?, do: GitLab.detail(project, ctx.number), else: GitHub.detail(ctx)
+              end),
+              Task.async(fn -> unless gitlab?, do: identity(project) end)
+            ],
+            :infinity
+          )
 
-      with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
-        HalC2.PullRequests.Sync.seen([
-          %{
-            "host" => project.host,
-            "repository" => project.repository,
-            "number" => ctx.number,
-            "state" => detail["state"]
-          }
-        ])
+        with {:ok, detail, _head} <- held_detail(detail, project, ctx, read_at, token) do
+          if gitlab?, do: ViewedMarks.forget_finished(project, [detail])
 
-        {:ok,
-         detail
-         |> Map.merge(%{
-           "provider" => "github",
-           "capabilities" => GitHub.capabilities(),
-           "projectId" => project.id,
-           "projectTitle" => project.title,
-           "workspaceRoot" => project.root,
-           "repository" => project.repository,
-           "observedAt" => at
-         })
-         |> put_present("viewer", login_of(identity))}
-      end
-    end)
+          HalC2.PullRequests.Sync.seen([
+            %{
+              "host" => project.host,
+              "repository" => project.repository,
+              "number" => ctx.number,
+              "state" => detail["state"]
+            }
+          ])
+
+          {:ok,
+           detail
+           |> Map.merge(%{
+             "provider" => project.kind,
+             "capabilities" =>
+               if(gitlab?, do: GitLab.capabilities(), else: GitHub.capabilities()),
+             "projectId" => project.id,
+             "projectTitle" => project.title,
+             "workspaceRoot" => project.root,
+             "repository" => project.repository,
+             "observedAt" => at
+           })
+           |> put_present("viewer", login_of(identity))}
+        end
+      end,
+      ["github", "gitlab"]
+    )
   end
 
   @doc """
@@ -1174,7 +1197,17 @@ defmodule HalC2.PullRequests do
     )
   end
 
-  def activity(ref), do: read(ref, "activity", fn _project, ctx -> GitHub.activity(ctx) end)
+  def activity(ref),
+    do:
+      read(
+        ref,
+        "activity",
+        fn
+          %{kind: "gitlab"} = project, ctx -> GitLab.activity(project, ctx.number)
+          _project, ctx -> GitHub.activity(ctx)
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc """
   Who stands behind a pull request and who asked for its review (`GitHub.trust/2`),
@@ -1252,9 +1285,18 @@ defmodule HalC2.PullRequests do
   @doc "`POST /api/pull-requests/diff`: a slice of the patch (`PullRequestDiffResult`)."
   def diff(input),
     do:
-      read(input, "diff", fn _project, ctx ->
-        GitHub.diff(ctx, input["cursor"], input["commit"])
-      end)
+      read(
+        input,
+        "diff",
+        fn
+          %{kind: "gitlab"} = project, ctx ->
+            GitLab.diff(project, ctx.number, input["cursor"], input["commit"])
+
+          _project, ctx ->
+            GitHub.diff(ctx, input["cursor"], input["commit"])
+        end,
+        ["github", "gitlab"]
+      )
 
   @doc "`diff/1` on the MC that holds the project, for a request that reached any MC."
   def diff_on_project_mc(input) do
@@ -2249,18 +2291,32 @@ defmodule HalC2.PullRequests do
 
   # --- plumbing -----------------------------------------------------------------------
 
+  # A GitLab merge request's number goes into the API's paths, so it must be one.
   defp read(ref, operation, fun, kinds \\ ["github"]) do
     with {:ok, project} <- project_for(ref, kinds) do
-      case fun.(project, ctx(project, ref["number"])) do
-        :ok ->
-          {:ok, nil}
-
-        {:error, {reason, detail}} when is_atom(reason) ->
-          provider_error(operation, {reason, detail}, project.kind)
-
-        other ->
-          other
+      case number_for(project, ref["number"], operation) do
+        {:error, _} = refused -> refused
+        number -> run(fun, project, number, operation)
       end
+    end
+  end
+
+  defp number_for(%{kind: "gitlab"}, number, operation)
+       when not (is_integer(number) and number > 0),
+       do: refuse(operation, "The merge request number was not a positive whole number.")
+
+  defp number_for(_project, number, _operation), do: number
+
+  defp run(fun, project, number, operation) do
+    case fun.(project, ctx(project, number)) do
+      :ok ->
+        {:ok, nil}
+
+      {:error, {reason, detail}} when is_atom(reason) ->
+        provider_error(operation, {reason, detail}, project.kind)
+
+      other ->
+        other
     end
   end
 
@@ -2350,6 +2406,15 @@ defmodule HalC2.PullRequests do
       reason,
       "forgejo",
       if(is_binary(detail), do: detail, else: @forgejo_requirements[reason])
+    )
+  end
+
+  defp provider_error(_operation, {reason, _}, "gitlab")
+       when reason in [:missing, :unauthenticated] do
+    unavailable(
+      if(reason == :missing, do: "cli-missing", else: "cli-unauthenticated"),
+      "gitlab",
+      @gitlab_requirements[reason]
     )
   end
 

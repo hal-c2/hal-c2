@@ -1,7 +1,10 @@
 defmodule HalC2.PullRequests.GitLab do
   @moduledoc """
-  A GitLab merge request's checks (`pullRequests.checks`), read through `glab` in the
-  project's checkout.
+  A GitLab merge request's detail (`pullRequests.detail`), checks
+  (`pullRequests.checks`), conversation (`pullRequests.activity`) and diff
+  (`pullRequests.diff`), read through `glab` in the project's checkout, in the shapes
+  `HalC2.PullRequests.GitHub` answers them. The detail carries the checks, both from
+  one read of the merge request. GitLab has no stacks.
 
   The merge request names its head pipeline. Its stages are read in one GraphQL query,
   and each job is a check named `stage / job`; a trigger job reads as its child
@@ -9,18 +12,27 @@ defmodule HalC2.PullRequests.GitLab do
   back partial is one check with GitLab's stage state, and a pipeline whose stages
   cannot all be read is one "Pipeline" check, with a check per trigger job beside it
   when its trigger jobs fit in one page. A merge request without a pipeline has none.
+
+  The stages are read after the merge request, so a push in between can make GraphQL's
+  head pipeline another commit's. Its jobs are kept only while its commit is the head the
+  merge request was read at; otherwise the checks are the pipeline the merge request
+  named, as one "Pipeline" check.
   """
 
+  alias HalC2.PullRequests.GitHub
   alias HalC2.SourceControl.Cli
 
   @timeout 30_000
   @page 100
+  @pages 10
+  @diff_timeout 60_000
 
   @stages_query """
   query($fullPath: ID!, $iid: String!) {
     project(fullPath: $fullPath) {
       mergeRequest(iid: $iid) {
         headPipeline {
+          sha
           path
           stages(first: 100) {
             nodes {
@@ -50,12 +62,409 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
-  defp merge_request(project, number) do
+  @doc """
+  What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
+  with its checks, conversation and diff, and its viewed marks kept in this
+  environment; nothing is changed.
+  """
+  def capabilities,
+    do: %{
+      "diff" => true,
+      "comment" => false,
+      "actions" => [],
+      "mergeMethods" => [],
+      "search" => true,
+      "viewedFiles" => "environment",
+      "review" => %{
+        "inlineComment" => false,
+        "reply" => false,
+        "resolve" => false,
+        "verdicts" => []
+      },
+      "reviewers" => %{"request" => false, "listCandidates" => false}
+    }
+
+  @doc """
+  `project`'s merge request `number` in `PullRequestDetail`'s host fields, its checks
+  read from the same answer: `{:ok, detail, merge_request}`. GitLab reports no line
+  counts here, so `additions` and `deletions` are 0; this viewer may do nothing with it.
+  """
+  def detail(project, number) do
+    with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
+      detail =
+        %{
+          "number" => number,
+          "title" => mr["title"],
+          "body" => mr["description"] || "",
+          "url" => mr["web_url"],
+          "author" => actor(mr["author"]),
+          "state" => state(mr),
+          "isDraft" => mr["draft"] == true or mr["work_in_progress"] == true,
+          "mergeability" => mergeability(mr),
+          "additions" => 0,
+          "deletions" => 0,
+          "changedFiles" => count(mr["changes_count"]),
+          "headBranch" => mr["source_branch"],
+          "baseBranch" => mr["target_branch"],
+          "createdAt" => mr["created_at"],
+          "updatedAt" => mr["updated_at"],
+          "mergedAt" => trimmed(mr["merged_at"]),
+          "closedAt" => trimmed(mr["closed_at"]),
+          "reviewers" => for(r <- mr["reviewers"] || [], a = actor(r), do: a),
+          "labels" =>
+            for(
+              %{} = l <- mr["labels"] || [],
+              name = trimmed(l["name"]),
+              do: %{"name" => name, "color" => trimmed(l["color"])}
+            ),
+          "checks" => pipeline_checks(project, number, mr),
+          "mergeCapabilities" => %{"merge" => false, "squash" => false, "rebase" => false},
+          "viewerPermissions" => %{
+            "actions" => [],
+            "comment" => false,
+            "resolve" => false,
+            "verdicts" => [],
+            "requestReviewers" => false
+          }
+        }
+        |> put_present("headSha", trimmed(mr["sha"]))
+        |> put_present("autoMergeEnabled", boolean(mr["merge_when_pipeline_succeeds"]))
+
+      {:ok, detail, mr}
+    end
+  end
+
+  @doc """
+  `project`'s merge request `number` as `PullRequestActivity`: its conversation from
+  its discussions, each one on a line or file of the diff a `reviewThreads` entry as
+  well, and its commits. System notes (a push, a label) are no remarks and are left
+  out. A discussions or commits read that fails for any reason but the sign-in, `glab`
+  or a rate limit leaves that part empty, the conversation marked truncated, rather
+  than failing the rest; so does either read stopping at its bound. GitLab reports no
+  reactions or outdated threads here, so there are none.
+  """
+  def activity(project, number) do
     path = "projects/#{encode(project.repository)}/merge_requests/#{number}"
+
+    [mr, discussions, commits] =
+      Task.await_many(
+        [
+          Task.async(fn -> merge_request(project, number) end),
+          Task.async(fn -> pages(project, path <> "/discussions") end),
+          Task.async(fn -> pages(project, path <> "/commits") end)
+        ],
+        :infinity
+      )
+
+    with {:ok, mr} <- mr,
+         {:ok, discussions, whole?} <- partial(discussions),
+         {:ok, commits, commits_whole?} <- partial(commits) do
+      url = &note_url(mr["web_url"], &1)
+      threads = for d <- discussions, t = thread(d, url), into: %{}, do: {d["id"], t}
+
+      comments =
+        for d <- discussions, note <- notes(d) do
+          thread = threads[d["id"]]
+
+          %{
+            "id" => "#{note["id"]}",
+            "kind" => if(thread, do: "review-comment", else: "issue-comment"),
+            "author" => actor(note["author"]),
+            "body" => note["body"] || "",
+            "createdAt" => note["created_at"],
+            "url" => url.(note),
+            "path" => thread && thread["path"],
+            "reviewState" => nil
+          }
+        end
+        |> Enum.sort_by(& &1["createdAt"])
+
+      {:ok,
+       %{
+         "author" => actor(mr["author"]),
+         "reviewers" => for(r <- mr["reviewers"] || [], a = actor(r), do: a),
+         "comments" => comments,
+         "commentCount" => length(comments),
+         "commentsTruncated" => not (whole? and commits_whole?),
+         "reviewThreads" => for(d <- discussions, t = threads[d["id"]], do: t),
+         # GitLab lists them newest first.
+         "commits" => commits |> Enum.reverse() |> Enum.flat_map(&commit/1)
+       }}
+    end
+  end
+
+  # The sign-in, `glab` itself or a rate limit fail the whole read, as the merge request
+  # read beside it would; anything else leaves a conversation that is not whole.
+  defp partial({:error, {reason, _}} = error)
+       when reason in [:missing, :unauthenticated, :rate_limited],
+       do: error
+
+  defp partial({:error, _}), do: {:ok, [], false}
+  defp partial(read), do: read
+
+  # A discussion's remarks: its notes but the system's, each with an id and a time.
+  defp notes(%{"notes" => notes}) when is_list(notes),
+    do:
+      for(
+        %{"id" => id} = note when is_integer(id) <- notes,
+        note["system"] != true,
+        is_binary(trimmed(note["created_at"])),
+        do: note
+      )
+
+  defp notes(_discussion), do: []
+
+  # A discussion started on the diff, at a line or on a whole file or image (`line`
+  # nil), as a `PullRequestReviewThread`; nil for one on the merge request itself.
+  defp thread(%{"id" => id} = discussion, url) when is_binary(id) do
+    notes = notes(discussion)
+
+    with [%{"position" => %{} = position} | _] <- notes,
+         path when is_binary(path) <-
+           trimmed(position["new_path"]) || trimmed(position["old_path"]) do
+      new_line = line(position["new_line"])
+      old_line = line(position["old_line"])
+      resolvable = Enum.filter(notes, &(&1["resolvable"] == true))
+
+      %{
+        "id" => id,
+        "path" => path,
+        "line" => new_line || old_line,
+        "side" => if(new_line == nil and old_line != nil, do: "left", else: "right"),
+        "isResolved" => resolvable != [] and Enum.all?(resolvable, &(&1["resolved"] == true)),
+        "isOutdated" => false,
+        "comments" =>
+          for note <- notes do
+            %{
+              "id" => "#{note["id"]}",
+              "author" => actor(note["author"]),
+              "body" => note["body"] || "",
+              "createdAt" => note["created_at"],
+              "url" => url.(note)
+            }
+          end
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  defp thread(_discussion, _url), do: nil
+
+  defp line(n) when is_integer(n) and n > 0, do: n
+  defp line(_), do: nil
+
+  defp note_url(web_url, note) do
+    if base = trimmed(web_url), do: "#{base}#note_#{note["id"]}"
+  end
+
+  # GitLab names a commit's author but not their account.
+  defp commit(c) do
+    with oid when is_binary(oid) <- trimmed(c["id"]),
+         date when is_binary(date) <- trimmed(c["committed_date"]) do
+      name = trimmed(c["author_name"])
+
+      [
+        %{
+          "oid" => oid,
+          "messageHeadline" => c["title"] || "",
+          "committedDate" => date,
+          "authors" =>
+            if(name, do: [%{"login" => name, "name" => name, "avatarUrl" => nil}], else: [])
+        }
+      ]
+    else
+      _ -> []
+    end
+  end
+
+  # A listing read a page of a hundred at a time, ten pages at most: `{:ok, rows,
+  # whole?}`, `whole?` false when it stopped at that bound.
+  defp pages(project, path) do
+    Enum.reduce_while(1..@pages, {:ok, []}, fn page, {:ok, acc} ->
+      case glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"]) do
+        {:ok, rows} when is_list(rows) and length(rows) < @page ->
+          {:halt, {:ok, acc ++ rows, true}}
+
+        {:ok, rows} when is_list(rows) ->
+          {:cont, {:ok, acc ++ rows}}
+
+        {:ok, _} ->
+          {:halt, unexpected()}
+
+        error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, rows} -> {:ok, rows, false}
+      done -> done
+    end
+  end
+
+  @doc """
+  `PullRequestDiffResult`: a page of a hundred of the merge request's changed files (or
+  of one of its commits') as a unified patch, the cursor being the page number, as
+  `GitHub.diff/3` pages its files API. GitLab gives each file's hunks without the
+  `diff --git` header, so the headers are written here. A file whose hunks GitLab
+  withheld (too large, or collapsed) marks the page truncated; GitLab reports no line
+  counts of its own for it. A commit must be one of the merge request's.
+  """
+  def diff(project, number, cursor, commit) do
+    page = cursor && Regex.match?(~r/^[1-9][0-9]{0,6}$/, cursor) && String.to_integer(cursor)
+
+    cond do
+      commit != nil and not (is_binary(commit) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, commit)) ->
+        {:error, {:failed, "The named commit was not a commit sha."}}
+
+      cursor != nil and not is_integer(page) ->
+        {:error, {:failed, "The diff cursor was not one this pull request handed out."}}
+
+      true ->
+        diff_page(project, number, page || 1, commit)
+    end
+  end
+
+  defp diff_page(project, number, page, commit) do
+    repository = "projects/#{encode(project.repository)}"
+    merge_request = "#{repository}/merge_requests/#{number}"
+
+    path =
+      if commit,
+        do: "#{repository}/repository/commits/#{commit}/diff",
+        else: "#{merge_request}/diffs"
+
+    # The commit is read beside the merge request's commits, which it must be among.
+    [read, member] =
+      Task.await_many(
+        [
+          Task.async(fn ->
+            glab(project, ["api", "#{path}?per_page=#{@page}&page=#{page}"],
+              timeout: @diff_timeout
+            )
+          end),
+          Task.async(fn -> commit && member(project, merge_request, commit) end)
+        ],
+        :infinity
+      )
+
+    case member || read do
+      {:ok, files} when is_list(files) ->
+        sections = for %{"new_path" => p} = file when is_binary(p) <- files, do: file_patch(file)
+
+        {:ok,
+         %{
+           "patch" => Enum.map_join(sections, &elem(&1, 0)),
+           "truncated" => Enum.any?(sections, &elem(&1, 1)),
+           "nextCursor" => if(length(files) >= @page, do: "#{page + 1}")
+         }}
+
+      {:ok, _} ->
+        unexpected()
+
+      {:error, {:too_large, _}} ->
+        {:error, {:failed, "Page #{page} of the changed files was too large to read."}}
+
+      error ->
+        error
+    end
+  end
+
+  # nil when `commit` is among the merge request's commits (the newest thousand).
+  defp member(project, merge_request, commit) do
+    sha = String.downcase(commit)
+
+    with {:ok, commits, _whole?} <- pages(project, merge_request <> "/commits") do
+      if Enum.any?(commits, &(is_binary(&1["id"]) and String.starts_with?(&1["id"], sha))),
+        do: nil,
+        else: {:error, {:failed, "The named commit is not one of this merge request's."}}
+    end
+  end
+
+  # A file's section, and whether GitLab withheld its hunks. A binary file comes as
+  # git's own notice ("Binary files a/x and b/x differ"), which stands in place of the
+  # `---`/`+++` lines as in git's patch. Before GitLab 18.4 a withheld file has no
+  # `too_large` or `collapsed` keys, only an empty diff that nothing else explains.
+  defp file_patch(file) do
+    path = file["new_path"]
+    old = trimmed(file["old_path"]) || path
+    hunks = file["diff"] || ""
+    added? = file["new_file"] == true
+    deleted? = file["deleted_file"] == true
+    {a_mode, b_mode} = {mode(file["a_mode"]), mode(file["b_mode"])}
+    quote = &GitHub.quote_path/1
+    binary? = String.starts_with?(hunks, "Binary files ")
+    renamed? = file["renamed_file"] == true
+
+    header =
+      ["diff --git #{quote.("a/" <> old)} #{quote.("b/" <> path)}"] ++
+        cond do
+          added? -> ["new file mode #{b_mode}"]
+          deleted? -> ["deleted file mode #{a_mode}"]
+          a_mode != b_mode -> ["old mode #{a_mode}", "new mode #{b_mode}"]
+          true -> []
+        end ++
+        if(renamed?, do: ["rename from #{quote.(old)}", "rename to #{quote.(path)}"], else: []) ++
+        if(binary?,
+          do: [],
+          else: [
+            "--- " <> if(added?, do: "/dev/null", else: quote.("a/" <> old)),
+            "+++ " <> if(deleted?, do: "/dev/null", else: quote.("b/" <> path))
+          ]
+        )
+
+    body = if hunks == "" or String.ends_with?(hunks, "\n"), do: hunks, else: hunks <> "\n"
+    flagged? = file["too_large"] == true or file["collapsed"] == true
+    explained? = added? or deleted? or renamed? or a_mode != b_mode
+    unflagged? = not Map.has_key?(file, "too_large") and not Map.has_key?(file, "collapsed")
+    withheld? = hunks == "" and (flagged? or (unflagged? and not explained?))
+    {Enum.join(header, "\n") <> "\n" <> body, withheld?}
+  end
+
+  defp mode(mode), do: trimmed(mode) || "100644"
+
+  defp unexpected, do: {:error, {:failed, "GitLab answered in an unexpected shape."}}
+
+  defp actor(%{"username" => login} = user) when is_binary(login),
+    do: %{
+      "login" => login,
+      "name" => trimmed(user["name"]),
+      "avatarUrl" => trimmed(user["avatar_url"])
+    }
+
+  defp actor(_), do: nil
+
+  defp mergeability(mr) do
+    cond do
+      mr["has_conflicts"] == true -> "conflicting"
+      mr["detailed_merge_status"] == "mergeable" -> "mergeable"
+      true -> "unknown"
+    end
+  end
+
+  # GitLab counts changes as text, "1000+" past its limit.
+  defp count(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, _} when n >= 0 -> n
+      _ -> 0
+    end
+  end
+
+  defp count(_), do: 0
+
+  defp boolean(value) when is_boolean(value), do: value
+  defp boolean(_), do: nil
+
+  defp put_present(map, _key, nil), do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
+
+  # `query` is only for `detail/2`, which shows the labels; the checks read stays minimal.
+  defp merge_request(project, number, query \\ "") do
+    path = "projects/#{encode(project.repository)}/merge_requests/#{number}#{query}"
 
     case glab(project, ["api", path]) do
       {:ok, %{"iid" => _} = mr} -> {:ok, mr}
-      {:ok, _} -> {:error, {:failed, "GitLab answered in an unexpected shape."}}
+      {:ok, _} -> unexpected()
       error -> error
     end
   end
@@ -67,7 +476,7 @@ defmodule HalC2.PullRequests.GitLab do
   defp pipeline_checks(project, number, %{"head_pipeline" => pipeline} = mr) do
     origin = origin(mr["web_url"], project.host)
 
-    stage_checks(project, number, origin) ||
+    stage_checks(project, number, origin, trimmed(mr["sha"])) ||
       [
         %{
           "name" => "Pipeline",
@@ -82,8 +491,9 @@ defmodule HalC2.PullRequests.GitLab do
   defp pipeline_checks(_project, _number, _mr), do: []
 
   # The head pipeline as a check per job, or nil where its stages cannot all be read:
-  # any stage left out could be the failed one, so a partial list is no list.
-  defp stage_checks(project, number, origin) do
+  # any stage left out could be the failed one, so a partial list is no list. Nil too
+  # where the pipeline is not of `head`, the commit the merge request was read at.
+  defp stage_checks(project, number, origin, head) do
     args = [
       "api",
       "graphql",
@@ -100,6 +510,7 @@ defmodule HalC2.PullRequests.GitLab do
             answer} <- glab(project, args),
          true <- answer["errors"] in [nil, []],
          %{"stages" => %{"nodes" => [_ | _] = stages} = page} <- pipeline,
+         true <- head != nil and trimmed(pipeline["sha"]) == head,
          false <- get_in(page, ["pageInfo", "hasNextPage"]) == true,
          true <- Enum.all?(stages, &(is_map(&1) and trimmed(&1["name"]) != nil)) do
       link = &link(origin, &1)
@@ -228,8 +639,9 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp trimmed(_), do: nil
 
-  defp glab(project, args) do
-    with {:ok, out, _} <- Cli.run("glab", args, cd: project.root, timeout: @timeout) do
+  defp glab(project, args, opts \\ []) do
+    with {:ok, out, _} <-
+           Cli.run("glab", args, Keyword.merge([cd: project.root, timeout: @timeout], opts)) do
       case out |> String.trim() |> JSON.decode() do
         {:ok, decoded} -> {:ok, decoded}
         _ -> {:ok, nil}

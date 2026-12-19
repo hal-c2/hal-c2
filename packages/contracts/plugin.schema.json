@@ -903,6 +903,9 @@
               },
               "description": {
                 "type": "string"
+              },
+              "keepTriggerValues": {
+                "type": "boolean"
               }
             },
             "required": ["id", "name", "path"],

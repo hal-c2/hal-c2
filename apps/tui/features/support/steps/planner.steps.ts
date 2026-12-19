@@ -452,6 +452,36 @@ step("the view {string} shows the owner and the due date", (ctx: PlannerWorld, n
   add(ctx, "Rate limits", { owner: "dana", due: "2026-10-30" });
   add(ctx, "Docs", { owner: "eli", due: "2026-11-06" });
 });
+step("the view {string} shows every field", (ctx: PlannerWorld, name: string) => {
+  viewNamed(ctx, name).fields = ["status", "owner", "start", "due", "progress", "labels", "links"];
+  add(ctx, "Rate limits", { owner: "dana", due: "2026-10-30", labels: ["api"] });
+});
+
+// ←/→ slide the list's wide lines; the › at the right edge says there is more. The header
+// is the line of column names, which slides with the rows (its first column leaves first).
+const listHeader = (ctx: World) =>
+  sectionState(ctx).lines.find((line) =>
+    /^ {2}[‹ ].*\b(Task|Status|Owner|Start|Due|Progress|Labels|Links)\b/.test(line),
+  )!;
+step("the user scrolls the list sideways to its end", async (ctx: PlannerWorld) => {
+  await openView(ctx, "All tasks");
+  const header = () => listHeader(ctx);
+  expect(header(), "the list fits the pane").toContain("›");
+  for (let guard = 0; guard < 50 && header().includes("›"); guard += 1) {
+    await pressKey(ctx, "Right");
+    await settle(ctx);
+  }
+});
+step("the column of the last field is shown", (ctx: PlannerWorld) => {
+  const lines = sectionState(ctx).lines;
+  const header = listHeader(ctx);
+  expect(header, `no list header:\n${lines.join("\n")}`).toBeDefined();
+  expect(header).toContain("Links");
+  expect(header).toContain("‹");
+  expect(header).not.toContain("›");
+  expect(sectionState(ctx).hint).toContain("←/→");
+});
+
 step("the user is on the view {string}", async (ctx: PlannerWorld, name: string) => {
   // A plan in use: one task the filter below finds and one it does not.
   if (planner(ctx).items.length === 0) {

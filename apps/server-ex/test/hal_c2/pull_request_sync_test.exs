@@ -152,6 +152,46 @@ defmodule HalC2.PullRequestSyncTest do
     assert calls(dir, "pr list") == []
   end
 
+  # Upstream #30563: `--track develop` records remote "." and merge `refs/heads/develop`,
+  # which is the branch's base, not where it is published.
+  test "a branch tracking a local branch is not given that branch's pull request",
+       %{dir: dir, root: root} do
+    git = fn args -> {_, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true) end
+    git.(~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    git.(~w(branch develop))
+    git.(~w(update-ref refs/remotes/origin/develop develop))
+    git.(~w(switch -q -c feature-6 --track develop))
+
+    develop = open_pull(9, "develop")
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => [develop]},
+      %{"args" => ["pr list", "--head develop"], "stdout" => [develop]},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ])
+
+    id = thread!("t-local-upstream", %{"branch" => "feature-6"})
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+
+    assert thread(id)["branchPullRequest"] == nil
+    assert pull_requests(id) == []
+    assert calls(dir, "--head develop") == []
+
+    # Its own pull request, once it has one, is still found under its own name.
+    rules!(dir, [
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => [open_pull(6, "feature-6")]}
+    ])
+
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+
+    assert {:ok, %{"number" => 6, "state" => "open"}} =
+             Discovery.branch_pull_request(project, Discovery.remote(root), root, "feature-6",
+               fresh: true
+             )
+  end
+
   test "worktrees of one repository share one read of its open pull requests a sweep",
        %{dir: dir} do
     clock = :atomics.new(1, [])
@@ -911,6 +951,31 @@ defmodule HalC2.PullRequestSyncTest do
 
     assert %{"settledOverride" => "settled", "settledAt" => settled_at, "createdAt" => settled_at} =
              thread(id)
+  end
+
+  # Upstream #26395: a close the agent was not told of yet holds its thread while the
+  # wakes are on. Turned off, nobody will tell it, so the thread settles as the setting
+  # changes, not at the next minute's sweep.
+  test "turning the wakes off settles a thread held for a close it was not told of" do
+    start_supervised!(HalC2.Settings)
+    id = thread!("t-untold-close")
+    {:ok, _} = link(id, 5, "created")
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR 5"}, nil)
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+    # The wakes hear it open: the baseline the close is news against.
+    assert :quiet = HalC2.PullRequests.Wakes.check(id)
+
+    closed = %{"state" => "closed", "title" => "PR 5", "closedAt" => Entities.now()}
+    {:ok, _} = sync_link(id, 5, closed, nil)
+    await_row(id, &match?([%{"snapshot" => %{"state" => "closed"}}], &1["pullRequests"]))
+
+    start_supervised!({Settlement, interval: nil})
+    :ok = Settlement.sweep()
+    assert thread(id)["settledOverride"] == nil
+
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "pullRequestWakesEnabled", false), version)
+    await_row(id, &(&1["settledOverride"] == "settled"))
   end
 
   # Found by `HalC2.PullRequestDiscoveryPropTest`: the branch's held answer, from before

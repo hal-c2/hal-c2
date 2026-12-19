@@ -47,6 +47,19 @@ defmodule HalC2.Space.FilesTest do
     Enum.map(Blocks.of_page(state, page_id), & &1["text"])
   end
 
+  # Regression (PR #3026 review): an open queued in the old shape across an in-place
+  # upgrade still opens the file, as the file's, and leaves the server up.
+  test "an open sent in the shape before authors still opens the file", %{root: root} do
+    File.write!(Path.join(root, "old.md"), "# Old\n\nqueued\n")
+    files = Process.whereis(Files)
+
+    assert {:ok, %{"page" => %{"id" => page_id}, "created" => true}} =
+             GenServer.call(Files, {:open, "demo", "old.md"}, 30_000)
+
+    assert "queued" in texts(space(), page_id)
+    assert Process.whereis(Files) == files
+  end
+
   test "an edit written to its file does not make the server follow the folder",
        %{root: root} do
     a = open!(root, "a.md", "# A\n\nalpha\n")

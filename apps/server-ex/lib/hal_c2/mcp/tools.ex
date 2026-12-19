@@ -1185,7 +1185,10 @@ defmodule HalC2.Mcp.Tools do
     |> Enum.sort_by(&(&1["updatedAt"] || ""), :desc)
   end
 
-  defp snoozed?(row), do: row["snoozedUntil"] != nil
+  # Whether the thread is still parked by its snooze: one that woke early because it
+  # needs the user, or whose wake time passed, is not (`Settlement.snoozed?/2`).
+  defp snoozed?(row),
+    do: HalC2.Orchestration.Settlement.snoozed?(row, System.system_time(:millisecond))
 
   # A thread's status as lists and reads report it: its run's, or `waiting` while its turn
   # ended and work it waits on still runs, as the sidebar's Waiting pill has it
@@ -1420,7 +1423,22 @@ defmodule HalC2.Mcp.Tools do
           "creationSource" => "mcp"
         }
 
-        with {:ok, _} <- orchestration(Orchestration.dispatch_once(command)) do
+        send = fn -> orchestration(Orchestration.dispatch_once(command)) end
+
+        # A send that starts a finished subagent's turn is a follow-up task of its own.
+        {sent, task_id} =
+          if active == nil,
+            do:
+              HalC2.Orchestration.Delegation.follow_up(
+                sender,
+                row["id"],
+                message_id,
+                args["message"],
+                send
+              ),
+            else: {send.(), nil}
+
+        with {:ok, _} <- sent do
           run = message_run(row["id"], message_id)
 
           {:ok,
@@ -1432,7 +1450,8 @@ defmodule HalC2.Mcp.Tools do
              "status" => (run && run["status"]) || "queued",
              "delivery" => mode["type"]
            }
-           |> Map.merge(waiting(row["id"], run))}
+           |> Map.merge(waiting(row["id"], run))
+           |> then(&if(task_id, do: Map.put(&1, "taskId", task_id), else: &1))}
         end
     end
   end

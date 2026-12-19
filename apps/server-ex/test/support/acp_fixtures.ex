@@ -108,6 +108,7 @@ defmodule HalC2.Test.AcpFixtures do
     )
 
     HalC2.Test.Mc.ensure(HalC2.Acp.UrlAuth)
+    HalC2.Test.Mc.ensure(HalC2.Orchestration.IdleSessions)
     cursor_node(dir)
     Map.put(ctx, :acp, %{dir: dir})
   end
@@ -216,7 +217,7 @@ defmodule HalC2.Test.AcpFixtures do
   @doc "Every entry the fake agent `name` logged, oldest first."
   def log(ctx, name) do
     case File.read(Path.join(dir(ctx), name <> ".log")) do
-      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:ok, text} -> HalC2.Test.Jsonl.decode(text)
       {:error, :enoent} -> []
     end
   end

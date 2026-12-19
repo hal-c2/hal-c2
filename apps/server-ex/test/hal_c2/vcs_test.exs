@@ -458,7 +458,10 @@ defmodule HalC2.VcsTest do
 
     turns = for _ <- 1..4, do: receive(do: ({:turn, n} -> n))
     assert turns == [1, 2, 3, 4]
-    for n <- 0..4, do: assert_receive({:renamed, ^n, {:ok, _}})
+
+    # Each rename's own reply, however long its git takes after its turn: a fixed
+    # wait failed on a slow runner with the last rename still running.
+    for n <- 0..4, do: assert({:ok, _} = receive(do: ({:renamed, ^n, result} -> result)))
   end
 
   test "watchers get a snapshot, then only what changed", %{repo: repo} do

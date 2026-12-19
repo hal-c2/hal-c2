@@ -742,7 +742,7 @@ Feature: Adding projects
       Then the project "shop" is no longer listed
 
     # Upstream #24915: a client that dropped mid-remove left the failed clone's notice and its folder reserved.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: Removing a failed clone's project also forgets the clone, even if the client drops
       Given a clone of "acme/shop" into "~/shop" failed
       And the client disconnects while the user removes the project
@@ -876,8 +876,17 @@ Feature: Adding projects
       And the clone reported to every client carries "https://example.com/acme/shop.git"
       And a failure's message has the credentials removed
 
+    # https://github.com/hal-c2/hal-c2/issues/3112: some hosts take the token in the query.
+    @mc @priority-high
+    Scenario: A token in a clone address's query never reaches clients
+      When a client starts cloning "https://example.com/acme/shop.git?private_token=s3cret" into "/home/sam/shop"
+      Then git is given the address as pasted
+      And the clone reported to every client carries "https://example.com/acme/shop.git"
+      And once the clone is done, the project's repository is shown as "https://example.com/acme/shop.git"
+      And the checkout's remote keeps the token, so git can fetch
+
     # Upstream #24698: git repeats the clone URL, query string included, in its error.
-    @mc @backlog @priority-high
+    @mc @priority-high
     Scenario: A token in a clone address's query never reaches clients in a failure
       When a client starts cloning "https://example.com/acme/shop.git?access_token=s3cret" into "/home/sam/shop"
       And git fails, repeating the address in its error

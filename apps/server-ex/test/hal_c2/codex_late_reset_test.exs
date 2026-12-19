@@ -77,16 +77,11 @@ defmodule HalC2.CodexLateResetTest do
 
   test "a limit the user stopped the turn on is not resumed on its own once its reset is known",
        %{work: work} do
-    # Codex acknowledges the stop without ending the turn, so the error comes before the
-    # end below. Its own `turn/completed` raced the test's error and could end the turn
-    # first, leaving the error no turn to fail.
-    World.put_app_env(:codex_command, [
-      "env",
-      "FAKE_CODEX_IGNORE_INTERRUPT=1",
-      "python3",
-      "-u",
-      @fake_codex
-    ])
+    # The fake acknowledges the stop without ending the turn, so the turn ends only on
+    # the `turn/completed` below, after the limit: on its own it could end the turn
+    # first, with no limit to learn a reset for.
+    System.put_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
+    on_exit(fn -> System.delete_env("FAKE_CODEX_IGNORE_INTERRUPT") end)
 
     {pid, runtime} = running_turn(work)
     run = runtime.turn.ids.run

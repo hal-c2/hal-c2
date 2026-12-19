@@ -290,7 +290,7 @@ Feature: Recommended git action and the git menu
     And its progress and result are shown on "Docs"
   # Upstream #24473: a commit waiting on its generated message resumed on a branch another
   # client had switched to, and Commit & push pushed that branch.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A commit action and a branch change in the same checkout wait for each other
     Given two clients share a checkout on "feature/tax"
     When one client runs "<action>" and the other <change> before it finishes
@@ -304,7 +304,7 @@ Feature: Recommended git action and the git menu
       | Commit, push & PR | checks out pull request 42 there |
 
   # Upstream #24473: the other way round, a commit that arrives during a switch waits for it.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A commit started during a branch switch lands on the switched-to branch
     Given one client is checking out pull request 42 in the project's folder
     When another client runs "Commit" before the checkout finishes

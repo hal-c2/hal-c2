@@ -40,7 +40,10 @@ defmodule HalC2.Flows.State do
     )
   end
 
-  @doc "Keeps one node's outputs, by port, each with its port type."
+  @doc """
+  Keeps one node's outputs, by port, each with its port type: `%{"type", "value"}`, or
+  `%{"type", "kept" => false}` for a trigger's value its flow does not keep.
+  """
   def put_outputs(flow_id, run_id, node_id, outputs) do
     path = run_path(flow_id, run_id)
     write_json(path, Map.put(read_json(path), node_id, Map.new(outputs, &cap/1)))
@@ -51,6 +54,9 @@ defmodule HalC2.Flows.State do
       do: {port, typed},
       else: {port, %{typed | "value" => fit(HalC2.Flows.NodeType.to_text(value), @value_bytes)}}
   end
+
+  # An output the run does not keep (`"kept" => false`) has no value to cut.
+  defp cap(entry), do: entry
 
   # The longest start of `text` whose JSON is at most `bytes` bytes, escapes and quotes
   # counted: found by halving, as an escape can take up to six bytes for one.

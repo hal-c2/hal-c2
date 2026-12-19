@@ -281,6 +281,51 @@ defmodule HalC2.GitActionsTest do
     assert %{"kind" => "action_failed", "phase" => "push"} = List.last(events)
   end
 
+  # Upstream #24473: a git outside the MC switched the branch while the commit message was
+  # being written, and the action committed and pushed there.
+  test "an action whose checkout moved while its message was written stops there", %{
+    repo: repo,
+    origin: origin,
+    tmp_dir: dir
+  } do
+    Application.put_env(
+      :hal_c2,
+      :text_claude_command,
+      Path.expand("../support/fake_text_cli.py", __DIR__)
+    )
+
+    [started, hold] = for name <- ~w(started hold), do: Path.join(dir, name)
+    for fifo <- [started, hold], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    System.put_env("FAKE_TEXT_STARTED", started)
+    System.put_env("FAKE_TEXT_HOLD", hold)
+
+    on_exit(fn ->
+      System.delete_env("FAKE_TEXT_STARTED")
+      System.delete_env("FAKE_TEXT_HOLD")
+    end)
+
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    main = git!(repo, ~w(rev-parse main))
+    action = Task.async(fn -> run(%{"cwd" => repo, "action" => "commit_push"}) end)
+
+    "started" = HalC2.Test.Fifo.read!(started)
+    git!(repo, ~w(checkout -q main))
+    File.write!(hold, "go\n", [:raw])
+
+    assert {{:error, message}, _} = Task.await(action)
+    assert message =~ "moved from feature/tax to main"
+    assert git!(repo, ~w(rev-parse main)) == main
+    assert git!(repo, ~w(rev-parse feature/tax)) == git!(repo, ~w(rev-parse main))
+    assert git!(origin, ~w(rev-parse main)) == main
+
+    assert {_, 128} =
+             System.cmd("git", ~w(rev-parse --verify feature/tax),
+               cd: origin,
+               stderr_to_stdout: true
+             )
+  end
+
   test "a commit while another git holds the index says so", %{repo: repo} do
     File.write!(Path.join(repo, "b.txt"), "b\n")
     File.write!(Path.join(repo, ".git/index.lock"), "")
@@ -288,6 +333,85 @@ defmodule HalC2.GitActionsTest do
     assert {{:error, message}, _} = run(%{"cwd" => repo, "action" => "commit"})
     assert message =~ "index is locked"
     refute message =~ "not a git repository"
+  end
+
+  # Upstream #24744: a reset ends a merge, so picking files committed it with one parent.
+  test "a merge in progress commits all its files or none, on every commit path", %{repo: repo} do
+    {head, merge_head} = merge_in_progress!(repo)
+
+    # On a new branch too, a file left out refuses before the branch or index changes.
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "featureBranch" => true,
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt"]
+             })
+
+    assert message =~ "A merge must be committed whole"
+    assert git!(repo, ~w(branch --show-current)) == "main\n"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
+    assert git!(repo, ~w(diff --cached --name-only)) == "b.txt\n"
+
+    # Without picking, every file goes in and the merge ends with both parents.
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge other"})
+
+    assert [_, ^head, ^merge_head] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+    assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
+  end
+
+  # Review of #3106: `checkout -b` ended the merge, so a merge committed on a new
+  # branch had one parent.
+  test "a merge with every file picked is finished on a new branch", %{repo: repo} do
+    {head, merge_head} = merge_in_progress!(repo)
+
+    assert {{:ok, %{"branch" => %{"status" => "created", "name" => name}} = result}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "featureBranch" => true,
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt"]
+             })
+
+    assert %{"commit" => %{"status" => "created"}} = result
+    assert git!(repo, ~w(branch --show-current)) == name <> "\n"
+    assert git!(repo, ~w(rev-parse main)) == head <> "\n"
+    assert [_, ^head, ^merge_head] = git!(repo, ~w(rev-list --parents -1 HEAD)) |> String.split()
+    assert git!(repo, ~w(status --porcelain --untracked-files=all)) == ""
+  end
+
+  # Review of #3106: under `diff.ignoreSubmodules=all` status hid an advanced
+  # submodule, so a merge was committed without it.
+  test "a merge refuses when an advanced submodule is left out, whatever the config says",
+       %{repo: repo, tmp_dir: dir} do
+    lib = Path.join(dir, "lib")
+    git!(dir, ["init", "-q", "-b", "main", lib])
+    File.write!(Path.join(lib, "x.txt"), "x\n")
+    git!(lib, ~w(add x.txt))
+    git!(lib, ~w(-c user.name=t -c user.email=t@t commit -q -m x))
+    git!(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib"])
+    git!(repo, ~w(commit -q -m lib))
+    {_head, merge_head} = merge_in_progress!(repo)
+
+    sub = Path.join(repo, "lib")
+    File.write!(Path.join(sub, "y.txt"), "y\n")
+    git!(sub, ~w(add y.txt))
+    git!(sub, ~w(-c user.name=t -c user.email=t@t commit -q -m y))
+    git!(repo, ~w(config diff.ignoreSubmodules all))
+
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt"]
+             })
+
+    assert message =~ "A merge must be committed whole"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
   end
 
   # Review of #1837: a branch cut from another branch is published where its
@@ -1064,6 +1188,107 @@ defmodule HalC2.GitActionsTest do
     assert GitActions.feature_branch_name("Add Login Form!") == "feature/add-login-form"
     assert GitActions.feature_branch_name("feature/x y") == "feature/x-y"
     assert GitActions.feature_branch_name("...") == "feature/update"
+  end
+
+  # Leaves `main` mid-merge of a branch adding b.txt, with an untracked d.txt beside
+  # it; returns both sides of the merge.
+  defp merge_in_progress!(repo) do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+    git!(repo, ~w(add b.txt))
+    git!(repo, ~w(commit -q -m b))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "c.txt"), "c\n")
+    git!(repo, ~w(add c.txt))
+    git!(repo, ~w(commit -q -m c))
+    git!(repo, ~w(merge -q --no-commit --no-ff other))
+    File.write!(Path.join(repo, "d.txt"), "d\n")
+    [head, merge_head] = git!(repo, ~w(rev-parse HEAD MERGE_HEAD)) |> String.split()
+    {head, merge_head}
+  end
+
+  describe "conflict_markers?/1" do
+    test "an opening and a closing marker line are a conflict" do
+      assert GitActions.conflict_markers?(
+               "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> other\n"
+             )
+
+      assert GitActions.conflict_markers?("<<<<<<< HEAD\r\nours\r\n>>>>>>> other\r\n")
+    end
+
+    test "a lone separator line, as under a Markdown heading, is not" do
+      refute GitActions.conflict_markers?("Title\n=======\n\nText\n")
+    end
+
+    test "an opening line without a closing one, or markers inside a line, are not" do
+      refute GitActions.conflict_markers?("<<<<<<< HEAD\nours\n")
+      refute GitActions.conflict_markers?("x <<<<<<< y\nx >>>>>>> y\n")
+      refute GitActions.conflict_markers?(">>>>>>> other\n<<<<<<< HEAD\n")
+    end
+
+    test "a marker line split across chunks is still seen, a long line still is not one" do
+      assert GitActions.conflict_markers?(["x\n<<<", "<<<< HEAD\nours\n>>>>>>", ">"])
+      assert GitActions.conflict_markers?(["<<<<<<<", "\r\n>>>>>>> o", "ther\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<\r", "x\n>>>>>>> other\n"])
+      refute GitActions.conflict_markers?(["<<<<<<<", String.duplicate("x", 100), "\n>>>>>>>"])
+    end
+  end
+
+  # Only unmerged paths are checked: markers in a file git does not list as
+  # conflicted are the user's text.
+  test "markers in a file outside a merge are committed", %{repo: repo} do
+    File.write!(Path.join(repo, "a.txt"), "<<<<<<< ours\nx\n>>>>>>> theirs\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Quote markers"})
+  end
+
+  test "a picked unmerged file with markers is refused before the index is touched", %{
+    repo: repo
+  } do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+
+    {{:error, message}, events} =
+      run(%{
+        "cwd" => repo,
+        "action" => "commit",
+        "commitMessage" => "Merge",
+        "filePaths" => ["a.txt"]
+      })
+
+    assert message =~ "a.txt"
+    assert message =~ "conflict markers"
+    assert %{"kind" => "action_failed"} = List.last(events)
+    # Still unmerged: neither the reset nor the staging ran.
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
+  end
+
+  # The file is read in 64 KiB chunks: a marker past the first one still counts.
+  test "an unmerged file with markers past its first 64 KiB is refused", %{repo: repo} do
+    padding = String.duplicate("line of text\n", 10_000)
+    File.write!(Path.join(repo, "a.txt"), padding <> "base\n")
+    git!(repo, ~w(commit -q -am base))
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), padding <> "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), padding <> "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+    assert File.read!(Path.join(repo, "a.txt")) |> :binary.match("<<<<<<<") |> elem(0) > 64 * 1024
+
+    {{:error, message}, _events} =
+      run(%{"cwd" => repo, "action" => "commit", "commitMessage" => "Merge"})
+
+    assert message =~ "a.txt"
+    assert message =~ "conflict markers"
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
   end
 
   defp git!(dir, args) do

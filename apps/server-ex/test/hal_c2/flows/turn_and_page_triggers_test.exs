@@ -2,7 +2,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, Orchestration, ScheduledTasks, Space, StreamState, Streams}
-  alias HalC2.Flows.{Live, NodeTypes, Nodes}
+  alias HalC2.Flows.{Live, NodeTypes, Nodes, Run, State}
   alias HalC2.Orchestration.TurnWriter
   alias HalC2.Space.Schedule, as: SpaceSchedule
 
@@ -21,6 +21,59 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
     start_supervised!(ScheduledTasks)
     start_supervised!(Flows.Supervisor)
     :ok
+  end
+
+  # A stand-in effects worker that answers every call `:ok`, the first after putting
+  # `HalC2.Streams.Tasks` back under its name (`tasks_back_on_first_effect_call/0`).
+  defmodule EffectsStandIn do
+    use GenServer
+
+    def start_link(tasks),
+      do: GenServer.start_link(__MODULE__, tasks, name: HalC2.Orchestration.Effects)
+
+    @impl true
+    def init(tasks), do: {:ok, tasks}
+
+    @impl true
+    def handle_call(_call, _from, nil), do: {:reply, :ok, nil}
+
+    def handle_call(_call, _from, tasks) do
+      Process.register(tasks, Streams.Tasks)
+      {:reply, :ok, nil}
+    end
+  end
+
+  # `HalC2.Streams.Tasks` is down (its name unregistered, so `Streams.Tasks.start/1`
+  # answers `:stopped`) until the first call to the effects worker: the clean-up after
+  # an end runs with the task supervisor back.
+  defp tasks_back_on_first_effect_call do
+    tasks = Process.whereis(Streams.Tasks)
+    Process.unregister(Streams.Tasks)
+    start_supervised!({EffectsStandIn, tasks})
+  end
+
+  # A stand-in `HalC2.Streams.Tasks` that answers the first worker it is asked for as
+  # started, though that worker goes before it runs, and puts the real one back.
+  defmodule LosesFirstTask do
+    use GenServer
+
+    def start_link(tasks), do: GenServer.start_link(__MODULE__, tasks)
+
+    @impl true
+    def init(tasks), do: {:ok, tasks}
+
+    @impl true
+    def handle_call(_start, _from, tasks) do
+      Process.unregister(Streams.Tasks)
+      Process.register(tasks, Streams.Tasks)
+      {:reply, {:ok, spawn(fn -> :ok end)}, nil}
+    end
+  end
+
+  defp first_task_lost do
+    tasks = Process.whereis(Streams.Tasks)
+    Process.unregister(Streams.Tasks)
+    Process.register(start_supervised!({LosesFirstTask, tasks}), Streams.Tasks)
   end
 
   defp add_node(flow_id, type, config, x) do
@@ -281,6 +334,44 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
 
       assert {:ok, %{"text" => "secret", "event" => ^event}} =
                Nodes.Turn.run(%{}, %{}, %{trigger: event})
+    end
+
+    # A flow that does not keep its trigger's values keeps no turn answer while its
+    # proposal waits, and a run taken up after a restart reads it again from the thread.
+    test "a run that kept none of its turn's text reads it again from the thread on resume" do
+      {:ok, %{"id" => flow_id}} = Flows.create("Keeps none")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      t = add_node(flow_id, "trigger.turn", %{"projectId" => "proj-a"}, 0)
+      p = add_node(flow_id, "proposal", %{"text" => "Save the answer?"}, 300)
+      w = add_node(flow_id, "state.write", %{"key" => "text"}, 600)
+      wire(flow_id, t, "text", p, "value")
+      wire(flow_id, p, "approved", w, "value")
+      {:ok, _} = Flows.set_enabled(flow_id, true)
+
+      seed_active_turn("thread-1", "run-1",
+        project_id: "proj-a",
+        assistant_text: "Launch is May."
+      )
+
+      :ok = TurnWriter.abandon("thread-1", "run-1", "completed", nil)
+
+      wait_for(fn ->
+        match?([run] when is_map(run), runs(flow_id)) and Run.proposal_waits?(hd(runs(flow_id)))
+      end)
+
+      [%{"id" => run_id}] = runs(flow_id)
+
+      stored = JSON.encode!([State.outputs(flow_id, run_id), State.checkpoint(flow_id, run_id)])
+      refute stored =~ "Launch is May."
+
+      :ok = stop_supervised(Flows.Supervisor)
+      assert {:ok, _} = Run.decide(flow_id, run_id, p, "approved")
+      start_supervised!(Flows.Supervisor)
+
+      [run] = wait_runs(flow_id, 1)
+      assert run["id"] == run_id
+      assert state_value(flow_id, "text") == "Launch is May."
+      refute JSON.encode!(State.outputs(flow_id, run_id)) =~ "Launch is May."
     end
 
     test "filters by statuses and deduplicates by runId" do
@@ -1395,6 +1486,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                  "threadId" => thread_id
                })
 
+      # Heard as the delete commits and again after its clean-up; the flow runs once.
+      assert_receive {:delete_dispatched, %{run_id: ^run_id}}, 2_000
       assert_receive {:delete_dispatched, %{run_id: ^run_id}}, 2_000
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
@@ -1434,6 +1527,8 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
           end
         end)
 
+      # Gone with the test if the delete never calls it.
+      on_exit(fn -> Process.exit(effects, :kill) end)
       Process.register(effects, HalC2.Orchestration.Effects)
 
       assert {:effects_gone, _} =
@@ -1444,6 +1539,142 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                    "threadId" => thread_id
                  })
                )
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #2919 review): an abandoned run's end is heard before the pending
+    # start is cancelled, so the effects worker going then cannot lose it; a retried
+    # abandon ends nothing.
+    test "abandoning a run whose pending start cannot be cancelled still emits its turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned despite clean-up", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "abandon-cleanup-fails-thread"
+      run_id = "run-abandon-cleanup-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      effects =
+        spawn(fn ->
+          receive do
+            {:"$gen_call", _, {:cancel_matching, _, _, _}} -> exit(:effects_gone)
+          end
+        end)
+
+      on_exit(fn -> Process.exit(effects, :kill) end)
+      Process.register(effects, HalC2.Orchestration.Effects)
+
+      assert {:effects_gone, _} =
+               catch_exit(TurnWriter.abandon(thread_id, run_id, "cancelled", nil))
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #3026 review): an end whose notice finds the task supervisor down
+    # keeps its armed triggers and submits it again once the clean-up after it is
+    # done; a retried abandon or delete ends nothing, so a notice dropped then is lost.
+    test "abandoning a run while the task supervisor is down still emits its turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned while tasks down", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "abandon-tasks-down-thread"
+      run_id = "run-abandon-tasks-down-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      tasks_back_on_first_effect_call()
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+      assert state_value(flow_id, "last")["status"] == "cancelled"
+    end
+
+    # Regression (PR #3026 review): an end whose first notice's worker started gave up
+    # the notice after its clean-up, so a worker that went before it reached a flow
+    # lost the end, and a retried abandon or delete ends nothing. The notice goes again
+    # after the clean-up; a flow hears it once.
+    test "abandoning a run whose first notice is lost still emits its turn once" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned, notice lost", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "abandon-notice-lost-thread"
+      run_id = "run-abandon-notice-lost-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      first_task_lost()
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+    end
+
+    test "a run abandoned with its notice heard twice starts a flow once" do
+      {flow_id, _t, _w} =
+        recording_flow("Abandoned, heard twice", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "abandon-heard-twice-thread"
+      run_id = "run-abandon-heard-twice-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Abandoned")
+
+      assert :ok = TurnWriter.abandon(thread_id, run_id, "cancelled", nil)
+      [_] = wait_runs(flow_id, 1)
+
+      # Both notices reached the flow's Live before its next call is answered.
+      _ = Flows.turn_finished(thread_id, run_id, "cancelled")
+      [{live, _}] = Registry.lookup(Flows.Registry, flow_id)
+      _ = :sys.get_state(live)
+      assert [_] = runs(flow_id)
+    end
+
+    test "deleting a thread whose first notice is lost still emits its cancelled turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Deleted, notice lost", "trigger.turn", %{"statuses" => ["cancelled"]})
+
+      thread_id = "delete-notice-lost-thread"
+      run_id = "run-delete-notice-lost-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Deleted mid-turn")
+
+      first_task_lost()
+
+      assert {:ok, %{"sequence" => _}} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-notice-lost-1",
+                 "threadId" => thread_id
+               })
+
+      [_] = wait_runs(flow_id, 1)
+      assert state_value(flow_id, "last")["runId"] == run_id
+    end
+
+    test "deleting a thread while the task supervisor is down still emits its cancelled turn" do
+      {flow_id, _t, _w} =
+        recording_flow("Deleted while tasks down", "trigger.turn", %{
+          "statuses" => ["cancelled"]
+        })
+
+      thread_id = "delete-tasks-down-thread"
+      run_id = "run-delete-tasks-down-1"
+      seed_active_turn(thread_id, run_id, project_id: "proj-cancel", title: "Deleted mid-turn")
+
+      tasks_back_on_first_effect_call()
+
+      assert {:ok, %{"sequence" => _}} =
+               Orchestration.dispatch(%{
+                 "type" => "thread.delete",
+                 "commandId" => "cmd-delete-tasks-down-1",
+                 "threadId" => thread_id
+               })
 
       [_] = wait_runs(flow_id, 1)
       assert state_value(flow_id, "last")["runId"] == run_id
@@ -1491,16 +1722,45 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       # Add a schedule trigger alongside the turn trigger so rearm performs synchronous schedule work.
       _sched = add_node(flow_id, "trigger.schedule", %{"cadence" => "hourly"}, 100)
 
-      # Updating the unrelated state.write node must leave the turn trigger armed without dropping it.
-      {:ok, _} =
-        Flows.update_node(%{
-          "flowId" => flow_id,
-          "nodeId" => w,
-          "config" => %{"key" => "updated_key"}
-        })
+      armed = fn ->
+        {Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id)),
+         Enum.filter(Live.activations(:turn), &(elem(&1, 0) == flow_id))}
+      end
 
-      assert [{^flow_id, ^t, %{"projectId" => "proj-stable"}}] =
-               Enum.filter(Live.armed(:turn), &(elem(&1, 0) == flow_id))
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [activation]} = armed.()
+
+      # Updating the unrelated state.write node must leave the turn trigger armed without
+      # dropping it, all through the rearm: held in its schedule work, the trigger and its
+      # activation are still registered as they were.
+      [{live, _}] = Registry.lookup(Flows.Registry, flow_id)
+      scheduler = Process.whereis(ScheduledTasks)
+      :erlang.trace(scheduler, true, [:receive])
+      :ok = :sys.suspend(scheduler)
+
+      on_exit(fn ->
+        if Process.alive?(scheduler), do: :sys.resume(scheduler)
+      end)
+
+      edit =
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => w,
+            "config" => %{"key" => "updated_key"}
+          })
+        end)
+
+      assert_receive {:trace, ^scheduler, :receive,
+                      {:"$gen_call", {^live, _}, {:put_flow_task, _}}},
+                     @wait
+
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [^activation]} = armed.()
+
+      :ok = :sys.resume(scheduler)
+      assert {:ok, _} = Task.await(edit, @wait)
+      :erlang.trace(scheduler, false, [:receive])
+
+      assert {[{^flow_id, ^t, %{"projectId" => "proj-stable"}}], [^activation]} = armed.()
     end
   end
 
@@ -1570,6 +1830,28 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       {:ok, _} = Space.delete_page(space_id, page_id)
       Process.sleep(80)
       assert length(runs(flow_id)) == 6
+    end
+
+    # The end-to-end Space cases below change the page as well as the Space, so they
+    # pass whatever the Space filter does: this changes only the Space (PR #2919 review).
+    test "an update that differs from one the trigger hears only in its Space is not heard" do
+      config = %{"spaceId" => "space-a", "pageId" => "page-1", "events" => ["updated"]}
+
+      event = %{
+        "type" => "page.changed",
+        "kind" => "updated",
+        "spaceId" => "space-a",
+        "pageId" => "page-1"
+      }
+
+      assert Nodes.Page.hears?(config, event)
+      refute Nodes.Page.hears?(config, %{event | "spaceId" => "space-b"})
+
+      # The filter that keeps Space work from starting at all (`HalC2.Space.transact/3`).
+      assert Nodes.Page.matches_scope?(config, "space-a", "page-1", "updated")
+      refute Nodes.Page.matches_scope?(config, "space-b", "page-1", "updated")
+      assert Nodes.Page.matches_space?(config, "space-a")
+      refute Nodes.Page.matches_space?(config, "space-b")
     end
 
     test "filters by spaceId, pageId, and events, ignores metadata-only writes, and deduplicates by revision" do
@@ -2225,6 +2507,115 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   end
 
   describe "review hardening regressions" do
+    # Regression (PR #3026 review): an ancestor walk that answered as it was shut down,
+    # past its timeout, still gave its origin; past the timeout it is nobody's.
+    test "an origin walk answering only as it is shut down is nobody's flow's" do
+      test = self()
+
+      walk = fn ->
+        send(test, {:walking, self()})
+
+        receive do
+          :answer -> {"flow-late", true}
+        end
+      end
+
+      # The walk answers once its time is up, before its task is shut down.
+      stop = fn %Task{pid: pid} = task ->
+        ref = Process.monitor(pid)
+        send(pid, :answer)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, @wait
+        Task.shutdown(task, :brutal_kill)
+      end
+
+      assert {[], false} = Flows.within_time(walk, 10, stop)
+      assert_received {:walking, _}
+      assert {"flow-now", true} = Flows.within_time(fn -> {"flow-now", true} end, @wait, stop)
+    end
+
+    # Regression (PR #3026 review): a page write read its caller's thread for the run
+    # it is for with no bound, so a thread whose stream stalled held the write; past
+    # `:page_author_timeout` it is the run the caller's row names.
+    test "a page write from a thread whose stream stalls still lands, as its row's run" do
+      Application.put_env(:hal_c2, :page_author_timeout, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_author_timeout) end)
+      {:ok, space} = Space.create("Stalled author")
+      {:ok, page} = Space.create_page(space["id"], "Stalled doc")
+      thread_id = "stalled-author-thread"
+      seed_active_turn(thread_id, "run-stalled-author")
+      thread = Streams.ensure(thread_id)
+      :ok = :sys.suspend(thread)
+
+      try do
+        write =
+          Task.async(fn ->
+            HalC2.Mcp.Tools.Pages.run(
+              "hal_c2_page_block_insert",
+              %{
+                "spaceId" => space["id"],
+                "pageId" => page["id"],
+                "kind" => "paragraph",
+                "text" => "Written while the thread stalls"
+              },
+              %{thread_id: thread_id, row: %{"activeRunId" => "run-stalled-author"}}
+            )
+          end)
+
+        assert {:ok, {:ok, _}} = Task.yield(write, @wait)
+      after
+        if Process.alive?(thread), do: :sys.resume(thread)
+      end
+
+      {:ok, state} = Space.state(space["id"])
+
+      assert [%{"updatedBy" => %{"threadId" => ^thread_id, "runId" => "run-stalled-author"}}] =
+               state
+               |> StreamState.list("block")
+               |> Enum.filter(&(&1["text"] == "Written while the thread stalls"))
+    end
+
+    # Regression (PR #3026 review): a page change by an agent read the agent's thread
+    # for the flow it is for with no bound, so a stalled thread held its delivery; past
+    # `:page_origin_timeout` it is nobody's flow's, and still delivered.
+    test "a page change by an agent whose thread stalls still reaches page triggers" do
+      Application.put_env(:hal_c2, :page_origin_timeout, 50)
+      on_exit(fn -> Application.delete_env(:hal_c2, :page_origin_timeout) end)
+      {:ok, space} = Space.create("Stalled origin")
+      {:ok, page} = Space.create_page(space["id"], "Stalled origin doc")
+
+      {watcher, _, _} =
+        recording_flow("Stalled origin", "trigger.page", %{"spaceId" => space["id"]})
+
+      thread_id = "stalled-origin-thread-#{System.unique_integer([:positive])}"
+      seed_active_turn(thread_id, "run-stalled-origin")
+      thread = Streams.ensure(thread_id)
+      :ok = :sys.suspend(thread)
+
+      try do
+        event = %{
+          "type" => "page.changed",
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "kind" => "updated",
+          "title" => "Stalled origin doc",
+          "revision" => "rev-stalled-origin",
+          "author" => %{
+            "type" => "agent",
+            "threadId" => thread_id,
+            "runId" => "run-stalled-origin"
+          }
+        }
+
+        delivery = Task.async(fn -> Flows.page_event(event) end)
+        assert {:ok, :ok} = Task.yield(delivery, @wait)
+      after
+        if Process.alive?(thread), do: :sys.resume(thread)
+      end
+
+      [_] = wait_runs(watcher, 1)
+      refute Map.has_key?(state_value(watcher, "last"), "fromFlow")
+    end
+
     test "trigger.turn and trigger.page validate string filter config types" do
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => nil})
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => "proj-1"})
@@ -2962,6 +3353,77 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
         |> StreamState.list("message")
         |> Enum.any?(&(&1["originRunId"] == "run-flow-p2" and &1["id"] not in seen))
       end)
+    end
+
+    # Regression (PR #2919 review): the page a flow's agent opens from a project file,
+    # made or brought back from the trash, is the flow's write, not the file's; a page a
+    # person's caller opens, or the file's own sync, stays nobody's flow's.
+    test "a page a flow's agent opens from a project file is the flow's write", %{
+      tmp_dir: dir
+    } do
+      work = Path.join(dir, "work")
+      File.mkdir_p!(work)
+      File.write!(Path.join(work, "a.md"), "# A\n\nalpha\n")
+      File.write!(Path.join(work, "b.md"), "# B\n\nbeta\n")
+      start_supervised!(HalC2.Settings)
+      start_supervised!(HalC2.Shell)
+      start_supervised!(HalC2.Space.Files)
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "open-file-project",
+          "title" => "Open file",
+          "workspaceRoot" => work
+        })
+
+      :ok = Streams.flush_shell("open-file-project")
+      :sys.get_state(HalC2.Shell)
+
+      {:ok, %{"id" => flow_a}} = Flows.create("Opening Flow")
+
+      {observer, _to, _wo} =
+        recording_flow("Observer", "trigger.page", %{"ignoreFlowWrites" => false})
+
+      thread_id = "open-file-thread-#{System.unique_integer([:positive])}"
+
+      seed_active_turn(thread_id, "run-open-file-flow",
+        project_id: "open-file-project",
+        run_extra: %{"ordinal" => 1, "status" => "running"},
+        user_extra: %{"flowId" => flow_a}
+      )
+
+      open = fn path ->
+        HalC2.Mcp.Tools.Pages.run(
+          "hal_c2_page_open_file",
+          %{"projectId" => "open-file-project", "relativePath" => path},
+          %{thread_id: thread_id, row: %{"activeRunId" => "run-open-file-flow"}}
+        )
+      end
+
+      assert {:ok, _} = open.("a.md")
+      [_] = wait_runs(observer, 1)
+
+      assert %{"kind" => "created", "originFlowId" => ^flow_a, "fromFlow" => true} =
+               state_value(observer, "last")
+
+      space = Space.project_space_id("open-file-project")
+      {:ok, state} = Space.state(space)
+      [page] = StreamState.list(state, "page")
+      {:ok, _} = Space.trash_page(space, page["id"])
+      [_, _] = wait_runs(observer, 2)
+
+      assert {:ok, _} = open.("a.md")
+      [_, _, _] = wait_runs(observer, 3)
+
+      assert %{"kind" => "updated", "originFlowId" => ^flow_a, "fromFlow" => true} =
+               state_value(observer, "last")
+
+      assert {:ok, %{"created" => true}} = Space.open_file("open-file-project", "b.md")
+      [_, _, _, _] = wait_runs(observer, 4)
+      last = state_value(observer, "last")
+      assert last["kind"] == "created"
+      refute last["fromFlow"]
     end
 
     test "native Claude and Codex subagent MCP page writes inherit spawning flow run origin while parent runs another turn" do
@@ -4407,6 +4869,61 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       state = :sys.get_state(pid)
       assert state.wake == nil
       assert state.wake_origins == []
+      refute Map.has_key?(state, :replaying)
+    end
+
+    # Regression (PR #2919 review): a refused wake still open goes on as that wake's
+    # until its result: the work it starts then is the wake's, not the thread's last
+    # run's, and its notices leave no origin in wake_origins for a later wake.
+    test "Claude work a refused, still-open wake starts after its refusal is the wake's" do
+      ensure_registry(HalC2.Claude.Registry)
+      thread_id = "claude-wake-refused-open-#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Streams.commit(thread_id, :thread, [
+          {"thread", thread_id,
+           %{"s" => %{"id" => thread_id, "projectId" => "proj-refused", "title" => "Refused"}}}
+        ])
+
+      {:ok, pid} = HalC2.Claude.ThreadRuntime.start_link(thread_id)
+      on_exit(fn -> stop_runtime(pid) end)
+
+      :sys.replace_state(pid, fn st ->
+        %{
+          st
+          | turn: nil,
+            last_ids: %{run: "run-user-ordinary"},
+            wake: %{open: true, buffer: nil, origin_run_id: "run-flow-wake"},
+            items: Map.put(st.items, "tool-late-1", %{kind: :command}),
+            wake_origins: []
+        }
+      end)
+
+      claude = fn message -> send(pid, {:claude, nil, {:message, message}}) end
+
+      claude.(%{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => "task-late-1",
+        "tool_use_id" => "tool-late-1",
+        "is_backgrounded" => true
+      })
+
+      assert %{origin_run_id: "run-flow-wake"} = :sys.get_state(pid).work["tool-late-1"]
+
+      claude.(%{
+        "type" => "system",
+        "subtype" => "task_notification",
+        "task_id" => "task-late-1",
+        "tool_use_id" => "tool-late-1",
+        "status" => "completed",
+        "summary" => "done"
+      })
+
+      state = :sys.get_state(pid)
+      refute Map.has_key?(state.work, "tool-late-1")
+      assert state.wake_origins == []
+      assert %{open: true, buffer: nil} = state.wake
       refute Map.has_key?(state, :replaying)
     end
 

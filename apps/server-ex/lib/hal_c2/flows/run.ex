@@ -17,7 +17,8 @@ defmodule HalC2.Flows.Run do
   that did not run is skipped, however it is wired. The run fails when any node failed.
 
   A run whose trigger left the flow while it was queued fails saying so, rather than
-  skip every node and report that it completed.
+  skip every node and report that it completed; so does an agent's tool call whose
+  tool was renamed or edited while it was queued.
 
   A node whose type branches (`c:HalC2.Flows.NodeType.branches?/0`) and completed
   without a value on one of its outputs feeds nothing down that output's edges: a
@@ -35,10 +36,20 @@ defmodule HalC2.Flows.Run do
   been: an edit to the flow meanwhile, a proposal set to apply among them, changes
   nothing, and no value comes back cut as `flow.run.value` shows it. The same resume
   is how the run goes on when it is decided without a restart: while it waits, its
-  process parks with an empty stack (`parked/3`), so it holds nothing back of a
+  process parks with an empty stack (`parked/4`), so it holds nothing back of a
   release upgrade, and wakes to walk on from that checkpoint. A run waiting on
   another's lock, an agent's turn (`HalC2.Flows.Nodes.AgentRun`), or a for each's
   agent items (`HalC2.Flows.Nodes.ForEach`) parks the same way.
+
+  A flow that does not keep its triggers' values (`keepTriggerValues` false) hands them
+  to the nodes downstream as any other, but never writes them: not the fired trigger's
+  outputs, nor an output that passes one of them on unchanged (a lock's, a proposal's).
+  Its file marks each `"kept" => false`, its receipt lists them as `notKept`, and its
+  checkpoint names them with the trigger output each carries. A parked run holds them
+  in its process and has them back as it wakes; one resumed after a restart reads them
+  again from where they came from (`c:HalC2.Flows.NodeType.reread/2`), and where its
+  trigger cannot, a node that reads one fails saying the flow does not keep them, as
+  does a tool answer that answered with one, rather than answer its caller empty.
   """
 
   alias HalC2.Flows
@@ -49,6 +60,7 @@ defmodule HalC2.Flows.Run do
   @preview_bytes 2 * 1024
   @recheck 5_000
   @restarted "The MC restarted during this run."
+  @not_kept "This flow does not keep its trigger's values, so the run no longer has the value this node reads. Turn on keeping them to take such a run up again."
   @ended ~w(completed failed cancelled)
 
   @doc """
@@ -71,15 +83,26 @@ defmodule HalC2.Flows.Run do
   @doc """
   Runs the flow for its queued run `run_id`, fired by the source `node_id` with
   `payload`. Answers the ended receipt and what its tool answer took, if it has one.
+  With `expect`, `{type, config}`, the source runs only while it is still that (an
+  agent's tool call, held to the tool it matched), and the run fails otherwise.
   """
-  def execute(flow_id, run_id, node_id, payload) do
+  def execute(flow_id, run_id, node_id, payload, expect \\ nil) do
     # The flow's Live waits for this task to be gone before it takes over the flow's runs.
     Registry.register(HalC2.Flows.Registry, {:run, flow_id, run_id}, nil)
     graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
 
-    if graph.nodes[node_id],
-      do: walk(flow_id, run_id, graph, node_id, payload),
-      else: {orphaned(flow_id, run_id), nil}
+    node = graph.nodes[node_id]
+
+    cond do
+      node == nil ->
+        {orphaned(flow_id, run_id), nil}
+
+      expect != nil and {node["type"], node["config"] || %{}} != expect ->
+        {failed(flow_id, run_id, "The tool it was called as changed before it ran."), nil}
+
+      true ->
+        walk(flow_id, run_id, graph, node_id, payload)
+    end
   end
 
   defp walk(flow_id, run_id, graph, node_id, payload) do
@@ -98,6 +121,8 @@ defmodule HalC2.Flows.Run do
   end
 
   defp walk(flow_id, order) do
+    flow = Flows.get(flow_id) || %{}
+
     %{
       outputs: %{},
       status: %{},
@@ -107,8 +132,15 @@ defmodule HalC2.Flows.Run do
       # Completed before a restart, but below a lock the resumed run could not take
       # again (`hold_again/4`): shown as they were, they feed nothing on.
       cut: MapSet.new(),
-      owner: (Flows.get(flow_id) || %{})["owner"] || %{"type" => "user"},
-      rank: order |> Enum.with_index() |> Map.new()
+      owner: flow["owner"] || %{"type" => "user"},
+      rank: order |> Enum.with_index() |> Map.new(),
+      keep?: Flows.keeps_trigger_values?(flow),
+      # The trigger's values the run does not keep, `{node, port}` (or `:answer`) to the
+      # trigger output each carries, and those a resume could not get back.
+      raw: %{},
+      lost: MapSet.new(),
+      # The fired trigger and what it reads its values again by (`reread/2`).
+      trigger: nil
     }
   end
 
@@ -146,15 +178,17 @@ defmodule HalC2.Flows.Run do
     walk_again(flow_id, run_id)
   end
 
-  defp walk_again(flow_id, run_id, pending \\ %{}) do
+  # `held` is the trigger values the run does not keep, as its parked process held them.
+  defp walk_again(flow_id, run_id, pending \\ %{}, held \\ %{}) do
     case Streams.get(Flows.stream_id(flow_id), "flowRun", run_id) do
       %{"status" => status} = run when status in @ended ->
         {run, nil}
 
       %{"trigger" => %{"nodeId" => fired}} = run ->
-        {graph, walk, outputs} = restore(flow_id, run_id)
+        {graph, walk, outputs} = restore(flow_id, run_id, held)
         walk = %{walk | pending: pending}
-        walked = hold_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
+        walked = answer_again(flow_id, run_id, graph, settled(run, graph, outputs, walk))
+        walked = hold_again(flow_id, run_id, graph, walked)
         walk_on(flow_id, run_id, graph, {fired, nil}, walked)
 
       _ ->
@@ -163,9 +197,10 @@ defmodule HalC2.Flows.Run do
   end
 
   # The graph the run started with, its walk and its nodes' outputs, from its
-  # checkpoint. A run that waited before runs kept one walks the flow as it is now,
-  # with the outputs its file kept.
-  defp restore(flow_id, run_id) do
+  # checkpoint, with the trigger values it did not keep back in them (`refill/5`). A
+  # run that waited before runs kept one walks the flow as it is now, with the outputs
+  # its file kept.
+  defp restore(flow_id, run_id, held) do
     case State.checkpoint(flow_id, run_id) do
       %{"graph" => %{"nodes" => nodes, "edges" => edges}, "outputs" => outputs} = kept ->
         graph = Graph.new(nodes, edges)
@@ -176,18 +211,88 @@ defmodule HalC2.Flows.Run do
             answer: kept["answer"]
         }
 
+        {walk, outputs} = refill(kept["notKept"], graph, held, walk, outputs)
         {graph, walk, outputs}
 
       _ ->
         graph = Flows.graph(Streams.state(Flows.stream_id(flow_id)))
+        kept = State.outputs(flow_id, run_id)
 
         outputs =
-          Map.new(State.outputs(flow_id, run_id), fn {id, ports} ->
-            {id, Map.new(ports, fn {port, typed} -> {port, typed["value"]} end)}
+          Map.new(kept, fn {id, ports} ->
+            {id, for({port, %{"value" => value}} <- ports, into: %{}, do: {port, value})}
           end)
 
-        {graph, walk(flow_id, Graph.order(graph)), outputs}
+        lost = for {id, ports} <- kept, {port, %{"kept" => false}} <- ports, do: {id, port}
+        walk = walk(flow_id, Graph.order(graph))
+        {graph, %{walk | lost: MapSet.new(lost)}, outputs}
     end
+  end
+
+  # Puts back the trigger values a checkpoint left out (`checkpoint/2`): as the parked
+  # process held them, else read again from the trigger (`reread/2`). What neither has
+  # is lost, and fails the node that reads it (`step/6`).
+  defp refill(nil, _graph, _held, walk, outputs), do: {walk, outputs}
+
+  defp refill(not_kept, graph, held, walk, outputs) do
+    raw =
+      for {id, ports} <- not_kept["outputs"] || %{},
+          {port, origin} <- ports,
+          into: %{},
+          do: {{id, port}, origin}
+
+    raw = if not_kept["answer"], do: Map.put(raw, :answer, not_kept["answer"]), else: raw
+    walk = %{walk | raw: raw, trigger: not_kept["trigger"]}
+
+    again =
+      if Enum.all?(Map.keys(raw), &Map.has_key?(held, &1)),
+        do: %{},
+        else: reread(graph, not_kept["trigger"])
+
+    Enum.reduce(raw, {walk, outputs}, fn {key, origin}, {walk, outputs} ->
+      case Map.fetch(held, key) do
+        {:ok, value} -> put_raw(key, value, walk, outputs)
+        :error when is_map_key(again, origin) -> put_raw(key, again[origin], walk, outputs)
+        :error -> {%{walk | lost: MapSet.put(walk.lost, key)}, outputs}
+      end
+    end)
+  end
+
+  defp put_raw(:answer, value, walk, outputs), do: {%{walk | answer: value}, outputs}
+
+  defp put_raw({id, port}, value, walk, outputs),
+    do: {walk, Map.update(outputs, id, %{port => value}, &Map.put(&1, port, value))}
+
+  # The fired trigger's outputs read again from where they came from, or none.
+  defp reread(graph, %{"nodeId" => id, "ref" => ref}) when is_map(ref) do
+    case graph.nodes[id] do
+      %{"type" => type} = node ->
+        case NodeTypes.reread(type, ref, node["config"] || %{}) do
+          {:ok, outputs} when is_map(outputs) -> outputs
+          _ -> %{}
+        end
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp reread(_graph, _trigger), do: %{}
+
+  # The tool answer a resumed run answers with, which `refill/5` could not get back
+  # when it was a trigger value the run did not keep: its tool answer fails, as a node
+  # that reads a value lost so does (`step/6`), so the caller is not answered empty.
+  # The one that answered is the last of them to complete, as `put_answer/4` keeps.
+  defp answer_again(flow_id, run_id, graph, acc) do
+    answered =
+      if MapSet.member?(acc.lost, :answer) do
+        graph.nodes
+        |> Map.values()
+        |> Enum.filter(&(&1["type"] == "tool.answer" and acc.status[&1["id"]] == "completed"))
+        |> Enum.max_by(&acc.rank[&1["id"]], fn -> nil end)
+      end
+
+    if answered, do: fail(flow_id, run_id, answered, @not_kept, acc), else: acc
   end
 
   # What the run's nodes did before it stopped, as a walk. The outputs of a lock that
@@ -251,7 +356,7 @@ defmodule HalC2.Flows.Run do
   end
 
   defp take_again(flow_id, run_id, graph, node, key, acc) do
-    park = fn wait -> park(flow_id, run_id, node["id"], wait, checkpoint(graph, acc)) end
+    park = fn wait -> park(flow_id, run_id, node["id"], wait, saved(graph, acc)) end
 
     case Nodes.Lock.hold(key, waiting(flow_id, run_id, node["id"]), nil, park) do
       :ok ->
@@ -312,14 +417,12 @@ defmodule HalC2.Flows.Run do
     end)
   end
 
-  defp orphaned(flow_id, run_id) do
+  defp orphaned(flow_id, run_id),
+    do: failed(flow_id, run_id, "Its trigger was removed from the flow before it ran.")
+
+  defp failed(flow_id, run_id, error) do
     update(flow_id, run_id, fn run ->
-      %{
-        run
-        | "status" => "failed",
-          "endedAt" => Entities.now(),
-          "error" => "Its trigger was removed from the flow before it ran."
-      }
+      %{run | "status" => "failed", "endedAt" => Entities.now(), "error" => error}
     end)
   end
 
@@ -362,9 +465,13 @@ defmodule HalC2.Flows.Run do
             {port, get_in(acc.outputs, [from["nodeId"], from["port"]])}
           end)
 
-        run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc)
+        if Enum.any?(sources, fn {_, from} -> lost?(acc, from) end),
+          do: fail(flow_id, run_id, node, @not_kept, acc),
+          else: run_node(flow_id, run_id, graph, node, spec, {inputs, sources}, payload, acc)
     end
   end
+
+  defp lost?(acc, %{"nodeId" => from, "port" => port}), do: MapSet.member?(acc.lost, {from, port})
 
   defp fed?(edges, port), do: Enum.any?(edges, &(&1["to"]["port"] == port))
 
@@ -377,8 +484,8 @@ defmodule HalC2.Flows.Run do
 
   # Whether a node's output carried a value: a branching node's only on the branches it
   # took, every other node's on all of them.
-  defp supplied?(acc, graph, %{"nodeId" => from, "port" => port}) do
-    Map.has_key?(acc.outputs[from] || %{}, port) or
+  defp supplied?(acc, graph, %{"nodeId" => from, "port" => port} = output) do
+    Map.has_key?(acc.outputs[from] || %{}, port) or lost?(acc, output) or
       not NodeTypes.branches?(graph.nodes[from]["type"])
   end
 
@@ -394,9 +501,9 @@ defmodule HalC2.Flows.Run do
       owner: acc.owner,
       trigger: if(spec["role"] == "source", do: payload),
       waiting: waiting(flow_id, run_id, id),
-      park: fn wait -> park(flow_id, run_id, id, wait, checkpoint(graph, acc)) end,
+      park: fn wait -> park(flow_id, run_id, id, wait, saved(graph, acc)) end,
       pending: pending,
-      propose: fn text -> propose(flow_id, run_id, id, text, checkpoint(graph, acc)) end,
+      propose: fn text -> propose(flow_id, run_id, id, text, saved(graph, acc)) end,
       approved?: fn port -> approved?(flow_id, run_id, graph, sources[port]) end,
       thread: fn thread_id -> put_thread(flow_id, run_id, id, thread_id) end,
       item_thread: fn n, thread_id -> item_thread(flow_id, run_id, id, n, thread_id) end,
@@ -411,18 +518,21 @@ defmodule HalC2.Flows.Run do
 
     case safely(fn -> NodeTypes.run(node["type"], inputs, node["config"] || %{}, ctx) end) do
       {:ok, outputs} when is_map(outputs) ->
+        raw = raw_ports(acc, spec, outputs, sources)
+
         typed =
           for %{"id" => port, "type" => type} <- spec["outputs"],
               Map.has_key?(outputs, port),
               into: %{},
-              do: {port, %{"type" => type, "value" => outputs[port]}}
+              do: {port, typed(type, outputs[port], Map.has_key?(raw, port))}
 
         # Outputs the run cannot keep fail the node: `flow.run.value` would read nothing.
         case keep(flow_id, run_id, id, typed) do
           :ok ->
             done =
               %{"status" => "completed", "endedAt" => Entities.now()}
-              |> put_preview(spec, outputs)
+              |> put_preview(spec, Map.drop(outputs, Map.keys(raw)))
+              |> put_not_kept(spec, raw)
 
             set_node(flow_id, run_id, id, done, "running")
 
@@ -430,8 +540,11 @@ defmodule HalC2.Flows.Run do
               acc
               | outputs: Map.put(acc.outputs, id, outputs),
                 status: Map.put(acc.status, id, "completed"),
-                answer: if(node["type"] == "tool.answer", do: inputs["value"], else: acc.answer)
+                raw:
+                  Map.merge(acc.raw, Map.new(raw, fn {port, origin} -> {{id, port}, origin} end))
             }
+            |> put_trigger(node, spec, outputs)
+            |> put_answer(node, inputs, sources)
 
           {:error, message} ->
             fail(flow_id, run_id, node, message, acc)
@@ -441,6 +554,49 @@ defmodule HalC2.Flows.Run do
         fail(flow_id, run_id, node, message, acc)
     end
   end
+
+  # The node's outputs the run does not keep, each to the trigger output it carries: a
+  # fired trigger's every one, and any other node's that passes one of its inputs on
+  # unchanged, an input that is itself one.
+  defp raw_ports(%{keep?: true}, _spec, _outputs, _sources), do: %{}
+
+  defp raw_ports(_acc, %{"role" => "source"}, outputs, _sources),
+    do: Map.new(outputs, fn {port, _} -> {port, port} end)
+
+  defp raw_ports(acc, _spec, outputs, sources) do
+    carried =
+      for {_, from} <- sources,
+          origin = acc.raw[{from["nodeId"], from["port"]}],
+          do: {get_in(acc.outputs, [from["nodeId"], from["port"]]), origin}
+
+    for {port, value} when value != nil <- outputs,
+        {_, origin} <- [List.keyfind(carried, value, 0)],
+        into: %{},
+        do: {port, origin}
+  end
+
+  defp typed(type, _value, true), do: %{"type" => type, "kept" => false}
+  defp typed(type, value, false), do: %{"type" => type, "value" => value}
+
+  defp put_trigger(%{keep?: false} = acc, node, %{"role" => "source"}, outputs),
+    do: %{acc | trigger: %{"nodeId" => node["id"], "ref" => NodeTypes.ref(node["type"], outputs)}}
+
+  defp put_trigger(acc, _node, _spec, _outputs), do: acc
+
+  # A tool answer's value is what the run answers its caller with, and kept as the
+  # trigger's values are, so not when it is one of them.
+  defp put_answer(acc, %{"type" => "tool.answer"}, inputs, sources) do
+    raw =
+      case sources["value"] do
+        %{"nodeId" => from, "port" => port} -> acc.raw[{from, port}]
+        _ -> nil
+      end
+
+    raw = if raw, do: Map.put(acc.raw, :answer, raw), else: Map.delete(acc.raw, :answer)
+    %{acc | answer: inputs["value"], raw: raw}
+  end
+
+  defp put_answer(acc, _node, _inputs, _sources), do: acc
 
   # What the node asks before each request it makes (`HalC2.Flows.Meter`): `:ok` for
   # what does not bill, else one billed request taken from its meter, or why not.
@@ -473,16 +629,16 @@ defmodule HalC2.Flows.Run do
 
   # Shows the node waiting on its proposal, and waits for the person's decision on it
   # (`decide/4`), which a decision made before a restart, or the one that woke the run
-  # (`parked/3`), already is. The run gives up its flow's turn as it starts to wait
+  # (`parked/4`), already is. The run gives up its flow's turn as it starts to wait
   # (`Live.waits/2`), so the flow's next run goes, and walks on once decided without
   # taking it back.
-  defp propose(flow_id, run_id, id, text, checkpoint) do
+  defp propose(flow_id, run_id, id, text, {checkpoint, held}) do
     case decision(flow_id, run_id, id) do
       :waits ->
         with :ok <- State.put_checkpoint(flow_id, run_id, checkpoint) do
           set_node(flow_id, run_id, id, %{"status" => "waiting", "proposal" => text}, "waiting")
           Flows.Live.waits(flow_id, run_id)
-          park(flow_id, run_id, {:proposal, id})
+          park(flow_id, run_id, {:proposal, id}, held)
         end
 
       decided ->
@@ -520,44 +676,44 @@ defmodule HalC2.Flows.Run do
   # stack: a release upgrade that changes either twice would otherwise refuse while it
   # waits (`{:old_processes, M}`). The run's process stays, with its lock keys, its
   # place among its flow's runs and its Live's watch on it, and hibernates, which
-  # empties its stack, into `parked/3`. That walks on, on the module's newest code,
+  # empties its stack, into `parked/4`. That walks on, on the module's newest code,
   # from the checkpoint (`checkpoint/2`), the way a restart's resume does, and ends
   # the process with what the run came to.
   defp park(flow_id, run_id, id, ref, checkpoint) when is_reference(ref),
     do: park(flow_id, run_id, id, {:lock, ref}, checkpoint)
 
-  defp park(flow_id, run_id, _id, {:lock, _} = wait, checkpoint) do
+  defp park(flow_id, run_id, _id, {:lock, _} = wait, {checkpoint, held}) do
     case State.put_checkpoint(flow_id, run_id, checkpoint) do
-      :ok -> park(flow_id, run_id, wait)
+      :ok -> park(flow_id, run_id, wait, held)
       # With nothing to walk on from, it waits where it is.
       {:error, _} -> :wait_here
     end
   end
 
-  defp park(flow_id, run_id, id, {:agent, state}, checkpoint) do
+  defp park(flow_id, run_id, id, {:agent, state}, {checkpoint, held}) do
     case State.put_checkpoint(flow_id, run_id, checkpoint) do
       :ok ->
         timer = arm_wait(state.deadline)
-        park(flow_id, run_id, {:agent, id, state, timer})
+        park(flow_id, run_id, {:agent, id, state, timer}, held)
 
       {:error, _} ->
         :wait_here
     end
   end
 
-  defp park(flow_id, run_id, id, {:for_each, state, deadline}, checkpoint) do
+  defp park(flow_id, run_id, id, {:for_each, state, deadline}, {checkpoint, held}) do
     case State.put_checkpoint(flow_id, run_id, checkpoint) do
       :ok ->
         timer = arm_wait(deadline)
-        park(flow_id, run_id, {:for_each, id, state, deadline, timer})
+        park(flow_id, run_id, {:for_each, id, state, deadline, timer}, held)
 
       {:error, _} ->
         :wait_here
     end
   end
 
-  defp park(flow_id, run_id, wait),
-    do: :proc_lib.hibernate(__MODULE__, :parked, [flow_id, run_id, wait])
+  defp park(flow_id, run_id, wait, held),
+    do: :proc_lib.hibernate(__MODULE__, :parked, [flow_id, run_id, wait, held])
 
   defp arm_wait(deadline) do
     delay = min(max(deadline - System.monotonic_time(:millisecond), 0), @recheck)
@@ -574,43 +730,48 @@ defmodule HalC2.Flows.Run do
   # proposal (`nudge/2`), the `:DOWN` of the lock's holder it waits for, a thread
   # stream commit, or its recheck/cap timer. It walks on once that came, ending its
   # process with `{:shutdown, {:ran, {run, answer}}}` for its Live, and parks again
-  # otherwise. A run that ended meanwhile (cancelled) just ends.
-  def parked(flow_id, run_id, wait) do
+  # otherwise. A run that ended meanwhile (cancelled) just ends. `held` is the trigger
+  # values the run does not keep (`held/1`), which it walks on with.
+  def parked(flow_id, run_id, wait, held) do
     woken = drain(wait, false)
 
     case wait do
       {:proposal, id} ->
         case decision(flow_id, run_id, id) do
-          :waits -> park(flow_id, run_id, wait)
-          {:ok, _} -> exit({:shutdown, {:ran, walk_again(flow_id, run_id)}})
+          :waits -> park(flow_id, run_id, wait, held)
+          {:ok, _} -> exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{}, held)}})
           {:error, _} -> exit(:normal)
         end
 
       {:lock, _} when woken ->
-        exit({:shutdown, {:ran, walk_again(flow_id, run_id)}})
+        exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{}, held)}})
 
       {:lock, _} ->
-        park(flow_id, run_id, wait)
+        park(flow_id, run_id, wait, held)
 
       {:agent, id, state, timer} ->
         if Nodes.AgentRun.ready?(state) do
           cancel_wait(timer)
-          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state})}})
+          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state}, held)}})
         else
           timer = if woken, do: arm_wait(state.deadline), else: timer
-          park(flow_id, run_id, {:agent, id, state, timer})
+          park(flow_id, run_id, {:agent, id, state, timer}, held)
         end
 
       {:for_each, id, state, deadline, timer} ->
         if Nodes.ForEach.ready?(state) do
           cancel_wait(timer)
-          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state})}})
+          exit({:shutdown, {:ran, walk_again(flow_id, run_id, %{id => state}, held)}})
         else
           timer = if woken, do: arm_wait(deadline), else: timer
-          park(flow_id, run_id, {:for_each, id, state, deadline, timer})
+          park(flow_id, run_id, {:for_each, id, state, deadline, timer}, held)
         end
     end
   end
+
+  @doc false
+  # A run parked before `held` was, on a release that upgrades past it.
+  def parked(flow_id, run_id, wait), do: parked(flow_id, run_id, wait, %{})
 
   defp drain({:lock, ref} = wait, woken) do
     receive do
@@ -658,15 +819,55 @@ defmodule HalC2.Flows.Run do
     ArgumentError -> :ok
   end
 
-  # What a resumed run walks on with (`restore/2`): the graph this run walks, whose
-  # owner it runs as, its tool answer if set, and every output so far, whole.
-  defp checkpoint(graph, acc),
-    do: %{
+  # What a parked run takes up again with: its checkpoint, and what it holds instead.
+  defp saved(graph, acc), do: {checkpoint(graph, acc), held(acc)}
+
+  # What a resumed run walks on with (`restore/3`): the graph this run walks, whose
+  # owner it runs as, its tool answer if set, and every output so far, whole, but for
+  # the trigger values it does not keep, which `notKept` names instead (`refill/5`).
+  defp checkpoint(graph, acc) do
+    outputs =
+      Enum.reduce(acc.raw, acc.outputs, fn
+        {{id, port}, _}, outputs when is_map_key(outputs, id) ->
+          Map.update!(outputs, id, &Map.delete(&1, port))
+
+        _, outputs ->
+          outputs
+      end)
+
+    %{
       "graph" => %{"nodes" => graph.nodes, "edges" => graph.edges},
       "owner" => acc.owner,
-      "answer" => acc.answer,
-      "outputs" => acc.outputs
+      "answer" => if(Map.has_key?(acc.raw, :answer), do: nil, else: acc.answer),
+      "outputs" => outputs
     }
+    |> put_not_kept(acc)
+  end
+
+  defp put_not_kept(checkpoint, %{raw: raw}) when raw == %{}, do: checkpoint
+
+  defp put_not_kept(checkpoint, acc) do
+    outputs =
+      for {{id, port}, origin} <- acc.raw, reduce: %{} do
+        outputs -> Map.update(outputs, id, %{port => origin}, &Map.put(&1, port, origin))
+      end
+
+    Map.put(checkpoint, "notKept", %{
+      "outputs" => outputs,
+      "answer" => acc.raw[:answer],
+      "trigger" => acc.trigger
+    })
+  end
+
+  # The trigger values the run does not keep and still has, for its parked process.
+  defp held(acc) do
+    for {key, _} <- acc.raw, not MapSet.member?(acc.lost, key), into: %{} do
+      case key do
+        :answer -> {key, acc.answer}
+        {id, port} -> {key, get_in(acc.outputs, [id, port])}
+      end
+    end
+  end
 
   defp keep(_flow_id, _run_id, _id, typed) when typed == %{}, do: :ok
   defp keep(flow_id, run_id, id, typed), do: State.put_outputs(flow_id, run_id, id, typed)
@@ -685,6 +886,13 @@ defmodule HalC2.Flows.Run do
       HalC2.Git.exit_if_stopped()
       {:error, "The node stopped: #{inspect(reason, limit: 5)}"}
   end
+
+  # The node's outputs the run does not keep, for its entry on the receipt.
+  defp put_not_kept(fields, _spec, raw) when raw == %{}, do: fields
+
+  defp put_not_kept(fields, spec, raw),
+    do:
+      Map.put(fields, "notKept", for(%{"id" => p} <- spec["outputs"], is_map_key(raw, p), do: p))
 
   defp put_preview(fields, spec, outputs) do
     case Enum.find(spec["outputs"], &Map.has_key?(outputs, &1["id"])) do

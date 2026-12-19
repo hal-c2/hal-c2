@@ -433,7 +433,7 @@ Feature: The MC's event store and projections
     Then the MC answers in time to keep the client connected
 
   # Upstream #36898: a malformed message could block startup when the queue index was built.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A malformed stored message does not block startup or queue counts
     Given a stored user message has a malformed payload alongside a valid queued message
     When the MC starts and reads the queue

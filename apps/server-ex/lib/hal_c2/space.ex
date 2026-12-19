@@ -207,7 +207,8 @@ defmodule HalC2.Space do
 
   @doc """
   Like `transact/2`, with options for post-commit notifications (such as `flow_id:`
-  from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart).
+  from `HalC2.Flows.Nodes.PageWrite` so `trigger.page` can tell flow writes apart, or
+  `author:`, who the change is, when that is not who its blocks say last wrote them).
   """
   def transact(space_id, opts, fun) when is_binary(space_id) and is_list(opts) do
     {reply, events} =
@@ -319,7 +320,8 @@ defmodule HalC2.Space do
             page = after_pages[page_id] || before_pages[page_id]
 
             author =
-              page_change_author(page_id, real, before_blocks, after_blocks, changed_block_ids)
+              opts[:author] ||
+                page_change_author(page_id, real, before_blocks, after_blocks, changed_block_ids)
 
             text =
               if kind == "deleted" do
@@ -472,7 +474,8 @@ defmodule HalC2.Space do
   end
 
   @doc "The page of a project's file, in the project's Space (`HalC2.Space.Files`)."
-  def open_file(project_id, relative), do: Files.open(project_id, relative)
+  def open_file(project_id, relative, author \\ nil),
+    do: Files.open(project_id, relative, author)
 
   def sync_file(space_id, id), do: transact(space_id, &Files.sync(&1, id))
 
@@ -485,8 +488,10 @@ defmodule HalC2.Space do
   def trash_page(space_id, id),
     do: transact(space_id, &Pages.trash(&1, id)) |> settle_schedules(space_id)
 
-  def restore_page(space_id, id),
-    do: transact(space_id, &Pages.restore(&1, id)) |> settle_schedules(space_id)
+  def restore_page(space_id, id, author \\ nil),
+    do:
+      transact(space_id, [author: author], &Pages.restore(&1, id))
+      |> settle_schedules(space_id)
 
   def delete_page(space_id, id, author \\ @user),
     do: transact(space_id, &Pages.delete(&1, id, author)) |> settle_schedules(space_id)

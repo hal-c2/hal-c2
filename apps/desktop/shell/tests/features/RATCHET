@@ -941,6 +941,7 @@ flows/editor.feature: A list setting takes one entry per line, so an entry may h
 flows/editor.feature: A node added on the canvas lands where the add menu was opened
 flows/editor.feature: A node the run skipped is shown skipped, not failed
 flows/editor.feature: A number setting is sent as a number
+flows/editor.feature: A value the run did not keep is shown as not kept
 flows/editor.feature: A wire the MC refuses is not drawn and the reason is said
 flows/editor.feature: An on/off setting is a switch
 flows/editor.feature: Another client's edit shows without a reload
@@ -967,6 +968,7 @@ flows/editor.feature: The user removes a wire
 flows/editor.feature: The user renames a flow
 flows/editor.feature: The user runs a flow now
 flows/editor.feature: The user selects nodes with a box
+flows/editor.feature: The user stops a flow keeping its trigger's values
 flows/editor.feature: The user turns a flow <state> [off]
 flows/editor.feature: The user turns a flow <state> [on]
 flows/editor.feature: The user undoes and redoes an edit
@@ -1415,7 +1417,6 @@ navigation/layout.feature: Closing a right panel tab
 navigation/layout.feature: Hiding the sidebar
 navigation/layout.feature: Hiding the terminal
 navigation/layout.feature: Hiding the thread details panel
-navigation/layout.feature: Off macOS the sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: Opening and closing the right panel
 navigation/layout.feature: Opening the right panel puts the thread details away in a window under 1400 pixels
 navigation/layout.feature: Opening the right panel's tab in the thread's centre
@@ -1446,6 +1447,7 @@ navigation/layout.feature: The sidebar cannot be narrower than its minimum or wi
 navigation/layout.feature: The sidebar shortcut hides and shows the sidebar
 navigation/layout.feature: The sidebar snaps rather than animating its width
 navigation/layout.feature: The sidebar's More menu holds the app's pages and settings
+navigation/layout.feature: The sidebar's footer keeps settings and the app's pages
 navigation/layout.feature: The sidebar's rows follow the window's width [1000, one-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1100, two-line rows]
 navigation/layout.feature: The sidebar's rows follow the window's width [1280, two-line rows]

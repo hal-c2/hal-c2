@@ -97,8 +97,9 @@ defmodule HalC2.Steps.Settings.General do
         )
       end)
 
-    refute Settlement.settles_now?(row)
-    assert Settlement.settles_now?(merged_row)
+    gates = HalC2.PullRequests.Wakes.host_gates_of(row["pullRequests"])
+    refute Settlement.settles_now?(row, gates)
+    assert Settlement.settles_now?(merged_row, gates)
     context
   end
 

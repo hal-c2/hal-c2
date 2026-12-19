@@ -56,6 +56,46 @@ defmodule HalC2.ProjectClonesTest do
              HalC2.StreamState.get(project, "project")["project-9"]
   end
 
+  # hal-c2#3112
+  test "a token in the address's query reaches git and no client", %{origin: origin, dir: dir} do
+    # The host's address leads to `origin`, under a name that keeps the query.
+    hosted = Path.join(dir, "hosted")
+    File.mkdir_p!(Path.join(hosted, "acme"))
+    File.rename!(origin, Path.join(hosted, "acme/shop.git?private_token=s3cret"))
+
+    on_exit(
+      HalC2.Test.CloneGate.git_config(%{"url.#{hosted}/.insteadOf" => "https://example.com/"})
+    )
+
+    url = "https://example.com/acme/shop.git?private_token=s3cret"
+    shown = "https://example.com/acme/shop.git"
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    dest = Path.join(dir, "shop")
+
+    assert {:ok, %{"remoteUrl" => ^shown}} =
+             HalC2.ProjectClones.start(%{
+               "projectId" => "shop",
+               "title" => "shop",
+               "createdAt" => "2026-09-23T00:00:00.000Z",
+               "remoteUrl" => url,
+               "destinationPath" => dest
+             })
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "remoteUrl" => ^shown}]},
+                   10_000
+
+    assert System.cmd("git", ~w(config remote.origin.url), cd: dest) == {url <> "\n", 0}
+
+    assert %{"canonicalKey" => "example.com/acme/shop", "locator" => %{"remoteUrl" => ^shown}} =
+             HalC2.Projects.repository_identity(dest)
+
+    # A clone that waits for its answer (`sourceControl.cloneRepository`, the MCP tool).
+    other = Path.join(dir, "shop-2")
+
+    assert {:ok, %{"cwd" => ^other, "remoteUrl" => ^shown}} =
+             HalC2.SourceControl.clone(%{"remoteUrl" => url, "destinationPath" => other})
+  end
+
   test "a failed clone says why and can be retried", %{dir: dir} do
     {:ok, []} = HalC2.ProjectClones.subscribe(self())
 

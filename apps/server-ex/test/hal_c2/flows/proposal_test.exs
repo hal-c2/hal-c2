@@ -2,7 +2,7 @@ defmodule HalC2.Flows.ProposalTest do
   use ExUnit.Case, async: false
 
   alias HalC2.{Flows, ScheduledTasks, StreamState, Streams}
-  alias HalC2.Flows.Run
+  alias HalC2.Flows.{Run, State}
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -101,9 +101,14 @@ defmodule HalC2.Flows.ProposalTest do
     %{flow: flow_id, proposal: proposal, approved: approved, rejected: rejected}
   end
 
-  defp node(flow_id, type) do
+  defp node(flow_id, type, config \\ %{}) do
     {:ok, node} =
-      Flows.add_node(%{"flowId" => flow_id, "type" => type, "position" => %{"x" => 0, "y" => 0}})
+      Flows.add_node(%{
+        "flowId" => flow_id,
+        "type" => type,
+        "position" => %{"x" => 0, "y" => 0},
+        "config" => config
+      })
 
     node["id"]
   end
@@ -380,6 +385,107 @@ defmodule HalC2.Flows.ProposalTest do
 
     assert ended(flow_id, run_id)["status"] == "completed"
     assert_received {:probed, ^event}
+  end
+
+  # A flow that does not keep its trigger's values hands them on within the run, writes
+  # none to its outputs or checkpoint, and a run taken up after a restart cannot read
+  # them back from a manual trigger, so the node that needs one fails saying why. The
+  # proposal asks in its own words: what a person reads to decide is kept.
+  describe "a flow that does not keep its trigger's values" do
+    setup do
+      {:ok, %{"id" => flow_id}} = Flows.create("Secret")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      trigger = node(flow_id, "trigger.manual")
+      proposal = node(flow_id, "proposal", %{"text" => "Announce it?"})
+      probe = node(flow_id, "test.probe")
+      wire(flow_id, trigger, "event", proposal, "value")
+      wire(flow_id, proposal, "approved", probe, "value")
+
+      event = %{"body" => "our launch date is secret"}
+      {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => event})
+      await(flow_id, run_id, &Run.proposal_waits?/1)
+
+      stored =
+        JSON.encode!([
+          State.outputs(flow_id, run_id),
+          State.checkpoint(flow_id, run_id),
+          StreamState.get(Streams.state(Flows.stream_id(flow_id)), "flowRun")[run_id]
+        ])
+
+      refute stored =~ "launch date"
+      %{flow_id: flow_id, run_id: run_id, proposal: proposal, event: event}
+    end
+
+    test "a decision while its run waits hands the value on", ctx do
+      assert {:ok, %{}} =
+               decide(%{flow: ctx.flow_id, proposal: ctx.proposal}, ctx.run_id, "approved")
+
+      assert ended(ctx.flow_id, ctx.run_id)["status"] == "completed"
+      event = ctx.event
+      assert_receive {:probed, ^event}, @wait
+      refute JSON.encode!(State.outputs(ctx.flow_id, ctx.run_id)) =~ "launch date"
+    end
+
+    test "a run taken up after a restart fails the node that needs the value", ctx do
+      :ok = stop_supervised(Flows.Supervisor)
+      assert {:ok, _} = Run.decide(ctx.flow_id, ctx.run_id, ctx.proposal, "approved")
+      start_supervised!(Flows.Supervisor)
+
+      run = ended(ctx.flow_id, ctx.run_id)
+      assert run["status"] == "failed"
+      assert run["nodes"][ctx.proposal]["error"] =~ "does not keep its trigger's values"
+      refute_received {:probed, _}
+    end
+  end
+
+  # A tool answer that answered with the trigger's value, before its run waited, has
+  # nothing to answer with once a restart took the value it did not keep: it fails as
+  # any node that reads a lost value does, rather than the run answering empty. Its
+  # proposal read only kept values, so the run would complete but for it.
+  test "a run taken up after a restart fails a tool answer whose value it did not keep" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Secret answer")
+    {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+
+    # Placed top to bottom, so the tool answer runs before the proposal waits.
+    add = fn type, config, y ->
+      {:ok, node} =
+        Flows.add_node(%{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => 0, "y" => y},
+          "config" => config
+        })
+
+      node["id"]
+    end
+
+    trigger = add.("trigger.manual", %{}, 0)
+    answer = add.("tool.answer", %{}, 1)
+    template = add.("text.template", %{"template" => "Fix it"}, 2)
+    proposal = add.("proposal", %{"text" => "Fix it?"}, 3)
+    probe = add.("test.probe", %{}, 4)
+    wire(flow_id, trigger, "event", answer, "value")
+    wire(flow_id, trigger, "event", template, "variables")
+    wire(flow_id, template, "text", proposal, "value")
+    wire(flow_id, proposal, "approved", probe, "value")
+
+    event = %{"body" => "our launch date is secret"}
+    {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => event})
+    await(flow_id, run_id, &Run.proposal_waits?/1)
+    checkpoint = State.checkpoint(flow_id, run_id)
+    assert checkpoint["answer"] == nil
+    refute JSON.encode!(checkpoint) =~ "launch date"
+
+    :ok = stop_supervised(Flows.Supervisor)
+    assert {:ok, _} = Run.decide(flow_id, run_id, proposal, "approved")
+    start_supervised!(Flows.Supervisor)
+
+    run = ended(flow_id, run_id)
+    assert run["status"] == "failed"
+    assert run["nodes"][answer]["status"] == "failed"
+    assert run["nodes"][answer]["error"] =~ "does not keep its trigger's values"
+    assert run["nodes"][proposal]["status"] == "completed"
+    assert_receive {:probed, "Fix it"}, @wait
   end
 
   # Regression guard: with no Live (an off flow's, gone while its run waited), a cancel

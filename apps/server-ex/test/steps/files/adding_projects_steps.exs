@@ -12,7 +12,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
-  alias HalC2.Test.{CloneGate, Mc}
+  alias HalC2.Test.{CallTrace, CloneGate, Mc}
   alias HalC2.Test.Mc.{Host, World}
 
   @fake_cli Path.expand("../../support/fake_gh.py", __DIR__)
@@ -599,7 +599,45 @@ defmodule HalC2.Steps.Files.AddingProjects do
   end
 
   step "the clone reported to every client carries {string}", %{args: [url]} = context do
+    assert {:ok, %{"remoteUrl" => ^url}} = context.reply
     assert current_clone(context)["remoteUrl"] == url
+    context
+  end
+
+  step "once the clone is done, the project's repository is shown as {string}",
+       %{args: [url]} = context do
+    context = to_checkout(context)
+    CloneGate.release(context.gate, "ok")
+    context = await_clone(context, &(&1["phase"] == "done"), 15_000)
+
+    # A client following the shell while the MC names each project's repository, as
+    # it does when it starts.
+    id = context.clone.id
+    client = Mc.connect(context.mc) |> Mc.sub(91, %{"type" => "shell"})
+    {snapshot, client} = Mc.await(client, &(&1["t"] == "shell" and &1["id"] == 91))
+    # The shell has the project's row by now.
+    World.await_row(id, & &1)
+    :ok = HalC2.Projects.identify_repositories()
+
+    {update, _client} =
+      Mc.await(client, fn frame ->
+        frame["t"] == "shell.rows" and
+          Enum.any?(frame["rows"], &match?([^id, "project", %{"repositoryIdentity" => _}], &1))
+      end)
+
+    assert [[^id, "project", row]] = for([^id, _, _] = r <- update["rows"], do: r)
+
+    assert %{"canonicalKey" => "example.com/acme/shop", "locator" => %{"remoteUrl" => ^url}} =
+             row["repositoryIdentity"]
+
+    refute inspect({snapshot, update}) =~ "s3cret"
+    context
+  end
+
+  step "the checkout's remote keeps the token, so git can fetch", context do
+    assert {"#{context.clone.url}\n", 0} ==
+             System.cmd("git", ~w(config remote.origin.url), cd: context.clone.dest)
+
     context
   end
 
@@ -613,6 +651,33 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context = await_clone(context, &(&1["phase"] == "failed"), 15_000)
     refute context.clone_snapshot["error"] =~ "s3cret"
     assert context.clone_snapshot["error"] =~ "https://example.com/acme/shop.git"
+    context
+  end
+
+  step "git fails, repeating the address in its error", context do
+    # As git words a host refusing it.
+    CloneGate.release(
+      context.gate,
+      "unable to access '#{context.clone.url}': The requested URL returned error: 403"
+    )
+
+    await_clone(context, &(&1["phase"] == "failed"), 15_000)
+  end
+
+  step "the failure every client sees names {string} without its query",
+       %{args: [url]} = context do
+    error = context.clone_snapshot["error"]
+    assert error =~ "'#{url}'"
+    refute error =~ "s3cret"
+    refute error =~ "access_token"
+    context
+  end
+
+  step "the rest of git's message is kept", context do
+    error = context.clone_snapshot["error"]
+    assert error =~ "unable to access '"
+    assert error =~ "': The requested URL returned error: 403"
+
     context
   end
 
@@ -656,6 +721,69 @@ defmodule HalC2.Steps.Files.AddingProjects do
       })
 
     assert File.exists?(Path.join(done.clone.dest, "README.md"))
+    context
+  end
+
+  # --- a removal the client does not see through ----------------------------------------
+
+  step "a clone of {string} into {string} failed", %{args: [repository, dest]} = context do
+    # `~` is the scenario's home, `/home/sam`.
+    Host.home(context)
+    dest = String.replace_prefix(dest, "~", "/home/sam")
+    failed_clone(context, repository, "Repository not found.", dest)
+  end
+
+  # The removal is seen reaching the MC's projects (a trace of the request's own
+  # process) before the socket goes, so the MC has it and the client never reads
+  # its answer.
+  step "the client disconnects while the user removes the project", context do
+    id = context.clone.id
+    CallTrace.calls({HalC2.Projects, :mutate_for_client, 1}, [[:_]])
+
+    client =
+      Mc.rpc(
+        World.client(context),
+        context.mc.environment,
+        System.unique_integer([:positive]),
+        "projects.mutate",
+        %{"type" => "project.delete", "projectId" => id}
+      )
+
+    assert_receive {:trace, _, :call,
+                    {HalC2.Projects, :mutate_for_client,
+                     [%{"type" => "project.delete", "projectId" => ^id}]}},
+                   5_000
+
+    context |> World.put_client(client) |> World.disconnect()
+  end
+
+  # Once the MC has removed the project (its row, the receipt), as the reconnected
+  # client loads it.
+  step "the user reconnects", context do
+    World.await_row(context.clone.id, &(&1["deletedAt"] != nil))
+    World.put_client(context, Mc.connect(context.mc))
+  end
+
+  step "no notice says the clone failed", context do
+    client = Mc.sub(World.client(context), @clones_sub, clones_shape())
+    {%{"clones" => clones}, client} = Mc.await(client, &(&1["t"] == "projectClones"))
+    refute Enum.any?(clones, &(&1["projectId"] == context.clone.id))
+    World.put_client(context, client)
+  end
+
+  step "{string} can be cloned into {string} again", %{args: [_repository, dest]} = context do
+    # A new project, as a client starts one; `~` as typed, for the MC to expand.
+    {reply, context} =
+      call(context, "projectClone.start", %{
+        "projectId" => "#{context.clone.id}-again",
+        "title" => Path.basename(dest),
+        "createdAt" => World.iso_from_now(0),
+        "remoteUrl" => context.clone.url,
+        "destinationPath" => dest
+      })
+
+    assert {:ok, %{"cwd" => cwd}} = reply
+    assert cwd == context.clone.dest
     context
   end
 
@@ -829,13 +957,13 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
-  defp failed_clone(context, repository, message) do
+  defp failed_clone(context, repository, message, dest \\ nil) do
     port = git_server(context, {:refuse, message})
 
     context
     |> start_clone(
       "git://127.0.0.1:#{port}/#{repository}.git",
-      "/home/sam/#{Path.basename(repository)}"
+      dest || "/home/sam/#{Path.basename(repository)}"
     )
     |> await_clone(&(&1["phase"] == "failed"), 10_000)
   end
