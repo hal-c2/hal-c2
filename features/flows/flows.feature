@@ -53,6 +53,8 @@ Feature: Flows the user builds from nodes
         | trigger.schedule | source |
         | trigger.slack    | source |
         | trigger.github   | source |
+        | trigger.turn     | source |
+        | trigger.page     | source |
         | trigger.mcpTool  | source |
         | tool.answer      | sink   |
         | text.template    | step   |
@@ -374,6 +376,35 @@ Feature: Flows the user builds from nodes
       And "Lookup" is turned on
       When the user turns "Lookup" off
       Then agents are not offered the tool "lookup_owner"
+
+    Scenario: A turn trigger starts its flow when a turn ends in its project
+      Given a project "Demo"
+      And the flow "After turn" with a turn trigger in "Demo" and a state writer
+      And "After turn" is turned on
+      When a turn in "Demo" ends completed with "All tests pass."
+      Then "After turn" has run once with the text "All tests pass."
+
+    Scenario: A turn trigger skips turns started by flows by default
+      Given a project "Demo"
+      And the flow "After turn" with a turn trigger in "Demo" and a state writer
+      And "After turn" is turned on
+      When a flow-started turn in "Demo" ends completed with "Automated reply."
+      Then "After turn" has not run
+
+    Scenario: A page trigger starts its flow when a Space page changes
+      Given the Space "Notes" with the page "Log"
+      And the flow "On edit" with a page trigger on "Log" and a state writer
+      And "On edit" is turned on
+      When the user adds "Shipped today." to the page "Log"
+      Then "On edit" has run once with the text "Shipped today."
+
+    Scenario: A page trigger that writes back to the same page does not trigger itself
+      Given the Space "Notes" with the page "Log"
+      And the flow "Echo" with a page trigger on "Log" that writes back to "Log"
+      And "Echo" is turned on
+      When the user adds "Hello" to the page "Log"
+      Then "Echo" has run once
+      And the page "Log" now says "Acknowledged"
 
   @mc
   Rule: What the core's nodes do

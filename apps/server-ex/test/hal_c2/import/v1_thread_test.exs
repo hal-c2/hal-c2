@@ -30,6 +30,23 @@ defmodule HalC2.Import.V1ThreadTest do
     assert state.thread["providerInstanceId"] == "claudeAgent"
   end
 
+  # hal-c2#2820: a payload that is a string, number or list raised.
+  test "an event whose payload is not an object is skipped" do
+    for payload <- ["gone", 7, [1, 2], nil, true],
+        type <- [
+          "thread.created",
+          "thread.deleted",
+          "thread.archived",
+          "thread.message-sent",
+          "thread.turn-diff-completed",
+          "thread.reverted",
+          "thread.session-set"
+        ] do
+      state = fold([created()])
+      assert V1Thread.apply(state, type, payload, @at) == {state, []}
+    end
+  end
+
   test "an update with a damaged pull request link leaves the thread without one" do
     state = fold([created(), {"thread.meta-updated", %{"linkedPullRequest" => "broken"}}])
 

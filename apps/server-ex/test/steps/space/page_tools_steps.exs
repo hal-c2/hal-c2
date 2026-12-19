@@ -68,8 +68,13 @@ defmodule HalC2.Steps.Space.PageTools do
 
   step "the block {string} was written by the thread {string}",
        %{args: [text, thread]} = context do
-    author = Space.agent(World.thread_id(context, thread))
-    assert %{"createdBy" => ^author, "updatedBy" => ^author} = block(context, text)
+    thread_id = World.thread_id(context, thread)
+
+    assert %{
+             "createdBy" => %{"type" => "agent", "threadId" => ^thread_id},
+             "updatedBy" => %{"type" => "agent", "threadId" => ^thread_id}
+           } = block(context, text)
+
     context
   end
 
