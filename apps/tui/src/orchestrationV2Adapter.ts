@@ -253,13 +253,14 @@ function isFileRead(item: Extract<OrchestrationV2TurnItem, { type: "file_search"
 }
 
 /** How a subagent stands, as the web's lifecycle row words it (V2LifecycleRow STATUS_VISUALS). */
-function subagentStatusLabel(status: OrchestrationV2TurnItem["status"]): string {
-  switch (status) {
+function subagentStatusLabel(item: Extract<OrchestrationV2TurnItem, { type: "subagent" }>): string {
+  switch (item.status) {
     case "idle":
       return "Idle · resumable";
-    // Held on the user, as the Agents panel words a blocked agent.
+    // Held on the user, as the Agents panel words a blocked agent. An MC that does not
+    // say what it waits on is taken to wait on an approval.
     case "waiting":
-      return "Needs approval";
+      return item.waitingOn === "question" ? "Needs answer" : "Needs approval";
     case "completed":
       return "Completed";
     case "failed":
@@ -490,7 +491,7 @@ function itemPayload(
         icon: "subagent",
         // An idle subagent waits to be resumed and a waiting one on the user: nothing is running.
         status: item.status === "idle" || item.status === "waiting" ? "stopped" : status,
-        statusLabel: subagentStatusLabel(item.status),
+        statusLabel: subagentStatusLabel(item),
         childThreadId: item.childThreadId,
         ...(model ? { model } : {}),
       };

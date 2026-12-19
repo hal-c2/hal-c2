@@ -477,12 +477,42 @@ Feature: Plans and subagents
 
   # Sources: #3010
   # The timeline row of a subagent held on the user says so and does not spin; the desktop and the
-  # phone still word it "Working".
+  # phone still word it "Working". An MC that does not say what it waits on is taken to wait on an
+  # approval.
   @tui @backlog-desktop @backlog-mobile
   Scenario: A subagent waiting on a request is shown as needing approval
     Given the agent has a subagent that is waiting on a request
     Then the subagent is shown as "Needs approval"
     And the subagent's row has no spinner
+
+  # Sources: #3039
+  # The parent's item for a delegated task says what its subagent waits on (`waitingOn`), so no
+  # client reads the subagent's own thread for it.
+  @mc
+  Scenario Outline: A waiting subagent's item says what it waits on
+    Given the agent delegated a task and chose to carry on
+    When the subagent asks <request>
+    Then the parent's timeline shows the subagent waiting on <kind>
+    When the user answers the subagent
+    Then the parent's timeline shows the subagent working again
+
+    Examples:
+      | request             | kind     |
+      | for approval        | approval |
+      | the user a question | question |
+
+  # Sources: #3039
+  # Worded as the Agents panel words a blocked agent; the desktop and the phone wait on #3038.
+  @tui @backlog-desktop @backlog-mobile
+  Scenario Outline: A waiting subagent says whether it waits on an approval or a question
+    Given the agent has a subagent that is waiting on <request>
+    Then the subagent is shown as "<label>"
+    And the subagent's row has no spinner
+
+    Examples:
+      | request     | label          |
+      | an approval | Needs approval |
+      | a question  | Needs answer   |
 
   @shared
   Scenario: A finished subagent shows its result, a working one its latest progress

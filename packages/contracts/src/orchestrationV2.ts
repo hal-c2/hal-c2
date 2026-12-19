@@ -1144,6 +1144,10 @@ export const OrchestrationV2UserMessageInputIntent = Schema.Literals([
 export type OrchestrationV2UserMessageInputIntent =
   typeof OrchestrationV2UserMessageInputIntent.Type;
 
+/** The kind of request a waiting subagent is held on. */
+export const SubagentWaitingOn = Schema.Literals(["approval", "question"]);
+export type SubagentWaitingOn = typeof SubagentWaitingOn.Type;
+
 const OrchestrationV2TurnItemBaseFields = {
   toolSurface: Schema.optional(ToolActivitySurface),
   toolIcon: Schema.optional(ToolActivityIcon),
@@ -1401,6 +1405,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     prompt: Schema.String,
     progress: Schema.optional(Schema.String),
     result: Schema.NullOr(Schema.String),
+    /** What a "waiting" subagent is held on: an approval, or a question for the user. */
+    waitingOn: Schema.optional(SubagentWaitingOn),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2177,6 +2183,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     prompt: Schema.String,
     progress: Schema.optional(Schema.String),
     result: Schema.NullOr(Schema.String),
+    /** What a "waiting" subagent is held on: an approval, or a question for the user. */
+    waitingOn: Schema.optional(SubagentWaitingOn),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
