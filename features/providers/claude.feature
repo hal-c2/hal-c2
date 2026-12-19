@@ -374,11 +374,13 @@ Feature: Claude
       | Claude is turned off in the provider settings      | Claude is disabled in HAL-C2 settings.                                            |
       | the MC has not checked Claude yet since it started | Claude provider status has not been checked in this session yet.                  |
 
+  # The running session takes the model live, so the switch keeps its process and
+  # whatever that process runs in the background.
   Scenario: A Claude thread switches model between turns
     Given a Claude thread has answered on "claude-sonnet-5"
     When the user sends the next message on "claude-opus-5"
     Then Claude answers it on "claude-opus-5"
-    And the conversation continues in the same Claude session
+    And the conversation continues in the same Claude process
 
   # Upstream #20849: an explicit effort is kept for a Claude model the catalog does not know.
   Scenario: A chosen effort is kept for a Claude model HAL-C2 does not know yet
