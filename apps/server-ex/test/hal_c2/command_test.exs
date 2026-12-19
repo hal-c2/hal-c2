@@ -46,6 +46,20 @@ defmodule HalC2.CommandTest do
     end
   end
 
+  # The child inherits the ignored SIGTERM, so only SIGKILL to the whole group stops it;
+  # it also holds the streams open, so the run ends at its deadline.
+  test "a command that overruns has its children gone when the run returns", %{tmp_dir: dir} do
+    pid_file = Path.join(dir, "child")
+    script = "trap '' TERM; sleep 600 & echo $! >\"$1\"; wait"
+
+    assert {:error, {:timed_out, _}} =
+             HalC2.Command.run("sh", ["-c", script, "sh", pid_file], timeout: 1_000)
+
+    pid = pid_file |> File.read!() |> String.trim()
+    assert {_, code} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true)
+    assert code != 0, "child #{pid} is still running"
+  end
+
   test "input reaches the command and its output comes back" do
     assert {:ok, %{code: 0, stdout: "hi\n"}} = HalC2.Command.run("cat", [], input: "hi\n")
   end

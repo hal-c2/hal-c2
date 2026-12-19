@@ -30,7 +30,8 @@ defmodule HalC2.Command do
 
   A program stopped for its time or its output is sent SIGTERM, then SIGKILL within
   half a second, and has exited by the time this returns, so a caller can retry or
-  free what it held straight away. Its own children are not signalled.
+  free what it held straight away. So have the children it started, unless one left
+  its process group.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, result} | {:error, {reason, String.t()}}
@@ -119,6 +120,7 @@ defmodule HalC2.Command do
   end
 
   defp run_owned(process, input, deadline, max, mode) do
+    group = group(process)
     reader = Task.async(fn -> read(process, max, mode) end)
     writer = if input, do: Task.async(fn -> write(process, input) end)
     left = fn -> max(0, deadline - System.monotonic_time(:millisecond)) end
@@ -132,14 +134,14 @@ defmodule HalC2.Command do
             {^exit_ref, {:error, reason}} -> {:error, inspect(reason)}
             {:DOWN, ^monitor_ref, _, _, reason} -> {:error, inspect(reason)}
           after
-            left.() -> stop(process, :timed_out)
+            left.() -> stop(process, group, :timed_out)
           end
 
         {:ok, other} ->
-          stop(process, other)
+          stop(process, group, other)
 
         nil ->
-          stop(process, :timed_out)
+          stop(process, group, :timed_out)
       end
 
     # A program's own child can hold its streams open after it exits.
@@ -148,17 +150,70 @@ defmodule HalC2.Command do
     outcome
   end
 
-  # SIGTERM now; Exile's exit sequence sends it again and then SIGKILL within the grace,
-  # and `await_exit` returns once the exit is in, so nothing is left running.
-  @grace_ms 500
-  defp stop(process, outcome) do
-    Exile.Process.kill(process, :sigterm)
-    Exile.Process.await_exit(process, @grace_ms)
-    outcome
+  # Every port program leads its own session and process group (`erl_child_setup`
+  # calls `setsid`), and its children share that group unless they leave it. The
+  # group's id is the program's pid, taken while the program is surely unreaped.
+  defp group(process) do
+    case Exile.Process.os_pid(process) do
+      {:ok, os_pid} -> os_pid
+      :undefined -> nil
+    end
   catch
-    # Its server is gone, and the port with it.
-    :exit, _ -> outcome
+    :exit, _ -> nil
   end
+
+  # The whole group gets SIGTERM now. Exile's exit sequence sends the program it again
+  # and then SIGKILL within the grace, and `await_exit` returns once its exit is in;
+  # whatever else of the group outlives the grace gets SIGKILL. Neither waits past
+  # the group being gone, so nothing is left running.
+  @grace_ms 500
+  defp stop(process, group, outcome) do
+    until = System.monotonic_time(:millisecond) + @grace_ms
+    signal_group(group, :sigterm)
+
+    try do
+      Exile.Process.await_exit(process, @grace_ms)
+    catch
+      # Its server is gone, and the port with it.
+      :exit, _ -> :ok
+    end
+
+    unless gone?(group, until) do
+      signal_group(group, :sigkill)
+      gone?(group, System.monotonic_time(:millisecond) + @grace_ms)
+    end
+
+    outcome
+  end
+
+  # Exile's NIFs pass the pid straight to kill(2), where a negative one names a group.
+  defp signal_group(nil, _signal), do: :ok
+
+  defp signal_group(group, signal) do
+    if alive?(group), do: Exile.Process.Nif.nif_kill(-group, signal)
+  end
+
+  # Members of the group are not the MC's children, so nothing reports their exit:
+  # this looks every few milliseconds, until `until`. A member killed with SIGKILL is
+  # gone once its new parent (init or a subreaper) has reaped it.
+  @look_ms 5
+  defp gone?(nil, _until), do: true
+
+  defp gone?(group, until) do
+    cond do
+      not alive?(group) ->
+        true
+
+      System.monotonic_time(:millisecond) >= until ->
+        false
+
+      true ->
+        Process.sleep(@look_ms)
+        gone?(group, until)
+    end
+  end
+
+  defp alive?(group), do: Exile.Process.Nif.nif_is_os_pid_alive(-group)
 
   defp write(process, input) do
     with :ok <- Exile.Process.change_pipe_owner(process, :stdin, self()),
