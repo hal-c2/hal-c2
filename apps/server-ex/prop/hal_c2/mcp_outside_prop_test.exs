@@ -11,6 +11,10 @@ defmodule HalC2.McpOutsidePropTest do
       thread's, and no session they opened; revoking a thread never touches an outside
       one, and `revoke_outside/1` given a thread's credential revokes nothing;
     * only the credential that opened a session ends it;
+    * a credential idle past the liveness window (its last use read on the monotonic
+      clock, which no wall clock step moves) is refused the next time it is presented,
+      and that drops the sessions it opened; until then they live. A thread asking for
+      its credential again after that gets a new one that answers;
     * an outside credential lists every tool, and each that acts as the calling thread
       says it needs one; a call of such a tool is refused with `thread_required`.
 
@@ -108,11 +112,22 @@ defmodule HalC2.McpOutsidePropTest do
   end
 
   def revoke_outside(holder), do: HalC2.Mcp.revoke_outside(auth(holder))
+
+  # A day and a minute since the holder's last use, on the clock liveness reads.
+  def idle(holder) do
+    "Bearer " <> token = auth(holder)
+    idle_since = System.monotonic_time(:millisecond) - (24 * 60 + 1) * 60 * 1_000
+    :ets.update_element(HalC2.Mcp.Credentials, token, {3, idle_since})
+    :ok
+  end
+
   def revoke_thread(thread), do: HalC2.Mcp.revoke(thread)
 
+  # The answer, and the sessions left after it: a ping that lapses a credential drops
+  # the sessions it opened.
   def ping(holder) do
     {status, _, _} = request(holder, "ping")
-    status
+    {status, live_sessions()}
   end
 
   def initialize(holder) do
@@ -126,8 +141,12 @@ defmodule HalC2.McpOutsidePropTest do
     end
   end
 
-  def session_live(session) do
-    HalC2.Mcp.session?(session_id(session))
+  # The sessions opened so far that the MC still holds, by their order of opening.
+  def live_sessions do
+    Agent.get(registry(), & &1.sessions)
+    |> Enum.with_index(1)
+    |> MapSet.new(fn {id, n} -> if HalC2.Mcp.session?(id), do: n end)
+    |> MapSet.delete(nil)
   end
 
   def end_session(holder, session) do
@@ -165,8 +184,10 @@ defmodule HalC2.McpOutsidePropTest do
   # --- the model -------------------------------------------------------------------
 
   # `outside`: handle => live?; `threads`: the threads with a live credential;
-  # `sessions`: session => its opener, {:outside, handle} or {:thread, thread}, while it lives.
-  def initial_state, do: %{outside: %{}, threads: MapSet.new(), sessions: %{}, opened: 0}
+  # `sessions`: session => its opener, {:outside, handle} or {:thread, thread}, while it lives;
+  # `idle`: the live holders idle past the window, which lapse when next presented.
+  def initial_state,
+    do: %{outside: %{}, threads: MapSet.new(), sessions: %{}, opened: 0, idle: MapSet.new()}
 
   defp holder(state) do
     handles = Map.keys(state.outside)
@@ -185,63 +206,106 @@ defmodule HalC2.McpOutsidePropTest do
       {2, {:call, __MODULE__, :mint_thread, [oneof(@threads)]}},
       {2, {:call, __MODULE__, :revoke_outside, [holder(state)]}},
       {1, {:call, __MODULE__, :revoke_thread, [oneof(@threads)]}},
+      {1, {:call, __MODULE__, :idle, [holder(state)]}},
       {3, {:call, __MODULE__, :ping, [holder(state)]}},
       {3, {:call, __MODULE__, :initialize, [holder(state)]}},
-      {2, {:call, __MODULE__, :session_live, [oneof(sessions)]}},
+      {2, {:call, __MODULE__, :live_sessions, []}},
       {2, {:call, __MODULE__, :end_session, [holder(state), oneof(sessions)]}},
       {1, {:call, __MODULE__, :thread_tools, [holder(state)]}}
     ])
   end
 
-  # A session is only opened by a credential that answers, so handles stay in step.
-  def precondition(state, {:call, _, :initialize, [holder]}), do: live?(state, holder)
-  def precondition(_state, _call), do: true
+  # A session is only opened by a credential that answers, so handles stay in step; and
+  # a command names only outside credentials that were minted (shrinking drops mints).
+  def precondition(state, {:call, _, name, args}) do
+    Enum.all?(args, fn
+      {:outside, handle} -> Map.has_key?(state.outside, handle)
+      _ -> true
+    end) and (name != :initialize or answers?(state, hd(args)))
+  end
 
   def next_state(state, _result, {:call, _, :mint_outside, _}),
     do: %{state | outside: Map.put(state.outside, map_size(state.outside) + 1, true)}
 
+  # A live credential is handed out again as it stands, idle or not; a lapsed or revoked
+  # thread gets a new one.
   def next_state(state, _result, {:call, _, :mint_thread, [thread]}),
     do: %{state | threads: MapSet.put(state.threads, thread)}
 
-  def next_state(state, _result, {:call, _, :revoke_outside, [{:outside, handle}]}),
-    do: %{state | outside: %{state.outside | handle => false}} |> drop({:outside, handle})
+  def next_state(state, _result, {:call, _, :revoke_outside, [{:outside, _} = holder]}),
+    do: ended(state, holder)
 
   def next_state(state, _result, {:call, _, :revoke_thread, [thread]}),
-    do: %{state | threads: MapSet.delete(state.threads, thread)} |> drop({:thread, thread})
+    do: ended(state, {:thread, thread})
+
+  def next_state(state, _result, {:call, _, :idle, [holder]}) do
+    if live?(state, holder), do: %{state | idle: MapSet.put(state.idle, holder)}, else: state
+  end
 
   def next_state(state, _result, {:call, _, :initialize, [holder]}) do
     opened = state.opened + 1
     %{state | opened: opened, sessions: Map.put(state.sessions, opened, holder)}
   end
 
+  # Presenting an idle credential lapses it, whatever was asked.
   def next_state(state, _result, {:call, _, :end_session, [holder, session]}) do
-    if live?(state, holder) and state.sessions[session] == holder,
-      do: %{state | sessions: Map.delete(state.sessions, session)},
-      else: state
+    cond do
+      idle?(state, holder) -> ended(state, holder)
+      answers?(state, holder) and state.sessions[session] == holder -> close(state, session)
+      true -> state
+    end
+  end
+
+  def next_state(state, _result, {:call, _, name, [holder]})
+      when name in [:ping, :thread_tools] do
+    if idle?(state, holder), do: ended(state, holder), else: state
   end
 
   def next_state(state, _result, _call), do: state
 
-  defp drop(state, holder),
-    do: %{state | sessions: Map.reject(state.sessions, fn {_, opener} -> opener == holder end)}
+  defp close(state, session), do: %{state | sessions: Map.delete(state.sessions, session)}
+
+  # A revoked or lapsed credential takes the sessions it opened with it.
+  defp ended(state, {:outside, handle} = holder),
+    do: %{state | outside: %{state.outside | handle => false}} |> forget(holder)
+
+  defp ended(state, {:thread, thread} = holder),
+    do: %{state | threads: MapSet.delete(state.threads, thread)} |> forget(holder)
+
+  defp forget(state, holder) do
+    %{
+      state
+      | idle: MapSet.delete(state.idle, holder),
+        sessions: Map.reject(state.sessions, fn {_, opener} -> opener == holder end)
+    }
+  end
 
   defp live?(state, {:outside, handle}), do: state.outside[handle] == true
   defp live?(state, {:thread, thread}), do: MapSet.member?(state.threads, thread)
 
-  def postcondition(state, {:call, _, :ping, [holder]}, status),
-    do: status == if(live?(state, holder), do: 200, else: 401)
+  defp idle?(state, holder), do: live?(state, holder) and MapSet.member?(state.idle, holder)
+
+  # Whether a call with the holder's credential is answered.
+  defp answers?(state, holder), do: live?(state, holder) and not idle?(state, holder)
+
+  def postcondition(state, {:call, _, :ping, [holder]} = call, {status, live}) do
+    after_ping = next_state(state, nil, call)
+
+    status == if(answers?(state, holder), do: 200, else: 401) and
+      live == MapSet.new(Map.keys(after_ping.sessions))
+  end
 
   def postcondition(_state, {:call, _, :initialize, _}, result), do: result == :ok
 
-  def postcondition(state, {:call, _, :session_live, [session]}, live),
-    do: live == Map.has_key?(state.sessions, session)
+  def postcondition(state, {:call, _, :live_sessions, []}, live),
+    do: live == MapSet.new(Map.keys(state.sessions))
 
   def postcondition(state, {:call, _, :end_session, [holder, session]}, result) do
     opener = state.sessions[session]
 
     expected =
       cond do
-        not live?(state, holder) -> :error
+        not answers?(state, holder) -> :error
         opener == nil or opener == holder -> :ok
         true -> :error
       end
@@ -250,12 +314,12 @@ defmodule HalC2.McpOutsidePropTest do
   end
 
   def postcondition(state, {:call, _, :thread_tools, [{:outside, _} = holder]}, result) do
-    if live?(state, holder), do: result == {[true], "thread_required"}, else: result == 401
+    if answers?(state, holder), do: result == {[true], "thread_required"}, else: result == 401
   end
 
   # A thread's own credential runs these tools as its thread: never told it needs one.
   def postcondition(state, {:call, _, :thread_tools, [{:thread, _} = holder]}, result) do
-    if live?(state, holder), do: result == {[false], nil}, else: result == 401
+    if answers?(state, holder), do: result == {[false], nil}, else: result == 401
   end
 
   def postcondition(_state, _call, result), do: result == :ok

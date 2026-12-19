@@ -9,7 +9,8 @@ defmodule HalC2.Web.Entry do
     * `POST /mcp` serves MCP tool calls that may wait (`delegate_task` with
       `mode: "wait"`, `hal_c2_thread_wait`).
 
-  Everything else goes straight to `HalC2.Web.Router`.
+  A request to `/mcp` that carries an Origin is refused here with 403. Everything
+  else goes straight to `HalC2.Web.Router`.
   """
 
   @behaviour Plug
@@ -25,10 +26,24 @@ defmodule HalC2.Web.Entry do
     |> HalC2.Devices.Proxy.serve(rest)
   end
 
-  def call(%Plug.Conn{path_info: ["mcp"], method: "POST"} = conn, _opts) do
-    conn
-    |> Plug.Conn.merge_resp_headers(HalC2.Web.Router.cors_headers())
-    |> HalC2.Mcp.serve()
+  # The MCP transport serves no browser page: a request with an Origin (a preflight
+  # too) is refused before credentials or CORS answer it, as the MCP spec asks, so a
+  # page learns nothing of sign-in. Agents' MCP clients send none.
+  def call(%Plug.Conn{path_info: ["mcp"]} = conn, opts) do
+    cond do
+      Plug.Conn.get_req_header(conn, "origin") != [] ->
+        conn
+        |> Plug.Conn.put_resp_header("cache-control", "no-store")
+        |> Plug.Conn.send_resp(403, "")
+
+      conn.method == "POST" ->
+        conn
+        |> Plug.Conn.merge_resp_headers(HalC2.Web.Router.cors_headers())
+        |> HalC2.Mcp.serve()
+
+      true ->
+        HalC2.Web.Router.call(conn, opts)
+    end
   end
 
   def call(conn, opts), do: HalC2.Web.Router.call(conn, opts)
