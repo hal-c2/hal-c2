@@ -973,7 +973,7 @@ defmodule HalC2.Flows do
         stream = Streams.state(thread_id)
         thread = StreamState.get(stream, "thread")[thread_id] || %{}
         run = StreamState.get(stream, "run")[run_id] || %{}
-        {origin_flow_ids, from_flow?} = run_flow_origin(stream, run, thread_id)
+        {origin_flow_ids, from_flow?} = run_flow_origin(stream, run, thread_id, :infinity)
 
         event =
           %{
@@ -1108,8 +1108,14 @@ defmodule HalC2.Flows do
   scheduled tasks) it carries on the work of, oldest first, and whether a flow started
   it at all (a flow's turn whose flow is unknown has no ids). A wake answering several
   flows' notices carries on each of them (`HalC2.Orchestration.Wake`).
+
+  It is read from `run`'s thread first, then up its thread's ancestors, each another
+  stream's read. With `timeout:` that walk up has that long (ms) to answer, and past
+  it, or failing, the run is taken as nobody's flow's, `{[], false}`: a stream deciding
+  a command passes it, so a stalled ancestor cannot hold the stream.
   """
-  def run_origin(stream, run, thread_id \\ nil), do: run_flow_origin(stream, run, thread_id)
+  def run_origin(stream, run, thread_id \\ nil, opts \\ []),
+    do: run_flow_origin(stream, run, thread_id, Keyword.get(opts, :timeout, :infinity))
 
   @doc """
   The provenance a message continuing work of `origin` (`run_origin/3`) carries:
@@ -1125,13 +1131,59 @@ defmodule HalC2.Flows do
   def origin_fields({[], true}), do: %{"fromFlow" => true}
   def origin_fields(_origin), do: %{}
 
-  defp run_flow_origin(stream, %{} = run, thread_id) do
+  defp run_flow_origin(stream, %{} = run, thread_id, timeout) do
     tid = thread_id || run["threadId"]
-    visited = if is_binary(tid), do: MapSet.new([tid]), else: MapSet.new()
-    resolve_run_origin(stream, run, tid, visited, @max_origin_depth)
+
+    case within_thread_run_origin(stream, run, MapSet.new(), @max_origin_depth) do
+      {_origin, true} = found ->
+        found
+
+      {[], false} ->
+        # Only the lineage goes to the walk, not the stream it is read from.
+        with true <- is_binary(tid),
+             %{} = lineage <- followed_lineage(stream, tid) do
+          within_time(
+            fn -> follow_lineage(lineage, tid, MapSet.new([tid]), @max_origin_depth) end,
+            timeout
+          )
+        else
+          _ -> {[], false}
+        end
+    end
   end
 
-  defp run_flow_origin(_stream, _run, _thread_id), do: {[], false}
+  defp run_flow_origin(_stream, _run, _thread_id, _timeout), do: {[], false}
+
+  # `walk`'s origin, given `timeout` to answer; nobody's flow's past it or failing,
+  # even when its answer lands as it is shut down. `stop` shuts the walk's task down
+  # (tests hold it there).
+  @doc false
+  def within_time(walk, timeout, stop \\ &Task.shutdown(&1, :brutal_kill))
+
+  def within_time(walk, :infinity, _stop), do: walk.()
+
+  def within_time(walk, timeout, stop) do
+    task =
+      Task.async(fn ->
+        try do
+          walk.()
+        catch
+          _kind, _reason -> {[], false}
+        end
+      end)
+
+    case Task.yield(task, timeout) do
+      {:ok, found} ->
+        found
+
+      nil ->
+        stop.(task)
+        {[], false}
+
+      {:exit, _reason} ->
+        {[], false}
+    end
+  end
 
   defp resolve_run_origin(_stream, _run, _thread_id, _visited, depth) when depth <= 0,
     do: {[], false}
@@ -1142,8 +1194,6 @@ defmodule HalC2.Flows do
       {[], false} -> ancestor_flow_origin(stream, thread_id, visited, depth)
     end
   end
-
-  defp resolve_run_origin(_stream, _run, _thread_id, _visited, _depth), do: {[], false}
 
   defp within_thread_run_origin(_stream, _run, _seen, depth) when depth <= 0, do: {[], false}
 
@@ -1274,20 +1324,24 @@ defmodule HalC2.Flows do
     do: {[], false}
 
   defp ancestor_flow_origin(stream, thread_id, visited, depth) when is_binary(thread_id) do
-    case StreamState.get(stream, "thread")[thread_id] do
-      %{"lineage" => %{} = lineage} ->
-        if lineage["relationshipToParent"] in ["subagent", nil] do
-          follow_lineage(lineage, thread_id, visited, depth)
-        else
-          {[], false}
-        end
-
-      _ ->
-        {[], false}
+    case followed_lineage(stream, thread_id) do
+      %{} = lineage -> follow_lineage(lineage, thread_id, visited, depth)
+      nil -> {[], false}
     end
   end
 
   defp ancestor_flow_origin(_stream, _thread_id, _visited, _depth), do: {[], false}
+
+  # The lineage a thread's origin is followed up: a subagent's, or one that names none.
+  defp followed_lineage(stream, thread_id) do
+    case StreamState.get(stream, "thread")[thread_id] do
+      %{"lineage" => %{} = lineage} ->
+        if lineage["relationshipToParent"] in ["subagent", nil], do: lineage
+
+      _ ->
+        nil
+    end
+  end
 
   defp follow_lineage(lineage, child_id, visited, depth) do
     parent_id = lineage["parentThreadId"]
@@ -1420,27 +1474,34 @@ defmodule HalC2.Flows do
   defp with_page_flow_origin(%{"originFlowId" => id} = event) when is_binary(id), do: event
   defp with_page_flow_origin(%{"fromFlow" => true} = event), do: event
 
+  # An agent's change reads its thread (and its ancestors) for the flow it is for. A
+  # stalled thread must not hold the delivery until the activations it was armed for
+  # are gone, so past `:page_origin_timeout` (ms) the change is nobody's flow's.
   defp with_page_flow_origin(
-         %{"author" => %{"type" => "agent", "threadId" => thread_id, "runId" => run_id}} = event
+         %{"author" => %{"type" => "agent", "threadId" => thread_id} = author} = event
        )
-       when is_binary(thread_id) and is_binary(run_id) do
-    {origin, from_flow?} = run_id_flow_origin(thread_id, run_id)
-    put_flow_origin(event, origin, from_flow?)
-  end
-
-  defp with_page_flow_origin(%{"author" => %{"type" => "agent", "threadId" => thread_id}} = event)
        when is_binary(thread_id) do
-    {origin, from_flow?} = thread_flow_origin(thread_id)
+    {origin, from_flow?} =
+      within_time(
+        fn -> author_flow_origin(thread_id, author["runId"]) end,
+        Application.get_env(:hal_c2, :page_origin_timeout, 1_000)
+      )
+
     put_flow_origin(event, origin, from_flow?)
   end
 
   defp with_page_flow_origin(event), do: event
 
+  defp author_flow_origin(thread_id, run_id) when is_binary(run_id),
+    do: run_id_flow_origin(thread_id, run_id)
+
+  defp author_flow_origin(thread_id, _run_id), do: thread_flow_origin(thread_id)
+
   defp run_id_flow_origin(thread_id, run_id) do
     stream = safe_stream_state(thread_id)
 
     case StreamState.fetch(stream, "run", run_id) do
-      %{} = run -> run_flow_origin(stream, run, thread_id)
+      %{} = run -> run_flow_origin(stream, run, thread_id, :infinity)
       _ -> thread_flow_origin(thread_id)
     end
   end
@@ -1481,35 +1542,51 @@ defmodule HalC2.Flows do
   # flow calls or monitors on it.
   @flow_call_tags %{hal_c2_flow_call: true, DOWN: true}
 
+  # Lookups a tool call makes before it answers that its tool kept changing under it.
+  @tool_tries 3
+
   @doc """
   Runs the flow that offers the tool `name` with `arguments` and answers what its
   tool answer took, or nil when no flow that is on offers it.
   """
-  def call_tool(name, arguments) do
-    case find_tool(name) do
+  def call_tool(name, arguments, tries \\ @tool_tries),
+    do: call_tool_on(name, arguments, tries, nil)
+
+  # A call refused as `:rearmed` looks its name up again on the flow it matched
+  # (`flow`) alone: another flow offering the same name never takes its arguments.
+  defp call_tool_on(name, arguments, tries, flow) do
+    case find_tool(name, flow) do
       nil ->
         nil
 
-      {flow_id, node_id} ->
-        flow_id
-        |> Live.call(tool_trigger(node_id, name, arguments))
-        |> format_tool_answer()
+      {flow_id, _node_id, _config} = registration ->
+        case Live.call(flow_id, tool_trigger(registration, name, arguments)) do
+          {:error, :rearmed} when tries > 1 -> call_tool_on(name, arguments, tries - 1, flow_id)
+          answer -> format_tool_answer(answer)
+        end
     end
   end
 
   @doc false
-  def begin_call_tool(name, arguments) do
-    case find_tool(name) do
+  def begin_call_tool(name, arguments, tries \\ @tool_tries),
+    do: begin_call_tool_on(name, arguments, tries, nil)
+
+  defp begin_call_tool_on(name, arguments, tries, flow) do
+    case find_tool(name, flow) do
       nil ->
         nil
 
-      {flow_id, node_id} ->
+      {flow_id, _node_id, _config} = registration ->
         ref = make_ref()
+        trigger = tool_trigger(registration, name, arguments)
 
-        case Live.begin_call(flow_id, tool_trigger(node_id, name, arguments), ref, self()) do
+        case Live.begin_call(flow_id, trigger, ref, self()) do
           {:waiting, live_pid} ->
             mon = Process.monitor(live_pid)
             {:receive, @flow_call_tags, :infinity, %{ref: ref, mon: mon}}
+
+          {:error, :rearmed} when tries > 1 ->
+            begin_call_tool_on(name, arguments, tries - 1, flow_id)
 
           {:error, _} = err ->
             {:done, format_tool_answer(err)}
@@ -1536,18 +1613,23 @@ defmodule HalC2.Flows do
   def step_call_tool(%{ref: _, mon: _} = state, {:message, _other}),
     do: {:receive, @flow_call_tags, :infinity, state}
 
-  defp find_tool(name) do
-    case Enum.find(offered(), fn {_, _, config} ->
-           HalC2.Flows.Nodes.McpTool.name(config) == name
-         end) do
-      {flow_id, node_id, _} -> {flow_id, node_id}
-      nil -> nil
-    end
+  # The registration that offers the tool `name`, `{flowId, nodeId, config}`, or nil;
+  # with `flow`, only when that flow's is the one offered.
+  defp find_tool(name, flow) do
+    Enum.find(offered(), fn {flow_id, _, config} ->
+      HalC2.Flows.Nodes.McpTool.name(config) == name and flow in [nil, flow_id]
+    end)
   end
 
-  defp tool_trigger(node_id, name, arguments) do
+  # A call carries the registration it matched (`:mcp`): one its flow's Live has since
+  # armed again without, as a tool renamed while the Live rebuilt, is refused as
+  # `:rearmed`, and the call looks its name up again on that flow, so it reaches the
+  # tool that flow now offers by that name or none. One its Live queued behind another
+  # run is held to that registration until it starts (`HalC2.Flows.Run.execute/5`).
+  defp tool_trigger({_flow_id, node_id, _config} = registration, name, arguments) do
     %{
       node_id: node_id,
+      mcp: registration,
       payload: if(is_map(arguments), do: arguments, else: %{}),
       key: "mcp:" <> HalC2.Environment.uuid4(),
       summary: "An agent called #{name}",

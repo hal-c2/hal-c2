@@ -4170,6 +4170,7 @@ timeline/plans-and-subagents.feature: A working group's span keeps counting unti
 timeline/plans-and-subagents.feature: A working subagent shows its latest progress
 timeline/plans-and-subagents.feature: An interrupt shows what was asked for and when
 timeline/plans-and-subagents.feature: An open task list closes when the user changes thread
+timeline/plans-and-subagents.feature: Answering one of several subagents' approvals leaves the others waiting
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the agent creates a thread, Created thread]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is compacted, Context compacted]
 timeline/plans-and-subagents.feature: Changes to the thread's context are marked in the timeline [the context is handed to another agent, Context handoff]
