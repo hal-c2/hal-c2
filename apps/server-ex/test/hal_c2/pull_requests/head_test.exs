@@ -40,6 +40,20 @@ defmodule HalC2.PullRequests.HeadTest do
     assert %{remote: "origin", cross?: false} = Head.context(dir, "feature/tax")
   end
 
+  # Upstream #30563: git writes remote "." for a branch made with `--track develop`.
+  test "a branch tracking a local branch is looked up by its own name", %{tmp_dir: dir} do
+    git = checkout(dir)
+    git.(~w(branch develop))
+    git.(~w(update-ref refs/remotes/origin/develop develop))
+    git.(~w(checkout -q -b feature/cart --track develop))
+    assert Head.context(dir, "feature/cart") == :unpublished
+
+    git.(~w(update-ref refs/remotes/origin/feature/cart HEAD))
+
+    assert %{head: "feature/cart", remote: "origin", cross?: false} =
+             Head.context(dir, "feature/cart")
+  end
+
   test "a branch tracking another name is looked up by that name", %{tmp_dir: dir} do
     git = checkout(dir)
     git.(~w(checkout -q -b local-tax))
