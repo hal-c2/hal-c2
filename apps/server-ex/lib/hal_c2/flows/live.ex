@@ -341,6 +341,11 @@ defmodule HalC2.Flows.Live do
   or at none, stamped `boundAt` now, in the commit that does it
   (`HalC2.Flows.transact/2`), so commits stamp in their order: arming it anew hears
   from no earlier, however late its Live gets to it. Any other change keeps the stamp.
+
+  Each node `changes` adds, or gives another type, settings or visibility, gets a new
+  `revision` too, which nothing else changes: a turn or page event read under an
+  activation armed at another revision is refused at its append (`queue/3`), so one
+  read before an edit and its undo is not taken as the node's again.
   """
   def bind(state, {changes, reply}) do
     at = GitHubPoll.now()
@@ -351,16 +356,30 @@ defmodule HalC2.Flows.Live do
         with {"flowNode", id, patch} when is_map(patch) <- change,
              was = nodes[id],
              next when next != nil <- Patch.apply(was, patch),
-             bound = if(watches(was) == watches(next), do: was["boundAt"], else: at),
-             false <- next["boundAt"] == bound do
-          next = if bound, do: Map.put(next, "boundAt", bound), else: Map.delete(next, "boundAt")
-          {"flowNode", id, Patch.diff(was, next)}
+             stamped = stamp(was, next, at),
+             false <- stamped == next do
+          {"flowNode", id, Patch.diff(was, stamped)}
         else
           _ -> change
         end
       end
 
     {changes, reply}
+  end
+
+  defp stamp(was, next, at) do
+    bound = if(watches(was) == watches(next), do: was["boundAt"], else: at)
+
+    revision =
+      if was != nil and
+           Map.take(was, ~w(type config hidden)) == Map.take(next, ~w(type config hidden)),
+         do: was["revision"],
+         else: HalC2.Environment.uuid4()
+
+    Enum.reduce([{"boundAt", bound}, {"revision", revision}], next, fn
+      {key, nil}, node -> Map.delete(node, key)
+      {key, value}, node -> Map.put(node, key, value)
+    end)
   end
 
   # The repository a node is armed on, or nil (`arm/1`).
@@ -698,6 +717,9 @@ defmodule HalC2.Flows.Live do
 
   # --- runs --------------------------------------------------------------------------
 
+  defp as_armed(node, [{_, _, _}]), do: {node["type"], node["config"] || %{}, node["revision"]}
+  defp as_armed(node, _armed), do: {node["type"], node["config"] || %{}}
+
   # A new run for `trigger`, or `:edited` for a GitHub, turn or page delivery whose
   # node is gone or now has another type or settings than this Live armed it with:
   # an edit commits before its flow's Live arms again (`Flows.transact/2`), so that is
@@ -718,6 +740,8 @@ defmodule HalC2.Flows.Live do
         Map.get(trigger, :by_hand, false)
       )
 
+    # What the node was armed as, with its `revision` (`bind/2`) for a turn or page
+    # activation: one edited and edited back since is not the node it was read under.
     armed =
       case trigger do
         %{arm: _} ->
@@ -725,6 +749,10 @@ defmodule HalC2.Flows.Live do
               node_id == trigger.node_id,
               do: {"trigger.github", config}
 
+        %{activation: {{:activation, kind}, {_, _, config, {revision, _}}}} ->
+          [{"trigger.#{kind}", config, revision}]
+
+        # One armed before activation ids carried the revision (`code_change/3`).
         %{activation: {{:activation, kind}, {_, _, config, _}}} ->
           [{"trigger.#{kind}", config}]
 
@@ -741,7 +769,7 @@ defmodule HalC2.Flows.Live do
                    match?(%{"enabled" => true, "held" => nil}, Flows.get(state.flow_id))) ->
             {[], :off}
 
-          armed != nil and armed != [node && {node["type"], node["config"] || %{}}] ->
+          armed != nil and armed != [node && as_armed(node, armed)] ->
             {[], :edited}
 
           true ->
@@ -987,7 +1015,8 @@ defmodule HalC2.Flows.Live do
     # Register new/changed triggers before removing stale ones, leaving unchanged
     # registrations untouched so synchronous setup above never opens a zero-trigger gap.
     current = Map.get_lazy(state, :registrations, &current_registrations/0)
-    desired = with_activations(desired, current, state.armed == flow["enabledId"])
+    revisions = Map.new(nodes, &{&1["id"], &1["revision"]})
+    desired = with_activations(desired, current, revisions, state.armed == flow["enabledId"])
 
     for {kind, entry} <- MapSet.difference(desired, current),
         do: Registry.register(HalC2.Flows.Triggers, kind, entry)
@@ -1102,9 +1131,10 @@ defmodule HalC2.Flows.Live do
   defp arm_node(_flow_id, _flow, _node, tasks, regs), do: {tasks, regs}
 
   # Each `:turn` and `:page` registration with its activation (`activations/1`): the
-  # one it had while its `{kind, flow, node, config}` is unchanged under the same
-  # turning on, a new id otherwise.
-  defp with_activations(desired, current, same_turning_on?) do
+  # one it had while its `{kind, flow, node, config}` and the node's `revision`
+  # (`bind/2`) are unchanged under the same turning on, a new id otherwise. The id is
+  # `{revision, n}`, so its append can tell the node was edited since (`queue/3`).
+  defp with_activations(desired, current, revisions, same_turning_on?) do
     held =
       for {{:activation, kind}, {flow_id, node_id, config, id}} <- current,
           same_turning_on?,
@@ -1114,10 +1144,13 @@ defmodule HalC2.Flows.Live do
     for {kind, {flow_id, node_id, config}} <- desired,
         kind in [:turn, :page],
         into: desired do
+      revision = revisions[node_id]
+
       id =
-        Map.get_lazy(held, {kind, flow_id, node_id, config}, fn ->
-          System.unique_integer([:positive, :monotonic])
-        end)
+        case held[{kind, flow_id, node_id, config}] do
+          {^revision, _} = id -> id
+          _ -> {revision, System.unique_integer([:positive, :monotonic])}
+        end
 
       {{:activation, kind}, {flow_id, node_id, config, id}}
     end

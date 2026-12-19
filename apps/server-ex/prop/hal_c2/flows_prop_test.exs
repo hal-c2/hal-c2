@@ -2512,16 +2512,20 @@ defmodule HalC2.FlowsPropTest do
                     {:turn, oneof(~w(proj-a proj-b)),
                      oneof(~w(completed failed interrupted cancelled)), oneof(~w(r1 r2 r3 r4)),
                      oneof([:user, :flow_a, :flow_b, :flow_c, :legacy_flow])}},
-                   # A turn that committed before a flow went off and on again: the
-                   # flow armed since is a new activation, which it never starts.
+                   # A turn that committed before a flow went off and on again, or before
+                   # its trigger was edited and edited back: the flow armed since is a
+                   # new activation, which it never starts.
                    {2,
                     {:stale_turn, oneof([:flow_a, :flow_b, :flow_c]), oneof(~w(proj-a proj-b)),
-                     oneof(~w(completed failed)), oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
+                     oneof(~w(completed failed)), oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
+                     oneof([:re_enabled, :edited_back])}},
                    # A turn that reaches flow_a's Live after new settings for its trigger
-                   # committed but before the Live armed again: it starts nothing.
+                   # committed, or new ones and then the old ones again, but before the
+                   # Live armed again: it starts nothing.
                    {2,
                     {:edited_turn, oneof(~w(proj-a proj-b)), oneof(~w(completed failed)),
-                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b])}},
+                     oneof(~w(r1 r2 r3 r4)), oneof([:user, :flow_b]),
+                     oneof([:edited, :edited_back])}},
                    {1, :restart}
                  ])
                )
@@ -2572,36 +2576,59 @@ defmodule HalC2.FlowsPropTest do
           :ok = Flows.turn_event(event)
           turn_step_check(flows, model, broke, event, nil)
 
-        {:stale_turn, tag, project, status, run_id, origin}, {model, broke} ->
+        {:stale_turn, tag, project, status, run_id, origin, how}, {model, broke} ->
           event = turn_step_event(project, status, run_id, origin, flow_ids)
           # The activations armed when the turn committed, read before the flow goes
           # off and on again, as `HalC2.Orchestration.TurnWriter` reads them.
           armed = HalC2.Flows.Live.activations(:turn)
-          {:ok, _} = Flows.set_enabled(flow_ids[tag], false)
-          {:ok, _} = Flows.set_enabled(flow_ids[tag], true)
+
+          case how do
+            :re_enabled ->
+              {:ok, _} = Flows.set_enabled(flow_ids[tag], false)
+              {:ok, _} = Flows.set_enabled(flow_ids[tag], true)
+
+            :edited_back ->
+              {node_id, config} = turn_node(flow_ids[tag])
+              ignore = config["ignoreFlowThreads"]
+
+              for value <- [ignore != true, ignore],
+                  do:
+                    {:ok, _} = set_turn_config(flow_ids[tag], node_id, "ignoreFlowThreads", value)
+          end
+
           :ok = Flows.turn_event(event, armed: armed)
           turn_step_check(flows, model, broke, event, tag)
 
-        {:edited_turn, project, status, run_id, origin}, {model, broke} ->
+        {:edited_turn, project, status, run_id, origin, how}, {model, broke} ->
           event = turn_step_event(project, status, run_id, origin, flow_ids)
-          edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event))
+          edit_during_turn(flow_ids[:flow_a], event, turn_model_hears?(hd(flows), event), how)
           turn_step_check(flows, model, broke, event, :flow_a)
       end)
 
     turn_trigger_verdict(steps, flows, model, broke)
   end
 
-  # Delivers `event` to the flow's Live under the activation armed now, but lets the
-  # Live take it only once its trigger's settings changed (its statuses reordered,
-  # which hears the same turns) and before it arms again (`Flows.transact/2`).
-  defp edit_during_turn(flow_id, event, heard?) do
-    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
-    armed = Live.activations(:turn)
-
-    [{node_id, config}] =
+  defp turn_node(flow_id) do
+    [node] =
       for {id, %{"type" => "trigger.turn"} = node} <-
             Flows.graph(Streams.state(Flows.stream_id(flow_id))).nodes,
           do: {id, node["config"]}
+
+    node
+  end
+
+  defp set_turn_config(flow_id, node_id, key, value),
+    do:
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => node_id, "config" => %{key => value}})
+
+  # Delivers `event` to the flow's Live under the activation armed now, but lets the
+  # Live take it only once its trigger's settings changed (its statuses reordered,
+  # which hears the same turns), or changed and changed back (`:edited_back`), and
+  # before it arms again (`Flows.transact/2`).
+  defp edit_during_turn(flow_id, event, heard?, how) do
+    [{live, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    armed = Live.activations(:turn)
+    {node_id, config} = turn_node(flow_id)
 
     :ok = :sys.suspend(live)
     :erlang.trace(live, true, [:receive])
@@ -2610,20 +2637,24 @@ defmodule HalC2.FlowsPropTest do
     if heard?,
       do: assert_receive({:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, _}}}, 10_000)
 
-    edit =
-      Task.async(fn ->
-        Flows.update_node(%{
-          "flowId" => flow_id,
-          "nodeId" => node_id,
-          "config" => %{"statuses" => Enum.reverse(config["statuses"])}
-        })
-      end)
+    values =
+      case how do
+        :edited -> [Enum.reverse(config["statuses"])]
+        :edited_back -> [Enum.reverse(config["statuses"]), config["statuses"]]
+      end
 
-    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
+    # Each edit commits, then waits on the suspended Live to arm again.
+    edits =
+      for value <- values do
+        edit = Task.async(fn -> set_turn_config(flow_id, node_id, "statuses", value) end)
+        assert_receive {:trace, ^live, :receive, {:"$gen_call", _, :rearm}}, 10_000
+        edit
+      end
+
     :erlang.trace(live, false, [:receive])
     :ok = :sys.resume(live)
     :ok = Task.await(dispatch)
-    {:ok, _} = Task.await(edit)
+    for edit <- edits, do: {:ok, _} = Task.await(edit)
     flush_traces(live)
   end
 

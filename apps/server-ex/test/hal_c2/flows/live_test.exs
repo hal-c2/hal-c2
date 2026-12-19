@@ -581,7 +581,9 @@ defmodule HalC2.Flows.LiveTest do
   # (`Flows.transact/2`), so an event read under a node's activation can reach the
   # Live after its node was removed or reconfigured but before the Live dropped the
   # activation. That event starts nothing; one for an unchanged node still does.
-  for edit <- [:removed, :reconfigured] do
+  # Neither does one whose node was edited and edited back (PR #2919 review): its
+  # settings match the activation again, its revision does not.
+  for edit <- [:removed, :reconfigured, :reverted] do
     test "a turn event for a trigger #{edit} before its Live arms again starts nothing" do
       {:ok, %{"id" => flow_id}} = Flows.create("Edited before rearm")
       edited = node(flow_id, "trigger.turn", 0)
@@ -612,21 +614,36 @@ defmodule HalC2.Flows.LiveTest do
       {_kept_key, kept_fire} = fire.(kept, :page, kept_activation)
       assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, _}}, @wait
 
-      # The edit commits, then waits on the suspended Live to arm again.
-      change =
-        Task.async(fn ->
-          case unquote(edit) do
-            :removed ->
-              Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [edited]})
+      {_, _, armed_config, _} = edited_activation
 
-            :reconfigured ->
-              Flows.update_node(%{
-                "flowId" => flow_id,
-                "nodeId" => edited,
-                "config" => %{"projectId" => "proj-elsewhere"}
-              })
-          end
+      configure = fn project_id ->
+        Task.async(fn ->
+          Flows.update_node(%{
+            "flowId" => flow_id,
+            "nodeId" => edited,
+            "config" => %{"projectId" => project_id}
+          })
         end)
+      end
+
+      # Each edit commits, then waits on the suspended Live to arm again.
+      changes =
+        case unquote(edit) do
+          :removed ->
+            [
+              Task.async(fn ->
+                Flows.remove_nodes(%{"flowId" => flow_id, "nodeIds" => [edited]})
+              end)
+            ]
+
+          :reconfigured ->
+            [configure.("proj-elsewhere")]
+
+          :reverted ->
+            first = configure.("proj-elsewhere")
+            assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :rearm}}, @wait
+            [first, configure.(armed_config["projectId"])]
+        end
 
       assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, :rearm}}, @wait
       :erlang.trace(pid, false, [:receive])
@@ -635,9 +652,42 @@ defmodule HalC2.Flows.LiveTest do
       assert {:error, :rearmed} = Task.await(edited_fire)
       assert {:ok, run_id} = Task.await(kept_fire)
       assert is_binary(run_id)
-      {:ok, _} = Task.await(change)
+      for change <- changes, do: {:ok, _} = Task.await(change)
       assert Live.receipt(flow_id, edited_key) == nil
     end
+  end
+
+  test "a node's revision moves with its type, settings and visibility, not its label or place" do
+    {:ok, %{"id" => flow_id}} = Flows.create("Node revisions")
+    id = node(flow_id, "trigger.turn", 0)
+
+    revision = fn ->
+      StreamState.get(Streams.state(Flows.stream_id(flow_id)), "flowNode")[id]["revision"]
+    end
+
+    added = revision.()
+    assert is_binary(added)
+
+    {:ok, _} = Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "label" => "Renamed"})
+
+    {:ok, _} =
+      Flows.move_nodes(%{
+        "flowId" => flow_id,
+        "moves" => [%{"nodeId" => id, "position" => %{"x" => 40, "y" => 40}}]
+      })
+
+    assert revision.() == added
+
+    {:ok, _} =
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "config" => %{"projectId" => "p"}})
+
+    edited = revision.()
+    assert edited not in [nil, added]
+
+    {:ok, _} =
+      Flows.update_node(%{"flowId" => flow_id, "nodeId" => id, "config" => %{"projectId" => nil}})
+
+    assert revision.() not in [nil, added, edited]
   end
 
   defp activations(kind, flow_id),
