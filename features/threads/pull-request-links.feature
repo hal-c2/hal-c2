@@ -57,12 +57,13 @@ Feature: Linking pull requests to threads
 
   # Upstream #30563: a branch made with "--track develop" read develop as its published head, so the
   # thread was linked to develop's release pull request and settled when it merged.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A branch that tracks another local branch is not given that branch's pull request
     Given "feature/cart" was created to track the local branch "develop"
     And "develop" has an open pull request into "main"
     When the environment looks for pull requests
     Then "Cart totals" is not linked to the pull request of "develop"
+    But once a pull request is opened for "feature/cart", "Cart totals" is linked to that one
 
 
   # Upstream #22634: a GitCafe pull request linked as "/pull/<n>" was stored apart from "/pulls/<n>".
