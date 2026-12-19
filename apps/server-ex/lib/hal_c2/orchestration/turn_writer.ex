@@ -1325,8 +1325,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   # or a runtime that went while starting it): the timeline says the turn failed to
   # start, or for a run that left the queue, that the queued message's provider could
   # not start.
+  # A run that has had a provider turn began, though its runtime no longer names one (a
+  # Codex run waiting for its next: a goal's, or a retry after Codex was overloaded).
   defp queued_start_failure(stream, ids, "failed", failure) when is_binary(failure) do
-    began = StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil
+    attempt = Map.get(ids, :attempt)
+
+    began =
+      StreamState.get(stream, "provider-turn")[Map.get(ids, :provider_turn)] != nil or
+        (attempt != nil and
+           Enum.any?(StreamState.list(stream, "provider-turn"), &(&1["runAttemptId"] == attempt)))
+
     starting = (StreamState.get(stream, "run")[ids.run] || %{})["status"] == "starting"
     message = Map.get(ids, :message)
     item = message && StreamState.get(stream, "turn-item")["turn-item:user:#{message}"]

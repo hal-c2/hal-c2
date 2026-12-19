@@ -403,8 +403,12 @@ for line in sys.stdin:
             with open(os.environ["FAKE_CODEX_INPUT_LOG"], "a") as f:
                 f.write(json.dumps(params["input"]) + "\n")
         turns += 1
-        # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id.
+        # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id, and
+        # FAKE_CODEX_PROCESS_TURN_IDS names turns by this process, as a real Codex's never
+        # repeat when its app-server starts again.
         turn_id = f"{INSTANCE or 'native'}-turn-{1 if os.environ.get('FAKE_CODEX_REPEAT_TURN_ID') else turns}"
+        if os.environ.get("FAKE_CODEX_PROCESS_TURN_IDS"):
+            turn_id = f"{turn_id}-{PROCESS_TOKEN}"
         # The MC retries a turn Codex ended as overloaded with no input of its own.
         prompt = next((part["text"] for part in params["input"] if part.get("type") == "text"), "")
         # The script plays from the user's message, not from the context the MC hands

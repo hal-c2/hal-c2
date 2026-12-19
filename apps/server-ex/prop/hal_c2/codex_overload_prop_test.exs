@@ -3,20 +3,26 @@ defmodule HalC2.CodexOverloadPropTest do
   A state machine over one Codex run whose turns Codex ends as overloaded
   (`serverOverloaded`, upstream #25611), in `HalC2.Codex.ThreadRuntime`. A turn is
   running; Codex may end it overloaded (its error on the turn, or in an `error` before
-  it), say something, or finish it, and the user may press Stop. While the run waits to
-  retry, the user may steer or press Stop, and the wait may run out. Once the run has
-  ended, a wait armed before may still run out, and the user may send another message,
-  which starts a new run.
+  it), say something, retry a request itself (its `willRetry` notice), or finish it, and
+  the user may press Stop. While the run waits to retry, the user may steer or press
+  Stop, and the wait may run out, the store refusing the retry's start or not. Once the
+  run has ended, a wait armed before may still run out, and the user may send another
+  message, which starts a new run.
 
   The promise: an overloaded turn is retried in the same conversation, at most five
-  times over the run (a new run starts again from none), each retry a `turn/start` whose input is only what the user
-  steered with during the wait (none if they did not), and the run's next provider
-  turn. The run stays running through each wait, and a sixth overloaded end fails it.
-  Stop during a wait ends the run at once, and no retry starts after, not even when the
-  wait runs out. The retry entry shows the attempt and its 2 to 30 second wait while
-  the run waits; it reads "Provider recovered" once Codex goes on (a later overload
-  starts a new entry), and "Provider error" or "Provider retry stopped" when the run
-  fails or is stopped with it open.
+  times over the run (a new run starts again from none), each retry a `turn/start` whose
+  input is only what the user steered with during the wait (none if they did not), and
+  the run's next provider turn. The run stays running through each wait, and a sixth
+  overloaded end fails it. Stop during a wait ends the run at once, and no retry starts
+  after, not even when the wait runs out. The retry entry shows the attempt and its 2 to
+  30 second wait while the run waits; it reads "Provider recovered" once Codex goes on
+  (a later retry starts a new entry, or, in the same provider turn, reopens that
+  turn's), and "Provider error" or "Provider retry stopped" when the run fails or is
+  stopped with it open. Codex's own retry notice goes on with the open entry (its
+  attempt Codex's, its wait unknown), so a turn never shows two (hal-c2#2905). A retry
+  the store refuses to record starts one `turn/start`, never a second one dry
+  (`HalC2.Orchestration.Unrecorded`): its runtime stops, and the run fails once the
+  store takes it again.
 
   The run is on the fake app-server in `test/support/fake_codex.py`: its turns wait
   (the user's message and every steer say "wait"), so the test plays Codex's side, and
@@ -39,6 +45,13 @@ defmodule HalC2.CodexOverloadPropTest do
   @again "wait for me again"
   @selection %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
+  # The store refuses every change, as a full disk does, while the test says so.
+  def refuse(:append_change, _stream_id) do
+    if self() == Process.whereis(HalC2.Store), do: raise("the disk is full"), else: :ok
+  end
+
+  def refuse(_stage, _stream_id), do: :ok
+
   property "a Codex turn ended as overloaded is retried in its conversation, five times at most",
     numtests: HalC2.Prop.numtests(25),
     max_size: 32 do
@@ -50,10 +63,16 @@ defmodule HalC2.CodexOverloadPropTest do
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
 
-            for key <- [:codex_command, :codex_overload_retry_ms],
+            for key <- [
+                  :codex_command,
+                  :codex_overload_retry_ms,
+                  :store_hook,
+                  :unrecorded_retry_ms
+                ],
                 do: Application.delete_env(:hal_c2, key)
 
             System.delete_env("FAKE_CODEX_TRACE")
+            System.delete_env("FAKE_CODEX_PROCESS_TURN_IDS")
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -75,8 +94,11 @@ defmodule HalC2.CodexOverloadPropTest do
     Process.put(:trace, trace)
     Process.delete(:hold)
     System.put_env("FAKE_CODEX_TRACE", trace)
+    # The runtime a refused retry stops starts a new app-server for the next run.
+    System.put_env("FAKE_CODEX_PROCESS_TURN_IDS", "1")
     Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
     Application.put_env(:hal_c2, :codex_overload_retry_ms, 3_600_000)
+    Application.put_env(:hal_c2, :unrecorded_retry_ms, 20)
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -130,11 +152,13 @@ defmodule HalC2.CodexOverloadPropTest do
 
   # --- model ---------------------------------------------------------------------
 
-  # phase: :turn (a turn is running on Codex), :held (waiting to retry) or :ended.
-  # runs: the thread's runs' statuses, oldest first. attempts: the retries the latest
-  # run has had. starts: the `turn/start`s sent, the last with
-  # `input` (its texts). steers: what the user steered with during this wait.
-  # entries: the retry entries, as `{status, title, attempt}`, oldest first.
+  # phase: :turn (a turn is running on Codex), :held (waiting to retry), :ended, or
+  # :gone (ended, its runtime stopped). runs: the thread's runs' statuses, oldest first.
+  # attempts: the retries the latest run has had. starts: the `turn/start`s sent, the
+  # last with `input` (its texts). steers: what the user steered with during this wait.
+  # entries: the retry entries, as `{status, title, attempt, wait, turn}`, oldest first,
+  # the wait nil for Codex's own, and turn the provider turn the entry opened in (its
+  # item is that turn's, so a later retry in the turn reopens it).
   def initial_state,
     do: %{
       phase: :turn,
@@ -153,6 +177,7 @@ defmodule HalC2.CodexOverloadPropTest do
       {if(state.attempts == 0, do: 8, else: 20),
        {:call, __MODULE__, :overload, [oneof([:on_the_turn, :error_first])]}},
       {2, {:call, __MODULE__, :say, []}},
+      {2, {:call, __MODULE__, :codex_retries, [oneof([nil, range(1, 5)])]}},
       {1, {:call, __MODULE__, :finish, []}},
       {1, {:call, __MODULE__, :stop, []}}
     ])
@@ -161,6 +186,7 @@ defmodule HalC2.CodexOverloadPropTest do
   def command(%{phase: :held}) do
     frequency([
       {12, {:call, __MODULE__, :release, []}},
+      {1, {:call, __MODULE__, :release_unrecorded, []}},
       {2, {:call, __MODULE__, :steer, [oneof(["wait: check the docs", "wait: run the tests"])]}},
       {1, {:call, __MODULE__, :stop, []}}
     ])
@@ -173,28 +199,26 @@ defmodule HalC2.CodexOverloadPropTest do
     ])
   end
 
-  def precondition(state, {:call, _, name, _}) when name in [:overload, :say, :finish],
-    do: state.phase == :turn
+  def command(%{phase: :gone}), do: {:call, __MODULE__, :new_run, []}
 
-  def precondition(state, {:call, _, name, _}) when name in [:release, :steer],
-    do: state.phase == :held
+  def precondition(state, {:call, _, name, _})
+      when name in [:overload, :say, :finish, :codex_retries],
+      do: state.phase == :turn
+
+  def precondition(state, {:call, _, name, _})
+      when name in [:release, :release_unrecorded, :steer],
+      do: state.phase == :held
 
   def precondition(state, {:call, _, :stop, []}), do: state.phase in [:turn, :held]
 
-  def precondition(state, {:call, _, name, []}) when name in [:stale_retry, :new_run],
-    do: state.phase == :ended
+  def precondition(state, {:call, _, :stale_retry, []}), do: state.phase == :ended
+
+  def precondition(state, {:call, _, :new_run, []}), do: state.phase in [:ended, :gone]
 
   def next_state(%{attempts: attempts} = state, _result, {:call, _, :overload, [_how]})
       when attempts < 5 do
     attempt = attempts + 1
-    retry = {"running", "Provider retry", attempt}
-
-    entries =
-      case Enum.split(state.entries, -1) do
-        {earlier, [{"running", _, _}]} -> earlier ++ [retry]
-        _ -> state.entries ++ [retry]
-      end
-
+    entries = open_entry(state, attempt, wait(attempt))
     %{state | phase: :held, attempts: attempt, entries: entries}
   end
 
@@ -204,6 +228,28 @@ defmodule HalC2.CodexOverloadPropTest do
   # Codex going on with the turn closes the retry entry it recovered from.
   def next_state(state, _result, {:call, _, :say, []}),
     do: %{state | entries: close_entry(state.entries, "completed", "Provider recovered")}
+
+  # Codex's own retry goes on with the open entry, or opens one: its attempt is Codex's
+  # "N/5", or counts on from the entry's.
+  def next_state(state, _result, {:call, _, :codex_retries, [count]}) do
+    attempt =
+      case {count, goes_on(state)} do
+        {nil, {_, _, previous, _, _}} -> previous + 1
+        {nil, nil} -> 1
+        {count, _} -> count
+      end
+
+    %{state | entries: open_entry(state, attempt, nil)}
+  end
+
+  # The run fails with the store's refusal once the store takes it again; the retry
+  # Codex started went with the runtime, which stopped, and was never recorded. The run's
+  # end TurnWatch records fails the open entry, its title as it was.
+  def next_state(state, _result, {:call, _, :release_unrecorded, []}) do
+    state = ended(state, "failed", "Provider retry")
+
+    %{state | phase: :gone, starts: state.starts + 1, input: state.steers, steers: []}
+  end
 
   def next_state(state, _result, {:call, _, :finish, []}),
     do: ended(state, "completed", "Provider recovered")
@@ -249,10 +295,33 @@ defmodule HalC2.CodexOverloadPropTest do
     }
   end
 
+  # The entry a retry goes on with: the open one, or the one this provider turn opened
+  # and Codex recovered from since.
+  defp goes_on(state) do
+    case List.last(state.entries) do
+      {"running", _, _, _, _} = entry -> entry
+      {_, _, _, _, turn} = entry when turn == state.provider_turns -> entry
+      _ -> nil
+    end
+  end
+
+  defp open_entry(state, attempt, wait) do
+    case goes_on(state) do
+      {_, _, _, _, turn} ->
+        List.replace_at(state.entries, -1, {"running", "Provider retry", attempt, wait, turn})
+
+      nil ->
+        state.entries ++ [{"running", "Provider retry", attempt, wait, state.provider_turns}]
+    end
+  end
+
   defp close_entry(entries, status, title) do
     case Enum.split(entries, -1) do
-      {earlier, [{"running", _, attempt}]} -> earlier ++ [{status, title, attempt}]
-      _ -> entries
+      {earlier, [{"running", _, attempt, wait, turn}]} ->
+        earlier ++ [{status, title, attempt, wait, turn}]
+
+      _ ->
+        entries
     end
   end
 
@@ -268,8 +337,8 @@ defmodule HalC2.CodexOverloadPropTest do
       starts: expected.starts,
       input: expected.input,
       provider_turns: expected.provider_turns,
-      entries: Enum.sort(expected.entries),
-      waits: for({"running", _, attempt} <- expected.entries, do: wait(attempt))
+      entries: expected.entries |> Enum.map(fn {s, t, a, _, _} -> {s, t, a} end) |> Enum.sort(),
+      waits: for({"running", _, _, wait, _} <- expected.entries, do: wait)
     }
   end
 
@@ -333,6 +402,41 @@ defmodule HalC2.CodexOverloadPropTest do
     :ok = GenServer.call(pid, :interrupt)
     await_until(fn -> run_status() != "running" end, "the run never stopped")
     settle_runtime()
+    observed()
+  end
+
+  # Codex retries a request in the running turn itself, and says so: "N/5" when
+  # `count` is one, else no count.
+  def codex_retries(count) do
+    message = if count, do: "Reconnecting... #{count}/5", else: "Reconnecting..."
+
+    notify("error", %{
+      "turnId" => native_turn(),
+      "error" => %{"message" => message},
+      "willRetry" => true
+    })
+
+    settle_runtime()
+    observed()
+  end
+
+  # The wait runs out, and the store refuses the retry's start: the runtime stops, and
+  # TurnWatch fails the run once the store takes it again.
+  def release_unrecorded do
+    {pid, %{overload: %{hold: hold}, turn: %{ids: %{run: run}}}} = runtime()
+    ref = Process.monitor(pid)
+    Application.put_env(:hal_c2, :store_hook, {__MODULE__, :refuse, []})
+    send(pid, {:overload_retry, hold})
+    {:unrecorded, _} = HalC2.Orchestration.TurnWatch.attempted(run)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, _} -> :ok
+    after
+      @wait_ms -> :ok
+    end
+
+    Application.delete_env(:hal_c2, :store_hook)
+    await_until(fn -> run_status() != "running" end, "the run never failed")
     observed()
   end
 
@@ -420,10 +524,18 @@ defmodule HalC2.CodexOverloadPropTest do
     end
   end
 
+  # One that stopped (`release_unrecorded/0`) may linger in the registry a moment.
   defp runtime do
     case Registry.lookup(HalC2.Codex.Registry, @tid) do
-      [{pid, _}] -> {pid, :sys.get_state(pid)}
-      [] -> nil
+      [{pid, _}] ->
+        try do
+          {pid, :sys.get_state(pid)}
+        catch
+          :exit, _ -> nil
+        end
+
+      [] ->
+        nil
     end
   end
 

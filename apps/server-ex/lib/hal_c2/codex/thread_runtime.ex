@@ -3102,8 +3102,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex retries a failed request itself and reports each attempt: one work-log item
   # per turn (`terminal-failure:<provider turn>`), updated by every attempt and closed
   # with the turn. The attempt comes from Codex's own "2/5" when the message has one.
+  # A turn the MC retried after Codex was overloaded goes on with the run's open retry
+  # entry (`hold_for_overload/2`), so one turn never shows two.
   defp retry_item(state, error) do
-    native = "terminal-failure:#{state.turn.ids.provider_turn}"
+    native =
+      case state.overload do
+        %{native: native} when is_map_key(state.items, native) -> native
+        _ -> "terminal-failure:#{state.turn.ids.provider_turn}"
+      end
+
     message = error["message"] || "Codex is retrying a failed request"
     code = error_code(error["codexErrorInfo"])
 
@@ -3628,16 +3635,28 @@ defmodule HalC2.Codex.ThreadRuntime do
     end)
 
     turn = %{turn | ids: Map.delete(ids, :provider_turn), native_turn_id: nil}
-    state = provider_turn_completed(%{state | turn: turn, items: %{}, requests: %{}}, ids.run)
+
+    state =
+      unrecorded_provider_turn(
+        %{state | turn: turn, items: %{}, requests: %{}},
+        ids.run,
+        "completed"
+      )
+
     wait_for_goal_turn(state)
   end
 
-  # A provider turn completed for a run the store failed (`HalC2.Orchestration.Unrecorded`)
-  # reads as completed, however the run ends after.
-  defp provider_turn_completed(%{unrecorded: %{run: run, provider_turn: :pending}} = state, run),
-    do: put_in(state.unrecorded.provider_turn, "completed")
+  # A provider turn that ended (a goal's turn completed, an overloaded one failed) for a
+  # run the store failed (`HalC2.Orchestration.Unrecorded`) reads as it ended, however
+  # the run ends after.
+  defp unrecorded_provider_turn(
+         %{unrecorded: %{run: run, provider_turn: :pending}} = state,
+         run,
+         status
+       ),
+       do: put_in(state.unrecorded.provider_turn, status)
 
-  defp provider_turn_completed(state, _run), do: state
+  defp unrecorded_provider_turn(state, _run, _status), do: state
 
   defp wait_for_goal_turn(state) do
     hold = System.unique_integer([:positive])
@@ -3868,6 +3887,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           steers: []
         }
     }
+    |> unrecorded_provider_turn(ids.run, "failed")
   end
 
   # The retry: a turn in the same conversation, its input only what the user steered
@@ -3877,7 +3897,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case start_native_turn(state, state.turn, input) do
       {:ok, native, state} ->
-        case next_provider_turn(state, native) do
+        case adopt_retry(state, native) do
           {:ok, state} ->
             %{state | overload: %{overload | hold: nil, steers: []}}
 
@@ -3891,6 +3911,24 @@ defmodule HalC2.Codex.ThreadRuntime do
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
         end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
     end
+  end
+
+  # Codex has started the retry when the store refuses to record it: replayed dry
+  # (`Unrecorded`), the retry would start another. The runtime stops instead, as
+  # `begin_held/2` does, Codex's turn with its app-server, and TurnWatch fails the run.
+  defp adopt_retry(state, native) do
+    next_provider_turn(state, native)
+  rescue
+    error in HalC2.Streams.Unrecorded ->
+      Logger.error("the store refused run #{state.turn.ids.run}'s retry: #{error.message}")
+
+      TurnWatch.unrecorded(state.thread_id, state.turn.ids.run, %{
+        at: Entities.now(),
+        failure: UserFacingErrors.turn_failure(:database),
+        provider_turn: nil
+      })
+
+      exit({:unrecorded_start, error.message})
   end
 
   # Pauses an active goal, so Codex starts no more turns for it; one it starts
