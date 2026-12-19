@@ -37,6 +37,33 @@ defmodule HalC2.Import.V2Test do
   end
 
   @tag :tmp_dir
+  test "an event whose payload is not an object is skipped and the import goes on",
+       %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
+    renamed = Map.put(thread, "title", "Renamed")
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread},
+      {"thread", "thread-1", "thread.visited", "not an object"},
+      {"thread", "thread-1", "turn-item.updated", 3},
+      {"thread", "thread-1", "thread.visited", ["a", "list"]},
+      {"thread", "thread-1", "thread.visited", nil},
+      {"thread", "thread-1", "thread.visited", renamed}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, report} = HalC2.Import.V2.run(source, store)
+    assert report.source_events == 6
+    assert report.events == 2
+
+    {kind, id, entity} = HalC2.Import.V2.entity("thread.visited", renamed)
+
+    assert HalC2.StreamState.load(HalC2.Store.path(store), "thread-1").entities ==
+             %{kind => %{id => entity}}
+  end
+
+  @tag :tmp_dir
   test "a resumed import whose stream is written during the replay is refused", %{tmp_dir: dir} do
     source = Path.join(dir, "node.sqlite")
     first = Enum.take(node_events(), 3)

@@ -12,6 +12,9 @@ defmodule HalC2.Usage do
   and a file that only grew parses only its new lines. Cached files count for 90
   days even after the CLI cleans the transcript up.
 
+  Usage-source plugins (`HalC2.Plugins.UsageSource`) add sources of their own, read
+  on every scan: a proxy's requests, say, under the plugin's id as the provider.
+
   Scans run one at a time in this process; identical requests that arrived during a
   scan share its reply, and any other request that waited finds the cache warm.
   """
@@ -20,7 +23,7 @@ defmodule HalC2.Usage do
 
   alias HalC2.Usage.{Aggregator, Pricing, Transcripts}
 
-  @contract_version 5
+  @contract_version 6
   # Files are filtered by mtime; a session whose last write lands just before local
   # midnight on the first day still counts.
   @mtime_slack_ms 36 * 60 * 60 * 1000
@@ -204,6 +207,9 @@ defmodule HalC2.Usage do
     {sources, aggregator} =
       Enum.map_reduce(dirs, aggregator, &aggregate(&1, &2, state.files, cutoff, host))
 
+    {plugin_sources, aggregator} =
+      Enum.map_reduce(HalC2.Plugins.usage_sources(), aggregator, &aggregate_plugin(&1, &2, host))
+
     state = state |> prune(cutoff) |> persist()
     finished = System.system_time(:millisecond)
 
@@ -214,7 +220,7 @@ defmodule HalC2.Usage do
       "sinceDay" => window.since,
       "untilDay" => window.until,
       "buckets" => Aggregator.finish(aggregator),
-      "sources" => sources,
+      "sources" => sources ++ plugin_sources,
       "pricing" => Pricing.describe(state.rates),
       "scanDurationMs" => max(0, finished - started)
     }
@@ -469,6 +475,75 @@ defmodule HalC2.Usage do
        "message" => if(message != "", do: message)
      }, aggregator}
   end
+
+  # A usage-source plugin's source (`HalC2.Plugins.UsageSource`): its records bucket
+  # under the plugin's id, and the source is fingerprinted by what the plugin read.
+  defp aggregate_plugin({plugin, source}, aggregator, host) do
+    {aggregator, malformed} =
+      Enum.reduce(source["records"], {aggregator, 0}, fn record, {aggregator, malformed} ->
+        case plugin_record(record) do
+          {record, count} ->
+            {elem(Aggregator.add(aggregator, plugin, record, count), 1), malformed}
+
+          nil ->
+            {aggregator, malformed + 1}
+        end
+      end)
+
+    error = if is_binary(source["error"]), do: String.trim(source["error"]), else: ""
+
+    message =
+      [
+        error != "" && error,
+        malformed > 0 &&
+          "#{count(malformed, "record")} could not be understood; usage is incomplete."
+      ]
+      |> Enum.filter(& &1)
+      |> Enum.join(" ")
+
+    label = if is_binary(source["label"]), do: String.trim(source["label"]), else: ""
+
+    {%{
+       "fingerprint" => %{
+         "hostId" => host,
+         "provider" => plugin,
+         "resolvedHomePath" => source["id"],
+         "volumeId" => ""
+       },
+       "status" => if(message == "", do: "ok", else: "partial"),
+       "scannedFiles" => 0,
+       "skippedFiles" => 0,
+       "malformedRecords" => malformed,
+       "distinctSessions" => 0,
+       "message" => if(message != "", do: message),
+       "label" => if(label == "", do: plugin, else: label),
+       "countsInTotals" => source["countsInTotals"] != false
+     }, aggregator}
+  end
+
+  defp plugin_record(%{"at" => at, "model" => model} = record)
+       when is_binary(at) and is_binary(model) do
+    with {:ok, time, _} <- DateTime.from_iso8601(at),
+         model when model != "" <- String.trim(model) do
+      totals =
+        {tokens(record["inputTokens"]), tokens(record["cachedInputTokens"]),
+         tokens(record["cacheCreationTokens"]), tokens(record["outputTokens"]),
+         tokens(record["reasoningTokens"])}
+
+      cost = record["costUsd"]
+      cost = if is_number(cost) and cost >= 0, do: cost
+
+      {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil},
+       if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp plugin_record(_record), do: nil
+
+  defp tokens(n) when is_integer(n) and n > 0, do: n
+  defp tokens(_n), do: 0
 
   defp count(1, noun), do: "1 #{noun}"
   defp count(n, noun), do: "#{n} #{noun}s"

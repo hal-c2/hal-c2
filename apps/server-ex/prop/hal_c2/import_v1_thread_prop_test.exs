@@ -43,9 +43,9 @@ defmodule HalC2.ImportV1ThreadPropTest do
           end)
 
         deleted? =
-          case type do
-            "thread.deleted" -> true
-            "thread.created" -> false
+          case {is_map(payload), type} do
+            {true, "thread.deleted"} -> true
+            {true, "thread.created"} -> false
             _ -> deleted?
           end
 
@@ -128,11 +128,23 @@ defmodule HalC2.ImportV1ThreadPropTest do
            {"thread.pull-request-synced",
             Map.merge(link, %{"snapshot" => %{"state" => state}, "stack" => nil})}
        )},
+      {1, non_object()},
       {1, exactly({"thread.deleted", %{"deletedAt" => "2026-09-01T00:00:00Z"}})},
       {1,
        exactly({"thread.pinned", %{"pinnedAt" => "2026-09-01T00:00:00Z", "pinOrderKey" => " "}})},
       {1, exactly({"thread.unsettled", %{"reason" => "user"}})}
     ])
+  end
+
+  # hal-c2#2820: an event whose payload is not an object changes nothing.
+  defp non_object do
+    let [
+          type <-
+            oneof(~w(thread.created thread.deleted thread.archived thread.message-sent
+          thread.meta-updated thread.reverted thread.turn-diff-completed thread.session-set)),
+          payload <- oneof(["x", 7, [], [1], nil, true])
+        ],
+        do: {type, payload}
   end
 
   defp created(fields),

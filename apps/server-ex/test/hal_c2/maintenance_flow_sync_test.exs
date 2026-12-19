@@ -673,6 +673,47 @@ defmodule HalC2.MaintenanceFlowSyncTest do
     assert :sys.get_state(HalC2Plugins.Maintenance).schedule_override == nil
   end
 
+  # The flake behind CI run 50449856684: the plugin read the schedule node as
+  # untouched and pushed its settings to it, and a canvas edit landing between that
+  # read and the push's write was overwritten, so the plugin never saw it.
+  test "keeps a canvas edit made between the start-up sync's read and its write" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    first = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(first).flow_synced, do: true end)
+
+    # Restart the plugin and hold its start-up sync on its way to write the node.
+    test = self()
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :hold_schedule_push, [test]})
+    Process.exit(first, :kill)
+    assert_receive {:held_schedule_push, held}, 5_000
+
+    assert {:ok, _} =
+             Flows.update_node(
+               %{
+                 "flowId" => @flow_id,
+                 "nodeId" => "schedule",
+                 "config" => %{
+                   "timeOfDay" => "",
+                   "weekdays" => [],
+                   "webhook" => %{"filters" => [], "dedupe" => %{}}
+                 }
+               },
+               webhook: true
+             )
+
+    send(held, :go)
+
+    snap =
+      await_until!(fn ->
+        snap = GenServer.call(HalC2Plugins.Maintenance, :snapshot)
+        if get_in(snap, ["schedule", "node", "webhook"]) == true, do: snap
+      end)
+
+    assert snap["schedule"]["schedule"] == "custom"
+    assert is_map(schedule_node()["config"]["webhook"])
+  end
+
   test "does not start a repository twice concurrently while it is still pending under overlapping custom triggers" do
     enable_maintenance!()
     await_flow_loaded!()
@@ -803,6 +844,27 @@ defmodule HalC2.MaintenanceFlowSyncTest do
         {[{"flow", @flow_id, Patch.diff(nil, flow)}], :ok}
       end)
   end
+
+  # A `:streams_hook`: holds the Maintenance plugin once, on its way to push its
+  # settings to the flow's schedule node (`edit_schedule_node/2`), until the test's go.
+  def hold_schedule_push(test, :ensured, "flow:" <> @flow_id) do
+    with pid when pid == self() <- Process.whereis(HalC2Plugins.Maintenance),
+         {:current_stacktrace, stack} <- Process.info(self(), :current_stacktrace),
+         true <- Enum.any?(stack, &match?({_, :edit_schedule_node, _, _}, &1)),
+         nil <- Process.put(:held_schedule_push, true) do
+      send(test, {:held_schedule_push, self()})
+
+      receive do
+        :go -> :ok
+      after
+        10_000 -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  def hold_schedule_push(_test, _stage, _stream_id), do: :ok
 
   defp enable_maintenance! do
     {:ok, %{"plugins" => list}} = Plugins.handle("list", %{})
