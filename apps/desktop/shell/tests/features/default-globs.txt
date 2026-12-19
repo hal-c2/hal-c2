@@ -842,6 +842,7 @@ flows/plugin-flows.feature:A held flow says why in the editor
 flows/plugin-flows.feature:The user resets a plugin's flow from the editor
 flows/plugin-flows.feature:The user duplicates a plugin's flow from the editor
 flows/plugin-flows.feature:Accepting a plugin names*
+flows/cluster.feature
 settings/projects.feature
 settings/project-defaults.feature
 settings/licenses.feature

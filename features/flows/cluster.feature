@@ -4,6 +4,8 @@
 #     its MC; an RPC named by environment runs on the MC that serves it)
 #   apps/server-ex/lib/hal_c2/flows.ex, apps/server-ex/lib/hal_c2/flows/rpc.ex
 #   apps/desktop/shell/src/controllers/flows/ (the Flows page over every member)
+#   apps/tui/src/host/sections/flows.ts (the TUI's Flows section over every member)
+#   hal-c2/hal-c2#3133 (the TUI's part)
 #   features/connections/cluster.feature (the sidebar the Flows page lists like)
 
 Feature: Flows across a cluster
@@ -56,7 +58,7 @@ Feature: Flows across a cluster
       And it follows the second member's flows again
       Then the second member's flows hold "There" and not "Here"
 
-  @desktop @mobile @backlog
+  @desktop @mobile @backlog-mobile
   Rule: The Flows page lists every member's flows
 
     Scenario: The Flows page lists every member's flows, each naming its machine
@@ -89,8 +91,8 @@ Feature: Flows across a cluster
       When the machine "studio" comes back
       Then the flow "There" is listed on "studio" as available
 
-  # The TUI still follows only the paired MC's flows: hal-c2/hal-c2#3133.
-  @tui @backlog
+  # apps/tui/src/host/sections/flows.ts; steps in apps/tui/features/support/steps/flows.steps.ts.
+  @tui
   Rule: The TUI's Flows section lists every member's flows
 
     Scenario: The TUI lists every member's flows and acts on each where it lives
@@ -100,3 +102,19 @@ Feature: Flows across a cluster
       Then the flow "There" is listed on "studio"
       When the user renames the flow "There" to "Garden"
       Then the machine "studio" was asked to rename the flow
+      And this machine was not asked to rename it
+
+    Scenario: The TUI makes a new flow on the machine the user picks
+      Given the machine "studio" is in this machine's cluster
+      When the user opens the Flows section
+      And the user creates a flow "Made there" on "studio"
+      Then the flow "Made there" is listed on "studio"
+
+    Scenario: The TUI keeps an offline machine's flows listed, unavailable, until it is back
+      Given the machine "studio" is in this machine's cluster
+      And the flow "There" on "studio"
+      When the user opens the Flows section
+      And the machine "studio" goes offline
+      Then the flow "There" is listed on "studio" as unavailable
+      When the machine "studio" comes back
+      Then the flow "There" is listed on "studio" as available
