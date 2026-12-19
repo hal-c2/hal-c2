@@ -109,10 +109,14 @@ defmodule HalC2.AgentSandbox do
     SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE
     GIT_EXEC_PATH JAVA_HOME GOROOT GOPATH CARGO_HOME RUSTUP_HOME NVM_DIR VOLTA_HOME
     BUN_INSTALL PNPM_HOME DENO_DIR
+    MISE_DATA_DIR MISE_CONFIG_DIR MISE_CACHE_DIR MISE_STATE_DIR MISE_SHELL
+    ASDF_DIR ASDF_DATA_DIR ASDF_CONFIG_FILE
+    NIX_PATH NIX_PROFILES NIX_SSL_CERT_FILE NIX_USER_PROFILE_DIR
+    XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_CONFIG_DIRS XDG_DATA_DIRS
   )
-  @review_inherited_prefixes ~w(LC_ MISE_ ASDF_ XDG_ NIX_)
-  # Sockets to the user's session (its keyring among them).
-  @review_not_inherited ~w(XDG_RUNTIME_DIR)
+  # Named one by one past the locale: a tool's prefix also holds its tokens
+  # (`MISE_GITHUB_TOKEN`), and XDG_RUNTIME_DIR holds sockets to the user's session.
+  @review_inherited_prefixes ~w(LC_)
 
   @doc "Environment variables cleared/unset inside untrusted code-review sandboxes."
   @spec review_unset_env() :: [String.t()]
@@ -393,8 +397,7 @@ defmodule HalC2.AgentSandbox do
   end
 
   defp review_inherits?(name) do
-    name not in @review_not_inherited and
-      (name in @review_inherited or String.starts_with?(name, @review_inherited_prefixes))
+    name in @review_inherited or String.starts_with?(name, @review_inherited_prefixes)
   end
 
   # git over SSH goes out through the proxy too, so it reaches the allowed hosts on

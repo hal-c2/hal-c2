@@ -197,7 +197,9 @@ defmodule HalC2.ReviewSandboxTest do
             {"DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1/bus"},
             {"XDG_RUNTIME_DIR", "/run/user/1"},
             {"LC_ALL", "C.UTF-8"},
-            {"MISE_DATA_DIR", "/opt/mise"}
+            {"MISE_DATA_DIR", "/opt/mise"},
+            {"MISE_GITHUB_TOKEN", "mise-secret"},
+            {"NIX_ACCESS_TOKENS", "github.com=nix-secret"}
           ] do
         prior = System.get_env(name)
         System.put_env(name, value)
@@ -223,6 +225,9 @@ defmodule HalC2.ReviewSandboxTest do
       assert launched["AWS_SESSION_TOKEN"] == ""
       assert launched["DBUS_SESSION_BUS_ADDRESS"] == ""
       assert launched["XDG_RUNTIME_DIR"] == ""
+      # A runtime's own folder passes, a token under the same prefix does not.
+      assert launched["MISE_GITHUB_TOKEN"] == ""
+      assert launched["NIX_ACCESS_TOKENS"] == ""
       refute Map.has_key?(launched, "LC_ALL")
       refute Map.has_key?(launched, "MISE_DATA_DIR")
       assert launched["PATH"] == "/usr/bin"
