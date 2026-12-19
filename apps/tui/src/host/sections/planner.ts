@@ -215,11 +215,13 @@ export function plannerSection(host: SectionHost): SettingsSection {
     from: string | null,
     label: string,
     value?: string,
+    scroll = false,
   ): SectionItem => ({
     kind: "row",
     id: row,
     label,
     ...(value ? { value, clip: true } : {}),
+    ...(scroll ? { scroll } : {}),
     tone: item.status === "done" || item.status === "dropped" ? "dim" : "text",
     run: () => {
       task = { id: item.id, from, row };
@@ -276,15 +278,16 @@ export function plannerSection(host: SectionHost): SettingsSection {
     const items: SectionItem[] = [
       {
         kind: "heading",
-        text: `  ${listLine(
+        text: listLine(
           "Task",
           view.fields.map((field) => ({ field, text: fieldLabel(field) })),
-        )}`,
+        ),
+        scroll: true,
       },
     ];
     if (view.groupBy === "none") {
       for (const { item, depth } of tree(current, view))
-        items.push(taskRow(item, `task::${item.id}`, null, line(item, depth)));
+        items.push(taskRow(item, `task::${item.id}`, null, line(item, depth), undefined, true));
       return items;
     }
     for (const group of groups(current, view)) {
@@ -292,7 +295,16 @@ export function plannerSection(host: SectionHost): SettingsSection {
       items.push(groupRow(key, group.label, group.items.length));
       if (folded.has(key)) continue;
       for (const item of group.items)
-        items.push(taskRow(item, `task:${group.value}:${item.id}`, group.value, line(item, 1)));
+        items.push(
+          taskRow(
+            item,
+            `task:${group.value}:${item.id}`,
+            group.value,
+            line(item, 1),
+            undefined,
+            true,
+          ),
+        );
     }
     return items;
   };

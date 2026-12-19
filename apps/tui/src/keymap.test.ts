@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import {
   boundChords,
   chordHint,
+  describeAction,
   effectiveChord,
   KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
@@ -83,5 +84,12 @@ describe("effectiveChord", () => {
   it("spells a chord for the hint row", () => {
     expect(chordHint("ctrl+t")).toBe("^T");
     expect(chordHint("f2")).toBe("F2");
+  });
+});
+
+describe("describeAction", () => {
+  it("names the planner's sideways scroll for ←/→ on a settings page", () => {
+    expect(describeAction("section.scrollLeft", "section")).toContain("Planner list");
+    expect(describeAction("section.scrollRight", "section")).toContain("Planner list");
   });
 });
