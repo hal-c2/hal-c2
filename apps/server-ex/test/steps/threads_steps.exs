@@ -1471,6 +1471,57 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # `git switch -c <branch> --track <base>`: git records the upstream as remote "." and
+  # merge `refs/heads/<base>`. The base is published (it has a remote-tracking ref); the
+  # branch is not.
+  step "{string} was created to track the local branch {string}",
+       %{args: [branch, base]} = context do
+    root = World.project(context, "shop").root
+    World.git!(root, ["branch", base])
+    World.git!(root, ["update-ref", "refs/remotes/origin/#{base}", base])
+    World.git!(root, ["switch", "-q", "-c", branch, "--track", base])
+    assert World.git!(root, ["config", "--get", "branch.#{branch}.remote"]) == "."
+    # The branch itself has no pull request on the host.
+    gh(context, [%{"args" => ["pr list", "--head #{branch}"], "stdout" => []} | context.gh])
+  end
+
+  step "{string} has an open pull request into {string}",
+       %{args: [branch, base]} = context do
+    pull = %{
+      "number" => 9,
+      "url" => pr_url(9),
+      "state" => "OPEN",
+      "headRefName" => branch,
+      "baseRefName" => base
+    }
+
+    rules = [
+      %{"args" => ["pr list", "--head #{branch}"], "stdout" => [pull]},
+      %{"repository" => "acme/shop", "stdin" => ["PullRequestListOpen"], "pulls" => [pull]}
+    ]
+
+    gh(context, rules ++ context.gh)
+  end
+
+  step "{string} is not linked to the pull request of {string}",
+       %{args: [thread, _branch]} = context do
+    thread = World.thread(context, thread)
+    assert thread["branchPullRequest"] == nil
+    refute 9 in pull_request_numbers(thread)
+    context
+  end
+
+  # The open pull requests the MC holds are forgotten, as a minute's wait would.
+  step "once a pull request is opened for {string}, {string} is linked to that one",
+       %{args: [branch, thread]} = context do
+    context = open_pull_request(context, branch, 7)
+    HalC2.PullRequests.Branches.forget()
+    discover(context)
+    row = World.await_row(World.thread_id(context, thread), &(&1["branchPullRequest"] != nil))
+    assert %{"number" => 7, "repository" => "acme/shop"} = row["branchPullRequest"]
+    context
+  end
+
   step "the environment finds a pull request for {string}", %{args: [branch]} = context do
     context |> open_pull_request(branch, 7) |> discover()
   end

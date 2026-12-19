@@ -52,6 +52,10 @@ defmodule HalC2.Rpc do
     end
   end
 
+  # One instance added by the MC's rules: its id derived from its label or checked as
+  # given, numbered past a clash, and refused if another write took it first.
+  def handle("hal-c2.addProviderInstance", %{} = input), do: HalC2.ProviderInstanceIds.add(input)
+
   # Favourite, hidden and ordered models, one model at a time, so two clients changing
   # different models at once both keep theirs (`HalC2.Settings.ModelPreferences`).
   # Subscribers see the result in the next `config.settings` push.
@@ -422,7 +426,10 @@ defmodule HalC2.Rpc do
 
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
 
-  @scoped_methods ~w(projects.writeFile hal-c2.writeSettings plugins.saveSettings plugins.call)
+  @scoped_methods ~w(
+    projects.writeFile hal-c2.writeSettings hal-c2.addProviderInstance plugins.saveSettings
+    plugins.call
+  )
 
   @doc """
   Methods whose scopes depend on the environment's MC (its projects, settings or
@@ -624,6 +631,10 @@ defmodule HalC2.Rpc do
        do: ["orchestration:operate"],
        else: ["orchestration:operate", "terminal:operate"]
   end
+
+  # A new instance names a driver to run, as a settings write adding one does.
+  def required_scopes("hal-c2.addProviderInstance", _payload),
+    do: ["orchestration:operate", "terminal:operate"]
 
   # Runs the secret provider's CLI with the user's sign-in on the MC's machine.
   def required_scopes("server.checkSecretSource", _payload),

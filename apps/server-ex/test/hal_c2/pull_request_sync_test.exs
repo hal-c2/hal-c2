@@ -152,6 +152,46 @@ defmodule HalC2.PullRequestSyncTest do
     assert calls(dir, "pr list") == []
   end
 
+  # Upstream #30563: `--track develop` records remote "." and merge `refs/heads/develop`,
+  # which is the branch's base, not where it is published.
+  test "a branch tracking a local branch is not given that branch's pull request",
+       %{dir: dir, root: root} do
+    git = fn args -> {_, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true) end
+    git.(~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m init))
+    git.(~w(branch develop))
+    git.(~w(update-ref refs/remotes/origin/develop develop))
+    git.(~w(switch -q -c feature-6 --track develop))
+
+    develop = open_pull(9, "develop")
+
+    rules!(dir, [
+      %{"repository" => "acme/widgets", "pulls" => [develop]},
+      %{"args" => ["pr list", "--head develop"], "stdout" => [develop]},
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => []}
+    ])
+
+    id = thread!("t-local-upstream", %{"branch" => "feature-6"})
+    start_supervised!(HalC2.PullRequests.Branches)
+    start_supervised!({Discovery, interval: nil})
+    :ok = Discovery.sweep()
+
+    assert thread(id)["branchPullRequest"] == nil
+    assert pull_requests(id) == []
+    assert calls(dir, "--head develop") == []
+
+    # Its own pull request, once it has one, is still found under its own name.
+    rules!(dir, [
+      %{"args" => ["pr list", "--head feature-6"], "stdout" => [open_pull(6, "feature-6")]}
+    ])
+
+    {"project", project} = HalC2.Shell.row(node(), "p1")
+
+    assert {:ok, %{"number" => 6, "state" => "open"}} =
+             Discovery.branch_pull_request(project, Discovery.remote(root), root, "feature-6",
+               fresh: true
+             )
+  end
+
   test "worktrees of one repository share one read of its open pull requests a sweep",
        %{dir: dir} do
     clock = :atomics.new(1, [])

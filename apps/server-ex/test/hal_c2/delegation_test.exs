@@ -321,6 +321,130 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  describe "a follow-up sent to a finished subagent (upstream #17696)" do
+    defp finished do
+      :ok =
+        delegate("completed", %{
+          "status" => "completed",
+          "completedAt" => @at,
+          "providerInstanceId" => "codex",
+          "completionDelivery" => %{"state" => "delivered", "observedByRunId" => "pr"}
+        })
+    end
+
+    defp follow_up(send \\ fn -> {:ok, %{}} end),
+      do: Delegation.follow_up("p", "c", "um2", "more", send)
+
+    defp subagent(id) do
+      "p"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.get("subagent")
+      |> Map.get(id)
+    end
+
+    # The child is quiet between the send and the run its message starts: that quiet
+    # is the first task's end, not the follow-up's.
+    test "is not settled before its message's run, and ends with that run's answer" do
+      finished()
+      assert {{:ok, _}, id} = follow_up()
+      assert is_binary(id) and id != "task"
+      assert Delegation.task_id("p", "c") == id
+      # A retried send (the same message) finds the same task.
+      assert {{:ok, _}, ^id} = follow_up()
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "running", "followUpMessageId" => "um2"} = subagent(id)
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"}),
+          {"message", "m2",
+           %{"s" => %{"id" => "m2", "runId" => "cr2", "role" => "assistant", "text" => "final"}}}
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+      assert %{"status" => "completed", "result" => "final"} = subagent(id)
+      assert %{"status" => "completed"} = task()
+      assert Delegation.task_id("p", "c") == id
+    end
+
+    # Found by the follow-up property: the answer before its message was the first
+    # task's, which the caller already has.
+    test "whose run ends without a word does not report the first task's answer" do
+      finished()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"message", "m1",
+           %{"s" => %{"id" => "m1", "runId" => "cr", "role" => "assistant", "text" => "first"}}}
+        ])
+
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"})
+        ])
+
+      assert :ok = Delegation.settle_if_quiet("c")
+
+      assert %{
+               "status" => "completed",
+               "result" => "Child task completed without an assistant result."
+             } =
+               subagent(id)
+    end
+
+    test "that could not be sent fails" do
+      finished()
+      assert {{:error, :refused, "busy"}, id} = follow_up(fn -> {:error, :refused, "busy"} end)
+
+      assert %{"status" => "failed", "result" => "The follow-up was not sent: busy"} =
+               subagent(id)
+
+      assert %{"completionDelivery" => %{"state" => "disposed"}} = subagent(id)
+    end
+
+    # Found by the follow-up property: the end of the interrupted run sent the child
+    # its delegate's result, and it went back to work on a cancelled task.
+    test "cancelled, leaves no result of what the child delegated to wake it" do
+      finished()
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => @at, "userMessageId" => "um2"}),
+          run("cr3", 3, "running"),
+          {"subagent", "own",
+           %{
+             "s" => %{
+               "id" => "own",
+               "origin" => "app_owned",
+               "runId" => "cr2",
+               "childThreadId" => "grandchild",
+               "status" => "completed",
+               "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+             }
+           }}
+        ])
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", id)
+
+      assert %{"completionDelivery" => %{"state" => "disposed"}} =
+               "c"
+               |> HalC2.Streams.ensure()
+               |> HalC2.Streams.Server.state()
+               |> StreamState.get("subagent")
+               |> Map.get("own")
+    end
+
+    test "is not a task while the first one is still at work" do
+      :ok = delegate("running", %{"providerInstanceId" => "codex"})
+      assert {{:ok, _}, nil} = follow_up()
+    end
+  end
+
   describe "a task whose child passed a held run that was then cancelled" do
     # The held run is numbered above the run that passed it, but it never
     # started: the child ended with the passed run, answer and all.
