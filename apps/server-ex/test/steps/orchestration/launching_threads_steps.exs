@@ -1215,10 +1215,14 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
   # All a commit to the thread's stream would change.
   defp committed(context, thread), do: Map.take(World.state(context, thread), [:seq, :entities])
 
+  # In project "demo" when the scenario has one (agent-session-import shares these
+  # steps without it).
   defp ensure_thread(context, thread) do
+    project = if Map.has_key?(context[:projects] || %{}, "demo"), do: "demo"
+
     if Map.has_key?(context[:threads] || %{}, thread),
       do: context,
-      else: World.named_thread(context, thread, "demo")
+      else: World.named_thread(context, thread, project)
   end
 
   defp launch_in_worktree(context, project, text) do
