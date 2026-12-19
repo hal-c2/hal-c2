@@ -2265,6 +2265,32 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
   end
 
   describe "review hardening regressions" do
+    # Regression (PR #3026 review): an ancestor walk that answered as it was shut down,
+    # past its timeout, still gave its origin; past the timeout it is nobody's.
+    test "an origin walk answering only as it is shut down is nobody's flow's" do
+      test = self()
+
+      walk = fn ->
+        send(test, {:walking, self()})
+
+        receive do
+          :answer -> {"flow-late", true}
+        end
+      end
+
+      # The walk answers once its time is up, before its task is shut down.
+      stop = fn %Task{pid: pid} = task ->
+        ref = Process.monitor(pid)
+        send(pid, :answer)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, @wait
+        Task.shutdown(task, :brutal_kill)
+      end
+
+      assert {nil, false} = Flows.within_time(walk, 10, stop)
+      assert_received {:walking, _}
+      assert {"flow-now", true} = Flows.within_time(fn -> {"flow-now", true} end, @wait, stop)
+    end
+
     test "trigger.turn and trigger.page validate string filter config types" do
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => nil})
       assert :ok == HalC2.Flows.Nodes.Turn.validate(%{"projectId" => "proj-1"})

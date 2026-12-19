@@ -1134,10 +1134,15 @@ defmodule HalC2.Flows do
 
   defp run_flow_origin(_stream, _run, _thread_id, _timeout), do: {nil, false}
 
-  # `walk`'s origin, given `timeout` to answer; nobody's flow's past it or failing.
-  defp within_time(walk, :infinity), do: walk.()
+  # `walk`'s origin, given `timeout` to answer; nobody's flow's past it or failing,
+  # even when its answer lands as it is shut down. `stop` shuts the walk's task down
+  # (tests hold it there).
+  @doc false
+  def within_time(walk, timeout, stop \\ &Task.shutdown(&1, :brutal_kill))
 
-  defp within_time(walk, timeout) do
+  def within_time(walk, :infinity, _stop), do: walk.()
+
+  def within_time(walk, timeout, stop) do
     task =
       Task.async(fn ->
         try do
@@ -1147,9 +1152,16 @@ defmodule HalC2.Flows do
         end
       end)
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, found} -> found
-      _ -> {nil, false}
+    case Task.yield(task, timeout) do
+      {:ok, found} ->
+        found
+
+      nil ->
+        stop.(task)
+        {nil, false}
+
+      {:exit, _reason} ->
+        {nil, false}
     end
   end
 
