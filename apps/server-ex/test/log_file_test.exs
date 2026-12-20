@@ -93,4 +93,19 @@ defmodule HalC2.LogFileTest do
       assert {:ok, %{level: :all}} = :logger.get_handler_config(:default)
     end
   end
+
+  describe "guard" do
+    @handler :guard_failure_test
+
+    test "a failed move puts the original handler back" do
+      :ok = :logger.add_handler(@handler, :logger_std_h, %{config: %{type: :standard_error}})
+      on_exit(fn -> :logger.remove_handler(@handler) end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, _} = HalC2.LogOutput.guard(@handler, :no_such_handler_module)
+      end)
+
+      assert {:ok, %{module: :logger_std_h}} = :logger.get_handler_config(@handler)
+    end
+  end
 end

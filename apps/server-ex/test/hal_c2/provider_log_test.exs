@@ -45,6 +45,24 @@ defmodule HalC2.ProviderLogTest do
       assert count.(write.()) == 1
     end
 
+    test "streamed text and a running command's output size write no CANON record" do
+      path = ProviderLog.path("thread-canon")
+
+      :ok =
+        ProviderLog.made("thread-canon", [
+          {:patch, "message:1", %{"a" => %{"text" => "more"}}},
+          {:patch, "tool:1", %{"s" => %{"outputSize" => 12}}, 1}
+        ])
+
+      refute File.exists?(path)
+
+      :ok =
+        ProviderLog.made("thread-canon", [{:patch, "tool:1", %{"s" => %{"status" => "done"}}}])
+
+      assert File.read!(path) =~ ~r/CANON: .*"status":"done"/
+      assert length(String.split(File.read!(path), "\n", trim: true)) == 1
+    end
+
     # #1035: provider logs hold terminal content and are their owner's alone.
     test "a new provider log is its owner's alone, and later lines append to it" do
       :ok = ProviderLog.native("thread-1", ~s({"type":"first"}))

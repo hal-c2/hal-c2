@@ -14,15 +14,35 @@ defmodule HalC2.LogOutput do
   `HalC2.LogFile.install/0` puts the console and `server.log` handlers on this module.
   """
 
-  @doc "Moves the handler `id`, if there is one, onto this module, keeping its config."
-  def guard(id) do
+  @doc """
+  Moves the handler `id`, if there is one, onto this module, keeping its config. If the
+  handler cannot be added there, its original config is put back and `{:error, reason}`
+  is returned, so the console is never left without a handler. `module` is for tests.
+  """
+  def guard(id, module \\ __MODULE__) do
     case :logger.get_handler_config(id) do
-      {:ok, %{module: :logger_std_h} = config} ->
+      {:ok, %{module: :logger_std_h} = original} ->
         # Not a set_handler_config: the module of a handler cannot change in place.
-        config = Map.drop(config, [:id, :module])
+        config = Map.drop(original, [:id, :module])
         :ok = :logger.remove_handler(id)
         config = Map.update(config, :config, %{}, &Map.drop(&1, [:olp]))
-        :logger.add_handler(id, __MODULE__, config)
+
+        case :logger.add_handler(id, module, config) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            restored = :logger.add_handler(id, :logger_std_h, config)
+
+            require Logger
+
+            Logger.error(
+              "Could not move log handler #{inspect(id)} onto #{inspect(module)} " <>
+                "(#{inspect(reason)}); original handler restored: #{inspect(restored)}"
+            )
+
+            {:error, reason}
+        end
 
       _ ->
         :ok

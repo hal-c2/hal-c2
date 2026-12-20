@@ -32,9 +32,9 @@ defmodule HalC2.LogFile do
   # sobelow_skip ["Traversal.FileModule"]
   def install do
     path = path()
-    _ = HalC2.LogOutput.guard(:default)
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+    with :ok <- HalC2.LogOutput.guard(:default),
+         :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- add(path) do
       quiet_console()
       :ok
