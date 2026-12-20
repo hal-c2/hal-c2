@@ -431,16 +431,25 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   @choco_answers %{
-    "a newer Claude than the installed one" => "echo 'claude-code|2.2.0'",
-    "the installed version, though npm has a newer one" => "echo 'claude-code|2.1.0'",
-    "no answer to the version lookup" => "echo 'Unable to reach the feed' >&2; exit 1"
+    "a newer Claude than the installed one" => "newer",
+    "the installed version, though npm has a newer one" => "installed",
+    "no answer to the version lookup" => "none"
   }
 
   # The `choco` on the PATH answers the search; the read it starts is waited for.
   step ~r/^Chocolatey (?<offers>a newer Claude than the installed one|the installed version, though npm has a newer one|no answer to the version lookup)$/,
        %{args: [offers]} = context do
     choco = Path.join(context.choco_bin, "choco")
-    File.write!(choco, "#!/bin/sh\n#{Map.fetch!(@choco_answers, offers)}\n")
+
+    File.write!(choco, """
+    #!/bin/sh
+    case #{sh(Map.fetch!(@choco_answers, offers))} in
+      newer) echo 'claude-code|2.2.0' ;;
+      installed) echo 'claude-code|2.1.0' ;;
+      *) echo 'Unable to reach the feed' >&2; exit 1 ;;
+    esac
+    """)
+
     File.chmod!(choco, 0o755)
     World.put_app_env(:provider_update_checks, true)
     :ok = HalC2.Settings.watch(self())
