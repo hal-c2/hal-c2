@@ -87,11 +87,16 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
     rows =
       for port <- [default, default + 1],
-          do: "  TCP    0.0.0.0:#{port}           0.0.0.0:0              LISTENING\\r\\n"
+          do: "  TCP    0.0.0.0:#{port}           0.0.0.0:0              LISTENING\r\n"
+
+    listing =
+      "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State\r\n" <>
+        Enum.join(rows) <>
+        "  TCP    127.0.0.1:50000        127.0.0.1:#{default}          ESTABLISHED\r\n"
 
     File.write!(Path.join(bin, "netstat.exe"), """
     #!/usr/bin/env bash
-    printf '\\r\\nActive Connections\\r\\n\\r\\n  Proto  Local Address          Foreign Address        State\\r\\n#{Enum.join(rows)}  TCP    127.0.0.1:50000        127.0.0.1:#{default}          ESTABLISHED\\r\\n'
+    printf '%s' #{sh(listing)}
     """)
 
     File.chmod!(Path.join(bin, "netstat.exe"), 0o755)
