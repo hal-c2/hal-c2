@@ -1166,7 +1166,6 @@ defmodule HalC2.Orchestration.Recovery do
   # stopped. Each says so once, in the thread; a queued run that never started does not.
   defp notices(state, patches, at, ended, detail) do
     title = if ended == "shut down", do: "Server shut down", else: "Server restarted"
-    first = HalC2.Orchestration.next_ordinal(state)
     items = StreamState.get(state, "turn-item")
 
     cut =
@@ -1175,6 +1174,10 @@ defmodule HalC2.Orchestration.Recovery do
           run["cutOffBy"] != nil,
           not Map.has_key?(items, "turn-item:server-stop:#{id}"),
           do: run
+
+    # Numbered only when there is a notice to number: a settle that cut nothing off (a
+    # message left streaming in a run gone to disk) need not read the thread's items.
+    first = if cut == [], do: 0, else: HalC2.Orchestration.next_ordinal(state)
 
     for {run, n} <- Enum.with_index(cut) do
       id = "turn-item:server-stop:#{run["id"]}"
