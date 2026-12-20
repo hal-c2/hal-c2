@@ -429,7 +429,7 @@ defmodule HalC2.Acp.Antigravity do
             {"ELECTRON_RUN_AS_NODE", "1"},
             {"TMPDIR", tmp},
             {"ANTIGRAVITY_HARNESS_PATH", found.harness}
-          ] ++ extra_env
+          ] ++ crashpad_env() ++ extra_env
 
       set = MapSet.new(env, &elem(&1, 0))
       unset = for key <- @removed_env, not MapSet.member?(set, key), do: ["-u", key]
@@ -438,6 +438,17 @@ defmodule HalC2.Acp.Antigravity do
       {:ok, [System.find_executable("env") | List.flatten(unset)] ++ [found.executable | args],
        env}
     end
+  end
+
+  @doc """
+  The Chromium crash reporter pipe the MC inherited, as `{name, ""}` (which the spawn
+  unsets) for each spelling: a stale one an installer left on Windows fails the
+  runtime's start (upstream #26374), and Windows matches the name in any case.
+  """
+  def crashpad_env do
+    for {name, _value} <- System.get_env(),
+        String.upcase(name) == "CHROME_CRASHPAD_PIPE_NAME",
+        do: {name, ""}
   end
 
   # --- the saved account ----------------------------------------------------------

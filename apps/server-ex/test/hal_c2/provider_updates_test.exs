@@ -126,6 +126,35 @@ defmodule HalC2.ProviderUpdatesTest do
              "pnpm add -g @openai/codex@latest"
   end
 
+  test "Volta's command scripts update through Volta only where Volta holds the package",
+       %{tmp_dir: dir} do
+    bin = Path.join(dir, "Volta/bin")
+    File.mkdir_p!(bin)
+    cmd = Path.join(bin, "codex.cmd")
+    File.write!(cmd, "@echo off\r\nvolta run %~n0 %*\r\n")
+    other = Path.join(bin, "opencode.cmd")
+    File.write!(other, "@echo off\r\nnode opencode.js %*\r\n")
+
+    # No image for the package yet: Volta did not install it.
+    assert HalC2.ProviderUpdates.advisory("codex", cmd, "0.1.0")["updateCommand"] == nil
+
+    for package <- ["@openai/codex", "opencode-ai"],
+        do: File.mkdir_p!(Path.join([dir, "Volta/tools/image/packages", package]))
+
+    assert %{"canUpdate" => true, "updateCommand" => "volta install @openai/codex@latest"} =
+             HalC2.ProviderUpdates.advisory("codex", cmd, "0.1.0")
+
+    # A script Volta did not write is not Volta's to update.
+    assert HalC2.ProviderUpdates.advisory("opencode", other, "1.0.0")["updateCommand"] == nil
+
+    # On Unix, Volta's shims are links to `volta-shim`.
+    shim = install(dir, "Volta/bin/volta-shim", "Volta/bin/pi")
+    File.mkdir_p!(Path.join(dir, "Volta/tools/image/packages/@earendil-works/pi-coding-agent"))
+
+    assert HalC2.ProviderUpdates.advisory("pi", shim, "1.0.0")["updateCommand"] ==
+             "volta install @earendil-works/pi-coding-agent@latest"
+  end
+
   test "only a global npm install can pin a version", %{tmp_dir: dir} do
     npm = install(dir, "lib/node_modules/@openai/codex/bin/codex.js", "bin/codex")
     assert HalC2.ProviderUpdates.advisory("codex", npm, "0.1.0")["canInstallVersion"]

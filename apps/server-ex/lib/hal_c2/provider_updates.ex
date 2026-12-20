@@ -579,6 +579,10 @@ defmodule HalC2.ProviderUpdates do
     keg = keg(real)
 
     cond do
+      # Volta installed the package itself and runs it through its shim: Volta updates it.
+      package != nil and volta?(path, real, package) ->
+        ["volta", "install", package <> "@latest"]
+
       # A version manager's shim resolves into the manager's own keg (Homebrew's
       # mise): upgrading that keg would update the manager, not the provider.
       keg in @version_managers ->
@@ -628,6 +632,34 @@ defmodule HalC2.ProviderUpdates do
 
       true ->
         nil
+    end
+  end
+
+  # The scripts Volta generates for a package's command on Windows: a `.cmd` for
+  # cmd.exe and a Bash script for Git Bash, each a line that hands the call to Volta.
+  @volta_scripts [
+    "@echo off\nvolta run %~n0 %*",
+    ~s|#!/bin/bash\nvolta run "$(basename $0)" "$@"|
+  ]
+
+  # Whether `path` is Volta's shim for `package`: a link to `volta-shim`, or a script
+  # Volta generated, in the `bin` of a Volta home that holds the package's image.
+  defp volta?(path, real, package) do
+    home = path |> Path.dirname() |> Path.dirname()
+
+    File.dir?(Path.join([home, "tools", "image", "packages", package])) and
+      (Path.basename(real, ".exe") == "volta-shim" or volta_script?(path))
+  end
+
+  # The path is the provider's own executable, which the MC already runs.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp volta_script?(path) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= 16_384 <- File.stat(path),
+         {:ok, script} <- File.read(path) do
+      script = script |> String.replace("\r\n", "\n") |> String.replace_suffix("\n", "")
+      script in @volta_scripts
+    else
+      _ -> false
     end
   end
 

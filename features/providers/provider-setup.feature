@@ -729,7 +729,7 @@ Feature: Provider setup, updates and sign-in
     Then the client refuses the address without executing it
 
   # Upstream #36917: recognize Windows Volta provider installs.
-  @backlog @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Windows provider updates recognize Volta command scripts
     Given Volta installed a provider on Windows with a generated command script and matching package
     When a new version is available
