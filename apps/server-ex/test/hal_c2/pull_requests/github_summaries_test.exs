@@ -267,6 +267,36 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
              GitHub.summaries(%{cwd: dir, host: host}, [{"acme/app", 12}])
   end
 
+  # Upstream #33452: GitHub can fail one field of a summary, a pull request's comments,
+  # and answer the rest; the checks still count.
+  test "a failed read of one pull request's comments leaves its other news, and the batch, standing",
+       %{dir: dir} do
+    host = "ghes-comments-#{System.unique_integer([:positive])}.test"
+
+    failing =
+      pr_node(%{
+        "commentsUnreadable" => true,
+        "commits" => %{
+          "nodes" => [%{"commit" => %{"statusCheckRollup" => %{"state" => "FAILURE"}}}]
+        }
+      })
+
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{"acme/app#12" => failing, "acme/app#13" => pr_node(%{"number" => 13})}
+      }
+    ])
+
+    found = GitHub.summaries(%{cwd: dir, host: host}, [{"acme/app", 12}, {"acme/app", 13}])
+
+    assert %{"state" => "open", "checksState" => "failing"} = unread = found[{"acme/app", 12}]
+    refute Enum.any?(~w(activity ownActivity activities ownActivities), &Map.has_key?(unread, &1))
+    assert %{"activity" => nil, "activities" => []} = found[{"acme/app", 13}]
+  end
+
   # Review bots write many KB, so the sweep reads no comment or review text; the
   # newest activities' text is read in one batch, and only when it is news.
   describe "the quote of the newest comment and review" do
@@ -279,7 +309,7 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
               "id" => "IC_#{number}",
               "createdAt" => "2030-01-01T00:00:01Z",
               "authorAssociation" => "MEMBER",
-              "bodyText" => "Rename this 🙂",
+              "body" => "Rename this 🙂",
               "author" => %{"__typename" => "User", "login" => "ann"}
             }
           ]
@@ -291,7 +321,7 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
               "state" => "APPROVED",
               "submittedAt" => "2030-01-01T00:00:02Z",
               "authorAssociation" => "MEMBER",
-              "bodyText" => "",
+              "body" => "",
               "author" => %{"__typename" => "User", "login" => "bo"}
             }
           ]

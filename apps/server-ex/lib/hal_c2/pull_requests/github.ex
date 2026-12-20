@@ -467,15 +467,30 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # The answer's errors that are not a pull request GitHub no longer has: none means
-  # every field that failed is a missing pull request (`NOT_FOUND`), which is an answer.
+  # The answer's errors that are not a pull request GitHub no longer has, nor a failed
+  # read of one's comments or reviews (`activity_unread/1`): none means the rest is an
+  # answer.
   defp other_errors(errors) do
-    case Enum.reject(errors, &(is_map(&1) and &1["type"] == "NOT_FOUND")) do
+    case Enum.reject(
+           errors,
+           &(is_map(&1) and (&1["type"] == "NOT_FOUND" or activity_alias(&1) != nil))
+         ) do
       [] -> nil
       [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
       _ -> {:failed, "GitHub answered the summaries with an error."}
     end
   end
+
+  # The aliases whose comments or reviews GitHub could not read (upstream #33452): their
+  # summaries carry no activity, and keep their checks, state and merge queue news.
+  defp activity_unread(errors),
+    do: errors |> Enum.map(&activity_alias/1) |> Enum.reject(&is_nil/1) |> MapSet.new()
+
+  defp activity_alias(%{"path" => [alias, "pullRequest", field | _]})
+       when is_binary(alias) and field in ["comments", "reviews"],
+       do: alias
+
+  defp activity_alias(_error), do: nil
 
   @doc "A REST call against the repository's own API root (`method`, `input`)."
   def rest_api(ctx, path, opts \\ []), do: rest(ctx, path, opts)
@@ -1104,6 +1119,7 @@ defmodule HalC2.PullRequests.GitHub do
            ),
          nil <- other_errors(errors) do
       viewer = get_in(data, ["viewer", "login"])
+      unread = activity_unread(errors)
 
       {:ok,
        for {{repository, number}, index} <- Enum.with_index(chunk),
@@ -1146,7 +1162,18 @@ defmodule HalC2.PullRequests.GitHub do
               failed -> Map.put(summary, "failedChecks", failed)
             end
           end)
-          |> Map.merge(activity(pr, viewer))}
+          |> then(fn summary ->
+            if MapSet.member?(unread, "s#{index}") do
+              Logger.warning(
+                "pull request #{repository}##{number} on #{ctx.host}: its comments or " <>
+                  "reviews were not read; its other news stands"
+              )
+
+              summary
+            else
+              Map.merge(summary, activity(pr, viewer))
+            end
+          end)}
        end}
     else
       false -> {:ok, %{}}
@@ -1253,7 +1280,7 @@ defmodule HalC2.PullRequests.GitHub do
 
   @activity_fields ~w(activity ownActivity activities ownActivities)
   @known_by ~w(at author kind)
-  @bodies_query "query PullRequestBodies($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id bodyText } ... on PullRequestReview { id bodyText } } }"
+  @bodies_query "query PullRequestBodies($ids: [ID!]!) { nodes(ids: $ids) { ... on IssueComment { id body } ... on PullRequestReview { id body } } }"
 
   # Each picked activity's `"excerpt"` (`HalC2.PullRequests.Wakes.excerpt/1`): the one
   # the stored snapshot has for it (same time, author and kind, in `known`), else its
@@ -1274,14 +1301,22 @@ defmodule HalC2.PullRequests.GitHub do
 
     {:ok,
      Map.new(found, fn {key, summary} ->
-       {key,
-        Enum.reduce(@activity_fields, summary, fn field, summary ->
-          Map.update(summary, field, nil, fn
-            list when is_list(list) -> Enum.map(list, &excerpt(&1, known[key], bodies))
-            %{} = activity -> excerpt(activity, known[key], bodies)
-            other -> other
-          end)
-        end)}
+       {
+         key,
+         # A summary whose comments were not read has no activity fields, and gets none.
+         Enum.reduce(@activity_fields, summary, fn field, summary ->
+           case summary do
+             %{^field => list} when is_list(list) ->
+               %{summary | field => Enum.map(list, &excerpt(&1, known[key], bodies))}
+
+             %{^field => %{} = activity} ->
+               %{summary | field => excerpt(activity, known[key], bodies)}
+
+             _ ->
+               summary
+           end
+         end)
+       }
      end)}
   end
 
@@ -1314,11 +1349,12 @@ defmodule HalC2.PullRequests.GitHub do
     if excerpt, do: Map.put(activity, "excerpt", excerpt), else: activity
   end
 
-  # `bodyText` is the body as GitHub renders it to text, without its HTML.
+  # The markdown as written: GitHub's `bodyText` renders it, losing `Promise<void>`
+  # and the like; `HalC2.PullRequests.Wakes.excerpt/1` drops the HTML itself.
   defp bodies(ctx, ids) do
     case graphql_partial(ctx, @bodies_query, %{"ids" => ids}) do
       {:ok, %{"nodes" => nodes}, _errors} when is_list(nodes) ->
-        for %{"id" => id, "bodyText" => body} <- nodes, into: %{}, do: {id, body}
+        for %{"id" => id, "body" => body} <- nodes, into: %{}, do: {id, body}
 
       other ->
         Logger.warning("pull request bodies on #{ctx.host} were not read: #{inspect(other)}")

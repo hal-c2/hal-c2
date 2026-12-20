@@ -11,9 +11,11 @@
 # "updatedAt" is at or after the listing's `filter.since`, as GitHub's `filterBy` does.
 # A rule with "summaries" ({"owner/name#number": pullRequest node}, and "viewer", a
 # login) answers a batched GraphQL summary read alias by alias, whichever pull requests
-# it asks for and in whatever order; one it does not know is null.
+# it asks for and in whatever order; one it does not know is null. A pull request node
+# with "commentsUnreadable" is answered without its comments, and with the error
+# GitHub gives for a field it could not resolve at that alias's comments.
 # A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
-# GraphQL `nodes(ids:)` read of comments and reviews with the "bodyText" of the
+# GraphQL `nodes(ids:)` read of comments and reviews with the "body" of the
 # comment and review nodes whose "id" it asks for, in order; one it does not know is null.
 # A rule with "pulls" (pull requests as `gh pr list --json` gives them) answers the
 # MC's GraphQL pull request listing, a search or a repository's own list, a page of
@@ -47,13 +49,21 @@ def since(out, stdin):
 def summaries(rule, stdin):
     query = json.loads(stdin).get("query", "")
     data = {"viewer": {"login": rule.get("viewer", "monalisa")}}
+    errors = []
     for alias, owner, name, number in re.findall(
         r'(s\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', query
     ):
-        data[alias] = {"pullRequest": rule["summaries"].get(f"{owner}/{name}#{number}")}
+        pr = rule["summaries"].get(f"{owner}/{name}#{number}")
+        if pr and pr.get("commentsUnreadable"):
+            pr = {**pr, "comments": None}
+            del pr["commentsUnreadable"]
+            errors.append({"type": "INTERNAL", "path": [alias, "pullRequest", "comments"],
+                           "message": "Something went wrong while executing your query."})
+        data[alias] = {"pullRequest": pr}
     body = {"data": data}
-    if "errors" in rule:
-        body["errors"] = rule["errors"]
+    errors += rule.get("errors", [])
+    if errors:
+        body["errors"] = errors
     return body
 
 def bodies(rule, stdin):
@@ -61,7 +71,7 @@ def bodies(rule, stdin):
     for pr in rule["bodies"].values():
         for node in ((pr or {}).get("comments") or {}).get("nodes", []) + ((pr or {}).get("reviews") or {}).get("nodes", []):
             if node.get("id"):
-                found[node["id"]] = {"id": node["id"], "bodyText": node.get("bodyText", "")}
+                found[node["id"]] = {"id": node["id"], "body": node.get("body", "")}
     ids = json.loads(stdin).get("variables", {}).get("ids", [])
     return {"data": {"nodes": [found.get(i) for i in ids]}}
 
