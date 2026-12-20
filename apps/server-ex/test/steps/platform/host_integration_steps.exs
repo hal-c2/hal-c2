@@ -11,7 +11,8 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     "VS Code" => {"code", "vscode"},
     "Cursor" => {"cursor", "cursor"},
     "Zed" => {"zed", "zed"},
-    "IntelliJ" => {"idea", "idea"}
+    "IntelliJ" => {"idea", "idea"},
+    "Antigravity IDE" => {"antigravity", "antigravity"}
   }
 
   # --- fake host programs --------------------------------------------------------------
@@ -1299,6 +1300,245 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
   step "the available editors include Cursor", context do
     assert "cursor" in context.server_config["availableEditors"]
+    context
+  end
+
+  # --- editor discovery: bundles, Toolbox, Windows ---------------------------------------
+
+  # A fake program at `path` that reports `name` and its arguments, as `install/2` does.
+  defp fake_program(context, path, name) do
+    context = listen(context)
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/usr/bin/env bash
+    exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+    printf '%s\\x1f' #{sh(name)} "$@" >&3
+    printf '\\n' >&3
+    read -r -u 3 _
+    """)
+
+    File.chmod!(path, 0o755)
+    context
+  end
+
+  # The launched program's name and arguments, then it is let go.
+  defp launched_and_released(context) do
+    {conn, argv} = launched(context)
+    :ok = :gen_tcp.send(conn, "exit\n")
+    :gen_tcp.close(conn)
+    argv
+  end
+
+  defp applications(context) do
+    dir = Mc.tmp_dir(context.mc, "Applications")
+    World.put_app_env(:os_type, {:unix, :darwin})
+    World.put_app_env(:editor_app_dirs, [dir])
+    dir
+  end
+
+  step ~r/^the Antigravity CLI "agy" is installed on the host and the Antigravity IDE is not$/,
+       context do
+    context = context |> headless() |> isolated() |> listen()
+    fake_program(context, Path.join(context.bin, "agy"), "agy")
+  end
+
+  step "the available editors do not include Antigravity", context do
+    refute "antigravity" in context.server_config["availableEditors"]
+    context
+  end
+
+  step "the Antigravity IDE is installed on the host", context do
+    context |> headless() |> install("antigravity")
+  end
+
+  step "the MC launches the Antigravity IDE at that line", context do
+    assert launched_and_released(context) == ["antigravity", "--goto", context.target]
+    context
+  end
+
+  step "a Mac host with the Zed app installed and another program named \"zed\" earlier on its PATH",
+       context do
+    context = context |> install("zed")
+    apps = applications(context)
+    cli = Path.join(apps, "Zed.app/Contents/MacOS/cli")
+    fake_program(context, cli, "zed-app")
+  end
+
+  step ~r/^a client opens "(?<file>[^"]+)" in Zed$/, %{args: [file]} = context do
+    target = Path.join(Mc.tmp_dir(context.mc, "project"), file)
+    context |> Map.put(:target, target) |> open(%{"cwd" => target, "editor" => "zed"})
+  end
+
+  step "the Zed app opens it", context do
+    assert launched_and_released(context) == ["zed-app", context.target]
+    context
+  end
+
+  step ~r/^the editor "(?<bundle>[^"]+)" is installed in Applications on macOS$/,
+       %{args: [bundle]} = context do
+    context = isolated(context)
+    apps = applications(context)
+    name = bundle |> String.replace_suffix(".app", "") |> String.replace(~r/ \d[\d.]*$/, "")
+    launcher = if name == "IntelliJ IDEA", do: "idea", else: String.downcase(name)
+
+    fake_program(context, Path.join(apps, "#{bundle}/Contents/MacOS/#{launcher}"), launcher)
+    |> Map.put(:applications, apps)
+  end
+
+  step "the MC looks for installed editors", context do
+    server_config(context)
+  end
+
+  step "IntelliJ IDEA is available", context do
+    assert "idea" in context.server_config["availableEditors"]
+    context
+  end
+
+  step ~r/^"Visual Studio Code - Insiders.app" is not taken for "Visual Studio Code"$/, context do
+    code = Path.join(context.applications, "Visual Studio Code - Insiders.app")
+    context = fake_program(context, Path.join(code, "Contents/Resources/app/bin/code"), "code")
+    context = server_config(context)
+    editors = context.server_config["availableEditors"]
+    assert "vscode-insiders" in editors
+    refute "vscode" in editors
+    context
+  end
+
+  step "a thread is working in project checkout B while checkout A is open in a JetBrains IDE",
+       context do
+    context = context |> headless() |> install("idea")
+    Map.put(context, :project, Mc.tmp_dir(context.mc, "checkout-b"))
+  end
+
+  step "the user opens a positioned file link from the thread in that JetBrains IDE", context do
+    target = Path.join(context.project, "src/app.ts") <> ":12:4"
+
+    context
+    |> Map.put(:target, target)
+    |> open(%{"cwd" => target, "editor" => "idea", "projectRoot" => context.project})
+  end
+
+  step "the IDE is launched with the thread's project root alongside the file, line and column so it opens in checkout B's project window",
+       context do
+    file = Path.join(context.project, "src/app.ts")
+
+    assert launched_and_released(context) ==
+             ["idea", context.project, "--line", "12", "--column", "3", file]
+
+    context
+  end
+
+  step ~r/^JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "(?<script>[^"]+)"$/,
+       %{args: [script]} = context do
+    context = context |> headless() |> isolated() |> listen()
+    home = Mc.Host.home(context)
+    World.put_os_env("XDG_DATA_HOME", nil)
+    toolbox = Path.join(home, ".local/share/JetBrains/Toolbox/scripts")
+    fake_program(context, Path.join(toolbox, script), script)
+  end
+
+  step "the MC discovers installed editors and opens a workspace in IntelliJ IDEA", context do
+    context = server_config(context)
+    folder = Mc.tmp_dir(context.mc, "project")
+
+    context
+    |> Map.put(:target, folder)
+    |> open(%{"cwd" => folder, "editor" => "idea"})
+  end
+
+  step "IntelliJ IDEA is detected and launches through that Toolbox script", context do
+    assert "idea" in context.server_config["availableEditors"]
+    assert launched_and_released(context) == ["idea1", context.target]
+    context
+  end
+
+  step "both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context = bin(context)
+    local = Mc.tmp_dir(context.mc, "local-app-data")
+    World.put_os_env("LOCALAPPDATA", local)
+    context = fake_program(context, Path.join(context.bin, "zed.exe"), "zed-preview")
+    fake_program(context, Path.join(local, "Programs/Zed/bin/zed.exe"), "zed-stable")
+  end
+
+  step "the user opens a workspace with generic \"Zed\"", context do
+    folder = Mc.tmp_dir(context.mc, "project")
+    context |> Map.put(:target, folder) |> open(%{"cwd" => folder, "editor" => "zed"})
+  end
+
+  step "stable Zed is launched rather than the prerelease install", context do
+    assert launched_and_released(context) == ["zed-stable", context.target]
+    context
+  end
+
+  step ~r/^a project is located outside the user's home directory \(for example under "\/Volumes" or "\/tmp"\)$/,
+       context do
+    Mc.Host.home(context)
+    Map.put(context, :project, Mc.tmp_dir(context.mc, "project"))
+  end
+
+  step ~r/^an agent message links a home-relative file such as "~\/notes.md"$/, context do
+    home = Mc.Host.home(context)
+    File.write!(Path.join(home, "notes.md"), "")
+    context = context |> install("code") |> with_display()
+    Map.put(context, :notes, Path.join(home, "notes.md"))
+  end
+
+  step "the user clicks Open in preferred editor or Reveal in file manager on that link",
+       context do
+    context = open(context, %{"cwd" => "~/notes.md", "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    editor = launched_and_released(context)
+
+    context =
+      open(context, %{"cwd" => "~/notes.md", "editor" => "file-manager", "reveal" => true})
+
+    assert {:ok, nil} = context.reply
+    Map.put(context, :launches_seen, {editor, launched_and_released(context)})
+  end
+
+  step ~r/^the MC expands "~\/" to the user's home directory before launching the editor or file manager$/,
+       context do
+    {editor, manager} = context.launches_seen
+    assert editor == ["code", context.notes]
+    assert manager == ["xdg-open", Path.dirname(context.notes)]
+    context
+  end
+
+  step "the MC resolves a bare command on Windows with a mixed-case \"PathExt\" or lowercase \"pathext\" restricted to \".CMD\"",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_os_env("PATHEXT", nil)
+    World.put_os_env("PathExt", ".CMD")
+    bin(context)
+  end
+
+  step "both \".exe\" and \".cmd\" shims exist for that command", context do
+    context = fake_program(context, Path.join(context.bin, "code.exe"), "code-exe")
+    fake_program(context, Path.join(context.bin, "code.cmd"), "code-cmd")
+  end
+
+  step "executable discovery resolves the command and caches the result", context do
+    target = Mc.tmp_dir(context.mc, "project")
+    context = open(context, %{"cwd" => target, "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    first = launched_and_released(context)
+
+    # The same host with the variable now spelled in lowercase and allowing only ".EXE".
+    World.put_os_env("PathExt", nil)
+    World.put_os_env("pathext", ".EXE")
+    context = open(context, %{"cwd" => target, "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    Map.put(context, :resolved, {first, launched_and_released(context)})
+  end
+
+  step "it selects the \".cmd\" shim and does not reuse a cached entry from a different PATHEXT casing",
+       context do
+    {first, second} = context.resolved
+    assert hd(first) == "code-cmd"
+    assert hd(second) == "code-exe"
     context
   end
 

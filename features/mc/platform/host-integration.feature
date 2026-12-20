@@ -81,13 +81,13 @@ Feature: The MC working with its host machine
     And the HTTPS address reaches the client once it is checked, without reconnecting
 
   # Upstream #7079: the agy command is Google's Antigravity CLI, not the Antigravity IDE.
-  @backlog @mc @plugin-antigravity @priority-low
+  @mc @plugin-antigravity @priority-low
   Scenario: The agy command is not taken for the Antigravity IDE
     Given the Antigravity CLI "agy" is installed on the host and the Antigravity IDE is not
     When a client reads the MC's server config
     Then the available editors do not include Antigravity
 
-  @backlog @mc @plugin-antigravity @priority-low
+  @mc @plugin-antigravity @priority-low
   Scenario: The Antigravity IDE opens a location at its line
     Given the Antigravity IDE is installed on the host
     When a client opens "src/app.ts" at line 12 column 4 in Antigravity IDE
@@ -100,7 +100,7 @@ Feature: The MC working with its host machine
     When a client reads the MC's server config
     Then the available editors include Cursor
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On a Mac Zed is found by its app before a "zed" on the PATH
     Given a Mac host with the Zed app installed and another program named "zed" earlier on its PATH
     When a client opens "src/app.ts" in Zed
@@ -770,7 +770,7 @@ Feature: The MC working with its host machine
       | not signed in           | signs in to github.com  | HTTPS     |
       | signed in to github.com | signs out               | SSH       |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A JetBrains editor whose application bundle carries a version is found
     Given the editor "IntelliJ IDEA 2026.1.4.app" is installed in Applications on macOS
     When the MC looks for installed editors
@@ -914,7 +914,7 @@ Feature: The MC working with its host machine
     Then an available editor opens the project
 
   # Upstream #33558: JetBrains IDEs launched a positioned file link without its project root, opening the file inside whichever window was last active.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario: Opening a positioned file link in a JetBrains IDE targets the thread's project
     Given a thread is working in project checkout B while checkout A is open in a JetBrains IDE
     When the user opens a positioned file link from the thread in that JetBrains IDE
@@ -938,7 +938,7 @@ Feature: The MC working with its host machine
 
   # Upstream #23743: JetBrains Toolbox generates numbered shell scripts (such as "idea1") when
   # multiple installs exist, which editor discovery missed.
-  @backlog @mc
+  @mc
   Scenario: JetBrains IDEs with numbered Toolbox launcher scripts are discovered
     Given JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "idea1"
     When the MC discovers installed editors and opens a workspace in IntelliJ IDEA
@@ -962,7 +962,7 @@ Feature: The MC working with its host machine
 
   # Upstream #24656: choosing generic "Zed" on Windows launched a prerelease Zed install when it
   # appeared earlier on PATH than stable Zed.
-  @backlog @mc
+  @mc
   Scenario: Choosing Zed on Windows opens stable Zed ahead of a prerelease install on PATH
     Given both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH
     When the user opens a workspace with generic "Zed"
@@ -970,7 +970,7 @@ Feature: The MC working with its host machine
 
   # Upstream #31246: Open in preferred editor and Reveal in Finder/Explorer passed literal "~/..."
   # paths without expanding "~" when the project directory was outside the user's home folder.
-  @backlog @mc
+  @mc
   Scenario: Open in editor and Reveal expand home-relative file links from projects outside the home folder
     Given a project is located outside the user's home directory (for example under "/Volumes" or "/tmp")
     And an agent message links a home-relative file such as "~/notes.md"
@@ -979,7 +979,7 @@ Feature: The MC working with its host machine
 
   # Upstream #29376: Windows executable discovery read only exact-case env.PATHEXT, ignoring
   # mixed-case PathExt or lowercase pathext keys.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Windows command discovery honours PATHEXT regardless of environment key casing
     Given the MC resolves a bare command on Windows with a mixed-case "PathExt" or lowercase "pathext" restricted to ".CMD"
     And both ".exe" and ".cmd" shims exist for that command
