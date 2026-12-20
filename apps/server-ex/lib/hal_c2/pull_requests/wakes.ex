@@ -48,9 +48,10 @@ defmodule HalC2.PullRequests.Wakes do
   the news as heard and is left to settle instead of being woken; a close it is
   subscribed to is told first (`untold_close?/2`), and the thread settles after.
 
-  A watch the host kept refusing (the snapshot's `accessRefused`, from
+  A watch the host kept refusing (the link's `accessRefused`, from
   `HalC2.PullRequests.Sync`) is told once, as `:refused`, to a thread subscribed to
-  any of its news, which is told to watch it again only if it is still open.
+  any of its news, which is told to watch it again only if it is still open; that
+  holds for a pull request never read too, whose snapshot stays null.
 
   Each sidebar row whose links may hold something to hear is checked, and every
   thread once at start. `sweep/0` checks every thread now and returns when it is done.
@@ -287,21 +288,17 @@ defmodule HalC2.PullRequests.Wakes do
       Enum.any?(links, fn link ->
         host_off? = not host_on?(gates, link)
 
-        case {link["heard"], link["snapshot"]} do
-          {_, nil} ->
-            false
+        heard = link["heard"]
+        snapshot = link["snapshot"]
+        refused? = refused?(link)
 
-          {nil, _} ->
-            true
-
-          _ when handing_over? ->
-            true
-
-          _ when waiting? or not enabled? or host_off? ->
-            false
-
-          {heard, snapshot} ->
-            advance(heard, snapshot, []) != heard or changes(heard, snapshot) != []
+        cond do
+          snapshot == nil and not refused? -> false
+          snapshot != nil and not is_map_key(heard || %{}, "state") -> true
+          handing_over? -> true
+          waiting? or not enabled? or host_off? -> false
+          refused? or snapshot == nil -> true
+          true -> advance(heard, snapshot, []) != heard or changes(heard, snapshot) != []
         end
       end)
   end
@@ -456,6 +453,12 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp hear_link(link, away?, idle?, runs, gates) do
+    link
+    |> hear_snapshot(away?, idle?, runs, gates)
+    |> hear_refusal(away?, idle?, gates)
+  end
+
+  defp hear_snapshot(link, away?, idle?, runs, gates) do
     heard = link["heard"]
     snapshot = link["snapshot"]
 
@@ -463,8 +466,9 @@ defmodule HalC2.PullRequests.Wakes do
       snapshot == nil or link["source"] == "stack-dismissed" ->
         {link, []}
 
-      heard == nil ->
-        {Map.put(link, "heard", baseline(snapshot)), []}
+      # A first snapshot is a baseline, after any refusal heard before it was read.
+      not is_map_key(heard || %{}, "state") ->
+        {Map.put(link, "heard", advance(baseline_from(heard), snapshot, [])), []}
 
       away? or not host_on?(gates, link) ->
         {link, []}
@@ -483,18 +487,46 @@ defmodule HalC2.PullRequests.Wakes do
               else: Enum.reject(changes, &(event(&1) == "comments"))
           end)
 
-        # News of a kind the thread is not subscribed to is heard without telling; a
-        # watch the host refused is told to a thread subscribed to anything of it.
-        refused =
-          if refused?(heard, snapshot) and subscribed(link) != [], do: [:refused], else: []
-
-        case Enum.filter(changes, &(event(&1) in subscribed(link))) ++ refused do
+        # News of a kind the thread is not subscribed to is heard without telling.
+        case Enum.filter(changes, &(event(&1) in subscribed(link))) do
           [] -> {Map.put(link, "heard", advance(heard, snapshot, changes)), []}
           _ when not idle? -> {link, []}
           told -> {Map.put(link, "heard", advance(heard, snapshot, changes)), told}
         end
     end
   end
+
+  # A watch the host refused until it ended (`refused?/1`) is told after the rest of
+  # its news, once, to a thread subscribed to anything of it; one subscribed to nothing
+  # hears it without telling. Busy, it waits as subscribed news does.
+  defp hear_refusal({link, told}, away?, idle?, gates) do
+    cond do
+      not refused?(link) or link["source"] == "stack-dismissed" or away? or
+          not host_on?(gates, link) ->
+        {link, told}
+
+      subscribed(link) == [] ->
+        {heard_refusal(link), told}
+
+      idle? ->
+        {heard_refusal(link), told ++ [:refused]}
+
+      true ->
+        {link, told}
+    end
+  end
+
+  defp heard_refusal(link),
+    do:
+      Map.put(
+        link,
+        "heard",
+        Map.put(link["heard"] || %{}, "accessRefused", link["accessRefused"])
+      )
+
+  # What a first snapshot is heard over: the refusal heard before it, if one was.
+  defp baseline_from(heard),
+    do: Map.merge(%{"checksFailed" => false}, Map.take(heard || %{}, ["accessRefused"]))
 
   @events ~w(reviews comments checks conflicts merge_queue merged closed)
 
@@ -518,16 +550,18 @@ defmodule HalC2.PullRequests.Wakes do
     heard = link["heard"]
     snapshot = link["snapshot"]
 
-    is_map(heard) and is_map(snapshot) and link["source"] != "stack-dismissed" and
+    is_map(heard) and is_map_key(heard, "state") and is_map(snapshot) and
+      link["source"] != "stack-dismissed" and
       :closed in changes(heard, snapshot) and "closed" in subscribed(link) and
       host_on?(gates, link)
   end
 
   # The host refused the pull request until its watch ended (`HalC2.PullRequests.Sync`)
   # since the thread last heard it.
-  defp refused?(heard, snapshot),
+  defp refused?(link),
     do:
-      is_binary(snapshot["accessRefused"]) and snapshot["accessRefused"] != heard["accessRefused"]
+      is_binary(link["accessRefused"]) and
+        link["accessRefused"] != (link["heard"] || %{})["accessRefused"]
 
   @doc "The kinds of news `link` wakes its thread with: its `notify`, or every kind."
   def subscribed(%{"notify" => notify}) when is_list(notify), do: notify
@@ -563,15 +597,12 @@ defmodule HalC2.PullRequests.Wakes do
     snapshot = link["snapshot"]
     enabled = subscribed(link) -- before
 
-    if is_map(heard) and is_map(snapshot) and enabled != [] do
+    if is_map(heard) and is_map_key(heard, "state") and is_map(snapshot) and enabled != [] do
       {consumed, pending} = Enum.split_with(changes(heard, snapshot), &(event(&1) in enabled))
 
-      # A refused watch (`refused?/2`) waiting to be told is news of every kind it was
-      # subscribed to, so it stays to be told too.
       kept =
         pending
         |> Enum.flat_map(&Map.fetch!(@heard_fields, event(&1)))
-        |> then(&if(before == [], do: &1, else: &1 ++ ["accessRefused"]))
         |> Map.new(&{&1, held(heard, &1)})
 
       # A conflict heard before heads were kept has no head to restore.
@@ -579,9 +610,7 @@ defmodule HalC2.PullRequests.Wakes do
         heard
         |> advance(snapshot, consumed)
         |> Map.merge(kept)
-        |> Map.reject(fn {key, value} ->
-          key in ~w(conflictHead accessRefused) and value == nil
-        end)
+        |> Map.reject(fn {key, value} -> key == "conflictHead" and value == nil end)
 
       # Restoring a pending comment's marker on a link heard before comment
       # edits were stamped must not stamp it from that edit: the marker goes
@@ -671,13 +700,13 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_removal(heard, snapshot)
     |> advance_conflict(heard, snapshot, mergeability)
     |> advance_no_checks(heard, snapshot)
-    |> advance_refused(heard, snapshot)
+    |> advance_refused(heard)
   end
 
   # `accessRefused` is when the last watch the thread heard the host refuse ended
-  # (`refused?/2`), kept once there was one.
-  defp advance_refused(next, heard, snapshot) do
-    case snapshot["accessRefused"] || heard["accessRefused"] do
+  # (`hear_refusal/4`), which only that marks; a snapshot leaves it as it was.
+  defp advance_refused(next, heard) do
+    case heard["accessRefused"] do
       nil -> next
       at -> Map.put(next, "accessRefused", at)
     end

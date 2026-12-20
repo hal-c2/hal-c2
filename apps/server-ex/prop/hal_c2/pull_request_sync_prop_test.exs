@@ -29,10 +29,10 @@ defmodule HalC2.PullRequestSyncPropTest do
     whose comments did not change fetches none;
   - a read the host refuses (GitHub's FORBIDDEN) changes no link and is asked again at
     the next sweep, even of a pull request read lately; after 8 refused in a row its
-    links are marked refused and the sweep leaves the pull request alone, unless a link
-    has never been read; a request reads it again, and a read the host answers clears
-    the mark, except on a link the answer would take a merge away from. A restart
-    starts the count over (upstream #29450).
+    links are marked refused, those never read included, and the sweep leaves the pull
+    request alone; a request reads it again, and a read the host answers clears the
+    mark, except on a link the answer would take a merge away from. A restart starts
+    the count over (upstream #29450).
 
   A day passing is modelled by the host answering a pull request as closed days ago,
   since the sweep reads the age from the stored snapshot's `closedAt`.
@@ -246,8 +246,8 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp request_read(state, n),
     do: read(%{state | requested: MapSet.put(state.requested, n)}, n)
 
-  # A read the host refuses changes no link; the 8th in a row marks every link of `n`
-  # that was ever read, and drops the request.
+  # A read the host refuses changes no link; the 8th in a row marks every link of `n`,
+  # read before or not, and drops the request.
   defp read(%{host: host} = state, n) when :erlang.map_get(n, host) == :refused do
     count = Map.get(state.refusals, n, 0) + 1
 
@@ -258,11 +258,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         state
         | refusals: Map.delete(state.refusals, n),
           requested: MapSet.delete(state.requested, n),
-          ended:
-            MapSet.union(
-              state.ended,
-              MapSet.new(for t <- state.linked[n], state.shown[{t, n}] != nil, do: {t, n})
-            )
+          ended: MapSet.union(state.ended, MapSet.new(state.linked[n], &{&1, n}))
       }
     end
   end
@@ -303,16 +299,16 @@ defmodule HalC2.PullRequestSyncPropTest do
   defp unmerges?(:merged_untimed, answer), do: answer not in [:merged, :merged_untimed]
   defp unmerges?(_shown, _answer), do: false
 
-  # The pull requests a sweep must ask the host about: one requested, or with a link
-  # never read; else, unless every link is marked refused, one an unsettled thread's
+  # The pull requests a sweep must ask the host about: one requested; else, unless every
+  # link is marked refused, one with a link never read, or one an unsettled thread's
   # link shows open, or closed lately or merged with no merge time, and not read for 15
   # minutes.
   defp due(state) do
     for {n, threads} <- Enum.sort(state.linked),
         live = for(t <- threads, t not in state.settled, do: state.shown[{t, n}]),
-        n in state.requested or Enum.any?(threads, &(state.shown[{&1, n}] == nil)) or
+        n in state.requested or
           (not Enum.all?(threads, &({&1, n} in state.ended)) and
-             (:open in live or
+             (Enum.any?(threads, &(state.shown[{&1, n}] == nil)) or :open in live or
                 ((:closed in live or :merged_untimed in live) and
                    state.read[n] in [nil, :stale]))),
         do: n

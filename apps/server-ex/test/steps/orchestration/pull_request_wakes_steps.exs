@@ -1206,10 +1206,33 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     refuse(context, pr)
   end
 
-  # Ended: the snapshot keeps the refusal, and news on the host wakes nothing, as the
-  # sweep no longer reads it.
+  # Linking reads it at once and each sweep reads it after, as one never read, until the
+  # eighth refusal in a row ends its watch; none of those reads wakes anything, nor
+  # gives the link a snapshot.
+  step ~r/^"(?<thread>[^"]+)" links "(?<pr>[^"]+)", which the host refuses from its first read on$/,
+       %{args: [thread, pr]} = context do
+    context = context |> open(pr) |> put_in([:prs, pr, "accessRefused"], true) |> serve()
+    context = link(context, thread, pr)
+    flush(context)
+
+    ended? = fn ->
+      link = Enum.find(links(context, thread), &(name(&1) == pr))
+      assert link["snapshot"] == nil
+      link["accessRefused"] != nil
+    end
+
+    swept =
+      Enum.take_while(1..8, fn _ -> not ended?.() and :ok == HalC2.PullRequests.Sync.sweep() end)
+
+    assert ended?.(), "still watched after #{length(swept)} sweeps"
+    assert wakes(context, thread) == []
+    check(context)
+  end
+
+  # Ended: the link is marked refused, its snapshot (if it was ever read) kept as it was,
+  # and news on the host wakes nothing, as the sweep no longer reads it.
   step ~r/^the watch of "(?<pr>[^"]+)" ends$/, %{args: [pr]} = context do
-    assert [%{"snapshot" => %{"accessRefused" => at}}] =
+    assert [%{"accessRefused" => at, "snapshot" => snapshot}] =
              Enum.filter(links(context, "t1"), &(name(&1) == pr))
 
     assert is_binary(at)
@@ -1224,7 +1247,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context = check(context)
     assert wakes(context, "t1") == told
 
-    assert [%{"snapshot" => %{"accessRefused" => ^at, "checksState" => "failing"}}] =
+    assert [%{"accessRefused" => ^at, "snapshot" => ^snapshot}] =
              Enum.filter(links(context, "t1"), &(name(&1) == pr))
 
     context
@@ -1416,7 +1439,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     for _ <- 1..7 do
       :ok = HalC2.PullRequests.Sync.sweep()
       link = Enum.find(links(context, "t1"), &(name(&1) == pr))
-      assert link["snapshot"]["accessRefused"] == nil
+      assert link["accessRefused"] == nil
     end
 
     :ok = HalC2.PullRequests.Sync.sweep()

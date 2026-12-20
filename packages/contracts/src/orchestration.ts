@@ -339,9 +339,6 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   noChecks: Schema.optional(Schema.NullOr(Schema.String)),
   // GitHub only: the head a read saw checks on, which never counts as having none.
   checksSeenHead: Schema.optional(Schema.NullOr(Schema.String)),
-  // GitHub only: when the watch ended because the host kept refusing this account the
-  // pull request; absent while it is watched. Watching it again reads it again.
-  accessRefused: Schema.optional(IsoDateTime),
 });
 export type ThreadPullRequestSnapshot = typeof ThreadPullRequestSnapshot.Type;
 
@@ -391,10 +388,14 @@ export const ThreadPullRequestLink = Schema.Struct({
   linkedAt: IsoDateTime,
   snapshot: Schema.NullOr(ThreadPullRequestSnapshot),
   stack: Schema.NullOr(ThreadPullRequestStack),
+  // GitHub only: when the watch ended because the host kept refusing this account the
+  // pull request, whether or not it was ever read (snapshot null); absent while it is
+  // watched. Watching it again reads it again, and a read the host answers clears it.
+  accessRefused: Schema.optional(IsoDateTime),
   // The pull request as the wakes have accounted for it, so the MC wakes the thread only
   // for news (HalC2.PullRequests.Wakes): what its agent was told, and news `notify`
   // left untold, which a later subscription does not replay. Absent until the first
-  // snapshot.
+  // snapshot or ended watch.
   heard: Schema.optional(
     Schema.Struct({
       state: Schema.optional(PullRequestState),
@@ -408,6 +409,8 @@ export const ThreadPullRequestLink = Schema.Struct({
       mergeQueueRemovalAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       // The head the heard conflict was on, while it is heard as conflicting.
       conflictHead: Schema.optional(Schema.String),
+      // The link's last accessRefused the thread heard.
+      accessRefused: Schema.optional(IsoDateTime),
     }),
   ),
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every
@@ -1215,8 +1218,11 @@ const ThreadPullRequestLinkSyncCommand = Schema.Struct({
   commandId: CommandId,
   threadId: ThreadId,
   ...ThreadPullRequestKey.fields,
-  snapshot: ThreadPullRequestSnapshot,
+  // Null only to mark a pull request never read refused.
+  snapshot: Schema.NullOr(ThreadPullRequestSnapshot),
   stack: Schema.NullOr(ThreadPullRequestStack),
+  // The link's accessRefused; absent clears it.
+  accessRefused: Schema.optional(IsoDateTime),
 });
 
 const ThreadPullRequestLinkNotifyCommand = Schema.Struct({

@@ -469,6 +469,14 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the watch of "acme/app#12" ends
     And the agent of "t1" is told the watch stopped because the host refused access
 
+  # Upstream #29450: a pull request the host refuses from its very first read has nothing to
+  # show, and was read every minute for good, its agent never told.
+  @mc @priority-low
+  Scenario: A watch the host refuses from its first read ends and says so
+    When "t1" links "acme/app#13", which the host refuses from its first read on
+    Then the watch of "acme/app#13" ends
+    And the agent of "t1" is told the watch stopped because the host refused access
+
   # Upstream #30291: one sweep read no pull request until every host had answered, so one slow
   # host held back every other watched pull request's wake.
   @mc @priority-low

@@ -141,21 +141,49 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
   @refused %{"accessRefused" => "2030-01-02T00:00:00Z"}
 
   test "a watch the host refused is told once to a link subscribed to anything" do
-    assert {_, [told], [{_, [:refused]}]} = Wakes.hear([link(["reviews"], @refused)], false, true)
+    assert {_, [told], [{_, [:refused]}]} =
+             Wakes.hear([Map.merge(link(["reviews"], %{}), @refused)], false, true)
+
     assert told["heard"]["accessRefused"] == @refused["accessRefused"]
     assert {_, _, []} = Wakes.hear([told], false, true)
 
-    assert {[quiet], _, []} = Wakes.hear([link([], @refused)], false, true)
+    assert {[quiet], _, []} = Wakes.hear([Map.merge(link([], %{}), @refused)], false, true)
     assert quiet["heard"]["accessRefused"] == @refused["accessRefused"]
   end
 
   test "a refused watch waiting on a busy thread stays to be told when the link subscribes to more" do
-    waiting = link(["reviews"], @refused)
-    assert {[^waiting], _, []} = Wakes.hear([waiting], false, false)
+    # Busy, the news it is not subscribed to is heard; the refusal waits.
+    refused = Map.merge(link(["reviews"], %{}), @refused)
+    assert {[waiting], _, []} = Wakes.hear([refused], false, false)
+    refute Map.has_key?(waiting["heard"], "accessRefused")
 
     more = Wakes.resubscribe(waiting, ["reviews", "checks"])
     refute Map.has_key?(more["heard"], "accessRefused")
     assert {_, _, [{_, [:refused]}]} = Wakes.hear([more], false, true)
+  end
+
+  # Upstream #29450: a pull request the host refused from its first read has no snapshot,
+  # and its ended watch is told all the same; once a read is answered, that snapshot is
+  # a baseline, not news.
+  test "a watch the host refused before any read is told once, and its first snapshot is a baseline" do
+    never_read =
+      link(:all, %{})
+      |> Map.merge(%{"snapshot" => nil, "heard" => nil})
+      |> Map.merge(@refused)
+
+    assert {[^never_read], [told], [{_, [:refused]}]} = Wakes.hear([never_read], false, true)
+    assert told["heard"] == @refused
+    assert {_, _, []} = Wakes.hear([told], false, true)
+
+    read =
+      told
+      |> Map.delete("accessRefused")
+      |> Map.put("snapshot", %{"state" => "closed", "checksState" => "failing"})
+
+    assert {[quiet], _, []} = Wakes.hear([read], false, true)
+    assert quiet["heard"]["state"] == "closed"
+    assert quiet["heard"]["accessRefused"] == @refused["accessRefused"]
+    refute Wakes.untold_close?(read, %{})
   end
 
   # Restoring a pending comment on a link heard before comment edits were

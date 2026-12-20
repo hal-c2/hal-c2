@@ -20,10 +20,11 @@ defmodule HalC2.PullRequests.Sync do
   what is asked for (`sweep/0`, `request/1`, a link appearing) is read.
 
   A pull request GitHub refuses this account (`{:forbidden, _}` from the read) is read
-  again at the next sweep; after 8 refused reads in a row its watch ends: its links'
-  snapshots are kept, marked `accessRefused` (when), which `HalC2.PullRequests.Wakes`
-  tells the thread once, and the sweep no longer reads it. A request (watching it again,
-  a refresh, an action) reads it again, and a read the host answers clears the mark.
+  again at the next sweep; after 8 refused reads in a row its watch ends: its links are
+  marked `accessRefused` (when), snapshots kept as they were or still null if it was
+  never read, which `HalC2.PullRequests.Wakes` tells the thread once, and the sweep no
+  longer reads it. A request (watching it again, a refresh, an action) reads it again,
+  and a read the host answers clears the mark.
   Any other failure, an outage included, keeps the watch going (upstream #29450).
   """
 
@@ -382,12 +383,13 @@ defmodule HalC2.PullRequests.Sync do
       MapSet.member?(state.requested, key) or MapSet.member?(state.retry_stacks, key) ->
         true
 
+      # A watch the host kept refusing ended, read before or not; only a request reads it
+      # again.
+      Enum.all?(entries, fn {_row, link} -> is_binary(link["accessRefused"]) end) ->
+        false
+
       nil in snapshots ->
         true
-
-      # A watch the host kept refusing ended; only a request reads it again.
-      Enum.all?(snapshots, &is_binary(&1["accessRefused"])) ->
-        false
 
       Enum.any?(live, &(&1["state"] == "open")) ->
         true
@@ -480,7 +482,7 @@ defmodule HalC2.PullRequests.Sync do
     # A read the host answered ends a refusal (`refused/4`), so it is written even when
     # nothing else changed.
     if link["snapshot"] != nil and same_snapshot?(link["snapshot"], fields) and
-         link["stack"] == next_stack and link["snapshot"]["accessRefused"] == nil do
+         link["stack"] == next_stack and link["accessRefused"] == nil do
       {ok?, linked}
     else
       result =
@@ -499,16 +501,16 @@ defmodule HalC2.PullRequests.Sync do
     end
   end
 
-  # One more read of `key` the host refused: at the limit its links' snapshots are marked
-  # `accessRefused`, which ends their watch (`due?/4`), and the count starts again.
+  # One more read of `key` the host refused: at the limit its links are marked
+  # `accessRefused`, snapshot and stack as they were (null for one never read), which
+  # ends their watch (`due?/4`), and the count starts again.
   defp refused({state, linked}, key, entries, now) do
     count = Map.get(state.refusals, key, 0) + 1
 
     if count < @refusal_limit do
       {%{state | refusals: Map.put(state.refusals, key, count)}, linked}
     else
-      for {row, %{"snapshot" => %{} = snapshot} = link} <- entries,
-          snapshot["accessRefused"] == nil do
+      for {row, link} <- entries, link["accessRefused"] == nil do
         Orchestration.dispatch(%{
           "type" => "thread.pull-request-link.sync",
           "commandId" => "server:pr-sync:#{row["id"]}:#{HalC2.Environment.uuid4()}",
@@ -516,8 +518,9 @@ defmodule HalC2.PullRequests.Sync do
           "host" => Links.normalize(link)["host"],
           "repository" => link["repository"],
           "number" => link["number"],
-          "snapshot" => Map.put(snapshot, "accessRefused", HalC2.Projection.JS.iso(now)),
-          "stack" => link["stack"]
+          "snapshot" => link["snapshot"],
+          "stack" => link["stack"],
+          "accessRefused" => HalC2.Projection.JS.iso(now)
         })
       end
 
