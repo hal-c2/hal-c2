@@ -730,6 +730,9 @@ defmodule HalC2.Service do
         "KillMode=process",
         "TimeoutStopSec=#{@stop_timeout}",
         "OOMPolicy=continue",
+        # Memory the kernel reclaims from the agents' slice (`HalC2.Subprocess.Scopes`)
+        # before the MC's, under pressure (upstream #27176).
+        "MemoryLow=1536M",
         "Restart=always",
         "RestartSec=5",
         "StandardOutput=append:#{log}",
