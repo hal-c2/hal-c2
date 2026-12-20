@@ -3066,7 +3066,7 @@ Feature: ACP registry agents
 
   # Upstream #30544: owned ACP .cmd shim launches on Windows detached stdio pipes and hung
   # during agent startup.
-  @backlog @mc
+  @mc
   Scenario: Owned ACP .cmd shims on Windows keep stdio pipes attached
     Given HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a ".cmd" shim
     When the MC spawns that ACP agent process

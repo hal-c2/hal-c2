@@ -393,6 +393,109 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- a Chocolatey Claude on Windows --------------------------------------------------
+
+  # Windows is the MC's `:os_type` and a path under `chocolatey/`, where Chocolatey puts
+  # its shims; Claude 2.1.0 runs from there, and a fake npm on the PATH logs every call
+  # and says 9.9.9, so any look at npm shows.
+  step "Claude was installed with Chocolatey on Windows", context do
+    ctx = Acp.ready(context)
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:provider_compatibility, [])
+    root = Mc.tmp_dir(ctx.mc, "chocolatey")
+    # Under a `claude` folder, as a Chocolatey package can keep it: Claude's own installer
+    # does too, so only the Chocolatey path decides it is not updated in place.
+    shim = Path.join(root, "chocolatey/lib/claude-code/tools/claude/claude")
+    File.mkdir_p!(Path.dirname(shim))
+
+    File.write!(shim, """
+    #!/bin/sh
+    if [ "$1" = "--version" ]; then echo "2.1.0 (Claude Code)"; exit 0; fi
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
+    """)
+
+    File.chmod!(shim, 0o755)
+    World.put_app_env(:claude_command, [shim])
+
+    bin = Path.join(root, "bin")
+    npm_log = Path.join(root, "npm.log")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "npm"),
+      "#!/bin/sh\necho \"$*\" >> #{sh(npm_log)}\necho '\"9.9.9\"'\n"
+    )
+
+    File.chmod!(Path.join(bin, "npm"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    World.reset_provider_caches()
+    Map.merge(ctx, %{choco_bin: bin, npm_log: npm_log})
+  end
+
+  @choco_answers %{
+    "a newer Claude than the installed one" => "newer",
+    "a newer four-part release of the installed version" => "four-part",
+    "the installed version, though npm has a newer one" => "installed",
+    "no answer to the version lookup" => "none"
+  }
+
+  # The `choco` on the PATH answers the search; the read it starts is waited for.
+  step ~r/^Chocolatey (?<offers>a newer Claude than the installed one|a newer four-part release of the installed version|the installed version, though npm has a newer one|no answer to the version lookup)$/,
+       %{args: [offers]} = context do
+    choco = Path.join(context.choco_bin, "choco")
+
+    File.write!(choco, """
+    #!/bin/sh
+    case #{sh(Map.fetch!(@choco_answers, offers))} in
+      newer) echo 'claude-code|2.2.0' ;;
+      four-part) echo 'claude-code|2.1.0.1' ;;
+      installed) echo 'claude-code|2.1.0' ;;
+      *) echo 'Unable to reach the feed' >&2; exit 1 ;;
+    esac
+    """)
+
+    File.chmod!(choco, 0o755)
+    World.put_app_env(:provider_update_checks, true)
+    :ok = HalC2.Settings.watch(self())
+    Acp.provider("claudeAgent")
+    choco_read_ended()
+    context
+  end
+
+  defp choco_read_ended do
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+    if :persistent_term.get({HalC2.ProviderUpdates, :choco, "claude-code", :reading}, false),
+      do: choco_read_ended()
+  end
+
+  step ~r/^the user can copy "(?<command>[^"]+)"$/, %{args: [command]} = context do
+    advisory = context.claude["versionAdvisory"]
+    assert advisory["status"] == "behind_latest"
+    assert advisory["updateCommand"] == command
+    context
+  end
+
+  step "Claude shows no update", context do
+    assert %{"status" => "current", "latestVersion" => "2.1.0"} =
+             context.claude["versionAdvisory"]
+
+    context
+  end
+
+  step "Claude's latest version is unknown and npm is not asked", context do
+    assert %{"status" => "unknown", "latestVersion" => nil} = context.claude["versionAdvisory"]
+    # Other providers may look themselves up; Claude's package is the one that matters.
+    log = with {:ok, text} <- File.read(context.npm_log), do: text, else: (_ -> "")
+    refute log =~ "claude-code"
+    context
+  end
+
+  step "the user is not offered to update Claude now", context do
+    assert context.claude["versionAdvisory"]["canUpdate"] == false
+    context
+  end
+
   # --- sign-in -----------------------------------------------------------------------
 
   step "the user tries to sign in to Codex from HAL-C2", context do

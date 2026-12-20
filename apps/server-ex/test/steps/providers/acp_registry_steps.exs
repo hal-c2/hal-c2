@@ -546,6 +546,46 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     end
   end
 
+  # --- a .cmd shim on Windows -----------------------------------------------------------
+
+  # Windows is the MC's `:os_type`; the registry agent is a `.cmd` shim, which only a
+  # `cmd.exe` runs. The `cmd.exe` on this machine's PATH logs its argv, drops `/c` and
+  # runs the script with the same standard streams, as the real one does.
+  step "HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a \".cmd\" shim",
+       context do
+    ctx = acme(context)
+    World.put_app_env(:os_type, {:win32, :nt})
+    bin = Path.join(ctx.mc.home, "windows-bin")
+    log = Path.join(ctx.mc.home, "cmd-exe.log")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "cmd.exe"),
+      "#!/bin/sh\necho \"$*\" >> #{sh(log)}\nshift\nexec \"$@\"\n"
+    )
+
+    File.chmod!(Path.join(bin, "cmd.exe"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    shim = Acp.wrapper(ctx, Path.join(bin, "acme.cmd"), "acme")
+    World.put_app_env(:acp_commands, %{"acme" => [shim]})
+    Map.merge(ctx, %{shim: shim, cmd_log: log})
+  end
+
+  step "the MC spawns that ACP agent process", context do
+    ctx = run_on_acme(context, "hello")
+    [run] = Acp.await_runs(thread(ctx), 1)
+    Map.put(ctx, :run, run)
+  end
+
+  step "the process stays attached to its stdio pipes so ACP requests and responses flow without hanging",
+       context do
+    # `cmd.exe /c <shim>` started it, and the turn round-tripped over its pipes.
+    assert File.read!(context.cmd_log) =~ "/c #{context.shim}"
+    assert context.run["status"] == "completed"
+    assert Acp.assistant_text(thread(context)) =~ "Hello from acme"
+    context
+  end
+
   step "the local executable runs with the registry's arguments and environment", context do
     root = World.project(context).root
     assert [launch | _] = Enum.filter(Acp.launches(context, "acme"), &(&1["cwd"] == root))
