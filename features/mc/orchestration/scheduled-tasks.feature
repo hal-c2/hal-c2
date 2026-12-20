@@ -454,6 +454,13 @@ Feature: Scheduled tasks
     When the scheduled task is updated with freshSession turned on
     Then the stored task has freshSession turned on and its next run starts a fresh session
 
+  # A fresh session starts in the task's thread; an unbound task has none to start anew.
+  @mc
+  Scenario: freshSession is refused on a task bound to no thread
+    Given an agent's unbound scheduled task exists with freshSession turned off
+    When an agent asks for freshSession on a new unbound task and on that unbound task
+    Then both calls are refused as invalid requests and the stored tasks are unchanged
+
   # Upstream #34811: a fresh-session schedule refused to fire while an older session of the thread
   # still had background work running. Blocked on #3220: HAL-C2 has one conversation per thread.
   @backlog @blocked @mc

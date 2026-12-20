@@ -1003,6 +1003,56 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "an agent's unbound scheduled task exists with freshSession turned off", context do
+    context = caller(context, "caller", "demo")
+
+    reply =
+      tool(context, "caller", "schedule_task", %{
+        "title" => "loose",
+        "prompt" => "Check CI in a new conversation.",
+        "schedule" => every(1),
+        "bindToCurrentThread" => false
+      })
+
+    assert {:ok, %{"task" => task}} = reply
+    assert task["threadId"] == nil
+    put_in(context, [:tasks, "loose"], task["id"])
+  end
+
+  step "an agent asks for freshSession on a new unbound task and on that unbound task", context do
+    created =
+      tool(context, "caller", "schedule_task", %{
+        "title" => "never",
+        "prompt" => "Never stored.",
+        "schedule" => every(1),
+        "bindToCurrentThread" => false,
+        "freshSession" => true
+      })
+
+    updated =
+      tool(context, "caller", "update_scheduled_task", %{
+        "scheduledTaskId" => context.tasks["loose"],
+        "freshSession" => true
+      })
+
+    Map.put(context, :refusals, {created, updated})
+  end
+
+  step "both calls are refused as invalid requests and the stored tasks are unchanged", context do
+    {created, updated} = context.refusals
+
+    for reply <- [created, updated] do
+      assert {:error, text} = reply
+      assert text =~ "freshSession needs a task bound to this thread"
+    end
+
+    loose = current(context, "loose")
+    assert loose["threadId"] == nil
+    refute loose["threadMode"] == "fresh_session"
+    assert Enum.map(tasks(), & &1["title"]) == ["loose"]
+    context
+  end
+
   # --- runs that do not complete (upstream #34815) ------------------------------------------------
 
   step "a project folder is outside any Git repository", context do
