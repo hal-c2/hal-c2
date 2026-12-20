@@ -128,11 +128,17 @@ def answer_from_gate(ctx, turn_id, name="answer"):
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-gate-{PROCESS_TOKEN}", "text": answer}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
-# "stream paragraphs" writes three paragraphs and a code block in pieces; "stream a reply"
-# writes text while a command runs and the plan changes. Each waits at gates in between.
+# "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
+# writes section titles and pauses after each; "stream a title last" ends the reply on a
+# title; "stream a reply" writes text while a command runs and the plan changes. Each
+# waits at gates in between.
 def stream_reply(ctx, text):
     if "stream paragraphs" in text:
         parts = ["One.\n\nTw", "o.\n\n```\ncode", "\n```\n\nThree."]
+    elif "stream titles" in text:
+        parts = ["Intro.\n\n## Plan\n\n", "First step.\nSecond step.\n\n**Risks**\n\n", "None.\n\n", "Done."]
+    elif "stream a title last" in text:
+        parts = ["Done.\n\n## Next steps\n\n"]
     else:
         parts = ["Working on it.\n\nStill ", "going.\n\nDone."]
     msg = {**ctx, "item": {"type": "agentMessage", "id": "msg-stream", "text": ""}}
@@ -145,6 +151,8 @@ def stream_reply(ctx, text):
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-s", "delta": "a.txt\n"}})
             send({"method": "turn/plan/updated", "params": {**ctx, "plan": [{"step": "List files", "status": "inProgress"}]}})
+    if "stream a title last" in text:
+        gate("go-1")
     if "stream a reply" in text:
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
     send({"method": "item/completed", "params": {**ctx, "item": {**msg["item"], "text": "".join(parts)}}})
@@ -479,7 +487,7 @@ for line in sys.stdin:
             continue
         if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
-        if "stream paragraphs" in text or "stream a reply" in text:
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
