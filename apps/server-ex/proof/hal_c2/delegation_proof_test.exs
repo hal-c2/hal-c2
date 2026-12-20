@@ -36,7 +36,9 @@ defmodule HalC2.DelegationProofTest do
       # never ran cancels its task. Both are cancel/3, whatever the child is doing.
       # It marks the task stopped first, which a boot after a crash finishes.
       "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(stop-mark cancel cancel-refused),
-      "HalC2.Orchestration.Delegation.child_stopped/1" => "cancel",
+      # Stop on a child with no run left working ends its task from its last run, whatever
+      # background work still holds it.
+      "HalC2.Orchestration.Delegation.child_stopped/1" => ~w(cancel stop-child),
       # The Stop's cancel and the boot that finishes it clear its mark.
       "HalC2.Orchestration.Delegation.unmark_stop/2" => ~w(cancel cancel-refused finish-stop),
       "HalC2.Orchestration.Delegation.reconcile/2" => ~w(reconcile-boot reconcile-after),
@@ -152,7 +154,8 @@ defmodule HalC2.DelegationProofTest do
         "A task is not settled between its subagent's background work ending and the turn that work wakes",
         "A Grok subagent's background work ending settles its task with its last answer",
         "A task whose end report was lost settles without a restart",
-        "Cancelling a task that waits on background work stops that work"
+        "Cancelling a task that waits on background work stops that work",
+        "Stop clears a finished task held open by stale native activity"
       ],
       "mc/orchestration/recovery-and-idle-sessions.feature" => [
         "A delegated child is not continued after its parent was stopped"
@@ -161,7 +164,8 @@ defmodule HalC2.DelegationProofTest do
 
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
-  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark)
+  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark
+              stop-child)
 
   # The code's own rules, which a rule that stays enabled takes in the end.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run check sweep reconcile-boot
@@ -172,7 +176,8 @@ defmodule HalC2.DelegationProofTest do
         "async-start(2, wakes-itself)",
         "waiting-start(2, grok)",
         "async-start(2, grok)",
-        "stopped-start(2, wakes-itself)"
+        "stopped-start(2, wakes-itself)",
+        "child-stopped-start(2, wakes-itself)"
       ] do
     test "a task settles once, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "settled-twice", [])
@@ -198,8 +203,12 @@ defmodule HalC2.DelegationProofTest do
       refute_reachable(proof, unquote(init), "stale-stop", [])
     end
 
-    test "a task never ends while a command of its child runs, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "bg-settled", [])
+    # The user's Stop on the child ends its task whatever command still reads as running:
+    # one its provider never reported ended would hold the task for good (upstream #32307).
+    unless init =~ "child-stopped" do
+      test "a task never ends while a command of its child runs, from #{init}", %{proof: proof} do
+        refute_reachable(proof, unquote(init), "bg-settled", [])
+      end
     end
 
     # A provider that wakes itself (Codex, Claude) ends the command before it queues the

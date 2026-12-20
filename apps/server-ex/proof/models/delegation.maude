@@ -40,6 +40,8 @@ mod DELEGATION is
   op cancel-call : -> Item [ctor] .
   --- The user's Stop on the parent to come, and the stop it marks on the task in the store.
   ops stop-call stop-req : -> Item [ctor] .
+  --- The user's Stop on the child (the Agents panel's) to come.
+  op child-stop : -> Item [ctor] .
   --- The caller's wait for the task.
   op wait : Wait -> Item [ctor] .
   --- The report of the end of a child's run: its number and the retries left.
@@ -186,6 +188,23 @@ mod DELEGATION is
     stop-call mc(up) task(running, D, W) => mc(up) task(running, D, W) stop-req cancel-call .
   crl [stop-mark] : stop-call mc(up) task(T, D, W) => mc(up) task(T, D, W) if T =/= running .
 
+  --- child_stopped/1 --------------------------------------------------------------------
+
+  --- The user stops the child. A run that works is interrupted, and reports as it ends.
+  --- With no run left working the task ends from its last run now, though a command of
+  --- the child still reads as running: one whose end its provider never reported holds
+  --- the task open for good (upstream #32307).
+  rl [stop-child] : { child-stop mc(up) child(true, N, K) C }
+    => { mc(up) stop-settle(child(true, N, K) C) } .
+
+  op stop-settle : Conf -> Conf .
+  ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
+    = task(ended, deliver(D, W, B), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if deliver(D, W, B) == delivered then s A else A fi) C
+    if K > 0 .
+  ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) C if K < N .
+  eq stop-settle(C) = C [owise] .
+
   --- recovery -------------------------------------------------------------------------
 
   --- Recovery.run/0, thread by thread: reconcile/1 first, then settle/1.
@@ -257,6 +276,7 @@ mod DELEGATION is
   eq kill(call(W) C) = kill(C) .
   eq kill(cancel-call C) = kill(C) .
   eq kill(stop-call C) = kill(C) .
+  eq kill(child-stop C) = kill(C) .
   eq kill(wake-due C) = kill(C) .
   eq kill(chk C) = kill(C) .
   eq kill(wait(waiting) C) = wait(dead) kill(C) .
@@ -279,6 +299,12 @@ mod DELEGATION is
   eq stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                              wakes(0) child(false, 0, 0) wait(nowait) call(always)
                              stop-call faults(F) prov(P) bgs(1) } .
+
+  --- As async-start, with the user's Stop on the child to come in place of a cancel.
+  op child-stopped-start : Nat Prov -> Sys .
+  eq child-stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                                   settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                                   call(always) child-stop faults(F) prov(P) bgs(1) } .
 
   --- No task is left running.
   op resting : Sys -> Bool .

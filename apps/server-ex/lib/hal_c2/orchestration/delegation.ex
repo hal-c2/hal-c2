@@ -621,18 +621,19 @@ defmodule HalC2.Orchestration.Delegation do
     :ok
   end
 
-  # Settles `task` if its child is quiet; true once the task has ended.
-  defp settle_quiet(child, child_id, parent_id, task) do
+  # Settles `task` if its child is quiet (`quiet`, `quiet?/1` unless a Stop asks for
+  # less); true once the task has ended.
+  defp settle_quiet(child, child_id, parent_id, task, quiet \\ &quiet?/1) do
     # A child that has not started its first run yet has not begun the task. Quiet in
     # the earlier snapshot, then decided from a newer one read after its continuations.
     # A follow-up begins with the run its message starts: until then the child's quiet
     # is the end of the task before it, not of this one.
     with [_ | _] <- StreamState.list(child, "run"),
          true <- begun?(child, task),
-         true <- quiet?(child),
+         true <- quiet.(child),
          {child, continuations} = continuations(child_id),
          [_ | _] = runs <- StreamState.list(child, "run"),
-         true <- quiet?(child),
+         true <- quiet.(child),
          false <- continuing?(child, continuations),
          {status, run, ended_at} <- last_end(child, runs) do
       result =
@@ -1337,8 +1338,11 @@ defmodule HalC2.Orchestration.Delegation do
   Called when the user stops `thread_id`: when it is the child of a task that has not
   ended and has not started a run for it, nothing would end that task, so it is
   cancelled (`cancel/3`), and its caller is not woken for it. A child that ran ends its
-  task from how that run ended, as it always does. A task that already ended has its
-  state sent again, and answers `:ended`: the Stop had nothing to stop, and is done.
+  task from how that run ended, as it always does; when no run of it is left working,
+  the Stop ends it that way now, whatever background work still holds it open (a
+  native subagent its provider never reported ended, upstream #32307), and answers
+  `:ended`. A task that already ended has its state sent again, and answers `:ended`:
+  the Stop had nothing to stop, and is done.
   """
   def child_stopped(thread_id) do
     child = stream(thread_id)
@@ -1360,6 +1364,12 @@ defmodule HalC2.Orchestration.Delegation do
         task["status"] not in @terminal and Enum.all?(runs, &(&1["status"] == "queued")) ->
           cancel(parent_id, task["id"])
           :ok
+
+        task["status"] not in @terminal and
+            settle_quiet(child, thread_id, parent_id, task, &(not working?(owed_runs(&1)))) ->
+          # It may have been the last thing its caller, itself a subagent, waited on.
+          settle_if_quiet(parent_id)
+          :ended
 
         true ->
           :ok
@@ -2155,7 +2165,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   @interrupted_next "The subagent stopped before it finished, so summary is the last thing it said, not its answer. Read its thread to see how far it got, then resume it with a message or delegate again."
 
-  @running_next "Completion wakes this thread, so end your turn. Do not wait on it or poll it."
+  @running_next "Completion wakes this thread, so end your turn once your other work is done. Meanwhile, carry on with work that does not need its result. Do not wait on it or poll it."
   @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."
