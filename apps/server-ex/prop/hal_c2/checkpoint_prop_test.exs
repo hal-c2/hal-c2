@@ -432,6 +432,139 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # The same law with a populated git submodule at `vendor/lib` (upstream #30829):
+  # a restore puts back the submodule's files as captured, besides the workspace's.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
+  property "restoring a checkpoint puts back the files of a populated submodule",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [first, second, sub_first, sub_second] <-
+             [snapshot(), snapshot(), snapshot(), snapshot()] do
+      submodule_round_trip({first, sub_first}, {second, sub_second})
+    end
+  end
+
+  defp submodule_round_trip({first, sub_first}, {second, sub_second}) do
+    dir = scratch_dir()
+    source = dir <> "-lib"
+    File.mkdir_p!(source)
+
+    try do
+      for repo <- [dir, source] do
+        git!(repo, ~w(init -q -b main))
+        write_snapshot(repo, %{"README.md" => "readme\n"})
+        git!(repo, ~w(add README.md))
+        git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
+      end
+
+      git!(dir, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, "vendor/lib"])
+      git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
+      sub = Path.join(dir, "vendor/lib")
+
+      write_snapshot(dir, first)
+      write_snapshot(sub, sub_first)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/sub-first")
+      write_snapshot(dir, second)
+      write_snapshot(sub, sub_second)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/test/sub-second")
+
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/sub-first")
+      first_back = read_snapshot(dir) == first and read_snapshot(sub) == sub_first
+      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/sub-second")
+      second_back = read_snapshot(dir) == second and read_snapshot(sub) == sub_second
+
+      Checkpoint.delete_ref(dir, "refs/hal-c2/test/sub-first")
+      refs_gone = not Checkpoint.exists?(sub, "refs/hal-c2/test/sub-first")
+
+      first_back and second_back and refs_gone
+    after
+      File.rm_rf!(dir)
+      File.rm_rf!(source)
+    end
+  end
+
+  # Upstream #24140: storage cleanup prunes a deleted thread's checkpoint refs unless a
+  # standing thread still reads them, being forked from it (through any chain of forks,
+  # deleted ones too); a subagent reads none of its parent's. The model says it from
+  # the other side: a thread is needed when a fork of it stands or is itself needed.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
+  property "pruning removes exactly the refs that only deleted threads need",
+    numtests: HalC2.Prop.numtests(25) do
+    forall threads <- lineage() do
+      dir = scratch_dir()
+
+      try do
+        git!(dir, ~w(init -q -b main))
+        # Git knows the empty tree without storing it.
+        empty = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+        commit =
+          String.trim(git!(dir, ~w(-c user.name=t -c user.email=t@t commit-tree -m c) ++ [empty]))
+
+        for %{"id" => id} <- threads,
+            do: git!(dir, ["update-ref", Checkpoint.ref(Checkpoint.scope_id(id), 1), commit])
+
+        pruned = MapSet.new(Checkpoint.prunable_scopes(threads))
+
+        expected =
+          MapSet.new(
+            for t <- threads,
+                t["deletedAt"] && not needed?(t, threads),
+                do: Checkpoint.scope_id(t["id"])
+          )
+
+        deleted = Checkpoint.prune(dir, pruned)
+
+        kept =
+          for %{"id" => id} <- threads,
+              Checkpoint.exists?(dir, Checkpoint.ref(Checkpoint.scope_id(id), 1)),
+              do: Checkpoint.scope_id(id)
+
+        pruned == expected and deleted == MapSet.size(pruned) and
+          MapSet.new(kept) ==
+            MapSet.difference(MapSet.new(threads, &Checkpoint.scope_id(&1["id"])), pruned)
+      after
+        File.rm_rf!(dir)
+      end
+    end
+  end
+
+  defp needed?(thread, threads) do
+    Enum.any?(threads, fn child ->
+      get_in(child, ["lineage", "parentThreadId"]) == thread["id"] and
+        get_in(child, ["lineage", "relationshipToParent"]) != "subagent" and
+        (child["deletedAt"] == nil or needed?(child, threads))
+    end)
+  end
+
+  # Up to 8 threads, each deleted or standing, the later ones forked from, or a
+  # subagent or a plain child of, an earlier one.
+  defp lineage do
+    let links <-
+          resize(
+            8,
+            list({boolean(), oneof([exactly(nil), {nat(), oneof(["fork", "subagent", nil])}])})
+          ) do
+      links
+      |> Enum.with_index()
+      |> Enum.map(fn {{deleted, link}, i} ->
+        lineage =
+          case link do
+            {parent, relationship} when i > 0 ->
+              %{"parentThreadId" => "t#{rem(parent, i)}", "relationshipToParent" => relationship}
+
+            _ ->
+              nil
+          end
+
+        %{
+          "id" => "t#{i}",
+          "deletedAt" => if(deleted, do: "2026-12-20T00:00:00Z"),
+          "lineage" => lineage
+        }
+      end)
+    end
+  end
+
   defp sub_snapshot, do: oneof([exactly(%{}), snapshot()])
 
   defp sub_round_trip(first, second) do

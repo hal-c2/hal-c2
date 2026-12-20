@@ -24,6 +24,8 @@ defmodule HalC2.Checkpoint do
   @recovery_max_candidates 64
   @recovery_timeout_ms 5_000
   @recovery_listing_max_bytes 16 * 1024 * 1024
+  # Upstream #34849: a slow baseline held every prompt up for 30 seconds.
+  @baseline_timeout_ms 5_000
   @identity [
     {"GIT_AUTHOR_NAME", "HAL-C2"},
     {"GIT_AUTHOR_EMAIL", "hal-c2@users.noreply.github.com"},
@@ -50,10 +52,7 @@ defmodule HalC2.Checkpoint do
   def checkpoint_id(scope_id, ordinal), do: "checkpoint:scope:#{uri(scope_id)}:name:#{ordinal}"
 
   @doc "The git ref holding the checkpoint at `ordinal` in a scope."
-  def ref(scope_id, ordinal) do
-    key = :crypto.hash(:sha256, scope_id) |> Base.encode16(case: :lower) |> binary_part(0, 32)
-    "#{@refs_prefix}/#{Base.url_encode64(key, padding: false)}/ordinal/#{ordinal}"
-  end
+  def ref(scope_id, ordinal), do: "#{@refs_prefix}/#{scope_key(scope_id)}/ordinal/#{ordinal}"
 
   defp uri(part), do: URI.encode(part, &URI.char_unreserved?/1)
 
@@ -76,20 +75,37 @@ defmodule HalC2.Checkpoint do
 
   @doc """
   Captures the workspace before run `ordinal + 1` unless that checkpoint exists, so
-  the run's diff has a starting point. Failures are logged; the run goes ahead.
+  the run's diff has a starting point. Failures are logged; the run goes ahead. A
+  baseline still capturing after 5 seconds (`:checkpoint_baseline_timeout_ms`) is
+  stopped where it stands, its guard saying so (`guarded/4`), and the run goes ahead
+  without it.
   """
   def baseline(cwd, scope_id, ordinal) do
     ref = ref(scope_id, ordinal)
 
-    with true <- repo?(cwd),
-         nil <- existing(cwd, ref),
-         {:error, reason} <- capture(cwd, ref) do
+    result =
+      HalC2.Git.within(baseline_timeout_ms(), fn ->
+        with :repo <- workspace(cwd),
+             nil <- existing(cwd, ref),
+             do: capture(cwd, ref),
+             else: (_ -> :ok)
+      end)
+
+    unless result == {:ok, :ok} do
       require Logger
-      Logger.warning("checkpoint baseline failed in #{cwd}: #{inspect(reason)}")
+      Logger.warning("checkpoint baseline failed in #{cwd}: #{baseline_failure(result)}")
     end
 
     :ok
   end
+
+  @doc "How long a baseline capture may take (`baseline/3`) before it is given up."
+  def baseline_timeout_ms,
+    do: Application.get_env(:hal_c2, :checkpoint_baseline_timeout_ms, @baseline_timeout_ms)
+
+  defp baseline_failure(:timeout), do: "gave up after #{baseline_timeout_ms()} ms"
+  defp baseline_failure({:ok, {:error, reason}}), do: inspect(reason)
+  defp baseline_failure({:exit, reason}), do: inspect(reason)
 
   @doc """
   Captures the workspace after run `ordinal` and returns its checkpoint entity
@@ -98,22 +114,25 @@ defmodule HalC2.Checkpoint do
   def capture_run(cwd, scope_id, ordinal, run_id, node_id, thread_id, at) do
     ref = ref(scope_id, ordinal)
 
-    {status, files} =
-      cond do
-        not repo?(cwd) ->
-          {"missing", []}
+    {status, files, failure} =
+      case workspace(cwd) do
+        :none ->
+          {"missing", [], nil}
 
-        true ->
+        {:error, reason} ->
+          capture_failed(cwd, ref, reason)
+
+        :repo ->
           case capture(cwd, ref) do
-            :ok -> {"ready", changed_files(cwd, scope_id, ordinal, ref)}
+            :ok -> {"ready", changed_files(cwd, scope_id, ordinal, ref), nil}
             # A workspace its repository ignores, holding nothing tracked, has
             # nothing to capture: missing, not an error.
-            {:error, :ignored_workspace} -> {"missing", []}
+            {:error, :ignored_workspace} -> {"missing", [], nil}
             {:error, reason} -> capture_failed(cwd, ref, reason)
           end
       end
 
-    %{
+    checkpoint = %{
       "id" => checkpoint_id(scope_id, ordinal),
       "threadId" => thread_id,
       "scopeId" => scope_id,
@@ -127,6 +146,9 @@ defmodule HalC2.Checkpoint do
       "files" => files,
       "capturedAt" => at || Entities.now()
     }
+
+    # Why the capture failed, for the thread to say; no field of the entity.
+    if failure, do: Map.put(checkpoint, "failure", failure), else: checkpoint
   end
 
   # The files changed since the previous checkpoint. A summary that cannot be
@@ -150,7 +172,28 @@ defmodule HalC2.Checkpoint do
   defp capture_failed(cwd, ref, reason) do
     require Logger
     Logger.warning("checkpoint capture failed in #{cwd} for #{ref}: #{inspect(reason)}")
-    {"error", []}
+    {"error", [], failure_message(reason)}
+  end
+
+  defp failure_message({_status, err}) when is_binary(err) and err != "", do: err
+  defp failure_message(reason) when is_binary(reason), do: reason
+  defp failure_message(reason), do: inspect(reason)
+
+  # What `cwd` is to git: `:repo`, `:none` (not there, or in no repository), or
+  # `{:error, err}` when git fails otherwise (a config it cannot read, a repository
+  # it does not trust), which must not read as having no repository: the turn's
+  # changes would go unrecorded without a word.
+  defp workspace(cwd) do
+    if File.dir?(cwd) do
+      case HalC2.Git.run(cwd, ~w(rev-parse --is-inside-work-tree)) do
+        {:ok, %{status: 0, out: "true\n"}} -> :repo
+        {:ok, %{status: 0}} -> :none
+        {:ok, %{err: err}} -> if err =~ "not a git repository", do: :none, else: {:error, err}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      :none
+    end
   end
 
   @doc """
@@ -160,10 +203,10 @@ defmodule HalC2.Checkpoint do
   belong to no run; rewinding to before the first run names ordinal 0.
   """
   def baselines(cwd, scope_id, ordinal, node_id, thread_id, at) do
-    repo = repo?(cwd)
+    workspace = workspace(cwd)
 
     for n <- Enum.uniq([0, max(ordinal - 1, 0)]) do
-      found = repo && existing(cwd, ref(scope_id, n))
+      found = workspace == :repo && existing(cwd, ref(scope_id, n))
 
       %{
         "id" => checkpoint_id(scope_id, n),
@@ -175,7 +218,13 @@ defmodule HalC2.Checkpoint do
         "ordinalWithinScope" => n,
         "appRunOrdinal" => nil,
         "ref" => found || ref(scope_id, n),
-        "status" => if(found, do: "ready", else: "missing"),
+        "status" =>
+          cond do
+            found -> "ready"
+            # Git failed: whether the baseline was taken cannot be told.
+            match?({:error, _}, workspace) -> "error"
+            true -> "missing"
+          end,
         "files" => [],
         "capturedAt" => at
       }
@@ -317,7 +366,7 @@ defmodule HalC2.Checkpoint do
           cwd,
           fn ->
             with :ok <- copy_index(real, index) do
-              restore_through(cwd, commit, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
+              restore_through(cwd, commit, ref, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
             end
           end,
           guard
@@ -332,8 +381,9 @@ defmodule HalC2.Checkpoint do
   # The steps of `restore/2` against the private index `env` names. The copy keeps
   # the user's sparse and skip-worktree flags, so a sparse checkout's exclusions
   # stay out of the worktree; a repository with no commit or index yet starts
-  # from an empty one.
-  defp restore_through(cwd, commit, env, key) do
+  # from an empty one. Each populated submodule the capture took (its own `ref`)
+  # is put back the same way.
+  defp restore_through(cwd, commit, ref, env, key) do
     opts = [env: env, stop_children: key]
 
     with {:ok, tracked} <-
@@ -344,12 +394,29 @@ defmodule HalC2.Checkpoint do
            ),
          # An empty index and checkpoint have nothing for the pathspec to match.
          {:ok, _} <- if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, opts)),
+         :ok <- restore_submodules(cwd, commit, ref),
          # Restoring away the last tracked file can remove a nested workspace directory.
          :ok <- File.mkdir_p(cwd),
          :ok <- clean(cwd, opts),
          # Cleaning an emptied workspace can take the folder itself with it.
          :ok <- File.mkdir_p(cwd) do
       :ok
+    end
+  end
+
+  # Each populated submodule the checkpoint `commit` records restores to its own
+  # checkpoint at `ref`; one the capture did not take (populated since, or captured
+  # before submodules were) is left alone. Each holds its own checkout for its own
+  # guard (`restore/2`), so a turn in the workspace around it waits until that guard
+  # has stopped the git a killed caller left writing the submodule's files.
+  defp restore_submodules(cwd, commit, ref) do
+    with {:ok, subs} <- recorded_submodules(cwd, [commit]) do
+      Enum.reduce_while(subs, :ok, fn {_name, sub}, :ok ->
+        with found when found != nil <- existing(sub, ref),
+             {:error, _} = error <- restore(sub, found),
+             do: {:halt, error},
+             else: (_ -> {:cont, :ok})
+      end)
     end
   end
 
@@ -362,7 +429,11 @@ defmodule HalC2.Checkpoint do
   # (`reuse_index/4`), so one restore writes those with everything else. (Left
   # flagged, a workspace whose every file is flagged gives git nothing to match.)
   defp restore_tracked(cwd, commit, opts) do
-    restore = @private_index ++ ~w(restore --source #{commit} --worktree --staged)
+    # `submodule.recurse` would check each submodule out at the commit the checkpoint
+    # names, moving its HEAD; `restore_submodules/3` puts back their files instead.
+    restore =
+      @private_index ++
+        ~w(restore --no-recurse-submodules --source #{commit} --worktree --staged)
 
     if git(cwd, ~w(config --bool core.sparseCheckout)) == {:ok, "true\n"} do
       with {:ok, names} <- manually_skipped(cwd, opts),
@@ -562,11 +633,117 @@ defmodule HalC2.Checkpoint do
 
   @doc "Deletes a checkpoint ref in both the current and the old namespace; a missing one is fine."
   def delete_ref(cwd, ref) do
+    # The submodules the checkpoint recorded, read before it goes. One that cannot
+    # be read keeps its refs until storage cleanup prunes them (`prune/2`).
+    subs =
+      with found when found != nil <- existing(cwd, ref),
+           {:ok, subs} <- recorded_submodules(cwd, [found]),
+           do: subs,
+           else: (_ -> [])
+
     for target <- Enum.uniq([ref, legacy_ref(ref)]),
         do: git(cwd, ["update-ref", "-d", target])
 
+    for {_name, sub} <- subs, do: delete_ref(sub, ref)
     :ok
   end
+
+  @doc """
+  The root scopes (`scope_id/1`) whose checkpoints only deleted threads need, of
+  `threads` (thread rows: `"id"`, `"deletedAt"`, `"lineage"`): each deleted thread's,
+  unless a thread still standing (active or archived) descends from it, as a fork or
+  a fork's fork does, reading its source's checkpoints. A subagent keeps none of its
+  parent's.
+  """
+  def prunable_scopes(threads) do
+    by_id = Map.new(threads, &{&1["id"], &1})
+
+    needed =
+      for thread <- threads,
+          thread["deletedAt"] == nil,
+          source <- sources(thread, by_id, []),
+          into: MapSet.new(),
+          do: source
+
+    for %{"id" => id, "deletedAt" => deleted} <- threads,
+        deleted != nil,
+        not MapSet.member?(needed, id),
+        do: scope_id(id)
+  end
+
+  defp sources(thread, by_id, seen) do
+    case thread["lineage"] do
+      %{"parentThreadId" => parent, "relationshipToParent" => relationship}
+      when is_binary(parent) and relationship != "subagent" ->
+        if parent in seen,
+          do: seen,
+          else: sources(by_id[parent] || %{}, by_id, [parent | seen])
+
+      _ ->
+        seen
+    end
+  end
+
+  @doc """
+  Deletes the checkpoint refs of `scope_ids` (under either namespace) in the
+  repository at `cwd` and its populated submodules, in one git transaction each.
+  The number of refs deleted; none when `cwd` is in no repository.
+  """
+  def prune(cwd, scope_ids) do
+    keys = MapSet.new(scope_ids, &scope_key/1)
+
+    with :repo <- workspace(cwd),
+         {:ok, listing} <-
+           git(cwd, ["for-each-ref", "--format=%(refname)", @refs_prefix, @legacy_refs_prefix]) do
+      refs =
+        for ref <- String.split(listing, "\n", trim: true),
+            MapSet.member?(keys, ref_key(ref)),
+            do: ref
+
+      # The submodules the refs recorded, read before they go; refs in one that
+      # cannot be read stay until a later sweep reads it.
+      subs =
+        case recorded_submodules(cwd, refs) do
+          {:ok, subs} -> subs
+          {:error, _} -> []
+        end
+
+      deleted =
+        case refs do
+          [] ->
+            0
+
+          refs ->
+            input = Enum.map_join(refs, &"delete #{&1}\n")
+
+            if match?({:ok, _}, git(cwd, ~w(update-ref --stdin), input: input)),
+              do: length(refs),
+              else: 0
+        end
+
+      deleted + Enum.sum(for {_name, sub} <- subs, do: prune(sub, scope_ids))
+    else
+      _ -> 0
+    end
+  end
+
+  # The folder of a scope's refs under the checkpoints prefix.
+  defp scope_key(scope_id) do
+    key = :crypto.hash(:sha256, scope_id) |> Base.encode16(case: :lower) |> binary_part(0, 32)
+    Base.url_encode64(key, padding: false)
+  end
+
+  defp ref_key(ref) do
+    Enum.find_value([@refs_prefix, @legacy_refs_prefix], fn prefix ->
+      case String.split(ref, prefix <> "/", parts: 2) do
+        ["", rest] -> rest |> String.split("/", parts: 2) |> hd()
+        _ -> nil
+      end
+    end)
+  end
+
+  @doc "The namespaces checkpoint refs live under, the current one first."
+  def ref_prefixes, do: [@refs_prefix, @legacy_refs_prefix]
 
   @doc "Whether `cwd` is inside a git worktree."
   def repo?(cwd),
@@ -600,18 +777,21 @@ defmodule HalC2.Checkpoint do
   Commits the whole worktree (tracked and untracked, minus ignored) to `ref`, trying
   again when git reports a lock or a file that vanished meanwhile.
   """
-  def capture(cwd, ref, attempt \\ 1), do: capture(cwd, ref, attempt, @durable)
+  def capture(cwd, ref, attempt \\ 1) do
+    with {:ok, links} <- capture_submodules(cwd, ref),
+         do: capture(cwd, ref, attempt, @durable, links)
+  end
 
-  defp capture(cwd, ref, attempt, durable) do
-    case capture_once(cwd, ref, durable) do
+  defp capture(cwd, ref, attempt, durable, links) do
+    case capture_once(cwd, ref, durable, links) do
       {:error, {_status, err}} = error when is_binary(err) ->
         cond do
           durable != [] and flush_refused?(err) ->
-            capture(cwd, ref, attempt, [])
+            capture(cwd, ref, attempt, [], links)
 
           attempt < @capture_attempts and transient?(err) ->
             Process.sleep(Application.get_env(:hal_c2, :checkpoint_retry_ms, 100))
-            capture(cwd, ref, attempt + 1, durable)
+            capture(cwd, ref, attempt + 1, durable, links)
 
           true ->
             error
@@ -629,7 +809,104 @@ defmodule HalC2.Checkpoint do
   # stopped between the move and the ref leaves at most unreachable objects, which
   # git's gc removes. Those are not taken back: another capture may have found the
   # same object there and kept it.
-  defp capture_once(cwd, ref, durable) do
+  # Upstream #30829: each populated submodule under the workspace is captured first,
+  # to the same ref in its own repository (which keeps the commit there), and the
+  # workspace's checkpoint names that commit as the submodule's, so the turn's diff
+  # shows it and a restore puts the submodule's files back too.
+  defp capture_submodules(cwd, ref) do
+    with {:ok, subs} <- captured_submodules(cwd), do: capture_each(subs, ref)
+  end
+
+  defp capture_each(subs, ref) do
+    Enum.reduce_while(subs, {:ok, []}, fn {name, sub}, {:ok, links} ->
+      with :ok <- capture(sub, ref),
+           {:ok, commit} <- git(sub, ["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
+        {:cont, {:ok, [{name, String.trim(commit)} | links]}}
+      else
+        {:error, {status, err}} when is_binary(err) ->
+          {:halt, {:error, {status, "submodule #{name}: #{err}"}}}
+
+        {:error, reason} ->
+          {:halt, {:error, "submodule #{name}: #{failure_message(reason)}"}}
+      end
+    end)
+  end
+
+  # The populated submodules under `cwd` a capture records: the gitlinks of HEAD
+  # (one the user unstaged with `git rm --cached` is still there, the private index
+  # starting from HEAD) and of the user's index (one staged since), as `{name from
+  # the top of the repository, folder}`. A repository without `.gitmodules` has
+  # none; one whose listing fails is an error, not a capture without them.
+  defp captured_submodules(cwd) do
+    with {:ok, top} <- top(cwd) do
+      if File.exists?(Path.join(top, ".gitmodules")) do
+        with {:ok, head} <- recorded_submodules(cwd, ["HEAD"]),
+             {:ok, listing} <- listing(cwd, ~w(ls-files --stage --full-name -z -- .)),
+             do: {:ok, Enum.uniq(head ++ populated(top, listing))}
+      else
+        {:ok, []}
+      end
+    end
+  end
+
+  # The populated submodules under `cwd` the commits (checkpoints, or HEAD) record,
+  # read from their trees; a commit without `.gitmodules` (or no commit: a HEAD not
+  # born yet) records none.
+  defp recorded_submodules(cwd, commits) do
+    input = Enum.map_join(commits, &"#{&1}:.gitmodules\n")
+
+    with {:ok, top} <- top(cwd),
+         {:ok, found} <- listing(cwd, ~w(cat-file --batch-check), input: input) do
+      found = String.split(found, "\n", trim: true)
+
+      Enum.zip(commits, found)
+      |> Enum.filter(fn {_commit, line} -> line =~ ~r/^[0-9a-f]+ blob / end)
+      |> Enum.reduce_while({:ok, []}, fn {commit, _}, {:ok, acc} ->
+        case listing(cwd, ["ls-tree", "-r", "-z", "--full-name", commit, "--", "."]) do
+          {:ok, tree} -> {:cont, {:ok, Enum.uniq(acc ++ populated(top, tree))}}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  # A directory holding `.git` is its own top, which spares every capture a git run.
+  defp top(cwd) do
+    if File.exists?(Path.join(cwd, ".git")) do
+      {:ok, cwd}
+    else
+      with {:ok, top} <- listing(cwd, ~w(rev-parse --show-toplevel)),
+           do: {:ok, String.trim_trailing(top, "\n")}
+    end
+  end
+
+  # A listing git gave, or why not, as a capture or restore says it.
+  defp listing(cwd, args, opts \\ []) do
+    case git(cwd, args, opts) do
+      {:ok, out} -> {:ok, out}
+      {:error, reason} -> {:error, "could not list submodules: #{failure_message(reason)}"}
+    end
+  end
+
+  # The gitlinks of a `ls-files --stage` or `ls-tree` listing whose folder holds a
+  # checkout. Both start an entry with its mode and end it with a tab and its name.
+  defp populated(top, listing) do
+    for "160000 " <> entry <- String.split(listing, <<0>>, trim: true),
+        [_, name] = String.split(entry, "\t", parts: 2),
+        sub = Path.join(top, name),
+        File.exists?(Path.join(sub, ".git")),
+        do: {name, sub}
+  end
+
+  # Names each captured submodule's commit as its gitlink in the private index.
+  defp link_submodules(_cwd, [], _opts), do: :ok
+
+  defp link_submodules(cwd, links, opts) do
+    input = for {name, commit} <- links, into: "", do: "160000 #{commit}\t#{name}\0"
+    git(cwd, @index_config ++ ~w(update-index -z --index-info), [input: input] ++ opts) |> ok()
+  end
+
+  defp capture_once(cwd, ref, durable, links) do
     with {:ok, paths} <-
            git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
          [common, shared] <- String.split(paths, "\n", trim: true) do
@@ -653,6 +930,7 @@ defmodule HalC2.Checkpoint do
         with :ok <- make_objects(objects),
              :ok <- seed_index(cwd, index, opts, sparse),
              :ok <- stage(cwd, opts, sparse, durable),
+             :ok <- link_submodules(cwd, links, opts),
              {:ok, tree} <- git(cwd, @index_config ++ durable ++ ["write-tree"], opts),
              {:ok, commit} <-
                git(
@@ -662,7 +940,14 @@ defmodule HalC2.Checkpoint do
                  opts
                ),
              :ok <- publish(objects, shared),
-             {:ok, _} <- git(cwd, durable ++ ["update-ref", ref, String.trim(commit)]) do
+             # No reflog even where the user logs every ref (`always`): a log
+             # would keep the commit listed as theirs (`git rev-list --reflog`).
+             {:ok, _} <-
+               git(
+                 cwd,
+                 durable ++
+                   ~w(-c core.logAllRefUpdates=true update-ref) ++ [ref, String.trim(commit)]
+               ) do
           :ok
         end
       end)

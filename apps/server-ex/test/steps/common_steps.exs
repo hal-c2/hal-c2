@@ -1228,7 +1228,7 @@ defmodule HalC2.Steps.Common do
       # A plain executable no installer's layout matches, behind the latest release.
       context = World.fake_providers(context)
 
-      :persistent_term.put(
+      HalC2.PersistentTerm.put(
         {HalC2.ProviderUpdates, "claudeAgent"},
         {"9.9.9", System.monotonic_time(:millisecond)}
       )
@@ -1250,7 +1250,7 @@ defmodule HalC2.Steps.Common do
       File.chmod!(path, 0o755)
       Application.put_env(:hal_c2, :claude_command, [path])
 
-      :persistent_term.put(
+      HalC2.PersistentTerm.put(
         {HalC2.ProviderUpdates, "claudeAgent"},
         {"9.9.9", System.monotonic_time(:millisecond)}
       )
@@ -1401,9 +1401,17 @@ defmodule HalC2.Steps.Common do
   # `fields` such as "runtimeMode") with a message, and waits for its turn to end.
   # Without one, sends "Hello" to the scenario's existing FakeAcp thread.
   step "the user sends a message", context do
-    if context[:self_settle],
-      do: HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "user message"),
-      else: user_sends_message(context)
+    cond do
+      context[:self_settle] ->
+        HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "user message")
+
+      # A scenario that named the thread (`:message_to`) sends "Hi" to it.
+      thread = context[:message_to] ->
+        send_to(context, "Hi", thread)
+
+      true ->
+        user_sends_message(context)
+    end
   end
 
   defp user_sends_message(context) do
@@ -1848,6 +1856,10 @@ defmodule HalC2.Steps.Common do
 
   # As `World.send_turn/4`, keeping the reply (`context.reply`) for the refusal steps.
   step "the user sends {string} to {string}", %{args: [text, thread]} = context do
+    send_to(context, text, thread)
+  end
+
+  defp send_to(context, text, thread) do
     context = World.providers(context)
     selection = (World.thread(context, thread) || %{})["modelSelection"]
     fields = if selection, do: %{"modelSelection" => selection}, else: %{}

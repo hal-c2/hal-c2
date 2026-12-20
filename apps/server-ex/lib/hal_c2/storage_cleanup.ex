@@ -268,6 +268,8 @@ defmodule HalC2.StorageCleanup do
         do: HalC2.Scratch.sweep(scratch_threads(), HalC2.Scratch.idle_days(settings), now)
     end)
 
+    step("checkpoint ref", :ok, &prune_checkpoints/0)
+
     for {name, dir, key} <- [
           {"browser capture", Path.join(HalC2.Paths.data_dir(), "browser-artifacts"),
            "browserArtifactsAfterDays"},
@@ -288,6 +290,38 @@ defmodule HalC2.StorageCleanup do
     error ->
       Logger.warning("#{name} cleanup failed: #{Exception.message(error)}")
       fallback
+  end
+
+  # Upstream #24140: the checkpoint refs of deleted threads stay in their repository
+  # until no standing thread forked from them reads them (`HalC2.Checkpoint.prunable_scopes/1`).
+  defp prune_checkpoints do
+    threads =
+      for {{_mc, id}, {"thread", thread}} <- HalC2.Shell.query(mc: :local, kind: "thread"),
+          do: Map.put(thread, "id", id)
+
+    case HalC2.Checkpoint.prunable_scopes(threads) do
+      [] ->
+        :ok
+
+      scopes ->
+        roots =
+          for {{_mc, _id}, {"project", project}} <-
+                HalC2.Shell.query(mc: :local, kind: "project"),
+              into: %{},
+              do: {project["id"], project["workspaceRoot"]}
+
+        # Refs live in the repository every worktree of it shares.
+        dirs =
+          for %{"deletedAt" => deleted} = thread <- threads,
+              deleted != nil,
+              dir <- [thread["worktreePath"], roots[thread["projectId"]]],
+              is_binary(dir) and File.dir?(dir),
+              uniq: true,
+              do: dir
+
+        for dir <- dirs, do: HalC2.Checkpoint.prune(dir, scopes)
+        :ok
+    end
   end
 
   # This MC's threads as `HalC2.Scratch.stale/4` reads them, a live session or a
@@ -1483,8 +1517,18 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
+  # A checkpoint (`HalC2.Checkpoint`) writes a commit of its own into each populated
+  # submodule; those are no one's work, so their refs are left out. They have no
+  # parent, so leaving them out hides no commit of the user's.
   defp unpublished(path, args) do
-    case git(path, args ++ ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
+    excluded = for prefix <- HalC2.Checkpoint.ref_prefixes(), do: "--exclude=#{prefix}/*"
+
+    case git(
+           path,
+           args ++
+             ~w(rev-list --max-count=1 HEAD) ++
+             excluded ++ ~w(--all --reflog --not --remotes)
+         ) do
       {:ok, ""} -> nil
       {:ok, _} -> "Submodule has commits not on a remote-tracking ref"
       {:error, _} -> "Submodule repository could not be inspected"
