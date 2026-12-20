@@ -1491,24 +1491,79 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "a client imports history into {string}", %{args: [title]} = context do
-    import_history(context, title, [
-      %{
-        "messageId" => "h1",
-        "role" => "user",
-        "text" => "Earlier prompt",
-        "createdAt" => World.iso_from_now(-60_000)
-      },
-      %{
-        "messageId" => "h2",
-        "role" => "assistant",
-        "text" => "Earlier reply",
-        "createdAt" => World.iso_from_now(-30_000)
-      }
-    ])
+    import_history(context, title, history_messages())
   end
 
   step "a client imports history into {string} with no messages", %{args: [title]} = context do
     import_history(context, title, [])
+  end
+
+  step ~r/^a client imports history into "(?<title>[^"]+)" in which (?<problem>.+)$/,
+       %{args: [title, problem]} = context do
+    [first, second] = history_messages()
+
+    messages =
+      case problem do
+        "two messages share an id" -> [first, %{second | "messageId" => first["messageId"]}]
+        "a message has no role" -> [first, Map.delete(second, "role")]
+        "a message's time is not a date" -> [first, %{second | "createdAt" => "yesterday"}]
+      end
+
+    import_history(context, title, messages)
+  end
+
+  # The import's own message ids and ordinals, and a timeline item for each.
+  step "{string} holds the imported messages in order, each with its timeline item",
+       %{args: [title]} = context do
+    assert {:ok, _} = context.reply
+    state = World.state(context, title)
+
+    assert for(m <- HalC2.StreamState.list(state, "message"), do: {m["id"], m["role"], m["text"]}) ==
+             for(m <- history_messages(), do: {m["messageId"], m["role"], m["text"]})
+
+    items =
+      for item <- HalC2.StreamState.list(state, "turn-item"),
+          do: {item["ordinal"], item["type"], item["messageId"], item["runId"]}
+
+    assert Enum.sort(items) == [
+             {1, "user_message", "h1", nil},
+             {2, "assistant_message", "h2", nil}
+           ]
+
+    context
+  end
+
+  step "{string} is marked as imported history, settled as of its newest message",
+       %{args: [title]} = context do
+    newest = List.last(history_messages())["createdAt"]
+
+    assert %{
+             "historyOrigin" => "v1_import",
+             "settledOverride" => "settled",
+             "settledAt" => ^newest
+           } =
+             World.state(context, title)
+             |> HalC2.StreamState.get("thread")
+             |> Map.fetch!(World.thread_id(context, title))
+
+    context
+  end
+
+  step "a client reading {string} sees exactly the imported messages",
+       %{args: [title]} = context do
+    {timeline, context} = World.timeline(context, title)
+
+    assert for(%{"messageId" => id, "text" => text} <- timeline, is_binary(id), do: {id, text}) ==
+             for(m <- history_messages(), do: {m["messageId"], m["text"]})
+
+    context
+  end
+
+  step "{string} still holds no messages", %{args: [title]} = context do
+    state = World.state(context, title)
+    assert HalC2.StreamState.list(state, "message") == []
+    assert HalC2.StreamState.list(state, "turn-item") == []
+    context
   end
 
   # --- retrying an import -----------------------------------------------------------
@@ -1579,6 +1634,24 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   defp commit(context, title, kind, id, fields) do
     World.put_entity(context, title, kind, id, %{"s" => Map.put(fields, "id", id)})
     context
+  end
+
+  # A prompt and its reply, from before the thread was made.
+  defp history_messages do
+    [
+      %{
+        "messageId" => "h1",
+        "role" => "user",
+        "text" => "Earlier prompt",
+        "createdAt" => "2026-09-20T10:00:00.000Z"
+      },
+      %{
+        "messageId" => "h2",
+        "role" => "assistant",
+        "text" => "Earlier reply",
+        "createdAt" => "2026-09-20T10:01:00.000Z"
+      }
+    ]
   end
 
   defp import_history(context, title, messages) do

@@ -524,8 +524,9 @@ defmodule HalC2.AgentSessions do
   @doc """
   `agentSessions.import`: threads for a project from its transcripts of the last 30
   days. Sessions already imported count as imported; unreadable ones as skipped.
-  One run reads at most #{@max_imports} transcripts, newest first; sessions already
-  imported do not count, so running it again imports the rest.
+  One run reads at most #{@max_imports} transcripts, new sessions newest first and then
+  import threads to check again; sessions already imported do not count, so running it
+  again imports the rest.
   """
   def import_project(%{"projectId" => project_id} = input) do
     # Read from the project's own stream: the wizard imports right after creating
@@ -606,17 +607,28 @@ defmodule HalC2.AgentSessions do
 
     by_state = Enum.group_by(recent, &session_state(&1, project_id, owned))
     done = Map.get(by_state, :imported, [])
-    pending = Map.get(by_state, :new, [])
     continued = length(Map.get(by_state, :continued, []))
 
-    {too_big, pending} = Enum.split_with(pending, &(&1.size > max_import_bytes()))
-    {eligible, over_budget} = Enum.split(pending, @max_imports)
+    # New sessions take the run's slots first. Import threads not certified for their
+    # transcript are checked again with the slots left, so however many of them there
+    # are (every import made before the MC kept the record), none pushes a new session
+    # out of the run; those left unchecked count skipped until a later run reads them.
+    {too_big, pending} =
+      Enum.split_with(
+        Map.get(by_state, :new, []) ++ Map.get(by_state, :uncertified, []),
+        &(&1.size > max_import_bytes())
+      )
+
+    {eligible, over_budget} =
+      Enum.split(pending, config(:agent_sessions_max_imports, @max_imports))
+
     names = codex_names()
     eligible = Enum.map(eligible, &Map.put(&1, :saved_name, names[&1.session_id]))
     already = done |> Enum.map(&"import:#{&1.source}:#{&1.session_id}") |> MapSet.new()
 
     # A transcript that does not fit what is left of the import's budget is skipped
-    # unread; one that fits takes its whole size, read well or not.
+    # unread; one that fits takes its whole size, read well or not. New sessions come
+    # first, so they spend the budget before any check does.
     {imported, skipped, _seen, _left} =
       Enum.reduce(
         eligible,
@@ -658,18 +670,19 @@ defmodule HalC2.AgentSessions do
   end
 
   # Where a session stands for this import: `:imported` (its import thread is here,
-  # certified for this very transcript), `:continued` (that thread has run since, so it
-  # is left alone and counts skipped), `:owned` (another thread runs the session;
-  # neither imported nor failed), or `:new`. An import thread not certified for the
-  # transcript as it is now (written to since, or never certified) is read again, and
-  # so is one whose row trails its write by a moment.
+  # certified for this very transcript), `:uncertified` (its import thread is here but
+  # not certified for the transcript as it is now: written to since, or never
+  # certified; it is read again to check), `:continued` (that thread has run since, so
+  # it is left alone and counts skipped), `:owned` (another thread runs the session;
+  # neither imported nor failed), or `:new`, which is also one whose import thread's
+  # row trails its write by a moment.
   defp session_state(%{source: source, session_id: id} = transcript, project_id, owned)
        when is_binary(id) do
     thread_id = "import:#{source}:#{id}"
 
     case HalC2.Shell.row(node(), thread_id) do
       {"thread", %{"projectId" => ^project_id, "latestRunId" => nil}} ->
-        if certified?(thread_id, project_id, transcript), do: :imported, else: :new
+        if certified?(thread_id, project_id, transcript), do: :imported, else: :uncertified
 
       {"thread", %{"projectId" => ^project_id}} ->
         :continued

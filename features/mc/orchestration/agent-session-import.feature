@@ -404,6 +404,29 @@ Feature: Importing history from agents already used on this machine
     When a client imports history into "t1" with no messages
     Then the command fails with "Thread history imports require at least one message."
 
+  # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
+  @mc @priority-high
+  Scenario: History imported into an active, empty thread becomes its settled history
+    Given thread "t1" is active and empty
+    When a client imports history into "t1"
+    Then "t1" holds the imported messages in order, each with its timeline item
+    And "t1" is marked as imported history, settled as of its newest message
+    And a client reading "t1" sees exactly the imported messages
+
+  # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
+  @mc
+  Scenario Outline: A history import with a malformed or repeated message is refused
+    Given thread "t1" is active and empty
+    When a client imports history into "t1" in which <problem>
+    Then the command fails with "Thread history imports need a distinct id, a role, text and a time for each message."
+    And "t1" still holds no messages
+
+    Examples:
+      | problem                        |
+      | two messages share an id       |
+      | a message has no role          |
+      | a message's time is not a date |
+
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (excludedProjectAncestors, extractCwd, isHalC2ManagedWorktree)
   @mc @priority-low
   Scenario Outline: Scratch and leftover folders are not offered

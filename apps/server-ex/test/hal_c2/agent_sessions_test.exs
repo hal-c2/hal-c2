@@ -332,6 +332,161 @@ defmodule HalC2.AgentSessionsTest do
     end
   end
 
+  # Imports made before the MC kept the record that certifies them are checked again
+  # with the slots new sessions leave, so a hundred of them never push one out.
+  test "uncertified import threads do not take a new session's place in an import", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p1",
+        "workspaceRoot" => app
+      })
+
+    now = System.os_time(:second)
+    legacy = for n <- 1..101, do: prompted_codex_session(dir, app, "legacy-#{n}", now - 3_600 - n)
+
+    # Two runs: one reads at most a hundred transcripts. A thread whose sidebar row
+    # trails its write is read again, so each run's rows go in before the next.
+    ids = [
+      "import:claudeAgent:#{@claude_session}"
+      | for(id <- ["codex-s1" | legacy], do: "import:codex:#{id}")
+    ]
+
+    assert {:ok, %{"importedCount" => 100}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    flush_imports(ids)
+    assert {:ok, %{"importedCount" => 103}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    flush_imports(ids)
+
+    for id <- legacy do
+      thread_id = "import:codex:#{id}"
+      pt_id = HalC2.Orchestration.Entities.provider_thread_id("codex", thread_id)
+      current = HalC2.Streams.get(thread_id, "provider-thread", pt_id)
+
+      {:ok, _} =
+        HalC2.Streams.commit(thread_id, :thread, [
+          {"provider-thread", pt_id,
+           HalC2.Patch.diff(current, Map.delete(current, "importedTranscript"))}
+        ])
+
+      :ok = HalC2.Streams.flush_shell(thread_id)
+    end
+
+    # Older than every legacy session, so it is last in the newest-first order.
+    fresh = prompted_codex_session(dir, app, "fresh", now - 5 * 86_400)
+
+    # The two certified setup sessions, the new one, and the 99 checks the rest of the
+    # run's slots hold; the two checks past them count skipped.
+    assert {:ok, %{"importedCount" => 102, "skippedCount" => 2}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert texts(thread("import:codex:#{fresh}")) == [{"user", "Task fresh"}]
+
+    # The next run checks the rest.
+    assert {:ok, %{"importedCount" => 104, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+  end
+
+  describe "thread.history.import" do
+    setup do
+      at = "2026-09-20T09:00:00.000Z"
+
+      thread =
+        HalC2.Orchestration.Entities.thread(%{"threadId" => "t1", "projectId" => "p1"}, at)
+
+      %{state: StreamState.with_changes(StreamState.new(), [{"thread", "t1", %{"s" => thread}}])}
+    end
+
+    test "writes the messages in order, with their timeline items, as settled imported history",
+         %{state: state} do
+      messages = [
+        history("h1", "user", "Earlier prompt", "2026-09-20T10:00:00.000Z"),
+        history("h2", "assistant", "Earlier reply", "2026-09-20T10:02:00.000Z"),
+        history("h3", "user", "One more", "2026-09-20T10:01:00.000Z")
+      ]
+
+      assert {:ok, changes} = AgentSessions.history_changes(state, "t1", messages)
+      after_import = StreamState.with_changes(state, changes)
+
+      assert for(m <- StreamState.list(after_import, "message"), do: {m["id"], m["text"]}) ==
+               [{"h1", "Earlier prompt"}, {"h2", "Earlier reply"}, {"h3", "One more"}]
+
+      items =
+        after_import |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"])
+
+      assert for(i <- items, do: {i["ordinal"], i["type"], i["messageId"]}) == [
+               {1, "user_message", "h1"},
+               {2, "assistant_message", "h2"},
+               {3, "user_message", "h3"}
+             ]
+
+      assert Enum.all?(
+               StreamState.list(after_import, "message"),
+               &AgentSessions.imported?(after_import, &1)
+             )
+
+      # Settled as of the newest message, which is not the last one given.
+      assert %{
+               "historyOrigin" => "v1_import",
+               "settledOverride" => "settled",
+               "settledAt" => "2026-09-20T10:02:00.000Z"
+             } = StreamState.get(after_import, "thread")["t1"]
+    end
+
+    for {problem, messages} <- [
+          {"two messages share an id",
+           [
+             {"h1", "user", "Earlier prompt", "2026-09-20T10:00:00.000Z"},
+             {"h1", "assistant", "Earlier reply", "2026-09-20T10:01:00.000Z"}
+           ]},
+          {"a message has no role", [{"h1", nil, "Earlier prompt", "2026-09-20T10:00:00.000Z"}]},
+          {"a message's role is not a speaker",
+           [{"h1", "system", "Earlier prompt", "2026-09-20T10:00:00.000Z"}]},
+          {"a message has no id", [{"", "user", "Earlier prompt", "2026-09-20T10:00:00.000Z"}]},
+          {"a message has no text", [{"h1", "user", nil, "2026-09-20T10:00:00.000Z"}]},
+          {"a message's time is not a date", [{"h1", "user", "Earlier prompt", "yesterday"}]}
+        ] do
+      test "refuses an import where #{problem}", %{state: state} do
+        messages =
+          for {id, role, text, at} <- unquote(Macro.escape(messages)),
+              do: history(id, role, text, at)
+
+        assert AgentSessions.history_changes(state, "t1", messages) ==
+                 {:error,
+                  "Thread history imports need a distinct id, a role, text and a time for each message."}
+      end
+    end
+
+    test "refuses messages that are not a list", %{state: state} do
+      assert {:error, "Thread history imports need" <> _} =
+               AgentSessions.history_changes(state, "t1", %{"messageId" => "h1"})
+    end
+  end
+
+  defp flush_imports(thread_ids),
+    do: for(id <- thread_ids, do: :ok = HalC2.Streams.flush_shell(id))
+
+  defp history(id, role, text, at),
+    do: %{"messageId" => id, "role" => role, "text" => text, "createdAt" => at}
+
+  # A Codex session in `cwd` with one prompt, last active at `mtime`; returns its id.
+  defp prompted_codex_session(dir, cwd, name, mtime) do
+    path = Path.join([dir, "codex", "sessions", "2026", "09", "22", "rollout-#{name}.jsonl"])
+
+    jsonl(path, [
+      %{"type" => "session_meta", "payload" => %{"id" => name, "cwd" => cwd}},
+      %{
+        "type" => "event_msg",
+        "payload" => %{"type" => "user_message", "message" => "Task #{name}"}
+      }
+    ])
+
+    File.touch!(path, mtime)
+    name
+  end
+
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()
 
