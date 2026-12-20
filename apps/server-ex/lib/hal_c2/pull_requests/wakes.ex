@@ -836,9 +836,11 @@ defmodule HalC2.PullRequests.Wakes do
     %{"host" => host, "repository" => repository, "number" => number} = Links.normalize(link)
     url = link["url"]
 
-    if forgejo?(host, url),
-      do: describe_forgejo(link, changes),
-      else: describe_github(link, changes, host, repository, number, url)
+    cond do
+      forgejo?(host, url) -> describe_forgejo(link, changes)
+      host == "dev.azure.com" -> describe_azure(link, changes, repository, number)
+      true -> describe_github(link, changes, host, repository, number, url)
+    end
   end
 
   defp forgejo?(host, url),
@@ -933,6 +935,58 @@ defmodule HalC2.PullRequests.Wakes do
     `#{api}/repos/#{repository}/commits/<head sha>/status`, the head sha being `head.sha` \
     in `#{api}/#{pull}`.\
     """
+  end
+
+  # Azure DevOps has no `gh`: `az` reads it, told the link's organization rather than
+  # left to detect one from whatever checkout it runs in.
+  defp describe_azure(link, changes, repository, number) do
+    lines =
+      Enum.map(changes, fn
+        :checks_failing ->
+          "- Checks are failing. #{failing_checks(link)}Each failing build's link opens its log."
+
+        :checks_passing ->
+          "- Checks pass again."
+
+        :conflicting ->
+          "- It conflicts with its base branch."
+
+        :merged ->
+          "- It was merged."
+
+        :closed ->
+          "- It was abandoned."
+
+        {:left_merge_queue, _reason} ->
+          "- It left the merge queue."
+
+        {:activity, activity} ->
+          "- " <> said(activity)
+      end)
+
+    """
+    Pull request #{name(link)} #{link["url"]} needs your attention:
+    #{Enum.join(lines, "\n")}
+    #{review_state(link)}Its page #{link["url"]} shows them.#{az_reads(repository, number)}\
+    """
+  end
+
+  # A repository Azure names without a project (`org/_git/repo`) is its project's own.
+  defp az_reads(repository, number) do
+    case String.split(repository, "/") do
+      [org, project, "_git", repo] -> az_reads(org, project, repo, number)
+      [org, "_git", repo] -> az_reads(org, repo, repo, number)
+      _ -> ""
+    end
+  end
+
+  defp az_reads(org, project, repo, number) do
+    org = "--org https://dev.azure.com/#{org}"
+
+    " Read it with `az repos pr show --id #{number} #{org}`, its checks with " <>
+      "`az repos pr policy list --id #{number} #{org}`, and its comments with " <>
+      "`az devops invoke --area git --resource pullRequestThreads --route-parameters " <>
+      "project=#{project} repositoryId=#{repo} pullRequestId=#{number} #{org}`."
   end
 
   # The queue's checks run on its own commit, so the head stays green: name the queue

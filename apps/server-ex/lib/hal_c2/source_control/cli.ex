@@ -90,7 +90,9 @@ defmodule HalC2.SourceControl.Cli do
         "rate limit exceeded",
         "secondary rate limit",
         "too many requests",
-        "http 429"
+        "http 429",
+        # Azure DevOps throttling, which `az` reports without an HTTP status (upstream #35929).
+        "tf400733"
       ]) ->
         :rate_limited
 
