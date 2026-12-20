@@ -20,7 +20,7 @@ defmodule HalC2.GitActions do
 
   alias HalC2.{Git, GitHub, PullRequests, TextGeneration, Vcs}
   alias HalC2.Vcs.CheckoutLock
-  alias HalC2.SourceControl.{ChangeRequests, Forgejo}
+  alias HalC2.SourceControl.{ChangeRequests, Forgejo, HostError}
   alias HalC2.TextGeneration.Style
 
   @commit_actions ~w(commit commit_push commit_push_pr)
@@ -56,16 +56,13 @@ defmodule HalC2.GitActions do
       emit.(%{"kind" => "action_finished", "result" => result})
       {:ok, result}
     catch
-      {:git_action_error, message, cta} ->
+      {:git_action_error, message, fields} ->
         emit.(
-          Map.merge(
-            %{
-              "kind" => "action_failed",
-              "phase" => Process.get(:git_action_phase),
-              "message" => message
-            },
-            if(cta, do: %{"cta" => cta}, else: %{})
-          )
+          Map.merge(fields, %{
+            "kind" => "action_failed",
+            "phase" => Process.get(:git_action_phase),
+            "message" => message
+          })
         )
 
         {:error, message}
@@ -106,7 +103,13 @@ defmodule HalC2.GitActions do
 
   # `cta` (`GitActionFailureCta`) is what the user can do about it, for a failure
   # with a known remedy.
-  defp fail!(message, cta \\ nil), do: throw({:git_action_error, message, cta})
+  defp fail!(message, cta \\ nil),
+    do: throw({:git_action_error, message, if(cta, do: %{"cta" => cta}, else: %{})})
+
+  # A code host's refusal (`HalC2.SourceControl.HostError`): its fixed sentence, and
+  # whether trying again could help.
+  defp fail_host!(%{message: message, retryable: retryable}),
+    do: throw({:git_action_error, message, %{"retryable" => retryable}})
 
   defp phase!(emit, phase, label) do
     Process.put(:git_action_phase, phase)
@@ -695,7 +698,7 @@ defmodule HalC2.GitActions do
     with %{remote: remote} = upstream when is_binary(remote) <- Git.upstream(cwd, branch),
          true <- Git.same_branch?(cwd, branch, upstream_branch_name(upstream)),
          {push_remote, name} = destination <- push_destination(cwd, branch, upstream),
-         true <- push_remote != remote or push_url(cwd, remote) != remote_url(cwd, remote),
+         true <- push_remote != remote or push_url(cwd, remote) != Git.remote_url(cwd, remote),
          false <- remote_has_head?(cwd, push_url(cwd, push_remote), name) do
       destination
     else
@@ -789,7 +792,7 @@ defmodule HalC2.GitActions do
   defp pull_request(cwd, branch, pushed?, republished?) do
     pushed? = if pushed? and republished?, do: :republished, else: pushed?
     remote = Git.primary_remote(cwd)
-    url = remote && remote_url(cwd, remote)
+    url = remote && Git.remote_url(cwd, remote)
     target = url && PullRequests.parse_remote(url)
 
     case target do
@@ -858,8 +861,11 @@ defmodule HalC2.GitActions do
                 fail!("gh pr create failed: #{last_lines(out)}")
             end
 
-          {:error, {_, detail}} ->
-            fail!("gh pr create failed: #{detail}")
+          {:error, {reason, detail}} ->
+            case HostError.of_create_reason(reason) do
+              %{} = host -> fail_host!(host)
+              nil -> fail!("gh pr create failed: #{detail}")
+            end
         end
     end
   end
@@ -958,7 +964,7 @@ defmodule HalC2.GitActions do
   defp published_repositories(cwd, branch, :republished) do
     {push_url, _fetch_url} = published_urls(cwd, branch, true) || {nil, nil}
     upstream = Git.upstream(cwd, branch)
-    fetch_url = upstream && upstream.remote && remote_url(cwd, upstream.remote)
+    fetch_url = upstream && upstream.remote && Git.remote_url(cwd, upstream.remote)
 
     [repository_at(push_url), repository_at(fetch_url)]
     |> Enum.reject(&is_nil/1)
@@ -975,7 +981,7 @@ defmodule HalC2.GitActions do
   # The published remote's push and fetch URLs, or nil when the branch has none.
   defp published_urls(cwd, branch, pushed?) do
     case published_remote(cwd, branch, pushed?) do
-      remote when is_binary(remote) -> {push_url(cwd, remote), remote_url(cwd, remote)}
+      remote when is_binary(remote) -> {push_url(cwd, remote), Git.remote_url(cwd, remote)}
       _ -> nil
     end
   end
@@ -1015,13 +1021,13 @@ defmodule HalC2.GitActions do
 
   defp repository_at(_url), do: nil
 
-  # Read from config, as `remote_url/2` reads the fetch URL: `git remote
+  # Read from config, as `Git.remote_url/2` reads the fetch URL: `git remote
   # get-url --push` would first expand the checkout's `insteadOf` rewrites,
   # which name transport aliases (or local paths), not the repository.
   defp push_url(cwd, remote) do
     case Git.ok(cwd, ["config", "--get", "remote.#{remote}.pushurl"]) do
       {:ok, url} -> String.trim(url)
-      _ -> remote_url(cwd, remote)
+      _ -> Git.remote_url(cwd, remote)
     end
   end
 
@@ -1154,13 +1160,6 @@ defmodule HalC2.GitActions do
   # upstream it tracks.
   defp forgejo_head(cwd, branch, target, pushed?),
     do: {pr_head(cwd, branch), fork_repository(cwd, branch, target.repository, pushed?)}
-
-  defp remote_url(cwd, remote) do
-    case Git.ok(cwd, ["config", "--get", "remote.#{remote}.url"]) do
-      {:ok, url} -> String.trim(url)
-      _ -> nil
-    end
-  end
 
   # The branch name the pull request is from, as the remote has it: a local
   # alias of its upstream ("upstream/effect-atom" tracking "origin/effect-atom")
@@ -1356,10 +1355,13 @@ defmodule HalC2.GitActions do
       {:ok, %{err: err}} ->
         {hint, cta} = push_refusal(err, remote_repository(cwd, remote))
 
-        # A named refusal (the workflow scope cases above) keeps its hint; a plain
-        # rejection is said in fixed words, quoting none of the remote's output.
-        case {hint, push_rejection(err)} do
-          {"", message} when is_binary(message) -> fail!(message)
+        # A named refusal (the workflow scope cases above) keeps its hint; the host
+        # refusing the sign-in, a rate limit or a missing request is named for what it
+        # is; a plain rejection is said in fixed words, quoting none of the remote's
+        # output.
+        case {hint, HostError.classify(err), push_rejection(err)} do
+          {"", %{} = host, _} -> fail_host!(host)
+          {"", nil, message} when is_binary(message) -> fail!(message)
           _ -> fail!("git push failed: #{last_lines(err)}#{hint}", cta)
         end
 

@@ -1679,6 +1679,183 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     refresh(context)
   end
 
+  # --- upstreams, branch names and remotes git reports in its own spellings --------------
+
+  step "the current branch tracks the local branch {string}", %{args: [upstream]} = context do
+    git(context, ["checkout", "-q", "-b", "feature/tax"])
+    git(context, ["checkout", "-q", upstream])
+    World.commit!(context.cwd, %{"main-only.ts" => "1\n"}, "Main moves on")
+    git(context, ["checkout", "-q", "feature/tax"])
+    World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
+    git(context, ["branch", "-q", "--set-upstream-to", upstream])
+    Map.put(context, :branch, "feature/tax")
+  end
+
+  step "the user checks sync status", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the upstream is {string} with its ahead and behind counts",
+       %{args: [upstream]} = context do
+    assert HalC2.Git.upstream(context.cwd, context.branch) == %{remote: nil, ref: upstream}
+    assert status(context)["hasUpstream"] == true
+    assert {status(context)["aheadCount"], status(context)["behindCount"]} == {1, 1}
+    context
+  end
+
+  step "the user checks status on branch {string}", %{args: [branch]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the branch is shown as {string} with HEAD attached", %{args: [branch]} = context do
+    assert HalC2.Git.current_branch(context.cwd) == branch
+    assert status(context)["refName"] == branch
+    context
+  end
+
+  # The lookup reads the counts, then waits at a gate for the host while the agent merges.
+  step "an agent merged the upstream branch and an older pull request lookup is pending",
+       context do
+    git(context, ["checkout", "-q", "-b", "feature/tax"])
+    World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
+    git(context, ~w(push -q -u origin HEAD))
+    other = Mc.tmp_dir(context.mc, "other")
+    World.git!(other, ["clone", "-q", "-b", "feature/tax", context.bare, "."])
+
+    World.git!(
+      other,
+      ~w(-c user.email=o@example.com -c user.name=O commit -q --allow-empty -m upstream)
+    )
+
+    World.git!(other, ~w(push -q origin HEAD))
+    git(context, ~w(fetch -q origin))
+    World.commit!(context.cwd, %{"rate.ts" => "1\n"}, "Add rate")
+
+    context = context |> shared_answers() |> show(true)
+    assert {context.vcs.remote["aheadCount"], context.vcs.remote["behindCount"]} == {1, 1}
+    Application.put_env(:hal_c2, :auto_actions, false)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+
+    gate = Path.join(Mc.tmp_dir(context.mc, "gate"), "lookup")
+    {_, 0} = System.cmd("mkfifo", [gate])
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list", "--head feature/tax"],
+          "run" => "cat '#{gate}' > /dev/null",
+          "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+        }
+      ])
+
+    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
+    # Opening the gate to write waits until the lookup reads it: its counts are read.
+    {:ok, gate} = File.open(gate, [:write, :raw])
+    git(context, ~w(merge -q --no-edit origin/feature/tax))
+    Map.merge(context, %{late_lookup: pid, gate: gate})
+  end
+
+  step "the turn ends", context do
+    World.run_turn(context, context.thread_title, "write notes.md")
+  end
+
+  step "the latest local ahead and behind counts appear immediately", context do
+    {event, context} =
+      World.await_vcs(context, fn event ->
+        event["_tag"] == "remoteUpdated" and
+          {event["remote"]["aheadCount"], event["remote"]["behindCount"]} == {2, 0}
+      end)
+
+    assert event["remote"]["hasUpstream"]
+    assert Process.alive?(context.late_lookup)
+    context
+  end
+
+  step "the late lookup cannot replace them with stale counts", context do
+    # The lookup that follows the late one answers at once.
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list", "--head feature/tax"],
+          "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+        }
+      ])
+
+    down = Process.monitor(context.late_lookup)
+    File.close(context.gate)
+    assert_receive {:DOWN, ^down, :process, _, _}, 10_000
+    # The late lookup's answer is handled before its end: its pull request is held.
+    state = :sys.get_state(watcher(context))
+    assert %{"number" => 42} = state.remote["pr"]
+    assert {state.remote["aheadCount"], state.remote["behindCount"]} == {2, 0}
+
+    with %{lookup: {_ref, _again, pid}} <- state do
+      down = Process.monitor(pid)
+      assert_receive {:DOWN, ^down, :process, _, _}, 10_000
+    end
+
+    remote = :sys.get_state(watcher(context)).remote
+    assert {remote["aheadCount"], remote["behindCount"]} == {2, 0}
+    context
+  end
+
+  step "the repository fetches from {string}", %{args: [url]} = context do
+    git(context, ["remote", "set-url", "origin", url])
+    context
+  end
+
+  step "the MC identifies the remote", context do
+    Map.put(context, :remote, HalC2.PullRequests.Discovery.remote(context.cwd))
+  end
+
+  # Only SSH spells a host before a colon (`host:path`); every other transport is a URL.
+  step "it recognizes SSH with host {string}", %{args: [host]} = context do
+    assert %{host: ^host, repository: "repo"} = context.remote
+    context
+  end
+
+  step "origin lists a GitHub URL followed by a GitLab mirror", context do
+    # The mirror is served from a bare repository of its own (`World.github_remote/3`).
+    remotes = context.bare |> Path.dirname() |> Path.dirname()
+    mirror = Path.join([remotes, "@gitlab.com", "mirror", Path.basename(context.bare)])
+    File.mkdir_p!(Path.dirname(mirror))
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", mirror])
+    repository = context.repository |> String.split("/") |> List.last()
+
+    git(context, [
+      "remote",
+      "set-url",
+      "--add",
+      "origin",
+      "git@gitlab.com:mirror/#{repository}.git"
+    ])
+
+    published(context, "feature/tax")
+
+    World.cli_rules(context, [
+      %{
+        "args" => ["pr list", "--head feature/tax"],
+        "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+      }
+    ])
+  end
+
+  step "the user checks the current branch", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the branch still shows its GitHub pull request", context do
+    assert %{"number" => 42, "url" => "https://github.com/acme/shop/pull/42"} =
+             status(context)["pr"]
+
+    context
+  end
+
   # --- how often status reads git (upstream #34460, #33423, #29155, #36870, #23134) ------
 
   defp git_calls(context), do: context.git_log |> File.read!() |> String.split("\n", trim: true)

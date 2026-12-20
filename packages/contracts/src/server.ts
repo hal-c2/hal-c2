@@ -6,7 +6,7 @@ import {
   ExecutionEnvironmentDescriptor,
   ServerSelfUpdateMethod,
 } from "./environment.ts";
-import { ServerAuthDescriptor } from "./auth.ts";
+import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
   IsoDateTime,
@@ -1054,6 +1054,25 @@ export const ServerSelfUpdateProgressEvent = Schema.Union([
   }),
 ]);
 export type ServerSelfUpdateProgressEvent = typeof ServerSelfUpdateProgressEvent.Type;
+
+/** `server.prepareTriage`: the triage files for a thread the client starts. */
+export const ServerPrepareTriageInput = Schema.Struct({
+  client: Schema.optionalKey(AuthClientPresentationMetadata),
+});
+export type ServerPrepareTriageInput = typeof ServerPrepareTriageInput.Type;
+
+/** The composer text that links the written triage prompt. */
+export const ServerPrepareTriageResult = Schema.Struct({
+  prompt: Schema.String,
+});
+export type ServerPrepareTriageResult = typeof ServerPrepareTriageResult.Type;
+
+export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTriageError>()(
+  "ServerPrepareTriageError",
+  {
+    message: TrimmedNonEmptyString,
+  },
+) {}
 
 export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateError>()(
   "ServerSelfUpdateError",

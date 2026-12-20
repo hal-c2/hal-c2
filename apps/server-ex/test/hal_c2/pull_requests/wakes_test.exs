@@ -284,6 +284,34 @@ defmodule HalC2.PullRequests.WakesTest do
     assert wake["notification"]["outcome"] == "updated"
   end
 
+  # Review of hal-c2#3206: an Azure DevOps pull request woke with `gh` commands, which
+  # cannot read it.
+  test "an Azure DevOps pull request wakes with az reads of its own organization" do
+    link = %{
+      "host" => "dev.azure.com",
+      "repository" => "acme/shop/_git/shop",
+      "number" => 42,
+      "url" => "https://dev.azure.com/acme/shop/_git/shop/pullrequest/42",
+      "snapshot" => %{
+        "failedChecks" => [
+          %{"name" => "CI", "url" => "https://dev.azure.com/acme/shop/_build/results?buildId=9"}
+        ]
+      }
+    }
+
+    text = Wakes.wake("t1", [{link, [:checks_failing, :closed]}])["text"]
+
+    assert text =~
+             "Checks are failing. Failing checks: CI (https://dev.azure.com/acme/shop/_build/results?buildId=9)."
+
+    assert text =~ "- It was abandoned."
+    assert text =~ "Its page https://dev.azure.com/acme/shop/_git/shop/pullrequest/42 shows them."
+    assert text =~ "`az repos pr show --id 42 --org https://dev.azure.com/acme`"
+    assert text =~ "`az repos pr policy list --id 42 --org https://dev.azure.com/acme`"
+    assert text =~ "project=shop repositoryId=shop pullRequestId=42"
+    refute text =~ "gh "
+  end
+
   # Upstream #29633: a snippet cut by UTF-16 units split an emoji's surrogate pair, and
   # the provider's JSON parser refused the wake. The cut counts graphemes.
   describe "excerpt/1" do

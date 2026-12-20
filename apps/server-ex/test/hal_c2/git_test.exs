@@ -900,4 +900,17 @@ defmodule HalC2.GitTest do
     assert {:ok, %{out: "C"}} = HalC2.Git.run(dir, ["status"])
     assert {:ok, %{out: "de"}} = HalC2.Git.run(dir, ["status"], env: [{"LANGUAGE", "de"}])
   end
+
+  # Upstream #29625: `git remote set-url --add` gives a remote a push mirror after the URL
+  # git fetches from, and `git config --get` answers the mirror.
+  test "a remote's URL is the first it lists, the one git fetches from", %{tmp_dir: dir} do
+    {_, 0} = System.cmd("git", ~w(init -q), cd: dir)
+    {_, 0} = System.cmd("git", ~w(remote add origin https://github.com/acme/shop.git), cd: dir)
+
+    {_, 0} =
+      System.cmd("git", ~w(remote set-url --add origin git@gitlab.com:mirror/shop.git), cd: dir)
+
+    assert HalC2.Git.remote_url(dir, "origin") == "https://github.com/acme/shop.git"
+    assert HalC2.Git.remote_url(dir, "upstream") == nil
+  end
 end

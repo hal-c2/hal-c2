@@ -478,6 +478,8 @@ const GitActionFailedEvent = Schema.Struct({
   phase: Schema.NullOr(GitActionProgressPhase),
   message: TrimmedNonEmptyStringSchema,
   cta: Schema.optional(GitActionFailureCta),
+  /** Whether trying again could help, for a code host's refusal: a rate limit passes, a refused sign-in or a missing request does not. */
+  retryable: Schema.optional(Schema.Boolean),
 });
 
 export const GitActionProgressEvent = Schema.Union([
