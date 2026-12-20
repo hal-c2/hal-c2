@@ -68,7 +68,123 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   # what they left (`Recovery.Shutdown`), while the streams are still up.
   step "the MC shuts down cleanly", context do
     ExUnit.Callbacks.start_supervised!(HalC2.Orchestration.Recovery.Shutdown)
-    Map.put(context, :mc, Mc.stop(context.mc))
+    started = System.monotonic_time(:millisecond)
+    context = Map.put(context, :mc, Mc.stop(context.mc))
+    Map.merge(context, %{stopped_in: System.monotonic_time(:millisecond) - started, down: true})
+  end
+
+  # Each fake Codex ignores its closed stdin and SIGTERM ("will-not-exit",
+  # `test/support/fake_codex.py`), so each stop takes its whole two-second escalation to
+  # SIGKILL (`HalC2.Subprocess.stop/2`): ten one after another would take twenty.
+  step "ten threads have provider sessions open", context do
+    context = World.providers(context)
+    File.write!(Path.join(World.project(context, "demo").root, "will-not-exit"), "")
+
+    context =
+      Enum.reduce(1..10, context, fn n, context ->
+        context = idle_turn(context, "s#{n}")
+        {_, runtime} = World.codex_runtime(context, "s#{n}")
+        os_pid = HalC2.JsonRpc.Connection.os_pid(runtime.conn)
+        Map.update(context, :session_pids, [os_pid], &[os_pid | &1])
+      end)
+
+    context
+  end
+
+  step "the sessions are released side by side, not one after another", context do
+    assert context.stopped_in < 8_000,
+           "ten sessions took #{context.stopped_in} ms to stop, as if one after another"
+
+    context
+  end
+
+  # With no durable programs (tests run without them), nothing outlives the stop: the
+  # next boot finds no program of these threads to adopt or to kill.
+  step "none is left running for the next MC to resume beside it", context do
+    for pid <- context.session_pids, do: assert(HalC2.Subprocess.Orphans.gone?(pid))
+    context
+  end
+
+  # The fake Codex starts a helper in its process group that notes and ignores SIGTERM
+  # ("helper-ignores-stop", `test/support/fake_codex.py`), ready before the session is.
+  # The MC's stop is the one that takes every runtime down ("the MC shuts down",
+  # reattach-after-restart), timed.
+  step "a provider's helper process ignores the request to stop", context do
+    context = World.providers(context)
+    root = World.project(context, "demo").root
+    File.write!(Path.join(root, "helper-ignores-stop"), "")
+    context = idle_turn(context, "t1")
+    helper = root |> Path.join("helper.pid") |> File.read!() |> String.to_integer()
+
+    # A helper the MC left running goes with the scenario: by its pid, and only while
+    # that pid is still this helper.
+    ExUnit.Callbacks.on_exit(fn ->
+      with {:ok, argv} <- File.read("/proc/#{helper}/cmdline"),
+           true <- argv =~ "helper.term",
+           do: System.cmd("kill", ["-KILL", "#{helper}"], stderr_to_stdout: true)
+    end)
+
+    Map.merge(context, %{helper: helper, helper_dir: root})
+  end
+
+  # The stop returns once the program's group is empty, so the helper died between the
+  # SIGTERM it noted and then.
+  step "the helper is killed a second after it was asked to stop", context do
+    assert HalC2.Subprocess.Orphans.gone?(context.helper), "the helper outlived the MC"
+
+    [asked | _] =
+      context.helper_dir |> Path.join("helper.term") |> File.read!() |> String.split()
+
+    killed_within = div(context.stopped_at - String.to_integer(asked), 1_000_000)
+    assert killed_within in 1_000..3_000, "killed #{killed_within} ms after SIGTERM"
+    context
+  end
+
+  step "the MC finishes shutting down", context do
+    assert context.stopped_in < 10_000
+    refute Process.alive?(context.runtime)
+    context
+  end
+
+  step "a message is queued behind it", context do
+    World.queue_message(context, context.thread, "Next")
+  end
+
+  # Upstream #27192: the run the stop cut off says so once, beside its own items.
+  step ~r/^the cancelled run of "(?<thread>[^"]+)" shows "(?<notice>[^"]+)" once$/,
+       %{args: [thread, notice]} = context do
+    context = settled(context)
+
+    assert [%{"status" => "completed", "message" => message}] =
+             notices(context, thread, context.running, notice)
+
+    assert message =~ "Cancelled because the server "
+
+    assert World.state(context, thread).entities["run"][context.running]["status"] ==
+             "interrupted"
+
+    context
+  end
+
+  step "a queued run that never started shows no notice", context do
+    [queued] = context.queued
+    assert notices(context, context.thread, queued, nil) == []
+    context
+  end
+
+  # A clean stop settles the threads as it goes; the boot after it reads what it wrote.
+  defp settled(context) do
+    case Map.pop(context, :down) do
+      {nil, context} -> context
+      {_, context} -> %{context | mc: Mc.restart(context.mc), clients: %{}}
+    end
+  end
+
+  defp notices(context, thread, run, title) do
+    for item <- World.entities(context, thread, "turn-item"),
+        item["type"] == "system_notice" and item["runId"] == run,
+        title == nil or item["title"] == title,
+        do: item
   end
 
   # The boot that follows finds nothing to settle, so what it reads the stop wrote.
@@ -104,19 +220,70 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   # last seen working.
   step ~r/^"(?<thread>[^"]+)" has been continued after 3 restarts(?<how>, each after more than five minutes of work| in a row without a message from the user| in a row, each a minute's work before the MC was down ten minutes)$/,
        %{args: [thread, how]} = context do
-    context = World.providers(context)
+    minutes = if how =~ "five minutes", do: 10, else: 1
+    down = if how =~ "was down", do: 10, else: 0
+    context |> World.providers() |> seed_chain(thread, [nil, nil, nil], minutes, down)
+  end
 
+  # Upstream #25603: each process loss counts however long the turn worked, and a clean
+  # shutdown neither spends the budget nor starts it again. "t1" was cut off by three
+  # process losses, "t2" by two and a shutdown, "t3" by three around a shutdown; each
+  # worked ten minutes before every one.
+  step "an unfinished turn has repeatedly caused server process losses across restarts even more than five minutes apart",
+       context do
+    context = context |> World.providers() |> continue_setting("demo", true)
+
+    for {thread, cuts} <- [
+          {"t1", ~w(restart restart restart)},
+          {"t2", ~w(restart restart shutdown)},
+          {"t3", ~w(restart restart shutdown restart)}
+        ],
+        reduce: context do
+      context ->
+        context = context |> seed_chain(thread, cuts, 10, 0) |> continued_turn(thread)
+
+        Map.update(
+          context,
+          :cut_offs,
+          %{thread => context.cut_off},
+          &Map.put(&1, thread, context.cut_off)
+        )
+    end
+  end
+
+  step "the cumulative process-loss count reaches the recovery limit on the fourth recovery attempt",
+       context do
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "automatic recovery is declined instead of restarting the turn indefinitely, while planned shutdowns do not spend the budget",
+       context do
+    continued =
+      for {thread, cut_off} <- context.cut_offs, into: %{} do
+        :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
+        message = World.state(context, thread).entities["message"]
+        {thread, Map.has_key?(message, "message:restart-continuation:#{cut_off}")}
+      end
+
+    assert continued == %{"t1" => false, "t2" => true, "t3" => false}
+    context
+  end
+
+  # `cuts` runs before the next one, each but the first continuing the one before it
+  # after a restart, the first the user's, each cut off as `cuts` says (nil: before the
+  # MC marked what cut a run off): the next turn of `thread` continues the last
+  # (`context.continuing`). Each worked `minutes` before the cut and stayed down `down`.
+  defp seed_chain(context, thread, cuts, minutes, down) do
     context =
       if (context[:threads] || %{})[thread],
         do: context,
         else: World.named_thread(context, thread)
 
-    minutes = if how =~ "five minutes", do: 10, else: 1
-    down = if how =~ "was down", do: 10, else: 0
-    ids = for n <- 1..3, do: "run:seeded-#{thread}-#{n}"
+    count = length(cuts)
+    ids = for n <- 1..count, do: "run:seeded-#{thread}-#{n}"
 
-    for {id, n} <- Enum.with_index(ids, 1) do
-      start = -(4 - n) * (minutes + down + 1) * 60_000
+    for {{id, cut}, n} <- ids |> Enum.zip(cuts) |> Enum.with_index(1) do
+      start = -(count + 1 - n) * (minutes + down + 1) * 60_000
       worked = World.iso_from_now(start + minutes * 60_000)
       ended = World.iso_from_now(start + (minutes + down) * 60_000)
 
@@ -139,6 +306,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
             "updatedAt" => ended
           }
           |> Map.merge(if down > 0, do: %{"lastActivityAt" => worked}, else: %{})
+          |> Map.merge(if cut, do: %{"cutOffBy" => cut}, else: %{})
       })
     end
 
@@ -1456,6 +1624,41 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
     World.await_run(context, thread, &(&1["ordinal"] == 2 and &1["status"] == "completed"))
     await_background(context)
+  end
+
+  # Upstream #29036. The fake Codex's "npm run dev" (cmd-bg) is still running when the
+  # session goes, as it does when a worktree handoff releases it (`HalC2.ThreadMove`).
+  step "a thread has an in-flight tool call when its provider session is released, such as during a worktree handoff",
+       context do
+    context = context |> World.providers() |> codex_command_left("t1")
+    assert :ok = HalC2.Orchestration.release_session(World.thread_id(context, "t1"))
+    context
+  end
+
+  step "the thread continues with a subsequent turn", context do
+    context = World.dispatch_message(context, "t1", "Hi again")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_run(context, "t1", &(&1["ordinal"] == 3 and &1["status"] == "completed"))
+    Map.delete(context, :reply)
+  end
+
+  step "the cut-off tool call is closed out cleanly", context do
+    assert %{"status" => "interrupted", "completedAt" => completed} =
+             World.state(context, "t1").entities["turn-item"]["turn-item:codex:cmd-bg"]
+
+    assert is_binary(completed)
+    context
+  end
+
+  # The notice reads the row's background tasks (`thread_notice.rs`).
+  step "the thread does not stay stuck showing \"Waiting on background task\"", context do
+    World.await_row(
+      World.thread_id(context, "t1"),
+      &((&1["pendingBackgroundTasks"] || []) == [] and
+          (&1["runningBackgroundTasks"] || []) == [] and &1["status"] == "completed")
+    )
+
+    context
   end
 
   step "thread {string} has a Codex turn running a command in a terminal",

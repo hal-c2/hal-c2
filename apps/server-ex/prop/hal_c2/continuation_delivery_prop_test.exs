@@ -13,12 +13,15 @@ defmodule HalC2.ContinuationDeliveryPropTest do
     been answered already (its provider turn had ended), as upstream #18461 asks;
   - and only if it would not be the fourth continuation in a row with nothing from the
     user between them (upstream #18461), where a continued run that worked longer than
-    five minutes before it was cut off breaks the row (upstream #20306);
+    five minutes before it was cut off breaks the row (upstream #20306), unless the MC
+    lost its process (`cutOffBy` "restart"), which counts however long it worked, and a
+    run a clean shutdown cut off neither counts nor breaks the row (upstream #25603);
   - except that one whose message is in already (a retry after it was sent) always
     goes on, so the retry finds it sent rather than reporting it dropped.
 
-  The turn cut off is extended by `cut/2`: the user's turn, or a continuation of the
-  last one, each cut off after a minute or after ten.
+  The turn cut off is extended by `cut/4`: the user's turn, or a continuation of the
+  last one, each cut off after a minute or after ten, by a restart, a clean shutdown, or
+  an MC from before runs said which.
   """
 
   use ExUnit.Case, async: false
@@ -109,7 +112,8 @@ defmodule HalC2.ContinuationDeliveryPropTest do
               [
                 state.runs + 1,
                 frequency([{1, :user}, {4, {:continues, state.current}}]),
-                frequency([{3, true}, {1, false}])
+                frequency([{3, true}, {1, false}]),
+                oneof([nil, "restart", "shutdown"])
               ]}}
           ]
         )
@@ -126,7 +130,7 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   def precondition(state, {:call, _, :sent, [n, current]}),
     do: not (state.sent or state.newer) and n == state.runs + 1 and current == state.current
 
-  def precondition(state, {:call, _, :cut, [n, how, _]}),
+  def precondition(state, {:call, _, :cut, [n, how, _, _]}),
     do:
       not (state.sent or state.newer) and n == state.runs + 1 and
         how in [:user, {:continues, state.current}]
@@ -152,8 +156,15 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   def next_state(state, _result, {:call, _, :newer, [n]}), do: %{state | runs: n, newer: true}
   def next_state(state, _result, {:call, _, :sent, [n, _]}), do: %{state | runs: n, sent: true}
 
-  def next_state(state, _result, {:call, _, :cut, [n, how, quick]}) do
-    chain = if how != :user and quick, do: state.chain + 1, else: 0
+  def next_state(state, _result, {:call, _, :cut, [n, how, quick, by]}) do
+    chain =
+      case {how, by} do
+        {:user, _} -> 0
+        {_, "restart"} -> state.chain + 1
+        {_, "shutdown"} -> state.chain
+        {_, nil} -> if quick, do: state.chain + 1, else: 0
+      end
+
     %{state | runs: n, current: n, chain: chain, asked: nil, ended: false}
   end
 
@@ -252,10 +263,13 @@ defmodule HalC2.ContinuationDeliveryPropTest do
   end
 
   # Run `n` is the user's turn, or the continuation of the turn cut off before it, and is
-  # cut off in turn, a minute or ten minutes after it starts.
-  def cut(n, how, quick) do
+  # cut off in turn, a minute or ten minutes after it starts, by `by` (nil: an MC from
+  # before runs said what cut them off).
+  def cut(n, how, quick, by) do
     message = if how == :user, do: "msg-#{n}", else: continuation(elem(how, 1))
-    commit([run(n, "interrupted", message, if(quick, do: 1, else: 10)) | turn(n)])
+    {"run", id, run} = run(n, "interrupted", message, if(quick, do: 1, else: 10))
+    run = if by, do: Map.put(run, "cutOffBy", by), else: run
+    commit([{"run", id, run} | turn(n)])
   end
 
   def deliver(n), do: Recovery.deliverable?(@thread, "run-#{n}")

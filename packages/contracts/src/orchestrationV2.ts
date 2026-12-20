@@ -513,6 +513,11 @@ export const OrchestrationV2Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   /** A run a restart cut off: when it was last seen working, before the MC went down. */
   lastActivityAt: Schema.optional(Schema.DateTimeUtc),
+  /**
+   * What cut the run off: a restart (the MC's process was lost) or a clean shutdown. Only
+   * restarts spend the thread's budget of automatic continuations.
+   */
+  cutOffBy: Schema.optional(Schema.Literals(["restart", "shutdown"])),
   checkpointId: Schema.NullOr(CheckpointId),
   contextHandoffId: Schema.NullOr(ContextHandoffId),
   /** Links server-generated restart continuations to the interrupted run. */

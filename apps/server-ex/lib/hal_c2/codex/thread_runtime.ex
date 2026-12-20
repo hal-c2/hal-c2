@@ -1109,6 +1109,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     :ok
   catch
     _, _ -> :ok
+  after
+    # The app-server goes before the runtime does, helpers and all (`Subprocess.stop/2`):
+    # left to its link, its stop would race the MC's own.
+    if state.conn, do: Connection.stop(state.conn)
   end
 
   @impl true

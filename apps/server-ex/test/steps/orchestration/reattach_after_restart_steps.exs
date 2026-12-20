@@ -229,7 +229,18 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
   # Every runtime goes now, as all of them go with a real VM: not all sit under what
   # the harness's stop takes down, and one left over would stop its program later.
-  step(~r/^the MC (?:dies|shuts down)$/, context, do: stop_mc(context))
+  # How long the stop took and when it ended, for what a stop must not outlast. A
+  # scenario that does not restart the MC after it is no longer stopping when it ends.
+  step ~r/^the MC (?:dies|shuts down)$/, context do
+    ExUnit.Callbacks.on_exit(fn -> Recovery.leaving(false) end)
+    started = System.monotonic_time(:millisecond)
+    context = stop_mc(context)
+
+    Map.merge(context, %{
+      stopped_in: System.monotonic_time(:millisecond) - started,
+      stopped_at: System.os_time(:nanosecond)
+    })
+  end
 
   defp stop_mc(context) do
     Recovery.leaving(true)
