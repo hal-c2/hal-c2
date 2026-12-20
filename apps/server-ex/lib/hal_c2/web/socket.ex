@@ -896,14 +896,7 @@ defmodule HalC2.Web.Socket do
       state = if command, do: update_commands(state, &MapSet.put(&1, id)), else: state
 
       config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
-      frame = %{"t" => "config", "id" => id, "mc" => Atom.to_string(mc), "config" => config}
-
-      # How the MC's last update went, so a client reconnecting after one can tell.
-      frame =
-        case remote(mc, HalC2.Upgrade, :outcome, []) do
-          {:ok, %{} = outcome} -> Map.put(frame, "updateOutcome", outcome)
-          _ -> frame
-        end
+      frame = config_frame(mc, id, config)
 
       {:push,
        [Protocol.encode(frame), Protocol.encode(themes_frame), Protocol.encode(sources_frame)],
@@ -1135,6 +1128,17 @@ defmodule HalC2.Web.Socket do
 
       {:error, reason} ->
         {:push, Protocol.encode(error_frame(id, reason)), unreached(state, id, shape)}
+    end
+  end
+
+  # A `config` frame, with how the MC's last update went so a client reconnecting
+  # after one can tell. Every `config` frame carries it, the first and any re-push.
+  defp config_frame(mc, id, config) do
+    frame = %{"t" => "config", "id" => id, "mc" => Atom.to_string(mc), "config" => config}
+
+    case remote(mc, HalC2.Upgrade, :outcome, []) do
+      {:ok, %{} = outcome} -> Map.put(frame, "updateOutcome", outcome)
+      _ -> frame
     end
   end
 
@@ -2424,13 +2428,7 @@ defmodule HalC2.Web.Socket do
       frames =
         for id <- ids do
           config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
-
-          Protocol.encode(%{
-            "t" => "config",
-            "id" => id,
-            "mc" => Atom.to_string(mc),
-            "config" => config
-          })
+          Protocol.encode(config_frame(mc, id, config))
         end
 
       {:push, frames, state}

@@ -1864,10 +1864,15 @@ defmodule HalC2.Steps.Platform.HostIntegration do
         &(&1["t"] == "config.keybindings" and &1["id"] == 41 and rule in &1["rules"])
       ])
 
+    # And the MC has an update behind it, which every config tells a client.
+    outcome = %{"id" => "update-1", "status" => "committed", "version" => "0.0.2"}
+    HalC2.PersistentTerm.put({HalC2.Upgrade, :outcome}, outcome)
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :outcome}) end)
+
     context
     |> World.put_client(client)
     |> answer("tailscale", @tailnet)
-    |> Map.put(:rule, rule)
+    |> Map.merge(%{rule: rule, outcome: outcome})
   end
 
   step "the client receives them without losing settings or keybindings changed meanwhile",
@@ -1882,6 +1887,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
 
     assert frame["config"]["settings"]["pullRequestWakesEnabled"] == false
     assert context.rule in frame["config"]["keybindingRules"]
+    assert frame["updateOutcome"] == context.outcome
     World.put_client(context, client)
   end
 end

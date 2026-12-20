@@ -687,8 +687,11 @@ export function makeV3Session(input: {
     // once; the stream then stays open.
     // A welcome and ready for each (re)connection, and a ready again whenever the MC
     // moves to another version in place; readies carry how its last update went.
+    // Only the subscription's first `config` is the (re)connection: the MC sends the
+    // config again when it finds the host's editors or SSH names later.
     const serverLifecycle = () => {
       let sequence = 0;
+      let welcomed = false;
       const ready = (environment: ServerConfig["environment"], outcome: unknown) => ({
         version: 1 as const,
         sequence: sequence++,
@@ -703,6 +706,8 @@ export function makeV3Session(input: {
       });
       return shapeStream(socket, { type: "config", mc }, (frame) => {
         if (frame.t === "config") {
+          if (welcomed) return [];
+          welcomed = true;
           const current = decodeConfig(frame.config);
           return [
             {
