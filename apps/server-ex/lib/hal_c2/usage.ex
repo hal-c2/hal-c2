@@ -498,7 +498,7 @@ defmodule HalC2.Usage do
     os = Application.get_env(:hal_c2, :os_type, :os.type())
 
     {host, dir, volume} =
-      with path when is_binary(path) <- windows_path(dir, os, HalC2.Environment.wsl?()),
+      with path when is_binary(path) <- windows_path(dir, os, HalC2.Wsl.wsl?()),
            machine when is_binary(machine) <- windows_machine(os) do
         {"windows:" <> machine, path, ""}
       else

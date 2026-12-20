@@ -429,7 +429,7 @@ Feature: The protocol 3 WebSocket
     Then it receives the redacted settings from "server.getConfig"
 
   # Upstream #32260: Windows process launches no longer block the RPC thread.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A slow Windows process launch leaves the connection responsive
     Given Windows takes longer than the heartbeat timeout to start Git
     When a connected client sends a heartbeat during the launch

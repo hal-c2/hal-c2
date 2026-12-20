@@ -786,7 +786,7 @@ Feature: How clients reach an environment
 
   # Upstream #25217: renamed or localized VirtualBox and VMware host-only adapters on Windows
   # slipped past the name filter and were advertised as LAN routes.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Windows MC listening on every address does not advertise its virtual machine host adapters
     Given an MC on Windows listens on every address
     And the machine has a VirtualBox and a VMware host-only adapter under renamed connection names

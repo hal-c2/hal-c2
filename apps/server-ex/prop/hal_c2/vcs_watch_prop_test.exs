@@ -22,7 +22,12 @@ defmodule HalC2.VcsWatchPropTest do
     left is never held;
   - after every command the pull request held was read on the branch the watcher holds it
     for, so a refresh on that branch keeps it: the newest read showing a new branch moves
-    the watcher to it, with its pull request (hal-c2#2861).
+    the watcher to it, with its pull request (hal-c2#2861);
+  - a turn's end reads the checkout like a refresh, and looks the pull request up afresh
+    only when the checkout is on the ended thread's own branch and that is not the default
+    branch; a thread on another branch, or with a newer turn already running (its own
+    branch then counts as no one's), leaves the pull request held as a refresh does
+    (legacy RunFinalizationService observerLive).
   """
 
   use ExUnit.Case, async: false
@@ -97,7 +102,7 @@ defmodule HalC2.VcsWatchPropTest do
     frequency(
       [
         {3, {:call, __MODULE__, :refresh, []}},
-        {2, {:call, __MODULE__, :turn_ended, []}},
+        {2, {:call, __MODULE__, :turn_ended, [oneof([nil | @branches])]}},
         {2, {:call, __MODULE__, :open_branch_list, []}},
         {1, {:call, __MODULE__, :search_branch_list, [oneof(["feat", "main"])]}},
         {1, {:call, __MODULE__, :fetch_tick, []}},
@@ -179,8 +184,10 @@ defmodule HalC2.VcsWatchPropTest do
   end
 
   # A refresh keeps what is held while the branch stays, and a switched branch holds
-  # nothing read before it; a turn's end then looks it up afresh, newest of all.
-  def next_state(s, _res, {:call, _, read, _})
+  # nothing read before it; a turn's end on its thread's own branch, not the default one
+  # ("main": the checkout has no remote to name another), then looks it up afresh, newest
+  # of all.
+  def next_state(s, _res, {:call, _, read, args})
       when read in [:refresh, :turn_ended, :open_branch_list] do
     s = if(s.locked, do: s, else: %{s | shown: s.branch})
     s = %{s | read_rank: 2 * s.next}
@@ -190,7 +197,9 @@ defmodule HalC2.VcsWatchPropTest do
         do: s,
         else: %{s | pr_branch: s.branch, rank: 2 * s.next, pr: nil}
 
-    if read == :turn_ended, do: %{s | rank: 2 * s.next, pr: nil}, else: s
+    if read == :turn_ended and args == [s.branch] and s.branch != "main",
+      do: %{s | rank: 2 * s.next, pr: nil},
+      else: s
   end
 
   def postcondition(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
@@ -227,7 +236,11 @@ defmodule HalC2.VcsWatchPropTest do
   def lock, do: File.write!(Path.join(Process.get(:cwd), ".git/index.lock"), "")
   def unlock, do: File.rm!(Path.join(Process.get(:cwd), ".git/index.lock"))
   def refresh, do: read(&HalC2.Vcs.Watch.refresh/1)
-  def turn_ended, do: read(&HalC2.Vcs.Watch.turn_ended/1)
+  # The turn of a thread on `thread_branch` ends (nil: on no branch, or a newer turn of it
+  # already running).
+  def turn_ended(thread_branch),
+    do: read(&HalC2.Vcs.Watch.turn_ended(&1, fn branch -> branch == thread_branch end))
+
   def open_branch_list, do: read(&list_refs(%{"cwd" => &1}))
   def search_branch_list(query), do: read(&list_refs(%{"cwd" => &1, "query" => query}))
 

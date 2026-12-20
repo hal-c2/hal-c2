@@ -3,7 +3,8 @@ defmodule HalC2.PullRequests.Checkout do
   Opening a pull request in a thread (`git.resolvePullRequest`,
   `git.preparePullRequestThread`). The checkout's primary remote names the host: the
   pull request is read through `gh` (GitHub, and any host not otherwise known),
-  `glab` (GitLab), Bitbucket's API or a Forgejo CLI, from a number, `#number` or URL.
+  `glab` (GitLab), `az` (Azure DevOps), Bitbucket's API or a Forgejo CLI, from a
+  number, `#number` or URL.
 
   `local` checks it out in the project's checkout as the host's CLI would (Forgejo:
   its `refs/pull/<n>/head` into `pulls/<n>`, brought to the head keeping uncommitted
@@ -155,7 +156,9 @@ defmodule HalC2.PullRequests.Checkout do
     parsed = url && PullRequests.parse_remote(url)
 
     kind =
-      if parsed && parsed.kind in ~w(gitlab bitbucket forgejo), do: parsed.kind, else: "github"
+      if parsed && parsed.kind in ~w(gitlab bitbucket forgejo azure-devops),
+        do: parsed.kind,
+        else: "github"
 
     %{remote: remote, url: url, kind: kind, repository: parsed && parsed.repository}
   end
@@ -245,6 +248,40 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, pr}
   end
 
+  # Read as `HalC2.PullRequests.Azure` reads it: the organization named, not detected,
+  # and the pull request checked to be in this repository.
+  defp fetch_pr(cwd, %{kind: "azure-devops"} = host, reference) do
+    project = %{
+      root: cwd,
+      host: PullRequests.parse_remote(host.url).host,
+      repository: host.repository
+    }
+
+    with {:ok, number} <- number(reference, ~r/(?:^|\/pullrequest\/)(\d+)(?:$|[\/?#])/),
+         {:ok, pr} <- PullRequests.Azure.show(project, number) do
+      case PullRequests.Hosts.azure_item(pr) do
+        [item] ->
+          {:ok,
+           %{
+             "number" => item["number"],
+             "title" => item["title"],
+             "url" => item["url"],
+             "baseRefName" => item["baseBranch"],
+             "headRefName" => item["headBranch"],
+             "state" => String.upcase(item["state"]),
+             # A fork's repository is not named the way a remote here is.
+             "isCrossRepository" => is_map(pr["forkSource"]),
+             "headRepository" => nil,
+             "headOwner" => nil,
+             "headSha" => get_in(pr, ["lastMergeSourceCommit", "commitId"])
+           }}
+
+        _ ->
+          {:ok, %{}}
+      end
+    end
+  end
+
   defp number(reference, pattern) do
     case Regex.run(pattern, reference) do
       [_, number] ->
@@ -253,7 +290,15 @@ defmodule HalC2.PullRequests.Checkout do
       _ ->
         {:error,
          {:failed,
-          "Specify a pull request number or #{if pattern.source =~ "pulls", do: "Forgejo", else: "Bitbucket"} pull request URL."}}
+          "Specify a pull request number or #{host_name(pattern.source)} pull request URL."}}
+    end
+  end
+
+  defp host_name(pattern) do
+    cond do
+      pattern =~ "pullrequest" -> "Azure DevOps"
+      pattern =~ "pulls" -> "Forgejo"
+      true -> "Bitbucket"
     end
   end
 
@@ -491,6 +536,17 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, nil}
   end
 
+  # `az repos pr checkout` takes no organization or `--detect` (upstream #31170): it
+  # reads the checkout's own remote.
+  defp checkout(cwd, %{kind: "azure-devops"} = host, pr) do
+    args =
+      ["repos", "pr", "checkout", "--id", "#{pr["number"]}", "--remote-name", host.remote] ++
+        ["--only-show-errors"]
+
+    with {:ok, _, _} <- SourceControl.Cli.run("az", args, cd: cwd, timeout: 120_000),
+         do: {:ok, nil}
+  end
+
   # Bitbucket publishes no pull request ref: the head branch comes from the repository
   # it lives in.
   defp checkout(cwd, %{kind: "bitbucket"} = host, pr) do
@@ -672,7 +728,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp pr_ref(%{kind: "gitlab"}, pr), do: "refs/merge-requests/#{pr["number"]}/head"
-  defp pr_ref(%{kind: "bitbucket"}, _pr), do: nil
+  defp pr_ref(%{kind: kind}, _pr) when kind in ["bitbucket", "azure-devops"], do: nil
   defp pr_ref(_host, pr), do: "refs/pull/#{pr["number"]}/head"
 
   defp fetch_branch(cwd, remote, head),

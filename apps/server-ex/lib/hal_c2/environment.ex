@@ -586,12 +586,18 @@ defmodule HalC2.Environment do
     end
   end
 
-  @doc "The name this machine goes by: `HAL_C2_LABEL`, else its hostname."
+  @doc """
+  The name this machine goes by: `HAL_C2_LABEL`, else under WSL its Windows host and
+  distro (`HalC2.Wsl.label/0`), else its hostname.
+  """
   def label do
     case System.get_env("HAL_C2_LABEL") do
       nil ->
-        {:ok, host} = :inet.gethostname()
-        List.to_string(host)
+        HalC2.Wsl.label() ||
+          (
+            {:ok, host} = :inet.gethostname()
+            List.to_string(host)
+          )
 
       label ->
         label
@@ -604,29 +610,11 @@ defmodule HalC2.Environment do
     for {key, value} <- [
           {"machine", HalC2.Environment.Machine.kind()},
           {"machineId", HalC2.Environment.Machine.id()},
-          {"wsl", if(wsl?(), do: true)}
+          {"wsl", if(HalC2.Wsl.wsl?(), do: true)}
         ],
         value != nil,
         into: %{"os" => os(), "arch" => arch()},
         do: {key, value}
-  end
-
-  @doc """
-  Whether this MC runs inside WSL, on a Linux kernel of Microsoft's: files are shown by
-  Windows' file manager, and Windows' own disks are mounted under `/mnt`.
-  `config :hal_c2, wsl:` stands in for the kernel in tests.
-  """
-  def wsl? do
-    case Application.fetch_env(:hal_c2, :wsl) do
-      {:ok, wsl} ->
-        wsl == true
-
-      :error ->
-        case File.read("/proc/sys/kernel/osrelease") do
-          {:ok, release} -> String.contains?(String.downcase(release), "microsoft")
-          _ -> false
-        end
-    end
   end
 
   defp os do

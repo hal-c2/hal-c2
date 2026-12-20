@@ -96,6 +96,103 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
+  # Windows refuses the first renames of the checked runtime into `versions/`, as it
+  # does while the check's files are still held.
+  step "the MC runs on Windows on ARM and the Antigravity runtime is not installed",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:antigravity_platform, {"win32", "arm64"})
+    {release, archive} = build_release(context, @version)
+    World.put_app_env(:antigravity_release, release)
+    context = %{context | release: release, archive: archive}
+    fetch(context, :copy)
+    File.rm_rf!(Antigravity.managed_dir())
+    denied = :counters.new(1, [])
+
+    World.put_app_env(:antigravity_rename, fn from, to ->
+      if Path.basename(Path.dirname(to)) == "versions" and :counters.get(denied, 1) < 3 do
+        :counters.add(denied, 1, 1)
+        {:error, :eperm}
+      else
+        File.rename(from, to)
+      end
+    end)
+
+    Map.put(context, :renames_denied, denied)
+  end
+
+  step "the runtime is checked and Antigravity is installed", context do
+    phases = Enum.map(context.install_states, & &1["phase"])
+    assert "verifying" in phases
+
+    assert %{"phase" => "succeeded", "installedVersion" => @version} =
+             List.last(context.install_states)
+
+    assert :counters.get(context.renames_denied, 1) == 3
+    {exe, _} = Antigravity.names()
+
+    assert {:ok, %{source: "managed", version: @version, executable: path}} =
+             Antigravity.resolve(nil)
+
+    assert Path.basename(path) == exe
+    context
+  end
+
+  step "no process of the check is left running", context do
+    checks =
+      for %{"env" => %{"ANTIGRAVITY_HARNESS_PATH" => harness}} = start <-
+            FakeAcp.starts(context, @instance),
+          String.contains?(harness, "/.staging-"),
+          do: start["pid"]
+
+    assert [_ | _] = checks
+
+    for pid <- checks,
+        do: assert({_, 1} = System.cmd("kill", ["-0", "#{pid}"], stderr_to_stdout: true))
+
+    context
+  end
+
+  # Upstream #26374. Windows matches variable names in any case, so two spellings.
+  step "the MC runs on Windows with a crash reporter pipe name left over from an installer",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_app_env(:antigravity_platform, {"win32", "x64"})
+    {release, archive} = build_release(context, @version)
+    World.put_app_env(:antigravity_release, release)
+    context = %{context | release: release, archive: archive}
+    fetch(context, :copy)
+    File.rm_rf!(Antigravity.managed_dir())
+    World.put_env("CHROME_CRASHPAD_PIPE_NAME", ~S(\\.\pipe\crashpad_4242_STALE))
+    World.put_env("Chrome_Crashpad_Pipe_Name", ~S(\\.\pipe\crashpad_4242_STALE))
+    context
+  end
+
+  step "the install finishes", context do
+    assert %{"phase" => "succeeded", "installedVersion" => @version} =
+             List.last(context.install_states)
+
+    context
+  end
+
+  # The browser check is upstream's install-time start of the runtime; the MC's is the
+  # install's own check, run from the staging directory.
+  step "the runtime, its sign-in and its browser check run without that pipe name", context do
+    context = start_sign_in(context)
+    assert browser(context.flow, %{"code" => "google-code"}) =~ "Sign-in succeeded"
+    context = context |> await_auth("succeeded") |> running_session()
+    starts = FakeAcp.starts(context, @instance)
+    check? = &String.contains?(&1["env"]["ANTIGRAVITY_HARNESS_PATH"] || "", "/.staging-")
+    assert Enum.count(starts, check?) >= 1
+    assert Enum.count(starts, &(not check?.(&1))) >= 2
+
+    for start <- starts,
+        name <- Map.keys(start["env"]),
+        do: refute(String.upcase(name) == "CHROME_CRASHPAD_PIPE_NAME", inspect(start))
+
+    context
+  end
+
   step "the user installs the Antigravity runtime", context do
     context = context |> installer() |> watch_install()
     {_, context} = World.call!(context, "provider.install.start", %{"instanceId" => @instance})
@@ -939,6 +1036,36 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context = start_sign_in(context)
     assert browser(context.flow, %{"code" => "google-code"}) =~ "Sign-in succeeded"
     await_auth(context, "succeeded")
+  end
+
+  # Windows is the MC's `:os_type` (the runtime on offer stays the Linux fake). The
+  # profile sits in the MC's own folders, deeper than the system's temp folder.
+  step "Windows has long paths disabled", context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context
+  end
+
+  step "the user signs in to an Antigravity instance with a Google account", context do
+    context = start_sign_in(context)
+    assert browser(context.flow, %{"code" => "google-code"}) =~ "Sign-in succeeded"
+    await_auth(context, "succeeded")
+  end
+
+  step "the instance starts and shows its models", context do
+    assert %{"message" => "Signed in with Google."} = context.auth
+    entry = await_signed_in(context, @instance)
+    assert [%{"slug" => "fake/one"}] = entry["models"]
+
+    # The runtime unpacks into the system's temp folder, not into the profile.
+    %{"env" => %{"TMPDIR" => tmp}} = List.last(FakeAcp.starts(context))
+    refute String.starts_with?(tmp, Antigravity.profile(@instance))
+    assert String.starts_with?(tmp, System.tmp_dir!())
+    context
+  end
+
+  step "the Google sign-in page opens in the browser", context do
+    assert context.flow.url =~ "https://accounts.google.com/o/oauth2/v2/auth?"
+    context
   end
 
   step "Antigravity confirms access and loads the account's models", context do
@@ -3542,17 +3669,19 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  # A release zip of the fake's wrapper and a helper, as Google publishes it.
+  # A release zip of the fake's wrapper and a helper, as Google publishes it for the
+  # platform the MC runs on.
   defp build_release(context, version) do
+    {exe, harness} = Antigravity.names()
     dir = Mc.tmp_dir(context.mc, "agy-release")
-    File.cp!(FakeAcp.fake(context, @instance).bin, Path.join(dir, "agy_acp_server.par"))
-    File.write!(Path.join(dir, "localharness_external"), "#!/bin/sh\nexit 0\n")
+    File.cp!(FakeAcp.fake(context, @instance).bin, Path.join(dir, exe))
+    File.write!(Path.join(dir, harness), "#!/bin/sh\nexit 0\n")
     archive = Path.join(Mc.tmp_dir(context.mc, "agy-archive"), "runtime.zip")
 
     {:ok, _} =
       :zip.create(
         String.to_charlist(archive),
-        [~c"agy_acp_server.par", ~c"localharness_external"],
+        [String.to_charlist(exe), String.to_charlist(harness)],
         cwd: String.to_charlist(dir)
       )
 
@@ -3563,8 +3692,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
       url: "https://dl.google.com/agy-extensions/releases/test/runtime.zip",
       sha256: :crypto.hash(:sha256, data) |> Base.encode16(case: :lower),
       archive_bytes: byte_size(data),
-      executable: {"agy_acp_server.par", File.stat!(Path.join(dir, "agy_acp_server.par")).size},
-      harness: {"localharness_external", File.stat!(Path.join(dir, "localharness_external")).size}
+      executable: {exe, File.stat!(Path.join(dir, exe)).size},
+      harness: {harness, File.stat!(Path.join(dir, harness)).size}
     }
 
     {release, archive}
