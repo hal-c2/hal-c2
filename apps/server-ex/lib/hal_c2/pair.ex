@@ -83,7 +83,9 @@ defmodule HalC2.Pair do
 
       with {:ok, base} <- base(opts[:tailscale], port, serve_port, rest, running, dirs),
            {:ok, minted} <- mint_for(opts, serve_port, dirs, running) do
-        link = "#{String.trim_trailing(base, "/")}/?token=#{minted["credential"]}"
+        # The token rides in the fragment, which a browser never sends: the address a
+        # server, proxy or log sees holds no credential (`HalC2.Web.Router`'s `/pair`).
+        link = "#{String.trim_trailing(base, "/")}/pair#token=#{minted["credential"]}"
 
         cond do
           opts[:json] ->
@@ -179,7 +181,7 @@ defmodule HalC2.Pair do
   def command_name,
     do: if(HalC2.Upgrade.release_root(), do: "hal-c2-service pair", else: "mix hal_c2.pair")
 
-  # The link is the address with `/?token=` after it, so an address with its own query or
+  # The link is the address with `/pair#token=` after it, so an address with its own query or
   # fragment, without a scheme and host, with a space or a port no socket has, would mint
   # a token into a link nothing opens. Credentials would be printed in the link, and
   # `http://trusted@other-host` reads as the wrong destination.

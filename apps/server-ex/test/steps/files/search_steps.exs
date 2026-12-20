@@ -7,7 +7,7 @@ defmodule HalC2.Steps.Files.Search do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{CallTrace, Mc}
   alias HalC2.Test.Mc.World
 
   step "{string} holds {string}, {string}, {string} and {string}",
@@ -315,6 +315,104 @@ defmodule HalC2.Steps.Files.Search do
     assert from <= count, "#{from} matches from #{file}"
     assert from > 0
     context
+  end
+
+  # A folder laid out like a home folder stands in for it: what the MC does with a
+  # project's folder does not depend on it being `$HOME`, and the scenario must not
+  # point the MC at the machine's real one. It is no git repository, as a home
+  # folder is not, so the index is the MC's own walk.
+  step "the project's folder is the user's home folder", context do
+    home = Mc.tmp_dir(context.mc, "home")
+
+    for {file, text} <- [
+          {"notes.txt", "groceries\n"},
+          {"Documents/report.txt", "quarterly report\n"},
+          {".config/app/settings.json", "{}\n"},
+          {"OneDrive/plan.docx", "kept only online\n"}
+        ],
+        do: write(home, file, text)
+
+    context
+    |> World.create_project("home", %{"workspaceRoot" => home})
+    |> Map.put(:home, home)
+  end
+
+  # Every file the VM opens or reads whole goes through these two NIFs, so tracing
+  # them in every process counts each read of a file's contents. Reading one file
+  # after the search is the control that the count sees reads at all.
+  step "the user searches its files by name", context do
+    Mc.ensure(HalC2.Workspace)
+    home = context.home
+
+    CallTrace.calls(
+      [{:prim_file, :open_nif, 2}, {:prim_file, :read_file_nif, 1}],
+      [:_],
+      :all,
+      :local
+    )
+
+    {searched, context} =
+      World.call(context, "projects.searchEntries", %{
+        "cwd" => home,
+        "query" => "report",
+        "kind" => "file",
+        "limit" => 50
+      })
+
+    {read, context} =
+      World.call(context, "projects.readFile", %{"cwd" => home, "relativePath" => "notes.txt"})
+
+    CallTrace.delivered()
+
+    assert {:ok, %{"entries" => entries}} = searched
+    assert "Documents/report.txt" in Enum.map(entries, & &1["path"])
+    assert {:ok, %{"contents" => "groceries\n"}} = read
+    # The MC opens files by their real path (the scenario's folder may be reached
+    # through a link).
+    Map.put(context, :opened_under_home, opened_under(HalC2.Workspace.real(home)))
+  end
+
+  step "the MC does not read the contents of the files under the home folder", context do
+    # The one read is the control's, after the search.
+    assert context.opened_under_home == [
+             Path.join(HalC2.Workspace.real(context.home), "notes.txt")
+           ]
+
+    context
+  end
+
+  # There is no OneDrive on Linux. A file kept only online is downloaded when its
+  # contents are read, so no content read is no download: the stand-in under
+  # `OneDrive/` was never opened.
+  step "files kept only online are not downloaded", context do
+    refute Enum.any?(context.opened_under_home, &String.contains?(&1, "/OneDrive/"))
+    context
+  end
+
+  step "{string} contains {string}", %{args: [project, file]} = context do
+    write(World.project(context, project).root, file, "export {};\n")
+    context
+  end
+
+  step "a client searches files in {string} for {string}", %{args: [project, query]} = context do
+    search_entries(context, project, query, "files", 50)
+  end
+
+  step "the matches include {string}", %{args: [path]} = context do
+    assert path in context.listing, inspect(context.listing)
+    context
+  end
+
+  # The paths under `dir` the trace saw opened or read, in order.
+  defp opened_under(dir) do
+    receive do
+      {:trace, _pid, :call, {:prim_file, _nif, [name | _]}} ->
+        path = name |> IO.iodata_to_binary() |> String.trim_trailing(<<0>>)
+        rest = opened_under(dir)
+        if String.starts_with?(path, dir <> "/"), do: [path | rest], else: rest
+    after
+      0 -> []
+    end
   end
 
   # The notes mention a call to `cart(`, so a literal search for it has a match.
