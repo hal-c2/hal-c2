@@ -260,7 +260,7 @@ defmodule HalC2.Vcs.Watch do
            HalC2.BackgroundPolicy.run_scope_work?(scope) do
         # Fetched first, then stamped: the fetch can move the base the Changes totals are
         # counted against, and a read that began while it ran is older (upstream #28600).
-        Vcs.fetch_upstream(state.cwd, Git.current_branch(state.cwd))
+        Vcs.fetch_upstream(state.cwd)
         read_at = stamp()
         remote = Vcs.remote_status(state.cwd, pr: true)
         remote = maybe_auto_pull(state, remote)

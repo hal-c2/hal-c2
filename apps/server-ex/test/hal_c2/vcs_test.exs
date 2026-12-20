@@ -324,6 +324,42 @@ defmodule HalC2.VcsTest do
              Vcs.refresh_status(%{"cwd" => repo})
   end
 
+  # The branch and its upstream are read for the fetch before git status, and within its
+  # time limit: a git that hangs there never held the refresh past it.
+  describe "a refresh with a git that hangs" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn ->
+        Application.delete_env(:hal_c2, :git_command)
+        Application.delete_env(:hal_c2, :vcs_status_limits)
+      end)
+
+      Application.put_env(:hal_c2, :vcs_status_limits, timeout: 200)
+      %{git: Path.join(dir, "git-hangs")}
+    end
+
+    @tag timeout: 20_000
+    test "is told git timed out", %{repo: repo, git: git} do
+      stand_in(git, "*) exec sleep 120;;")
+
+      assert {:error, %{"_tag" => "GitCommandError", "detail" => detail}} =
+               Vcs.refresh_status(%{"cwd" => repo})
+
+      assert detail =~ "timed out"
+    end
+
+    @tag timeout: 20_000
+    test "reading the branch skips the fetch and reads status", %{repo: repo, git: git} do
+      stand_in(git, "*\"symbolic-ref -q HEAD\"*) exec sleep 120;;")
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+    end
+  end
+
+  defp stand_in(git, hang) do
+    File.write!(git, "#!/bin/sh\ncase \"$*\" in #{hang} esac\nexec git \"$@\"\n")
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+  end
+
   test "refs: current first, remote mirrors hidden, remote-only branches trackable", %{
     repo: repo,
     other: other

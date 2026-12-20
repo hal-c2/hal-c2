@@ -636,10 +636,13 @@ defmodule HalC2.Git do
     end
   end
 
-  @doc "The checked-out branch, or nil when HEAD is detached."
-  def current_branch(root) do
+  @doc """
+  The checked-out branch, or nil when HEAD is detached. `opts` go to `run/3`; nil too when
+  git fails or runs past a `:timeout` given.
+  """
+  def current_branch(root, opts \\ []) do
     # The full ref, not `--short`: a tag of the same name makes git print `heads/<name>`.
-    case ok(root, ~w(symbolic-ref -q HEAD)) do
+    case ok(root, ~w(symbolic-ref -q HEAD), opts) do
       {:ok, "refs/heads/" <> branch} ->
         String.trim(branch) |> then(&if(&1 == "", do: nil, else: &1))
 
@@ -717,11 +720,12 @@ defmodule HalC2.Git do
   What `branch` tracks, read from its config rather than git's shortened name (a local
   branch called "origin/feature/tax" makes git print the upstream "remotes/origin/..."):
   `%{remote: name | nil, ref: "origin/feature/tax"}`, or nil. A branch that tracks a local
-  branch has no remote (git writes "." for it).
+  branch has no remote (git writes "." for it). `opts` go to `run/3`; nil too when git
+  fails or runs past a `:timeout` given.
   """
-  def upstream(root, branch) do
-    remote = git_line(root, ["config", "--get", "branch.#{branch}.remote"])
-    merge = git_line(root, ["config", "--get", "branch.#{branch}.merge"])
+  def upstream(root, branch, opts \\ []) do
+    remote = git_line(root, ["config", "--get", "branch.#{branch}.remote"], opts)
+    merge = git_line(root, ["config", "--get", "branch.#{branch}.merge"], opts)
 
     case {remote, merge} do
       {r, "refs/heads/" <> name} when r not in [nil, ""] ->
@@ -1082,8 +1086,8 @@ defmodule HalC2.Git do
   defp ref?(root, ref),
     do: match?({:ok, _}, ok(root, ["show-ref", "--verify", "--quiet", ref]))
 
-  defp git_line(root, args) do
-    case ok(root, args) do
+  defp git_line(root, args, opts \\ []) do
+    case ok(root, args, opts) do
       {:ok, out} -> String.trim(out)
       _ -> nil
     end
