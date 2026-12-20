@@ -352,6 +352,18 @@ defmodule HalC2.VcsTest do
       stand_in(git, "*\"symbolic-ref -q HEAD\"*) exec sleep 120;;")
       assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
     end
+
+    @tag timeout: 20_000
+    test "reading the upstream skips the fetch and reads status", %{repo: repo, git: git} do
+      # Only the first read hangs: the status read reads the upstream again for the
+      # branch's base, unbounded as before #3234.
+      stand_in(
+        git,
+        "*\"config --get branch.main.remote\"*) mkdir \"$0.once\" 2>/dev/null && exec sleep 120;;"
+      )
+
+      assert {:ok, %{"refName" => "main"}} = Vcs.refresh_status(%{"cwd" => repo})
+    end
   end
 
   defp stand_in(git, hang) do
