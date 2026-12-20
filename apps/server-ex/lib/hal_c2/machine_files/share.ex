@@ -5,8 +5,9 @@ defmodule HalC2.MachineFiles.Share do
 
   Only paths under this MC's live projects' roots and its threads' worktrees are
   answered, by the rules a client's reads follow (`HalC2.Workspace.real/1`): a path
-  that resolves outside every root once symlinks resolve, a `.` or `..` component,
-  or anything else reads as `:enoent`, as if it were not there. The directories
+  that resolves outside every root once symlinks resolve, or into the MC's own
+  directories (`HalC2.Workspace.mc_protected?/1`), a `.` or `..` component, or
+  anything else reads as `:enoent`, as if it were not there. The directories
   above a root are shown with only the names that lead to roots, so a member's
   folder mirrors this machine's absolute paths and nothing beside them.
 
@@ -155,8 +156,15 @@ defmodule HalC2.MachineFiles.Share do
       {:real, real_root} ->
         with {:ok, names} <- :prim_file.list_dir(path) do
           names = Enum.map(names, &IO.chardata_to_string/1)
+          protected? = Workspace.mc_protected_check()
 
-          {:ok, for(name <- Enum.sort(names), entry = entry(path, name, real_root), do: entry)}
+          {:ok,
+           for(
+             name <- Enum.sort(names),
+             not protected?.(child(path, name)),
+             entry = entry(path, name, real_root),
+             do: entry
+           )}
         end
 
       :none ->
@@ -301,7 +309,7 @@ defmodule HalC2.MachineFiles.Share do
 
           case Enum.find(under, &Workspace.within?(&1, real)) do
             nil -> :none
-            real_root -> {:real, real_root}
+            real_root -> if Workspace.mc_protected?(real), do: :none, else: {:real, real_root}
           end
 
         (names = toward(path, roots)) != [] ->

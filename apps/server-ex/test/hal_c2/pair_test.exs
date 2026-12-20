@@ -21,7 +21,7 @@ defmodule HalC2.PairTest do
     refute File.exists?(home)
 
     assert {:ok, [link, _expires]} = HalC2.Pair.command(["http://127.0.0.1:3780"])
-    assert String.starts_with?(link, "http://127.0.0.1:3780/?token=")
+    assert String.starts_with?(link, "http://127.0.0.1:3780/pair#token=")
     assert File.exists?(Path.join(home, "hal-c2.sqlite"))
   end
 
@@ -104,7 +104,7 @@ defmodule HalC2.PairTest do
     {installed, _port} = cross_profile(dir, &"http://127.0.0.2:#{&1}")
 
     assert {:ok, [link, _expires, _note]} = HalC2.Pair.command(["--release", "--tailscale"])
-    assert link =~ "https://box.tail.ts.net/?token="
+    assert link =~ "https://box.tail.ts.net/pair#token="
     assert File.exists?(Path.join(installed.data, "hal-c2.sqlite"))
   end
 

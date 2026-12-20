@@ -1924,7 +1924,7 @@ Feature: Viewing and editing files
 
     # Upstream #34530: file metadata lookups could probe the server's own state database or
     # secrets directory when they sat inside a project tree.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: File metadata lookups refuse to disclose the MC's own state files
       Given the MC's secrets directory or state database sits under a path requested for metadata
       When a client asks for metadata on that path

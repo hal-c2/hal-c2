@@ -55,7 +55,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
 
   step "clients on the LAN can pair with it", context do
     assert [link, _expires] = Mc.run_task(Mix.Tasks.HalC2.Pair, [context.lan_base])
-    token = token_after(link, "#{context.lan_base}/?token=")
+    token = token_after(link, "#{context.lan_base}/pair#token=")
 
     assert {200, %{"access_token" => access}} = Mc.pair_http(context.lan_base, token)
 
@@ -83,7 +83,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
   end
 
   step "the printed link uses that name", context do
-    token = token_after(context.printed, "https://#{@tailnet_name}/?token=")
+    token = token_after(context.printed, "https://#{@tailnet_name}/pair#token=")
     # Through the mapping, as a phone on the tailnet would.
     assert {200, _} = Mc.pair_http(served(context)["#{@tailnet_name}:443"], token)
     context
@@ -99,7 +99,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
     assert reaches?(context, "#{@tailnet_name}:443")
     # Pairing again reuses the mapping.
     assert [link | _] = Mc.run_task(Mix.Tasks.HalC2.Pair, ["--tailscale"])
-    token_after(link, "https://#{@tailnet_name}/?token=")
+    token_after(link, "https://#{@tailnet_name}/pair#token=")
 
     context
   end
@@ -141,7 +141,7 @@ defmodule HalC2.Steps.Connections.ConnectionModes do
   end
 
   step "the link uses that port", context do
-    token_after(context.printed, "https://#{@tailnet_name}:8443/?token=")
+    token_after(context.printed, "https://#{@tailnet_name}:8443/pair#token=")
     assert served(context)["#{@tailnet_name}:8443"] == "http://127.0.0.1:#{context.mc.port}"
     assert served(context)["#{@tailnet_name}:443"] == context.other_target
     assert reaches?(context, "#{@tailnet_name}:8443")

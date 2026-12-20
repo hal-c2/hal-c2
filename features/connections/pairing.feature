@@ -58,7 +58,7 @@ Feature: Pairing a client with an environment
     And the token grants standard scopes for five minutes
   # Upstream #22089: a pairing code typed in lowercase was refused, and the phone's code field
   # does not capitalise.
-  @backlog @mc
+  @mc
   Scenario: A pairing code is accepted in any letter case
     Given an operator printed the pairing code "K7QX2MRP9TWD"
     When a device pairs with the code typed as "k7qx2mrp9twd"
@@ -209,7 +209,7 @@ Feature: Pairing a client with an environment
     Then the user is told HTTPS is off for the tailnet and to turn it on in the Tailscale admin DNS settings
     And no Tailscale Serve is started
 
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A pairing link keeps its token out of the address a server sees
     When an operator asks the MC for a pairing link
     Then the printed link carries its token after a "#", not in the query
@@ -489,7 +489,11 @@ Feature: Pairing a client with an environment
     Then pairing does not advertise that Tailscale HTTPS address
   # Upstream #35042: starting a second MC with Tailscale Serve took the route from a live MC, and
   # a route left pointing at a dead loopback port after an unclean exit was never repaired.
-  @backlog @mc @priority-high
+  # Waits on #3176: the MC publishes Serve only when asked (`pair --tailscale`, a link over
+  # Tailscale from Settings → Connections), where a route another live server holds is already
+  # refused. It has no mode that starts with Serve enabled and nothing that watches the route
+  # while it runs, which the periodic repair needs: a startup setting and a supervised check.
+  @backlog @blocked @mc @priority-high
   Scenario: Tailscale Serve leaves a live server's route alone and repairs one left on a dead port
     Given another live server already answers on the Tailscale Serve port
     When a second MC starts with Tailscale Serve enabled
@@ -506,7 +510,7 @@ Feature: Pairing a client with an environment
     Then the suggested command selects the same home as one quoted argument
 
   # Upstream #35069: pairing codes typed in hyphen- or space-separated groups are accepted.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A pairing code accepts spaces and hyphens between groups
     Given the MC issued the code "K7QX2MRP9TWD"
     When the user enters "k7qx-2mrp 9twd"
