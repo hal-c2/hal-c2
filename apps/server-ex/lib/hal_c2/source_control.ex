@@ -15,6 +15,7 @@ defmodule HalC2.SourceControl do
 
   @timeout 10_000
   @bitbucket_timeout 30_000
+  @bitbucket_probe_timeout 3_000
 
   @vcs [
     {"git", "Git", "git", true,
@@ -51,27 +52,44 @@ defmodule HalC2.SourceControl do
         Map.merge(item, %{"kind" => kind, "auth" => auth})
       end)
 
-    # Forgejo reads the MC's own checkout for its remote.
+    # Forgejo reads the MC's own checkout for its remote. Bitbucket's account check runs
+    # beside the CLI probes, so the scan waits on the slower of them, not their sum.
     forgejo = Task.async(fn -> HalC2.SourceControl.Forgejo.discover(File.cwd!()) end)
+    bitbucket = Task.async(&bitbucket/0)
     {github_gitlab, azure} = Enum.split(for({:ok, item} <- providers, do: item), 2)
 
     {:ok,
      %{
        "versionControlSystems" => for({:ok, item} <- vcs, do: item),
        "sourceControlProviders" =>
-         github_gitlab ++ [Task.await(forgejo, 60_000)] ++ azure ++ [bitbucket()]
+         github_gitlab ++
+           [Task.await(forgejo, 60_000)] ++ azure ++ [bitbucket_result(bitbucket)]
      }}
+  end
+
+  # The probe's own timeout bounds the check; a task still running past it (waiting on
+  # the Bitbucket gate behind another request, say) is stopped and the sign-in is left
+  # unchecked rather than holding up the scan.
+  defp bitbucket_result(task) do
+    case Task.yield(task, bitbucket_probe_timeout() + 2_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, item} -> item
+      _ -> bitbucket(false)
+    end
   end
 
   @bitbucket_hint "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN on the server (use a Bitbucket API token with pull request, repository, and user read scopes)."
 
   # Bitbucket has no CLI: it is always offered, signed in through the server's
   # environment (an access token, or an email with an API token), which `/user` checks.
-  defp bitbucket do
+  # The check gets `bitbucket_probe_timeout/0`, not a request's 30 seconds: a Bitbucket
+  # that does not answer leaves its sign-in unknown rather than holding up the scan.
+  # `probe?` false skips the check, for a probe that did not finish in time.
+  defp bitbucket(probe? \\ true) do
     %{token: token, email: email, authorization: authorization} = bitbucket_config()
 
     auth =
-      case authorization && bitbucket_get("/user") do
+      case authorization && probe? &&
+             bitbucket_get("/user", timeout: bitbucket_probe_timeout()) do
         %{} = user ->
           account = user["username"] || user["display_name"] || user["account_id"]
           auth_json("authenticated", account, "bitbucket.org", nil)
@@ -136,15 +154,16 @@ defmodule HalC2.SourceControl do
   @doc """
   A Bitbucket API GET (`path` under the API base): `{:ok, object}`, or `{:error, {reason,
   detail}}` with `reason` `:rate_limited`, `:timeout` (no whole answer within 30
-  seconds), `:unauthenticated`, `:not_found` or `:failed`. It waits its turn at
-  `HalC2.SourceControl.BitbucketGate`, as a background read unless `user: true` (a
-  request the user made), which goes out while Bitbucket's rate limit pauses the rest.
+  seconds, or `:timeout` ms), `:unauthenticated`, `:not_found` or `:failed`. It waits
+  its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
+  true` (a request the user made), which goes out while Bitbucket's rate limit pauses
+  the rest.
   """
   def bitbucket_request(path, opts \\ []) do
     %{base: base, authorization: authorization} = bitbucket_config()
     url = String.trim_trailing(base, "/") <> path
     headers = if authorization, do: [{"authorization", authorization}], else: []
-    timeout = bitbucket_timeout()
+    timeout = opts[:timeout] || bitbucket_timeout()
     kind = if opts[:user], do: :user, else: :background
 
     BitbucketGate.run(
@@ -164,6 +183,10 @@ defmodule HalC2.SourceControl do
 
   @doc "How long a Bitbucket request may take for its whole answer (ms): 30 seconds."
   def bitbucket_timeout, do: Application.get_env(:hal_c2, :bitbucket_timeout, @bitbucket_timeout)
+
+  @doc "How long the source control scan waits on Bitbucket's account check (ms): 3 seconds."
+  def bitbucket_probe_timeout,
+    do: Application.get_env(:hal_c2, :bitbucket_probe_timeout, @bitbucket_probe_timeout)
 
   # `{outcome, result}` for the gate: what the answer tells it, and what the caller gets.
   defp bitbucket_answer({:ok, 200, _headers, body}, _timeout) do

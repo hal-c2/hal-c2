@@ -244,7 +244,8 @@ defmodule HalC2.PullRequests.ViewedMarks do
   end
 
   defp glab(project, args) do
-    with {:ok, out, _} <- Cli.run("glab", args, cd: project.root, timeout: @timeout) do
+    with {:ok, out, _} <-
+           Cli.run("glab", args, cd: project.root, host: project.host, timeout: @timeout) do
       case out |> String.trim() |> JSON.decode() do
         {:ok, decoded} -> {:ok, decoded}
         _ -> {:ok, nil}

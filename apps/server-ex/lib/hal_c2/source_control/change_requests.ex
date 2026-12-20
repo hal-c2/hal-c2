@@ -30,10 +30,11 @@ defmodule HalC2.SourceControl.ChangeRequests do
   """
   def for_branch(cwd, remote, branch, opts \\ [])
 
-  def for_branch(cwd, %{kind: "gitlab"}, branch, _opts) do
+  def for_branch(cwd, %{kind: "gitlab"} = remote, branch, _opts) do
     args = ["mr", "list", "--source-branch", branch, "--all", "--per-page", "1"]
 
-    with [%{"iid" => number} = mr | _] <- cli_json("glab", args ++ ~w(--output json), cwd) do
+    with [%{"iid" => number} = mr | _] <-
+           cli_json("glab", args ++ ~w(--output json), cwd, host: remote[:host]) do
       change_request(number, mr["title"], mr["web_url"], mr["target_branch"], mr["source_branch"],
         state: gitlab_state(mr["state"]),
         draft: mr["draft"] == true or mr["work_in_progress"] == true,
@@ -126,7 +127,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
   def view(cwd, %{kind: "gitlab", host: host, repository: repository}, number) do
     args = ["mr", "view", "#{number}", "-R", "https://#{host}/#{repository}", "--output", "json"]
 
-    with {:ok, out, _} <- Cli.run("glab", args, cd: cwd, timeout: @timeout),
+    with {:ok, out, _} <- Cli.run("glab", args, cd: cwd, host: host, timeout: @timeout),
          {:ok, %{"iid" => ^number} = mr} <- JSON.decode(out) do
       {:ok,
        %{
@@ -342,8 +343,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   defp change_request(_number, _title, _url, _base, _head, _opts), do: nil
 
-  defp cli_json(exe, args, cwd) do
-    with {:ok, out, _} <- Cli.run(exe, args, cd: cwd, timeout: @timeout),
+  defp cli_json(exe, args, cwd, opts \\ []) do
+    with {:ok, out, _} <- Cli.run(exe, args, [cd: cwd, timeout: @timeout] ++ opts),
          {:ok, list} when is_list(list) <- JSON.decode(out) do
       list
     else

@@ -24,7 +24,11 @@ defmodule HalC2.SourceControl.Cli do
   @doc """
   Runs `exe args`: `{:ok, stdout, stderr}` when it exits 0, else
   `{:error, {reason, detail}}` with what the CLI said. Options: `:cd`, `:input`
-  (stdin), `:env`, `:timeout` (ms, default 30 s) and `:max_bytes` (stdout, default 8 MB).
+  (stdin), `:env`, `:timeout` (ms, default 30 s), `:max_bytes` (stdout, default 8 MB)
+  and `:host`, the GitLab host a `glab` command is for (`GITLAB_HOST`): without it a
+  command that names no host goes to the one glab picks from the checkout's remotes or
+  the MC's environment, which need not be where the merge request was found
+  (upstream #23695).
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, binary, binary} | {:error, {reason, String.t()}}
@@ -43,7 +47,7 @@ defmodule HalC2.SourceControl.Cli do
       [
         timeout: opts[:timeout] || @timeout,
         max_bytes: opts[:max_bytes] || @max_bytes,
-        env: opts[:env] || [],
+        env: host_env(exe, opts[:host]) ++ (opts[:env] || []),
         input: opts[:input]
       ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
 
@@ -65,6 +69,9 @@ defmodule HalC2.SourceControl.Cli do
         {:error, {:failed, message}}
     end
   end
+
+  defp host_env("glab", host) when is_binary(host), do: [{"GITLAB_HOST", host}]
+  defp host_env(_exe, _host), do: []
 
   @doc """
   What a CLI's non-zero exit means, from what it printed on stderr.

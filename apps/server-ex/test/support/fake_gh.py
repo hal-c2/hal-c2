@@ -141,7 +141,9 @@ if "--in-file" in args:
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
-os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd()}) + "\n").encode())
+os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
+                           "gitlabHost": os.environ.get("GITLAB_HOST"),
+                           "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
 os.close(log)
 
 joined = " ".join(args)

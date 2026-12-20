@@ -219,7 +219,7 @@ Feature: Sharing GitHub access between environments
 
   # Legacy: apps/server/src/sourceControl/GitHubCli.ts (targetsVerifiedHost, executeRaw)
   # Legacy: apps/server/src/sourceControl/GitHubCli.test.ts (refuses other or implicit hosts before exposing a scoped credential to gh)
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A verified credential is only handed to a command that names its own host
     Given "build-box" verified its account on "github.com"
     When a GitHub command is run for that account that <command>
@@ -243,6 +243,8 @@ Feature: Sharing GitHub access between environments
     And neither account's credential is overridden by one set in the environment
 
   # Upstream #23695: hostless GitLab CLI commands read and merged the merge request on another remote's host.
+  # Stays @backlog: every glab call now runs with GITLAB_HOST set to the project's host (the read is
+  # covered in pull_requests_test.exs), but the MC cannot merge a GitLab merge request yet, #3273.
   @backlog @mc @priority-high
   Scenario: A GitLab merge request is read and merged on the host it was found on
     Given the project "shop" has "origin" on "gitlab.acme.dev" and "gitlab" on "gitlab.com"
