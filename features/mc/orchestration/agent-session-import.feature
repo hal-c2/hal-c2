@@ -583,6 +583,7 @@ Feature: Importing history from agents already used on this machine
     When it is imported
     Then one thread is imported with the messages from before the rewinds, then those after
     And the import stays within its usual history and size budgets
+    And a scan counts the five transcripts as one thread
 
   # Upstream #30652: a broken chain keeps today's import of the newest transcript.
   @mc @plugin-codex @priority-low

@@ -114,7 +114,7 @@ defmodule HalC2.AgentSessions do
           "path" => path,
           "title" => Path.basename(path),
           "sources" => group |> Enum.map(& &1.source) |> Enum.uniq(),
-          "threadCount" => length(group),
+          "threadCount" => group |> Enum.uniq_by(&import_thread/1) |> length(),
           "lastActiveAt" => iso(last),
           "alreadyImported" => project_id != nil,
           "git" => git
@@ -841,10 +841,16 @@ defmodule HalC2.AgentSessions do
   # copy, or a rollout a Codex rewind replaced) is passed over unread. One past the
   # run's slots or budget counts skipped unread.
   defp import_one(transcript, run, project_id, root) do
-    if is_binary(transcript[:session_id]) and MapSet.member?(run.seen, thread_id(transcript)),
+    if MapSet.member?(run.seen, import_thread(transcript)),
       do: run,
       else: import_unseen(transcript, run, project_id, root)
   end
+
+  # The import thread a transcript becomes: its session's, shared by every rollout of a
+  # rewound Codex session (whole chain or broken) and by a copy. One without a session
+  # id is a thread of its own, if any.
+  defp import_thread(%{session_id: id} = transcript) when is_binary(id), do: thread_id(transcript)
+  defp import_thread(transcript), do: {:path, transcript.path}
 
   defp import_unseen(_transcript, %{slots: 0} = run, _project_id, _root),
     do: %{run | skipped: run.skipped + 1}
@@ -1365,10 +1371,11 @@ defmodule HalC2.AgentSessions do
   assistant messages (the last #{@max_messages}, keeping the first prompt);
   `:empty` when it holds no message at all (a session never used); or nil when it
   has no resumable session or no prompt, ran somewhere other than `root` (or the
-  linked worktree of `root` it was listed in, `worktree`), is past one of its
-  budgets, or changed since it was listed or while it was read.
+  linked worktree of `root` it was listed in, `worktree`; both with links followed),
+  is past one of its budgets, or changed since it was listed or while it was read.
   """
-  def parse(transcript, root), do: transcript |> read_transcript(root, nil) |> elem(0)
+  def parse(transcript, root),
+    do: transcript |> read_transcript(real_path(root), nil) |> elem(0)
 
   # `{parse/2's result, bytes read from the rollouts it builds on}`. With `links`
   # (`rollouts` by `{home, id}`, and the bytes the import has `left`), a rollout a

@@ -946,6 +946,12 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  step "a scan counts the five transcripts as one thread", context do
+    {scan, context} = World.call!(context, "agentSessions.scan")
+    assert [%{"title" => "app", "threadCount" => 1}] = scan["candidates"]
+    context
+  end
+
   step "a rewound Codex session whose earlier transcript is missing", context do
     cwd = mkdir(dir(context, "~/code/app"))
     base = %{"thread_id" => HalC2.Environment.uuid4(), "end_byte_offset" => 400}

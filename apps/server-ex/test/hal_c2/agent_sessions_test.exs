@@ -528,6 +528,8 @@ defmodule HalC2.AgentSessionsTest do
   describe "a rewound Codex session" do
     test "is imported with the history each rollout builds on", %{tmp_dir: dir, app: app} do
       {session, _paths, _offsets} = rewound_codex(dir, app)
+      # Its three rollouts are one thread, beside the Claude and the other Codex session.
+      assert_scanned_threads(app, 3)
       project("p1", app)
       assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
 
@@ -542,6 +544,7 @@ defmodule HalC2.AgentSessionsTest do
       Application.put_env(:hal_c2, :agent_sessions_max_import_total_bytes, total)
       on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_max_import_total_bytes) end)
 
+      assert_scanned_threads(app, 3)
       project("p1", app)
       assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
       assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
@@ -552,6 +555,7 @@ defmodule HalC2.AgentSessionsTest do
       app: app
     } do
       {session, paths, _offsets} = rewound_codex(dir, app, cycle: true)
+      assert_scanned_threads(app, 3)
       test = self()
       id = "rewind-cycle-#{inspect(test)}"
       handler = fn _event, _measurements, %{path: path}, _ -> send(test, {:read, path}) end
@@ -777,6 +781,12 @@ defmodule HalC2.AgentSessionsTest do
       end)
 
     {session, paths, offsets}
+  end
+
+  # A scan offers `app` with `count` threads: as many as its import makes.
+  defp assert_scanned_threads(app, count) do
+    assert {:ok, %{"candidates" => [%{"path" => ^app, "threadCount" => ^count}]}} =
+             AgentSessions.scan()
   end
 
   defp typed(text),
