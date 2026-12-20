@@ -150,6 +150,23 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert detail == "Pull request 42 of acme is in shop/web, not shop/web.git."
   end
 
+  test "a mistyped Azure DevOps pull request number is simply not found",
+       %{dir: dir, work: work, head: head} do
+    azure!(dir, work, az_pr(head))
+
+    rules!(dir, [
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr show --id 43"],
+        "stderr" => "ERROR: TF401180: The requested pull request was not found.\n",
+        "exit" => 1
+      }
+    ])
+
+    assert {:error, %{"detail" => detail}} = prepare(work, "43", "local")
+    assert detail == "Pull request not found. Check the PR number or URL and try again."
+  end
+
   test "an Azure DevOps repository with a space is the same over SSH and the web",
        %{dir: dir, work: work, head: head} do
     pr =
