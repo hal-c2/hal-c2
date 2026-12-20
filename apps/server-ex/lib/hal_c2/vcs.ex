@@ -500,8 +500,9 @@ defmodule HalC2.Vcs do
     status
     |> String.split(<<0>>)
     |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0}, fn
+      # Git writes exactly "(detached)" for a detached HEAD; "(fix)login" is a branch.
       "# branch.head " <> head, acc ->
-        %{acc | head: if(String.starts_with?(head, "("), do: nil, else: head)}
+        %{acc | head: if(head == "(detached)", do: nil, else: head)}
 
       "# branch.upstream " <> upstream, acc ->
         %{acc | upstream: upstream}

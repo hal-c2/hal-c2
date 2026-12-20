@@ -2092,6 +2092,11 @@ defmodule HalC2.PullRequests do
         match = Regex.run(~r/^[A-Za-z0-9._-]+@([^:\/]+):(.+)$/, url) ->
           {Enum.at(match, 1), Enum.at(match, 2)}
 
+        # SSH without a user (ssh_config names it): `gitserver:repo.git`. Not a Windows
+        # drive (`C:\repo`, one letter), a path, nor a remote helper (`helper::address`).
+        match = Regex.run(~r/^([^\/:@\\\s]{2,}):(?!:)(.+)$/, url) ->
+          {Enum.at(match, 1), Enum.at(match, 2)}
+
         true ->
           {nil, ""}
       end

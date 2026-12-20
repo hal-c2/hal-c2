@@ -1460,8 +1460,7 @@ defmodule HalC2.ThreadArchive do
 
   def repository(root) do
     with true <- File.dir?(root),
-         {:ok, url} <- HalC2.Git.ok(root, ~w(config --get remote.origin.url)),
-         url when url != "" <- String.trim(url) do
+         url when url not in [nil, ""] <- HalC2.Git.remote_url(root, "origin") do
       HalC2.AgentSessions.remote_key(url)
     else
       _ -> nil
