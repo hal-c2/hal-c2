@@ -520,6 +520,35 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # Killed as it starts, its thread held (`running/2`) so it sent nothing yet.
+  step "a run of task {string} was interrupted just as it began", %{args: [name]} = context do
+    context = context |> running(name) |> interrupt(name)
+    Map.put(context, :run_count, current(context, name)["runCount"])
+  end
+
+  # A webhook task interrupted the same way takes the next request.
+  step "its due runs and waiting webhook runs are not skipped", context do
+    name = only_task(context)
+    context = run_due(context, name)
+    assert %{"lastRunStatus" => "succeeded"} = current(context, name)
+
+    context = bound(context, "hook", %{"schedule" => %{"type" => "webhook"}})
+    stream = suspend(context, "hook")
+    {:ok, %{"path" => path}} = ScheduledTasks.webhook_url(%{"id" => task_id(context, "hook")})
+    assert {202, _, _} = Mc.request(context.mc, :post, path, json: %{"n" => 1})
+    await_task(context, "hook", &(&1["lastRunStatus"] == "running"))
+    context = context |> Map.put(:suspended, stream) |> interrupt("hook")
+
+    assert {202, _, %{"outcome" => "accepted"}} =
+             Mc.request(context.mc, :post, path, json: %{"n" => 2})
+
+    hook =
+      await_task(context, "hook", &(&1["runCount"] == 2 and &1["lastRunStatus"] != "running"))
+
+    assert hook["lastRunStatus"] == "succeeded"
+    context
+  end
+
   step "no second run starts", context do
     [name] = Map.keys(context.tasks)
     assert map_size(:sys.get_state(ScheduledTasks).runs) == 1
@@ -744,6 +773,95 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "task {string} runs every hour and was running when the MC stopped",
+       %{args: [name]} = context do
+    context = in_flow(context, name)
+    Map.put(context, :run_count, current(context, name)["runCount"])
+  end
+
+  # Stopped for three hours, so a next run aimed from the stop is long past.
+  step "the MC starts and checks its schedule", context do
+    later = DateTime.add(now(context), 3 * @hour, :millisecond)
+    # Flows stop before the scheduler, as the application stops them: the run, in its
+    # flow, ends with them and is recorded before the scheduler goes.
+    [pid] = Map.keys(:sys.get_state(ScheduledTasks).runs)
+    ref = Process.monitor(pid)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
+    assert_receive {:DOWN, ^ref, :process, ^pid, {:shutdown, _}}
+    :sys.get_state(ScheduledTasks)
+    mc = Mc.restart(context.mc, fn -> pin(context, later) end)
+    context = %{pin(context, later) | mc: mc, clients: %{}}
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    tick()
+    :sys.get_state(ScheduledTasks)
+    context
+  end
+
+  step "task {string} does not run again straight away", %{args: [name]} = context do
+    assert :sys.get_state(ScheduledTasks).runs == %{}
+    assert current(context, name)["lastRunStatus"] == "failed"
+    context
+  end
+
+  step "its run count includes the interrupted run", context do
+    assert current(context, only_task(context))["runCount"] == context.run_count + 1
+    context
+  end
+
+  step "it is next due one interval after the restart", context do
+    task = current(context, only_task(context))
+    assert task["nextRunAt"] == iso(DateTime.add(context.now, @hour, :millisecond))
+    context
+  end
+
+  step "the stored record of task {string} is corrupt", %{args: [name]} = context do
+    context |> task(name) |> corrupt(name, %{}) |> restarted_scheduler()
+  end
+
+  step "the stored record of task {string} is corrupt and shows it running when the MC stopped",
+       %{args: [name]} = context do
+    context |> task(name) |> corrupt(name, %{"lastRunStatus" => "running"})
+  end
+
+  step "task {string} is due", %{args: [name]} = context do
+    context = task(context, name)
+    {:ok, due, _} = DateTime.from_iso8601(current(context, name)["nextRunAt"])
+    pin(context, DateTime.add(due, 1_000, :millisecond))
+  end
+
+  # The scheduler that read the corrupt record still answers, and tells nothing of it.
+  step "task {string} is skipped without an error to the clients", %{args: [name]} = context do
+    assert Process.whereis(ScheduledTasks) == context.scheduler
+    {reply, context} = World.call(context, "scheduledTasks.list")
+    assert {:ok, %{"tasks" => listed}} = reply
+    # Its flow still holds the task, and arms a fresh record for it: what clients
+    # see of it comes from that, never from the unreadable fields.
+    skipped = Enum.find(listed, &(&1["id"] == task_id(context, name)))
+
+    assert skipped == nil or
+             (is_integer(skipped["runCount"]) and
+                (skipped["nextRunAt"] == nil or is_binary(skipped["nextRunAt"]))),
+           inspect(skipped)
+
+    refute Enum.any?(stored(context, name), &(&1["lastRunStatus"] == "running"))
+    context
+  end
+
+  step "task {string} is no longer marked running", %{args: [name]} = context do
+    records = stored(context, name)
+    assert records != []
+    refute Enum.any?(records, &(&1["lastRunStatus"] == "running")), inspect(records)
+    context
+  end
+
+  step "it is not run again", context do
+    name = only_task(context)
+    tick()
+    assert :sys.get_state(ScheduledTasks).runs == %{}
+    refute Enum.any?(stored(context, name), &(&1["lastRunStatus"] == "running"))
+    context
+  end
+
   step "its last error reads {string}", %{args: [message]} = context do
     task = current(context, only_task(context))
     assert task["lastRunStatus"] == "failed"
@@ -944,6 +1062,23 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
         do: assert({:error, _} = context.replies[action], "#{action} was not refused")
 
     assert %{"title" => "elsewhere", "runCount" => 0} = current(context, "elsewhere")
+    context
+  end
+
+  # The agent works in "api" too, so only the scope it asks for keeps the task out.
+  step "task {string} belongs to project {string}", %{args: [name, project]} = context do
+    context = context |> World.create_project(project) |> caller("caller", project)
+    task(context, name, %{"projectId" => id(context, project)})
+  end
+
+  step "the agent lists task {string} scoped to another project", %{args: [name]} = context do
+    context = World.create_project(context, "other")
+    args = %{"scheduledTaskId" => task_id(context, name), "projectId" => id(context, "other")}
+    Map.put(context, :reply, tool(context, "caller", "list_scheduled_tasks", args))
+  end
+
+  step "no tasks are returned", context do
+    assert {:ok, %{"tasks" => []}} = context.reply
     context
   end
 
@@ -1242,10 +1377,58 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   defp pred(tasks, id, fun), do: Enum.any?(tasks, &(&1["id"] == id and fun.(&1)))
 
   # A task bound to its own idle thread "t-<name>".
-  defp bound(context, name) do
+  defp bound(context, name, fields \\ %{}) do
     thread = "t-#{name}"
     context = World.named_thread(context, thread)
-    task(context, name, %{"threadId" => thread})
+    task(context, name, Map.put(fields, "threadId", thread))
+  end
+
+  # Kills task `name`'s run, held in its thread (`running/2`), and lets the thread go.
+  defp interrupt(context, name) do
+    [{pid, _}] = Map.to_list(:sys.get_state(ScheduledTasks).runs)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    await_task(context, name, &(&1["lastRunStatus"] != "running"))
+    :sys.resume(context.suspended)
+    Map.delete(context, :suspended)
+  end
+
+  # Writes `fields` and corrupt values into task `name`'s stored record, the
+  # scheduler and the flows stopped as an MC that is down.
+  defp corrupt(context, name, fields) do
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
+    path = Path.join(context.mc.home, "scheduled-tasks.json")
+    id = task_id(context, name)
+    garbage = %{"nextRunAt" => 42, "runCount" => "many", "enabled" => "yes"}
+
+    records =
+      for record <- path |> File.read!() |> JSON.decode!() do
+        if record["flow"]["flowId"] == id,
+          do: record |> Map.merge(garbage) |> Map.merge(fields),
+          else: record
+      end
+
+    File.write!(path, JSON.encode!(records))
+    context
+  end
+
+  defp restarted_scheduler(context) do
+    Mc.ensure(HalC2.ScheduledTasks)
+    Mc.ensure(HalC2.Flows.Supervisor)
+    :sys.get_state(ScheduledTasks)
+    Map.put(context, :scheduler, Process.whereis(ScheduledTasks))
+  end
+
+  # Task `name`'s timer records as saved.
+  defp stored(context, name) do
+    id = task_id(context, name)
+
+    Path.join(context.mc.home, "scheduled-tasks.json")
+    |> File.read!()
+    |> JSON.decode!()
+    |> Enum.filter(&(&1["flow"]["flowId"] == id))
   end
 
   # Holds the task's thread so a run sending into it stays running.
@@ -1253,6 +1436,40 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     stream = HalC2.Streams.ensure(World.thread_id(context, "t-#{name}"))
     :sys.suspend(stream)
     stream
+  end
+
+  # A bound task that became due and whose run its flow has taken, the flow's
+  # message held up in the thread.
+  defp in_flow(context, name) do
+    context = bound(context, name)
+    stream = HalC2.Streams.ensure(World.thread_id(context, "t-#{name}"))
+    test = self()
+
+    Application.put_env(:hal_c2, :flow_live_before_take, fn live ->
+      :sys.suspend(stream)
+      send(test, {:taking, live, self()})
+
+      receive do
+        :go -> :ok
+      after
+        30_000 -> exit(:not_let_go)
+      end
+    end)
+
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :flow_live_before_take) end)
+    {:ok, due, _} = DateTime.from_iso8601(current(context, name)["nextRunAt"])
+    context = pin(context, DateTime.add(due, 1_000, :millisecond))
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    tick()
+    assert_receive {:taking, live, run}, 30_000
+    Application.delete_env(:hal_c2, :flow_live_before_take)
+    # The Live answers this only once it has taken the run's call.
+    :erlang.trace(live, true, [:receive])
+    send(run, :go)
+    assert_receive {:trace, ^live, :receive, {:"$gen_call", _, {:fire, _, true}}}, 30_000
+    :erlang.trace(live, false, [:receive])
+    :sys.get_state(live)
+    Map.put(context, :suspended, stream)
   end
 
   # A bound task that became due and is running, its message held up.

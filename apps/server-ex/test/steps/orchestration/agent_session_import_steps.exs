@@ -1402,7 +1402,337 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     Map.put(context, :reply, reply)
   end
 
+  # --- rewinding imported history --------------------------------------------------------
+
+  step "an imported thread {string} that the user continued for two turns",
+       %{args: [title]} = context do
+    # A repository, so each turn captures a checkpoint to rewind to.
+    path = mkdir(dir(context, "~/code/app"))
+    World.git!(path, ~w(init -q -b main))
+    World.git!(path, ~w(config user.email hal-c2@example.com))
+    World.git!(path, ~w(config user.name HAL-C2))
+    File.write!(Path.join(path, "README.md"), "# app\n")
+    World.git!(path, ~w(add README.md))
+    World.git!(path, ~w(commit -q -m init))
+    session(context, path, source: "claude")
+    context = context |> project("demo", path) |> import_sessions("demo") |> World.providers()
+    [{id, _}] = imported(context, "demo")
+    context = put_in(context, [:threads, title], id)
+
+    Enum.reduce([["completed"], ["completed", "completed"]], context, fn statuses, context ->
+      command =
+        World.message_command(context, title, "Turn #{length(statuses)}", %{
+          "modelSelection" => claude_model()
+        })
+
+      {{:ok, _}, context} = World.dispatch(context, command)
+      World.await_runs(context, title, statuses)
+      context
+    end)
+  end
+
+  step "a client rewinds {string} to before its first new turn", %{args: [title]} = context do
+    id = World.thread_id(context, title)
+    scope = HalC2.Checkpoint.scope_id(id)
+
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "checkpoint.rollback",
+        "threadId" => id,
+        "scopeId" => scope,
+        "checkpointId" => HalC2.Checkpoint.checkpoint_id(scope, 0),
+        # The project root is no worktree of the thread's own; only the turns go.
+        "restoreFiles" => false
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :rewound, title)
+  end
+
+  step "the imported messages are still in {string}", %{args: [title]} = context do
+    {timeline, context} = World.timeline(context, title)
+    shown = for %{"messageId" => id, "text" => text} <- timeline, is_binary(id), do: {id, text}
+    id = World.thread_id(context, title)
+
+    assert [{"#{id}:000000", "Fix the login bug"}, {"#{id}:000001", "Fixed it."}] ==
+             Enum.filter(shown, fn {message, _} -> String.starts_with?(message, id <> ":") end)
+
+    Map.put(context, :timeline, timeline)
+  end
+
+  step "the messages of the two new turns are gone", context do
+    state = World.state(context, context.rewound)
+    runs = HalC2.StreamState.list(state, "run")
+    assert Enum.map(runs, & &1["status"]) == ["rolled_back", "rolled_back"]
+    rewound = MapSet.new(runs, & &1["id"])
+    refute Enum.any?(context.timeline, &MapSet.member?(rewound, &1["runId"]))
+    refute Enum.any?(context.timeline, &(&1["text"] in ["Turn 1", "Turn 2"]))
+    context
+  end
+
+  # --- importing history into a thread ------------------------------------------------
+
+  step "thread {string} is active and empty", %{args: [title]} = context do
+    empty_thread(context, title)
+  end
+
+  # "already has a message" and "is archived" are shared with launching-threads and
+  # auto-settle.
+  step "thread {string} has a provider session", %{args: [title]} = context do
+    context
+    |> empty_thread(title)
+    |> commit(title, "provider-session", "ps1", %{"threadId" => title, "status" => "ready"})
+  end
+
+  step "thread {string} has a pending request", %{args: [title]} = context do
+    context
+    |> empty_thread(title)
+    |> commit(title, "runtime-request", "r1", %{"threadId" => title, "status" => "pending"})
+  end
+
+  step "a client imports history into {string}", %{args: [title]} = context do
+    import_history(context, title, history_messages())
+  end
+
+  step "a client imports history into {string} with no messages", %{args: [title]} = context do
+    import_history(context, title, [])
+  end
+
+  step ~r/^a client imports history into "(?<title>[^"]+)" in which (?<problem>.+)$/,
+       %{args: [title, problem]} = context do
+    [first, second] = history_messages()
+
+    messages =
+      case problem do
+        "two messages share an id" -> [first, %{second | "messageId" => first["messageId"]}]
+        "a message has no role" -> [first, Map.delete(second, "role")]
+        "a message's time is not a date" -> [first, %{second | "createdAt" => "yesterday"}]
+      end
+
+    import_history(context, title, messages)
+  end
+
+  # The import's own message ids and ordinals, and a timeline item for each.
+  step "{string} holds the imported messages in order, each with its timeline item",
+       %{args: [title]} = context do
+    assert {:ok, _} = context.reply
+    state = World.state(context, title)
+
+    assert for(m <- HalC2.StreamState.list(state, "message"), do: {m["id"], m["role"], m["text"]}) ==
+             for(m <- history_messages(), do: {m["messageId"], m["role"], m["text"]})
+
+    items =
+      for item <- HalC2.StreamState.list(state, "turn-item"),
+          do: {item["ordinal"], item["type"], item["messageId"], item["runId"]}
+
+    assert Enum.sort(items) == [
+             {1, "user_message", "h1", nil},
+             {2, "assistant_message", "h2", nil}
+           ]
+
+    context
+  end
+
+  step "{string} is marked as imported history, settled as of its newest message",
+       %{args: [title]} = context do
+    newest = List.last(history_messages())["createdAt"]
+
+    assert %{
+             "historyOrigin" => "v1_import",
+             "settledOverride" => "settled",
+             "settledAt" => ^newest
+           } =
+             World.state(context, title)
+             |> HalC2.StreamState.get("thread")
+             |> Map.fetch!(World.thread_id(context, title))
+
+    context
+  end
+
+  step "a client reading {string} sees exactly the imported messages",
+       %{args: [title]} = context do
+    {timeline, context} = World.timeline(context, title)
+
+    assert for(%{"messageId" => id, "text" => text} <- timeline, is_binary(id), do: {id, text}) ==
+             for(m <- history_messages(), do: {m["messageId"], m["text"]})
+
+    context
+  end
+
+  step "{string} still holds no messages", %{args: [title]} = context do
+    state = World.state(context, title)
+    assert HalC2.StreamState.list(state, "message") == []
+    assert HalC2.StreamState.list(state, "turn-item") == []
+    context
+  end
+
+  # --- retrying an import -----------------------------------------------------------
+
+  step "a native session was previously imported into a HAL-C2 thread", context do
+    imported_session(context)
+  end
+
+  step "the user later added more turns to that native transcript outside HAL-C2", context do
+    continue_outside(context)
+  end
+
+  step "the MC scans for sessions to re-import", context do
+    import_sessions(context, "demo")
+  end
+
+  step "it skips marking the continued transcript as imported rather than recording the new revision without its messages",
+       context do
+    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert texts(context) == ["Fix the login bug", "Fixed it."]
+    assert import_record(context) == context.recorded
+    refute import_record(context) == transcript_identity(context)
+    context
+  end
+
+  # An import that wrote its thread and messages but not the record that certifies
+  # them: one from before the MC kept that record, or one cut short.
+  step "a native session import saved its messages but failed before recording completion",
+       context do
+    context |> imported_session() |> uncertify()
+  end
+
+  step "an import saved its messages but failed before recording completion", context do
+    context |> imported_session() |> uncertify()
+  end
+
+  step "the session gains messages and the user retries the import", context do
+    context |> continue_outside() |> import_sessions("demo")
+  end
+
+  step "the changed session is skipped and remains unconfirmed", context do
+    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert import_record(context) == nil
+    assert texts(context) == ["Fix the login bug", "Fixed it."]
+    context
+  end
+
+  step "the user retries with identical message counts, roles and text", context do
+    import_sessions(context, "demo")
+  end
+
+  step "the session is marked imported and each message appears once", context do
+    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert import_record(context) == transcript_identity(context)
+    assert texts(context) == ["Fix the login bug", "Fixed it."]
+    assert length(Enum.uniq_by(session_messages(context), & &1["id"])) == 2
+    context
+  end
+
   # --- helpers ---------------------------------------------------------------------------
+
+  defp empty_thread(context, title) do
+    if Map.has_key?(context[:threads] || %{}, title),
+      do: context,
+      else: World.named_thread(context, title)
+  end
+
+  defp commit(context, title, kind, id, fields) do
+    World.put_entity(context, title, kind, id, %{"s" => Map.put(fields, "id", id)})
+    context
+  end
+
+  # A prompt and its reply, from before the thread was made.
+  defp history_messages do
+    [
+      %{
+        "messageId" => "h1",
+        "role" => "user",
+        "text" => "Earlier prompt",
+        "createdAt" => "2026-09-20T10:00:00.000Z"
+      },
+      %{
+        "messageId" => "h2",
+        "role" => "assistant",
+        "text" => "Earlier reply",
+        "createdAt" => "2026-09-20T10:01:00.000Z"
+      }
+    ]
+  end
+
+  defp import_history(context, title, messages) do
+    {reply, context} =
+      World.dispatch(context, %{
+        "type" => "thread.history.import",
+        "threadId" => World.thread_id(context, title),
+        "messages" => messages
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  # One Claude session in `~/code/app`, imported into project "demo".
+  defp imported_session(context) do
+    path = mkdir(dir(context, "~/code/app"))
+    session_id = session(context, path, source: "claude", mtime: System.os_time(:second) - 60)
+    context = context |> project("demo", path) |> import_sessions("demo")
+    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    context = Map.put(context, :session_id, session_id)
+    Map.put(context, :recorded, import_record(context))
+  end
+
+  # The user goes on with the session in the agent's own CLI.
+  defp continue_outside(context) do
+    path = transcript_with(context, context.session_id)
+
+    records =
+      for record <- [
+            claude_record("user", "Also add a test"),
+            claude_record("assistant", "Added one.")
+          ],
+          do: JSON.encode!(record) <> "\n"
+
+    File.write!(path, records, [:append])
+    context
+  end
+
+  defp uncertify(context) do
+    {id, provider_thread_id} = import_provider_thread(context)
+    current = HalC2.Streams.get(id, "provider-thread", provider_thread_id)
+
+    if Map.has_key?(current, "importedTranscript") do
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"provider-thread", provider_thread_id,
+           HalC2.Patch.diff(current, Map.delete(current, "importedTranscript"))}
+        ])
+    end
+
+    Map.put(context, :recorded, nil)
+  end
+
+  defp import_provider_thread(context) do
+    id = "import:claudeAgent:#{context.session_id}"
+    {id, HalC2.Orchestration.Entities.provider_thread_id("claudeAgent", id)}
+  end
+
+  # The transcript the import thread is certified for, if any.
+  defp import_record(context) do
+    {id, provider_thread_id} = import_provider_thread(context)
+    HalC2.Streams.get(id, "provider-thread", provider_thread_id)["importedTranscript"]
+  end
+
+  # The session's transcript as it is on disk now, as an import records it.
+  defp transcript_identity(context) do
+    info = File.stat!(transcript_with(context, context.session_id), time: :posix)
+    "#{info.size}:#{info.mtime}:#{info.inode}:#{info.major_device}"
+  end
+
+  # The session's import thread's messages, in order, by its stream: an import that
+  # imports nothing gives no sidebar row to wait on.
+  defp session_messages(context) do
+    {id, _} = import_provider_thread(context)
+
+    id
+    |> HalC2.Streams.read(&HalC2.StreamState.list(&1, "message"))
+    |> Enum.sort_by(& &1["id"])
+  end
+
+  defp texts(context), do: Enum.map(session_messages(context), & &1["text"])
 
   # Runs `fun` once, in the MC, as it opens the transcript at `path` to import it
   # (any transcript when `path` is nil).

@@ -3,6 +3,7 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Orchestration.Settlement
   alias HalC2.Test.Mc.World
 
   defp organize(context, thread, type, fields \\ %{}) do
@@ -338,6 +339,11 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
     context |> World.running_turn(thread) |> World.queue_message(thread, "after that")
   end
 
+  step "thread {string} holds a message the user queued, paused by a Stop",
+       %{args: [thread]} = context do
+    World.held_queue(context, thread, ["after that"])
+  end
+
   step "thread {string} is idle", %{args: [thread]} = context do
     assert World.entities(context, thread, "run") == []
     context
@@ -441,6 +447,77 @@ defmodule HalC2.Steps.Orchestration.ThreadOrganization do
       thread: thread,
       reply: World.normalize_reply(HalC2.Orchestration.dispatch(command))
     })
+  end
+
+  step "the MC automatically settles {string}", %{args: [thread]} = context do
+    context = World.command(context, auto_settle_command(context, thread))
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # --- a subagent of a pinned thread kept from settling (Upstream #26035) -----------
+
+  step "thread {string} is pinned and kept from settling automatically",
+       %{args: [thread]} = context do
+    context
+    |> organize(thread, "thread.pin", %{"orderKey" => "a0"})
+    |> ok!()
+    |> organize(thread, "thread.auto-settle.set", %{"enabled" => false})
+    |> ok!()
+  end
+
+  # A delegated task whose answer ends its turn at once, started by the parent's agent
+  # during its own turn (`delegate_task` needs an active run).
+  step "{string} starts a subagent", %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+
+    {:ok, %{"taskId" => task, "childThreadId" => child}} =
+      World.mcp_tool(context, thread, "delegate_task", %{
+        "task" => "say Checked",
+        "mode" => "async"
+      })
+
+    context
+    |> put_in([:threads, "subagent"], child)
+    |> Map.merge(%{subagent_task: task, subagent_parent: thread})
+  end
+
+  step "the subagent's thread is not pinned", context do
+    row = World.await_row(World.thread_id(context, "subagent"), & &1)
+    assert row["pinnedAt"] == nil
+    assert row["pinOrderKey"] == nil
+    context
+  end
+
+  # The sweep settles a thread `Settlement.blocker/2` finds nothing against once it has
+  # been quiet long enough; the engine then takes the MC's settle.
+  step "it settles automatically once it completes", context do
+    World.await_state(context, context.subagent_parent, fn state ->
+      HalC2.StreamState.get(state, "subagent")[context.subagent_task]["status"] == "completed"
+    end)
+
+    row =
+      World.await_row(
+        World.thread_id(context, "subagent"),
+        &(&1["activityRunStatus"] == nil and &1["latestRunId"] != nil)
+      )
+
+    assert row["autoSettleDisabledAt"] == nil
+    assert Settlement.blocker(row, System.system_time(:millisecond)) == nil
+
+    context = World.command(context, auto_settle_command(context, "subagent"))
+    assert {:ok, _} = context.reply
+    World.await_row(row["id"], &(&1["settledOverride"] == "settled"))
+    context
+  end
+
+  step "{string} stays pinned and kept from settling automatically",
+       %{args: [thread]} = context do
+    row = World.row(context, thread)
+    assert row["pinnedAt"] != nil
+    assert row["autoSettleDisabledAt"] != nil
+    assert Settlement.blocker(row, System.system_time(:millisecond)) != nil
+    context
   end
 
   # Done four days ago, so nothing but the race holds the settle back.

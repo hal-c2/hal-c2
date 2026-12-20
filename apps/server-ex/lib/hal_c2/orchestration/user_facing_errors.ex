@@ -141,6 +141,8 @@ defmodule HalC2.Orchestration.UserFacingErrors do
       "The provider event stream closed unexpectedly. Retry the turn; if it keeps failing, check the provider and server logs.",
     database:
       "The MC could not write its database. Check free disk space and that its data folder is writable, then retry the turn.",
+    # The kernel killed the agent's systemd scope (`HalC2.Subprocess.oom_killed?/1`).
+    oom_killed: "Killed: out of memory.",
     preparation: "Run preparation failed.",
     internal: "Provider turn failed."
   }

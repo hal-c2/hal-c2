@@ -542,7 +542,7 @@ defmodule HalC2.PullRequestSyncPropTest do
         "id" => comment_id(n, count),
         "createdAt" => iso(1_900_000_000_000 + count * 1000),
         "authorAssociation" => "MEMBER",
-        "bodyText" => "Note #{count}",
+        "body" => "Note #{count}",
         "author" => %{"__typename" => "User", "login" => "ann"}
       }
     end

@@ -41,8 +41,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
   (re-settling keeps when it settled, a re-pin and a reorder keep when it was pinned;
   every snooze is stamped afresh, even to the same wake time), that a refused command
   and the other threads changed nothing, and that the sidebar row shows the same
-  organization as the thread. Archiving an idle thread stops every provider session it
-  has, saying "Thread archived.", and leaves no runtime of it running.
+  organization as the thread. A thread whose turn is running is never archived: the
+  engine refuses until the user stops it. A turn its provider finished that the thread
+  has not settled ("waiting", as a thread imported from T3 Code can hold) does not stop
+  an archive: the archive completes it. Archiving or settling an idle thread stops
+  every provider session it has, saying "Thread archived." or "Thread settled.", and
+  leaves no runtime of it running; the session's stop is an outcome only, so a settled
+  thread stays settled.
 
   A snooze carries a command id, and the MC can stop while it is recorded: inside the
   store's transaction, which leaves nothing, or after the commit and before its
@@ -192,6 +197,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
     requested = for {t, %{request: true}} <- threads, t in live, do: t
     requested_unlinked = Enum.filter(requested, &(&1 in unlinked))
     requested_linked = Enum.filter(requested, &(&1 in linked))
+    # Idle threads that ran a turn, whose latest run can be left "waiting".
+    ran = for t <- idle, threads[t].status == :live, threads[t].ran, do: t
 
     frequency(
       always ++
@@ -249,6 +256,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
           ]
         ) ++
         if(running == [], do: [], else: [{6, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
+        if(ran == [], do: [], else: [{3, {:call, __MODULE__, :archive_waiting, [oneof(ran)]}}]) ++
         if(running_live == [],
           do: [],
           else: [
@@ -315,6 +323,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: match?(%{status: :live, pinned: false}, threads[tid])
 
   def precondition(%{snoozes: snoozes}, {:call, _, :retry_snooze, args}), do: args in snoozes
+
+  def precondition(%{threads: threads}, {:call, _, :archive_waiting, [tid]}),
+    do: match?(%{status: :live, running: false, ran: true}, threads[tid])
 
   def precondition(%{threads: threads}, {:call, _, :restart, []}),
     do: threads != %{} and not Enum.any?(threads, fn {_, t} -> t.running end)
@@ -399,7 +410,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, :auto_settle_set, [_, enabled]), do: %{thread | auto_off: not enabled}
   defp organized(thread, :pin_reorder, [_, key]), do: %{thread | pin_key: key}
   defp organized(thread, :active_reorder, [_, key]), do: %{thread | active_key: key}
-  defp organized(thread, :archive, _), do: %{thread | status: :archived}
+
+  defp organized(thread, fun, _) when fun in [:archive, :archive_waiting],
+    do: %{thread | status: :archived}
+
   defp organized(thread, :unarchive, _), do: %{thread | status: :live}
   defp organized(thread, :delete, _), do: %{thread | status: :deleted, running: false}
 
@@ -551,7 +565,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
         {:error, "Thread #{tid} changed before automatic settlement."}
 
       thread.running or held?(thread) ->
-        {:error, "Thread #{tid} has active or blocked work and cannot be settled."}
+        {:error, "Thread #{tid} is still running. Stop it before settling."}
 
       true ->
         :ok
@@ -572,6 +586,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp refusal(%{status: :archived}, :archive, tid),
     do: {:error, "Thread #{tid} is already archived."}
+
+  # A thread whose turn is running is never archived: the user stops it first.
+  defp refusal(%{running: true}, :archive, tid),
+    do: {:error, "Thread #{tid} is still running. Stop it before archiving."}
+
+  defp refusal(thread, :archive_waiting, tid), do: refusal(thread, :archive, tid)
 
   defp refusal(%{status: status}, :unarchive, tid) when status != :archived,
     do: {:error, "Thread #{tid} is not archived."}
@@ -594,7 +614,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp refusal(thread, :settle, tid) when thread.running or thread.newest in [:m30, :p30],
     do:
       if(thread.running or held?(thread),
-        do: {:error, "Thread #{tid} has active or blocked work and cannot be settled."},
+        do: {:error, "Thread #{tid} is still running. Stop it before settling."},
         else: :ok
       )
 
@@ -628,7 +648,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp fresh(thread, :auto_settle_set, [_, false]),
     do: if(thread.auto_off, do: [], else: ["autoSettleDisabledAt"])
 
-  defp fresh(_thread, :archive, _), do: ["archivedAt"]
+  defp fresh(_thread, fun, _) when fun in [:archive, :archive_waiting], do: ["archivedAt"]
   defp fresh(%{status: :deleted}, :delete, _), do: []
   defp fresh(_thread, :delete, _), do: ["deletedAt"]
 
@@ -712,10 +732,18 @@ defmodule HalC2.ThreadOrganizationPropTest do
         else: checks
 
     # An idle thread archived keeps nothing running: every session it had stops, the
-    # ones still up saying why, and its runtime is gone.
+    # ones still up saying why, and its runtime is gone; a finished turn left "waiting"
+    # completes (the model's `running` is false, which `matches?/5` holds it to).
     checks =
-      if fun == :archive and expected == :ok and not state.threads[tid].running,
-        do: [{tid, archived_idle?(tid, before[tid], now[tid])} | checks],
+      if fun in [:archive, :archive_waiting] and expected == :ok,
+        do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
+        else: checks
+
+    # So does one settled, by the user or the MC: its live session stops saying why,
+    # and the session's stop, an outcome only, leaves it settled.
+    checks =
+      if settled_idle?(state, call, expected),
+        do: [{tid, released?(tid, before[tid], now[tid], "Thread settled.")} | checks],
         else: checks
 
     reply_ok? = reply == expected
@@ -733,14 +761,20 @@ defmodule HalC2.ThreadOrganizationPropTest do
     reply_ok? and Enum.all?(checks, fn {_, ok} -> ok end)
   end
 
-  defp archived_idle?(_tid, _before, nil), do: false
+  defp settled_idle?(state, {:call, _, fun, [tid | _]}, :ok)
+       when fun in [:settle, :settle_after_turn, :auto_settle],
+       do: not state.threads[tid].running
 
-  defp archived_idle?(tid, before, now) do
+  defp settled_idle?(_state, _call, _expected), do: false
+
+  defp released?(_tid, _before, nil, _reason), do: false
+
+  defp released?(tid, before, now, stop_reason) do
     stopped? =
       Enum.all?(now.sessions, fn {id, {status, reason}} ->
         case before.sessions[id] do
           {"stopped", _} -> now.sessions[id] == before.sessions[id]
-          _ -> status == "stopped" and reason == "Thread archived."
+          _ -> status == "stopped" and reason == stop_reason
         end
       end)
 
@@ -916,6 +950,24 @@ defmodule HalC2.ThreadOrganizationPropTest do
     do: organize(tid, "thread.auto-settle.set", %{"enabled" => enabled})
 
   def archive(tid), do: organize(tid, "thread.archive")
+
+  # The thread's latest run is left as its provider finished it, not yet settled
+  # ("waiting"), and then the thread is archived.
+  def archive_waiting(tid) do
+    observe(fn ->
+      run =
+        tid
+        |> current()
+        |> StreamState.list("run")
+        |> Enum.reject(&(&1["status"] == "queued"))
+        |> Enum.max_by(& &1["ordinal"])
+
+      waiting = {"run", run["id"], %{"s" => %{"status" => "waiting"}}}
+      {:ok, _} = HalC2.Streams.commit(tid, :thread, [waiting])
+      Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})
+    end)
+  end
+
   def unarchive(tid), do: organize(tid, "thread.unarchive")
   def delete(tid), do: organize(tid, "thread.delete")
 

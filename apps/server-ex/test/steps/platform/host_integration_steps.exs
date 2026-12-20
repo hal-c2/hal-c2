@@ -11,7 +11,8 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     "VS Code" => {"code", "vscode"},
     "Cursor" => {"cursor", "cursor"},
     "Zed" => {"zed", "zed"},
-    "IntelliJ" => {"idea", "idea"}
+    "IntelliJ" => {"idea", "idea"},
+    "Antigravity IDE" => {"antigravity", "antigravity"}
   }
 
   # --- fake host programs --------------------------------------------------------------
@@ -1302,6 +1303,245 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context
   end
 
+  # --- editor discovery: bundles, Toolbox, Windows ---------------------------------------
+
+  # A fake program at `path` that reports `name` and its arguments, as `install/2` does.
+  defp fake_program(context, path, name) do
+    context = listen(context)
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(path, """
+    #!/usr/bin/env bash
+    exec 3<>/dev/tcp/127.0.0.1/$HAL_C2_TEST_LAUNCH_PORT
+    printf '%s\\x1f' #{sh(name)} "$@" >&3
+    printf '\\n' >&3
+    read -r -u 3 _
+    """)
+
+    File.chmod!(path, 0o755)
+    context
+  end
+
+  # The launched program's name and arguments, then it is let go.
+  defp launched_and_released(context) do
+    {conn, argv} = launched(context)
+    :ok = :gen_tcp.send(conn, "exit\n")
+    :gen_tcp.close(conn)
+    argv
+  end
+
+  defp applications(context) do
+    dir = Mc.tmp_dir(context.mc, "Applications")
+    World.put_app_env(:os_type, {:unix, :darwin})
+    World.put_app_env(:editor_app_dirs, [dir])
+    dir
+  end
+
+  step ~r/^the Antigravity CLI "agy" is installed on the host and the Antigravity IDE is not$/,
+       context do
+    context = context |> headless() |> isolated() |> listen()
+    fake_program(context, Path.join(context.bin, "agy"), "agy")
+  end
+
+  step "the available editors do not include Antigravity", context do
+    refute "antigravity" in context.server_config["availableEditors"]
+    context
+  end
+
+  step "the Antigravity IDE is installed on the host", context do
+    context |> headless() |> install("antigravity")
+  end
+
+  step "the MC launches the Antigravity IDE at that line", context do
+    assert launched_and_released(context) == ["antigravity", "--goto", context.target]
+    context
+  end
+
+  step "a Mac host with the Zed app installed and another program named \"zed\" earlier on its PATH",
+       context do
+    context = context |> install("zed")
+    apps = applications(context)
+    cli = Path.join(apps, "Zed.app/Contents/MacOS/cli")
+    fake_program(context, cli, "zed-app")
+  end
+
+  step ~r/^a client opens "(?<file>[^"]+)" in Zed$/, %{args: [file]} = context do
+    target = Path.join(Mc.tmp_dir(context.mc, "project"), file)
+    context |> Map.put(:target, target) |> open(%{"cwd" => target, "editor" => "zed"})
+  end
+
+  step "the Zed app opens it", context do
+    assert launched_and_released(context) == ["zed-app", context.target]
+    context
+  end
+
+  step ~r/^the editor "(?<bundle>[^"]+)" is installed in Applications on macOS$/,
+       %{args: [bundle]} = context do
+    context = isolated(context)
+    apps = applications(context)
+    name = bundle |> String.replace_suffix(".app", "") |> String.replace(~r/ \d[\d.]*$/, "")
+    launcher = if name == "IntelliJ IDEA", do: "idea", else: String.downcase(name)
+
+    fake_program(context, Path.join(apps, "#{bundle}/Contents/MacOS/#{launcher}"), launcher)
+    |> Map.put(:applications, apps)
+  end
+
+  step "the MC looks for installed editors", context do
+    server_config(context)
+  end
+
+  step "IntelliJ IDEA is available", context do
+    assert "idea" in context.server_config["availableEditors"]
+    context
+  end
+
+  step ~r/^"Visual Studio Code - Insiders.app" is not taken for "Visual Studio Code"$/, context do
+    code = Path.join(context.applications, "Visual Studio Code - Insiders.app")
+    context = fake_program(context, Path.join(code, "Contents/Resources/app/bin/code"), "code")
+    context = server_config(context)
+    editors = context.server_config["availableEditors"]
+    assert "vscode-insiders" in editors
+    refute "vscode" in editors
+    context
+  end
+
+  step "a thread is working in project checkout B while checkout A is open in a JetBrains IDE",
+       context do
+    context = context |> headless() |> install("idea")
+    Map.put(context, :project, Mc.tmp_dir(context.mc, "checkout-b"))
+  end
+
+  step "the user opens a positioned file link from the thread in that JetBrains IDE", context do
+    target = Path.join(context.project, "src/app.ts") <> ":12:4"
+
+    context
+    |> Map.put(:target, target)
+    |> open(%{"cwd" => target, "editor" => "idea", "projectRoot" => context.project})
+  end
+
+  step "the IDE is launched with the thread's project root alongside the file, line and column so it opens in checkout B's project window",
+       context do
+    file = Path.join(context.project, "src/app.ts")
+
+    assert launched_and_released(context) ==
+             ["idea", context.project, "--line", "12", "--column", "3", file]
+
+    context
+  end
+
+  step ~r/^JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "(?<script>[^"]+)"$/,
+       %{args: [script]} = context do
+    context = context |> headless() |> isolated() |> listen()
+    home = Mc.Host.home(context)
+    World.put_os_env("XDG_DATA_HOME", nil)
+    toolbox = Path.join(home, ".local/share/JetBrains/Toolbox/scripts")
+    fake_program(context, Path.join(toolbox, script), script)
+  end
+
+  step "the MC discovers installed editors and opens a workspace in IntelliJ IDEA", context do
+    context = server_config(context)
+    folder = Mc.tmp_dir(context.mc, "project")
+
+    context
+    |> Map.put(:target, folder)
+    |> open(%{"cwd" => folder, "editor" => "idea"})
+  end
+
+  step "IntelliJ IDEA is detected and launches through that Toolbox script", context do
+    assert "idea" in context.server_config["availableEditors"]
+    assert launched_and_released(context) == ["idea1", context.target]
+    context
+  end
+
+  step "both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context = bin(context)
+    local = Mc.tmp_dir(context.mc, "local-app-data")
+    World.put_os_env("LOCALAPPDATA", local)
+    context = fake_program(context, Path.join(context.bin, "zed.exe"), "zed-preview")
+    fake_program(context, Path.join(local, "Programs/Zed/bin/zed.exe"), "zed-stable")
+  end
+
+  step "the user opens a workspace with generic \"Zed\"", context do
+    folder = Mc.tmp_dir(context.mc, "project")
+    context |> Map.put(:target, folder) |> open(%{"cwd" => folder, "editor" => "zed"})
+  end
+
+  step "stable Zed is launched rather than the prerelease install", context do
+    assert launched_and_released(context) == ["zed-stable", context.target]
+    context
+  end
+
+  step ~r/^a project is located outside the user's home directory \(for example under "\/Volumes" or "\/tmp"\)$/,
+       context do
+    Mc.Host.home(context)
+    Map.put(context, :project, Mc.tmp_dir(context.mc, "project"))
+  end
+
+  step ~r/^an agent message links a home-relative file such as "~\/notes.md"$/, context do
+    home = Mc.Host.home(context)
+    File.write!(Path.join(home, "notes.md"), "")
+    context = context |> install("code") |> with_display()
+    Map.put(context, :notes, Path.join(home, "notes.md"))
+  end
+
+  step "the user clicks Open in preferred editor or Reveal in file manager on that link",
+       context do
+    context = open(context, %{"cwd" => "~/notes.md", "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    editor = launched_and_released(context)
+
+    context =
+      open(context, %{"cwd" => "~/notes.md", "editor" => "file-manager", "reveal" => true})
+
+    assert {:ok, nil} = context.reply
+    Map.put(context, :launches_seen, {editor, launched_and_released(context)})
+  end
+
+  step ~r/^the MC expands "~\/" to the user's home directory before launching the editor or file manager$/,
+       context do
+    {editor, manager} = context.launches_seen
+    assert editor == ["code", context.notes]
+    assert manager == ["xdg-open", Path.dirname(context.notes)]
+    context
+  end
+
+  step "the MC resolves a bare command on Windows with a mixed-case \"PathExt\" or lowercase \"pathext\" restricted to \".CMD\"",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    World.put_os_env("PATHEXT", nil)
+    World.put_os_env("PathExt", ".CMD")
+    bin(context)
+  end
+
+  step "both \".exe\" and \".cmd\" shims exist for that command", context do
+    context = fake_program(context, Path.join(context.bin, "code.exe"), "code-exe")
+    fake_program(context, Path.join(context.bin, "code.cmd"), "code-cmd")
+  end
+
+  step "executable discovery resolves the command and caches the result", context do
+    target = Mc.tmp_dir(context.mc, "project")
+    context = open(context, %{"cwd" => target, "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    first = launched_and_released(context)
+
+    # The same host with the variable now spelled in lowercase and allowing only ".EXE".
+    World.put_os_env("PathExt", nil)
+    World.put_os_env("pathext", ".EXE")
+    context = open(context, %{"cwd" => target, "editor" => "vscode"})
+    assert {:ok, nil} = context.reply
+    Map.put(context, :resolved, {first, launched_and_released(context)})
+  end
+
+  step "it selects the \".cmd\" shim and does not reuse a cached entry from a different PATHEXT casing",
+       context do
+    {first, second} = context.resolved
+    assert hd(first) == "code-cmd"
+    assert hd(second) == "code-exe"
+    context
+  end
+
   # --- folder handlers -----------------------------------------------------------------
 
   step "no application is registered to open folders", context do
@@ -1683,5 +1923,211 @@ defmodule HalC2.Steps.Platform.HostIntegration do
   step "the result says the output was not valid UTF-8", context do
     assert {:ok, %{stdout_invalid_utf8: true, stderr_invalid_utf8: false}} = context.result
     context
+  end
+
+  # --- slow host discovery and the server config (upstream #14519, #28566) -----------
+
+  @tailnet ~s({"Self":{"DNSName":"box.tail.ts.net."}})
+
+  # An SSH server for `HalC2.RemoteOpenTargets` to find, so it asks Tailscale.
+  defp ssh_listening(context) do
+    {:ok, socket} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    World.put_app_env(:remote_open_ssh_port, port)
+    Map.put(context, :ssh_listener, socket)
+  end
+
+  defp tailscale(context, body) do
+    context = install_script(context, "tailscale", body)
+    World.put_app_env(:tailscale_command, [Path.join(context.bin, "tailscale")])
+    context
+  end
+
+  defp discovery(context) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.HostDiscovery)
+    context
+  end
+
+  # Makes `name` (a program on the scenario's PATH) a discovery held until the step
+  # answers it (`held/2`, `answer/2`): it tells the test it started, then prints the
+  # answer and exits.
+  defp hold(context, name) do
+    context =
+      case context[:holds] do
+        nil ->
+          {:ok, socket} =
+            :gen_tcp.listen(0, [:binary, packet: :line, active: false, ip: {127, 0, 0, 1}])
+
+          Map.put(context, :holds, socket)
+
+        _ ->
+          context
+      end
+
+    {:ok, port} = :inet.port(context.holds)
+
+    install_script(context, name, """
+    exec 3<>/dev/tcp/127.0.0.1/#{port}
+    printf '%s\\n' #{sh(name)} >&3
+    IFS= read -r -u 3 reply
+    printf '%s\\n' "$reply"
+    """)
+  end
+
+  # The held discoveries that have started, `count` of them, by program name.
+  defp held(context, count) do
+    started =
+      for _ <- 1..count, into: %{} do
+        {:ok, conn} = :gen_tcp.accept(context.holds, 10_000)
+        {:ok, line} = :gen_tcp.recv(conn, 0, 10_000)
+        {String.trim_trailing(line, "\n"), conn}
+      end
+
+    Map.update(context, :held, started, &Map.merge(&1, started))
+  end
+
+  defp answer(context, name, reply) do
+    conn = Map.fetch!(context.held, name)
+    :ok = :gen_tcp.send(conn, reply <> "\n")
+    :gen_tcp.close(conn)
+    Map.update!(context, :held, &Map.delete(&1, name))
+  end
+
+  step "the MC has read the host's editors and addresses before", context do
+    context =
+      context
+      |> isolated()
+      |> install("cursor")
+      |> with_display()
+      |> ssh_listening()
+      |> tailscale("echo '#{@tailnet}'")
+      |> discovery()
+      |> read_config(31)
+
+    found = HalC2.HostDiscovery.settled()
+    assert "cursor" in found["availableEditors"] and "file-manager" in found["availableEditors"]
+    assert %{"kind" => "tailscale", "host" => "box.tail.ts.net"} in found["remoteOpenTargets"]
+    Map.put(context, :found_before, found)
+  end
+
+  step "each discovery now takes 5 seconds", context do
+    # Held until answered, with every deadline that would end them sooner out of the way.
+    World.put_app_env(:editor_lookup_ms, 60_000)
+    World.put_app_env(:remote_open_budget_ms, 60_000)
+    World.put_app_env(:tailscale_timeout_ms, 60_000)
+    context |> hold("xdg-mime") |> hold("tailscale")
+  end
+
+  step "a client connects and reads the MC's server config", context do
+    read_config(context, 32)
+  end
+
+  step "the server config is answered at once with what the MC found before", context do
+    # Neither held discovery has answered, so a config that waited on them would not be here.
+    assert Map.take(context.server_config, ["availableEditors", "remoteOpenTargets"]) ==
+             context.found_before
+
+    context
+  end
+
+  step "the discoveries run again together in the background", context do
+    # Both started while neither has answered.
+    context = held(context, 2)
+    assert Map.keys(context.held) |> Enum.sort() == ["tailscale", "xdg-mime"]
+
+    context =
+      context
+      |> answer("xdg-mime", "org.gnome.Nautilus.desktop")
+      |> answer("tailscale", @tailnet)
+
+    assert HalC2.HostDiscovery.settled() == context.found_before
+    context
+  end
+
+  step "a first read with nothing found before waits for the discoveries together, not one after another",
+       context do
+    # Nothing found: the discovery server starts afresh.
+    ExUnit.Callbacks.stop_supervised!(HalC2.HostDiscovery)
+    Mc.ensure(HalC2.HostDiscovery)
+
+    client =
+      World.client(context)
+      |> Mc.sub(33, %{"type" => "config", "environment" => context.mc.environment})
+
+    # Both started before either answered.
+    context = held(context, 2)
+    assert Map.keys(context.held) |> Enum.sort() == ["tailscale", "xdg-mime"]
+
+    # The file manager is in the config only from the answer the read waited for.
+    context = answer(context, "xdg-mime", "org.gnome.Nautilus.desktop")
+    {frame, client} = Mc.await_config(client, 33)
+    assert "cursor" in frame["config"]["availableEditors"]
+    assert "file-manager" in frame["config"]["availableEditors"]
+
+    context = answer(context, "tailscale", @tailnet)
+    HalC2.HostDiscovery.settled()
+    World.put_client(context, client)
+  end
+
+  step "the host's Tailscale never answers", context do
+    World.put_app_env(:remote_open_budget_ms, 60_000)
+    World.put_app_env(:tailscale_timeout_ms, 60_000)
+    context = context |> ssh_listening() |> hold("tailscale")
+    World.put_app_env(:tailscale_command, [Path.join(context.bin, "tailscale")])
+    discovery(context)
+  end
+
+  step "a client subscribes to the MC's server config", context do
+    read_config(context, 41)
+  end
+
+  step "the client gets the config at once", context do
+    # Tailscale was asked and has not answered.
+    context = held(context, 1)
+    assert Map.has_key?(context.held, "tailscale")
+    refute Enum.any?(context.server_config["remoteOpenTargets"], &(&1["kind"] == "tailscale"))
+    context
+  end
+
+  step "the remote machines are found later", context do
+    # Meanwhile the user changes a setting and a keybinding, and the client has both.
+    {settings, version} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.put(Map.put(settings, "pullRequestWakesEnabled", false), version)
+    rule = %{"key" => "mod+shift+y", "command" => "diff.toggle"}
+    {:ok, _} = HalC2.Keybindings.upsert(rule)
+
+    {_, client} =
+      Mc.await_all(World.client(context), [
+        &(&1["t"] == "config.settings" and &1["id"] == 41 and
+            &1["settings"]["pullRequestWakesEnabled"] == false),
+        &(&1["t"] == "config.keybindings" and &1["id"] == 41 and rule in &1["rules"])
+      ])
+
+    # And the MC has an update behind it, which every config tells a client.
+    outcome = %{"id" => "update-1", "status" => "committed", "version" => "0.0.2"}
+    HalC2.PersistentTerm.put({HalC2.Upgrade, :outcome}, outcome)
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase({HalC2.Upgrade, :outcome}) end)
+
+    context
+    |> World.put_client(client)
+    |> answer("tailscale", @tailnet)
+    |> Map.merge(%{rule: rule, outcome: outcome})
+  end
+
+  step "the client receives them without losing settings or keybindings changed meanwhile",
+       context do
+    tailnet = %{"kind" => "tailscale", "host" => "box.tail.ts.net"}
+
+    {frame, client} =
+      Mc.await(
+        World.client(context),
+        &(&1["t"] == "config" and &1["id"] == 41 and tailnet in &1["config"]["remoteOpenTargets"])
+      )
+
+    assert frame["config"]["settings"]["pullRequestWakesEnabled"] == false
+    assert context.rule in frame["config"]["keybindingRules"]
+    assert frame["updateOutcome"] == context.outcome
+    World.put_client(context, client)
   end
 end

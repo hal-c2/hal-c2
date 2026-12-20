@@ -67,6 +67,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   the user cancelled what waited in it (`cancel_queued/1`), the next due run sends
   again.
 
+  A run can end as it begins (`cut_short/3`): killed, it fails its task, which is
+  free to run again. Ended by the MC's stop, flows first, it fails its task, and
+  the next start aims a task the MC was down past from the start, never running
+  it again at once. A record the service cannot read, shown running, is kept
+  as it was but no longer running, and the others run as before.
+
   A task's log keeps its last runs, its cap lowered here so it fills: a run held back
   while flows were down, or skipped while its last copy waits, never pushes the oldest
   run that did happen out of a full log.
@@ -78,6 +84,9 @@ defmodule HalC2.ScheduledTasksPropTest do
   use ExUnit.Case, async: false
   use PropCheck
   use PropCheck.StateM
+
+  # The shapes a stored record's "flow" may be wrong in.
+  @garbage_flows [%{"flowId" => 1}, "x", 7, true, [1], %{}]
 
   alias HalC2.ScheduledTasks
 
@@ -170,9 +179,15 @@ defmodule HalC2.ScheduledTasksPropTest do
         :live ->
           HalC2.Flows.scheduled(record, key)
 
+        # Or ends it there, as it began (`cut_short/3`).
         gate when is_pid(gate) ->
           send(gate, {:at_gate, self()})
-          receive(do: (:go -> :ok))
+
+          receive do
+            :go -> :ok
+            {:stop, reason} -> exit(reason)
+          end
+
           fire(record, key, test)
 
         nil ->
@@ -339,6 +354,7 @@ defmodule HalC2.ScheduledTasksPropTest do
         {8, {:call, __MODULE__, :advance, [delta(state)]}},
         {2, {:call, __MODULE__, :restart_after, [oneof([0, 5_000, 1_800_000, 7_200_000])]}},
         {3, {:call, __MODULE__, :flows_bounce, [oneof([:before, :during, :live]), delta(state)]}},
+        {1, {:call, __MODULE__, :corrupt_restart, [oneof(@garbage_flows)]}},
         {2, {:call, __MODULE__, :set_auto, [boolean()]}},
         {1, {:call, __MODULE__, :list, []}},
         {1, {:call, __MODULE__, :migrate, []}},
@@ -352,6 +368,7 @@ defmodule HalC2.ScheduledTasksPropTest do
           do: [],
           else: [
             {4, {:call, __MODULE__, :run_now, [oneof(known)]}},
+            {4, cut_short(state)},
             {2, {:call, __MODULE__, :bad_edit, [oneof(known)]}},
             {3, {:call, __MODULE__, :edit_prompt, [oneof(known), oneof(["ok", "fail"])]}},
             {2, {:call, __MODULE__, :stale_refresh, [oneof(known)]}},
@@ -360,6 +377,19 @@ defmodule HalC2.ScheduledTasksPropTest do
           ]
         )
     )
+  end
+
+  # Runs cut short as they begin, the clock moved to when the first task is due.
+  defp cut_short(state) do
+    due =
+      for {_, %{enabled: true, next: next}} <- state.tasks, next != nil, do: next - state.now
+
+    delta = if due == [], do: delta(state), else: max(Enum.min(due), 0)
+
+    oneof([
+      {:call, __MODULE__, :cut_short, [:killed, delta, 0]},
+      {:call, __MODULE__, :cut_short, [:stopped, delta, oneof([5_000, 1_800_000, 7_200_000])]}
+    ])
   end
 
   defp boolean_enabled, do: frequency([{4, true}, {1, false}])
@@ -509,6 +539,16 @@ defmodule HalC2.ScheduledTasksPropTest do
     state
   end
 
+  # Every run the tick starts ends as it begins, failed and counted. One the MC's
+  # stop ended is aimed from the stop, and the next start aims it afresh if the
+  # MC was down past it; the scheduler then ticks.
+  def next_state(state, _result, {:call, _, :cut_short, [how, delta, later]}),
+    do: state |> cut(how, delta, later) |> tick() |> elem(0)
+
+  # A record nobody can read changes nothing for the others.
+  def next_state(state, _result, {:call, _, :corrupt_restart, [_]}),
+    do: state |> tick() |> elem(0)
+
   def next_state(state, _result, {:call, _, :set_auto, [auto]}), do: %{state | auto: auto}
 
   def next_state(state, _result, {:call, _, :hold, [thread]}),
@@ -522,10 +562,31 @@ defmodule HalC2.ScheduledTasksPropTest do
 
   def next_state(state, _result, _call), do: state
 
+  defp cut(state, how, delta, later) do
+    {state, cut} = tick(%{state | now: state.now + delta}, "failed")
+
+    if how == :stopped do
+      now = state.now + later
+
+      Enum.reduce(cut, %{state | now: now}, fn id, state ->
+        case state.tasks[id] do
+          %{enabled: true, next: next} = task when next != nil and next <= now ->
+            put_in(state.tasks[id], %{task | next: next_run(state, task.schedule, now)})
+
+          _ ->
+            state
+        end
+      end)
+    else
+      state
+    end
+  end
+
   # Every enabled task that is due at `now` runs once, and is aimed afresh, however
   # long overdue; a fixed time that is ten minutes or more overdue is only re-aimed,
-  # and so is every due task on an MC without automatic actions.
-  defp tick(state) do
+  # and so is every due task on an MC without automatic actions. A run that ends as
+  # it begins (`outcome`) sends nothing.
+  defp tick(state, outcome \\ nil) do
     Enum.reduce(Enum.sort(state.tasks), {state, []}, fn {id, task}, {state, fired} ->
       cond do
         not task.enabled or task.next == nil or task.next > state.now ->
@@ -546,8 +607,8 @@ defmodule HalC2.ScheduledTasksPropTest do
           {put_in(state.tasks[id], task), fired}
 
         true ->
-          state = sent(state, id, task)
-          task = ran(task, "scheduled")
+          state = if outcome, do: state, else: sent(state, id, task)
+          task = ran(task, "scheduled", outcome)
           task = %{task | next: next_run(state, task.schedule, state.now)}
           {put_in(state.tasks[id], task), [id | fired]}
       end
@@ -566,8 +627,8 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp gone(state, thread),
     do: %{state | waiting: MapSet.reject(state.waiting, &match?({^thread, _}, &1))}
 
-  defp ran(task, trigger) do
-    status = if task.prompt == "ok", do: "succeeded", else: "failed"
+  defp ran(task, trigger, outcome \\ nil) do
+    status = outcome || if(task.prompt == "ok", do: "succeeded", else: "failed")
     runs = Enum.take([{trigger, status} | task.runs], @logged_runs)
     %{task | status: status, count: task.count + 1, runs: runs}
   end
@@ -714,6 +775,12 @@ defmodule HalC2.ScheduledTasksPropTest do
   defp expected_fires(state, {:call, _, :flows_bounce, [_when, delta]}),
     do: expected_fires(state, {:call, __MODULE__, :advance, [delta]})
 
+  defp expected_fires(state, {:call, _, :cut_short, [how, delta, later]}),
+    do: state |> cut(how, delta, later) |> tick() |> elem(1) |> Enum.sort()
+
+  defp expected_fires(state, {:call, _, :corrupt_restart, [_]}),
+    do: state |> tick() |> elem(1) |> Enum.sort()
+
   defp expected_fires(state, {:call, _, :run_now, [id]}),
     do: if(state.tasks[id], do: [id], else: [])
 
@@ -825,6 +892,10 @@ defmodule HalC2.ScheduledTasksPropTest do
     expected = for {id, task} <- Enum.sort(state.tasks), do: {id, task.status, task.count}
     held == expected and fired_down == []
   end
+
+  # The unreadable record is kept, and no longer shows a run going.
+  defp ok?(_state, {:call, _, :corrupt_restart, [_]}, result),
+    do: result == {:garbage, ["failed"]}
 
   defp ok?(_state, _call, result), do: result == :ok
 
@@ -1385,6 +1456,88 @@ defmodule HalC2.ScheduledTasksPropTest do
 
     _ = :sys.get_state(pid, 30_000)
     :ok
+  end
+
+  # The clock moves `delta` and the service ticks, and every run it starts ends at the
+  # gate, before it fires: `:killed` as it began, or `:stopped` by the MC's stop, its
+  # flows first (`{:shutdown, _}`), after which the service stops too and starts again
+  # `later`.
+  def cut_short(how, delta, later) do
+    flush()
+    :persistent_term.put(@gate, self())
+    :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+    send(ScheduledTasks, :tick)
+
+    runs =
+      for run <- Map.keys(:sys.get_state(ScheduledTasks).runs),
+          at_gate(run) == :gate,
+          do: run
+
+    :persistent_term.erase(@gate)
+
+    for run <- runs do
+      ref = Process.monitor(run)
+
+      if how == :killed,
+        do: Process.exit(run, :kill),
+        else: send(run, {:stop, {:shutdown, :flows_stopped}})
+
+      receive do
+        {:DOWN, ^ref, :process, ^run, _} -> :ok
+      after
+        30_000 -> raise "a run ended at the gate did not stop"
+      end
+    end
+
+    # The service has handled the runs' ends before this call.
+    :sys.get_state(ScheduledTasks)
+    settle()
+
+    if how == :stopped do
+      sup = Process.get({HalC2.Prop, :services})
+      :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+      :persistent_term.put(@clock, :persistent_term.get(@clock) + later)
+      {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+      {:ok, _} = ScheduledTasks.subscribe(self())
+    end
+
+    tick_and_settle()
+  end
+
+  @garbage %{
+    "id" => "garbage",
+    "enabled" => "yes",
+    "nextRunAt" => 42,
+    "runCount" => "many",
+    "lastRunStatus" => "running",
+    "schedule" => %{"type" => "interval", "everyMs" => 60_000},
+    "flow" => %{"flowId" => 1}
+  }
+
+  # The service stops, a record it cannot read, shown running, joins its file, and it
+  # starts again.
+  def corrupt_restart(flow) do
+    flush()
+    sup = Process.get({HalC2.Prop, :services})
+    :ok = Supervisor.terminate_child(sup, ScheduledTasks)
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+
+    records =
+      case File.read(path) do
+        {:ok, text} -> text |> JSON.decode!() |> Enum.reject(&(&1["id"] == "garbage"))
+        {:error, _} -> []
+      end
+
+    File.write!(path, JSON.encode!(records ++ [%{@garbage | "flow" => flow}]))
+    {:ok, _} = Supervisor.restart_child(sup, ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    {:ok, tasks, fired} = tick_and_settle()
+
+    kept =
+      for %{"id" => "garbage"} = record <- path |> File.read!() |> JSON.decode!(),
+          do: record["lastRunStatus"]
+
+    {{:garbage, kept}, tasks, fired}
   end
 
   # The service stops, the clock moves while it is down, and it starts again.

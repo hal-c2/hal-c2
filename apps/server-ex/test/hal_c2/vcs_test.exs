@@ -51,6 +51,33 @@ defmodule HalC2.VcsTest do
     assert [_only] = Regex.scan(~r/^worktree /m, git!(repo, ~w(worktree list --porcelain)))
   end
 
+  # Git 2.56 says this of a `.git` file whose folder is gone, where older gits said "not a
+  # git repository" (upstream #33423).
+  test "a git action in a checkout whose gitfile points nowhere fails as not a repository", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    git = Path.join(dir, "git-gitfile-gone")
+
+    File.write!(git, """
+    #!/bin/sh
+    case "$*" in *checkout*)
+      echo "fatal: gitfile does not point to a valid repository: $PWD/.git" >&2
+      exit 128;;
+    esac
+    exec git "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    Application.put_env(:hal_c2, :git_command, git)
+    on_exit(fn -> Application.delete_env(:hal_c2, :git_command) end)
+
+    assert {:error, %{"reason" => "not_a_repository", "message" => message}} =
+             Vcs.switch_ref(%{"cwd" => repo, "refName" => "main"})
+
+    assert message =~ "(not_a_repository)"
+  end
+
   # `tmp` sits inside the checkout: without `GIT_CEILING_DIRECTORIES` (test_helper.exs) git
   # would find the checkout from a scratch folder, and a git action there would commit
   # and push the developer's work.

@@ -9,7 +9,11 @@ defmodule HalC2.Orchestration.LimitRecovery do
   The due work is derived from the threads' persisted failures and recovery choices,
   so a restart needs no timers restored: the sweep after it finds what became due
   while the MC was down. Archived, settled and waiting-on-you threads are left
-  alone, and a newer run (the user sent a message) ends the opportunity.
+  alone, and a newer run (the user sent a message) ends the opportunity. The settings
+  do not arm a delegated task's subagent whose caller was archived, deleted or settled:
+  nobody would read what it does (upstream #30363, #27951). A choice the user made for
+  it, or one armed before the caller was put away, still runs, and unarchiving the
+  caller lets the next sweep arm it.
   """
 
   use GenServer
@@ -116,7 +120,8 @@ defmodule HalC2.Orchestration.LimitRecovery do
           recovery["resetAt"] != thread["usageLimitResetAt"] ->
         # A reset more than a day overdue is old news (an update's sweep found it), so it is
         # not freshly armed; a choice the user made for it still runs.
-        if (auto_resume and reset_ms > now_ms - @stale_ms) or (snooze and reset_ms > now_ms) do
+        if ((auto_resume and reset_ms > now_ms - @stale_ms) or (snooze and reset_ms > now_ms)) and
+             not caller_put_away?(thread) do
           %{
             "type" => "thread.metadata.update",
             "commandId" => "limit-arm:#{identity(thread, reset_ms)}",
@@ -161,6 +166,29 @@ defmodule HalC2.Orchestration.LimitRecovery do
         end
     end
   end
+
+  # A subagent's caller that is archived, deleted or settled, as the MC it lives on has it
+  # (not the record a move left behind); one no MC knows any more is gone.
+  defp caller_put_away?(%{
+         "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+       })
+       when is_binary(caller) do
+    rows = for {_key, {"thread", row}} <- HalC2.Shell.query(id: caller, kind: "thread"), do: row
+
+    case Enum.reject(rows, &is_map(&1["movedTo"])) do
+      [] when rows != [] ->
+        false
+
+      live ->
+        Enum.all?(
+          live,
+          &(&1["archivedAt"] != nil or &1["deletedAt"] != nil or
+              &1["settledOverride"] == "settled")
+        )
+    end
+  end
+
+  defp caller_put_away?(_thread), do: false
 
   # A choice made for one agent is not carried out by another the user switched to.
   defp switched_agent?(%{"instanceId" => made_for}, thread) when is_binary(made_for),

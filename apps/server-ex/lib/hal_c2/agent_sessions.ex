@@ -524,8 +524,9 @@ defmodule HalC2.AgentSessions do
   @doc """
   `agentSessions.import`: threads for a project from its transcripts of the last 30
   days. Sessions already imported count as imported; unreadable ones as skipped.
-  One run reads at most #{@max_imports} transcripts, newest first; sessions already
-  imported do not count, so running it again imports the rest.
+  One run reads at most #{@max_imports} transcripts, new sessions newest first and then
+  import threads to check again; sessions already imported do not count, so running it
+  again imports the rest.
   """
   def import_project(%{"projectId" => project_id} = input) do
     # Read from the project's own stream: the wizard imports right after creating
@@ -606,17 +607,28 @@ defmodule HalC2.AgentSessions do
 
     by_state = Enum.group_by(recent, &session_state(&1, project_id, owned))
     done = Map.get(by_state, :imported, [])
-    pending = Map.get(by_state, :new, [])
     continued = length(Map.get(by_state, :continued, []))
 
-    {too_big, pending} = Enum.split_with(pending, &(&1.size > max_import_bytes()))
-    {eligible, over_budget} = Enum.split(pending, @max_imports)
+    # New sessions take the run's slots first. Import threads not certified for their
+    # transcript are checked again with the slots left, so however many of them there
+    # are (every import made before the MC kept the record), none pushes a new session
+    # out of the run; those left unchecked count skipped until a later run reads them.
+    {too_big, pending} =
+      Enum.split_with(
+        Map.get(by_state, :new, []) ++ Map.get(by_state, :uncertified, []),
+        &(&1.size > max_import_bytes())
+      )
+
+    {eligible, over_budget} =
+      Enum.split(pending, config(:agent_sessions_max_imports, @max_imports))
+
     names = codex_names()
     eligible = Enum.map(eligible, &Map.put(&1, :saved_name, names[&1.session_id]))
     already = done |> Enum.map(&"import:#{&1.source}:#{&1.session_id}") |> MapSet.new()
 
     # A transcript that does not fit what is left of the import's budget is skipped
-    # unread; one that fits takes its whole size, read well or not.
+    # unread; one that fits takes its whole size, read well or not. New sessions come
+    # first, so they spend the budget before any check does.
     {imported, skipped, _seen, _left} =
       Enum.reduce(
         eligible,
@@ -657,32 +669,57 @@ defmodule HalC2.AgentSessions do
     %{"importedCount" => imported, "skippedCount" => skipped}
   end
 
-  # Where a session stands for this import: `:imported` (its import thread is here, as
-  # imported), `:continued` (that thread has run since, so it is left alone and counts
-  # skipped), `:owned` (another thread runs the session; neither imported nor failed),
-  # or `:new`. The thread's row can trail its write by a moment; such a session is
-  # read again and found in its stream.
-  defp session_state(%{source: source, session_id: id}, project_id, owned) when is_binary(id) do
-    case HalC2.Shell.row(node(), "import:#{source}:#{id}") do
-      {"thread", %{"projectId" => ^project_id, "latestRunId" => nil}} -> :imported
-      {"thread", %{"projectId" => ^project_id}} -> :continued
-      _ -> if MapSet.member?(owned, "#{source}:#{id}"), do: :owned, else: :new
+  # Where a session stands for this import: `:imported` (its import thread is here,
+  # certified for this very transcript), `:uncertified` (its import thread is here but
+  # not certified for the transcript as it is now: written to since, or never
+  # certified; it is read again to check), `:continued` (that thread has run since, so
+  # it is left alone and counts skipped), `:owned` (another thread runs the session;
+  # neither imported nor failed), or `:new`, which is also one whose import thread's
+  # row trails its write by a moment.
+  defp session_state(%{source: source, session_id: id} = transcript, project_id, owned)
+       when is_binary(id) do
+    thread_id = "import:#{source}:#{id}"
+
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", %{"projectId" => ^project_id, "latestRunId" => nil}} ->
+        if certified?(thread_id, project_id, transcript), do: :imported, else: :uncertified
+
+      {"thread", %{"projectId" => ^project_id}} ->
+        :continued
+
+      _ ->
+        if MapSet.member?(owned, "#{source}:#{id}"), do: :owned, else: :new
     end
   end
 
   defp session_state(_transcript, _project_id, _owned), do: :new
 
-  # The id of this session's import thread when its stream already holds it here.
-  defp imported_here(%{source: source, session_id: id}, project_id) when is_binary(id) do
+  # The id of this session's import thread when its stream holds it here, certified.
+  defp imported_here(%{source: source, session_id: id} = transcript, project_id)
+       when is_binary(id) do
     thread_id = "import:#{source}:#{id}"
-
-    case HalC2.Streams.get(thread_id, "thread", thread_id) do
-      %{"projectId" => ^project_id} -> thread_id
-      _ -> nil
-    end
+    if certified?(thread_id, project_id, transcript), do: thread_id
   end
 
   defp imported_here(_transcript, _project_id), do: nil
+
+  # The import thread is in this project and its provider thread records `transcript`
+  # as it is on disk now: every message it holds was imported, once.
+  defp certified?(thread_id, project_id, %{source: source, identity: identity}) do
+    provider_thread_id = Entities.provider_thread_id(source, thread_id)
+    record = transcript_record(identity)
+
+    HalC2.Streams.read(thread_id, fn state ->
+      match?(%{"projectId" => ^project_id}, StreamState.get(state, "thread")[thread_id]) and
+        match?(
+          %{"importedTranscript" => ^record},
+          StreamState.fetch(state, "provider-thread", provider_thread_id)
+        )
+    end)
+  end
+
+  # A transcript's identity as the import records it; a string, so no client rounds it.
+  defp transcript_record({size, mtime, inode, device}), do: "#{size}:#{mtime}:#{inode}:#{device}"
 
   defp import_row?(%{source: source, session_id: id}, project_id) when is_binary(id),
     do:
@@ -745,7 +782,10 @@ defmodule HalC2.AgentSessions do
         do: session
   end
 
-  # Creates the thread unless it exists; an existing import counts as done.
+  # Creates the thread, certified for the transcript it was read from, unless it
+  # exists. An existing import is certified only when it holds exactly the messages
+  # read, in order (`:changed` otherwise, and it is left as it is), so a retry never
+  # records history the thread lacks.
   defp write_thread(thread_id, project_id, thread) do
     driver = thread.source
     at = iso(thread.updated_ms)
@@ -780,7 +820,8 @@ defmodule HalC2.AgentSessions do
         "status" => "idle",
         "firstRunOrdinal" => nil,
         "lastRunOrdinal" => nil,
-        "updatedAt" => at
+        "updatedAt" => at,
+        "importedTranscript" => transcript_record(thread.identity)
       })
 
     # Each change carries the session's own time, so the thread's row sorts by when
@@ -790,7 +831,8 @@ defmodule HalC2.AgentSessions do
         (thread.messages
          |> Enum.with_index()
          |> Enum.flat_map(fn {message, index} ->
-           for {kind, id, patch} <- message_changes(thread_id, index, message),
+           for {kind, id, patch} <-
+                 message_changes(thread_id, message_id(thread_id, index), index + 1, message),
                do: {kind, id, patch, ms(message.created_at)}
          end)) ++
         [
@@ -801,39 +843,124 @@ defmodule HalC2.AgentSessions do
     # A session imported into another project stays there.
     HalC2.Streams.transact(thread_id, :thread, fn state ->
       case StreamState.get(state, "thread")[thread_id] do
-        nil -> {changes, :ok}
-        %{"projectId" => ^project_id} -> {[], :ok}
-        _other_project -> {[], :conflict}
+        nil ->
+          {changes, :ok}
+
+        %{"projectId" => ^project_id} = existing ->
+          certify(state, existing, thread, provider_thread)
+
+        _other_project ->
+          {[], :conflict}
       end
     end)
   catch
     _, _ -> :error
   end
 
-  @doc """
-  Whether `message`, of the thread stream `state`, was imported from an agent's
-  history: it carries the import's id, and its timeline item is the import's.
-  """
-  def imported?(state, %{"id" => id, "threadId" => thread_id})
-      when is_binary(id) and is_binary(thread_id) do
-    case String.split(id, thread_id <> ":", parts: 2) do
-      ["", suffix] ->
-        StreamState.get(state, "turn-item")[import_item_id(thread_id, suffix)] != nil
+  defp certify(_state, %{"latestRunId" => run}, _thread, _provider_thread) when run != nil,
+    do: {[], :continued}
 
-      _ ->
-        false
+  defp certify(state, _existing, thread, %{"id" => id} = provider_thread) do
+    held =
+      state
+      |> StreamState.list("message")
+      |> Enum.filter(&imported?(state, &1))
+      |> Enum.sort_by(& &1["id"])
+      |> Enum.map(&{&1["role"], &1["text"]})
+
+    if held == Enum.map(thread.messages, &{&1.role, &1.text}) do
+      current = StreamState.fetch(state, "provider-thread", id)
+
+      next =
+        Map.put(
+          current || provider_thread,
+          "importedTranscript",
+          provider_thread["importedTranscript"]
+        )
+
+      {[{"provider-thread", id, Patch.diff(current, next)}], :ok}
+    else
+      {[], :changed}
     end
   end
 
+  @doc """
+  Whether `message`, of the thread stream `state`, was imported from an agent's
+  history: its timeline item is the import's, which only an import writes.
+  """
+  def imported?(state, %{"id" => id}) when is_binary(id),
+    do: StreamState.get(state, "turn-item")[import_item_id(id)] != nil
+
   def imported?(_state, _message), do: false
 
-  defp import_item_id(thread_id, suffix),
-    do: "agent-session-import:turn-item:#{thread_id}:#{suffix}"
+  defp import_item_id(message_id), do: "agent-session-import:turn-item:#{message_id}"
 
-  defp message_changes(thread_id, index, message) do
-    suffix = index |> Integer.to_string() |> String.pad_leading(6, "0")
-    message_id = "#{thread_id}:#{suffix}"
-    item_id = import_item_id(thread_id, suffix)
+  defp message_id(thread_id, index),
+    do: "#{thread_id}:#{index |> Integer.to_string() |> String.pad_leading(6, "0")}"
+
+  @doc """
+  The changes of `thread.history.import`: `messages` (`messageId`, `role`, `text`,
+  `createdAt`) become the history of `thread_id`, which must be active and empty, and
+  the thread settles as of the newest. `{:ok, changes}` or `{:error, message}`.
+  """
+  def history_changes(state, thread_id, messages) do
+    thread = StreamState.get(state, "thread")[thread_id]
+    parsed = if is_list(messages), do: Enum.map(messages, &history_message/1), else: [nil]
+
+    cond do
+      not empty_thread?(state, thread) ->
+        {:error, "Thread '#{thread_id}' must be active and empty before history can be imported."}
+
+      parsed == [] ->
+        {:error, "Thread history imports require at least one message."}
+
+      nil in parsed or length(Enum.uniq_by(parsed, & &1.id)) != length(parsed) ->
+        {:error,
+         "Thread history imports need a distinct id, a role, text and a time for each message."}
+
+      true ->
+        at = parsed |> Enum.map(& &1.created_at) |> Enum.max_by(&ms/1)
+
+        fields = %{
+          "historyOrigin" => "v1_import",
+          "settledOverride" => "settled",
+          "settledAt" => at,
+          "updatedAt" => at
+        }
+
+        changes =
+          [{"thread", thread_id, Patch.diff(thread, Map.merge(thread, fields))}] ++
+            (parsed
+             |> Enum.with_index(1)
+             |> Enum.flat_map(fn {message, ordinal} ->
+               message_changes(thread_id, message.id, ordinal, message)
+             end))
+
+        {:ok, changes}
+    end
+  end
+
+  # Active, with no history and nothing under way: no message, run, provider session
+  # or pending request.
+  defp empty_thread?(state, thread) do
+    thread != nil and thread["deletedAt"] == nil and thread["archivedAt"] == nil and
+      thread["latestRunId"] == nil and StreamState.list(state, "run") == [] and
+      StreamState.list(state, "message") == [] and
+      StreamState.list(state, "provider-session") == [] and
+      not Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+  end
+
+  defp history_message(%{"messageId" => id, "role" => role, "text" => text, "createdAt" => at})
+       when is_binary(id) and id != "" and role in ["user", "assistant"] and is_binary(text) and
+              is_binary(at) do
+    if match?({:ok, _, _}, DateTime.from_iso8601(at)),
+      do: %{id: id, role: role, text: text, created_at: at}
+  end
+
+  defp history_message(_message), do: nil
+
+  defp message_changes(thread_id, message_id, ordinal, message) do
+    item_id = import_item_id(message_id)
     at = message.created_at
 
     entity = %{
@@ -860,7 +987,7 @@ defmodule HalC2.AgentSessions do
       "providerTurnId" => nil,
       "nativeItemRef" => nil,
       "parentItemId" => nil,
-      "ordinal" => index + 1,
+      "ordinal" => ordinal,
       "status" => "completed",
       "title" => nil,
       "startedAt" => at,
@@ -997,6 +1124,7 @@ defmodule HalC2.AgentSessions do
               if(derived == "", do: "Imported thread", else: derived),
           model: acc.model,
           updated_ms: mtime,
+          identity: transcript[:identity],
           messages: kept
         }
     end

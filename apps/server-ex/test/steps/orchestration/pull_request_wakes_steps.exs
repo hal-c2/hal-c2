@@ -683,6 +683,183 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- what a wake quotes, and what it is woken for --------------------------------------
+
+  # CodeRabbit's comments open with a badge longer than the quote: a link around a
+  # picture with its dark and light sources (upstream #37032).
+  @badge ~s(<a href="https://app.coderabbit.ai/change-stack/acme/app/pull/12?utm_source=review_comment"><picture><source media="\(prefers-color-scheme: dark\)" srcset="https://storage.googleapis.com/coderabbit-public/badges/potential-issue-dark.svg"><img alt="Potential issue" src="https://storage.googleapis.com/coderabbit-public/badges/potential-issue.svg"></picture></a>)
+  @warning "_⚠️ Potential issue_ | _🟠 Major_\n\n**`run` must return `Promise<void>`.** " <>
+             "The handler awaits it, so a callback that returns nothing leaves the queue " <>
+             "waiting on a promise that never settles; return the promise from every " <>
+             "branch so the caller can await it and its errors reach the catch."
+
+  step "a review bot starts a comment with a long HTML badge followed by a warning about `Promise<void>`",
+       context do
+    assert String.length(@badge) > 200
+    context = change(context, "acme/app#12", "CodeRabbit comments")
+
+    context
+    |> update_in([:prs, "acme/app#12", "comments", "nodes"], fn nodes ->
+      List.update_at(nodes, -1, &Map.put(&1, "body", "#{@badge}\r\n\r\n#{@warning}"))
+    end)
+    |> serve()
+  end
+
+  step "the comment wakes the thread", context do
+    read(context)
+  end
+
+  step "the quote omits the badge before shortening the text and keeps `Promise<void>` intact",
+       context do
+    context = woken_once(context, "t1", "acme/app#12")
+    text = context.wake["text"]
+    quote = String.replace(@warning, ~r/\s+/u, " ")
+
+    assert text =~ ~s(New comment from coderabbitai. "#{String.slice(quote, 0, 197)}..."),
+           "the message was:\n#{text}"
+
+    assert text =~ "`Promise<void>`"
+    refute text =~ ~r/<(a|picture|source|img)\b|badges\//
+    context
+  end
+
+  # Every link watches checks unless subscribed otherwise.
+  step "the agent watches a pull request for check changes", context do
+    assert [link] = links(context, "t1")
+    assert "checks" in HalC2.PullRequests.Wakes.subscribed(link)
+    context
+  end
+
+  # GitHub answers the summary with the comments field failed (upstream #33452).
+  step "a check finishes and the MC can read the checks but cannot read comments", context do
+    context
+    |> change("acme/app#12", "its checks start failing")
+    |> put_in([:prs, "acme/app#12", "commentsUnreadable"], true)
+    |> serve()
+    |> read()
+  end
+
+  step "the agent wakes with the new check result", context do
+    context = woken_once(context, "t1", "acme/app#12")
+    assert context.wake["text"] =~ "Checks are failing. Failing checks: ci/test"
+    assert [%{"snapshot" => %{"checksState" => "failing"}}] = links(context, "t1")
+    context
+  end
+
+  step "a pull request already has completed check results or merge conflicts on its current head commit",
+       context do
+    context
+    |> open("acme/app#13")
+    |> change("acme/app#13", "its checks start failing")
+    |> change("acme/app#13", "it comes to conflict with its base branch")
+  end
+
+  step "a thread starts watching that pull request", context do
+    assert {:ok, %{"events" => [_ | _]}} =
+             World.mcp_tool(context, "t1", "subscribe_pull_request", %{
+               "url" => "https://github.com/acme/app/pull/13"
+             })
+
+    read(context)
+  end
+
+  step "the first read establishes a baseline without waking the thread for results that already existed",
+       context do
+    assert [link] = Enum.filter(links(context, "t1"), &(name(&1) == "acme/app#13"))
+    assert %{"checksState" => "failing", "mergeability" => "conflicting"} = link["snapshot"]
+    assert %{"checksState" => "failing", "mergeability" => "conflicting"} = link["heard"]
+    assert wakes(context, "t1") == []
+    context = read(context)
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  step "a thread is watching a pull request queued in GitHub's merge queue whose head checks remain green",
+       context do
+    context
+    |> change("acme/app#12", "its checks pass without having failed")
+    |> change("acme/app#12", "it enters the merge queue")
+    |> read()
+    |> tap(&assert(wakes(&1, "t1") == []))
+  end
+
+  step "GitHub removes the pull request from the merge queue", context do
+    context
+    |> change("acme/app#12", "it leaves the merge queue because its checks failed there")
+    |> read()
+  end
+
+  step "the watch wakes the thread once with the merge queue removal reason", context do
+    context = woken_once(context, "t1", "acme/app#12")
+    assert context.wake["text"] =~ "It left the merge queue: its checks failed there."
+    assert [%{"snapshot" => %{"checksState" => "passing"}}] = links(context, "t1")
+    context = read(context)
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  step "a thread watches the checks of a GitHub pull request", context do
+    assert [%{"snapshot" => snapshot} = link] = links(context, "t1")
+    assert "checks" in HalC2.PullRequests.Wakes.subscribed(link)
+    assert snapshot["checksState"] == nil and snapshot["headSha"] == "head-0"
+    assert is_binary(snapshot["checksMissingSince"]) and snapshot["noChecks"] == nil
+    context
+  end
+
+  # The sync times the wait from when it first read the head without checks; that
+  # time is put 16 minutes back, as the link's own sync would write it.
+  step "no check appears on its latest commit for more than 15 minutes", context do
+    [link] = links(context, "t1")
+
+    context =
+      World.command(context, %{
+        "type" => "thread.pull-request-link.sync",
+        "threadId" => World.thread_id(context, "t1"),
+        "host" => "github.com",
+        "repository" => link["repository"],
+        "number" => link["number"],
+        "snapshot" =>
+          Map.put(link["snapshot"], "checksMissingSince", World.iso_from_now(-16 * 60_000)),
+        "stack" => link["stack"]
+      })
+
+    assert {:ok, _} = context.reply
+    read(context)
+  end
+
+  step "the thread is woken once, told no checks have reported", context do
+    context = woken_once(context, "t1", "acme/app#12")
+    assert context.wake["text"] =~ "No checks have reported on its latest commit (head-0)"
+    assert context.wake["notification"]["summary"] == "acme/app#12: no checks reported"
+    context
+  end
+
+  step "the message does not say the checks passed", context do
+    refute context.wake["text"] =~ ~r/checks pass|checks passed/i,
+           "the message was:\n#{context.wake["text"]}"
+
+    assert context.wake["notification"]["outcome"] == "updated"
+    context
+  end
+
+  step "neither a restart nor watching it again wakes the thread for that commit again",
+       context do
+    context = read(context)
+    assert wakes(context, "t1") == []
+    context = read(%{context | mc: Mc.restart(context.mc), clients: %{}})
+    assert wakes(context, "t1") == []
+
+    assert {:ok, %{"alreadyLinked" => true}} =
+             World.mcp_tool(context, "t1", "subscribe_pull_request", %{
+               "url" => "https://github.com/acme/app/pull/12"
+             })
+
+    context = read(context)
+    assert wakes(context, "t1") == []
+    assert [%{"heard" => %{"noChecksHead" => "head-0"}}] = links(context, "t1")
+    context
+  end
+
   # --- a Forgejo pull request ---------------------------------------------------------
 
   # A second project, "forge" on codeberg.org, whose pull request "acme/forge#7"
@@ -903,7 +1080,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         "a collaborator comments at length with an emoji where the wake shortens it" ->
           comment(pr_state, at, "collaborator-1", "User", "COLLABORATOR")
           |> update_in(["comments", "nodes"], fn nodes ->
-            List.update_at(nodes, -1, &Map.put(&1, "bodyText", @long_comment))
+            List.update_at(nodes, -1, &Map.put(&1, "body", @long_comment))
           end)
 
         "the account the MC is signed in as comments" ->

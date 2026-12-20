@@ -376,7 +376,7 @@ Feature: Importing history from agents already used on this machine
     Then the command fails with "Message id 'import:session-1:0' uses the reserved imported-session namespace."
 
   # Legacy: apps/server/src/orchestration/projector.ts (retainThreadMessagesAfterRevert)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: Rewinding a thread keeps the history imported before its first turn
     Given an imported thread "t1" that the user continued for two turns
     When a client rewinds "t1" to before its first new turn
@@ -384,7 +384,7 @@ Feature: Importing history from agents already used on this machine
     And the messages of the two new turns are gone
 
   # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: History is imported only into a thread that is active and empty
     Given thread "t1" <state>
     When a client imports history into "t1"
@@ -398,11 +398,34 @@ Feature: Importing history from agents already used on this machine
       | has a pending request         |
 
   # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
-  @mc @backlog
+  @mc
   Scenario: A history import with no messages is refused
     Given thread "t1" is active and empty
     When a client imports history into "t1" with no messages
     Then the command fails with "Thread history imports require at least one message."
+
+  # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
+  @mc @priority-high
+  Scenario: History imported into an active, empty thread becomes its settled history
+    Given thread "t1" is active and empty
+    When a client imports history into "t1"
+    Then "t1" holds the imported messages in order, each with its timeline item
+    And "t1" is marked as imported history, settled as of its newest message
+    And a client reading "t1" sees exactly the imported messages
+
+  # Legacy: apps/server/src/orchestration/decider.ts (thread.history.import)
+  @mc
+  Scenario Outline: A history import with a malformed or repeated message is refused
+    Given thread "t1" is active and empty
+    When a client imports history into "t1" in which <problem>
+    Then the command fails with "Thread history imports need a distinct id, a role, text and a time for each message."
+    And "t1" still holds no messages
+
+    Examples:
+      | problem                        |
+      | two messages share an id       |
+      | a message has no role          |
+      | a message's time is not a date |
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (excludedProjectAncestors, extractCwd, isHalC2ManagedWorktree)
   @mc @priority-low
@@ -632,7 +655,7 @@ Feature: Importing history from agents already used on this machine
     And the older transcript is offered
   # Upstream #34809: re-importing a continued native transcript marked the new revision as imported
   # without appending its new messages to the thread.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Re-import does not mark a continued transcript as imported without bringing in its new messages
     Given a native session was previously imported into a HAL-C2 thread
     And the user later added more turns to that native transcript outside HAL-C2
@@ -640,14 +663,14 @@ Feature: Importing history from agents already used on this machine
     Then it skips marking the continued transcript as imported rather than recording the new revision without its messages
 
   # Upstream #36604: partial import retries no longer certify missing messages.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An import retry cannot certify incomplete history
     Given a native session import saved its messages but failed before recording completion
     When the session gains messages and the user retries the import
     Then the changed session is skipped and remains unconfirmed
 
   # Upstream #36604: partial import retries no longer certify missing messages.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An unchanged partial import can finish without duplicate history
     Given an import saved its messages but failed before recording completion
     When the user retries with identical message counts, roles and text

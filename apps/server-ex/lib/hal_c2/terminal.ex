@@ -29,6 +29,7 @@ defmodule HalC2.Terminal do
 
   require Logger
 
+  alias HalC2.Subprocess.Scopes
   alias HalC2.Terminal.{History, Hub}
 
   @registry HalC2.Terminal.Registry
@@ -774,7 +775,7 @@ defmodule HalC2.Terminal do
         failed(state, "No shell found (tried #{Enum.map_join(shells(), ", ", &hd/1)})")
 
       shell ->
-        argv = command_argv(shell, command)
+        argv = scoped(command_argv(shell, command))
 
         case :exec.run(argv, options) do
           {:ok, exec_pid, os_pid} ->
@@ -819,6 +820,15 @@ defmodule HalC2.Terminal do
           "sequence" => state.seq
         }
     }
+  end
+
+  # The shell in a scope of the agents' slice where there is a user manager
+  # (`HalC2.Subprocess.Scopes`), held to the same limits as agents. Through the same pid:
+  # `systemd-run --scope` execs it. Its scope ends with what runs in it, as before.
+  defp scoped(argv) do
+    if Scopes.available?(),
+      do: Scopes.wrap_argv(argv, Scopes.terminal_unit()),
+      else: argv
   end
 
   defp stop_shell(%{os_pid: nil} = state), do: state
