@@ -168,7 +168,14 @@ defmodule HalC2.Steps.Files.RemovingAndListingProjects do
   # The line as the operator types it, in `~` (`/home/sam`) unless they moved: the
   # scenario's absolute paths are where that machine's are, and "its project id" is
   # the project's id. An added folder exists, as the operator's would.
+  # `hal-c2 triage` lines are the triage scenarios' (diagnostics_steps.exs).
   step "the operator runs {string}", %{args: [line]} = context do
+    if String.starts_with?(line, "hal-c2 triage"),
+      do: HalC2.Steps.Platform.Diagnostics.run_triage(context, line),
+      else: project_command(context, line)
+  end
+
+  defp project_command(context, line) do
     home = Host.path(context, "/home/sam")
 
     ["hal-c2", "project" | argv] =
