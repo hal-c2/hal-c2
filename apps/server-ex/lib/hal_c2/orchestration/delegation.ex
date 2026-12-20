@@ -622,7 +622,8 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   # Settles `task` if its child is quiet (`quiet?/2` by `mode`: `:quiet`, or `:stop`
-  # for the user's Stop, `stop_settled/4`); true once the task has ended.
+  # for the user's Stop from `child_stopped/2`, settled by `settled_result/7`); true
+  # once the task has ended.
   defp settle_quiet(child, child_id, parent_id, task, mode \\ :quiet) do
     # A child that has not started its first run yet has not begun the task. Quiet in
     # the earlier snapshot, then decided from a newer one read after its continuations.
