@@ -1838,6 +1838,16 @@ Feature: Codex
     When nothing more comes from Codex for ten minutes
     Then the turn fails as out of usage
     And a task waiting on the thread is told it failed
+
+  # Upstream #32188: a proxied limit's reset reaches the thread when Codex retries until its
+  # deadline, too, with only the failure's words to say when.
+  @priority-high
+  Scenario: A Codex turn that goes silent after a proxied 429 keeps the reset in its message
+    Given the proxy omits the reset from its limits but Codex reports a local retry time
+    And Codex said it is reconnecting after a 429 that told it when to try again
+    When nothing more comes from Codex for ten minutes
+    Then the turn's usage limit resets at the reported time in Codex's time zone
+
   # Upstream #25911: after Codex compacted a turn on its own, the thread's context was injected
   # again into the running turn, which compacted again and kept looping.
   @backlog @mc @plugin-codex @priority-high
