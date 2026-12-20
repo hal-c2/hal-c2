@@ -3,10 +3,12 @@ defmodule HalC2.Test.TraceFormatter do
   An ExUnit formatter that notes each test as it starts and ends in the file
   `HAL_C2_TEST_TRACE` names, one tab-separated line each:
 
+      seed <seed>
       start <unix seconds> <file>:<line> <module> <test>
       done <unix seconds> <ms> <passed|failed|invalid> <file>:<line> <module> <test>
 
-  Excluded and skipped tests, which never run, are left out.
+  The seed comes first, so a lost run's order can be replayed with `--seed`. Excluded
+  and skipped tests, which never run, are left out.
 
   `test_helper.exs` adds it when the variable is set, as CI's scenario shards do. A run
   that never ends prints nothing of its own, so `.github/scripts/mc-capped.sh` reads the
@@ -24,9 +26,11 @@ defmodule HalC2.Test.TraceFormatter do
     end
   end
 
-  def init(_config) do
+  def init(config) do
     File.mkdir_p!(Path.dirname(path()))
-    {:ok, File.open!(path(), [:append, :utf8])}
+    file = File.open!(path(), [:append, :utf8])
+    note(file, ["seed", Integer.to_string(config[:seed])])
+    {:ok, file}
   end
 
   def handle_cast({:test_started, %ExUnit.Test{state: nil} = test}, file) do
