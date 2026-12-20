@@ -31,6 +31,11 @@ defmodule HalC2.Test.Mc do
     Application.put_env(:hal_c2, :home, spec)
     Application.put_env(:hal_c2, :port, port)
     :persistent_term.erase({HalC2.Web, :token})
+    # `HalC2.Wsl` keeps the Windows host it read, and the time of a failed read, for the
+    # VM's life, as one machine's never change. Each scenario's MC is another machine
+    # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
+    :persistent_term.erase({HalC2.Wsl, :host})
+    :persistent_term.erase({HalC2.Wsl, :failed_at})
 
     unless is_binary(spec) do
       :persistent_term.erase({HalC2.Environment, :id})
