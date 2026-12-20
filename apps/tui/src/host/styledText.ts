@@ -76,6 +76,9 @@ const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
  * would reach that host, which may answer with the user's credentials.
  */
 export function isSafeLink(url: string): boolean {
+  // A control character (as a decoded `&#27;` gives) could end the terminal's
+  // hyperlink escape and start one of its own.
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(url.trim())) return false;
   if (/^\s*[\\/][\\/]/.test(url)) return false;
   // A drive path (`C:\work\a.ts`, `C:/work`) is a path; any other one-letter
   // "scheme" (`d:alert(1)`) is not.

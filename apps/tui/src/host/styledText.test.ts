@@ -346,6 +346,9 @@ describe("inlineMarkdown", () => {
       "d:alert(1)",
       String.raw`\/\/host/share`,
       "&#47;/host/share",
+      "foo&#27;bar",
+      "https://a.dev/&#7;x",
+      "src/&#x9b;31m",
     ])
       expect(linked(url)).toBe(false);
   });
