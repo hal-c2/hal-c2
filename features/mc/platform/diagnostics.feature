@@ -187,6 +187,7 @@ Feature: MC diagnostics
       | fails                                         | failure   |
       | is stopped because the client left            | interrupt |
       | is a subscription that ends with an error     | failure   |
+      | is a subscription that ends in success        | success   |
 
   # Legacy: apps/server/src/observability/Attributes.ts (normalizeModelMetricLabel), Metrics.ts
   @mc @priority-low
@@ -260,6 +261,7 @@ Feature: MC diagnostics
       | what the process did before the window started is not attributed to the window               |
       | a reading that straddles the window's start is shared out by the time that falls inside      |
       | a process missing from one sample keeps its earlier reading as its baseline for the next     |
+      | a process that started inside the window counts what it did before its first reading         |
 
   # Legacy: apps/server/src/resourceTelemetry/Model.ts (delta, MAX_DELTA_INTERVAL_MS)
   @mc @priority-high

@@ -478,8 +478,9 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   step ~r/^a process with a reading of (?<earlier>\d+) and then a reading of (?<later>\d+) taken (?<apart>\d+) seconds$/,
        %{args: [earlier, later, apart]} = context do
-    row = provider_row()
+    # Started before the hour asked for: only the interval between its readings is counted.
     now = System.system_time(:millisecond)
+    row = %{provider_row() | started: now - 2 * @hour}
     reading = fn bytes -> [%{row | io: {String.to_integer(bytes), 0}}] end
 
     seed_samples([
@@ -1687,6 +1688,32 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     context |> World.put_client(client) |> Map.put(:request, {:subscription, "config"})
   end
 
+  # A git action that commits a change: its last event ends the subscription.
+  defp request(context, "is a subscription that ends in success") do
+    Mc.ensure(
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
+        id: HalC2.Vcs.Registry
+      )
+    )
+
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    root = World.git_repo(context, "counted")
+    File.write!(Path.join(root, "counted.txt"), "counted\n")
+
+    input = %{
+      "actionId" => "counted-action",
+      "cwd" => root,
+      "action" => "commit",
+      "commitMessage" => "Counted"
+    }
+
+    shape = %{"type" => "gitAction", "mc" => Atom.to_string(node()), "input" => input}
+    client = World.client(context) |> Mc.sub(12, shape)
+    last = &(&1["id"] == 12 and &1["event"]["kind"] in ~w(action_finished action_failed))
+    {%{"event" => %{"kind" => "action_finished"}}, client} = Mc.await(client, last, 10_000)
+    context |> World.put_client(client) |> Map.put(:request, {:subscription, "gitAction"})
+  end
+
   step "the MC counts it with the outcome {string}", %{args: [outcome]} = context do
     {kind, method} = context.request
 
@@ -1767,21 +1794,29 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     context
   end
 
-  # Three processes around the window's start (`from`), each a copy of the provider's row:
-  # "before" did most of its work before the window, "straddling" has a reading on either
-  # side of its start, "absent" is missing from the sample between two of its readings.
+  # Processes around the window's start (`from`), each a copy of the provider's row, all
+  # started before the window but "started": "before" did most of its work before the
+  # window, "straddling" has a reading on either side of its start, "absent" is missing
+  # from the sample between two of its readings, and "started" began in the window and
+  # was first read more than a minute later.
   @window 10 * 60_000
-  @pids %{before: 90_000_001, straddling: 90_000_002, absent: 90_000_003}
+  @pids %{before: 90_000_001, straddling: 90_000_002, absent: 90_000_003, started: 90_000_005}
 
   step "a process whose counters were read before and during the window", context do
-    row = provider_row()
     from = System.system_time(:millisecond) - @window
+    row = %{provider_row() | started: from - @window}
 
     read = fn name, cpu_ms, read_mib ->
       %{row | pid: @pids[name], cpu_time: cpu_ms, io: {read_mib * @mib, 0}}
     end
 
+    fresh = fn cpu_ms, read_mib ->
+      %{read.(:started, cpu_ms, read_mib) | started: from + 5_000}
+    end
+
     seed_samples([
+      {from + 100_000, [fresh.(800, 5)]},
+      {from + 90_000, [fresh.(700, 4)]},
       {from + 40_000, [read.(:before, 5_600, 6), read.(:absent, 1_600, 3)]},
       {from + 20_000, [read.(:straddling, 2_000, 10)]},
       {from + 10_000, [read.(:before, 5_000, 5), read.(:absent, 1_000, 1)]},
@@ -1831,6 +1866,16 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   step "a process missing from one sample keeps its earlier reading as its baseline for the next",
        context do
+    assert windowed(context, :absent) == {600, 2 * @mib}
+    context
+  end
+
+  step "a process that started inside the window counts what it did before its first reading",
+       context do
+    # Its counters started at zero inside the window, so all of them count, though its
+    # first reading came more than a minute after it started.
+    assert windowed(context, :started) == {800, 5 * @mib}
+    # One started before the window is counted only from its first reading in it.
     assert windowed(context, :absent) == {600, 2 * @mib}
     context
   end

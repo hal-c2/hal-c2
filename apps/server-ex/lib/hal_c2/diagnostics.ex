@@ -37,6 +37,7 @@ defmodule HalC2.Diagnostics do
   @max_delta_gap 60_000
   # How long a host reading is shared with the clients asking after it.
   @host_ttl 5_000
+  @host_table HalC2.Diagnostics.Host
   @providers ~w(codex claude opencode grok cursor-agent pi-acp node devin gemini muse)
   @shells ~w(zsh bash fish sh nu)
 
@@ -148,16 +149,43 @@ defmodule HalC2.Diagnostics do
 
   @doc """
   `server.getHostResources`: CPU use comes from two readings of the CPU counters 200ms apart.
-  A reading is shared: clients asking while one is taken, or within five seconds of it
-  (`:host_reading_ttl_ms`), get that one. Nothing reads the host when nobody asks.
+  A reading is shared: clients asking while one is taken, or within five seconds of its
+  end (`:host_reading_ttl_ms`), get that one. Nothing reads the host when nobody asks. A
+  fresh reading is read from a table, without waiting on the sampler.
   """
   def host(_input \\ %{}) do
-    if Process.whereis(__MODULE__),
-      do: {:ok, GenServer.call(__MODULE__, :host, 15_000)},
-      else: {:ok, read_host()}
+    cond do
+      reading = cached_host() ->
+        {:ok, reading}
+
+      Process.whereis(__MODULE__) ->
+        {:ok, GenServer.call(__MODULE__, :host, 15_000) || read_host()}
+
+      true ->
+        {:ok, read_host()}
+    end
   catch
     # The sampler went away mid-call: this client reads for itself.
     :exit, _ -> {:ok, read_host()}
+  end
+
+  @doc """
+  The host's resources for a placement offer (`HalC2.LoadBalancing`), which has a deadline:
+  a fresh shared reading (`host/1`), or one read here, never waiting on the sampler.
+  """
+  def host_reading, do: cached_host() || read_host()
+
+  # The shared reading while it is fresh, by when it was taken; nil otherwise.
+  defp cached_host do
+    fresh = Application.get_env(:hal_c2, :host_reading_ttl_ms, @host_ttl)
+
+    case :ets.lookup(@host_table, :host) do
+      [{:host, at, reading}] -> if System.monotonic_time(:millisecond) - at < fresh, do: reading
+      [] -> nil
+    end
+  rescue
+    # No sampler, so no table.
+    ArgumentError -> nil
   end
 
   defp read_host do
@@ -229,14 +257,21 @@ defmodule HalC2.Diagnostics do
   # --- sampler -----------------------------------------------------------------
 
   # Kept beside the samples: the processes seen to start and exit (`lifecycle/2`), counted as
-  # samples are taken, and the host reading shared with clients (`host/1`), `{at, reading}`,
-  # and the one being taken, `{task_ref, waiting_callers}`.
-  @added %{lifecycle: {0, 0}, host: nil, host_read: nil}
+  # samples are taken, and the host reading being taken for clients (`host/1`),
+  # `{monitor_ref, waiting_callers}`. The reading shared with them is `{:host, at, reading}`
+  # in `@host_table`, `at` the monotonic time it was taken.
+  @added %{lifecycle: {0, 0}, host_read: nil}
 
   @impl true
   def init(nil) do
     HalC2.Diagnostics.Attribution.create()
+    host_table()
     {:ok, Map.merge(%{samples: [], watchers: %{}, timer: nil, interval: 0}, @added)}
+  end
+
+  defp host_table do
+    if :ets.whereis(@host_table) == :undefined,
+      do: :ets.new(@host_table, [:named_table, :protected, :set, read_concurrency: true])
   end
 
   @impl true
@@ -267,17 +302,11 @@ defmodule HalC2.Diagnostics do
      state}
   end
 
+  # Replies nil when the reading failed: the caller reads for itself.
   def handle_call(:host, from, state) do
-    fresh = Application.get_env(:hal_c2, :host_reading_ttl_ms, @host_ttl)
-
-    case state do
-      %{host: {at, reading}} when is_integer(at) ->
-        if System.monotonic_time(:millisecond) - at < fresh,
-          do: {:reply, reading, state},
-          else: read_host(%{state | host: nil}, from)
-
-      _ ->
-        read_host(state, from)
+    case cached_host() do
+      nil -> read_host(state, from)
+      reading -> {:reply, reading, state}
     end
   end
 
@@ -304,14 +333,27 @@ defmodule HalC2.Diagnostics do
     {:noreply, state}
   end
 
-  def handle_info({ref, reading}, %{host_read: {ref, waiting}} = state) do
-    Process.demonitor(ref, [:flush])
+  # The host reading ended (`read_host/2`): shared from when it was taken, not from now.
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{host_read: {ref, waiting}} = state) do
+    reading =
+      case reason do
+        {:shutdown, {:host_reading, at, reading}} ->
+          :ets.insert(@host_table, {:host, at, reading})
+          reading
+
+        _failed ->
+          nil
+      end
+
     for from <- waiting, do: GenServer.reply(from, reading)
-    {:noreply, %{state | host: {System.monotonic_time(:millisecond), reading}, host_read: nil}}
+    {:noreply, %{state | host_read: nil}}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, _}, state),
     do: {:noreply, unwatched(%{state | watchers: Map.delete(state.watchers, pid)})}
+
+  # Anything else, such as what a process of another version of this sampler sent, is dropped.
+  def handle_info(_message, state), do: {:noreply, state}
 
   # A sampler from before it kept its armed interval: a running timer is armed again at the
   # watched cadence, which the next sample corrects for the host power. It asks nothing of
@@ -319,7 +361,10 @@ defmodule HalC2.Diagnostics do
   # One from before it counted starts and exits or shared host readings counts from its
   # next sample and reads the host on the next ask.
   @impl true
-  def code_change(_old, state, _extra), do: {:ok, Map.merge(@added, armed(state))}
+  def code_change(_old, state, _extra) do
+    host_table()
+    {:ok, Map.merge(@added, Map.delete(armed(state), :host))}
+  end
 
   defp armed(%{interval: _} = state), do: state
   defp armed(%{timer: nil} = state), do: Map.put(state, :interval, 0)
@@ -331,12 +376,20 @@ defmodule HalC2.Diagnostics do
   end
 
   # A client asking while the host is being read waits for that reading; otherwise one is
-  # taken, off this process (it takes 200ms), and shared with whoever asks meanwhile.
+  # taken, off this process (it takes 200ms), and shared with whoever asks meanwhile. The
+  # reading comes back as its process's exit, with the monotonic time it was taken: a
+  # monitor's `:DOWN` is a message every version of this sampler handles, so one left
+  # over a release downgrade is dropped rather than crashing the older sampler.
   defp read_host(%{host_read: {ref, waiting}} = state, from),
     do: {:noreply, %{state | host_read: {ref, [from | waiting]}}}
 
   defp read_host(state, from) do
-    %Task{ref: ref} = Task.async(&read_host/0)
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        reading = read_host()
+        exit({:shutdown, {:host_reading, System.monotonic_time(:millisecond), reading}})
+      end)
+
     {:noreply, %{state | host_read: {ref, [from]}}}
   end
 
@@ -581,8 +634,10 @@ defmodule HalC2.Diagnostics do
   # --- history -----------------------------------------------------------------
 
   # `samples` are every sample kept, oldest first; the window is those taken from `from` on.
+  # Chosen as `window_added/2` chooses them, which they are paired with: after the clock
+  # stepped back, a sample older than `from` can follow one inside the window.
   defp history(kind, samples, from, window, bucket, state) do
-    in_window = Enum.drop_while(samples, fn {t, _} -> t < from end)
+    in_window = Enum.filter(samples, fn {t, _} -> t >= from end)
     # Each sample in the window beside what its processes added.
     added = Enum.zip(in_window, window_added(samples, from))
 
@@ -682,14 +737,19 @@ defmodule HalC2.Diagnostics do
   (`counter_delta/3`). A process missing from a sample keeps its last reading as the baseline.
   A reading that straddles `from` counts only the share of its interval that falls inside, so
   the windows on either side of any instant add up to the whole; a process is the same only
-  by pid and start time.
+  by pid and start time. A process first seen in the window that started in it counts all its
+  counters hold, however long before its first reading it started; one that started before
+  the window is counted from its first reading on.
   """
   def window_added(samples, from) do
     {_baselines, added} =
       Enum.reduce(samples, {%{}, []}, fn {at, rows}, {baselines, added} ->
         moved =
-          for row <- rows, {before, earlier} <- [baselines[key(row)]], at >= from, into: %{} do
-            {key(row), moved(earlier, row, before, at, from)}
+          for row <- rows,
+              at >= from,
+              since when since != nil <- [since(baselines, row, from)],
+              into: %{} do
+            {key(row), moved(since, row, at, from)}
           end
 
         baselines = Enum.reduce(rows, baselines, &Map.put(&2, key(&1), {at, &1}))
@@ -698,6 +758,29 @@ defmodule HalC2.Diagnostics do
 
     Enum.reverse(added)
   end
+
+  # What a process's counters are counted from: its last reading, `{at, row}`, or its start in
+  # the window, `{:started, at}`; nil for a process first seen in the window that started before.
+  defp since(baselines, row, from) do
+    cond do
+      since = baselines[key(row)] -> since
+      row.started >= from -> {:started, row.started}
+      true -> nil
+    end
+  end
+
+  # Counters count up from zero at a process's start: all of them were added in the window.
+  defp moved({:started, _at}, later, _at_now, _from) do
+    {read, write} =
+      case Map.get(later, :io) do
+        {read, write} -> {max(read, 0), max(write, 0)}
+        nil -> {0, 0}
+      end
+
+    {max(later.cpu_time, 0), read, write}
+  end
+
+  defp moved({before, earlier}, later, at, from), do: moved(earlier, later, before, at, from)
 
   # A process's I/O counts only where both readings have it.
   defp moved(earlier, later, before, at, from) do

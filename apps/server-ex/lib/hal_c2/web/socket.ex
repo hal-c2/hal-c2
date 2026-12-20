@@ -524,13 +524,15 @@ defmodule HalC2.Web.Socket do
     {id, _server} = monitors[ref]
     {frames, state} = flush(state)
     shape = state.subs[id]
-    state = forget_stream(%{state | monitors: Map.delete(monitors, ref)}, id)
-    state = if reason == :noconnection, do: unreached(state, id, shape), else: state
 
+    # Before the subscription is forgotten: an unreached MC ends it as a failure.
     frame =
       if reason == :noconnection,
         do: error_frame(id, "MC unavailable: noconnection"),
         else: %{"t" => "resync", "id" => id}
+
+    state = forget_stream(%{state | monitors: Map.delete(monitors, ref)}, id)
+    state = if reason == :noconnection, do: unreached(state, id, shape), else: state
 
     {:push, frames ++ [Protocol.encode(frame)], state}
   end
@@ -2050,9 +2052,11 @@ defmodule HalC2.Web.Socket do
       else: {:push, frames, %{state | lost: lost}}
   end
 
-  # Forgets the terminal's subscriptions here and tells each to `resync`.
+  # Forgets the terminal's subscriptions here and tells each to `resync`, which is not
+  # counted as their end: the client subscribes again.
   defp resync_terminal(state, key) do
     ids = Map.keys(Map.get(state.by_terminal, key, %{}))
+    Enum.each(ids, &HalC2.Metrics.subscription_dropped/1)
 
     state =
       unwatch_terminal(
@@ -2569,7 +2573,10 @@ defmodule HalC2.Web.Socket do
   defp pending_follow(state, id),
     do: Enum.find(state.following, fn {_tag, follow} -> follow.id == id end)
 
+  # Not counted as the subscription's end: a resync is followed again by the client.
   defp forget_stream(state, id) do
+    HalC2.Metrics.subscription_dropped(id)
+
     case Map.pop(state.subs, id) do
       {{:space_presence, _mc, _space, _page, _device} = shape, subs} ->
         unwatch(%{state | subs: subs}, id, shape)

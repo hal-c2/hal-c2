@@ -23,6 +23,10 @@ defmodule HalC2.WebSocketTerminalPropTest do
   `OutputWindow.limit/0` bytes wait, and nothing after that until it has acknowledged
   all of it (`ack/1`), when it is sent one new snapshot holding what it missed. A
   snapshot's own history does not count, however large.
+
+  Each subscription's end is counted once in the request metrics, as an `interrupt`: at its
+  own unsub, or when the socket closes with it open. One told to `resync` is not counted
+  (the client subscribes again), nor counted again when the socket closes.
   """
 
   use ExUnit.Case, async: false
@@ -57,7 +61,7 @@ defmodule HalC2.WebSocketTerminalPropTest do
   property "each terminal subscription on a socket follows the terminal until its own unsub",
     numtests: HalC2.Prop.numtests(40),
     max_size: 25 do
-    :persistent_term.put({__MODULE__, :away}, away_mc())
+    HalC2.PersistentTerm.put({__MODULE__, :away}, away_mc())
 
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -65,9 +69,13 @@ defmodule HalC2.WebSocketTerminalPropTest do
           fn ->
             start()
             {history, state, result} = run_commands(__MODULE__, cmds)
+            counted = if result == :ok, do: close(), else: :not_closed
             stop()
 
-            (result == :ok)
+            expected = List.duplicate({"terminal", "interrupt"}, state.ended + length(state.subs))
+
+            (result == :ok and counted == expected)
+            |> when_fail(IO.puts("counted #{inspect(counted)}, expected #{inspect(expected)}"))
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
             |> aggregate(command_names(cmds))
           end,
@@ -103,9 +111,48 @@ defmodule HalC2.WebSocketTerminalPropTest do
     {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
     {%{"t" => "hello"}, client} = WsClient.recv(client, 5_000)
     Process.put({__MODULE__, :client}, client)
+
+    # The subscription ends the socket counts, as `{shape, outcome}`.
+    {:ok, _} = Application.ensure_all_started(:telemetry)
+    case_pid = self()
+
+    :ok =
+      :telemetry.attach(
+        {__MODULE__, case_pid},
+        [:hal_c2, :request, :stop],
+        fn _event, _measurements, meta, _config ->
+          if meta.kind == :subscription,
+            do: send(case_pid, {__MODULE__, :ended, {meta.method, meta.outcome}})
+        end,
+        nil
+      )
+  end
+
+  # Closes the client and waits for its socket to end: every subscription end counted.
+  defp close do
+    socket = socket()
+    monitor = Process.monitor(socket)
+    Mint.HTTP.close(Process.get({__MODULE__, :client}).conn)
+
+    receive do
+      {:DOWN, ^monitor, :process, _, _} -> :ok
+    after
+      10_000 -> :socket_alive
+    end
+
+    ended()
+  end
+
+  defp ended do
+    receive do
+      {__MODULE__, :ended, ended} -> [ended | ended()]
+    after
+      0 -> []
+    end
   end
 
   defp stop do
+    :telemetry.detach({__MODULE__, self()})
     Process.delete({__MODULE__, :client})
     Process.delete({__MODULE__, :web})
     HalC2.Prop.stop_services()
@@ -120,8 +167,10 @@ defmodule HalC2.WebSocketTerminalPropTest do
 
   # subs: the ids subscribed to the terminal. text: everything it has printed.
   # lost: the socket holds it lost with its MC. windows: for a subscription that
-  # acknowledges, the bytes it has not and whether it fell behind.
-  def initial_state, do: %{subs: [], text: "", n: 0, started: false, lost: false, windows: %{}}
+  # acknowledges, the bytes it has not and whether it fell behind. ended: how many
+  # subscriptions ended at their own unsub.
+  def initial_state,
+    do: %{subs: [], text: "", n: 0, started: false, lost: false, windows: %{}, ended: 0}
 
   def command(state) do
     free = @ids -- state.subs
@@ -188,7 +237,14 @@ defmodule HalC2.WebSocketTerminalPropTest do
   # With its last subscription the terminal is no longer awaited.
   def next_state(state, _result, {:call, _, :unsub, [id]}) do
     subs = List.delete(state.subs, id)
-    %{state | subs: subs, lost: state.lost and subs != [], windows: Map.delete(state.windows, id)}
+
+    %{
+      state
+      | subs: subs,
+        lost: state.lost and subs != [],
+        windows: Map.delete(state.windows, id),
+        ended: state.ended + 1
+    }
   end
 
   def next_state(state, _result, {:call, _, :sub_acking, [id]}) do

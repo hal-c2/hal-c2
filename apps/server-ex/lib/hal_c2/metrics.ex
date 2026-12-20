@@ -65,8 +65,11 @@ defmodule HalC2.Metrics do
   end
 
   # The shape's type as the wire names it: `{:resource_telemetry, mc}` is "resourceTelemetry".
+  # Two shapes' wire names are not their camelized atoms (see `HalC2.Web.Protocol`).
   defp shape_name({:environment, _environment, %{"type" => type}}), do: type
   defp shape_name(shape) when is_tuple(shape), do: shape |> elem(0) |> shape_name()
+  defp shape_name(:openshell), do: "openShell"
+  defp shape_name(:plugin_topic), do: "plugin"
 
   defp shape_name(type) do
     <<first::utf8, rest::binary>> = type |> to_string() |> Macro.camelize()

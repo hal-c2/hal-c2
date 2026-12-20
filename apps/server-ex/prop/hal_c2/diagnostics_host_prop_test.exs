@@ -128,9 +128,17 @@ defmodule HalC2.DiagnosticsHostPropTest do
 
   # The reading held was taken longer ago than readings are shared for.
   def age do
-    :sys.replace_state(Diagnostics, fn
-      %{host: {at, reading}} = state -> %{state | host: {at - @ttl - 1, reading}}
-      state -> state
+    # The cache is the sampler's own table: aged from inside it.
+    :sys.replace_state(Diagnostics, fn state ->
+      case :ets.lookup(HalC2.Diagnostics.Host, :host) do
+        [{:host, at, reading}] ->
+          :ets.insert(HalC2.Diagnostics.Host, {:host, at - @ttl - 1, reading})
+
+        [] ->
+          :ok
+      end
+
+      state
     end)
 
     timer()

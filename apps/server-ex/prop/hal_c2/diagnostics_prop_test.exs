@@ -3,8 +3,8 @@ defmodule HalC2.DiagnosticsPropTest do
   The laws of `HalC2.Diagnostics`' pure parts: a history request is always held to a window
   of one second to an hour with a bucket of one second up to that window, a counter only ever
   adds a non-negative amount that is at most its own movement, nothing across a long gap or a
-  backwards step, and host CPU use is blank or within 0..1, and blank when the core count
-  changed. A request payload missing a field or holding one of the wrong type is refused with a
+  backwards step, a process started in a window counts all it did there, and host CPU use is
+  blank or within 0..1, and blank when the core count changed. A request payload missing a field or holding one of the wrong type is refused with a
   message, never crashed on. The sampler process is covered by `features/mc/platform/diagnostics.feature`.
   """
   use ExUnit.Case, async: true
@@ -112,17 +112,21 @@ defmodule HalC2.DiagnosticsPropTest do
     end
   end
 
-  # One process's readings: each step waits up to 40 seconds and adds to its counters, and
-  # the process may be missing from that sample. Long absences outrun the 60 second gap.
+  # One process's readings: it starts at some point before the first sample, each step waits
+  # up to 40 seconds and adds to its counters, and the process may be missing from that
+  # sample. Long absences outrun the 60 second gap.
   defp timeline do
-    let steps <- list({integer(1, 40_000), integer(0, 10_000), boolean()}) do
+    let {started, steps} <-
+          {integer(900_000, 1_000_000), list({integer(1, 40_000), integer(0, 10_000), boolean()})} do
       {samples, _, _} =
         Enum.reduce(steps, {[], 1_000_000, 0}, fn {gap, add, present}, {samples, at, cpu} ->
           at = at + gap
           cpu = cpu + add
 
           rows =
-            if present, do: [%{pid: 7, started: 1, cpu_time: cpu, io: {cpu * 3, cpu}}], else: []
+            if present,
+              do: [%{pid: 7, started: started, cpu_time: cpu, io: {cpu * 3, cpu}}],
+              else: []
 
           {[{at, rows} | samples], at, cpu}
         end)
@@ -140,9 +144,17 @@ defmodule HalC2.DiagnosticsPropTest do
   end
 
   # What the window from `from` should count, as exact shares: each interval between two of
-  # the process's readings no more than 60 seconds apart, spread evenly over its time.
+  # the process's readings no more than 60 seconds apart, spread evenly over its time, and,
+  # for a process that started in the window, all its first reading holds (its counters
+  # start at zero), however long after its start that reading came.
   defp share(samples, from) do
     readings = for {at, [%{cpu_time: cpu}]} <- samples, do: {at, cpu}
+
+    first =
+      case for({_at, [%{started: started, cpu_time: cpu}]} <- samples, do: {started, cpu}) do
+        [{started, cpu} | _] when started >= from -> cpu
+        _ -> 0
+      end
 
     readings
     |> Enum.chunk_every(2, 1, :discard)
@@ -151,6 +163,7 @@ defmodule HalC2.DiagnosticsPropTest do
       amount * min(1, max(0, (at - from) / (at - before)))
     end)
     |> Enum.sum()
+    |> Kernel.+(first)
   end
 
   property "a window counts the share of each interval that falls inside it" do
