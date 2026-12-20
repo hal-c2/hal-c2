@@ -1050,6 +1050,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   step "writing one of its events to the log fails", context do
+    # A new run of the MC: no failure streak is open.
+    HalC2.ProviderLog.prepare()
     path = HalC2.ProviderLog.path("thread-logged")
     File.rm_rf!(path)
     # A directory at the log file path causes File.write!/3 to fail with :eisdir even as root.
@@ -1081,7 +1083,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   step "the MC logs a warning about the write", context do
-    assert context.provider_log_warning =~ "Failed to log a provider event:"
+    # The turn's two events both fail to write; a streak of failures warns once.
+    assert [_] = Regex.scan(~r/Failed to log a provider event:/, context.provider_log_warning)
     context
   end
 
@@ -1678,6 +1681,10 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     # A regular file stands where the folder goes.
     assert logged =~
              "Provider event logging is off: its folder #{HalC2.ProviderLog.dir()} cannot be created (not a directory)"
+
+    # The hourly check has no folder to look in: it does not run, so the folder's warning stands alone.
+    refute logged =~ "Failed to check the provider logs"
+    assert [_] = Regex.scan(~r/Provider event logging is off/, logged)
 
     context
   end

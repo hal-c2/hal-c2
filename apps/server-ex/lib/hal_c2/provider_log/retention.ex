@@ -170,13 +170,20 @@ defmodule HalC2.ProviderLog.Retention do
     ])
 
     # A folder that cannot be made turns the logs off for this run, not the MC.
-    _ = HalC2.ProviderLog.prepare()
-    sweep(before_removal || fn -> :ok end, removing)
-    Process.send_after(self(), :check, @every)
-    {:ok, nil}
+    # With it off there is nothing to check, and the folder is already warned about.
+    case HalC2.ProviderLog.prepare() do
+      :ok ->
+        sweep(before_removal || fn -> :ok end, removing)
+        Process.send_after(self(), :check, @every)
+        {:ok, :on}
+
+      {:error, _reason} ->
+        {:ok, :off}
+    end
   end
 
   @impl true
+  def handle_call(:check, _from, :off), do: {:reply, [], :off}
   def handle_call(:check, _from, state), do: {:reply, sweep(), state}
 
   @impl true

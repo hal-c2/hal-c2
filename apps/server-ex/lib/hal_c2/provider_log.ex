@@ -24,7 +24,9 @@ defmodule HalC2.ProviderLog do
   `{"kind", "entity", "patch"}`, streamed text and running output sizes left out.
 
   When the folder cannot be created as the MC starts (`prepare/0`), the MC runs without
-  provider event logging and warns why.
+  provider event logging and warns why. A write that fails while it runs warns once per
+  streak of failures: the writes after it are dropped quietly until one succeeds, and the
+  next failure warns again.
 
   Events outside any thread go to `events._global.log`. A log rotates at 10 MiB and a thread
   keeps ten files (`HalC2.Traces.rotate/3`); `HalC2.ProviderLog.Retention` removes files older
@@ -95,6 +97,8 @@ defmodule HalC2.ProviderLog do
   # The folder is the MC's own, under its state directory; nothing a client sends names it.
   # sobelow_skip ["Traversal.FileModule"]
   def prepare do
+    Application.delete_env(:hal_c2, :provider_log_failing)
+
     if enabled?() do
       case File.mkdir_p(dir()) do
         :ok ->
@@ -142,7 +146,7 @@ defmodule HalC2.ProviderLog do
     end
   rescue
     error ->
-      Logger.warning("Failed to log a provider event: #{Exception.message(error)}")
+      warn_once("Failed to log a provider event", error)
       tools
   end
 
@@ -211,7 +215,7 @@ defmodule HalC2.ProviderLog do
 
     :ok
   rescue
-    error -> Logger.warning("Failed to log a thread's change: #{Exception.message(error)}")
+    error -> warn_once("Failed to log a thread's change", error)
   end
 
   defp made_record({kind, entity, patch, _at}), do: made_record({kind, entity, patch})
@@ -250,6 +254,8 @@ defmodule HalC2.ProviderLog do
         fn -> File.write!(path, line, [:append]) end
       )
     end)
+
+    written()
   end
 
   @doc """
@@ -288,7 +294,26 @@ defmodule HalC2.ProviderLog do
     if enabled?() and thread_id, do: write(thread_id, event)
     :ok
   rescue
-    error -> Logger.warning("Failed to log a provider event: #{Exception.message(error)}")
+    error -> warn_once("Failed to log a provider event", error)
+  end
+
+  # One warning per streak of failed writes, whichever log they were for: a full disk fails
+  # every event. A write that succeeds ends the streak. Reads one flag per write.
+  defp warn_once(what, error) do
+    unless Application.get_env(:hal_c2, :provider_log_failing, false) do
+      Application.put_env(:hal_c2, :provider_log_failing, true)
+
+      Logger.warning(
+        "#{what}: #{Exception.message(error)} (later failures are not logged until a write succeeds)"
+      )
+    end
+
+    :ok
+  end
+
+  defp written do
+    if Application.get_env(:hal_c2, :provider_log_failing, false),
+      do: Application.delete_env(:hal_c2, :provider_log_failing)
   end
 
   @bearer ~r/\bBearer\s+[^\s"'\\,}]+/i
