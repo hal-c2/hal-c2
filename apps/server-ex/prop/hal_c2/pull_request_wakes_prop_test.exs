@@ -156,11 +156,17 @@ defmodule HalC2.PullRequestWakesPropTest do
       upgraded: false
     }
 
+  # Weighted toward what makes news worth checking: a thread with no link links one
+  # at once, and once linked, syncs and checks dominate, so a case of ten or so commands
+  # often lands several snapshots on a wakeable, linked thread (not settled, archived,
+  # delegated or switched off; those toggles stay rare so they do not hide the news).
   def command(state) do
+    linked = linked(state)
+
     frequency(
       [
-        {2, {:call, __MODULE__, :link, [oneof(@numbers)]}},
-        {6, {:call, __MODULE__, :check, []}},
+        {if(linked == [], do: 12, else: 1), {:call, __MODULE__, :link, [oneof(@numbers)]}},
+        {if(linked == [], do: 1, else: 10), {:call, __MODULE__, :check, []}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :restart_settings, []}},
         {1,
@@ -170,17 +176,17 @@ defmodule HalC2.PullRequestWakesPropTest do
         {1, {:call, __MODULE__, if(state.wakes, do: :wakes_off, else: :wakes_on), []}},
         {1, {:call, __MODULE__, if(state.auto, do: :auto_off, else: :auto_on), []}},
         {1, {:call, __MODULE__, if(state.plugin, do: :plugin_off, else: :plugin_on), []}},
-        {3, run_call(state)}
+        {2, run_call(state)}
       ] ++
         if(state.delegated, do: [], else: [{1, {:call, __MODULE__, :delegate, []}}]) ++
-        case linked(state) do
+        case linked do
           [] ->
             []
 
           linked ->
             [
               {1, {:call, __MODULE__, :unlink, [oneof(linked)]}},
-              {6, sync_call(state, linked)},
+              {16, sync_call(state, linked)},
               {2, {:call, __MODULE__, :notify, [oneof(linked), notify()]}}
             ]
         end

@@ -483,8 +483,39 @@ defmodule HalC2.PullRequests.GitHub do
 
   # The aliases whose comments or reviews GitHub could not read (upstream #33452): their
   # summaries carry no activity, and keep their checks, state and merge queue news.
-  defp activity_unread(errors),
-    do: errors |> Enum.map(&activity_alias/1) |> Enum.reject(&is_nil/1) |> MapSet.new()
+  # Maps each such alias to the kind of failure: the field and GitHub's message.
+  defp activity_unread(errors) do
+    for error <- errors, alias = activity_alias(error), into: %{} do
+      [_, _, field | _] = error["path"]
+      {alias, {field, error["message"]}}
+    end
+  end
+
+  # The warning for an unread pull request is logged once per failure kind and says so
+  # again only when the kind changes or a read in between succeeded, so a failure GitHub
+  # keeps repeating does not fill the log on every sweep.
+  defp note_unread(ctx, repository, number, unread_kind) do
+    key = {__MODULE__, :unread, ctx.host, String.downcase(repository), number}
+
+    case {unread_kind, :persistent_term.get(key, nil)} do
+      {nil, nil} ->
+        :ok
+
+      {nil, _told} ->
+        :persistent_term.erase(key)
+
+      {kind, kind} ->
+        :ok
+
+      {{field, message} = kind, _} ->
+        Logger.warning(
+          "pull request #{repository}##{number} on #{ctx.host}: its #{field} were not " <>
+            "read (#{message}); its other news stands"
+        )
+
+        HalC2.PersistentTerm.put(key, kind)
+    end
+  end
 
   defp activity_alias(%{"path" => [alias, "pullRequest", field | _]})
        when is_binary(alias) and field in ["comments", "reviews"],
@@ -1163,16 +1194,9 @@ defmodule HalC2.PullRequests.GitHub do
             end
           end)
           |> then(fn summary ->
-            if MapSet.member?(unread, "s#{index}") do
-              Logger.warning(
-                "pull request #{repository}##{number} on #{ctx.host}: its comments or " <>
-                  "reviews were not read; its other news stands"
-              )
-
-              summary
-            else
-              Map.merge(summary, activity(pr, viewer))
-            end
+            kind = Map.get(unread, "s#{index}")
+            note_unread(ctx, repository, number, kind)
+            if kind, do: summary, else: Map.merge(summary, activity(pr, viewer))
           end)}
        end}
     else

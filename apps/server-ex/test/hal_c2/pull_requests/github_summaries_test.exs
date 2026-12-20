@@ -297,6 +297,36 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
     assert %{"activity" => nil, "activities" => []} = found[{"acme/app", 13}]
   end
 
+  test "a read that keeps failing is warned of once, and again after it succeeded", %{dir: dir} do
+    host = "ghes-unread-#{System.unique_integer([:positive])}.test"
+    ctx = %{cwd: dir, host: host}
+
+    rules = fn node ->
+      [
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestSummaries"],
+          "viewer" => "monalisa",
+          "summaries" => %{"acme/app#12" => node}
+        }
+      ]
+    end
+
+    sweep = fn node ->
+      serve(dir, rules.(node))
+
+      ExUnit.CaptureLog.capture_log(fn -> GitHub.summaries(ctx, [{"acme/app", 12}]) end)
+    end
+
+    first = sweep.(pr_node(%{"commentsUnreadable" => true}))
+    assert first =~ "acme/app#12"
+    assert first =~ "comments were not read (Something went wrong"
+
+    assert sweep.(pr_node(%{"commentsUnreadable" => true})) == ""
+    assert sweep.(pr_node()) == ""
+    assert sweep.(pr_node(%{"commentsUnreadable" => true})) =~ "acme/app#12"
+  end
+
   # Review bots write many KB, so the sweep reads no comment or review text; the
   # newest activities' text is read in one batch, and only when it is news.
   describe "the quote of the newest comment and review" do
