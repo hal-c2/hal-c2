@@ -18,7 +18,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
     forgotten pull request's branches are asked again, and no other's;
   - a repository's open pull requests are held as one answer, believed for 30 seconds,
     and forgotten with any checkout or pull request; a Forgejo repository's pull
-    requests (`repository_pull_requests/3`) are held the same way;
+    requests (`repository_pull_requests/3`) are held the same way, one list for each
+    server and login, so two servers on one host told apart only by their port never
+    share one;
+  - a hand refresh (`fresh: :hand`) asks past every wait, a failure's too;
   - a pooled look-up matches non-fork open pull requests from the repository's held open
     list without asking per branch, falls back per branch only when no same-repo open
     pull request matches, skips the open list when `fresh:` is set, and returns a pooled
@@ -28,6 +31,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
     back only for the head it was found for, and kept through forgetting its checkout or
     that pull request (which only ask again); a read that finds another or none replaces
     it, and removing its checkout drops it, after which nothing is kept for it;
+  - a branch's status from a Forgejo list (`ChangeRequests.in_forgejo_list/2` then
+    `settle/4`) shows the pull request the list names, and none only when the list was
+    read whole; a miss on a list cut short or on a failure, held or new, shows the last
+    one found for the head and never replaces it with none;
   - a restart forgets everything held and recovers cleanly.
   """
 
@@ -36,6 +43,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   use PropCheck.StateM
 
   alias HalC2.PullRequests.Branches
+  alias HalC2.SourceControl.ChangeRequests
 
   @moduletag timeout: :infinity
 
@@ -104,10 +112,59 @@ defmodule HalC2.PullRequestBranchesPropTest do
      }},
     {:error, {:failed, "offline"}}
   ]
-  @list {:list, "codeberg.org", "o/r"}
+  # One server's list and another's on the same host, told apart only by the port.
+  @lists [
+    {:list, {"https://codeberg.org:443", {:fj, "me"}}, "o/r"},
+    {:list, {"https://codeberg.org:3000", {:fj, "me"}}, "o/r"}
+  ]
+  @pull_x %{
+    "number" => 4,
+    "title" => "Four",
+    "html_url" => "https://codeberg.org/o/r/pulls/4",
+    "state" => "open",
+    "merged" => false,
+    "draft" => false,
+    "base" => %{"ref" => "main"},
+    "head" => %{"ref" => "x"}
+  }
+  @pull_y %{
+    "number" => 5,
+    "title" => "Five",
+    "html_url" => "https://codeberg.org/o/r/pulls/5",
+    "state" => "closed",
+    "merged" => true,
+    "draft" => false,
+    "base" => %{"ref" => "main"},
+    "head" => %{"ref" => "y"}
+  }
+  # The change request each pull above is shown as.
+  @change_requests %{
+    4 => %{
+      "number" => 4,
+      "title" => "Four",
+      "url" => "https://codeberg.org/o/r/pulls/4",
+      "baseRef" => "main",
+      "headRef" => "x",
+      "state" => "open",
+      "isDraft" => false,
+      "updatedAt" => nil
+    },
+    5 => %{
+      "number" => 5,
+      "title" => "Five",
+      "url" => "https://codeberg.org/o/r/pulls/5",
+      "baseRef" => "main",
+      "headRef" => "y",
+      "state" => "merged",
+      "isDraft" => false,
+      "updatedAt" => nil
+    }
+  }
   @list_answers [
-    {:ok, %{pulls: []}},
-    {:ok, %{pulls: [%{"number" => 1, "head" => %{"ref" => "x"}}]}},
+    {:ok, %{pulls: [], complete: true}},
+    {:ok, %{pulls: [], complete: false}},
+    {:ok, %{pulls: [@pull_x], complete: true}},
+    {:ok, %{pulls: [@pull_x, @pull_y], complete: false}},
     {:error, {:failed, "offline"}}
   ]
 
@@ -124,7 +181,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
             Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
 
             HalC2.Prop.start_services([
-              {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3, fetch_list: &fetch_list/2}
+              {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3, fetch_list: &fetch_list/3}
             ])
 
             {history, state, result} = run_commands(__MODULE__, cmds)
@@ -147,7 +204,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   def fetch_open(_cwd, host, repository), do: ask({:open, host, repository})
 
-  def fetch_list(_cwd, remote), do: ask({:list, remote.host, remote.repository})
+  def fetch_list(_cwd, remote, _deadline),
+    do: ask({:list, {remote.api, remote.login}, remote.repository})
 
   defp ask(key) do
     {_, answers, test} = :persistent_term.get({__MODULE__, :world})
@@ -164,25 +222,29 @@ defmodule HalC2.PullRequestBranchesPropTest do
   end
 
   defp nothing(@open), do: {:ok, %{pulls: [], complete: true}}
-  defp nothing(@list), do: {:ok, %{pulls: []}}
+  defp nothing({:list, _, _}), do: {:ok, %{pulls: [], complete: true}}
   defp nothing(_key), do: {:ok, nil}
 
   # --- model ----------------------------------------------------------------------
 
   # held: `%{{cwd, branch} => {answer, failures, expires, read}}`; known: `%{{cwd,
   # branch} => pull request}`, the last one a branch's own read found; github: what it
-  # answers now. A lookup's `fresh` is false, true, or `{:since, ms}` before now.
+  # answers now. A lookup's `fresh` is false, true, `{:since, ms}` before now, or
+  # `:hand`.
   def initial_state, do: %{now: 0, held: %{}, known: %{}, github: %{}}
 
   def command(_state) do
     frequency([
-      {4, {:call, __MODULE__, :lookup, [key(), fresh(), oneof([1, 1, 2, 3])]}},
+      {4, {:call, __MODULE__, :lookup, [key(), hand_fresh(), oneof([1, 1, 2, 3])]}},
+      {4,
+       {:call, __MODULE__, :status,
+        [oneof(@cwds), oneof(@branches), oneof(@lists), hand_fresh(), oneof([nil, "h1", "h2"])]}},
       {4,
        {:call, __MODULE__, :lookup_pooled,
         [oneof(@cwds), oneof(@branches), fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
-      {2, {:call, __MODULE__, :answers, [@list, oneof(@list_answers)]}},
+      {3, {:call, __MODULE__, :answers, [oneof(@lists), oneof(@list_answers)]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
@@ -196,9 +258,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp fresh, do: oneof([false, true, {:since, oneof([0, 1_000, 30_000])}])
 
+  # A status refreshed by hand asks with `:hand`; a pooled GitHub read never does.
+  defp hand_fresh, do: oneof([fresh(), :hand])
+
   defp branch_key, do: {oneof(@cwds), oneof(@branches)}
 
-  defp key, do: frequency([{4, branch_key()}, {1, @open}, {1, @list}])
+  defp key, do: frequency([{4, branch_key()}, {1, @open}, {1, oneof(@lists)}])
 
   def precondition(_state, _call), do: true
 
@@ -216,6 +281,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
     state
   end
 
+  def next_state(state, _result, {:call, _, :status, [cwd, branch, list, fresh?, identity]}) do
+    {state, _, _} = step_status(state, cwd, branch, list, fresh?, identity)
+    state
+  end
+
   def next_state(state, _result, {:call, _, :answers, [key, answer]}),
     do: put_in(state.github[key], answer)
 
@@ -224,7 +294,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   # The repository's lists stand: removing a checkout changes nothing on the host.
   def next_state(state, _result, {:call, _, :drop_checkout, [cwd]}) do
-    forgotten? = fn {key, _} -> key not in [@open, @list] and forgotten?(key, cwd) end
+    forgotten? = fn {key, _} -> not repository?(key) and forgotten?(key, cwd) end
 
     %{
       state
@@ -236,7 +306,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :forget_pull_request, [number]}) do
     held =
       Map.reject(state.held, fn {key, {answer, _, _, _}} ->
-        key in [@open, @list] or match?({:ok, %{"number" => ^number}}, answer)
+        repository?(key) or match?({:ok, %{"number" => ^number}}, answer)
       end)
 
     %{state | held: held}
@@ -247,9 +317,10 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
   def next_state(state, _result, {:call, _, :last_known, _}), do: state
 
-  defp forgotten?(@open, _cwd), do: true
-  defp forgotten?(@list, _cwd), do: true
   defp forgotten?({c, _}, cwd), do: cwd in [nil, c]
+  defp forgotten?(_repository, _cwd), do: true
+
+  defp repository?(key), do: tuple_size(key) == 3
 
   defp step_lookup(state, key, fresh) do
     if held?(state, key, fresh) do
@@ -297,11 +368,52 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {state, branch_result, {0, branch_asked}, nil}
   end
 
-  defp known(known, @open, _answer), do: known
-  defp known(known, @list, _answer), do: known
+  defp known(known, {_kind, _, _}, _answer), do: known
   defp known(known, key, {:ok, %{} = pr}), do: Map.put(known, key, pr)
   defp known(known, key, {:ok, nil}), do: Map.delete(known, key)
   defp known(known, _key, {:error, _}), do: known
+
+  # `{state, shown, asked}`: the list as a lookup of it answers, the branch matched in it,
+  # and what that leaves shown and kept for the head.
+  defp step_status(state, cwd, branch, list, fresh, identity) do
+    {state, {answer, _read?}, asked} = step_lookup(state, list, fresh)
+
+    case {in_list(answer, branch), identity} do
+      {:unknown, nil} ->
+        {state, nil, asked}
+
+      {:unknown, identity} ->
+        shown =
+          case state.known[{cwd, branch}] do
+            %{"headIdentity" => ^identity} = pr -> pr
+            _ -> nil
+          end
+
+        {state, shown, asked}
+
+      {found, nil} ->
+        {state, found, asked}
+
+      {nil, _identity} ->
+        {%{state | known: Map.delete(state.known, {cwd, branch})}, nil, asked}
+
+      {found, identity} ->
+        {put_in(state.known[{cwd, branch}], Map.put(found, "headIdentity", identity)), found,
+         asked}
+    end
+  end
+
+  # Only a list read whole says a branch has none.
+  defp in_list({:ok, %{pulls: pulls, complete: complete?}}, branch) do
+    case Enum.find(pulls, &(&1["head"]["ref"] == branch)) do
+      %{"number" => number} -> @change_requests[number]
+      nil -> if complete?, do: nil, else: :unknown
+    end
+  end
+
+  defp in_list({:error, _}, _branch), do: :unknown
+
+  defp held?(_state, _key, :hand), do: false
 
   defp held?(state, key, fresh) do
     case {state.held[key], fresh} do
@@ -349,6 +461,18 @@ defmodule HalC2.PullRequestBranchesPropTest do
     asked == expected_asked and result == expected and notified == expected_notified
   end
 
+  # What is kept after is checked whole: a miss the list cannot answer keeps it as it was.
+  def postcondition(
+        state,
+        {:call, _, :status, [cwd, branch, list, fresh?, identity]},
+        {shown, asked, known}
+      ) do
+    {after_state, expected, expected_asked} =
+      step_status(state, cwd, branch, list, fresh?, identity)
+
+    shown == expected and asked == expected_asked and known == after_state.known
+  end
+
   def postcondition(state, {:call, _, :last_known, [key, identity]}, result) do
     case state.known[key] do
       %{"headIdentity" => ^identity} = pr -> result == pr
@@ -371,16 +495,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   # `n` readers ask at once: every request is in before GitHub answers.
   def lookup(key, fresh, n) do
-    fresh =
-      case fresh do
-        {:since, ms} -> Branches.now() - ms
-        fresh? -> fresh?
-      end
+    fresh = real_fresh(fresh)
 
     message =
       case key do
         @open -> {:lookup, key, fresh, "/a"}
-        @list -> {:lookup, key, fresh, {"/a", %{host: "codeberg.org", repository: "o/r"}}}
+        {:list, _, _} -> {:lookup, key, fresh, {"/a", remote(key), nil}}
         {_cwd, _branch} -> {:lookup, key, fresh}
       end
 
@@ -416,12 +536,30 @@ defmodule HalC2.PullRequestBranchesPropTest do
     {answers, asked}
   end
 
+  defp real_fresh({:since, ms}), do: Branches.now() - ms
+  defp real_fresh(fresh), do: fresh
+
+  defp remote({:list, {api, login}, repository}),
+    do: %{host: "codeberg.org", api: api, login: login, repository: repository}
+
+  # A branch's status as `HalC2.Vcs` reads it from a Forgejo list: what it shows, how
+  # often the list was asked for, and what is kept afterwards.
+  def status(cwd, branch, list, fresh, identity) do
+    task =
+      Task.async(fn ->
+        cwd
+        |> Branches.repository_pull_requests(remote(list), fresh: real_fresh(fresh))
+        |> ChangeRequests.in_forgejo_list(branch)
+        |> then(&Branches.settle(cwd, branch, &1, identity))
+      end)
+
+    {shown, {_, asked}} = collect_pooled(task, {0, 0})
+    _ = :sys.get_state(Branches)
+    {shown, asked, known()}
+  end
+
   def lookup_pooled(cwd, branch, fresh, on_read?, identity) do
-    fresh =
-      case fresh do
-        {:since, ms} -> Branches.now() - ms
-        fresh? -> fresh?
-      end
+    fresh = real_fresh(fresh)
 
     test = self()
 

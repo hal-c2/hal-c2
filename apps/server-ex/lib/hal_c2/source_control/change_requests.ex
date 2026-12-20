@@ -21,7 +21,12 @@ defmodule HalC2.SourceControl.ChangeRequests do
   The newest change request whose source is `branch`, in any state, on the host of
   `remote` (`HalC2.PullRequests.parse_remote/1`, with the remote's `:url`), as a
   `VcsStatusChangeRequest`; nil when there is none or the host is not one of these.
-  Option `fresh: true` asks past the Forgejo list held for the repository.
+  On Forgejo, `:unknown` when the repository's list cannot say: it failed, is held
+  after a failure, or was cut short and does not name the branch.
+
+  Forgejo options: `fresh: true` asks past the list held for the repository, and
+  `fresh: :hand` past a failure's wait too (a hand refresh); `deadline:`, a
+  `System.monotonic_time(:millisecond)`, stops its list read with what it has.
   """
   def for_branch(cwd, remote, branch, opts \\ [])
 
@@ -63,15 +68,18 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  # Matched from the repository's list, read once for every branch asking
-  # (`HalC2.PullRequests.Branches.repository_pull_requests/3`, upstream #36387).
+  # Matched from the repository's list, read once for every branch asking of the same
+  # server as the same login (`HalC2.PullRequests.Branches.repository_pull_requests/3`,
+  # upstream #36387). Only a list read whole says a branch has none.
   def for_branch(cwd, %{kind: "forgejo"} = remote, branch, opts) do
-    case HalC2.PullRequests.Branches.repository_pull_requests(cwd, remote, opts) do
-      {{:ok, %{pulls: pulls}}, _read?} ->
-        Enum.find_value(pulls, &(Forgejo.head_branch(&1) == branch && forgejo_change_request(&1)))
+    case forgejo_reader(cwd, remote) do
+      {:ok, remote} ->
+        cwd
+        |> HalC2.PullRequests.Branches.repository_pull_requests(remote, opts)
+        |> in_forgejo_list(branch)
 
       _ ->
-        nil
+        :unknown
     end
   end
 
@@ -182,33 +190,97 @@ defmodule HalC2.SourceControl.ChangeRequests do
   end
 
   @doc """
+  Branch `branch`'s change request in a Forgejo list as
+  `HalC2.PullRequests.Branches.repository_pull_requests/3` answers it: the one the list
+  names, nil when the list was read whole and names none, and `:unknown` for a miss on
+  a list cut short or a failure, held or new.
+  """
+  def in_forgejo_list({{:ok, %{pulls: pulls, complete: complete?}}, _read?}, branch) do
+    Enum.find_value(pulls, &(Forgejo.head_branch(&1) == branch && forgejo_change_request(&1))) ||
+      if(complete?, do: nil, else: :unknown)
+  end
+
+  def in_forgejo_list(_answer, _branch), do: :unknown
+
+  @doc """
   The repository's Forgejo pull requests in every state, the most recently updated
   first, for every branch's look-up to match from: 50 a page until the server's
   `X-Total-Count` (or a short page) says there are no more, at most
-  #{@forgejo_pages} pages. `{:ok, %{pulls: pulls}}`, or the first page's error; a later
-  page's failure keeps what was read.
+  #{@forgejo_pages} pages, and none begun or waited on past `deadline` (a
+  `System.monotonic_time(:millisecond)`, ten seconds from now when nil).
+  `{:ok, %{pulls: pulls, complete: complete?}}`, or the first page's error. A later
+  page that fails or is not in by `deadline`, or a list past the last page, keeps what
+  was read with `complete: false`: a branch it does not name may still have one.
   """
-  def forgejo_pulls(cwd, %{repository: repository} = remote) do
+  def forgejo_pulls(cwd, %{repository: repository} = remote, deadline \\ nil) do
+    deadline = deadline || System.monotonic_time(:millisecond) + @timeout
     target = [repository: repository, remote_url: remote[:url]]
 
     path =
       "repos/#{Forgejo.encode_repository(repository)}/pulls?state=all&sort=recentupdate&limit=50&page="
 
-    Enum.reduce_while(1..@forgejo_pages, {:ok, %{pulls: []}}, fn page, {:ok, %{pulls: read}} ->
-      with {:ok, body, meta} <- Forgejo.api(cwd, target, path <> "#{page}"),
-           {:ok, pulls} when is_list(pulls) <- JSON.decode(body) do
-        read = read ++ pulls
+    Enum.reduce_while(1..@forgejo_pages, {:ok, %{pulls: [], complete: false}}, fn
+      page, {:ok, %{pulls: read}} = so_far ->
+        case forgejo_page(cwd, target, path <> "#{page}", deadline) do
+          {:ok, pulls, meta} ->
+            read = read ++ pulls
 
-        more? =
-          pulls != [] and if(meta.total, do: length(read) < meta.total, else: length(pulls) == 50)
+            more? =
+              pulls != [] and
+                if(meta.total, do: length(read) < meta.total, else: length(pulls) == 50)
 
-        {if(more?, do: :cont, else: :halt), {:ok, %{pulls: read}}}
-      else
-        _ when page > 1 -> {:halt, {:ok, %{pulls: read}}}
-        {:error, {_, _}} = error -> {:halt, error}
-        _ -> {:halt, {:error, {:failed, "Forgejo answered in an unexpected shape."}}}
-      end
+            {if(more?, do: :cont, else: :halt), {:ok, %{pulls: read, complete: not more?}}}
+
+          _ when page > 1 ->
+            {:halt, so_far}
+
+          {:error, {_, _}} = error ->
+            {:halt, error}
+        end
     end)
+  end
+
+  # One page, given up on at `deadline`. The read runs apart so it can be given up on,
+  # and catches what it raises so that cannot take its caller down.
+  defp forgejo_page(cwd, target, path, deadline) do
+    task =
+      Task.async(fn ->
+        try do
+          with {:ok, body, meta} <- Forgejo.api(cwd, target, path) do
+            case JSON.decode(body) do
+              {:ok, pulls} when is_list(pulls) -> {:ok, pulls, meta}
+              _ -> {:error, {:failed, "Forgejo answered in an unexpected shape."}}
+            end
+          end
+        catch
+          kind, reason -> {:error, {:failed, Exception.format_banner(kind, reason)}}
+        end
+      end)
+
+    wait = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      _ -> {:error, {:timeout, "Forgejo did not answer the pull request list in time."}}
+    end
+  end
+
+  # `remote` with who reads its list: the server's API (scheme, host, port and mount
+  # path) and the login the checkout resolves to there. Checkouts that share both
+  # share one read; a port or login of their own reads their own.
+  defp forgejo_reader(cwd, remote) do
+    with {:ok, target} <-
+           Forgejo.resolve(cwd, repository: remote.repository, remote_url: remote[:url]) do
+      api = URI.parse(target.base_url)
+      path = String.trim_trailing(api.path || "", "/")
+      origin = "#{String.downcase(api.scheme || "")}://#{String.downcase(api.host || "")}"
+
+      {:ok,
+       Map.merge(remote, %{
+         api: "#{origin}:#{api.port}#{path}",
+         login: {target.command, target.login}
+       })}
+    end
   end
 
   defp head_repository?(_pr, nil), do: true

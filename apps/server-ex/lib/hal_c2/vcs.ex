@@ -299,10 +299,12 @@ defmodule HalC2.Vcs do
     end
   end
 
+  @host_wait 10_000
+
   defp host_pull_request(cwd, url, branch, head, fresh?) do
     if String.contains?(url, "github.com"),
       do: github_pull_request(cwd, url, branch, head, fresh?),
-      else: other_host_change_request(cwd, url, branch, fresh?)
+      else: other_host_change_request(cwd, url, branch, head, fresh?)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -371,20 +373,32 @@ defmodule HalC2.Vcs do
     |> HalC2.PullRequests.Sync.seen()
   end
 
-  # A host that does not answer in ten seconds has no change request, as with `gh`.
-  defp other_host_change_request(cwd, url, branch, fresh?) do
+  # A host is waited on ten seconds. One that does not answer in them, or a Forgejo list
+  # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
+  # change request last found for this head standing, as an unreachable GitHub does; an
+  # answer replaces it. A Forgejo list read stops half a second short with what it has,
+  # so that answer is in before the wait ends. A hand refresh asks Forgejo past a
+  # failure's wait.
+  defp other_host_change_request(cwd, url, branch, head, fresh?) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
+      deadline = System.monotonic_time(:millisecond) + @host_wait - 500
+      opts = [fresh: fresh? && :hand, deadline: deadline]
 
       task =
         Task.async(fn ->
-          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, fresh: fresh?)
+          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
         end)
 
-      case Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill) do
-        {:ok, change_request} -> change_request
-        _ -> nil
-      end
+      answer =
+        case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
+          {:ok, answer} -> answer
+          nil -> :unknown
+        end
+
+      with %{} = change_request <-
+             HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
+           do: Map.delete(change_request, "headIdentity")
     end
   end
 

@@ -9,7 +9,8 @@ defmodule HalC2.PullRequests.Branches do
   A failure is answered again until its wait passes: 20 seconds, doubling with each
   failure in a row up to 15 minutes, and kept past its wait for a long quiet so the
   next one waits longer. `fresh: true` asks past a believed answer, not past a failure's
-  wait; `fresh: time` (`now/0`) only past one read before `time`, so readers checking
+  wait; `fresh: :hand`, for a refresh the user asked for, past a failure's wait too;
+  `fresh: time` (`now/0`) only past one read before `time`, so readers checking
   the same thing since `time` share one read. Readers asking for the same branch while it is being read get that read's
   answer rather than asking again.
 
@@ -18,7 +19,8 @@ defmodule HalC2.PullRequests.Branches do
   believed for 30 seconds, under the minute discovery sweeps at, so each sweep reads
   it once. A change made through the MC forgets them too. A Forgejo repository's pull
   requests (`repository_pull_requests/3`), which Forgejo cannot list by branch, are held
-  the same way, so its branches are all matched from one read (upstream #36387).
+  the same way, keyed by the server's API and the login read as, so its branches are all
+  matched from one read (upstream #36387).
 
   The last pull request found for a branch, by its own read or matched from the open list
   for a reader that names the branch's head (`identity:`), is kept apart (`last_known/3`)
@@ -49,7 +51,7 @@ defmodule HalC2.PullRequests.Branches do
   @doc """
   Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`, and
   `fetch_open`, `(cwd, host, repository) -> {:ok, %{pulls, complete}} | {:error, reason}`,
-  and `fetch_list`, `(cwd, remote) -> {:ok, %{pulls}} | {:error, reason}`.
+  and `fetch_list`, `(cwd, remote, deadline) -> {:ok, %{pulls, complete}} | {:error, reason}`.
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -88,17 +90,23 @@ defmodule HalC2.PullRequests.Branches do
 
   @doc """
   The pull requests of Forgejo `remote` (`HalC2.PullRequests.parse_remote/1`, with the
-  remote's `:url`), read from checkout `cwd` when nothing is believed of them, as
-  `HalC2.SourceControl.ChangeRequests.forgejo_pulls/2` gives them:
-  `{{:ok, %{pulls}} | {:error, reason}, read?}`. Option `fresh: true`.
+  remote's `:url`, its server's `:api` and the `:login` it is read as), read from
+  checkout `cwd` when nothing is believed of them, as
+  `HalC2.SourceControl.ChangeRequests.forgejo_pulls/3` gives them:
+  `{{:ok, %{pulls, complete}} | {:error, reason}, read?}`; a held failure answers
+  `read?` false. Options `fresh:` and `deadline:`, which a read this call starts stops at.
   """
   def repository_pull_requests(cwd, remote, opts \\ []) do
-    key = {:list, String.downcase(remote.host), String.downcase(remote.repository)}
+    key = {:list, {remote.api, remote.login}, String.downcase(remote.repository)}
 
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), {cwd, remote}}, :infinity)
+      GenServer.call(
+        __MODULE__,
+        {:lookup, key, fresh(opts), {cwd, remote, opts[:deadline]}},
+        :infinity
+      )
     else
-      {HalC2.SourceControl.ChangeRequests.forgejo_pulls(cwd, remote), true}
+      {HalC2.SourceControl.ChangeRequests.forgejo_pulls(cwd, remote, opts[:deadline]), true}
     end
   end
 
@@ -166,9 +174,25 @@ defmodule HalC2.PullRequests.Branches do
     end
   end
 
+  @doc """
+  What a branch's status shows of a host's answer for the branch's head `identity`
+  (`HalC2.SourceControl.ChangeRequests.for_branch/4`): `:unknown` shows the change
+  request last found for that head (`last_known/3`, as it was kept), anything else is
+  kept as the last found, nil dropping what was, and shown. Without an identity nothing
+  is kept, and an unknown shows none.
+  """
+  def settle(_cwd, _branch, :unknown, nil), do: nil
+  def settle(cwd, branch, :unknown, identity), do: last_known(cwd, branch, identity)
+  def settle(_cwd, _branch, answer, nil), do: answer
+
+  def settle(cwd, branch, answer, identity) do
+    remember(cwd, branch, answer, identity)
+    answer
+  end
+
   defp remember(cwd, branch, pr, identity) do
     if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
-      pr = Map.put(pr, "headIdentity", identity)
+      pr = pr && Map.put(pr, "headIdentity", identity)
       GenServer.call(__MODULE__, {:remember, {canonical(cwd), branch}, pr})
     end
   end
@@ -179,6 +203,7 @@ defmodule HalC2.PullRequests.Branches do
   defp fresh(opts) do
     case opts[:fresh] do
       time when is_integer(time) -> time
+      :hand -> :hand
       fresh -> fresh == true
     end
   end
@@ -230,7 +255,7 @@ defmodule HalC2.PullRequests.Branches do
        fetch: Keyword.get(opts, :fetch, &GitHub.branch_pull_request/2),
        fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
        fetch_list:
-         Keyword.get(opts, :fetch_list, &HalC2.SourceControl.ChangeRequests.forgejo_pulls/2),
+         Keyword.get(opts, :fetch_list, &HalC2.SourceControl.ChangeRequests.forgejo_pulls/3),
        entries: %{},
        known: %{},
        known_max: Keyword.get(opts, :known_max, @known_max),
@@ -249,7 +274,8 @@ defmodule HalC2.PullRequests.Branches do
     entry = state.entries[key]
 
     cond do
-      entry && entry.expires > now && (match?({:error, _}, entry.answer) or held?(entry, fresh)) ->
+      entry && entry.expires > now &&
+          ((fresh != :hand and match?({:error, _}, entry.answer)) or held?(entry, fresh)) ->
         {:reply, {entry.answer, false}, state}
 
       (ref = state.reading[key]) && joins?(state.started[ref], fresh) ->
@@ -383,7 +409,7 @@ defmodule HalC2.PullRequests.Branches do
   defp joins?(_started, _fresh), do: true
 
   defp held?(_entry, false), do: true
-  defp held?(_entry, true), do: false
+  defp held?(_entry, fresh) when fresh in [true, :hand], do: false
   defp held?(entry, since), do: entry.read >= since
 
   # What reads `key` from checkout `cwd`. GitHub's names are not case sensitive, so the
@@ -391,8 +417,8 @@ defmodule HalC2.PullRequests.Branches do
   defp reader(%{fetch_open: fetch}, {:open, host, repository}, cwd),
     do: fn -> fetch.(cwd, host, repository) end
 
-  defp reader(%{fetch_list: fetch}, {:list, _, _}, {cwd, remote}),
-    do: fn -> fetch.(cwd, remote) end
+  defp reader(%{fetch_list: fetch}, {:list, _, _}, {cwd, remote, deadline}),
+    do: fn -> fetch.(cwd, remote, deadline) end
 
   defp reader(%{fetch: fetch}, {_cwd, branch}, cwd), do: fn -> fetch.(cwd, branch) end
 
