@@ -19,6 +19,13 @@ defmodule HalC2.Vcs.Watch do
   leaves its local status and counts out, and one that began before the pull request
   held was read leaves the pull request: a slow read cannot put back a branch switched
   away from, nor hide a pull request a later one found.
+
+  The threads working in the checkout follow the branch its status names: when the
+  watcher starts (it may have moved while nobody watched) and each time a read shows
+  another branch, whatever checked it out (an agent, a terminal, another client), every
+  thread whose worktree is this checkout, by any path to it, takes that branch (upstream
+  #31599, #23422). A detached HEAD names no branch and moves none. Each time is a
+  receipt, `[:hal_c2, :vcs, :branch_followed]` telemetry with `%{cwd:, branch:}`.
   """
 
   use GenServer, restart: :temporary
@@ -28,6 +35,7 @@ defmodule HalC2.Vcs.Watch do
 
   @registry HalC2.Vcs.Registry
   @supervisor HalC2.Vcs.Supervisor
+  @followed [:hal_c2, :vcs, :branch_followed]
 
   @doc "Adds `pid` as a subscriber under `ref` (`HalC2.Watchers`); returns the snapshot event."
   def subscribe(cwd, pid, ref \\ nil) do
@@ -112,9 +120,13 @@ defmodule HalC2.Vcs.Watch do
        pr_branch: Git.current_branch(cwd),
        read: read,
        pr_read: read,
-       lookup: nil
-     }}
+       lookup: nil,
+       followed: nil
+     }, {:continue, :follow}}
   end
+
+  @impl true
+  def handle_continue(:follow, state), do: {:noreply, follow(state)}
 
   @impl true
   def handle_call({:subscribe, pid, ref}, _from, state) do
@@ -225,7 +237,11 @@ defmodule HalC2.Vcs.Watch do
 
   @impl true
   def code_change(_old, state, _extra) do
-    {:ok, state |> Map.put_new(:pr_read, stamp()) |> Map.put_new(:read, stamp())}
+    {:ok,
+     state
+     |> Map.put_new(:pr_read, stamp())
+     |> Map.put_new(:read, stamp())
+     |> Map.put_new(:followed, nil)}
   end
 
   @impl true
@@ -319,8 +335,34 @@ defmodule HalC2.Vcs.Watch do
     if remote != state.remote,
       do: broadcast(state, %{"_tag" => "remoteUpdated", "remote" => remote})
 
-    %{state | local: local, remote: remote}
+    follow(%{state | local: local, remote: remote})
   end
+
+  # The threads in this checkout take the branch its status names, once per change.
+  defp follow(%{local: %{"refName" => branch}, followed: followed} = state)
+       when is_binary(branch) and branch != followed do
+    canonical = canonical(state.cwd)
+
+    for {{_mc, id}, {"thread", %{"worktreePath" => path} = row}} <-
+          HalC2.Shell.query(mc: :local, kind: "thread", present: "worktreePath"),
+        row["deletedAt"] == nil and row["branch"] != branch,
+        path == state.cwd or canonical(path) == canonical do
+      # Rejected (the thread moved to another worktree meanwhile), it is left as it is.
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "branch" => branch,
+        "expectedWorktreePath" => path
+      })
+    end
+
+    :telemetry.execute(@followed, %{}, %{cwd: state.cwd, branch: branch})
+    %{state | followed: branch}
+  end
+
+  defp follow(state), do: state
+
+  defp canonical(path), do: HalC2.Paths.canonical(path) || Path.expand(path)
 
   defp broadcast(state, event) do
     HalC2.Watchers.notify(state.subscribers, {:hal_c2_vcs, state.cwd, event})

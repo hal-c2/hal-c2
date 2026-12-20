@@ -8,6 +8,9 @@ defmodule HalC2.VcsWatchPropTest do
     could give, and a read refused for the index lock leaves the last one standing;
   - the branch its pull request was looked up for follows the checkout, so a pull
     request found for one branch is never held for another;
+  - the threads in the checkout are told to follow its branch once when the watcher starts
+    and once each time the branch it shows changes, never for a branch it already shows
+    and never for one a slow read would have put back (upstream #31599);
   - opening the branch list (`vcs.listRefs` with no search) reads the checkout like a
     refresh, so a branch switched in a terminal shows; searching it reads nothing;
   - the background fetch timer firing reads the checkout like a refresh, and looks up
@@ -57,9 +60,16 @@ defmodule HalC2.VcsWatchPropTest do
             ])
 
             Process.put(:cwd, work)
+            follows = {__MODULE__, make_ref()}
+            event = [:hal_c2, :vcs, :branch_followed]
+            :telemetry.attach(follows, event, &__MODULE__.followed/4, self())
             HalC2.Vcs.Watch.subscribe(work, self(), nil)
+            :sys.get_state(watcher())
+            started = follows()
             {history, state, result} = run_commands(__MODULE__, cmds)
+            :telemetry.detach(follows)
             HalC2.Prop.stop_services()
+            result = if(started == ["main"], do: result, else: {:started_following, started})
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -193,24 +203,43 @@ defmodule HalC2.VcsWatchPropTest do
     if read == :turn_ended, do: %{s | rank: 2 * s.next, pr: nil}, else: s
   end
 
-  def postcondition(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
-      when read in [:refresh, :turn_ended, :open_branch_list, :fetch_tick] do
+  # The branch shown changing, and only that, tells the checkout's threads to follow it.
+  def postcondition(s, call, result) do
+    shown = next_state(s, nil, call).shown
+    follows() == if(shown == s.shown, do: [], else: [shown]) and holds?(s, call, result)
+  end
+
+  defp holds?(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
+       when read in [:refresh, :turn_ended, :open_branch_list, :fetch_tick] do
     shown == if(s.locked, do: s.shown, else: s.branch) and pr_branch == s.branch and
       number(pr) == next_state(s, nil, call).pr and counts?(next_state(s, nil, call), counts) and
       pr_belongs?(result)
   end
 
-  def postcondition(s, {:call, _, :search_branch_list, _}, {shown, _, pr, counts} = result),
+  defp holds?(s, {:call, _, :search_branch_list, _}, {shown, _, pr, counts} = result),
     do: shown == s.shown and number(pr) == s.pr and counts?(s, counts) and pr_belongs?(result)
 
-  def postcondition(s, {:call, _, :answer, _} = call, {shown, pr_branch, pr, counts} = result) do
+  defp holds?(s, {:call, _, :answer, _} = call, {shown, pr_branch, pr, counts} = result) do
     s = next_state(s, nil, call)
 
     shown == s.shown and pr_branch == s.pr_branch and number(pr) == s.pr and counts?(s, counts) and
       pr_belongs?(result)
   end
 
-  def postcondition(_s, _call, _result), do: true
+  defp holds?(_s, _call, _result), do: true
+
+  # The watcher's follows, reported as it makes them: each command waits on the watcher, so
+  # a follow it made is already in the mailbox.
+  def followed(_event, _measurements, %{branch: branch}, test),
+    do: send(test, {:followed, branch})
+
+  defp follows do
+    receive do
+      {:followed, branch} -> [branch | follows()]
+    after
+      0 -> []
+    end
+  end
 
   # The pull request held was read on the branch the watcher holds it for.
   defp pr_belongs?({_shown, pr_branch, pr, _counts}),

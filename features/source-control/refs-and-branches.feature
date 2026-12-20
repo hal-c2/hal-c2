@@ -83,7 +83,7 @@ Feature: Picking, switching and creating branches
   # Upstream #31599: after an agent or a terminal checked out another branch in a thread's
   # worktree, the sidebar and the thread's details kept showing the generated branch.
   # Upstream #23422: the same for a branch made or switched in the terminal of a stopped thread.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Every thread in a worktree follows a branch checked out there
     Given the threads "Tax" and "Tax review" share a worktree on "hal-c2/bfc349ae"
     When the agent in "Tax" runs "git switch union" in that worktree
@@ -525,7 +525,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #23539: switching branches cut git checkout off after ten seconds, leaving the old
   # branch checked out with some files from the new one.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A slow branch switch is not cut off half done
     Given checking out "release" in "shop" takes longer than ten seconds
     When the user switches the thread to "release"
@@ -549,7 +549,7 @@ Feature: Picking, switching and creating branches
     Then local branch "feature" is checked out tracking "origin/feature"
 
   # Upstream 7bf2a43c09855965bf740f2f204809a2075bc807: refuse remote switches that would silently detach HEAD.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Switching to a remote branch cannot silently detach HEAD
     Given the local branch "feature" does not track "upstream/feature"
     When the user switches to "upstream/feature"
