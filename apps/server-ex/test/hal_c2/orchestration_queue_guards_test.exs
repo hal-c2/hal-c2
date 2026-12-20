@@ -140,12 +140,14 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert [%{"status" => "running"}] = runs(current(thread_id))
   end
 
+  # Archived while idle: a running thread is not archived, but a message still runs on
+  # an archived one.
   test "promoting on an archived thread is refused", %{thread_id: thread_id} do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
     {:ok, _} = send_message(thread_id, "m1")
     [running] = await_statuses(thread_id, ["running"])
     {:ok, _} = send_message(thread_id, "m2")
     [_, queued] = await_statuses(thread_id, ["running", "queued"])
-    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
 
     assert {:error, "Thread #{thread_id} is not active."} ==
              Orchestration.dispatch(%{
@@ -158,9 +160,9 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
 
   test "an archived thread starts nothing from its queue until it is unarchived",
        %{thread_id: thread_id} do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
     {:ok, _} = send_message(thread_id, "m1")
     await_statuses(thread_id, ["running"])
-    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
     {:ok, _} = send_message(thread_id, "m2")
     await_statuses(thread_id, ["running", "queued"])
 
@@ -181,9 +183,9 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
   # unarchive landing in between must not start what the archived thread left queued.
   test "a turn that ends on an archived thread leaves its queue to the user",
        %{thread_id: thread_id} do
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
     {:ok, _} = send_message(thread_id, "m1")
     [running] = await_statuses(thread_id, ["running"])
-    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
     {:ok, _} = send_message(thread_id, "m2")
     await_statuses(thread_id, ["running", "queued"])
 

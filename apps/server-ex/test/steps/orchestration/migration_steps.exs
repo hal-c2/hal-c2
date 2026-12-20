@@ -289,21 +289,66 @@ defmodule HalC2.Steps.Orchestration.Migration do
     })
   end
 
+  # Its time cannot be read: a payload that is not JSON is left out instead (below).
   step "the snapshot's thread {string} cannot be read", %{args: [id]} = context do
     context
     |> event("thread", id, "thread.created", thread(id))
+    |> damage("UPDATE orchestration_events SET occurred_at = 'not a time' WHERE stream_id = ?1", [
+      id
+    ])
     |> Map.put(:unreadable_stream, id)
   end
 
   step "the operator's import of the snapshot fails partway", context do
     source = snapshot(context)
+    id = context.unreadable_stream
 
     mc =
       Mc.restart(context.mc, fn ->
-        assert_raise JSON.DecodeError, fn -> import!(source) end
+        error = assert_raise RuntimeError, fn -> import!(source) end
+        assert error.message =~ ~r/^#{id}, event \d+ \(thread.created\) could not be imported: /
+        assert error.message =~ ~s(its time "not a time" cannot be read)
       end)
 
     %{context | mc: mc, clients: %{}}
+  end
+
+  # A payload cut short in the middle of thread t1, between two it reads, and a thread
+  # t2 after it.
+  step "one thread payload contains invalid JSON", context do
+    garbled = length(context.snapshot) + 1
+    message = &%{"id" => &1, "threadId" => "t1", "role" => &2, "text" => &3}
+
+    context
+    |> event("thread", "t1", "message.updated", message.("m1", "user", "Lost"))
+    |> event("thread", "t1", "message.updated", message.("m2", "assistant", "After"))
+    |> event("thread", "t2", "thread.created", thread("t2"))
+    |> damage(
+      ~s(UPDATE orchestration_events SET payload_json = '{"id": "m1", ' WHERE sequence = ?1),
+      [
+        garbled
+      ]
+    )
+    |> Map.put(:garbled, garbled)
+  end
+
+  step "the MC upgrades thread records", context do
+    import_snapshot(context)
+  end
+
+  step "the unreadable payload stays untouched and valid records are upgraded", context do
+    dir = Path.dirname(context.source)
+    assert {File.read!(context.source), File.ls!(dir)} == context.before
+
+    assert %{"text" => "Hello"} = entity("t1", "message", "m0")
+    assert %{"text" => "After"} = entity("t1", "message", "m2")
+    assert entity("t1", "message", "m1") == nil
+    assert {"thread", _} = HalC2.Shell.row(node(), "t2")
+
+    assert context.output =~
+             "Left out t1, event #{context.garbled} (message.updated): its payload is not JSON ("
+
+    context
   end
 
   step "the MC counts {int} turn(s) for the imported thread {string}",
@@ -402,6 +447,36 @@ defmodule HalC2.Steps.Orchestration.Migration do
                "\n\n"
              )
 
+    context
+  end
+
+  # The fake Codex refuses the turn (`fake_codex.py`), so the agent never answers it.
+  # The MC restarts after it: whether a run completed is read from the thread's log.
+  step "its first run after the migration failed before the agent answered", context do
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "refuse to start")
+    World.await_runs(context, "Legacy work", ["failed"])
+    mc = Mc.restart(context.mc)
+    %{context | mc: mc, clients: %{}} |> Map.put(:migrated, true)
+  end
+
+  # "the user sends another message" (claude_steps.exs owns the line).
+  def send_another(context) do
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "carry on")
+    World.await_runs(context, "Legacy work", ["failed", "completed"])
+    context
+  end
+
+  step "the provider receives the imported conversation as context again", context do
+    assert [first, second] = imported_histories(context)
+    assert first =~ "User:\nFix the cart"
+    assert second == first
+    context
+  end
+
+  step "once a run has completed, later messages no longer carry it", context do
+    {{:ok, _}, context} = World.send_message(context, "Legacy work", "and then")
+    World.await_runs(context, "Legacy work", ["failed", "completed", "completed"])
+    assert [_, _, nil] = imported_histories(context)
     context
   end
 
@@ -822,6 +897,17 @@ defmodule HalC2.Steps.Orchestration.Migration do
     summary
   end
 
+  # The imported history each turn the provider was asked to start carried, oldest
+  # first: nil for one that carried none.
+  defp imported_histories(context) do
+    for %{"input" => [%{"text" => prompt} | _]} <- World.codex_requests(context, "turn/start") do
+      case Regex.run(~r/\A<imported_history>\n(.*?)\n<\/imported_history>\n\n/s, prompt) do
+        [_, summary] -> summary
+        nil -> nil
+      end
+    end
+  end
+
   defp event(context, aggregate, stream, type, payload) do
     at = @start + length(context.snapshot) * 1_000
     Map.update!(context, :snapshot, &(&1 ++ [{aggregate, stream, type, payload, at}]))
@@ -856,15 +942,18 @@ defmodule HalC2.Steps.Orchestration.Migration do
     path = Path.join(Mc.tmp_dir(context.mc, "mc-server"), "state.sqlite")
     World.node_log(path, context.snapshot)
     Enum.each(context[:v1_streams] || [], &version_1(path, &1))
-    if context[:unreadable_stream], do: unreadable(path, context.unreadable_stream)
+    for {sql, binds} <- context[:damage] || [], do: run_sql(path, sql, binds)
     path
   end
 
-  defp unreadable(path, stream) do
+  # An update the snapshot gets once written, as a damaged install's log would read.
+  defp damage(context, sql, binds),
+    do: Map.update(context, :damage, [{sql, binds}], &(&1 ++ [{sql, binds}]))
+
+  defp run_sql(path, sql, binds) do
     {:ok, db} = Sqlite3.open(path)
-    sql = "UPDATE orchestration_events SET payload_json = 'not json' WHERE stream_id = ?1"
     {:ok, stmt} = Sqlite3.prepare(db, sql)
-    :ok = Sqlite3.bind(stmt, [stream])
+    :ok = Sqlite3.bind(stmt, binds)
     :done = Sqlite3.step(db, stmt)
     :ok = Sqlite3.release(db, stmt)
     :ok = Sqlite3.close(db)
@@ -872,16 +961,11 @@ defmodule HalC2.Steps.Orchestration.Migration do
 
   # Marks a thread's events as logged before an earlier install's v2 orchestrator.
   defp version_1(path, stream) do
-    {:ok, db} = Sqlite3.open(path)
     sql = "UPDATE orchestration_events SET application_event_version = 1 WHERE stream_id = ?1"
-    {:ok, stmt} = Sqlite3.prepare(db, sql)
-    :ok = Sqlite3.bind(stmt, [stream])
-    :done = Sqlite3.step(db, stmt)
-    :ok = Sqlite3.release(db, stmt)
-    :ok = Sqlite3.close(db)
+    run_sql(path, sql, [stream])
   end
 
-  # `mix hal_c2.import` as the operator runs it; returns what it printed.
+  # `mix hal_c2.import` as the operator runs it; returns what it printed, its errors last.
   defp import!(source) do
     shell = Mix.shell()
     Mix.shell(Mix.Shell.Process)
@@ -894,7 +978,15 @@ defmodule HalC2.Steps.Orchestration.Migration do
     end
 
     assert_received {:mix_shell, :info, [output]}
-    output
+    Enum.join([output | shell_errors()], "\n")
+  end
+
+  defp shell_errors do
+    receive do
+      {:mix_shell, :error, [line]} -> [line | shell_errors()]
+    after
+      0 -> []
+    end
   end
 
   defp events(id) do

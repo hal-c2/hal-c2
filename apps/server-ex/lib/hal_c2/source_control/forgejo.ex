@@ -17,6 +17,7 @@ defmodule HalC2.SourceControl.Forgejo do
 
   @label "Forgejo / Gitea"
   @install_hint "Install `fj` 0.6 or later from https://codeberg.org/forgejo-contrib/forgejo-cli and run `fj --host <server-url> auth add-token`, or install `tea` 0.16 or later from https://gitea.com/gitea/tea and run `tea login add` for each Forgejo or Gitea server."
+  @redirects 5
   @missing "Install Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`tea` 0.16 or later) and retry."
   @no_login "No matching Forgejo login. Use `fj auth login`, `fj auth add-token`, or `tea login add` for this server; choose a default when multiple tea accounts match."
   @whoami_ttl 30_000
@@ -562,6 +563,26 @@ defmodule HalC2.SourceControl.Forgejo do
 
   defp retarget(path, _asked, _resolved), do: path
 
+  @doc """
+  The branch Forgejo pull request `pull` was opened from. Once the branch is deleted,
+  Forgejo answers `head.ref` with the pull request's own ref (`refs/pull/7/head`) and
+  keeps the branch's name in `head.label` (upstream #33675). An AGit pull request
+  (`flow` 1) or one whose fork is gone (`head.repo` null) names no branch there, so its
+  ref stands.
+  """
+  def head_branch(%{"head" => %{"ref" => "refs/pull/" <> _ = ref} = head} = pull) do
+    case head do
+      %{"label" => label, "repo" => %{}} when is_binary(label) and label != "" ->
+        if pull["flow"] == 1, do: ref, else: label
+
+      _ ->
+        ref
+    end
+  end
+
+  def head_branch(%{"head" => %{"ref" => ref}}), do: ref
+  def head_branch(_pull), do: nil
+
   @doc "`owner/name` with each segment URL-encoded."
   def encode_repository(repository),
     do: repository |> String.split("/") |> Enum.map_join("/", &URI.encode_www_form/1)
@@ -580,8 +601,7 @@ defmodule HalC2.SourceControl.Forgejo do
     url = URI.merge(base, path)
 
     cond do
-      url.host != base.host or url.port != base.port or url.userinfo != nil or
-          not String.starts_with?(url.path || "", base.path) ->
+      not in_api?(url, base) ->
         {:error, {:failed, "Invalid Forgejo API path."}}
 
       not token_safe?(base) ->
@@ -590,9 +610,15 @@ defmodule HalC2.SourceControl.Forgejo do
           "Refusing to send this server's fj token over plain HTTP. Use an https remote."}}
 
       true ->
-        send_request(url, token, method, body)
+        send_request(base, url, token, method, body, @redirects)
     end
   end
+
+  # Whether the token may go to `url`: this server's API, nowhere else.
+  defp in_api?(url, base),
+    do:
+      url.scheme == base.scheme and url.host == base.host and url.port == base.port and
+        url.userinfo == nil and String.starts_with?(url.path || "", base.path)
 
   @doc """
   The address fj's token for the server at `base_url` is sent to: the server itself,
@@ -613,12 +639,33 @@ defmodule HalC2.SourceControl.Forgejo do
 
   defp loopback?(_), do: false
 
-  defp send_request(url, token, method, body) do
-    method = method |> String.downcase() |> String.to_existing_atom()
+  # A renamed or transferred repository answers its old path with a redirect to the
+  # new one (often a relative Location). It is followed, token and all, only while it
+  # stays in this server's API, and at most `@redirects` times.
+  defp send_request(base, url, token, method, body, redirects) do
+    verb = method |> String.downcase() |> String.to_existing_atom()
 
-    case Http.request(method, URI.to_string(url), [{"authorization", "token " <> token}],
+    case Http.request(verb, URI.to_string(url), [{"authorization", "token " <> token}],
            body: body
          ) do
+      {:ok, status, headers, _} when status in [301, 302, 307, 308] ->
+        next = headers["location"] && URI.merge(url, headers["location"])
+
+        cond do
+          next == nil ->
+            {:error, {:failed, "Forgejo answered a redirect without a Location."}}
+
+          not in_api?(next, base) ->
+            {:error,
+             {:failed, "Forgejo redirected away from this server's API; it was not followed."}}
+
+          redirects == 0 ->
+            {:error, {:failed, "Forgejo redirected too many times."}}
+
+          true ->
+            send_request(base, next, token, method, body, redirects - 1)
+        end
+
       {:ok, status, headers, text} when status in 200..299 ->
         {:ok, text,
          %{status: status, link: headers["link"], total: total(headers["x-total-count"])}}
@@ -692,16 +739,33 @@ defmodule HalC2.SourceControl.Forgejo do
                   "Forgejo API request failed (HTTP #{s})."
               end
 
-            {:error, {http_reason(status), detail}}
+            {:error, {http_reason(status), with_reason(detail, server_reason(out))}}
         end
 
       {:error, {:missing, _}} ->
         {:error, {:missing, @missing}}
 
-      {:error, {reason, _}} ->
-        {:error, {reason, "Forgejo CLI command failed."}}
+      {:error, {reason, detail}} ->
+        {:error, {reason, with_reason("Forgejo CLI command failed.", detail)}}
     end
   end
+
+  # What a Forgejo error body says: its JSON `message`, or the body itself.
+  defp server_reason(out) do
+    case JSON.decode(out) do
+      {:ok, %{"message" => message}} when is_binary(message) -> message
+      _ -> out
+    end
+  end
+
+  defp with_reason(detail, reason) when is_binary(reason) do
+    case String.trim(reason) do
+      "" -> detail
+      reason -> detail <> " " <> String.slice(reason, 0, 500)
+    end
+  end
+
+  defp with_reason(detail, _reason), do: detail
 
   defp total(text) when is_binary(text) do
     case Integer.parse(String.trim(text)) do

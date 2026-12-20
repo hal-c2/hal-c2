@@ -277,7 +277,8 @@ defmodule HalC2.Steps.Platform.AgentContainment do
           pid_file
         ],
         installed_unit,
-        installed_slice
+        installed_slice,
+        []
       )
 
     {:ok, installed_proc} = Exile.Process.start_link(installed_argv, stderr: :disable)

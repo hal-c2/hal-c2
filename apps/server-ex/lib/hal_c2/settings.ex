@@ -707,6 +707,9 @@ defmodule HalC2.Settings do
   """
   def notify_providers, do: GenServer.cast(__MODULE__, :providers_changed)
 
+  @doc "Tells watchers the host's editors or SSH names changed (`HalC2.HostDiscovery`)."
+  def notify_discovered, do: GenServer.cast(__MODULE__, :discovered)
+
   @doc "Tells watchers this MC now runs another version (`HalC2.Upgrade`)."
   def notify_upgraded(outcome), do: GenServer.cast(__MODULE__, {:upgraded, outcome})
 
@@ -1180,6 +1183,11 @@ defmodule HalC2.Settings do
 
   def handle_cast({:upgraded, outcome}, state) do
     HalC2.Watchers.notify(state.watchers, {:hal_c2_upgraded, node(), outcome})
+    {:noreply, state}
+  end
+
+  def handle_cast(:discovered, state) do
+    HalC2.Watchers.notify(state.watchers, {:hal_c2_discovered, node()})
     {:noreply, state}
   end
 

@@ -193,6 +193,34 @@ describe("makeV3Session", () => {
     );
   });
 
+  it.effect("welcomes once per connection though the MC sends its config again", () =>
+    Effect.gen(function* () {
+      const socket = {
+        subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
+          queueMicrotask(() => {
+            listener({ t: "config", mc: "hal_c2@here", config: CONFIG });
+            // Re-sent once the host's editors or SSH names are found.
+            listener({ t: "config", mc: "hal_c2@here", config: CONFIG });
+            listener({ t: "config.ready", environment: CONFIG.environment });
+          });
+          return () => {};
+        },
+      } as unknown as ClusterSocket;
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+
+      const events = yield* session.client[WS_METHODS.subscribeServerLifecycle]({} as never).pipe(
+        Stream.take(3),
+        Stream.runCollect,
+      );
+
+      expect(Array.from(events, (event) => [event.type, event.sequence])).toEqual([
+        ["welcome", 0],
+        ["ready", 1],
+        ["ready", 2],
+      ]);
+    }),
+  );
+
   it.effect("follows who else is on a page, by the page's own shape", () =>
     Effect.gen(function* () {
       const shapes: Array<{ readonly type: string }> = [];

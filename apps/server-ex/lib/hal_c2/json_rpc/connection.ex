@@ -34,6 +34,7 @@ defmodule HalC2.JsonRpc.Connection do
   use GenServer
 
   alias HalC2.{JsonRpc, Subprocess}
+  alias HalC2.Orchestration.UserFacingErrors
 
   @state_version 1
   # How long a program's exit has to arrive once its output ended or a write to it
@@ -176,6 +177,7 @@ defmodule HalC2.JsonRpc.Connection do
            eof_grace: Keyword.get(opts, :eof_grace),
            input_ended: false,
            exit_status: nil,
+           oom: false,
            stderr: "",
            broken: nil
          }}
@@ -354,6 +356,10 @@ defmodule HalC2.JsonRpc.Connection do
   defp ended(state, :running), do: %{state | input_ended: true}
 
   defp ended(state, status) do
+    # Before the stop, whose wait forgets the scope's out-of-memory kill. A clean exit
+    # is never one, so systemd is asked only about the others.
+    oom = status != 0 and Subprocess.oom_killed?(state.sub)
+
     # Before the stop, which removes a durable program's dir and its stderr with it.
     stderr =
       case state.stderr_tail do
@@ -369,8 +375,17 @@ defmodule HalC2.JsonRpc.Connection do
         _ -> nil
       end
 
-    %{state | exit_status: status, stderr: stderr}
+    %{state | exit_status: status, stderr: stderr, oom: oom}
   end
+
+  @doc """
+  The failure a connection's exit `reason` names when an out-of-memory kill in the
+  program's scope ended it ("Killed: out of memory."), else nil: for a provider's runtime
+  to fail its turn with rather than a bare exit.
+  """
+  @spec oom_failure(term) :: String.t() | nil
+  def oom_failure({:shutdown, {:ended, %{"oom" => true, "message" => message}}}), do: message
+  def oom_failure(_reason), do: nil
 
   # The calls still waiting fail with `:closed`, or with an error the program's end
   # names, marked `"ended" => true`: an error reply of the program's own never is.
@@ -390,6 +405,16 @@ defmodule HalC2.JsonRpc.Connection do
     case {state.program, state.exit_status} do
       {program, _} when is_binary(program) and state.input_ended ->
         %{"message" => "#{program} input stream ended.", "ended" => true}
+
+      # The kernel ended the program's scope for using too much memory.
+      # Whatever status came: a program the MC keeps may have none once its scope is gone.
+      {program, status} when is_binary(program) and state.oom ->
+        %{
+          "message" => UserFacingErrors.turn_failure(:oom_killed),
+          "exitCode" => status,
+          "oom" => true,
+          "ended" => true
+        }
 
       {program, status} when is_binary(program) and is_integer(status) ->
         %{
@@ -416,6 +441,7 @@ defmodule HalC2.JsonRpc.Connection do
       state
       |> Map.put_new(:program, nil)
       |> Map.put_new(:exit_status, nil)
+      |> Map.put_new(:oom, false)
       |> Map.put_new(:stderr_tail, false)
       |> Map.put_new(:stderr, "")
       |> Map.put_new(:eof_grace, nil)

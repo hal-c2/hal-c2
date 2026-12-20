@@ -915,4 +915,30 @@ defmodule HalC2.ScheduledTasksRunsTest do
       @wait -> flunk("the webhook URL did not answer")
     end
   end
+
+  test "a record whose fields are not the shapes they should be is set aside, not a crash" do
+    good = %{"id" => "good", "enabled" => false, "schedule" => %{"type" => "interval"}}
+
+    bad =
+      [
+        %{"id" => "b1", "flow" => "x"},
+        %{"id" => "b2", "flow" => [1]},
+        %{"id" => "b3", "flow" => 7},
+        %{"id" => "b4", "flow" => true},
+        %{"id" => "b5", "page" => "x"},
+        %{"id" => "b6", "schedule" => "x"},
+        %{"id" => "b7", "webhookKeys" => [1]}
+      ]
+      |> Enum.map(&Map.merge(good, &1))
+
+    :ok = stop_supervised(ScheduledTasks)
+    path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
+    File.write!(path, JSON.encode!([good | bad] ++ ["not a map"]))
+
+    pid = start_supervised!(ScheduledTasks)
+    assert Process.alive?(pid)
+
+    saved = path |> File.read!() |> JSON.decode!()
+    assert Enum.sort_by(saved, & &1["id"]) == Enum.sort_by([good | bad], & &1["id"])
+  end
 end

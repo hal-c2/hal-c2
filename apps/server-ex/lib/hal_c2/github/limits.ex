@@ -33,6 +33,8 @@ defmodule HalC2.GitHub.Limits do
 
   use GenServer
 
+  @unread :hal_c2_pull_request_unread
+
   @cooldown 30_000
   @page_memory 900_000
   @max_cooldown 900_000
@@ -92,6 +94,9 @@ defmodule HalC2.GitHub.Limits do
   def release(host \\ nil, repository \\ nil),
     do: call({:release, host && lower(host), repository && lower(repository)}, :ok)
 
+  @doc "The table of pull requests whose unread comments were warned of, or nil while the gate is down."
+  def unread_table, do: if(:ets.whereis(@unread) != :undefined, do: @unread)
+
   # The gate is only a saving: with it down, every call asks the host.
   defp call(message, down) do
     if GenServer.whereis(__MODULE__), do: GenServer.call(__MODULE__, message), else: down
@@ -100,7 +105,14 @@ defmodule HalC2.GitHub.Limits do
   end
 
   @impl true
-  def init(nil), do: {:ok, %{pauses: %{}, quotas: %{}}}
+  def init(nil) do
+    # Public: `HalC2.PullRequests.GitHub` keeps what it already warned of here (see
+    # `unread_table/0`). A restart of this process only lets those warnings come once more.
+    if :ets.whereis(@unread) == :undefined,
+      do: :ets.new(@unread, [:named_table, :public, :set, write_concurrency: true])
+
+    {:ok, %{pauses: %{}, quotas: %{}}}
+  end
 
   @impl true
   def handle_call({:check, account, bucket, now}, _from, state) do

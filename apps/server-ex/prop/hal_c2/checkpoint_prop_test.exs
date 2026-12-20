@@ -143,8 +143,10 @@ defmodule HalC2.CheckpointPropTest do
 
   # The same for a capture (hal-c2#3110): stopped at any of its git steps against
   # its private index, it leaves the user's index and HEAD alone, publishes no
-  # checkpoint, and its guard removes the private index. One with fewer steps than
-  # the stop captures the workspace.
+  # checkpoint, and its guard removes the private index. The held git leaves a
+  # temporary pack where git writes its own (upstream #23715); the guard removes it
+  # with every object the capture wrote, so the repository's store gains nothing it
+  # cannot reach. One with fewer steps than the stop captures the workspace.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "a capture stopped at any step leaves no private index behind",
     numtests: HalC2.Prop.numtests(25) do
@@ -196,14 +198,28 @@ defmodule HalC2.CheckpointPropTest do
       count = Path.join(hold, "count")
       for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
       script = Path.join(hold, "git")
+      real_git = System.find_executable("git")
+
+      # A held capture's git that writes objects leaves a temporary pack in the object
+      # directory it was given.
+      leave_pack =
+        if operation == :capture,
+          do:
+            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*) ] <>
+              ~s[p="$(#{real_git} rev-parse --path-format=absolute --git-path objects)/pack"; ] <>
+              ~s[mkdir -p "$p"; : > "$p/tmp_pack_held";; esac],
+          else: ":"
 
       File.write!(script, """
       #!/bin/sh
       case "$GIT_INDEX_FILE" in *#{prefix}*)
         n=$(( $(cat '#{count}' 2>/dev/null || echo 0) + 1 )); echo $n > '#{count}'
-        if [ "$n" = #{stop_at} ]; then echo held > '#{notify}'; read _ < '#{gate}'; exit 1; fi;;
+        if [ "$n" = #{stop_at} ]; then
+          #{leave_pack}
+          echo held > '#{notify}'; read _ < '#{gate}'; exit 1
+        fi;;
       esac
-      exec #{System.find_executable("git")} "$@"
+      exec #{real_git} "$@"
       """)
 
       File.chmod!(script, 0o755)
@@ -240,8 +256,9 @@ defmodule HalC2.CheckpointPropTest do
             Process.exit(worker, :kill)
 
             receive do
-              {:stopped, %{operation: ^operation, index: private}} ->
+              {:stopped, %{operation: ^operation, index: private} = stopped} ->
                 not File.exists?(private) and not File.exists?(private <> ".lock") and
+                  (stopped[:objects] == nil or not File.exists?(stopped.objects)) and
                   (operation == :restore or not published?(dir))
             after
               15_000 -> false
@@ -264,7 +281,8 @@ defmodule HalC2.CheckpointPropTest do
       leftovers = Path.wildcard(Path.join(dir, ".git/#{prefix}*"))
 
       completed and File.read!(index) == index_before and
-        git!(dir, ~w(rev-parse HEAD)) == head_before and leftovers == []
+        git!(dir, ~w(rev-parse HEAD)) == head_before and leftovers == [] and
+        (operation == :restore or own_store?(dir))
     after
       :telemetry.detach(handler)
 
@@ -275,6 +293,16 @@ defmodule HalC2.CheckpointPropTest do
       File.rm_rf!(dir)
       File.rm_rf!(hold)
     end
+  end
+
+  # No temporary pack, private object directory or unreachable object is left in the
+  # repository's store.
+  defp own_store?(dir) do
+    objects = Path.join(dir, ".git/objects")
+
+    Path.wildcard(Path.join(objects, "**/tmp_pack_*")) == [] and
+      Path.wildcard(Path.join(objects, "hal-c2-checkpoint-objects-*")) == [] and
+      git!(dir, ~w(fsck --connectivity-only --no-progress)) == ""
   end
 
   defp published?(dir),

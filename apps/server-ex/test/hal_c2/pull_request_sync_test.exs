@@ -938,6 +938,89 @@ defmodule HalC2.PullRequestSyncTest do
     assert [%{"snapshot" => nil}] = thread(b)["pullRequests"]
   end
 
+  # What the wakes read off the snapshot: how long a GitHub head has gone without a
+  # check (upstream #23863), timed from one read to the next and told at the deadline
+  # itself (upstream #25437); and a read that could not see the comments keeps the
+  # stored activity rather than writing it away (upstream #33452).
+  test "a head without checks is timed across reads, and a read without comments keeps the stored activity",
+       %{dir: dir} do
+    id = thread!("t-no-checks")
+    {:ok, _} = link(id, 5, "manual")
+    rules!(dir, [stack_rule(404)])
+
+    summary = %{
+      "number" => 5,
+      "title" => "PR 5",
+      "url" => "#{@url}5",
+      "state" => "open",
+      "isDraft" => false,
+      "headBranch" => "feature",
+      "baseBranch" => "main",
+      "updatedAt" => "2026-03-01T00:00:00Z",
+      "headSha" => "h1",
+      "checksState" => nil
+    }
+
+    activity = %{"at" => "2026-03-01T00:00:00Z", "author" => "ann", "kind" => "comment"}
+    since = HalC2.Projection.JS.iso(System.system_time(:millisecond) - 16 * 60_000)
+
+    {:ok, _} =
+      sync_link(
+        id,
+        5,
+        Map.merge(summary, %{
+          "syncedAt" => Entities.now(),
+          "activity" => activity,
+          "activities" => [activity],
+          "commentStamp" => "edited",
+          "checksMissingSince" => since,
+          "noChecks" => nil
+        }),
+        nil
+      )
+
+    # The sweep reads the links the sidebar rows hold.
+    await_row(id, &match?([%{"snapshot" => %{"headSha" => "h1"}}], &1["pullRequests"]))
+    {:ok, answers} = Agent.start_link(fn -> summary end)
+
+    Application.put_env(:hal_c2, :pull_request_reader, fn refs ->
+      Map.new(refs, &{&1, Agent.get(answers, fn summary -> summary end)})
+    end)
+
+    on_exit(fn -> Application.delete_env(:hal_c2, :pull_request_reader) end)
+    start_supervised!({Sync, interval: nil})
+
+    :ok = Sync.sweep()
+
+    assert [
+             %{
+               "snapshot" => %{
+                 "noChecks" => "h1",
+                 "checksMissingSince" => ^since,
+                 "activity" => ^activity,
+                 "activities" => [^activity],
+                 "commentStamp" => "edited"
+               }
+             }
+           ] = pull_requests(id)
+
+    # A new head waits afresh.
+    Agent.update(answers, &Map.put(&1, "headSha", "h2"))
+    :ok = Sync.sweep()
+
+    assert [%{"snapshot" => %{"noChecks" => nil, "checksMissingSince" => fresh}}] =
+             pull_requests(id)
+
+    assert fresh > since
+
+    # Once a check reports, none is missing.
+    Agent.update(answers, &Map.put(&1, "checksState", "pending"))
+    :ok = Sync.sweep()
+
+    assert [%{"snapshot" => %{"noChecks" => nil, "checksMissingSince" => nil}}] =
+             pull_requests(id)
+  end
+
   test "a merged pull request settles its thread", %{dir: dir} do
     id = thread!("t-merged")
     {:ok, _} = link(id, 5, "manual")

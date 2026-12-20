@@ -62,7 +62,7 @@ Feature: The MC working with its host machine
 
   # Upstream #14519: every connect ran editor, file manager, remote target and address discovery
   # one after another, up to 5 seconds each, which could use up a client's whole connect time.
-  @backlog @mc
+  @mc
   Scenario: A client's server config does not wait on slow host discovery
     Given the MC has read the host's editors and addresses before
     And each discovery now takes 5 seconds
@@ -72,7 +72,7 @@ Feature: The MC working with its host machine
     And a first read with nothing found before waits for the discoveries together, not one after another
 
   # Upstream #29432: the first server config waited about two seconds on Tailscale's status and
-  # HTTPS check before a client could start.
+  # HTTPS check before a client could start. The MC's config has no such addresses yet (hal-c2#3203).
   @backlog @mc
   Scenario: A client's first server config does not wait on Tailscale
     Given Tailscale takes two seconds to report the MC's HTTPS address
@@ -81,13 +81,13 @@ Feature: The MC working with its host machine
     And the HTTPS address reaches the client once it is checked, without reconnecting
 
   # Upstream #7079: the agy command is Google's Antigravity CLI, not the Antigravity IDE.
-  @backlog @mc @plugin-antigravity @priority-low
+  @mc @plugin-antigravity @priority-low
   Scenario: The agy command is not taken for the Antigravity IDE
     Given the Antigravity CLI "agy" is installed on the host and the Antigravity IDE is not
     When a client reads the MC's server config
     Then the available editors do not include Antigravity
 
-  @backlog @mc @plugin-antigravity @priority-low
+  @mc @plugin-antigravity @priority-low
   Scenario: The Antigravity IDE opens a location at its line
     Given the Antigravity IDE is installed on the host
     When a client opens "src/app.ts" at line 12 column 4 in Antigravity IDE
@@ -100,7 +100,7 @@ Feature: The MC working with its host machine
     When a client reads the MC's server config
     Then the available editors include Cursor
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On a Mac Zed is found by its app before a "zed" on the PATH
     Given a Mac host with the Zed app installed and another program named "zed" earlier on its PATH
     When a client opens "src/app.ts" in Zed
@@ -324,7 +324,7 @@ Feature: The MC working with its host machine
 
   # Upstream #28566: the first config waited seconds on an unavailable Tailscale daemon while it
   # looked for remote machines; the machines it finds now follow the config.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Looking for remote machines does not hold up the first server config
     Given the host's Tailscale never answers
     When a client subscribes to the MC's server config
@@ -770,7 +770,7 @@ Feature: The MC working with its host machine
       | not signed in           | signs in to github.com  | HTTPS     |
       | signed in to github.com | signs out               | SSH       |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A JetBrains editor whose application bundle carries a version is found
     Given the editor "IntelliJ IDEA 2026.1.4.app" is installed in Applications on macOS
     When the MC looks for installed editors
@@ -780,7 +780,7 @@ Feature: The MC working with its host machine
   # Upstream #17662: systemd-oomd kills a whole cgroup, so one greedy agent took the server and
   # every other agent with it. Each agent and terminal now gets its own scope in an agents slice
   # held below the machine's memory, and the kernel picks agents before the MC.
-  @backlog @mc
+  @mc
   Scenario: An agent that runs out of memory on Linux is killed without the MC
     Given the MC runs on Linux under a systemd user manager
     And two threads each run an agent
@@ -789,7 +789,7 @@ Feature: The MC working with its host machine
     And the MC and the other agent keep running
 
   # Upstream #23913: rootless kind in an agent's session failed, asking for "Delegate=yes".
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An agent on Linux can manage the cgroups under its own scope
     Given the MC runs on Linux under a systemd user manager with cgroup v2
     When an agent or a terminal of a thread starts a tool that makes its own cgroups, such as rootless kind
@@ -798,7 +798,7 @@ Feature: The MC working with its host machine
 
   # Upstream #27176: agents that filled their memory limit slowed the server too, since they had
   # an equal share of CPU, the whole task budget and the same reclaim as the server.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Busy agents on Linux leave the MC its share of the machine
     Given the MC runs on Linux under a systemd user manager
     When its agents use all the CPU they can and start processes as fast as they can
@@ -847,15 +847,16 @@ Feature: The MC working with its host machine
     When one of their sessions ends
     Then the server and its helpers keep running
 
-  @backlog @mc
+  @mc
   Scenario: An out-of-memory kill marks only the session it ended
     Given a thread's agent was killed for using too much memory
     When the thread starts a new agent session and that turn fails for another reason
     Then the failure does not say "Killed: out of memory."
 
   # Upstream #18329: an out-of-memory kill of one tool stopped the shared Codex app-server's
-  # scope, interrupting unrelated Codex threads; the shared scope now survives the kill.
-  @backlog @mc @plugin-codex
+  # scope, interrupting unrelated Codex threads. Each Codex thread runs an app-server in a scope
+  # of its own, so a kill ends only that thread's.
+  @mc @plugin-codex
   Scenario: A Codex tool killed for using too much memory does not stop other Codex threads
     Given the MC runs on Linux under a systemd user manager
     And two threads run turns on one Codex account
@@ -914,7 +915,7 @@ Feature: The MC working with its host machine
     Then an available editor opens the project
 
   # Upstream #33558: JetBrains IDEs launched a positioned file link without its project root, opening the file inside whichever window was last active.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario: Opening a positioned file link in a JetBrains IDE targets the thread's project
     Given a thread is working in project checkout B while checkout A is open in a JetBrains IDE
     When the user opens a positioned file link from the thread in that JetBrains IDE
@@ -938,7 +939,7 @@ Feature: The MC working with its host machine
 
   # Upstream #23743: JetBrains Toolbox generates numbered shell scripts (such as "idea1") when
   # multiple installs exist, which editor discovery missed.
-  @backlog @mc
+  @mc
   Scenario: JetBrains IDEs with numbered Toolbox launcher scripts are discovered
     Given JetBrains Toolbox installed IntelliJ IDEA with a numbered launcher script such as "idea1"
     When the MC discovers installed editors and opens a workspace in IntelliJ IDEA
@@ -962,7 +963,7 @@ Feature: The MC working with its host machine
 
   # Upstream #24656: choosing generic "Zed" on Windows launched a prerelease Zed install when it
   # appeared earlier on PATH than stable Zed.
-  @backlog @mc
+  @mc
   Scenario: Choosing Zed on Windows opens stable Zed ahead of a prerelease install on PATH
     Given both a prerelease Zed binary and stable Zed are installed on Windows with the prerelease earlier on PATH
     When the user opens a workspace with generic "Zed"
@@ -970,7 +971,7 @@ Feature: The MC working with its host machine
 
   # Upstream #31246: Open in preferred editor and Reveal in Finder/Explorer passed literal "~/..."
   # paths without expanding "~" when the project directory was outside the user's home folder.
-  @backlog @mc
+  @mc
   Scenario: Open in editor and Reveal expand home-relative file links from projects outside the home folder
     Given a project is located outside the user's home directory (for example under "/Volumes" or "/tmp")
     And an agent message links a home-relative file such as "~/notes.md"
@@ -979,7 +980,7 @@ Feature: The MC working with its host machine
 
   # Upstream #29376: Windows executable discovery read only exact-case env.PATHEXT, ignoring
   # mixed-case PathExt or lowercase pathext keys.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Windows command discovery honours PATHEXT regardless of environment key casing
     Given the MC resolves a bare command on Windows with a mixed-case "PathExt" or lowercase "pathext" restricted to ".CMD"
     And both ".exe" and ".cmd" shims exist for that command

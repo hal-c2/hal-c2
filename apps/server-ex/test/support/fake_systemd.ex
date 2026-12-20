@@ -3,14 +3,20 @@ defmodule HalC2.Test.FakeSystemd do
   Test double for `HalC2.Subprocess.Scopes`'s systemd user manager seam.
 
   Simulates transient scopes without touching the host's real `systemd --user`:
-  - `wrap_argv/3` execs the command in place through a tiny `sh` script that tags
+  - `wrap_argv/4` execs the command in place through a tiny `sh` script that tags
     the process tree with `HAL_C2_FAKE_SCOPE=<unit>` (inherited across `setsid` and
     `setpgid`, preserving PID and start time, passing every argument verbatim) and
-    registers `<unit>` under `<dir>/slices/<slice>/<unit>`.
-  - `list_scopes/1` reads active units under `<dir>/slices/<slice>/`.
+    registers `<unit>` under `<dir>/slices/<slice>/<unit>`. The scope's properties are
+    in its `wrap` event.
+  - `list_scopes/1` reads the agents' units under `<dir>/slices/<slice>/` (a real
+    listing names `halc2-agent-*`, so terminals' scopes are left out).
   - `stop_scope/2` removes the unit registration and signals only processes whose
     `/proc/<pid>/environ` carries the exact `HAL_C2_FAKE_SCOPE=<unit>` entry. A
     `:no_block` stop is done before it returns too, so tests need not wait for it.
+  - `oom_kill/1` is the kernel's out-of-memory kill in a scope and systemd's stop of
+    it: SIGKILL to what it holds, and `oom_killed?/1` true until a waiting stop
+    (`reset-failed`).
+  - `set_slice_properties/2` records the slice's limits as a `slice_properties` event.
   - `watcher_killer/0` provides a helper script invoked by `Durable`'s `@shim`
     watcher when it gives up on a dead MC.
   """
@@ -49,7 +55,7 @@ defmodule HalC2.Test.FakeSystemd do
       prev_os: prev_os
     }
 
-    :persistent_term.put(@config_key, config)
+    HalC2.PersistentTerm.put(@config_key, config)
     Application.put_env(:hal_c2, :os_type, Keyword.get(opts, :os_type, {:unix, :linux}))
     Application.put_env(:hal_c2, :scope_runner, __MODULE__)
     Scopes.reset()
@@ -88,7 +94,7 @@ defmodule HalC2.Test.FakeSystemd do
   def set_probe(result) do
     case :persistent_term.get(@config_key, nil) do
       nil -> :ok
-      config -> :persistent_term.put(@config_key, %{config | probe: result})
+      config -> HalC2.PersistentTerm.put(@config_key, %{config | probe: result})
     end
   end
 
@@ -96,7 +102,7 @@ defmodule HalC2.Test.FakeSystemd do
   def set_stop(result) do
     case :persistent_term.get(@config_key, nil) do
       nil -> :ok
-      config -> :persistent_term.put(@config_key, Map.put(config, :stop, result))
+      config -> HalC2.PersistentTerm.put(@config_key, Map.put(config, :stop, result))
     end
   end
 
@@ -109,10 +115,56 @@ defmodule HalC2.Test.FakeSystemd do
     end
   end
 
-  def wrap_argv(cmd, unit, slice) do
+  def wrap_argv(cmd, unit, slice, properties) do
     %{dir: dir, wrapper: wrapper} = :persistent_term.get(@config_key)
-    record_event(dir, %{"event" => "wrap", "unit" => unit, "slice" => slice, "cmd" => cmd})
+
+    record_event(dir, %{
+      "event" => "wrap",
+      "unit" => unit,
+      "slice" => slice,
+      "cmd" => cmd,
+      "properties" => properties
+    })
+
     [wrapper, unit, slice, dir | cmd]
+  end
+
+  def set_slice_properties(slice, properties) do
+    case :persistent_term.get(@config_key, nil) do
+      nil ->
+        {:ok, ""}
+
+      %{dir: dir} ->
+        record_event(dir, %{
+          "event" => "slice_properties",
+          "slice" => slice,
+          "properties" => properties
+        })
+
+        {:ok, ""}
+    end
+  end
+
+  @doc """
+  The kernel kills what the scope `unit` holds for using too much memory, and systemd
+  stops the scope for it (`OOMPolicy=stop`): it stays failed, with `Result=oom-kill`,
+  until a waiting stop resets it.
+  """
+  def oom_kill(unit) do
+    %{dir: dir} = :persistent_term.get(@config_key)
+    File.mkdir_p!(Path.join(dir, "oom"))
+    File.write!(Path.join([dir, "oom", unit]), "")
+    record_event(dir, %{"event" => "oom_kill", "unit" => unit})
+    kill_tagged_processes(unit, :kill)
+    remove_unit_files(dir, unit)
+    :ok
+  end
+
+  def oom_killed?(unit) do
+    case :persistent_term.get(@config_key, nil) do
+      nil -> false
+      %{dir: dir} -> File.exists?(Path.join([dir, "oom", unit]))
+    end
   end
 
   def list_scopes(slice) do
@@ -124,9 +176,18 @@ defmodule HalC2.Test.FakeSystemd do
         slice_dir = Path.join([dir, "slices", slice])
 
         case File.ls(slice_dir) do
-          {:ok, names} -> {:ok, Enum.filter(names, &String.ends_with?(&1, ".scope"))}
-          {:error, :enoent} -> {:ok, []}
-          {:error, reason} -> {:error, reason}
+          {:ok, names} ->
+            {:ok,
+             Enum.filter(
+               names,
+               &(String.starts_with?(&1, "halc2-agent-") and String.ends_with?(&1, ".scope"))
+             )}
+
+          {:error, :enoent} ->
+            {:ok, []}
+
+          {:error, reason} ->
+            {:error, reason}
         end
     end
   end
@@ -142,6 +203,8 @@ defmodule HalC2.Test.FakeSystemd do
       %{dir: dir} ->
         record_event(dir, %{"event" => "stop", "unit" => unit, "mode" => Atom.to_string(mode)})
         remove_unit_files(dir, unit)
+        # A waiting stop resets a failed scope, and its result with it.
+        if mode != :no_block, do: File.rm(Path.join([dir, "oom", unit]))
         kill_tagged_processes(unit, mode)
         :ok
     end

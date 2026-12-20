@@ -28,11 +28,16 @@ defmodule HalC2.Subprocess.Priority do
   sandbox's driver, so each driver runs the same check inside, before the agent
   (`checked/1`, hal-c2/hal-c2#2887).
 
+  On Linux the prelude also raises the program's `oom_score_adj` to #{800} (upstream
+  #17662), which anyone may raise: when the whole machine runs out of memory the kernel
+  kills an agent before the MC. Where there is no `/proc` it is left as it was.
+
   `config :hal_c2, :agent_nice_probe` replaces the `ps` call (tests: a fixed inherited
   nice, as an MC raised above the test runner's own would have).
   """
 
   @agent_nice 10
+  @agent_oom_score 800
   @probe "ps -o nice= -p $$"
 
   @doc """
@@ -178,6 +183,7 @@ defmodule HalC2.Subprocess.Priority do
 
     start_check() <>
       """
+      { echo #{@agent_oom_score} >/proc/self/oom_score_adj; } 2>/dev/null
       n=$({ #{probe} | tr -d ' '; } 2>/dev/null)
       case $n in ''|-|*[!0-9-]*) n=0 ;; esac
       d=$((#{@agent_nice} - n))

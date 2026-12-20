@@ -36,7 +36,10 @@ defmodule HalC2.DelegationProofTest do
       # never ran cancels its task. Both are cancel/3, whatever the child is doing.
       # It marks the task stopped first, which a boot after a crash finishes.
       "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(stop-mark cancel cancel-refused),
-      "HalC2.Orchestration.Delegation.child_stopped/1" => "cancel",
+      # Stop on a child that never ran cancels its task; the user's Stop of a run of the
+      # task, on a child with no run left working, ends it from its last run, though a
+      # provider subagent still holds it (a background command still running does not).
+      "HalC2.Orchestration.Delegation.child_stopped/2" => ~w(cancel stop-child),
       # The Stop's cancel and the boot that finishes it clear its mark.
       "HalC2.Orchestration.Delegation.unmark_stop/2" => ~w(cancel cancel-refused finish-stop),
       "HalC2.Orchestration.Delegation.reconcile/2" => ~w(reconcile-boot reconcile-after),
@@ -99,8 +102,10 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
         "reads whether the child has a run or owed work; changes nothing",
-      "HalC2.Orchestration.Delegation.hand_over_pull_requests/1" =>
-        "moves a quiet child's pull request links to its caller; touches no task, run or delivery, so no part of how the task ends, and may be retried",
+      "HalC2.Orchestration.Delegation.quiet?/2" =>
+        "reads whether the child has a run or owed work, past a provider subagent for the user's Stop (stop-child's not commanding); changes nothing",
+      "HalC2.Orchestration.Delegation.hand_over_pull_requests/2" =>
+        "moves a quiet child's pull request links to its caller (quiet as the user's Stop has it, quiet?/2, for the settle stop-child makes); touches no task, run or delivery, so no part of how the task ends, and may be retried",
       "HalC2.Orchestration.Recovery.leaving/1" =>
         "stands in for :init stopping in a test; stopping?/0 is abstracted",
       "HalC2.Orchestration.Recovery.start_reattach/0" =>
@@ -115,9 +120,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
       "HalC2.Orchestration.Delegation hook(:hand_over_unlink)" =>
-        "a test pause inside hand_over_pull_requests/1 (abstracted), between linking onto the caller and unlinking from the child; changes no task, run or delivery",
+        "a test pause inside hand_over_pull_requests/2 (abstracted), between linking onto the caller and unlinking from the child; changes no task, run or delivery",
       "HalC2.Orchestration.Delegation hook(:handed_over)" =>
-        "the point after hand_over_pull_requests/1 (abstracted) in a settle, before the task ends; the handover changes no task, so a settle failing here is one failing before it commits, which the model has as report-fail",
+        "the point after hand_over_pull_requests/2 (abstracted) in a settle, before the task ends; the handover changes no task, so a settle failing here is one failing before it commits, which the model has as report-fail",
       "HalC2.Orchestration.Delegation hook(:continuations)" => @continuations,
       "HalC2.Orchestration.Delegation hook(:continued)" => @continuations,
       "HalC2.Orchestration.Delegation hook(:waiting)" =>
@@ -127,6 +132,8 @@ defmodule HalC2.DelegationProofTest do
       "child-end" => "a run of the child thread ends, and its report starts",
       "child-start" => "the user rolls back and asks again, so the child works again",
       "bg-start" => "a run of the child leaves a command running in the background",
+      "stale-start" =>
+        "a run of the child leaves a provider subagent whose end its provider never reports (upstream #32307)",
       "bg-end" =>
         "the command ends; Codex is woken with a run about it, Grok's runtime checks the child, as the Codex runtime does when a subagent it spawned for a delegated child ends (hal-c2#2988)",
       "wake-run" => "the Codex runtime queues its run about the command (a Claude CLI its own)",
@@ -152,7 +159,8 @@ defmodule HalC2.DelegationProofTest do
         "A task is not settled between its subagent's background work ending and the turn that work wakes",
         "A Grok subagent's background work ending settles its task with its last answer",
         "A task whose end report was lost settles without a restart",
-        "Cancelling a task that waits on background work stops that work"
+        "Cancelling a task that waits on background work stops that work",
+        "Stop clears a finished task held open by stale native activity"
       ],
       "mc/orchestration/recovery-and-idle-sessions.feature" => [
         "A delegated child is not continued after its parent was stopped"
@@ -161,7 +169,8 @@ defmodule HalC2.DelegationProofTest do
 
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
-  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark)
+  @besides ~w(crash parent-idle child-start report-fail launch-failed time-out cancel stop-mark
+              stop-child)
 
   # The code's own rules, which a rule that stays enabled takes in the end.
   @fair ~w(record launch wait-done child-end finished bg-end wake-run check sweep reconcile-boot
@@ -172,8 +181,13 @@ defmodule HalC2.DelegationProofTest do
         "async-start(2, wakes-itself)",
         "waiting-start(2, grok)",
         "async-start(2, grok)",
-        "stopped-start(2, wakes-itself)"
+        "stopped-start(2, wakes-itself)",
+        "child-stopped-start(2, wakes-itself)"
       ] do
+    # From `child-stopped-start` a run may leave a provider subagent no report ends,
+    # which only the user's Stop (or a boot) clears: the user stops it in the end.
+    fair = if init =~ "child-stopped", do: @fair ++ ["stop-child"], else: @fair
+
     test "a task settles once, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "settled-twice", [])
     end
@@ -198,6 +212,8 @@ defmodule HalC2.DelegationProofTest do
       refute_reachable(proof, unquote(init), "stale-stop", [])
     end
 
+    # Not even the user's Stop on the child: only a provider subagent no report ends
+    # (upstream #32307), which the model has apart from commands, is left behind by it.
     test "a task never ends while a command of its child runs, from #{init}", %{proof: proof} do
       refute_reachable(proof, unquote(init), "bg-settled", [])
     end
@@ -223,7 +239,15 @@ defmodule HalC2.DelegationProofTest do
 
     test "a task whose child stopped ends, across restarts, while reports are retried, from #{init}",
          %{proof: proof} do
-      assert_ltl(proof, unquote(init), "[] (stopped -> <> over)", fair: @fair)
+      assert_ltl(proof, unquote(init), "[] (stopped -> <> over)", fair: unquote(fair))
+    end
+
+    # A provider subagent no report ends holds the task until the user's Stop clears it.
+    if init =~ "child-stopped" do
+      test "a task held only by a provider subagent ends once the user stops it, from #{init}",
+           %{proof: proof} do
+        assert_ltl(proof, unquote(init), "[] (held -> <> over)", fair: unquote(fair))
+      end
     end
   end
 end

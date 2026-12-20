@@ -297,9 +297,11 @@ Feature: The HAL-C2 MCP server agents receive
     When its agent calls any tool
     Then it fails with code "thread_not_found" and "The calling thread was not found."
 
+  # A running thread is not archived (thread-organization.feature), so its turn ends first.
   @mc
   Scenario: Archiving a thread revokes its agent's credential
     Given the agent of "caller" holds a credential
+    And "caller" has no active run
     When "caller" is archived
     Then a call with that credential is refused with "invalid_mcp_credential"
 
@@ -375,7 +377,7 @@ Feature: The HAL-C2 MCP server agents receive
     Examples:
       | state                                        |
       | has no run starting, running or waiting       |
-      | is archived                                  |
+      | was archived and then given a turn            |
       | is running on a different provider instance   |
 
   # Upstream #19751: a background subagent outlives its parent's turn and calls tools with

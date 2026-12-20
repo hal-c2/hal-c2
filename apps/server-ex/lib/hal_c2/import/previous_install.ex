@@ -19,6 +19,7 @@ defmodule HalC2.Import.PreviousInstall do
 
   alias Exqlite.Sqlite3
   alias HalC2.{Attachments, Paths, Projects, Store, StreamState, Terminal, ThreadArchive}
+  require Logger
 
   @databases ~w(statev2.sqlite state.sqlite)
 
@@ -162,13 +163,16 @@ defmodule HalC2.Import.PreviousInstall do
 
       if reading != [] do
         try do
-          {:ok, _} =
+          {:ok, imported} =
             HalC2.Import.V2.run(database(path), Store,
               only: reading,
               resume: Map.new(resumed, &{&1, Store.stream_tail(Store.path(), &1)}),
               rewrite: rewrite,
               progress: events
             )
+
+          for left_out <- imported.unreadable,
+              do: Logger.warning("Import left out #{HalC2.Import.V2.describe(left_out)}")
         after
           # The import wrote these streams' events to the store, not through a stream,
           # whether it got through or not: one started meanwhile (search's backfill

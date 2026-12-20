@@ -54,6 +54,38 @@ defmodule HalC2.Steps.Timeline.Streaming do
     context
   end
 
+  # The fake writes "Intro." and the title "## Plan", pauses, writes the plan's two lines
+  # and the title "**Risks**", pauses, then writes the text under it. Each new reply text
+  # the step sees lets the agent go on.
+  step "the agent writes a section title and pauses before its paragraph", context do
+    Map.put(context, :texts, follow_releasing(context, "stream titles"))
+  end
+
+  step "the title does not appear on its own", context do
+    for text <- context.texts,
+        do: refute(Regex.match?(~r/(## Plan|\*\*Risks\*\*)\n*$/, text), inspect(text))
+
+    context
+  end
+
+  step "the title appears with the first lines of its paragraph", context do
+    assert Enum.find(context.texts, &String.contains?(&1, "## Plan")) =~
+             "## Plan\n\nFirst step.\nSecond step."
+
+    assert Enum.find(context.texts, &String.contains?(&1, "**Risks**")) =~ "**Risks**\n\nNone."
+    context
+  end
+
+  step "the agent writes a section title and then finishes the turn", context do
+    Map.put(context, :texts, follow_releasing(context, "stream a title last"))
+  end
+
+  # Held while the turn ran, then written when it ended.
+  step "the title appears", context do
+    assert context.texts == ["Done.\n\n", "Done.\n\n## Next steps\n\n"]
+    context
+  end
+
   step "the agent writes a reply", context do
     texts =
       follow(context, "stream a reply", fn state, texts ->
@@ -95,6 +127,20 @@ defmodule HalC2.Steps.Timeline.Streaming do
     {{:ok, _}, context} = World.send_message(context, title, text)
     id = World.thread_id(context, title)
     loop(id, World.stream(context, title), fun, %{seen: []})
+  end
+
+  # Follows `text`'s reply, opening the gate "go-N" once the step has seen N distinct
+  # non-empty reply texts.
+  defp follow_releasing(context, text) do
+    shown = &length(Enum.reject(&1, fn text -> text == "" end))
+
+    context
+    |> follow(text, fn state, acc ->
+      %{seen: seen} = next = record(state, acc)
+      if shown.(seen) > shown.(acc.seen), do: World.open_gate(context, "go-#{shown.(seen)}")
+      next
+    end)
+    |> Enum.reject(&(&1 == ""))
   end
 
   defp loop(id, state, fun, acc) do

@@ -3342,6 +3342,31 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # Upstream #34924: the agent that started an async delegate has other work of its own.
+  step "an agent has other work after starting an asynchronous delegate", context do
+    context = delegate(context, "parent", %{"mode" => "async", "clientRequestId" => "free"})
+    World.await_runs(context, "subagent", ["running"])
+    Map.put(context, :delegated, context.mcp_result)
+  end
+
+  # What it hears of the task while it works: delegate_task's own answer and task_status.
+  step "the agent receives a still-running task result", context do
+    Map.put(context, :results, [context.delegated, status(context)])
+  end
+
+  step "the guidance says to continue that work without waiting or polling and end the turn when done",
+       context do
+    for result <- context.results do
+      assert {:ok, %{"status" => status, "next" => next}} = result
+      assert status in ~w(starting running)
+      assert next =~ "carry on with work that does not need its result"
+      assert next =~ "Do not wait on it or poll it"
+      assert next =~ "end your turn once your other work is done"
+    end
+
+    context
+  end
+
   step "the result does not say that the completion wakes {string}, so it should end its turn and not poll",
        %{args: [_parent]} = context do
     assert {:ok, result} = context.mcp_result
@@ -3569,7 +3594,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the agent in {string} delegated a task and {string} is archived",
        %{args: [caller, caller]} = context do
-    context = delegate(context, caller, %{"mode" => "async"})
+    context = context |> delegate(caller, %{"mode" => "async"}) |> end_caller_turn(caller)
 
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
@@ -4511,6 +4536,74 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # Upstream #32307: the child's turn ended, but a subagent its provider started inside
+  # that turn still reads as running, and nothing will report its end: no run of the
+  # child is left, so nothing but the stale item holds the task open.
+  step "a delegated child finished with no live work but a native subagent still appears active",
+       context do
+    context = delegate(context, "parent", %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    [%{"id" => run_id}] = World.runs(context, "subagent")
+    item = "turn-item:native-agent-1"
+
+    {:ok, _} =
+      HalC2.Streams.commit(World.thread_id(context, "subagent"), :thread, [
+        {"turn-item", item,
+         %{
+           "s" => %{
+             "id" => item,
+             "nodeId" => item,
+             "ordinal" => 1_000,
+             "type" => "subagent",
+             "prompt" => "Look around",
+             "runId" => run_id,
+             "status" => "running",
+             "nativeItemRef" => %{"driver" => "codex", "nativeId" => "native-agent-1"}
+           }
+         }}
+      ])
+
+    end_turn(context, "Done")
+    World.await_runs(context, "subagent", ["completed"])
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] != []))
+    assert task(context)["status"] == "running"
+    context
+  end
+
+  # The Agents panel's Stop: the child's run whose background work is pending, and what
+  # it delegated.
+  step "the user stops the task", context do
+    [%{"id" => run_id}] = World.runs(context, "subagent")
+
+    result =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "subagent"),
+        "runId" => run_id,
+        "stopDelegated" => true
+      })
+
+    Map.put(context, :stop_result, result)
+  end
+
+  step "the task leaves the parent's running list", context do
+    assert {:ok, _} = context.stop_result
+    await_task(context, &(&1["status"] == "completed"))
+    assert_status(context, "completed")
+
+    running =
+      context
+      |> World.state(context.task_parent)
+      |> StreamState.list("subagent")
+      |> Enum.filter(&(&1["status"] not in ~w(completed failed cancelled interrupted)))
+
+    assert running == []
+    # Its result reaches "parent" once.
+    await_result_message(context, "parent")
+    assert [_] = result_messages(context, "parent")
+    context
+  end
+
   step "the user stops the subagent", context do
     result =
       HalC2.Orchestration.dispatch(%{
@@ -5146,6 +5239,8 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "{string} was archived while the task was still working", %{args: [parent]} = context do
+    context = end_caller_turn(context, parent)
+
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "thread.archive",
@@ -6299,6 +6394,21 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       "turn/completed",
       Map.put(child, "turn", %{"id" => child["turnId"], "status" => "completed"})
     )
+
+    context
+  end
+
+  # The caller's own turn ends, its task still working: a running thread is not archived
+  # (thread-organization.feature), and stopping it would stop the task too.
+  defp end_caller_turn(context, caller) do
+    World.send_turn(context, caller, "say Carrying on")
+
+    World.await_state(context, caller, fn state ->
+      Enum.all?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] not in ~w(preparing starting running waiting))
+      )
+    end)
 
     context
   end
