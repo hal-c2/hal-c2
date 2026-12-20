@@ -744,6 +744,62 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     assert_created(context, visibility)
   end
 
+  # Named without a project, as `az` then creates it in the one it defaults to.
+  step "the user publishes {string} to Azure DevOps as a public repository",
+       %{args: [title]} = context do
+    name = World.slug(title)
+    bare = Path.join(Mc.tmp_dir(context.mc, "published"), "#{name}.git")
+
+    context =
+      context
+      |> World.fake_cli(["az"])
+      |> World.cli_rules([
+        %{
+          "cmd" => "az",
+          "args" => ["repos create", "--name #{name} "],
+          "run" => "git init -q --bare #{bare}",
+          "stdout" => %{"name" => name, "remoteUrl" => bare, "sshUrl" => bare}
+        },
+        %{
+          "cmd" => "az",
+          "args" => ["repos show", "--repository #{name} "],
+          "stdout" => %{
+            "name" => name,
+            "project" => %{"name" => "shop"},
+            "remoteUrl" => bare,
+            "sshUrl" => bare
+          }
+        }
+      ])
+
+    {reply, context} =
+      World.call(context, "sourceControl.publishRepository", %{
+        "cwd" => World.project(context, title).root,
+        "provider" => "azure-devops",
+        "repository" => name,
+        "visibility" => "public"
+      })
+
+    Map.merge(context, %{reply: reply, published: %{repository: name, bare: bare}})
+  end
+
+  step "the repository is created and no visibility is asked of Azure DevOps", context do
+    assert {:ok, %{"status" => "pushed", "remoteUrl" => bare}} = context.reply
+    assert bare == context.published.bare
+    assert [%{"args" => args}] = World.cli_calls(context, "repos create")
+    assert Enum.take(args, 6) == ~w(repos create --detect true --name notes)
+    refute Enum.any?(args, &(&1 =~ ~r/private|public|internal|visibility/))
+    context
+  end
+
+  # Only the repository was created and read: nothing set a visibility of its own.
+  step "it is as visible as its Azure DevOps project is", context do
+    assert for(%{"args" => args} <- World.cli_calls(context, "repos "), do: Enum.take(args, 2)) ==
+             [~w(repos create), ~w(repos show)]
+
+    context
+  end
+
   step "the repository is created and added as the remote", context do
     context = assert_created(context, "private")
     assert World.git!(context.cwd, ~w(remote get-url origin)) == context.published.bare

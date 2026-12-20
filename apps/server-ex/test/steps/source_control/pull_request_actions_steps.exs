@@ -507,19 +507,22 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
   end
 
   step "the user searches reviewers for {string}", %{args: [query]} = context do
-    {{:ok, %{"candidates" => candidates}}, context} =
-      World.call(context, "pullRequests.reviewerCandidates", Shared.pr_ref(context))
+    case World.call(context, "pullRequests.reviewerCandidates", Shared.pr_ref(context)) do
+      {{:ok, %{"candidates" => candidates}}, context} ->
+        # The picker narrows what arrived by login or name, as `PullRequestReviewerPicker` does.
+        needle = String.downcase(query)
 
-    # The picker narrows what arrived by login or name, as `PullRequestReviewerPicker` does.
-    needle = String.downcase(query)
+        suggested =
+          Enum.filter(candidates, fn c ->
+            String.contains?(String.downcase(c["login"]), needle) or
+              String.contains?(String.downcase(c["name"] || ""), needle)
+          end)
 
-    suggested =
-      Enum.filter(candidates, fn c ->
-        String.contains?(String.downcase(c["login"]), needle) or
-          String.contains?(String.downcase(c["name"] || ""), needle)
-      end)
+        Map.put(context, :suggested, suggested)
 
-    Map.put(context, :suggested, suggested)
+      {refused, context} ->
+        Map.put(context, :reply, refused)
+    end
   end
 
   step "the user adds {string} and removes {string}", %{args: [added, removed]} = context do

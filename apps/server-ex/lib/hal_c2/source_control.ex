@@ -701,6 +701,20 @@ defmodule HalC2.SourceControl do
   defp create_on_host("gitlab", cwd, name, visibility),
     do: cmd("glab", ["repo", "create", name, visibility], cd: cwd)
 
+  # Azure Repos have no visibility of their own: a repository is as visible as its
+  # project, so none is asked. `project/name` names the project to create it in.
+  defp create_on_host("azure-devops", cwd, name, _visibility) do
+    {project, [name]} = name |> String.split("/", trim: true) |> Enum.split(-1)
+    project = if project != [], do: ["--project", List.last(project)], else: []
+
+    cmd(
+      "az",
+      ~w(repos create --detect true --name) ++
+        [name | project] ++ ~w(--only-show-errors --output json),
+      cd: cwd
+    )
+  end
+
   defp create_on_host(other, _cwd, _name, _visibility),
     do: {:error, "#{other} repositories are not supported here yet."}
 
