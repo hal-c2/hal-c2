@@ -1517,8 +1517,18 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
+  # A checkpoint (`HalC2.Checkpoint`) writes a commit of its own into each populated
+  # submodule; those are no one's work, so their refs are left out. They have no
+  # parent, so leaving them out hides no commit of the user's.
   defp unpublished(path, args) do
-    case git(path, args ++ ~w(rev-list --max-count=1 HEAD --all --reflog --not --remotes)) do
+    excluded = for prefix <- HalC2.Checkpoint.ref_prefixes(), do: "--exclude=#{prefix}/*"
+
+    case git(
+           path,
+           args ++
+             ~w(rev-list --max-count=1 HEAD) ++
+             excluded ++ ~w(--all --reflog --not --remotes)
+         ) do
       {:ok, ""} -> nil
       {:ok, _} -> "Submodule has commits not on a remote-tracking ref"
       {:error, _} -> "Submodule repository could not be inspected"

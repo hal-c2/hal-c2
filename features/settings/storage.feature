@@ -632,6 +632,15 @@ Feature: Storage cleanup
       When the MC sweeps storage
       Then the worktree is removed
 
+    # hal-c2#3227 review: the commit a checkpoint writes into each populated submodule is no
+    # one's work, so it alone does not keep the worktree.
+    @mc
+    Scenario: A worktree whose submodules hold only checkpoint commits is removed when nothing would be lost
+      Given the user turned on deleting worktrees idle for 8 days
+      And an idle thread's worktree has a submodule whose only unpushed commits are checkpoints
+      When the MC sweeps storage
+      Then the worktree is removed
+
     # Upstream #20368: a submodule commit that is not pushed anywhere still keeps the worktree.
     @mc @priority-high
     Scenario: A worktree whose submodule has unpublished work is kept

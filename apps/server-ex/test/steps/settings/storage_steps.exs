@@ -1853,6 +1853,19 @@ defmodule HalC2.Steps.Settings.Storage do
     context |> idle_worktree("idle work") |> submodule()
   end
 
+  step "an idle thread's worktree has a submodule whose only unpushed commits are checkpoints",
+       context do
+    context = context |> idle_worktree("idle work") |> submodule()
+    %{path: path} = context.worktree
+    # Even where every ref update is logged, a reflog the sweep reads.
+    World.git!(Path.join(path, "lib"), ~w(config core.logAllRefUpdates always))
+    File.write!(Path.join(path, "lib/README.md"), "edited by a turn\n")
+    :ok = HalC2.Checkpoint.capture(path, HalC2.Checkpoint.ref("scope", 1))
+    World.git!(Path.join(path, "lib"), ~w(checkout -q -- README.md))
+    assert HalC2.Checkpoint.exists?(Path.join(path, "lib"), HalC2.Checkpoint.ref("scope", 1))
+    context
+  end
+
   step "an idle thread's worktree has a submodule with a commit not pushed anywhere", context do
     context = context |> idle_worktree("idle work") |> submodule()
     %{path: path} = context.worktree
