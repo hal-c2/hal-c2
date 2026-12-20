@@ -392,6 +392,28 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     Map.put(context, :running, run_id)
   end
 
+  # archive-delete.feature: the idle thread, still empty, takes a launch in a new
+  # worktree as a client's draft does, its checkout held. The test process watches the
+  # setup (`HalC2.WorktreeSetup.subscribe/2`).
+  step "{string} has a turn whose worktree is still being prepared",
+       %{args: [thread]} = context do
+    context = context |> World.worktree_setup() |> hold(nil)
+    id = World.thread_id(context, thread)
+    HalC2.WorktreeSetup.subscribe(id, self())
+
+    context =
+      launch(context, nil, %{
+        "threadId" => id,
+        "reuseExistingThread" => true,
+        "title" => thread,
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => "main"},
+        "initialMessage" => message("Hello")
+      })
+
+    [%{"id" => run_id}] = runs_when(context, thread, ["preparing"])
+    Map.put(context, :preparing_run, run_id)
+  end
+
   step "the first run is preparing", context do
     assert [%{"status" => "preparing"} = run] = await_run(context, "preparing")
 

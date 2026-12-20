@@ -279,6 +279,35 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # archive-delete.feature: the caller's own turn ended after it delegated; the task
+  # still works.
+  step "an idle thread has a running task delegated through the MC", context do
+    caller = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, caller, "wait for it")
+    World.await_runs(context, caller, ["running"])
+    context = delegate(context, caller, %{"mode" => "async"})
+    World.await_runs(context, "subagent", ["running"])
+    World.send_turn(context, caller, "say Carrying on")
+    World.await_runs(context, caller, ["completed"])
+    context
+  end
+
+  step "the user tries to archive the thread", context do
+    id = World.thread_id(context, context.task_parent)
+    {reply, context} = World.dispatch(context, %{"type" => "thread.archive", "threadId" => id})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the MC refuses and leaves the thread available to receive the result", context do
+    parent = context.task_parent
+    assert {:error, message, _} = context.reply
+    assert message =~ "has delegated tasks still working"
+    assert World.thread(context, parent)["archivedAt"] == nil
+    complete(context, "Done")
+    assert await_result_message(context, parent)["text"] =~ "Done"
+    context
+  end
+
   step "the agent in {string} delegated a task that completed", %{args: [caller]} = context do
     context = delegate(context, caller, %{"mode" => "async", "task" => "say Done"})
     await_task(context, &(&1["status"] == "completed"))

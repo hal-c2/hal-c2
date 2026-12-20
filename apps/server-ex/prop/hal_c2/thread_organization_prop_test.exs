@@ -44,7 +44,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
   organization as the thread. A thread whose turn is running is never archived: the
   engine refuses until the user stops it. A turn its provider finished that the thread
   has not settled ("waiting", as a thread imported from T3 Code can hold) does not stop
-  an archive: the archive completes it. Archiving or settling an idle thread stops
+  an archive: the archive completes it. Nor does a run still preparing its workspace,
+  as a launch into a worktree leaves one: the archive cancels it with its preparation
+  (upstream #20073). A task the thread delegated through the MC that is still working
+  does stop an archive, which would drop its result, until it ends (upstream #26078).
+  Archiving or settling an idle thread stops
   every provider session it has, saying "Thread archived." or "Thread settled.", and
   leaves no runtime of it running; the session's stop is an outcome only, so a settled
   thread stays settled.
@@ -144,7 +148,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
   #   merged) | :untimed (merged, the host has not said when yet) | {:merged, at, typed}
   #   (at: when it merged, on the same scale as newest; typed: the user wrote after the
   #   merge) | {:closed, at, typed, untold} (closed without merging; untold: the wakes
-  #   heard it open and have not told the agent of the close yet)}
+  #   heard it open and have not told the agent of the close yet), task: nil | :working |
+  #   :done (the task the thread delegated through the MC)}
   # next: numbers the messages and snoozes sent.
   # snoozes: every snooze sent, as `[tid, until, id]`, for a retry to repeat.
   # decided: command id -> the reply its receipt holds.
@@ -199,6 +204,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
     requested_linked = Enum.filter(requested, &(&1 in linked))
     # Idle threads that ran a turn, whose latest run can be left "waiting".
     ran = for t <- idle, threads[t].status == :live, threads[t].ran, do: t
+    # Threads that can delegate a task, and those whose task still works, to archive.
+    delegating = for t <- live, threads[t].status == :live, do: t
+    working = for t <- delegating, threads[t].task == :working, do: t
+    # Idle threads a launch can leave a run preparing on, whose archive goes ahead.
+    preparable = for t <- idle, threads[t].status == :live, threads[t].task != :working, do: t
 
     frequency(
       always ++
@@ -257,6 +267,17 @@ defmodule HalC2.ThreadOrganizationPropTest do
         ) ++
         if(running == [], do: [], else: [{6, {:call, __MODULE__, :interrupt, [oneof(running)]}}]) ++
         if(ran == [], do: [], else: [{3, {:call, __MODULE__, :archive_waiting, [oneof(ran)]}}]) ++
+        if(delegating == [],
+          do: [],
+          else: [
+            {3, {:call, __MODULE__, :delegate, [oneof(delegating), oneof([:working, :done])]}}
+          ]
+        ) ++
+        if(working == [], do: [], else: [{3, {:call, __MODULE__, :archive, [oneof(working)]}}]) ++
+        if(preparable == [],
+          do: [],
+          else: [{3, {:call, __MODULE__, :archive_preparing, [oneof(preparable)]}}]
+        ) ++
         if(running_live == [],
           do: [],
           else: [
@@ -327,6 +348,13 @@ defmodule HalC2.ThreadOrganizationPropTest do
   def precondition(%{threads: threads}, {:call, _, :archive_waiting, [tid]}),
     do: match?(%{status: :live, running: false, ran: true}, threads[tid])
 
+  def precondition(%{threads: threads}, {:call, _, :delegate, [tid, _]}),
+    do: match?(%{status: :live}, threads[tid])
+
+  # The archive goes ahead, so no preparing run is left behind for later commands.
+  def precondition(%{threads: threads}, {:call, _, :archive_preparing, [tid]}),
+    do: match?(%{status: :live, running: false, task: task} when task != :working, threads[tid])
+
   def precondition(%{threads: threads}, {:call, _, :restart, []}),
     do: threads != %{} and not Enum.any?(threads, fn {_, t} -> t.running end)
 
@@ -349,7 +377,8 @@ defmodule HalC2.ThreadOrganizationPropTest do
           newest: nil,
           ran: false,
           pr: nil,
-          request: false
+          request: false,
+          task: nil
         })
   end
 
@@ -411,8 +440,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp organized(thread, :pin_reorder, [_, key]), do: %{thread | pin_key: key}
   defp organized(thread, :active_reorder, [_, key]), do: %{thread | active_key: key}
 
-  defp organized(thread, fun, _) when fun in [:archive, :archive_waiting],
+  defp organized(thread, fun, _) when fun in [:archive, :archive_waiting, :archive_preparing],
     do: %{thread | status: :archived}
+
+  defp organized(thread, :delegate, [_, task]), do: %{thread | task: task}
 
   defp organized(thread, :unarchive, _), do: %{thread | status: :live}
   defp organized(thread, :delete, _), do: %{thread | status: :deleted, running: false}
@@ -591,7 +622,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp refusal(%{running: true}, :archive, tid),
     do: {:error, "Thread #{tid} is still running. Stop it before archiving."}
 
-  defp refusal(thread, :archive_waiting, tid), do: refusal(thread, :archive, tid)
+  # Nor while a task it delegated through the MC still works: its result would be dropped.
+  defp refusal(%{task: :working}, :archive, tid),
+    do:
+      {:error,
+       "Thread #{tid} has delegated tasks still working. " <>
+         "Wait for them or stop them before archiving."}
+
+  defp refusal(thread, fun, tid) when fun in [:archive_waiting, :archive_preparing],
+    do: refusal(thread, :archive, tid)
 
   defp refusal(%{status: status}, :unarchive, tid) when status != :archived,
     do: {:error, "Thread #{tid} is not archived."}
@@ -648,7 +687,9 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp fresh(thread, :auto_settle_set, [_, false]),
     do: if(thread.auto_off, do: [], else: ["autoSettleDisabledAt"])
 
-  defp fresh(_thread, fun, _) when fun in [:archive, :archive_waiting], do: ["archivedAt"]
+  defp fresh(_thread, fun, _) when fun in [:archive, :archive_waiting, :archive_preparing],
+    do: ["archivedAt"]
+
   defp fresh(%{status: :deleted}, :delete, _), do: []
   defp fresh(_thread, :delete, _), do: ["deletedAt"]
 
@@ -735,7 +776,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     # ones still up saying why, and its runtime is gone; a finished turn left "waiting"
     # completes (the model's `running` is false, which `matches?/5` holds it to).
     checks =
-      if fun in [:archive, :archive_waiting] and expected == :ok,
+      if fun in [:archive, :archive_waiting, :archive_preparing] and expected == :ok,
         do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
         else: checks
 
@@ -959,12 +1000,84 @@ defmodule HalC2.ThreadOrganizationPropTest do
         tid
         |> current()
         |> StreamState.list("run")
-        |> Enum.reject(&(&1["status"] == "queued"))
+        |> Enum.reject(&(&1["status"] in ~w(queued cancelled)))
         |> Enum.max_by(& &1["ordinal"])
 
       waiting = {"run", run["id"], %{"s" => %{"status" => "waiting"}}}
       {:ok, _} = HalC2.Streams.commit(tid, :thread, [waiting])
       Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})
+    end)
+  end
+
+  # The thread's task, delegated through the MC, still working or done, as
+  # `HalC2.Orchestration.Delegation` records it on the thread that delegated it.
+  def delegate(tid, task) do
+    observe(fn ->
+      record = %{
+        "id" => "task-#{tid}",
+        "origin" => "app_owned",
+        "parentThreadId" => tid,
+        "status" => if(task == :working, do: "running", else: "completed")
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit(tid, :thread, [{"subagent", record["id"], %{"s" => record}}])
+
+      {:ok, %{}}
+    end)
+  end
+
+  # A run left preparing its workspace, as a launch into a worktree leaves it, and then
+  # the thread is archived: the run and its preparation end cancelled, so the setup can
+  # never start its turn.
+  def archive_preparing(tid) do
+    observe(fn ->
+      run_id = "run:preparing-#{System.unique_integer([:positive])}"
+      item_id = "turn-item:workspace-preparation:#{run_id}"
+      at = JS.iso(System.os_time(:millisecond))
+      ordinal = tid |> current() |> StreamState.list("run") |> Enum.map(& &1["ordinal"])
+      ordinal = Enum.max(ordinal, fn -> 0 end) + 1
+      ids = %{thread: tid, run: run_id, root_node: nil, provider_thread: nil}
+
+      run = %{
+        "id" => run_id,
+        "threadId" => tid,
+        "ordinal" => ordinal,
+        "status" => "preparing",
+        "providerInstanceId" => "codex",
+        "requestedAt" => at,
+        "startedAt" => nil
+      }
+
+      item =
+        HalC2.Orchestration.Entities.turn_item(
+          ids,
+          item_id,
+          "command_execution",
+          1,
+          "running",
+          at,
+          %{
+            "title" => "Preparing workspace"
+          }
+        )
+
+      {:ok, _} =
+        HalC2.Streams.commit(tid, :thread, [
+          {"run", run_id, %{"s" => run}},
+          {"turn-item", item_id, %{"s" => item}}
+        ])
+
+      reply = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})
+      state = current(tid)
+
+      ended =
+        {StreamState.get(state, "run")[run_id], StreamState.get(state, "turn-item")[item_id]}
+
+      case ended do
+        {%{"status" => "cancelled"}, %{"status" => "cancelled"}} -> reply
+        {run, item} -> {:preparing_left, run["status"], item["status"]}
+      end
     end)
   end
 

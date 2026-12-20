@@ -949,6 +949,113 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # The archive cancelled the run and its preparation; the setup's end as cancelled is
+  # the receipt that its clean-up is done.
+  step "the turn and its preparation are cancelled", context do
+    id = World.thread_id(context, context.thread)
+    run_id = context.preparing_run
+
+    state =
+      World.await_thread(
+        context,
+        context.thread,
+        &(HalC2.StreamState.get(&1, "run")[run_id]["status"] == "cancelled")
+      )
+
+    item = HalC2.StreamState.get(state, "turn-item")["turn-item:workspace-preparation:#{run_id}"]
+    assert item["status"] == "cancelled"
+
+    case HalC2.WorktreeSetup.subscribe(id, self()) do
+      %{"phase" => "cancelled"} -> :ok
+      _ -> await_setup_phase(id, &(&1["phase"] == "cancelled"))
+    end
+
+    assert HalC2.StreamState.list(state, "provider-turn") == []
+    refute "turn/start" in World.codex_methods(context)
+    context
+  end
+
+  step "unarchiving {string} does not start them again", %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unarchive", "threadId" => id})
+
+    World.await_row(id, &(&1["archivedAt"] == nil))
+    run_id = context.preparing_run
+    # Nothing can start it: the setup's release and a retry are both refused.
+    assert {:error, _} = HalC2.Orchestration.release_prepared(id, run_id)
+    assert {:ok, %{"retried" => false}} = HalC2.WorktreeSetup.retry(%{"threadId" => id})
+    state = World.state(context, thread)
+    assert HalC2.StreamState.get(state, "run")[run_id]["status"] == "cancelled"
+    assert HalC2.StreamState.list(state, "provider-turn") == []
+    refute "turn/start" in World.codex_methods(context)
+    context
+  end
+
+  defp await_setup_phase(thread_id, fun) do
+    receive do
+      {:hal_c2_worktree_setup, ^thread_id, snapshot} ->
+        if fun.(snapshot), do: snapshot, else: await_setup_phase(thread_id, fun)
+    after
+      10_000 -> flunk("the worktree setup never got there")
+    end
+  end
+
+  # The archive the user has open on the "desktop" socket: the archived list as fetched,
+  # with "Older spike" in it. The socket then watches the shell, whose pushes mark a
+  # thread archived or deleted: on that signal a client fetches the list again
+  # (Upstream #36909). Another device acts on the "phone" socket.
+  step "the user is viewing archived threads", context do
+    context = World.create_thread(context, "Older spike", "shop")
+    id = World.thread_id(context, "Older spike")
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => id})
+    World.await_row(id, &(&1["archivedAt"] != nil))
+
+    {result, context} =
+      World.call!(context, "orchestration.getArchivedShellSnapshot", %{}, "desktop")
+
+    assert Enum.any?(result["threads"], &(&1["id"] == id))
+    World.watch_shell(context, "desktop")
+  end
+
+  step "another device archives a thread", context do
+    id = World.thread_id(context, "Old spike")
+    command = %{"type" => "thread.archive", "threadId" => id}
+    {{:ok, _}, context} = World.dispatch(context, command, "phone")
+    Map.put(context, :elsewhere, "Old spike")
+  end
+
+  step "another device deletes one of those threads", context do
+    id = World.thread_id(context, "Older spike")
+    command = %{"type" => "thread.delete", "threadId" => id}
+    {{:ok, _}, context} = World.dispatch(context, command, "phone")
+    Map.put(context, :elsewhere, "Older spike")
+  end
+
+  step "the thread appears in the open archive without reopening it", context do
+    {listed, context} = open_archive(context, &(&1["archivedAt"] != nil))
+    assert World.thread_id(context, context.elsewhere) in listed
+    context
+  end
+
+  step "it disappears from the open archive", context do
+    {listed, context} = open_archive(context, &(&1["deletedAt"] != nil))
+    refute World.thread_id(context, context.elsewhere) in listed
+    assert World.thread_id(context, "Old spike") not in listed
+    context
+  end
+
+  # The open archive's socket hears the change, then fetches the list again.
+  defp open_archive(context, signal) do
+    {_row, context} = World.await_shell_row(context, "desktop", context.elsewhere, signal)
+
+    {result, context} =
+      World.call!(context, "orchestration.getArchivedShellSnapshot", %{}, "desktop")
+
+    {Enum.map(result["threads"], & &1["id"]), context}
+  end
+
   step "{string} and {string} are archived", %{args: titles} = context do
     Enum.reduce(titles, context, fn title, context ->
       context =
