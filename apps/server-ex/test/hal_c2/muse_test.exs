@@ -109,6 +109,38 @@ defmodule HalC2.MuseTest do
     end
   end
 
+  # The installer leaves `muse.cmd` on Windows' PATH: it is found without its extension,
+  # started by its path, and the Meta key is blanked since Windows has no `env -u`.
+  test "on Windows the installer's muse.cmd is found and the key is blanked" do
+    dir = Path.join(System.tmp_dir!(), "muse-win-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    cmd = Path.join(dir, "muse.cmd")
+    File.write!(cmd, "#!/bin/sh\n")
+    File.chmod!(cmd, 0o755)
+
+    path = System.get_env("PATH")
+    key = System.get_env("META_API_KEY")
+    System.put_env("PATH", dir)
+    System.put_env("META_API_KEY", "secret")
+    Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :os_type)
+      System.put_env("PATH", path)
+      if key, do: System.put_env("META_API_KEY", key), else: System.delete_env("META_API_KEY")
+      File.rm_rf!(dir)
+    end)
+
+    assert HalC2.Acp.find_executable("muse") == cmd
+    {:ok, argv, env} = Muse.launch("muse", runtime_mode: "approval-required")
+    assert [^cmd, "serve" | _] = argv
+    assert {"META_API_KEY", ""} in env
+    assert {"MUSE_NO_AUTO_UPDATE", "1"} in env
+
+    Application.delete_env(:hal_c2, :os_type)
+    assert HalC2.Acp.find_executable("muse") == nil
+  end
+
   test "an untrusted project's host does not trust the workspace" do
     {:ok, argv, _env} = Muse.launch("muse", runtime_mode: "approval-required", trusted: false)
     assert "serve" in argv

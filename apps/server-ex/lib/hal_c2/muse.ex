@@ -46,7 +46,7 @@ defmodule HalC2.Muse do
   which would override it, and never updates itself under the MC.
   """
   def launch(instance, opts \\ []) do
-    binary = HalC2.Acp.binary_path(instance) || "muse"
+    binary = HalC2.Acp.executable(HalC2.Acp.binary_path(instance) || "muse")
 
     serve =
       if opts[:read_only] do
@@ -64,15 +64,20 @@ defmodule HalC2.Muse do
     {prepend, append} = HalC2.Acp.route_launch_args(instance)
     serve = prepend ++ serve ++ append
 
+    # Windows has no `env`: there the key is given an empty value instead.
+    windows? = HalC2.Acp.windows?()
+
     argv =
-      if unset == [],
+      if unset == [] or windows?,
         do: [binary | serve],
         else: ["env"] ++ Enum.flat_map(unset, &["-u", &1]) ++ [binary | serve]
+
+    blanked = if windows?, do: for(key <- unset, do: {key, ""}), else: []
 
     env =
       Enum.reject(HalC2.Acp.instance_env(instance), fn {key, _} ->
         String.upcase(key) == "META_API_KEY"
-      end) ++ [{"MUSE_NO_AUTO_UPDATE", "1"}]
+      end) ++ blanked ++ [{"MUSE_NO_AUTO_UPDATE", "1"}]
 
     {:ok, argv, env}
   end
