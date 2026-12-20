@@ -58,6 +58,11 @@ defmodule HalC2.Import.V2 do
 
   alias Exqlite.Sqlite3
 
+  defmodule Refused do
+    @moduledoc "The import's own refusal: a resume that cannot go on. Its message names the stream."
+    defexception [:message]
+  end
+
   @batch 2_000
 
   # The details an earlier install's migration once left out, and the version 1
@@ -97,7 +102,7 @@ defmodule HalC2.Import.V2 do
       for {id, {skip, _last}} <- resume,
           skip > 0,
           not Enum.any?(streams, fn {_aggregate, stream_id, _legacy?} -> stream_id == id end) do
-        raise "#{id} holds more here than its install now has, so it cannot be continued"
+        raise Refused, holds_more(id)
       end
 
       totals = %{
@@ -252,9 +257,7 @@ defmodule HalC2.Import.V2 do
 
     acc = step(db, stmt, acc, store, stream_kind, stream_id)
 
-    if acc.skip > 0,
-      do:
-        raise("#{stream_id} holds more here than its install now has, so it cannot be continued")
+    if acc.skip > 0, do: raise(Refused, holds_more(stream_id))
 
     # Checked once more after the last flush, which also covers nothing after
     # the skipped changes being left to store (the tail check in `flush/4`
@@ -322,8 +325,9 @@ defmodule HalC2.Import.V2 do
               try do
                 diff_event(acc, type, acc.rewrite.(payload), occurred_at)
               rescue
-                # The import's own failures (a resume that cannot go on) name the stream.
-                error in RuntimeError ->
+                # The import's own refusals already name the stream; any other failure,
+                # a RuntimeError from applying the event included, gets it here.
+                error in Refused ->
                   reraise error, __STACKTRACE__
 
                 error ->
@@ -481,7 +485,7 @@ defmodule HalC2.Import.V2 do
   # import left it: determinism rests on the source's prefix being unchanged
   # and on the retry diffing as the stopped attempt did (see the moduledoc).
   defp push(%{skip: 1} = acc, change) do
-    if stored(change) != acc.last, do: raise(diverged(acc.stream_id))
+    if stored(change) != acc.last, do: raise(Refused, diverged(acc.stream_id))
 
     %{acc | skip: 0}
   end
@@ -492,6 +496,9 @@ defmodule HalC2.Import.V2 do
   # as `HalC2.Store.stream_tail/2` reads it back.
   defp stored({kind, entity, patch, at}),
     do: {kind, entity, JSON.decode!(JSON.encode!(patch)), at}
+
+  defp holds_more(stream_id),
+    do: "#{stream_id} holds more here than its install now has, so it cannot be continued"
 
   defp diverged(stream_id),
     do: "#{stream_id} changed here after its import stopped, so it cannot be continued"
@@ -510,7 +517,7 @@ defmodule HalC2.Import.V2 do
 
   defp verify_tail(acc, store, stream_id) do
     if HalC2.Store.stream_tail(HalC2.Store.path(store), stream_id) != acc.check_tail,
-      do: raise(diverged(stream_id))
+      do: raise(Refused, diverged(stream_id))
 
     acc
   end

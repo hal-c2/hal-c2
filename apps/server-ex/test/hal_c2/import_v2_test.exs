@@ -66,6 +66,24 @@ defmodule HalC2.Import.V2Test do
              %{kind => %{id => entity}}
   end
 
+  # Only the import's own refusals are left unprefixed: a RuntimeError raised while an
+  # event is applied (here by the rewrite) still names its stream and event.
+  @tag :tmp_dir
+  test "a RuntimeError applying an event names its stream and event", %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
+    write_node_log(source, [{"thread", "thread-1", "thread.created", thread}])
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+
+    error =
+      assert_raise RuntimeError, fn ->
+        HalC2.Import.V2.run(source, store, rewrite: fn _ -> raise "boom" end)
+      end
+
+    assert error.message =~
+             ~r/^thread-1, event \d+ \(thread.created\) could not be imported: boom/
+  end
+
   # Upstream #35884: one payload that is not JSON stopped the whole upgrade.
   @tag :tmp_dir
   test "an event whose payload is not JSON is left out and named, and the import goes on",
@@ -126,7 +144,7 @@ defmodule HalC2.Import.V2Test do
       end
     end
 
-    assert_raise RuntimeError, ~r/cannot be continued/, fn ->
+    assert_raise HalC2.Import.V2.Refused, ~r/cannot be continued/, fn ->
       HalC2.Import.V2.run(source, store, resume: %{"thread-1" => tail}, progress: write_here)
     end
 
@@ -160,7 +178,7 @@ defmodule HalC2.Import.V2Test do
       end
     end
 
-    assert_raise RuntimeError, ~r/cannot be continued/, fn ->
+    assert_raise HalC2.Import.V2.Refused, ~r/cannot be continued/, fn ->
       HalC2.Import.V2.run(source, store, resume: %{"thread-1" => tail}, progress: write_here)
     end
   end
@@ -232,7 +250,7 @@ defmodule HalC2.Import.V2Test do
       end
     end
 
-    assert_raise RuntimeError, ~r/cannot be continued/, fn ->
+    assert_raise HalC2.Import.V2.Refused, ~r/cannot be continued/, fn ->
       HalC2.Import.V2.run(source, store,
         only: ["thread-1"],
         resume: %{"thread-1" => tail},
@@ -290,7 +308,7 @@ defmodule HalC2.Import.V2Test do
     assert {:ok, _} =
              HalC2.Import.V2.run(source, store, resume: %{"thread-gone" => {0, nil}})
 
-    assert_raise RuntimeError, ~r/thread-gone holds more here/, fn ->
+    assert_raise HalC2.Import.V2.Refused, ~r/thread-gone holds more here/, fn ->
       HalC2.Import.V2.run(source, store,
         only: ["thread-gone"],
         resume: %{"thread-gone" => {2, {"thread", "thread-gone", %{}, 0}}}
