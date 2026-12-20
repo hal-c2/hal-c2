@@ -186,7 +186,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {message, ref} = :sys.get_state(pid).timer
     remaining = Process.cancel_timer(ref)
     send(pid, message)
-    _ = :sys.get_state(pid)
+    _ = HalC2.Test.VcsWatch.settle(pid)
     {message, remaining}
   end
 
@@ -407,7 +407,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {_, 0} = System.cmd("timeout", ["10", "sh", "-c", ~S(read _ < "$1"), "sh", started])
 
     HalC2.Vcs.Watch.refresh(cwd)
-    assert totals(:sys.get_state(watcher(context)).local) == {"origin/main", 6, 0}
+    assert totals(HalC2.Test.VcsWatch.settle(watcher(context)).local) == {"origin/main", 6, 0}
 
     {_, 0} = System.cmd("sh", ["-c", ~S(echo go > "$1"), "sh", held])
     assert {:ok, _} = Task.await(a, 10_000)
@@ -985,7 +985,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
     {event, context} = World.await_vcs(context, &shows_notes?/1, 10_000)
 
-    with %{lookup: {_ref, _again, pid}} <- :sys.get_state(watcher(context)) do
+    with %{lookup: {_ref, _again, pid}} <- HalC2.Test.VcsWatch.settle(watcher(context)) do
       down = Process.monitor(pid)
       assert_receive {:DOWN, ^down, :process, _, _}, 5_000
     end
@@ -1464,7 +1464,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     down = Process.monitor(pid)
     assert_receive {:DOWN, ^down, :process, _, _}, 10_000
-    state = :sys.get_state(watcher(context))
+    state = HalC2.Test.VcsWatch.settle(watcher(context))
     Map.put(context, :reply, {:ok, Map.merge(state.local, state.remote)})
   end
 
@@ -1595,8 +1595,8 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the status is refreshed and nothing about the checkout changed", context do
     HalC2.Vcs.Watch.refresh(context.cwd)
-    # The watcher has handled the refresh once it answers.
-    _ = :sys.get_state(watcher(context))
+    # The watcher has handled the refresh once its read has ended.
+    _ = HalC2.Test.VcsWatch.settle(watcher(context))
     context
   end
 

@@ -156,10 +156,10 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
   end
 
   # Fires the watcher's fetch timer now, as if its interval had passed, and waits
-  # until the watcher has handled it.
+  # until the fetch it runs off its process has landed.
   defp fire_fetch(%{checkout: %{watch: watch}}) do
     send(watch, :fetch)
-    _ = :sys.get_state(watch)
+    _ = HalC2.Test.VcsWatch.settle(watch)
     :ok
   end
 
