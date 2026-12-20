@@ -12,6 +12,7 @@
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
+# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
 import glob, json, os, re, signal, string, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
@@ -128,11 +129,17 @@ def answer_from_gate(ctx, turn_id, name="answer"):
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-gate-{PROCESS_TOKEN}", "text": answer}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
-# "stream paragraphs" writes three paragraphs and a code block in pieces; "stream a reply"
-# writes text while a command runs and the plan changes. Each waits at gates in between.
+# "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
+# writes section titles and pauses after each; "stream a title last" ends the reply on a
+# title; "stream a reply" writes text while a command runs and the plan changes. Each
+# waits at gates in between.
 def stream_reply(ctx, text):
     if "stream paragraphs" in text:
         parts = ["One.\n\nTw", "o.\n\n```\ncode", "\n```\n\nThree."]
+    elif "stream titles" in text:
+        parts = ["Intro.\n\n## Plan\n\n", "First step.\nSecond step.\n\n**Risks**\n\n", "None.\n\n", "Done."]
+    elif "stream a title last" in text:
+        parts = ["Done.\n\n## Next steps\n\n"]
     else:
         parts = ["Working on it.\n\nStill ", "going.\n\nDone."]
     msg = {**ctx, "item": {"type": "agentMessage", "id": "msg-stream", "text": ""}}
@@ -145,6 +152,8 @@ def stream_reply(ctx, text):
             send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "inProgress"}}})
             send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": "cmd-s", "delta": "a.txt\n"}})
             send({"method": "turn/plan/updated", "params": {**ctx, "plan": [{"step": "List files", "status": "inProgress"}]}})
+    if "stream a title last" in text:
+        gate("go-1")
     if "stream a reply" in text:
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
     send({"method": "item/completed", "params": {**ctx, "item": {**msg["item"], "text": "".join(parts)}}})
@@ -479,7 +488,7 @@ for line in sys.stdin:
             continue
         if fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
-        if "stream paragraphs" in text or "stream a reply" in text:
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
@@ -846,6 +855,14 @@ for line in sys.stdin:
     elif method == "thread/revert" and paginated and page_size and int(params["beforeTurnId"].rsplit("-", 1)[1]) <= turns - page_size:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
+        # FAKE_CODEX_HOLD_REVERT names a folder with the fifos "notify" and "gate": the
+        # revert says "held" down notify and waits for a line on gate before it answers.
+        hold = os.environ.get("FAKE_CODEX_HOLD_REVERT")
+        if hold:
+            with open(os.path.join(hold, "notify"), "w") as notify:
+                notify.write("held\n")
+            with open(os.path.join(hold, "gate")) as gate:
+                gate.readline()
         thread_id = f"native-thread-1-before-{params['beforeTurnId']}"
         send({"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}})
     elif method == "thread/rollback" and paginated:

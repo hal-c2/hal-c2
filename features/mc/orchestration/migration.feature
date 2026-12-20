@@ -237,7 +237,7 @@ Feature: Bringing history over from the Node server
     And messages older than that are left out
 
   # Legacy: apps/server/src/orchestration-v2/Orchestrator.ts (shouldPrepareLegacyImportHandoff)
-  @backlog @mc
+  @mc
   Scenario: A migrated thread hands its history over again until a run completes
     Given a thread was migrated from the version 1 orchestrator
     And its first run after the migration failed before the agent answered
@@ -246,7 +246,7 @@ Feature: Bringing history over from the Node server
     And once a run has completed, later messages no longer carry it
 
   # Upstream #35884: migration 64 skips thread payloads that are not valid JSON.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: One malformed thread record does not block the upgrade
     Given one thread payload contains invalid JSON
     When the MC upgrades thread records

@@ -318,8 +318,19 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
 
   # A run already due (one missed while the MC was down) fires on the timer's
   # next wake; a later one when time reaches it.
+  # A task run now (orchestration's interrupted run) has the run in its reply.
   step "the task runs", context do
-    if context[:hook], do: webhook_ran(context), else: scheduled_run(context)
+    cond do
+      Map.has_key?(context, :run_count) -> ran_now(context)
+      context[:hook] -> webhook_ran(context)
+      true -> scheduled_run(context)
+    end
+  end
+
+  defp ran_now(context) do
+    assert {:ok, %{"task" => %{"lastRunStatus" => "succeeded"} = task}} = context.reply
+    assert task["runCount"] == context.run_count + 1
+    context
   end
 
   # A webhook task's run is the one its last request started.

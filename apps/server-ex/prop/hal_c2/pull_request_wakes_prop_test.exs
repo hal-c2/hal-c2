@@ -45,6 +45,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     whichever order they land in, and news of one never hides the other's;
   - leaving the merge queue (`rem`, numbered like activity) is news once per removal
     while the pull request is open, and never beside the merge or close that ended it;
+  - a head the sync found without checks past the deadline (`no_checks`) is news once
+    per head while the pull request is open, heard with the checks, and never told
+    as a pass;
   - a link subscribed to some kinds of news (`notify`) wakes the thread only for those;
     the rest is heard without a wake, and is not told once it subscribes again, while
     news of a kind it is subscribed to stays to be told, a review beside a comment
@@ -126,7 +129,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   # comment, own_review, own_comment, rem}, `review` and `comment` numbering the newest
   # trusted one of each kind by someone else, `own_review` and `own_comment` the
   # newest of each by the signed-in account, and `rem` the newest removal from the
-  # merge queue (0 for none); `clock` is the newest so far, and `during` the own ones
+  # merge queue (0 for none), and `no_checks` the head the sync found without checks
+  # past the deadline (nil for none); `clock` is the newest so far, and `during` the own ones
   # posted while a run was going. `runs` counts the runs started, the last one going
   # while `busy`. `told` keeps the newest review and comment heard apart.
   def initial_state,
@@ -152,11 +156,17 @@ defmodule HalC2.PullRequestWakesPropTest do
       upgraded: false
     }
 
+  # Weighted toward what makes news worth checking: a thread with no link links one
+  # at once, and once linked, syncs and checks dominate, so a case of ten or so commands
+  # often lands several snapshots on a wakeable, linked thread (not settled, archived,
+  # delegated or switched off; those toggles stay rare so they do not hide the news).
   def command(state) do
+    linked = linked(state)
+
     frequency(
       [
-        {2, {:call, __MODULE__, :link, [oneof(@numbers)]}},
-        {6, {:call, __MODULE__, :check, []}},
+        {if(linked == [], do: 12, else: 1), {:call, __MODULE__, :link, [oneof(@numbers)]}},
+        {if(linked == [], do: 1, else: 10), {:call, __MODULE__, :check, []}},
         {1, {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :restart_settings, []}},
         {1,
@@ -166,17 +176,17 @@ defmodule HalC2.PullRequestWakesPropTest do
         {1, {:call, __MODULE__, if(state.wakes, do: :wakes_off, else: :wakes_on), []}},
         {1, {:call, __MODULE__, if(state.auto, do: :auto_off, else: :auto_on), []}},
         {1, {:call, __MODULE__, if(state.plugin, do: :plugin_off, else: :plugin_on), []}},
-        {3, run_call(state)}
+        {2, run_call(state)}
       ] ++
         if(state.delegated, do: [], else: [{1, {:call, __MODULE__, :delegate, []}}]) ++
-        case linked(state) do
+        case linked do
           [] ->
             []
 
           linked ->
             [
               {1, {:call, __MODULE__, :unlink, [oneof(linked)]}},
-              {6, sync_call(state, linked)},
+              {16, sync_call(state, linked)},
               {2, {:call, __MODULE__, :notify, [oneof(linked), notify()]}}
             ]
         end
@@ -192,13 +202,16 @@ defmodule HalC2.PullRequestWakesPropTest do
   # else and by the signed-in account, and the newest removal from the merge queue:
   # at most one of them new, the rest as last time.
   defp sync_call(state, linked) do
-    let [n, s, checks, merge, head, stamped, posted] <- [
+    let [n, s, checks, merge, head, missing, stamped, posted] <- [
           oneof(linked),
           frequency([{6, "open"}, {1, "merged"}, {1, "closed"}]),
-          oneof([nil, "pending", "failing", "passing"]),
+          # No checks often enough that a head long without them is told and then heard.
+          frequency([{3, nil}, {1, "pending"}, {1, "failing"}, {1, "passing"}]),
           oneof(["mergeable", "conflicting", "unknown"]),
           # The head commit, which a push changes; a host may leave it out.
           oneof([nil, "h1", "h2"]),
+          # Whether the open head's checks have been missing past the deadline.
+          frequency([{1, false}, {3, true}]),
           # An upgrade lands at some sync: before it snapshots are unstamped,
           # from it on they carry the stamp.
           if(state.upgraded, do: oneof([true]), else: frequency([{1, true}, {3, false}])),
@@ -230,7 +243,14 @@ defmodule HalC2.PullRequestWakesPropTest do
       {:call, __MODULE__, :sync,
        [
          n,
-         %{state: s, checks: checks, merge: merge, head: head, stamped: stamped}
+         %{
+           state: s,
+           checks: checks,
+           merge: merge,
+           head: head,
+           no_checks: if(missing and s == "open" and checks == nil, do: head),
+           stamped: stamped
+         }
          |> Map.merge(posts)
          |> Map.merge(edits)
        ]}
@@ -269,7 +289,7 @@ defmodule HalC2.PullRequestWakesPropTest do
     last = fn key -> (previous && previous[key]) || 0 end
     new = state.clock + 1
 
-    n in linked(state) and
+    n in linked(state) and snapshot.no_checks in [nil, snapshot.head] and
       Enum.all?(@timed, &(snapshot[&1] in [new, last.(&1)])) and
       Enum.count(@timed, &(snapshot[&1] == new)) <= 1
   end
@@ -451,7 +471,10 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   # What `told` keeps of each kind of news.
   defp fields(news) when news in [:merged, :closed], do: [:state]
-  defp fields(news) when news in [:checks_failing, :checks_passing], do: [:checks, :failed]
+
+  defp fields(news) when news in [:checks_failing, :checks_passing, :no_checks],
+    do: [:checks, :failed, :no_checks]
+
   defp fields(:conflicting), do: [:merge, :conflict_head]
   defp fields(:left_merge_queue), do: [:rem]
   defp fields({:activity, kind}), do: [kind]
@@ -464,7 +487,11 @@ defmodule HalC2.PullRequestWakesPropTest do
     do: %{
       link
       | told:
-          advance(%{failed: false, review: 0, comment: 0, rem: 0, stamped: false}, snapshot, [])
+          advance(
+            %{failed: false, review: 0, comment: 0, rem: 0, stamped: false, no_checks: nil},
+            snapshot,
+            []
+          )
     }
 
   # Wakes off hears as a settled thread does: nothing beyond the baseline
@@ -521,6 +548,7 @@ defmodule HalC2.PullRequestWakesPropTest do
           effective(snapshot, :own_comment)
         ]),
       rem: Enum.max([told.rem, snapshot.rem]),
+      no_checks: snapshot.no_checks || told.no_checks,
       stamped: told.stamped or snapshot.stamped
     }
   end
@@ -558,7 +586,9 @@ defmodule HalC2.PullRequestWakesPropTest do
         open? and snapshot.checks == "passing" and told.failed and :checks_passing,
         open? and snapshot.merge == "conflicting" and
           (told.merge != "conflicting" or new_head?(told, snapshot)) and :conflicting,
-        open? and snapshot.rem > told.rem and :left_merge_queue
+        open? and snapshot.rem > told.rem and :left_merge_queue,
+        open? and snapshot.no_checks != nil and snapshot.no_checks == snapshot.head and
+          told.no_checks != snapshot.no_checks and :no_checks
       ],
       & &1
     ) ++ others ++ own
@@ -579,6 +609,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp event(:checks_passing), do: "checks"
   defp event(:conflicting), do: "conflicts"
   defp event(:left_merge_queue), do: "merge_queue"
+  defp event(:no_checks), do: "checks"
   defp event({:activity, :review}), do: "reviews"
   defp event({:activity, :comment}), do: "comments"
 
@@ -645,6 +676,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp label(:merged), do: "merged"
   defp label(:closed), do: "closed"
   defp label(:left_merge_queue), do: "left merge queue"
+  defp label(:no_checks), do: "no checks reported"
   defp label({:activity, :review}), do: "new review"
   defp label({:activity, :comment}), do: "new comment"
 
@@ -749,6 +781,7 @@ defmodule HalC2.PullRequestWakesPropTest do
             "checksState" => snapshot.checks,
             "mergeability" => snapshot.merge,
             "headSha" => snapshot.head,
+            "noChecks" => snapshot.no_checks,
             "activity" => List.last(activities),
             "ownActivity" => List.last(own),
             "activities" => activities,

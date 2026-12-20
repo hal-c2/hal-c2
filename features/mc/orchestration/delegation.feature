@@ -361,7 +361,7 @@ Feature: Delegating tasks to subagents
     Then the wait returns the task as working and says the wait timed out
 
   # Upstream #34924: running delegates leave the agent free to continue independent work.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Running delegates leave the agent free to continue independent work
     Given an agent has other work after starting an asynchronous delegate
     When the agent receives a still-running task result
@@ -856,7 +856,7 @@ Feature: Delegating tasks to subagents
   # Upstream #25662: a wake-policy change planned from a stale read put a checkpointed run back to running.
   @mc @priority-high
   Scenario: Changing a task's wake policy leaves a settled run settled
-    Given the agent in "parent" delegated a task and is waiting
+    Given the agent in "parent" delegated a task that wakes it only once it is idle
     And the run of "parent" completed its checkpoint just before the wake policy is changed to always
     Then the run stays completed
     And the next run of "parent" can start
@@ -1749,7 +1749,7 @@ Feature: Delegating tasks to subagents
     Then the parent receives a failure and the task leaves the running list
 
   # Upstream #32307: Stop clears a finished task held open by stale native activity.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Stop clears a finished task held open by stale native activity
     Given a delegated child finished with no live work but a native subagent still appears active
     When the user stops the task

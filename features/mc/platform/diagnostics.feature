@@ -24,7 +24,8 @@
 #     server.getHostResources, server.getProcessResourceHistory, server.getResourceTelemetryHistory,
 #     server.retryResourceTelemetry, server.signalProcess, subscribeResourceTelemetry)
 #   apps/server/src/observability/BrowserTraceCollector.ts
-#   apps/server/src/cli/triage.ts, apps/server/src/cli/triagePrompt.ts (hal-c2 triage, kept identical to .github/triage/PLAYBOOK.md)
+#   apps/server/src/cli/triage.ts, apps/server/src/cli/triagePrompt.ts, apps/server/src/triage/triageSession.ts (hal-c2 triage)
+#   apps/server-ex/lib/hal_c2/triage.ex, apps/server-ex/priv/triage/playbook.md (hal-c2-service triage, server.prepareTriage)
 #   apps/server/src/observability/RpcInstrumentation.ts, Attributes.ts, Metrics.ts (request spans, outcomes, model labels)
 #   apps/server/src/resourceTelemetry/HostResources.ts, ResourceTelemetryHistory.ts, Model.ts (host reading, history bounds, deltas, identity, lifecycle counters)
 #   apps/server/src/provider/Layers/EventNdjsonLogger.ts (per-record budget, transient event filter, rotation, retention)
@@ -485,7 +486,7 @@ Feature: MC diagnostics
 
   # The triage command is run by an operator next to an installed HAL-C2, with or without an
   # MC running.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The triage command writes a context file and a prompt for an agent to investigate
     When the operator runs "hal-c2 triage"
     Then a new folder under the triage reports holds "context.md" and "prompt.md"
@@ -493,41 +494,41 @@ Feature: MC diagnostics
     And the context says whether an MC is running, naming the dead process when its state file is stale
     And the context lists the folders HAL-C2 keeps its files in
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The triage command hands the prompt to the one agent that is installed
     Given only the Claude command-line agent is installed
     When the operator runs "hal-c2 triage"
     Then Claude opens interactively in the triage folder with the prompt
     And the triage command exits with Claude's exit status
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The triage command can pass a model to the agent
     Given only the Codex command-line agent is installed
     When the operator runs "hal-c2 triage --model gpt-5"
     Then Codex opens with the model "gpt-5"
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: With two agents installed the triage command asks which to use
     Given both Claude and Codex are installed
     And the operator is at a terminal
     When the operator runs "hal-c2 triage"
     Then the operator is asked which agent to use
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: With two agents installed and no terminal the triage command asks for a choice up front
     Given both Claude and Codex are installed
     And there is no terminal to ask on
     When the operator runs "hal-c2 triage"
     Then the command fails saying to re-run with an agent named
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Naming an agent that is not installed fails
     Given Codex is not installed
     When the operator runs "hal-c2 triage --agent codex"
     Then the command fails saying "codex" is not installed or was not found on the path
 
   # Upstream #22753: triage ran only from a terminal, out of reach from the apps.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: The user starts triage from the command palette
     When the user chooses "Triage an issue" in the command palette
     Then a thread under "No project" opens on the machine on screen, asking "What went wrong?"
@@ -535,7 +536,7 @@ Feature: MC diagnostics
     And the user can pick any provider, describe the problem and send it
 
   # Upstream #22753: the source of the running version is fetched while the user writes.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Triage from the app fetches the source of the version the MC runs
     When a client asks the MC to prepare triage
     Then the context file and the prompt are written as "hal-c2 triage" writes them
@@ -549,14 +550,14 @@ Feature: MC diagnostics
     When the user chooses "Triage an issue"
     Then the user is told triage could not start and to run "hal-c2 triage" instead
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: With no agent installed the triage files are left to paste into any agent
     Given neither Claude nor Codex is installed
     When the operator runs "hal-c2 triage"
     Then the command says where "prompt.md" and "context.md" were written
     And it says to paste the prompt into an agent of the operator's choice
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The triage prompt investigates without changing the installation or filing on its own
     When the agent follows the triage prompt
     Then it asks the user what went wrong before looking
@@ -578,7 +579,7 @@ Feature: MC diagnostics
     Then the MC absorbs the log-write failure and stays running instead of crashing
 
   # Upstream #28192: when hal-c2 triage's launched agent exited non-zero, triage stopped silently without pointing at the prompt.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: When the triage agent fails to start, hal-c2 triage points at the written prompt
     Given Codex or Claude is installed but exits with a non-zero status when started
     When the operator runs "hal-c2 triage"
@@ -601,14 +602,14 @@ Feature: MC diagnostics
       | server-child.log.+4  |
 
   # Upstream #33782: triage follows the draft when you switch machines.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A triage draft follows its destination
     When the user moves an unsent triage draft to another machine
     Then the destination prepares its own context and playbook
     And the draft links the new playbook while preserving edits made during the move
 
   # Upstream #33782: triage follows the draft when you switch machines.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A failed triage move keeps the original draft
     Given the destination cannot prepare triage
     When the user moves a triage draft there

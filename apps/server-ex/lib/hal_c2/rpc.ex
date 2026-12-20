@@ -171,6 +171,7 @@ defmodule HalC2.Rpc do
        }}
 
   def handle("server.acceptAcpRegistryUrlAuth", input), do: HalC2.Acp.UrlAuth.accept(input)
+  def handle("server.prepareTriage", input), do: HalC2.Triage.prepare(input)
 
   def handle("provider.uploadFeedback", input),
     do: HalC2.Orchestration.handle("provider.uploadFeedback", input)

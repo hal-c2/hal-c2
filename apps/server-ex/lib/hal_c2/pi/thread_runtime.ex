@@ -680,7 +680,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     {:noreply, state}
   end
 
-  def handle_info({:EXIT, conn, _reason}, %{conn: conn} = state) do
+  def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
     # With a turn open, `end_turn/3` already answered every outstanding steer;
     # without one there should be none, but answer any left rather than drop them.
     # The MC ending Pi on the way down leaves the run for the next boot's recovery
@@ -691,10 +691,11 @@ defmodule HalC2.Pi.ThreadRuntime do
           end_turn(
             state,
             "failed",
-            if(state.interrupted,
-              do: "Pi process was stopped.",
-              else: "Pi process exited unexpectedly."
-            )
+            cond do
+              state.interrupted -> "Pi process was stopped."
+              failure = Connection.oom_failure(reason) -> failure
+              true -> "Pi process exited unexpectedly."
+            end
           ),
         else: %{state | steers: unanswered(state.steers, "failed")}
 

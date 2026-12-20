@@ -1678,4 +1678,348 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     git(context, ["remote", "set-url", "origin", "git@github.com:acme/elsewhere.git"])
     refresh(context)
   end
+
+  # --- upstreams, branch names and remotes git reports in its own spellings --------------
+
+  step "the current branch tracks the local branch {string}", %{args: [upstream]} = context do
+    git(context, ["checkout", "-q", "-b", "feature/tax"])
+    git(context, ["checkout", "-q", upstream])
+    World.commit!(context.cwd, %{"main-only.ts" => "1\n"}, "Main moves on")
+    git(context, ["checkout", "-q", "feature/tax"])
+    World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
+    git(context, ["branch", "-q", "--set-upstream-to", upstream])
+    Map.put(context, :branch, "feature/tax")
+  end
+
+  step "the user checks sync status", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the upstream is {string} with its ahead and behind counts",
+       %{args: [upstream]} = context do
+    assert HalC2.Git.upstream(context.cwd, context.branch) == %{remote: nil, ref: upstream}
+    assert status(context)["hasUpstream"] == true
+    assert {status(context)["aheadCount"], status(context)["behindCount"]} == {1, 1}
+    context
+  end
+
+  step "the user checks status on branch {string}", %{args: [branch]} = context do
+    git(context, ["checkout", "-q", "-b", branch])
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the branch is shown as {string} with HEAD attached", %{args: [branch]} = context do
+    assert HalC2.Git.current_branch(context.cwd) == branch
+    assert status(context)["refName"] == branch
+    context
+  end
+
+  # The lookup reads the counts, then waits at a gate for the host while the agent merges.
+  step "an agent merged the upstream branch and an older pull request lookup is pending",
+       context do
+    git(context, ["checkout", "-q", "-b", "feature/tax"])
+    World.commit!(context.cwd, %{"tax.ts" => "1\n"}, "Add tax")
+    git(context, ~w(push -q -u origin HEAD))
+    other = Mc.tmp_dir(context.mc, "other")
+    World.git!(other, ["clone", "-q", "-b", "feature/tax", context.bare, "."])
+
+    World.git!(
+      other,
+      ~w(-c user.email=o@example.com -c user.name=O commit -q --allow-empty -m upstream)
+    )
+
+    World.git!(other, ~w(push -q origin HEAD))
+    git(context, ~w(fetch -q origin))
+    World.commit!(context.cwd, %{"rate.ts" => "1\n"}, "Add rate")
+
+    context = context |> shared_answers() |> show(true)
+    assert {context.vcs.remote["aheadCount"], context.vcs.remote["behindCount"]} == {1, 1}
+    Application.put_env(:hal_c2, :auto_actions, false)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :auto_actions) end)
+
+    gate = Path.join(Mc.tmp_dir(context.mc, "gate"), "lookup")
+    {_, 0} = System.cmd("mkfifo", [gate])
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list", "--head feature/tax"],
+          "run" => "cat '#{gate}' > /dev/null",
+          "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+        }
+      ])
+
+    HalC2.Vcs.Watch.turn_ended(context.cwd)
+    %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
+    # Opening the gate to write waits until the lookup reads it: its counts are read.
+    {:ok, gate} = File.open(gate, [:write, :raw])
+    git(context, ~w(merge -q --no-edit origin/feature/tax))
+    Map.merge(context, %{late_lookup: pid, gate: gate})
+  end
+
+  step "the turn ends", context do
+    World.run_turn(context, context.thread_title, "write notes.md")
+  end
+
+  step "the latest local ahead and behind counts appear immediately", context do
+    {event, context} =
+      World.await_vcs(context, fn event ->
+        event["_tag"] == "remoteUpdated" and
+          {event["remote"]["aheadCount"], event["remote"]["behindCount"]} == {2, 0}
+      end)
+
+    assert event["remote"]["hasUpstream"]
+    assert Process.alive?(context.late_lookup)
+    context
+  end
+
+  step "the late lookup cannot replace them with stale counts", context do
+    # The lookup that follows the late one answers at once.
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["pr list", "--head feature/tax"],
+          "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+        }
+      ])
+
+    down = Process.monitor(context.late_lookup)
+    File.close(context.gate)
+    assert_receive {:DOWN, ^down, :process, _, _}, 10_000
+    # The late lookup's answer is handled before its end: its pull request is held.
+    state = :sys.get_state(watcher(context))
+    assert %{"number" => 42} = state.remote["pr"]
+    assert {state.remote["aheadCount"], state.remote["behindCount"]} == {2, 0}
+
+    with %{lookup: {_ref, _again, pid}} <- state do
+      down = Process.monitor(pid)
+      assert_receive {:DOWN, ^down, :process, _, _}, 10_000
+    end
+
+    remote = :sys.get_state(watcher(context)).remote
+    assert {remote["aheadCount"], remote["behindCount"]} == {2, 0}
+    context
+  end
+
+  step "the repository fetches from {string}", %{args: [url]} = context do
+    git(context, ["remote", "set-url", "origin", url])
+    context
+  end
+
+  step "the MC identifies the remote", context do
+    Map.put(context, :remote, HalC2.PullRequests.Discovery.remote(context.cwd))
+  end
+
+  # Only SSH spells a host before a colon (`host:path`); every other transport is a URL.
+  step "it recognizes SSH with host {string}", %{args: [host]} = context do
+    assert %{host: ^host, repository: "repo"} = context.remote
+    context
+  end
+
+  step "origin lists a GitHub URL followed by a GitLab mirror", context do
+    # The mirror is served from a bare repository of its own (`World.github_remote/3`).
+    remotes = context.bare |> Path.dirname() |> Path.dirname()
+    mirror = Path.join([remotes, "@gitlab.com", "mirror", Path.basename(context.bare)])
+    File.mkdir_p!(Path.dirname(mirror))
+    World.git!(remotes, ["init", "-q", "--bare", "-b", "main", mirror])
+    repository = context.repository |> String.split("/") |> List.last()
+
+    git(context, [
+      "remote",
+      "set-url",
+      "--add",
+      "origin",
+      "git@gitlab.com:mirror/#{repository}.git"
+    ])
+
+    published(context, "feature/tax")
+
+    World.cli_rules(context, [
+      %{
+        "args" => ["pr list", "--head feature/tax"],
+        "stdout" => [pr(42, "feature/tax", "OPEN", false)]
+      }
+    ])
+  end
+
+  step "the user checks the current branch", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "the branch still shows its GitHub pull request", context do
+    assert %{"number" => 42, "url" => "https://github.com/acme/shop/pull/42"} =
+             status(context)["pr"]
+
+    context
+  end
+
+  # --- how often status reads git (upstream #34460, #33423, #29155, #36870, #23134) ------
+
+  defp git_calls(context), do: context.git_log |> File.read!() |> String.split("\n", trim: true)
+
+  # Calls to `git status` that look at untracked files (those that leave them out read
+  # only the branch).
+  defp untracked_scans(context) do
+    Enum.filter(
+      git_calls(context),
+      &((&1 =~ ~r/ status / and not String.contains?(&1, "--untracked-files=no")) or
+          &1 =~ ~r/ ls-files .*--others/)
+    )
+  end
+
+  defp listings(context),
+    do: Enum.filter(git_calls(context), &String.contains?(&1, "--untracked-files=all"))
+
+  defp put_env(key, value) do
+    previous = Application.get_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, key, previous),
+        else: Application.delete_env(:hal_c2, key)
+    end)
+  end
+
+  defp status_files(context),
+    do: Map.new(status(context)["workingTree"]["files"], &{&1["path"], &1})
+
+  step "listing the untracked files of {string} failed because there were too many",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    Mc.ensure(HalC2.Vcs.UntrackedFailures)
+    clock = :atomics.new(1, signed: true)
+    put_env(:vcs_clock, fn -> :atomics.get(clock, 1) end)
+
+    World.commit!(context.cwd, %{"cart.ts" => "one\n"}, "Add the cart")
+    File.write!(Path.join(context.cwd, "cart.ts"), "one\ntwo\n")
+    vendor = Path.join(context.cwd, "vendor")
+    File.mkdir_p!(vendor)
+
+    for n <- 1..300,
+        do: File.write!(Path.join(vendor, "package-#{n}-with-a-long-name.js"), "x\n")
+
+    # Listed one by one the untracked files print past the limit; collapsed they fit.
+    put_env(:vcs_status_limits, max_bytes: 4_000)
+    context = refresh(context)
+    assert status(context)["workingTree"]["files"] |> Enum.any?(&(&1["path"] == "vendor/"))
+    Map.put(context, :vcs_clock, clock)
+  end
+
+  step "the MC refreshes the status of {string} again", %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    context |> record_git() |> refresh()
+  end
+
+  step "it does not list the untracked files again for a while", context do
+    assert listings(context) == []
+    :atomics.add(context.vcs_clock, 1, 59_999)
+    context = refresh(context)
+    assert listings(context) == [], "listed again before a minute passed"
+    :atomics.add(context.vcs_clock, 1, 1)
+    context = refresh(context)
+    assert length(listings(context)) == 1, "not listed again after a minute"
+    # It failed again, so the next try waits longer.
+    :atomics.add(context.vcs_clock, 1, 60_000)
+    context = refresh(context)
+    assert length(listings(context)) == 1, "listed again a minute after the second failure"
+    context
+  end
+
+  step "the branch totals are still shown for tracked changes", context do
+    assert %{"insertions" => 1, "deletions" => 0} = status_files(context)["cart.ts"]
+    assert status(context)["hasWorkingTreeChanges"]
+    context
+  end
+
+  step "the folder {string} has a .git file pointing at a git folder that no longer exists",
+       %{args: [name]} = context do
+    folder = Path.join(Mc.tmp_dir(context.mc, "trees"), name)
+    File.mkdir_p!(folder)
+    gone = Path.join(Path.dirname(folder), "gone/.git/worktrees/#{name}")
+    File.write!(Path.join(folder, ".git"), "gitdir: #{gone}\n")
+    Map.put(context, :folder, folder)
+  end
+
+  step "the MC reads the status of {string} with git 2.56 or later", context do
+    {version, 0} = System.cmd("git", ["version"])
+    [major, minor] = Regex.run(~r/(\d+)\.(\d+)/, version, capture: :all_but_first)
+
+    # An older git words the failure as before; it then stands in for 2.56 with its words.
+    if {String.to_integer(major), String.to_integer(minor)} < {2, 56} do
+      script = Path.join(Mc.tmp_dir(context.mc, "git-2.56"), "git")
+
+      File.write!(script, """
+      #!/bin/sh
+      echo "fatal: gitfile does not point to a valid repository: $PWD/.git" >&2
+      exit 128
+      """)
+
+      File.chmod!(script, 0o755)
+      put_env(:git_command, script)
+    end
+
+    {_, 128} = System.cmd("git", ["status"], cd: context.folder, stderr_to_stdout: true)
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.folder})
+    Map.put(context, :reply, reply)
+  end
+
+  step "{string} is treated as a folder that is not a repository", context do
+    assert %{"isRepo" => false, "refName" => nil, "hasWorkingTreeChanges" => false} =
+             status(context)
+
+    context
+  end
+
+  step "the MC refreshes Git status and fetching leaves all refs unchanged", context do
+    assert git(context, ~w(rev-parse --abbrev-ref @{upstream})) =~ "origin/"
+    refs = git(context, ~w(show-ref --head))
+    context = context |> record_git() |> refresh()
+    assert Enum.any?(git_calls(context), &(&1 =~ ~r/ fetch /)), "the refresh did not fetch"
+    assert git(context, ~w(show-ref --head)) == refs
+    context
+  end
+
+  step "the MC reads local status only once", context do
+    assert {:ok, %{"hasUpstream" => true}} = context.reply
+    assert [_] = Enum.filter(git_calls(context), &(&1 =~ ~r/ status /))
+    context
+  end
+
+  step "Git status includes untracked files and reports none", context do
+    assert git(context, ~w(status --porcelain --untracked-files=all)) == ""
+    record_git(context)
+  end
+
+  step "the MC computes branch totals", context do
+    refresh(context)
+  end
+
+  step "it performs no further scan for untracked files", context do
+    assert %{"hasWorkingTreeChanges" => false} = status(context)
+    assert [_one] = untracked_scans(context)
+    context
+  end
+
+  step "a repository has {string} in Git config and a new untracked file exists",
+       %{args: [setting]} = context do
+    [key, value] = String.split(setting, "=", parts: 2)
+    git(context, ["config", key, value])
+    File.write!(Path.join(context.cwd, "notes.md"), "# Notes\nFirst\n")
+    assert git(context, ~w(status --porcelain)) == ""
+    context
+  end
+
+  step "the MC reads working-tree status", context do
+    refresh(context)
+  end
+
+  step "the status includes the untracked file so Commit reflects the change", context do
+    assert status(context)["hasWorkingTreeChanges"]
+    assert %{"insertions" => 2, "deletions" => 0} = status_files(context)["notes.md"]
+    context
+  end
 end

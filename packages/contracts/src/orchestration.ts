@@ -333,6 +333,10 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
       }),
     ),
   ),
+  // GitHub only: since when its head has had no check at all; null once one reports.
+  checksMissingSince: Schema.optional(Schema.NullOr(IsoDateTime)),
+  // That head, once it has gone 15 minutes without a check; null before then.
+  noChecks: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ThreadPullRequestSnapshot = typeof ThreadPullRequestSnapshot.Type;
 

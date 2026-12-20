@@ -996,6 +996,11 @@ export const PullRequestDiffResult = Schema.Struct({
    * show still reports what changed instead of a zero the diff never had.
    */
   omittedFileStats: Schema.optional(Schema.Array(PullRequestOmittedFileStat)),
+  /**
+   * The cursor asked for was not one to continue (another change request's, or a version of
+   * it that is gone), so this slice is the diff's first again: drop what was gathered.
+   */
+  restarted: Schema.optional(Schema.Boolean),
 });
 export type PullRequestDiffResult = typeof PullRequestDiffResult.Type;
 

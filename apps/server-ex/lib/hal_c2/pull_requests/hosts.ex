@@ -425,7 +425,7 @@ defmodule HalC2.PullRequests.Hosts do
        )
        when is_integer(number) and is_binary(title) and is_binary(url) and is_binary(created) and
               is_binary(updated) do
-    head = get_in(raw, ["head", "ref"])
+    head = HalC2.SourceControl.Forgejo.head_branch(raw)
     base = get_in(raw, ["base", "ref"])
 
     if is_binary(head) and is_binary(base) do
@@ -537,18 +537,22 @@ defmodule HalC2.PullRequests.Hosts do
     |> URI.decode()
   end
 
-  defp azure_item(
-         %{
-           "pullRequestId" => number,
-           "title" => title,
-           "sourceRefName" => head,
-           "targetRefName" => base,
-           "creationDate" => created
-         } =
-           raw
-       )
-       when is_integer(number) and is_binary(title) and is_binary(head) and is_binary(base) and
-              is_binary(created) do
+  @doc """
+  An Azure DevOps pull request as `az repos pr list` or `show` gives it, as a listing
+  row (in a list), or `[]` when it lacks what a row needs.
+  """
+  def azure_item(
+        %{
+          "pullRequestId" => number,
+          "title" => title,
+          "sourceRefName" => head,
+          "targetRefName" => base,
+          "creationDate" => created
+        } =
+          raw
+      )
+      when is_integer(number) and is_binary(title) and is_binary(head) and is_binary(base) and
+             is_binary(created) do
     url = azure_url(raw)
 
     if is_binary(url) and url != "" do
@@ -601,9 +605,10 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
-  defp azure_item(_raw), do: []
+  def azure_item(_raw), do: []
 
-  defp azure_actor(raw) do
+  @doc "An Azure DevOps identity as a `PullRequestActor`, or nil."
+  def azure_actor(raw) do
     login = trimmed(raw && raw["uniqueName"]) || trimmed(raw && raw["displayName"])
 
     if login,

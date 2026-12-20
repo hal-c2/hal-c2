@@ -253,18 +253,27 @@ defmodule HalC2.Claude.Session do
   # How a session whose program is gone (its output ended, or it could not be written
   # to) stops: `{:shutdown, :cannot_start}` for a program that said nothing and that the
   # spawner could not exec (its line on stderr, exit 125), for the turn to name where
-  # the binary path is set; `{:shutdown, {:exited, status, stderr}}` for one whose exit
-  # the turn can name: any exit of a program that said nothing, with the last lines of
-  # its stderr (its only account of why), and a failing exit of one that did, without;
-  # `otherwise` for any other. The spawner's line and the exit status come from other
+  # the binary path is set; `{:shutdown, :oom_killed}` for one an out-of-memory kill in
+  # its scope ended (`Subprocess.oom_killed?/1`); `{:shutdown, {:exited, status, stderr}}`
+  # for one whose exit the turn can name: any exit of a program that said nothing, with
+  # the last lines of its stderr (its only account of why), and a failing exit of one
+  # that did, without; `otherwise` for any other. The spawner's line and the exit status come from other
   # processes than the output, so either may still be on its way: the exit status always
   # comes, for a program this MC started.
   defp ended(state, otherwise) do
     deadline = System.monotonic_time(:millisecond) + @spawner_wait_ms
 
-    case {state.heard, await_end(%{state | spawner: state.spawner and not state.heard}, deadline)} do
+    ending = await_end(%{state | spawner: state.spawner and not state.heard}, deadline)
+    # A clean exit is never an out-of-memory kill: only ask systemd about the others.
+    oom_killed = elem(ending, 1) != 0 and Subprocess.oom_killed?(state.sub)
+
+    case {state.heard, ending} do
       {false, {spawner, status}} when spawner or status == 125 ->
         {:shutdown, :cannot_start}
+
+      # Whatever status came: a program the MC keeps may have none once its scope is gone.
+      {_, {_, status}} when oom_killed and status != 0 ->
+        {:shutdown, :oom_killed}
 
       {false, {_, status}} when is_integer(status) ->
         {:shutdown, {:exited, status, stderr(state)}}

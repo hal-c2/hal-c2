@@ -232,13 +232,22 @@ impl Flows {
         }
     }
 
-    /// Reads the machines from the store, this one first (as "This
-    /// machine") and online while the connection is; true when they
-    /// changed.
+    /// This machine first (as "This machine", from the connection, online
+    /// while it is), then the other members the store lists; true when they
+    /// changed. Without a store (a shell with no MC origin) there is only
+    /// this machine.
     fn machines_changed(&mut self, engine: &Engine) -> bool {
         let own = self.mc.environment();
         let ready = self.mc.is_ready();
-        let machines = store::with(engine, |s| {
+        let mut machines = Vec::new();
+        if !own.is_empty() {
+            machines.push(Machine {
+                id: own.clone(),
+                label: "This machine".into(),
+                online: ready,
+            });
+        }
+        let members: Vec<Machine> = store::with(engine, |s| {
             let label = |id: &str| {
                 s.environment(id)
                     .get("label")
@@ -246,26 +255,21 @@ impl Flows {
                     .filter(|l| !l.is_empty())
                     .map(str::to_owned)
             };
-            let mut machines = Vec::new();
-            if !own.is_empty() {
-                machines.push(Machine {
-                    id: own.clone(),
-                    label: "This machine".into(),
-                    online: ready,
-                });
-            }
-            for id in s.environments() {
-                if id == own || machines.iter().any(|m: &Machine| m.id == id) {
-                    continue;
-                }
-                machines.push(Machine {
+            s.environments()
+                .into_iter()
+                .filter(|id| *id != own)
+                .map(|id| Machine {
                     label: label(&id).unwrap_or_else(|| id.clone()),
                     online: ready && s.environment_online(&id),
                     id,
-                });
-            }
-            machines
+                })
+                .collect()
         });
+        for member in members {
+            if !machines.iter().any(|m| m.id == member.id) {
+                machines.push(member);
+            }
+        }
         self.state.set_machines(machines)
     }
 

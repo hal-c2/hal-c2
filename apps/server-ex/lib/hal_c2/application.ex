@@ -96,6 +96,8 @@ defmodule HalC2.Application do
       HalC2.Orchestration.TurnWatch,
       # What running commands have printed lately; never written to a thread's log.
       HalC2.Orchestration.CommandTail,
+      # The checkouts rollbacks are restoring files in, which starting turns wait on.
+      HalC2.Checkpoint.Restores,
       # The recorded side effects of accepted commands, replayed or cancelled
       # for what the last boot left unfinished.
       HalC2.Orchestration.Effects,
@@ -142,11 +144,14 @@ defmodule HalC2.Application do
       HalC2.OAuthCallback,
       HalC2.PreviewAutomation,
       HalC2.LocalServers,
+      # What server configs find on the host, kept so a client's config does not wait on it.
+      HalC2.HostDiscovery,
       HalC2.Devices,
       HalC2.Diagnostics,
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
+      HalC2.SourceControl.BitbucketGate,
       HalC2.PullRequests.Held,
       HalC2.PullRequests.Branches,
       HalC2.PullRequests.Discovery,
@@ -191,6 +196,8 @@ defmodule HalC2.Application do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
       # Background fetches for branch status, shared per repository.
       HalC2.Vcs.Fetches,
+      # Checkouts whose untracked files failed to list, so status does not list them again.
+      HalC2.Vcs.UntrackedFailures,
       # One git action or branch change at a time per checkout.
       HalC2.Vcs.CheckoutLock,
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},

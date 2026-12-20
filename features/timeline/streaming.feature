@@ -70,14 +70,14 @@ Feature: Streaming the agent's reply
 
   # A section title is an ATX heading or a line of only bold text. It is held until the text
   # under it arrives, so a title never sits alone while the paragraph below it is written.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A section title in paragraph streaming waits for the text under it
     Given the project streams responses by paragraph
     When the agent writes a section title and pauses before its paragraph
     Then the title does not appear on its own
     And the title appears with the first lines of its paragraph
 
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A held section title appears when the turn ends
     Given the project streams responses by paragraph
     When the agent writes a section title and then finishes the turn

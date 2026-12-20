@@ -71,7 +71,7 @@ defmodule HalC2.PullRequests.Forgejo do
 
     with {:ok, %{"number" => ^number, "title" => title} = pull} <-
            pull_read(get(cwd, target, "#{base}/pulls/#{number}")),
-         head when is_binary(head) <- get_in(pull, ["head", "ref"]),
+         head when is_binary(head) <- Forgejo.head_branch(pull),
          base_branch when is_binary(base_branch) <- get_in(pull, ["base", "ref"]),
          {:ok, reviews} <- pages(cwd, target, "#{base}/pulls/#{number}/reviews"),
          {:ok, comments} <- issue_comments(cwd, target, base, number),
@@ -479,7 +479,7 @@ defmodule HalC2.PullRequests.Forgejo do
          "state" => state(pull),
          "isDraft" => draft?(pull),
          "author" => author,
-         "headBranch" => get_in(pull, ["head", "ref"]),
+         "headBranch" => Forgejo.head_branch(pull),
          "baseBranch" => get_in(pull, ["base", "ref"]),
          "headSha" => trimmed(get_in(pull, ["head", "sha"])),
          "baseSha" => trimmed(get_in(pull, ["base", "sha"])),

@@ -1672,7 +1672,7 @@ Feature: Reviewing a pull request
 
   # Upstream #23468: Azure DevOps wrote a file comment's path with a leading slash, so it named no
   # file in the diff and "Fix in a thread" pointed the agent at a root path.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario Outline: An Azure DevOps file comment names the path the diff shows
     Given an Azure DevOps comment on pull request 42 is pinned to the path "<azure path>"
     When the user opens pull request 42
@@ -2802,28 +2802,44 @@ Feature: Reviewing a pull request
     When a client asks for the contents of "config/secrets.yml" as a file of pull request 42
     Then it is told the file was not found
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A large Azure DevOps change arrives in slices bounded by size and effort
     Given an Azure DevOps pull request whose change is larger than one slice may carry
     When the user opens its code
     Then each slice stops at its size and effort ceiling
     And the next slice carries on from where the last one stopped
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A file too heavy to compare is listed without its changes on Azure DevOps
     Given an Azure DevOps pull request changes a file too large to compare
     When the user opens its code
     Then the file is listed in its place without its changes
     And the other files are shown with theirs
 
-  @backlog @mc @priority-low
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
+  Scenario: A binary file is listed as binary in its place on Azure DevOps
+    Given an Azure DevOps pull request changes a binary file
+    When the user opens its code
+    Then the file is listed in its place as a binary file that differs
+    And the other files are shown with theirs
+
+  # Review of hal-c2#3206: UTF-16 text is full of NUL bytes, so it was listed as binary without
+  # its changes.
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
+  Scenario: A UTF-16 text file on Azure DevOps is shown with its changes
+    Given an Azure DevOps pull request changes UTF-16 text files
+    When the user opens its code
+    Then the UTF-16 files are shown with their changes
+    And the other files are shown with theirs
+
+  @mc @priority-low
   Scenario: Azure DevOps being unreachable fails the diff instead of hiding every file
     Given the connection to Azure DevOps fails while its code is being read
     When the user opens the code of an Azure DevOps pull request
     Then the read fails
     And the files are not listed as unreadable one by one
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A file Azure DevOps will not hand over keeps its place in the list
     Given Azure DevOps refuses to hand over the contents of one changed file
     When the user opens the code of the pull request
@@ -3357,7 +3373,7 @@ Feature: Reviewing a pull request
       | Forgejo      | is only the request for a review                       |
 
   # Legacy: apps/server/src/pullRequest/azureDevOpsPullRequestJson.ts (decodeThreadsJson)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps thread tied to a file is a line comment and the others are plain comments
     Given an Azure DevOps pull request with one thread on "src/cart.ts" and one thread on no file
     When the user opens its conversation
@@ -3382,7 +3398,7 @@ Feature: Reviewing a pull request
     And no review thread is made of it
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts (getChangeRequestActivity)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps conversation that cannot be found or read says it was cut short
     Given Azure DevOps cannot say where the conversation of pull request 42 is kept
     When the user opens the conversation of pull request 42
@@ -3391,7 +3407,7 @@ Feature: Reviewing a pull request
     And no review threads or commits are listed
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts, azureDevOpsDiff.ts (cursor)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Slices of an Azure DevOps change stay on the push they began with
     Given the user is reading the code of an Azure DevOps pull request in slices
     And the author pushes again between two slices
@@ -3400,21 +3416,39 @@ Feature: Reviewing a pull request
     And no file is repeated or skipped
 
   # Legacy: apps/server/src/pullRequest/azureDevOpsDiff.ts (cursor parsing)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A position that is not one the MC handed out starts an Azure DevOps diff from the top
     Given a client holds a diff position that did not come from Azure DevOps
     When it asks for the next slice of an Azure DevOps pull request
     Then the diff starts again from its first file
+    And the client is told to drop what it gathered
+
+  # Review of hal-c2#3206: a position from another pull request, one past the last file, or of a
+  # push that is gone was followed, or silently read from the newest push and appended to what
+  # the client held.
+  @mc @priority-low
+  Scenario Outline: A position not handed out for this Azure DevOps pull request starts its diff over
+    Given a client holds a diff position of <where>
+    When it asks for the next slice of an Azure DevOps pull request
+    Then the diff starts again from its first file
+    And the client is told to drop what it gathered
+
+    Examples:
+      | where                                    |
+      | another Azure DevOps pull request        |
+      | an Azure DevOps push that is gone        |
+      | the file past an Azure DevOps change's last |
+      | the file past an older Azure DevOps push's last, with a newer push |
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (change pages ceiling), azureDevOpsPullRequestJson.ts (folders)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps change list longer than the MC will follow says it was cut short
     Given an Azure DevOps pull request whose list of changed files runs past the longest list the MC follows
     When the user opens its code
     Then the files read are listed
     And the diff says it is incomplete
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A folder in an Azure DevOps change is not listed as a file
     Given an Azure DevOps pull request whose change includes a folder
     When the user opens its code
@@ -3874,7 +3908,7 @@ Feature: Reviewing a pull request
 
   # Upstream #35295: loading changed files in an Azure DevOps PR Code tab spawned two az
   # processes per file instead of batching blob fetches per page.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps PR Code tab batch-loads changed file contents
     Given an Azure DevOps pull request changes dozens of files
     When the user opens the pull request Code tab
@@ -3882,11 +3916,56 @@ Feature: Reviewing a pull request
 
   # Upstream #31146: Azure DevOps pull requests hardcoded checks as empty instead of reading
   # Build and Status policy evaluations.
-  @backlog @mc
+  @mc
   Scenario: Azure DevOps pull requests report build and status validation policies as checks
     Given an Azure DevOps pull request has Build and Status policy evaluations alongside reviewer policies
     When the MC loads pull request detail, summary or checks for a watch
     Then Build and Status policy evaluations are reported as pull request checks while reviewer policies are excluded
+
+  # Review of hal-c2#3206: the policies were read to a ceiling and what was read called passing,
+  # so a watch could say checks pass again with failures past the ceiling unread.
+  @mc @priority-low
+  Scenario: Azure DevOps checks read only up to the ceiling are not called passing
+    Given an Azure DevOps pull request has more passing build evaluations than the MC reads
+    When the MC loads pull request detail, summary or checks for a watch
+    Then the checks read are listed but the watch's summary does not call them passing
+
+  # Review of hal-c2#3206: a build Azure ran on an earlier push was reported as the head's result.
+  @mc @priority-low
+  Scenario: An Azure DevOps build of an earlier push is pending for the head
+    Given an Azure DevOps pull request whose build passed on an earlier push
+    When the MC loads pull request detail, summary or checks for a watch
+    Then the build is pending, saying it ran on an earlier push
+
+  # Review of hal-c2#3206: a pull request no checkout holds was read through any checkout on the
+  # host, and `az` took that checkout's organization, so another organization's pull request of
+  # the same number was shown in its place.
+  @mc
+  Scenario: An Azure DevOps pull request is read from its own organization, not another checkout's
+    Given checkouts of two other Azure DevOps organizations, each with a pull request 42
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then its detail, checks and conversation are those of "acme/shop/_git/shop"
+
+  # Review of hal-c2#3206: pull request ids are unique to an organization, so the one `az` found
+  # could be in another repository of it.
+  @mc
+  Scenario: An Azure DevOps pull request of another repository in the organization is not shown
+    Given Azure DevOps pull request 42 of the organization is in another of its repositories
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then each read is told the pull request is not in that repository
+
+  # Review of hal-c2#3206: an Azure DevOps read without `az`, or signed out of it, told the user to
+  # install the GitHub CLI or sign in to it.
+  @mc @priority-low
+  Scenario Outline: An Azure DevOps read without a working az says how to get one
+    Given an Azure DevOps pull request is open and <trouble>
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then each read tells the user <advice>
+
+    Examples:
+      | trouble                   | advice                                                       |
+      | az is not installed       | to install az with its azure-devops extension                |
+      | az is signed out of Azure | to sign in to az, with what Azure said                       |
 
   # Upstream #36504: pull request @ mention completion only matched ASCII word characters and
   # missed display names in other scripts.

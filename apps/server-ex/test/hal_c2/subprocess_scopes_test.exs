@@ -140,7 +140,6 @@ defmodule HalC2.SubprocessScopesTest do
                "--user",
                "--scope",
                "--quiet",
-               "--collect",
                "--expand-environment=no",
                "--unit=halc2-agent-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
                "--slice=halc2_agents_aaaaaaaaaaaa.slice",
@@ -177,6 +176,43 @@ defmodule HalC2.SubprocessScopesTest do
         )
 
       assert old_systemd == List.delete(argv, "--expand-environment=no")
+
+      # Nothing reads a terminal's result, so its scope unloads even when it fails.
+      terminal =
+        Scopes.argv(
+          "/usr/bin/systemd-run",
+          cmd,
+          "halc2-term-aaaaaaaaaaaa-bbbbbbbbbbbbbbbb.scope",
+          "halc2_agents_aaaaaaaaaaaa.slice",
+          true,
+          true
+        )
+
+      assert "--property=CollectMode=inactive-or-failed" in terminal
+      refute "--property=CollectMode=inactive-or-failed" in argv
+    end
+
+    test "the agents' slice is held below the machine's memory, CPU and tasks" do
+      gib = 1024 * 1024 * 1024
+
+      # A large machine keeps 6 GiB clear of throttling and 4 GiB clear of the kill.
+      assert Scopes.slice_properties(32 * gib) == [
+               "MemoryHigh=#{26 * gib}",
+               "MemoryMax=#{28 * gib}",
+               "CPUWeight=10",
+               "TasksMax=25%"
+             ]
+
+      # A small one keeps half and a quarter of itself instead.
+      assert Scopes.slice_properties(8 * gib) == [
+               "MemoryHigh=#{4 * gib}",
+               "MemoryMax=#{6 * gib}",
+               "CPUWeight=10",
+               "TasksMax=25%"
+             ]
+
+      # Memory unknown: no memory limits, the rest still holds.
+      assert Scopes.slice_properties(nil) == ["CPUWeight=10", "TasksMax=25%"]
     end
 
     test "the expand-environment flag follows systemd-run's version" do
@@ -377,8 +413,68 @@ defmodule HalC2.SubprocessScopesTest do
 
       {:ok, sub} = Subprocess.start(["sh", "-c", "echo ok; read _"], scope: false)
       assert Subprocess.scope(sub) == nil
-      assert FakeSystemd.events() == []
+      refute Enum.any?(FakeSystemd.events(), &(&1["event"] == "wrap"))
       {:ok, _} = Subprocess.stop(sub)
+    end
+
+    test "the probe holds the agents' slice below the machine", %{home: home} do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      slice = Scopes.slice(home)
+
+      assert [%{"slice" => ^slice, "properties" => properties}] =
+               Enum.filter(FakeSystemd.events(), &(&1["event"] == "slice_properties"))
+
+      assert "CPUWeight=10" in properties
+      assert "TasksMax=25%" in properties
+      assert Enum.any?(properties, &String.starts_with?(&1, "MemoryMax="))
+    end
+
+    test "an agent's scope may delegate its cgroups where there is cgroup v2" do
+      FakeSystemd.install!(probe: :ok)
+      Application.put_env(:hal_c2, :cgroup_v2, true)
+      on_exit(fn -> Application.delete_env(:hal_c2, :cgroup_v2) end)
+      start_orphans!()
+
+      {:ok, sub} = Subprocess.start(["sh", "-c", "echo ok; read _"])
+      scope = Subprocess.scope(sub)
+
+      assert [%{"properties" => properties}] =
+               Enum.filter(FakeSystemd.events(), &(&1["event"] == "wrap" and &1["unit"] == scope))
+
+      assert "Delegate=yes" in properties
+      {:ok, _} = Subprocess.stop(sub)
+    end
+
+    test "an out-of-memory kill is told of the program it ended, until its scope is stopped" do
+      FakeSystemd.install!(probe: :ok)
+      start_orphans!()
+
+      {:ok, killed} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      {:ok, other} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+      assert_receive {:subprocess_lines, _, ["ready"]}, 3_000
+
+      :ok = FakeSystemd.oom_kill(Subprocess.scope(killed))
+      exit_ref = killed.proc.exit_ref
+      assert_receive {^exit_ref, {:ok, status}} = exited, 3_000
+      assert status != 0
+      assert {:ok, ^status} = Subprocess.exit_status(killed, exited)
+
+      assert Subprocess.oom_killed?(killed)
+      refute Subprocess.oom_killed?(other)
+      assert Subprocess.exited(other, 0) == :running
+
+      # The next program has a scope of its own, which no kill touched.
+      {:ok, next} = Subprocess.start(["sh", "-c", "echo ready; read _"])
+      refute Subprocess.oom_killed?(next)
+
+      # Its owner's waiting stop of the scope (after `exit_status/2` took the exit).
+      :ok = Scopes.stop(Subprocess.scope(killed))
+      refute Subprocess.oom_killed?(killed)
+      {:ok, _} = Subprocess.stop(other)
+      {:ok, _} = Subprocess.stop(next)
     end
   end
 
@@ -665,7 +761,8 @@ defmodule HalC2.SubprocessScopesTest do
             other_helper_file
           ],
           other_unit,
-          other_slice
+          other_slice,
+          []
         )
 
       {:ok, other_exile} = Exile.Process.start_link(other_argv)

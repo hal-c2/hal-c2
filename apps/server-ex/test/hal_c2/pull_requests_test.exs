@@ -151,6 +151,22 @@ defmodule HalC2.PullRequestsTest do
              PullRequests.parse_remote("https://gitlab.com/group/sub/app")
   end
 
+  # Upstream #31781: ssh_config can name the user, so `host:path` alone is SSH.
+  test "an SSH remote needs no user and may name a single repository" do
+    assert %{host: "gitserver", repository: "repo", kind: "unknown"} =
+             PullRequests.parse_remote("gitserver:repo.git")
+
+    assert %{host: "gitserver", repository: "srv/repo"} =
+             PullRequests.parse_remote("gitserver:/srv/repo.git/")
+
+    assert %{host: "github.com", repository: "acme/widgets", kind: "github"} =
+             PullRequests.parse_remote("github.com:acme/widgets.git")
+
+    # A Windows drive, a local path, an empty path and a remote helper are not SSH.
+    for url <- ["C:\\repo", "./work:repo.git", "gitserver:", "persistent::https://x/y"],
+        do: assert(PullRequests.parse_remote(url) == nil, url)
+  end
+
   test "GitHub Enterprise hosts need an explicit gh host entry", %{dir: dir} do
     config = Path.join(dir, "gh-config")
     File.mkdir_p!(config)

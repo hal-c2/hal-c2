@@ -77,6 +77,15 @@ Start with `<mc> status` on the host. It prints the log path and, on Linux,
 checks whether the installed service is running, enabled, and allowed to survive
 logout.
 
+To have a coding agent look into a problem, run `<mc> triage` on the machine. It
+writes the machine's facts and a triage playbook under HAL-C2's state folder
+(`triage/`) and opens Claude Code or Codex with them; pick one with
+`--agent claude|codex` and a model with `--model`. The agent asks what went
+wrong, reads the source of your installed version, changes nothing and files a
+report only once you agree to its text. Without either agent installed, the
+command prints where it wrote `prompt.md` and `context.md`, to paste into any
+agent.
+
 If it stops when your SSH session closes, check for `linger-disabled`. An
 administrator can enable lingering with:
 

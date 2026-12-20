@@ -14,6 +14,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # pairs with (`HalC2.Pair`); `hal-c2-service threads import` picks threads
 # of T3 Code or an older HAL-C2 on this machine to import (`HalC2.Import.Picker`);
 # `hal-c2-service doctor` checks and repairs a stopped MC's store (`HalC2.Doctor`).
+# `hal-c2-service triage` writes what a coding agent needs to investigate this
+# install and starts the agent with it (`HalC2.Triage`).
 # `hal-c2-service project ...` adds, renames, removes and lists projects
 # (`HalC2.ProjectCommand`). `hal-c2-service thread start|send|wait` drives the running
 # MC's threads from a terminal (`HalC2.ThreadCommand`).
@@ -24,7 +26,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # (`HalC2.Paths.take_home_flags/1`); the release script reads them
 # for a start (bin/hal-c2-data-dir), and an installed service keeps them: `status`,
 # `restart` and `uninstall` read the home from it.
-usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|thread|threads|doctor|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
+usage="usage: hal-c2-service [install|status|restart|uninstall|pair|cluster|thread|threads|doctor|triage|openshell|acp-mcp-bridge|acp-mcp-call] [args...]"
 case "${1:-}" in
   -h | --help)
     cat <<EOF
@@ -48,6 +50,7 @@ EOF
   threads) shift && exec "$here/hal_c2" eval "HalC2.Import.Picker.main(System.argv())" "$@" ;;
   project) shift && exec "$here/hal_c2" eval "HalC2.ProjectCommand.main(System.argv())" "$@" ;;
   doctor) shift && exec "$here/hal_c2" eval "HalC2.Doctor.main(System.argv())" "$@" ;;
+  triage) shift && exec "$here/hal_c2" eval "HalC2.Triage.main(System.argv())" "$@" ;;
   openshell) shift && exec "$here/hal_c2" eval "HalC2.OpenShell.Command.main(System.argv())" "$@" ;;
   # Flags pass through to the MC. A bare word that names no command or directory is a
   # mistyped command (upstream #15795), so it gets the usage instead of a server.

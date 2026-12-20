@@ -122,6 +122,62 @@ defmodule HalC2.PullRequests.WakesTest do
     assert wake["notification"]["summary"] == "acme/app#12: left merge queue"
   end
 
+  # Upstream #23863: a GitHub head with no check 15 minutes on (`noChecks`, which the
+  # sync works out) wakes the thread once for that head.
+  describe "a head with no checks" do
+    defp no_checks(head),
+      do:
+        snapshot(%{
+          "checksState" => nil,
+          "mergeQueueRemoval" => nil,
+          "headSha" => head,
+          "noChecks" => head
+        })
+
+    test "is news once per head" do
+      heard = heard(%{"checksState" => nil, "noChecksHead" => nil})
+      assert Wakes.changes(heard, no_checks("h1")) == [:no_checks]
+
+      told = Wakes.advance(heard, no_checks("h1"), [:no_checks])
+      assert told["noChecksHead"] == "h1"
+      assert Wakes.changes(told, no_checks("h1")) == []
+      assert Wakes.event(:no_checks) == "checks"
+
+      # A read while the next head's wait runs keeps what was heard; past its own
+      # deadline that head is news.
+      waiting = Map.merge(no_checks("h2"), %{"noChecks" => nil})
+      assert Wakes.changes(told, waiting) == []
+      assert Wakes.advance(told, waiting, [])["noChecksHead"] == "h1"
+      assert Wakes.changes(told, no_checks("h2")) == [:no_checks]
+    end
+
+    test "is not news on a first read, nor to a link heard before snapshots carried it" do
+      assert Wakes.changes(Wakes.baseline(no_checks("h1")), no_checks("h1")) == []
+      assert Wakes.changes(heard(), no_checks("h1")) == []
+      assert Wakes.advance(heard(), no_checks("h1"), [])["noChecksHead"] == "h1"
+      refute Map.has_key?(Wakes.advance(heard(), snapshot(), []), "noChecksHead")
+    end
+
+    test "the wake says none reported, never that they passed" do
+      link = %{
+        "host" => "github.com",
+        "repository" => "acme/app",
+        "number" => 12,
+        "url" => "https://github.com/acme/app/pull/12",
+        "snapshot" => no_checks("0123456789abcdef")
+      }
+
+      wake = Wakes.wake("t1", [{link, [:no_checks]}])
+
+      assert wake["text"] =~
+               "No checks have reported on its latest commit (0123456789ab) for over 15 minutes."
+
+      refute wake["text"] =~ ~r/checks pass/i
+      assert wake["notification"]["outcome"] == "updated"
+      assert wake["notification"]["summary"] == "acme/app#12: no checks reported"
+    end
+  end
+
   # Comment activity is stamped when it last changed (an edit counts), but a
   # link heard under the creation-time stamp is first re-baselined — and only
   # by a snapshot that carries the new stamp. Hearing a pre-upgrade snapshot
@@ -228,6 +284,34 @@ defmodule HalC2.PullRequests.WakesTest do
     assert wake["notification"]["outcome"] == "updated"
   end
 
+  # Review of hal-c2#3206: an Azure DevOps pull request woke with `gh` commands, which
+  # cannot read it.
+  test "an Azure DevOps pull request wakes with az reads of its own organization" do
+    link = %{
+      "host" => "dev.azure.com",
+      "repository" => "acme/shop/_git/shop",
+      "number" => 42,
+      "url" => "https://dev.azure.com/acme/shop/_git/shop/pullrequest/42",
+      "snapshot" => %{
+        "failedChecks" => [
+          %{"name" => "CI", "url" => "https://dev.azure.com/acme/shop/_build/results?buildId=9"}
+        ]
+      }
+    }
+
+    text = Wakes.wake("t1", [{link, [:checks_failing, :closed]}])["text"]
+
+    assert text =~
+             "Checks are failing. Failing checks: CI (https://dev.azure.com/acme/shop/_build/results?buildId=9)."
+
+    assert text =~ "- It was abandoned."
+    assert text =~ "Its page https://dev.azure.com/acme/shop/_git/shop/pullrequest/42 shows them."
+    assert text =~ "`az repos pr show --id 42 --org https://dev.azure.com/acme`"
+    assert text =~ "`az repos pr policy list --id 42 --org https://dev.azure.com/acme`"
+    assert text =~ "project=shop repositoryId=shop pullRequestId=42"
+    refute text =~ "gh "
+  end
+
   # Upstream #29633: a snippet cut by UTF-16 units split an emoji's surrogate pair, and
   # the provider's JSON parser refused the wake. The cut counts graphemes.
   describe "excerpt/1" do
@@ -247,6 +331,32 @@ defmodule HalC2.PullRequests.WakesTest do
                "Looks good to me 👍"
 
       assert Wakes.excerpt(String.duplicate("🙂", 200)) == String.duplicate("🙂", 200)
+    end
+
+    # Upstream #37032: a review bot's leading badge used up the quote.
+    test "the quote is the prose without its HTML tags, code and type arguments as written" do
+      for {body, quoted} <- [
+            {~s(<a href="https://app.coderabbit.ai/change-stack/o/r/pull/1?cs_source=review_comment"><picture><source media="\(prefers-color-scheme: dark\)" srcset="https://coderabbit.ai/badge-dark.svg"><img alt="Severity > `Minor`" src="https://coderabbit.ai/badge.svg"></picture></a>\r\n\r\n_⚠️ Potential issue_ | _🟠 Major_\r\n\r\n**Guard the empty list.**),
+             "_⚠️ Potential issue_ | _🟠 Major_ **Guard the empty list.**"},
+            {"<!-- state -->\n<details>\n<summary>Why</summary>\n\n<p>Guard this</p>, then <br/>retry.\n</details>",
+             "Why Guard this , then retry."},
+            {"Return Promise<void>, not Promise<A> or Vec<code>.",
+             "Return Promise<void>, not Promise<A> or Vec<code>."},
+            {"Replace `<div>` with ``<span>``:\n~~~html\n<p>Done</p>\n~~~\r\nor\r\n```html\r\n<b>Done</b>\r\n```",
+             "Replace `<div>` with ``<span>``: ~~~html <p>Done</p> ~~~ or ```html <b>Done</b> ```"},
+            {"Use this replacement:\n\n    <div>\n      <span>Ready</span>\n    </div>\n\nKeep the <b>wrapper</b>.",
+             "Use this replacement: <div> <span>Ready</span> </div> Keep the wrapper ."},
+            {"<div>\n    <span>Ready</span>\n</div>", "Ready"}
+          ] do
+        assert Wakes.excerpt(body) == quoted
+      end
+    end
+
+    test "a badge longer than the quote is dropped before the cut" do
+      badge = ~s(<img src="https://example.com/#{String.duplicate("b", 300)}.svg">)
+
+      assert Wakes.excerpt(badge <> "\n\nUse `Promise<void>` here.") ==
+               "Use `Promise<void>` here."
     end
 
     test "nothing to quote is nil" do

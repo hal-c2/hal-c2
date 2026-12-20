@@ -11,9 +11,11 @@
 # "updatedAt" is at or after the listing's `filter.since`, as GitHub's `filterBy` does.
 # A rule with "summaries" ({"owner/name#number": pullRequest node}, and "viewer", a
 # login) answers a batched GraphQL summary read alias by alias, whichever pull requests
-# it asks for and in whatever order; one it does not know is null.
+# it asks for and in whatever order; one it does not know is null. A pull request node
+# with "commentsUnreadable" is answered without its comments, and with the error
+# GitHub gives for a field it could not resolve at that alias's comments.
 # A rule with "bodies" (the same {"owner/name#number": pullRequest node}) answers a
-# GraphQL `nodes(ids:)` read of comments and reviews with the "bodyText" of the
+# GraphQL `nodes(ids:)` read of comments and reviews with the "body" of the
 # comment and review nodes whose "id" it asks for, in order; one it does not know is null.
 # A rule with "pulls" (pull requests as `gh pr list --json` gives them) answers the
 # MC's GraphQL pull request listing, a search or a repository's own list, a page of
@@ -31,8 +33,11 @@
 # does. A gh call with --include that no head rule matches gets "HTTP/2.0 200 OK" or,
 # when it fails, "HTTP/2.0 500 Internal Server Error", with no headers. (tea prints
 # its head to stderr, which its rules give themselves.)
-# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"}.
-import json, os, re, subprocess, sys, time
+# A rule with "out_file" (a path) copies that file to the call's --out-file, as
+# `az devops invoke` writes a binary answer there.
+# Every call is appended to $FAKE_GH_LOG as a JSON line {"cmd", "args", "stdin", "cwd"};
+# a call's --in-file is its stdin, there and for matching.
+import json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 
 
@@ -47,13 +52,21 @@ def since(out, stdin):
 def summaries(rule, stdin):
     query = json.loads(stdin).get("query", "")
     data = {"viewer": {"login": rule.get("viewer", "monalisa")}}
+    errors = []
     for alias, owner, name, number in re.findall(
         r'(s\d+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ pullRequest\(number: (\d+)\)', query
     ):
-        data[alias] = {"pullRequest": rule["summaries"].get(f"{owner}/{name}#{number}")}
+        pr = rule["summaries"].get(f"{owner}/{name}#{number}")
+        if pr and pr.get("commentsUnreadable"):
+            pr = {**pr, "comments": None}
+            del pr["commentsUnreadable"]
+            errors.append({"type": "INTERNAL", "path": [alias, "pullRequest", "comments"],
+                           "message": "Something went wrong while executing your query."})
+        data[alias] = {"pullRequest": pr}
     body = {"data": data}
-    if "errors" in rule:
-        body["errors"] = rule["errors"]
+    errors += rule.get("errors", [])
+    if errors:
+        body["errors"] = errors
     return body
 
 def bodies(rule, stdin):
@@ -61,7 +74,7 @@ def bodies(rule, stdin):
     for pr in rule["bodies"].values():
         for node in ((pr or {}).get("comments") or {}).get("nodes", []) + ((pr or {}).get("reviews") or {}).get("nodes", []):
             if node.get("id"):
-                found[node["id"]] = {"id": node["id"], "bodyText": node.get("bodyText", "")}
+                found[node["id"]] = {"id": node["id"], "body": node.get("body", "")}
     ids = json.loads(stdin).get("variables", {}).get("ids", [])
     return {"data": {"nodes": [found.get(i) for i in ids]}}
 
@@ -122,6 +135,9 @@ def reviews(out, spec):
 cmd = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
 stdin = sys.stdin.read() if "-" in args else ""
+if "--in-file" in args:
+    with open(args[args.index("--in-file") + 1]) as f:
+        stdin = f.read()
 # One write per line on an appending descriptor, so calls running at once never interleave
 # their lines: a buffered file splits a long line into several writes.
 log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
@@ -147,6 +163,8 @@ for rule in rules:
     if "head" not in rule and matches(rule):
         if "run" in rule:
             subprocess.run(["/bin/sh", "-c", rule["run"]], check=True, stdout=sys.stderr)
+        if "out_file" in rule and rule.get("exit", 0) == 0:
+            shutil.copyfile(rule["out_file"], args[args.index("--out-file") + 1])
         time.sleep(rule.get("sleep", 0))
         out = rule.get("stdout", "")
         if rule.get("since"):
