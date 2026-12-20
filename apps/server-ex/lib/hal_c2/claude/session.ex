@@ -264,7 +264,8 @@ defmodule HalC2.Claude.Session do
     deadline = System.monotonic_time(:millisecond) + @spawner_wait_ms
 
     ending = await_end(%{state | spawner: state.spawner and not state.heard}, deadline)
-    oom_killed = Subprocess.oom_killed?(state.sub)
+    # A clean exit is never an out-of-memory kill: only ask systemd about the others.
+    oom_killed = elem(ending, 1) != 0 and Subprocess.oom_killed?(state.sub)
 
     case {state.heard, ending} do
       {false, {spawner, status}} when spawner or status == 125 ->

@@ -356,8 +356,9 @@ defmodule HalC2.JsonRpc.Connection do
   defp ended(state, :running), do: %{state | input_ended: true}
 
   defp ended(state, status) do
-    # Before the stop, whose wait forgets the scope's out-of-memory kill.
-    oom = Subprocess.oom_killed?(state.sub)
+    # Before the stop, whose wait forgets the scope's out-of-memory kill. A clean exit
+    # is never one, so systemd is asked only about the others.
+    oom = status != 0 and Subprocess.oom_killed?(state.sub)
 
     # Before the stop, which removes a durable program's dir and its stderr with it.
     stderr =
