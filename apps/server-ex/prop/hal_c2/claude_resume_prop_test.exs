@@ -8,8 +8,8 @@ defmodule HalC2.ClaudeResumePropTest do
   resume Claude rejects at startup for a reason other than the session being gone, turns whose run ended
   while Claude started for them (and the next turn that started meanwhile), rewinds to a message an earlier turn ended at (or to
   the thread's start, or to a message Claude cannot resume at, which ends its process
-  at startup as a subagent's message does), and the idle sweep letting go of the
-  thread's Claude process.
+  at startup as a subagent's message does), native `/clear`, which goes on in a new
+  Claude session, and the idle sweep letting go of the thread's Claude process.
 
   A rewind is played as the orchestration plays one: `ThreadRuntime.rollback/2`, and
   its patch on the provider thread; one to the thread's start rolls its runs back
@@ -23,6 +23,8 @@ defmodule HalC2.ClaudeResumePropTest do
   another reason fails the turn and leaves the session and where to resume as they were, for
   the next turn to resume (Upstream #34762). A turn whose run ended before Claude
   got it leaves where to resume as it found it, unless a later turn started meanwhile.
+  After a `/clear` the thread records the session Claude went on in, and a new process
+  resumes that one whole, never the cleared one (Upstream #35054).
   A turn stopped before Claude wrote leaves where to resume as it found it too, unless
   it went on in a new conversation: that one is resumed whole.
   """
@@ -142,6 +144,7 @@ defmodule HalC2.ClaudeResumePropTest do
         {if(pending, do: 6, else: 2),
          {:call, __MODULE__, :stopped, [n, frequency([{1, :halfway}, {2, :silent}])]}},
         {if(pending, do: 3, else: 1), {:call, __MODULE__, :unstarted, [n]}},
+        {if(state.fresh, do: 1, else: 2), {:call, __MODULE__, :cleared, [n]}},
         {if(pending, do: 3, else: 1),
          {:call, __MODULE__, :abandoned, [n, frequency([{1, false}, {2, true}])]}},
         # Mostly when it matters: a live process with a message a new one would resume
@@ -175,6 +178,9 @@ defmodule HalC2.ClaudeResumePropTest do
   # A live process takes the message whatever its command is now.
   def precondition(state, {:call, _, :unstarted, _}), do: not state.session
   def precondition(state, {:call, _, :rejected, _}), do: resumes?(state)
+  # `/clear` is Claude's own command in a conversation it has: one at a message it
+  # cannot resume at goes on in a new conversation, where it is only text.
+  def precondition(state, {:call, _, :cleared, _}), do: not state.fresh and not broken?(state)
   # An overtaken turn starts a new conversation on a fresh thread, which releases the
   # held runtime first: the two turns then race to the fresh runtime, and the late
   # stale one may land after the live one. Production cannot reorder them (the first
@@ -229,6 +235,11 @@ defmodule HalC2.ClaudeResumePropTest do
     }
   end
 
+  # Claude goes on in a new session, which a new process resumes whole: nothing in it to
+  # go back to yet.
+  def next_state(state, _result, {:call, _, :cleared, [_n]}),
+    do: %{message(state) | pinned: nil, heads: []}
+
   # Back at the thread's start, no earlier turn is left to go back to.
   def next_state(state, _result, {:call, _, :rewind, [nil]}),
     do: %{state | session: false, pinned: nil, heads: [], fresh: true}
@@ -271,6 +282,11 @@ defmodule HalC2.ClaudeResumePropTest do
 
   def postcondition(state, {:call, _, :abandoned, [_n, true]}, seen),
     do: seen.status == "interrupted" and answered?(opened(unbroken(state)), seen.next)
+
+  def postcondition(_state, {:call, _, :cleared, _}, seen),
+    do:
+      seen.status == "completed" and is_binary(seen.session) and seen.session != seen.before and
+        seen.head == nil
 
   def postcondition(_state, {:call, _, :rewind, _}, seen), do: seen == :ok
   def postcondition(_state, {:call, _, :release, []}, seen), do: seen == :ok
@@ -345,6 +361,19 @@ defmodule HalC2.ClaudeResumePropTest do
     after
       Application.put_env(:hal_c2, :claude_command, command)
     end
+  end
+
+  # Native `/clear`: Claude starts a new session, which the thread records, with nothing
+  # in it to resume at.
+  def cleared(n) do
+    before = native_session()
+
+    run =
+      n
+      |> send_message("/clear")
+      |> await_run(&(&1["status"] in ["completed", "failed", "interrupted"]))
+
+    %{status: run["status"], session: native_session(), before: before, head: head()}
   end
 
   # A turn whose new process Claude ends at startup, before it answers, for a reason other

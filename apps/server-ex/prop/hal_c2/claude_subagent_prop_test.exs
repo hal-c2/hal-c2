@@ -4,12 +4,13 @@ defmodule HalC2.ClaudeSubagentPropTest do
   test plays Claude's stream-json, interleaving the parent's messages with those its
   subagents send under their tool calls (`parent_tool_use_id`): the parent streams
   and says text (thought first or not: Claude sends a message one block per event, all
-  under its id) and runs commands; it starts a subagent and finishes it with its tool
+  under its id), its finished snapshot settling a streamed message as streamed or
+  with text of its own, and runs commands; it starts a subagent and finishes it with its tool
   result; a running subagent streams, says text and runs commands; a subagent this
   runtime never saw, or one already finished, says something.
 
   The promise: whatever the order, the parent's turn shows exactly the parent's
-  messages and commands, each subagent's thread exactly its own followed by its
+  messages and commands, a streamed one once with its snapshot's text (Upstream #35037), each subagent's thread exactly its own followed by its
   result (once: a result that repeats its last message with Claude's trailer adds
   nothing), and a stray or late subagent message lands nowhere. A subagent Claude
   resumes with SendMessage though this runtime never saw it start is one like any
@@ -212,7 +213,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
       {3, {:call, __MODULE__, :owner, [oneof(["call-unknown" | Map.keys(calls)])]}},
       {2, {:call, __MODULE__, :check, []}}
     ]
-    |> Kernel.++(if open, do: [{2, {:call, __MODULE__, :parent_closes, [open]}}], else: [])
+    |> Kernel.++(
+      if open, do: [{2, {:call, __MODULE__, :parent_closes, [open, boolean()]}}], else: []
+    )
     |> Kernel.++(
       if state.stopped,
         do: [{1, {:call, __MODULE__, :end_turn, []}}],
@@ -296,7 +299,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def precondition(%{agents: agents}, {:call, _, :agent_says, [a, _, _]}),
     do: is_map_key(agents, a)
 
-  def precondition(%{open: open}, {:call, _, :parent_closes, [text]}),
+  def precondition(%{open: open}, {:call, _, :parent_closes, [text, _settled]}),
     do: open != nil and open == text
 
   def precondition(%{open: open}, {:call, _, :parent_streams, [_, opened]}),
@@ -331,8 +334,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
   defp step(state, {_, _, _, [n, _]}, :parent_streams),
     do: %{state | open: (state.open || "") <> "Q#{n} "}
 
-  defp step(state, _call, :parent_closes),
-    do: %{state | parent: state.parent ++ [state.open], open: nil}
+  defp step(state, {_, _, _, [text, settled]}, :parent_closes),
+    do: %{state | parent: state.parent ++ [snapshot(text, settled)], open: nil}
 
   defp step(state, _call, :parent_runs), do: %{state | commands: state.commands + 1}
 
@@ -465,7 +468,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def parent_says(n, thinks), do: says(blocks("p#{n}", "P#{n}", thinks))
 
-  # The first delta opens the message the parent streams; parent_closes/1 ends it.
+  # The first delta opens the message the parent streams; parent_closes/2 ends it.
   def parent_streams(n, true), do: says([stream(delta("Q#{n} "))])
 
   def parent_streams(n, false) do
@@ -482,10 +485,15 @@ defmodule HalC2.ClaudeSubagentPropTest do
     ])
   end
 
-  def parent_closes(text) do
+  # The snapshot Claude sends once the message is done: the text streamed, or one it
+  # settled on since (`settled`), which the message takes.
+  def parent_closes(text, settled) do
     id = Process.delete(:streaming)
-    says([stream(%{"type" => "message_stop"}), assistant(id, [text(text)])])
+    says([stream(%{"type" => "message_stop"}), assistant(id, [text(snapshot(text, settled))])])
   end
+
+  defp snapshot(text, false), do: text
+  defp snapshot(text, true), do: text <> "settled"
 
   def parent_runs(n), do: says(run("cmd-#{n}", "make #{n}"))
 
