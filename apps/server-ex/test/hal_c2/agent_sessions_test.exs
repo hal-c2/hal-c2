@@ -459,6 +459,32 @@ defmodule HalC2.AgentSessionsTest do
       end
     end
 
+    for {situation, change} <- [
+          {"is deleted", {:thread, %{"deletedAt" => "2026-09-20T09:30:00.000Z"}}},
+          {"has a latest run id", {:thread, %{"latestRunId" => "run-1"}}},
+          {"has a run", {:run, %{"id" => "run-1", "threadId" => "t1"}}}
+        ] do
+      test "refuses an import into a thread that #{situation} and adds no message",
+           %{state: state} do
+        state =
+          case unquote(Macro.escape(change)) do
+            {:thread, fields} ->
+              thread = Map.merge(StreamState.get(state, "thread")["t1"], fields)
+              StreamState.with_changes(state, [{"thread", "t1", %{"s" => thread}}])
+
+            {:run, run} ->
+              StreamState.with_changes(state, [{"run", run["id"], %{"s" => run}}])
+          end
+
+        messages = [history("h1", "user", "Earlier prompt", "2026-09-20T10:00:00.000Z")]
+
+        assert AgentSessions.history_changes(state, "t1", messages) ==
+                 {:error, "Thread 't1' must be active and empty before history can be imported."}
+
+        assert StreamState.list(state, "message") == []
+      end
+    end
+
     test "refuses messages that are not a list", %{state: state} do
       assert {:error, "Thread history imports need" <> _} =
                AgentSessions.history_changes(state, "t1", %{"messageId" => "h1"})
