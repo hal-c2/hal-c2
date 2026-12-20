@@ -69,7 +69,7 @@ defmodule HalC2.Vcs do
       # No git on this machine: a folder with no `.git` in it is no repository, and
       # says so; one that has it is a checkout git cannot be started for.
       {:error, "git could not be started" <> _} = error ->
-        if git_marker?(cwd), do: error, else: {:ok, not_a_repo()}
+        if git_marker?(cwd), do: error, else: {:ok, not_a_repo(), nil}
 
       {:ok, %{truncated: true}} ->
         {:error, "git status produced too much output (more than #{max} bytes)"}
