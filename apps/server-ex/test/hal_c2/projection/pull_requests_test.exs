@@ -144,4 +144,39 @@ defmodule HalC2.Projection.PullRequestsTest do
                nil
     end
   end
+
+  describe "parse_change_request_url/1 on Azure DevOps Server" do
+    test "claims a /_git/ pull request on any host, keeping a port that tells servers apart" do
+      url = "https://Devops.Acme.test:8443/tfs/Acme/Shop/_git/Web/pullrequest/7?_a=files"
+
+      assert PullRequests.parse_change_request_url(url) == %{
+               host: "devops.acme.test",
+               authority: "devops.acme.test:8443",
+               repository: "tfs/acme/shop/_git/web",
+               number: 7
+             }
+
+      keys =
+        for port <- [8443, 9443],
+            do:
+              PullRequests.normalize(%{
+                "host" => "devops.acme.test",
+                "repository" => "tfs/acme/shop/_git/web",
+                "number" => 7,
+                "url" => "https://devops.acme.test:#{port}/tfs/acme/shop/_git/web/pullrequest/7"
+              })["host"]
+
+      assert keys == ["devops.acme.test:8443", "devops.acme.test:9443"]
+    end
+
+    test "refuses its addresses that are not pull requests" do
+      for url <- [
+            "https://devops.acme.test/tfs/acme/shop/_git/web",
+            "https://devops.acme.test/tfs/acme/shop/pullrequest/7",
+            "https://devops.acme.test/tfs/acme/shop/_git/web/pullrequest/abc",
+            "https://devops.acme.test/tfs/acme/shop/_git/web/pullrequest/0"
+          ],
+          do: assert(PullRequests.parse_change_request_url(url) == nil, url)
+    end
+  end
 end

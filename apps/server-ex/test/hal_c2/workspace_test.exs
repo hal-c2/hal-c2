@@ -392,4 +392,17 @@ defmodule HalC2.WorkspaceTest do
     assert "mc-home" not in paths.(Workspace.list_entries(%{"cwd" => dir, "directoryPath" => ""}))
     assert "repo" in paths.(Workspace.list_entries(%{"cwd" => dir, "directoryPath" => ""}))
   end
+
+  describe "home_path/1" do
+    test "reads ~/ as the user's home and ~\\ only on a Windows host" do
+      home = HalC2.Paths.user_home()
+      assert HalC2.Workspace.home_path("~/a/b.png") == Path.join(home, "a/b.png")
+      assert HalC2.Workspace.home_path("~\\a\\b.png") == "~\\a\\b.png"
+      assert HalC2.Workspace.home_path("src/~/a") == "src/~/a"
+
+      Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+      on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
+      assert HalC2.Workspace.home_path("~\\a\\b.png") == Path.join(home, "a/b.png")
+    end
+  end
 end

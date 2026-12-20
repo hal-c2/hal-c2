@@ -62,10 +62,10 @@ defmodule HalC2.ParagraphStreamingPropTest do
   # --- model ------------------------------------------------------------------
 
   # written: all the agent wrote; titles: where each title line it wrote starts;
-  # last: the kind of the last block; fence: inside an open code fence; ended: the turn
-  # is over.
+  # para: the last line is paragraph text (a bold line under one continues it, so the
+  # next bold line does too); fence: inside an open code fence; ended: the turn is over.
   def initial_state,
-    do: %{written: "", titles: MapSet.new(), last: nil, fence: false, ended: false}
+    do: %{written: "", titles: MapSet.new(), para: false, fence: false, ended: false}
 
   def command(%{ended: true}), do: {:call, __MODULE__, :tick, []}
 
@@ -88,15 +88,14 @@ defmodule HalC2.ParagraphStreamingPropTest do
 
   def next_state(state, _res, {:call, _, :write, [kind, _cut]}) do
     title? =
-      not state.fence and
-        (kind == :heading or (kind == :bold and state.last not in [:para, :item]))
+      not state.fence and (kind == :heading or (kind == :bold and not state.para))
 
     %{
       state
       | written: state.written <> @blocks[kind],
         titles:
           if(title?, do: MapSet.put(state.titles, byte_size(state.written)), else: state.titles),
-        last: kind,
+        para: not state.fence and (kind in [:para, :item] or (kind == :bold and not title?)),
         fence:
           case kind do
             :fence_open -> true

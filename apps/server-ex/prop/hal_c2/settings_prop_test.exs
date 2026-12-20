@@ -182,6 +182,7 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :bind, [rule_key()]}},
             {2, {:call, __MODULE__, :bind_racing, [rule_key(), incoming_rules()]}},
             {1, {:call, __MODULE__, :bind_unwritable, [rule_key()]}},
+            {2, {:call, __MODULE__, :bind_held, [rule_key(), range(0, 25)]}},
             {1, {:call, __MODULE__, :rules, []}}
           ]
         end
@@ -437,6 +438,13 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp advance(state, _result, {:call, _, :bind, [key]}), do: bound_rules(state, key)
+
+  # A program holding keybindings.json (Windows) is waited out for up to 20 tries; held
+  # longer, the edit fails and nothing changes.
+  defp advance(state, _result, {:call, _, :bind_held, [key, holds]}) when holds <= 20,
+    do: bound_rules(state, key)
+
+  defp advance(state, _result, {:call, _, :bind_held, _}), do: state
 
   # The member's rules are taken up first, and the edit is made on whatever they leave.
   defp advance(%{held: true} = state, _result, {:call, _, :bind_racing, [key, _incoming]}),
@@ -745,6 +753,9 @@ defmodule HalC2.SettingsPropTest do
   # The server survives a function that raises, and keeps the document as it was.
   def postcondition(_state, {:call, _, :update_raises, _}, result),
     do: match?({:error, _}, result)
+
+  def postcondition(_state, {:call, _, :bind_held, [_key, holds]}, result),
+    do: if(holds <= 20, do: match?({:ok, _}, result), else: match?({:error, _}, result))
 
   # Likewise a rules file it cannot write, and keeps the rules and their record.
   def postcondition(_state, {:call, _, :bind_unwritable, _}, result),
@@ -1218,6 +1229,28 @@ defmodule HalC2.SettingsPropTest do
     HalC2.Keybindings.upsert(rule(key))
   after
     File.rm_rf!(tmp_beside("keybindings.json"))
+  end
+
+  # A client's edit while a program holds keybindings.json on a stand-in Windows host: its
+  # rename fails `holds` times, with no wait between tries.
+  def bind_held(key, holds) do
+    left = :counters.new(1, [])
+    :counters.put(left, 1, holds)
+    Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+    Application.put_env(:hal_c2, :hold_wait_ms, 0)
+
+    Application.put_env(:hal_c2, :file_rename, fn tmp, path ->
+      if :counters.get(left, 1) > 0 do
+        :counters.add(left, 1, -1)
+        {:error, :ebusy}
+      else
+        File.rename(tmp, path)
+      end
+    end)
+
+    HalC2.Keybindings.upsert(rule(key))
+  after
+    for key <- [:os_type, :hold_wait_ms, :file_rename], do: Application.delete_env(:hal_c2, key)
   end
 
   def rules, do: HalC2.Keybindings.rules()

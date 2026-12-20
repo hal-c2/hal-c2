@@ -612,7 +612,7 @@ Feature: Acting on a pull request
       | GitLab       |
       | Azure DevOps |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Changing a comment on Azure DevOps happens on the host
     Given a comment the user wrote on an Azure DevOps pull request
     When the user wants to edit it
@@ -1361,7 +1361,7 @@ Feature: Acting on a pull request
       | GitLab       | revert            |
       | GitLab       | approve-workflows |
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A merge method the host does not have is refused rather than swapped
     Given an open pull request on Azure DevOps
     When the user merges it with the rebase method
@@ -1480,7 +1480,7 @@ Feature: Acting on a pull request
     Then the merge request has "backend" and not "tax"
     And a user who may not manage the merge request is not offered the label menu
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Reviewer candidates cannot be listed on Azure DevOps
     Given an open pull request on Azure DevOps
     When the user searches reviewers for "ali"
@@ -1626,7 +1626,7 @@ Feature: Acting on a pull request
     But merging and asking for reviews are not offered
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestProvider.ts (viewer permissions)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Azure DevOps does not say what the user may do so every action it has is offered
     Given an open pull request on Azure DevOps
     When the user looks at its actions
@@ -1711,7 +1711,7 @@ Feature: Acting on a pull request
     Then updating the branch is offered by merge only
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (AzureDevOpsReviewerNameError)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An Azure DevOps reviewer is named by an email address or an identity id
     Given an open pull request on Azure DevOps
     When the user asks a reviewer named like a command line option to review it
@@ -1846,7 +1846,7 @@ Feature: Acting on a pull request
 
   # Upstream #31170: local pull request checkout on Azure DevOps passed an unsupported --detect
   # flag to the Azure CLI and failed.
-  @backlog @mc
+  @mc
   Scenario: Local pull request checkout succeeds on Azure DevOps
     Given an Azure DevOps repository has an open pull request
     When the user checks out that pull request locally

@@ -154,6 +154,34 @@ defmodule HalC2.Steps.Connections.Environments do
     context
   end
 
+  # Windows programs run from the distro's PATH; `cmd.exe /c hostname` answers with CRLF.
+  step "an MC runs inside a WSL distro on a Windows host", context do
+    bin = Mc.tmp_dir(context.mc, "wsl-bin")
+    File.mkdir_p!(bin)
+    File.write!(Path.join(bin, "cmd.exe"), "#!/bin/sh\nprintf 'WINBOX\\r\\n'\n")
+    File.chmod!(Path.join(bin, "cmd.exe"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    World.put_os_env("HAL_C2_LABEL", nil)
+    World.put_os_env("WSL_DISTRO_NAME", "Ubuntu")
+    World.put_app_env(:wsl, true)
+    context
+  end
+
+  # The descriptor is what a remote client reads and the cluster's own entry what the
+  # sidebar lists, so both carry the label.
+  step "any local or remote client lists connected environments", context do
+    {200, descriptor} = Mc.http(context.mc, :get, "/.well-known/hal-c2/environment")
+    Map.put(context, :descriptor, descriptor)
+  end
+
+  step "the WSL environment is labelled with both its Windows host name and WSL designation",
+       context do
+    assert context.descriptor["label"] == "WINBOX (WSL: Ubuntu)"
+    assert context.descriptor["platform"]["wsl"] == true
+    assert HalC2.Environment.label() == "WINBOX (WSL: Ubuntu)"
+    context
+  end
+
   step "a paired administrator's client", context do
     admin_client(context)
   end

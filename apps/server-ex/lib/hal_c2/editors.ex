@@ -127,6 +127,27 @@ defmodule HalC2.Editors do
 
   defp os_type, do: Application.get_env(:hal_c2, :os_type, :os.type())
 
+  # Whether the MC runs inside WSL: a Linux with a distro name or a kernel that says
+  # Microsoft. The one place that decides it; `config :hal_c2, wsl:` stands in for the probe
+  # in tests, and a test that sets `os_type` is on the host it names, not the real one.
+  defp wsl? do
+    case Application.fetch_env(:hal_c2, :wsl) do
+      {:ok, wsl} ->
+        wsl == true and os_type() == {:unix, :linux}
+
+      :error ->
+        Application.fetch_env(:hal_c2, :os_type) == :error and os_type() == {:unix, :linux} and
+          (System.get_env("WSL_DISTRO_NAME", "") != "" or proc_version() =~ ~r/microsoft/i)
+    end
+  end
+
+  defp proc_version do
+    case File.read("/proc/version") do
+      {:ok, version} -> version
+      _ -> ""
+    end
+  end
+
   defp preferred({:unix, :darwin}, id) do
     with {name, launcher} <- @apps[id] do
       dirs =
@@ -309,13 +330,21 @@ defmodule HalC2.Editors do
 
   @doc "Opens `cwd` (optionally `path:line[:column]`) in an editor, without waiting for it."
   def open(%{"cwd" => target, "editor" => "file-manager"} = input) do
-    case file_manager() do
-      nil ->
-        {:error,
-         %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "file-manager"}}
+    reveal = input["reveal"] == true
 
-      command ->
-        launch(command, show(command, target, input["reveal"] == true))
+    case wsl_show(target, reveal) || windows_folder_handler(target, reveal) do
+      {command, args} ->
+        launch(command, args)
+
+      nil ->
+        case system_file_manager() do
+          nil ->
+            {:error,
+             %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "file-manager"}}
+
+          command ->
+            launch(command, show(command, target, reveal))
+        end
     end
   end
 
@@ -346,7 +375,9 @@ defmodule HalC2.Editors do
              }}
 
           command ->
-            launch(command, base ++ args(style, target, input["projectRoot"]))
+            with :ok <- shim_safe(command, target) do
+              launch(command, base ++ args(style, target, input["projectRoot"]))
+            end
         end
     end
   end
@@ -442,7 +473,49 @@ defmodule HalC2.Editors do
   defp tilde("~/" <> rest), do: Path.join(home(), rest)
   defp tilde(path), do: path
 
-  defp expand(path), do: path |> tilde() |> Path.expand()
+  # A Windows path on a Windows host stays as written, whatever its slashes: the host's
+  # own path rules apply to it (a stand-in host on another OS would resolve it against a
+  # folder). Under WSL a drive path or `file:///C:/...` link is the path of its mount.
+  defp expand(path) do
+    path = path |> tilde() |> wsl_mount()
+
+    if windows_path?(path) and os_type() == {:win32, :nt} and
+         not match?({:win32, _}, :os.type()),
+       do: path,
+       else: Path.expand(path)
+  end
+
+  defp windows_path?(path), do: String.match?(path, ~r/\A([A-Za-z]:[\\\/]|\\\\)/)
+
+  # `C:\work\app`, `C:/work/app` and `file:///C:/work/app` as `/mnt/c/work/app` under WSL.
+  defp wsl_mount(path) do
+    with true <- wsl?(),
+         [_, drive, rest] <-
+           Regex.run(~r{\A(?:file:///)?([A-Za-z]):[\\/](.*)\z}s, path) do
+      Path.join(["/mnt", String.downcase(drive), String.replace(rest, "\\", "/")])
+    else
+      _ -> path
+    end
+  end
+
+  # A command shim (`code.cmd`) has cmd.exe read its arguments again, and a line break or
+  # a double quote in them ends or splits the command line there. Neither can be in a
+  # Windows file name, so a path holding one is refused. Not run on a real Windows host;
+  # whether `&`, `|` or `%` in an unquoted argument reach cmd.exe as syntax is #3238.
+  defp shim_safe(command, target) do
+    if os_type() == {:win32, :nt} and String.downcase(Path.extname(command)) in [".cmd", ".bat"] and
+         String.match?(target, ~r/[\r\n"]/) do
+      {:error,
+       %{
+         "_tag" => "ExternalLauncherEditorSpawnError",
+         "command" => command,
+         "args" => [],
+         "cause" => "the path holds a line break or a double quote a command shim would mangle"
+       }}
+    else
+      :ok
+    end
+  end
 
   # How to launch the user's default text editor, or nil without one. On Linux that is the
   # desktop entry `xdg-mime` names for text/plain, run through `gio launch`, which also
@@ -760,11 +833,109 @@ defmodule HalC2.Editors do
     if reveal or not plain_folder?(path), do: ["/select,", windows], else: [windows]
   end
 
-  defp plain_folder?(path),
-    do: match?({:ok, %{type: :directory}}, File.lstat(path)) and Path.extname(path) == ""
+  # `config :hal_c2, host_root:` puts a stand-in host's folders (a drive that exists only
+  # on the host the test fakes) under a folder of the real one.
+  defp plain_folder?(path) do
+    path = Path.join(Application.get_env(:hal_c2, :host_root, "/"), path)
+    match?({:ok, %{type: :directory}}, File.lstat(path)) and Path.extname(path) == ""
+  end
+
+  # Under WSL a folder opens in Windows Explorer by its Windows path, and a file is shown
+  # selected through PowerShell (which starts Explorer without it giving up with exit code
+  # 1 as the bridge does). Nil, so the Linux file manager is used, when the bridge, PowerShell
+  # or a Windows path for the file is missing. Unverified on a real WSL host.
+  defp wsl_show(target, reveal) do
+    path = expand(target)
+
+    with true <- wsl?(),
+         explorer when explorer != nil <- System.find_executable("explorer.exe"),
+         win when win != nil <- wsl_windows_path(path) do
+      cond do
+        not (reveal or not plain_folder?(path)) ->
+          {"explorer.exe", [win]}
+
+        System.find_executable("powershell.exe") != nil and not String.match?(win, ~r/['"\r\n]/) ->
+          {"powershell.exe",
+           [
+             "-NoProfile",
+             "-NonInteractive",
+             "-Command",
+             ~s(Start-Process explorer.exe -ArgumentList '/select,"#{win}"')
+           ]}
+
+        true ->
+          nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  # `/mnt/c/projects/app` is `C:\projects\app` on its drive; anything else is as `wslpath`
+  # names it (`\\wsl.localhost\<distro>\...`), when it names a drive or a network share.
+  # `wslpath` is found on the PATH and given a fixed flag and the path as one argument.
+  # sobelow_skip ["CI.System"]
+  defp wsl_windows_path(path) do
+    case Regex.run(~r{\A/mnt/([a-z])(?:/(.*))?\z}s, path) do
+      [_, drive, rest] ->
+        String.upcase(drive) <> ":\\" <> String.replace(rest, "/", "\\")
+
+      [_, drive] ->
+        String.upcase(drive) <> ":\\"
+
+      nil ->
+        with wslpath when wslpath != nil <- System.find_executable("wslpath"),
+             {out, 0} <- System.cmd(wslpath, ["-w", path]),
+             win = String.trim_trailing(out, "\n"),
+             true <- windows_path?(win) do
+          win
+        else
+          _ -> nil
+        end
+    end
+  end
+
+  # A Windows folder opens with the program set as the default of `Directory`'s shell
+  # (Directory Opus and the like), else in Explorer. Only a plain folder is handed over:
+  # revealing a file selected in its folder is Explorer's. Nil for Explorer.
+  defp windows_folder_handler(target, false) do
+    with {:win32, _} <- os_type(),
+         reg when reg != nil <- System.find_executable("reg"),
+         verb when verb != nil <- lookup(fn -> directory_verb(reg) end, nil),
+         path = expand(target),
+         true <- plain_folder?(path),
+         [program | args] <- verb,
+         command when command != nil <- System.find_executable(program) do
+      {command, with_file(for(arg <- args, do: {:file, arg}), String.replace(path, "/", "\\"))}
+    else
+      _ -> nil
+    end
+  end
+
+  defp windows_folder_handler(_target, true), do: nil
+
+  # The command line of the verb `HKCR\Directory\shell` names as its default; none when it
+  # names no verb, or `none`, or the stock `open`, which is Explorer's.
+  defp directory_verb(reg) do
+    with {_, verb} when verb not in ["", "none", "open"] <-
+           reg_value(reg, ["HKCR\\Directory\\shell", "/ve"]),
+         {type, line} <- reg_value(reg, ["HKCR\\Directory\\shell\\#{verb}\\command", "/ve"]) do
+      line = if type == "REG_EXPAND_SZ", do: expand_variables(line), else: line
+      command_words(line)
+    else
+      _ -> nil
+    end
+  end
+
+  # The file manager the MC offers: under WSL Windows Explorer when its bridge is there.
+  defp file_manager do
+    if wsl?() and System.find_executable("explorer.exe"),
+      do: "explorer.exe",
+      else: system_file_manager()
+  end
 
   # `config :hal_c2, os_type:` stands in for `:os.type()` in tests.
-  defp file_manager do
+  defp system_file_manager do
     case Application.get_env(:hal_c2, :os_type, :os.type()) do
       {:unix, :darwin} ->
         "open"
