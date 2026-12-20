@@ -2066,7 +2066,7 @@ Feature: Codex
       | is stopped by the user | interrupted |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
-  @backlog @shared @plugin-cliproxyapi @priority-high
+  @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A proxied Codex limit can use the reset time in the failure
     Given the proxy omits the reset from its limits but Codex reports a local retry time
     When the thread reaches that limit

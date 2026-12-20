@@ -14,7 +14,8 @@ defmodule HalC2.ClaudeWakePropTest do
   those, the command holds the thread working. Or the user stops the thread, rewinds
   it, or its CLI exits while the notice is held: the command still ends as Claude
   reported it, and the next user turn starts a new process. Or a wake ends on a
-  gateway's cooldown ("(reset after 4m 6s)", a wrapped 503 or a direct 429) while the
+  gateway's cooldown ("(reset after 4m 6s)", a wrapped 503, a direct 429, or a proxy's
+  credentials all cooling down, with or without a cooldown of the pool's) while the
   user's turn holds the thread, and its run replays it some time later (#1849). Or a
   wake fails on a gateway's limit with the conversation's window all but full, and the
   next user turn starts a new conversation, which stops Claude's session; a wake that
@@ -38,7 +39,8 @@ defmodule HalC2.ClaudeWakePropTest do
   running or queued (but the ones the user cancelled), no subagent or command left
   running, and the runtime holding no turn, no wake and no notice; each user message reaches Claude once, and a wake's run
   sends Claude nothing. A wake's gateway cooldown resets that long after its result
-  arrived, however long its run waited. A user turn after a full window starts a new
+  arrived, however long its run waited; a reset only inside a proxy's nested last
+  error leaves the reset unknown. A user turn after a full window starts a new
   conversation. A wake answers the runs whose commands it was told of (`originRunId`,
   and `originRunIds` for several); the work it starts is the first one's, even once the
   thread refused it; and what a refused wake ends leaves no origin behind for a later
@@ -61,6 +63,7 @@ defmodule HalC2.ClaudeWakePropTest do
   # The runtime's clock (`:claude_clock`) starts here; a gateway wake moves it on.
   @epoch DateTime.to_unix(~U[2026-09-24 13:00:00Z])
   @cooldown_s 4 * 60 + 6
+  @pool_429 "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down"
 
   setup_all do
     HalC2.Prop.trap_real_clis(claude_command: ["python3", "-u", @fake_claude])
@@ -194,7 +197,9 @@ defmodule HalC2.ClaudeWakePropTest do
       {1,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
-      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1,
+       {:call, __MODULE__, :gateway_wake,
+        [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
       {1, {:call, __MODULE__, :fill_window, []}},
       {1,
        {:call, __MODULE__, :refused_wake,
@@ -215,7 +220,9 @@ defmodule HalC2.ClaudeWakePropTest do
       {2,
        {:call, __MODULE__, :awaited_command,
         [n, oneof([:answered, :unanswered, :user_first, :stopped, :rolled_back, :exited])]}},
-      {1, {:call, __MODULE__, :gateway_wake, [n, oneof([503, 429]), integer(0, 7200)]}},
+      {1,
+       {:call, __MODULE__, :gateway_wake,
+        [n, oneof([503, 429, :pool, :nested]), integer(0, 7200)]}},
       {4, {:call, __MODULE__, :fill_window, []}},
       {2,
        {:call, __MODULE__, :refused_wake,
@@ -461,14 +468,27 @@ defmodule HalC2.ClaudeWakePropTest do
     :ok = :sys.suspend(pid)
 
     text =
-      if status == 503,
-        do:
+      case status do
+        503 ->
           "API Error: 503 " <>
             Jason.encode!(%{
               "type" => "error",
               "error" => %{"type" => "rate_limit_error", "message" => "(reset after 4m 6s)"}
-            }),
-        else: "API Error: 429 (reset after 4m 6s)"
+            })
+
+        429 ->
+          "API Error: 429 (reset after 4m 6s)"
+
+        # A proxy whose credentials all cool down: its own cooldown, then the last
+        # credential's error, whose reset is not the pool's (Upstream #36642).
+        :pool ->
+          @pool_429 <>
+            " (reset after 4m 6s) (last error: All credentials for model upstream are " <>
+            "cooling down (reset after 1h))"
+
+        :nested ->
+          @pool_429 <> " (last error: rate_limit_error (reset after 1h))"
+      end
 
     claude_says(assistant("m-gateway-#{runs}", text))
 
@@ -476,7 +496,7 @@ defmodule HalC2.ClaudeWakePropTest do
       "type" => "result",
       "subtype" => "success",
       "is_error" => true,
-      "api_error_status" => status,
+      "api_error_status" => if(status == 503, do: 503, else: 429),
       "terminal_reason" => "completed",
       "result" => text
     })
@@ -492,7 +512,10 @@ defmodule HalC2.ClaudeWakePropTest do
 
     settled(runs + 2)
     |> Map.put(:reset, last_reset())
-    |> Map.put(:arrived_reset, HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
+    |> Map.put(
+      :arrived_reset,
+      if(status != :nested, do: HalC2.Projection.JS.iso((arrived + @cooldown_s) * 1000))
+    )
   end
 
   # A wake that ends on a gateway's limit between turns, its result reporting the
