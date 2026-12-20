@@ -223,8 +223,7 @@ Feature: Recovering from restarts and releasing idle sessions
       | a subagent            |
       | a background task     |
 
-  # Open in #1179.
-  @backlog @mc
+  @mc
   Scenario: A shutdown releases every provider session at once
     Given ten threads have provider sessions open
     When the MC shuts down cleanly
@@ -232,8 +231,8 @@ Feature: Recovering from restarts and releasing idle sessions
     And none is left running for the next MC to resume beside it
 
   # Upstream #12513: helpers that ignored SIGTERM hung shutdown and survived the backend;
-  # they are now killed a second after the stop request. Open in #1179.
-  @backlog @mc
+  # they are now killed a second after the stop request.
+  @mc
   Scenario: A helper process that ignores the stop request does not outlive the MC
     Given a provider's helper process ignores the request to stop
     When the MC shuts down
@@ -869,9 +868,10 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #27192: a run cancelled by a restart or shutdown looked like one the user or the
   # provider stopped.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A run cut off by the MC <stopping> says so in the thread
     Given "t1" has a running turn
+    And a message is queued behind it
     When the MC <stopping>
     Then the cancelled run of "t1" shows "<notice>" once
     And a queued run that never started shows no notice
@@ -882,7 +882,7 @@ Feature: Recovering from restarts and releasing idle sessions
       | shuts down cleanly | Server shut down |
 
   # Upstream #29036: a tool call cut off when a session was released left the thread stuck showing "Waiting on background task" across later turns.
-  @backlog @mc
+  @mc
   Scenario: A tool call cut off by releasing a session does not leave the thread stuck waiting
     Given a thread has an in-flight tool call when its provider session is released, such as during a worktree handoff
     When the thread continues with a subsequent turn
@@ -891,7 +891,7 @@ Feature: Recovering from restarts and releasing idle sessions
 
   # Upstream #25603: the automatic crash-recovery guard forgot older crashes after five minutes,
   # allowing an unfinished turn to crash and restart the server indefinitely.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The crash recovery budget is preserved cumulatively across server restarts
     Given an unfinished turn has repeatedly caused server process losses across restarts even more than five minutes apart
     When the cumulative process-loss count reaches the recovery limit on the fourth recovery attempt

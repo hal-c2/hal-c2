@@ -1423,7 +1423,19 @@ defmodule HalC2.Claude.ThreadRuntime do
     :ok
   catch
     _, _ -> :ok
+  after
+    # The CLI goes before the runtime does, helpers and all (`Subprocess.stop/2`): left
+    # to its link, its stop would race the MC's own.
+    stop_session(state)
   end
+
+  defp stop_session(%{session: session}) when is_pid(session) do
+    GenServer.stop(session)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp stop_session(_state), do: :ok
 
   @impl true
   def code_change(_old, state, _extra),
