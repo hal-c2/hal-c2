@@ -165,8 +165,9 @@ defmodule HalC2.AgentSessionsTest do
     assert texts(codex) == [{"user", "Add tests"}, {"assistant", "Added."}]
     assert %{"modelSelection" => %{"model" => "gpt-x"}} = thread_entity(codex)
 
-    # Importing again finds the threads already there.
-    assert {:ok, %{"importedCount" => 2}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    # Importing again finds the threads already there, and creates none.
+    assert {:ok, %{"importedCount" => 0, "skippedCount" => 0}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert {:error, %{"_tag" => "AgentSessionImportProjectChangedError"}} =
              AgentSessions.import_project(%{"projectId" => "p1", "expectedWorkspaceRoot" => "/x"})
@@ -357,7 +358,7 @@ defmodule HalC2.AgentSessionsTest do
 
     assert {:ok, %{"importedCount" => 100}} = AgentSessions.import_project(%{"projectId" => "p1"})
     flush_imports(ids)
-    assert {:ok, %{"importedCount" => 103}} = AgentSessions.import_project(%{"projectId" => "p1"})
+    assert {:ok, %{"importedCount" => 3}} = AgentSessions.import_project(%{"projectId" => "p1"})
     flush_imports(ids)
 
     for id <- legacy do
@@ -377,15 +378,15 @@ defmodule HalC2.AgentSessionsTest do
     # Older than every legacy session, so it is last in the newest-first order.
     fresh = prompted_codex_session(dir, app, "fresh", now - 5 * 86_400)
 
-    # The two certified setup sessions, the new one, and the 99 checks the rest of the
-    # run's slots hold; the two checks past them count skipped.
-    assert {:ok, %{"importedCount" => 102, "skippedCount" => 2}} =
+    # Only the new one counts imported; the 99 checks the rest of the run's slots hold
+    # certify threads already there, and the two checks past them count skipped.
+    assert {:ok, %{"importedCount" => 1, "skippedCount" => 2}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
 
     assert texts(thread("import:codex:#{fresh}")) == [{"user", "Task fresh"}]
 
-    # The next run checks the rest.
-    assert {:ok, %{"importedCount" => 104, "skippedCount" => 0}} =
+    # The next run checks the rest, creating nothing.
+    assert {:ok, %{"importedCount" => 0, "skippedCount" => 0}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
   end
 

@@ -4,8 +4,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
   budgets each transcript is read under.
 
   Codex transcripts of one project folder are written one at a time, each of a
-  kind: `:ok`, or past one of its own budgets (`:records`, `:history`, `:deep`,
-  test-sized through config). The commands write a transcript; continue one in the
+  kind: `:ok`, `:empty` (a session never used: no prompt or reply), or past one of
+  its own budgets (`:records`, `:history`, `:deep`, test-sized through config). The
+  commands write a transcript; continue one in the
   agent's own CLI (a new prompt); drop the record that certifies an import thread
   (an import cut short, or one from before the record); import the project; import
   it while one transcript changes as it is read; import it while one transcript's
@@ -14,7 +15,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
   import:
 
   - every `:ok` transcript not changed during this read is imported, and counts as
-    imported in every import after it, never as a second thread;
+    imported in the import that made its thread, never again and never as a second
+    thread;
+  - an `:empty` transcript is no thread and counts neither way, and takes no slot;
   - an import thread is certified for its transcript as it is on disk only while it
     holds every message the transcript has, each once: one continued since it was
     imported counts as skipped and is left as it is, and one whose record went
@@ -23,9 +26,10 @@ defmodule HalC2.AgentSessionsImportPropTest do
     is no thread;
   - a transcript whose header read crashed or hung is dropped from that import,
     neither imported nor counted (which folder it ran in is unknown), while the
-    rest import as usual;
-  - two imports at once both report what one import alone would, since they read
-    one after the other;
+    rest import as usual; one an import took whole, unchanged since, is not read
+    again, so nothing drops it;
+  - two imports at once report what two imports one after the other would, since
+    they read one after the other;
   - sessions without a thread take the run's slots before import threads waiting to
     be certified again: with no slot to spare, every one of them is read, and those
     threads count skipped and stay as they are.
@@ -36,7 +40,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   @moduletag timeout: :infinity
 
-  @kinds [:ok, :ok, :records, :history, :deep]
+  @kinds [:ok, :ok, :empty, :records, :history, :deep]
   @max_records 20
   @max_history 200
 
@@ -102,7 +106,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   # The model: each transcript written, by number, with its kind, its prompts
   # (`messages`), whether an import took it (`imported`), how many prompts its thread
-  # holds (`held`), and whether the thread is certified for the file as it is now.
+  # holds (`held`), whether the thread is certified for the file as it is now, and
+  # whether an import remembers its header for the file as it is now (`remembered`).
   def initial_state, do: %{transcripts: %{}}
 
   def command(m) do
@@ -141,27 +146,49 @@ defmodule HalC2.AgentSessionsImportPropTest do
   def precondition(m, {:call, _, :import_capped, [cap]}), do: cap == new_count(m)
   def precondition(_m, _call), do: true
 
+  # Whether a run with only as many slots as new sessions still has one when it
+  # reaches transcript `n`: newest first, it does while a new one older than `n` waits.
+  defp slot_left?(m, n),
+    do: Enum.any?(m.transcripts, fn {k, t} -> k < n and not t.imported and t.kind != :empty end)
+
   # How many transcripts have no import thread: the slots a run needs to read them all.
-  defp new_count(m), do: Enum.count(m.transcripts, fn {_n, t} -> not t.imported end)
+  # An empty one needs none.
+  defp new_count(m),
+    do: Enum.count(m.transcripts, fn {_n, t} -> not t.imported and t.kind != :empty end)
 
   def next_state(m, _result, {:call, _, :write, [n, kind]}),
     do:
       put_in(m, [:transcripts, n], %{
         kind: kind,
-        messages: 1,
+        messages: if(kind == :empty, do: 0, else: 1),
         imported: false,
         held: 0,
-        certified: false
+        certified: false,
+        remembered: false
       })
 
   def next_state(m, _result, {:call, _, :continue, [n, _]}),
-    do: update_in(m, [:transcripts, n], &%{&1 | messages: &1.messages + 1, certified: false})
+    do:
+      update_in(
+        m,
+        [:transcripts, n],
+        &%{
+          &1
+          | kind: if(&1.kind == :empty, do: :ok, else: &1.kind),
+            messages: &1.messages + 1,
+            certified: false,
+            remembered: false
+        }
+      )
 
   def next_state(m, _result, {:call, _, :uncertify, [n]}),
     do: put_in(m, [:transcripts, n, :certified], false)
 
   def next_state(m, _result, {:call, _, :import_changing, [n]}), do: take(m, n)
-  def next_state(m, _result, {:call, _, :import_unreadable, [n, _]}), do: take(m, nil, n)
+
+  def next_state(m, _result, {:call, _, :import_unreadable, [n, _]}),
+    do: take(m, nil, unread(m, n))
+
   def next_state(m, _result, {:call, _, :import_capped, [_]}), do: take(m, nil, nil, false)
   def next_state(m, _result, {:call, _, _import, []}), do: take(m, nil)
 
@@ -172,49 +199,66 @@ defmodule HalC2.AgentSessionsImportPropTest do
   def postcondition(m, {:call, _, :import, []}, result), do: result == expected(m, nil)
 
   def postcondition(m, {:call, _, :import_twice, []}, results),
-    do: results == [expected(m, nil), expected(m, nil)]
+    do: Enum.sort(results) == Enum.sort([expected(m, nil), expected(take(m, nil), nil)])
 
   def postcondition(m, {:call, _, :import_changing, [n]}, result),
     do: result == expected(m, n)
 
   def postcondition(m, {:call, _, :import_unreadable, [n, _]}, result),
-    do: result == expected(m, n, n)
+    do: result == expected(m, n, unread(m, n))
 
   def postcondition(m, {:call, _, :import_capped, [_]}, result),
     do: result == expected(m, nil, nil, false)
+
+  # The transcript an import whose header read of `n` fails drops: `n`, unless the
+  # import remembers its header and so never reads it.
+  defp unread(m, n), do: if(m.transcripts[n].remembered, do: nil, else: n)
 
   # An import leaves a certified thread be, and reads every other transcript but
   # `dropped`, and but the threads to certify again when it has no slot for them
   # (`checks` false). One that changes as it is read (`changed`) is left as it is. Of
   # the rest, an `:ok` one becomes a certified thread if it has none, and certifies
-  # the thread it has when that holds all its messages.
+  # the thread it has when that holds all its messages. The import remembers the
+  # header of every transcript it leaves certified.
   defp take(m, changed, dropped \\ nil, checks \\ true) do
     transcripts =
       Map.new(m.transcripts, fn {n, t} ->
-        cond do
-          t.kind != :ok or t.certified or n in [changed, dropped] -> {n, t}
-          not t.imported -> {n, %{t | imported: true, held: t.messages, certified: true}}
-          not checks -> {n, t}
-          t.held == t.messages -> {n, %{t | certified: true}}
-          true -> {n, t}
-        end
+        t =
+          cond do
+            t.kind != :ok or t.certified or n in [changed, dropped] -> t
+            not t.imported -> %{t | imported: true, held: t.messages, certified: true}
+            not checks -> t
+            t.held == t.messages -> %{t | certified: true}
+            true -> t
+          end
+
+        {n, %{t | remembered: t.remembered or t.certified}}
       end)
 
     %{m | transcripts: transcripts}
   end
 
   # `dropped` is a transcript whose header the import could not read: it counts
-  # neither way, though a thread an earlier import made of it stays. A transcript
-  # counts imported when its thread is certified after the import.
+  # neither way, though a thread an earlier import made of it stays, and so does an
+  # empty one the import read whole. A run with only as many slots as new sessions
+  # (`checks` false) has none left for an empty one older than all of them: unread,
+  # it counts skipped. A transcript counts imported when the import made its thread,
+  # skipped when its thread is not certified after the import.
   defp expected(m, changed, dropped \\ nil, checks \\ true) do
     after_import = take(m, changed, dropped, checks).transcripts
     threads = after_import |> Map.values() |> Enum.filter(& &1.imported)
-    seen = after_import |> Map.delete(dropped) |> Map.values()
-    imported = Enum.count(seen, & &1.certified)
+
+    seen =
+      after_import
+      |> Map.delete(dropped)
+      |> Map.reject(fn {n, t} ->
+        t.kind == :empty and n != changed and (checks or slot_left?(m, n))
+      end)
 
     %{
-      "importedCount" => imported,
-      "skippedCount" => length(seen) - imported,
+      "importedCount" =>
+        Enum.count(seen, fn {n, t} -> t.imported and not m.transcripts[n].imported end),
+      "skippedCount" => Enum.count(seen, fn {_n, t} -> not t.certified end),
       "threads" => length(threads),
       "certified" => Enum.count(threads, & &1.certified),
       "messages" => threads |> Enum.map(& &1.held) |> Enum.sum()
@@ -232,6 +276,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
       case kind do
         :ok ->
           [prompt]
+
+        :empty ->
+          []
 
         :records ->
           [prompt | List.duplicate(reasoning(), @max_records)]
@@ -266,7 +313,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   @doc false
   def continue(n, k) do
     %{agents: agents} = Process.get(:case)
-    File.write!(path(agents, n), JSON.encode!(event("M#{n}.#{k}")) <> "\n", [:append])
+    append(path(agents, n), JSON.encode!(event("M#{n}.#{k}")) <> "\n")
     :ok
   end
 
@@ -369,9 +416,17 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   @doc false
   def changed(_event, _measurements, %{path: path}, {path, line}),
-    do: File.write!(path, line, [:append])
+    do: append(path, line)
 
   def changed(_event, _measurements, _metadata, _config), do: :ok
+
+  # Appends to a transcript, keeping its modified time: newest first stays the order
+  # written, while its size still tells it changed.
+  defp append(path, data) do
+    %{mtime: mtime} = File.stat!(path, time: :posix)
+    File.write!(path, data, [:append])
+    File.touch!(path, mtime)
+  end
 
   defp run_import do
     {:ok, result} = HalC2.AgentSessions.import_project(%{"projectId" => "p1"})

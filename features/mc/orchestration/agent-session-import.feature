@@ -601,7 +601,7 @@ Feature: Importing history from agents already used on this machine
     And the subagent sessions are neither imported nor counted
 
   # Legacy: apps/server/src/project/AgentSessionImporter.ts (providerInstanceId from the session's home)
-  @mc @backlog
+  @mc
   Scenario: An imported session stays with the account whose home holds it
     Given a Claude session is in the home of the account "work"
     When it is imported
@@ -638,7 +638,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #32880: a Codex chat started with no project lives in Codex's scratch folder, and
   # moving it into a project in Codex still left it out of the import.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex chat moved into a project from its scratch folder is imported into that project
     Given a Codex chat was started with no project in Codex's scratch folder
     And the user later moved it into the project rooted at "~/code/shop" in Codex
@@ -646,7 +646,7 @@ Feature: Importing history from agents already used on this machine
     Then the chat is offered for import into the project at "~/code/shop"
   # Upstream #27215: each scan read every transcript again, so once enough were imported, older
   # transcripts fell behind the scan's budget and were never offered.
-  @backlog @mc
+  @mc
   Scenario: Transcripts already imported do not use up the scan's budget
     Given enough transcripts were imported that reading them all again exceeds the scan's budget
     And an older transcript was never imported
@@ -677,21 +677,21 @@ Feature: Importing history from agents already used on this machine
     Then the session is marked imported and each message appears once
 
   # Upstream #36608: repeated imports reach older worktree history.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Repeated imports reach older worktree sessions
     Given the newest native sessions were imported from worktrees of the project
     When the user imports another batch for the project
     Then older sessions are reached and the earlier imports keep their worktree directories
 
   # Upstream #36242: import keeps sessions from linked worktrees in their own checkout.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Import keeps sessions from linked worktrees in their own checkout
     Given the welcome count includes a session from a linked worktree
     When the user imports the repository's sessions and continues that thread
     Then the agent resumes in the linked worktree where the session ran
 
   # Upstream #37025: count only newly imported agent threads.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: An import counts only newly created threads
     Given one session was imported before and another has an existing thread needing repair
     When the user imports both alongside one new session
@@ -705,7 +705,7 @@ Feature: Importing history from agents already used on this machine
     Then it associates the checkout with origin
 
   # Upstream #32122: session import no longer counts unused sessions as failures.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Unused sessions take no import slots
     Given a hundred recent transcripts contain only metadata and an older one contains a conversation
     When the user imports the project's sessions

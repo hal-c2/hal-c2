@@ -282,7 +282,11 @@ defmodule HalC2.Steps.Navigation.WelcomeWizard do
   end
 
   step "the rest are imported", context do
-    assert context.import_result["importedCount"] == length(context.sessions)
+    # Only threads this run creates count (agent-session-import.feature, "An import
+    # counts only newly created threads").
+    assert context.import_result["importedCount"] ==
+             length(context.sessions) - map_size(context.first_import)
+
     assert Enum.all?(context.sessions, &thread/1)
     context
   end
