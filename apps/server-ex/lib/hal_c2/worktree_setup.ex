@@ -97,7 +97,8 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   The setup's last step: starts the agent on the prepared run. `:interrupted` when the
-  user stopped the run first, so the setup ends as cancelled rather than failed.
+  user stopped the run first, or archiving the thread cancelled it, so the setup ends
+  as cancelled rather than failed.
   """
   def release(thread_id, run_id) do
     case Orchestration.release_prepared(thread_id, run_id) do
@@ -107,7 +108,7 @@ defmodule HalC2.WorktreeSetup do
       {:error, reason} ->
         run = HalC2.Streams.state(thread_id) |> HalC2.StreamState.get("run") |> Map.get(run_id)
 
-        if match?(%{"status" => "interrupted"}, run),
+        if match?(%{"status" => status} when status in ~w(interrupted cancelled), run),
           do: :interrupted,
           else: {:error, "The agent could not start: #{message(reason)}"}
     end
