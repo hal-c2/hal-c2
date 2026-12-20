@@ -98,7 +98,7 @@ Feature: Threads stopped by a usage limit
   # spending the user's quota on a task nobody would read.
   # Upstream #27951: turning auto-resume on armed subagents of a settled caller too, and their
   # finished results woke the settled caller into a new run.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario Outline: A subagent whose caller was put away is not armed to resume
     Given the subagent of a delegated task stopped on a usage limit that resets at 14:00
     And the user turned on <option> for limited threads
@@ -115,7 +115,7 @@ Feature: Threads stopped by a usage limit
       | snoozing    | settled  |
 
   # Upstream #30363: a resume armed before the caller was archived still runs, and unarchiving offers it again.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Unarchiving the caller offers its limited subagent a resume again
     Given the subagent of a delegated task stopped on a usage limit that resets at 14:00
     And the user turned on auto-resume for limited threads
@@ -137,7 +137,7 @@ Feature: Threads stopped by a usage limit
 
   # Upstream #31292: an MC restart between sending the automatic resume and the agent starting it
   # cancelled the resume, and its retry was taken for the one already done, so it never came back.
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: An automatic resume cut off by an MC restart is sent again once
     Given the user turned on auto-resume for limited threads
     And "Port tests" sent its automatic resume at 14:00
