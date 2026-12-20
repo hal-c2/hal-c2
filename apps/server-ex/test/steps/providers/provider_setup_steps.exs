@@ -1427,7 +1427,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   # It runs until it is killed, and says which process it is.
-  step "its update command does not finish within five minutes", context do
+  step "its update command does not finish within 30 minutes", context do
     World.put_app_env(:provider_update_minute, 10)
     pid = Path.join(context.mc.home, "npm/update.pid")
     context |> npm_update(~s(echo $$ > #{sh(pid)}\nexec sleep 600)) |> Map.put(:update_pid, pid)
@@ -1454,13 +1454,16 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   end
 
   step "the update fails naming exit code 1", context do
-    assert {:error, "Update command exited with code 1.", _} = context.reply
+    assert {:error, "Update command exited with code 1: npm error code E404", _} = context.reply
     context
   end
 
   # Upstream joins stderr then stdout, a blank line between.
   step "the update's result carries the command's error output", context do
-    assert %{"status" => "failed", "message" => "Update command exited with code 1."} =
+    assert %{
+             "status" => "failed",
+             "message" => "Update command exited with code 1: npm error code E404"
+           } =
              state = codex_update_state()
 
     assert state["output"] =~ ~r/\Anpm error code E404\n\n+fetching @openai\/codex\z/
