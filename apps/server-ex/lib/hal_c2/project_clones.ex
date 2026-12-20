@@ -545,7 +545,7 @@ defmodule HalC2.ProjectClones do
   # How it ended is git's exit, not the end of its output: a helper git started (ssh,
   # a credential helper, a transport) can hold stderr open after git is gone.
   defp worker(server, id, url, dest) do
-    command = ["git", "clone", "--progress", "--", url, dest]
+    command = HalC2.Git.env_prefix() ++ ["git", "clone", "--progress", "--", url, dest]
 
     result =
       case Exile.Process.start_link(command,
@@ -707,27 +707,31 @@ defmodule HalC2.ProjectClones do
   defp clone_git_dir?(git_dir, url) do
     with {:ok, %{type: :directory}} <- File.lstat(git_dir),
          {out, 0} <-
-           System.cmd(
-             "git",
-             ["config", "--file", Path.join(git_dir, "config"), "--get", "remote.origin.url"],
-             env: @git_env,
-             stderr_to_stdout: true
-           ) do
+           git_cmd([
+             "config",
+             "--file",
+             Path.join(git_dir, "config"),
+             "--get",
+             "remote.origin.url"
+           ]) do
       String.trim_trailing(out, "\n") == url
     else
       _ -> false
     end
   end
 
+  # Through `env`, which drops the repository-location variables the MC inherited.
+  defp git_cmd(args) do
+    System.cmd("env", HalC2.Git.env_prefix_args() ++ ["git" | args],
+      env: @git_env,
+      stderr_to_stdout: true
+    )
+  end
+
   # The paths of the commit git checks out, which exists once the fetch is done.
   # Before that git has written nothing outside `.git`.
   defp checkout_paths(git_dir) do
-    case System.cmd(
-           "git",
-           ["--git-dir=" <> git_dir, "ls-tree", "-r", "-z", "--name-only", "HEAD"],
-           env: @git_env,
-           stderr_to_stdout: true
-         ) do
+    case git_cmd(["--git-dir=" <> git_dir, "ls-tree", "-r", "-z", "--name-only", "HEAD"]) do
       {out, 0} ->
         out
         |> String.split(<<0>>, trim: true)
