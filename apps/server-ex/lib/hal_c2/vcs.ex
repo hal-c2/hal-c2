@@ -176,6 +176,12 @@ defmodule HalC2.Vcs do
       (for({path, {ins, del, previous}} <- stats, do: file(path, ins, del, previous)) ++ others)
       |> Enum.sort_by(& &1["path"])
 
+    working_tree = %{
+      "files" => files,
+      "insertions" => Enum.sum_by(files, & &1["insertions"]),
+      "deletions" => Enum.sum_by(files, & &1["deletions"])
+    }
+
     %{
       "isRepo" => true,
       "hasPrimaryRemote" => Git.primary_remote(cwd) != nil,
@@ -183,12 +189,41 @@ defmodule HalC2.Vcs do
       "defaultRefName" => default,
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
-      "workingTree" => %{
-        "files" => files,
-        "insertions" => Enum.sum_by(files, & &1["insertions"]),
-        "deletions" => Enum.sum_by(files, & &1["deletions"])
-      }
+      "workingTree" => working_tree,
+      "branchChanges" => branch_changes(cwd, branch.head, untracked, working_tree)
     }
+  end
+
+  # The Changes totals: the branch's own work, from where it left its base (the merge
+  # base of `Git.base_branch/2` and HEAD) to the working tree, untracked files included.
+  # Without a base (no branch, unrelated history) they are the working tree's, against no
+  # base. So are they when the branch is gone by the time its base is known: renamed
+  # under the read (a new thread's temporary branch), its base would be a guess, the
+  # remote's default branch (upstream #26125).
+  defp branch_changes(cwd, head, untracked, working_tree) do
+    base = head && Git.base_branch(cwd, head)
+
+    with base when is_binary(base) <- base,
+         true <- branch?(cwd, head),
+         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
+      tracked = numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--"])
+      new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
+
+      %{
+        "baseRef" => base,
+        "insertions" =>
+          Enum.sum(for {_, {ins, _, _}} <- tracked, do: ins) +
+            Enum.sum_by(new, & &1["insertions"]),
+        "deletions" => Enum.sum(for {_, {_, del, _}} <- tracked, do: del)
+      }
+    else
+      _ ->
+        %{
+          "baseRef" => nil,
+          "insertions" => working_tree["insertions"],
+          "deletions" => working_tree["deletions"]
+        }
+    end
   end
 
   defp file(path, ins, del, nil), do: %{"path" => path, "insertions" => ins, "deletions" => del}
@@ -236,10 +271,13 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # Without a known default branch, main and master count as the default.
-  defp default_ref?(nil, _default), do: false
-  defp default_ref?(head, nil), do: head in ["main", "master"]
-  defp default_ref?(head, default), do: head == default
+  @doc """
+  Whether the branch `head` is the default one, `default` (`defaultRefName`); without a
+  known default branch, main and master count as it.
+  """
+  def default_ref?(nil, _default), do: false
+  def default_ref?(head, nil), do: head in ["main", "master"]
+  def default_ref?(head, default), do: head == default
 
   defp not_a_repo,
     do: %{
@@ -274,12 +312,7 @@ defmodule HalC2.Vcs do
 
       branch =
         if opts[:fetch] && branch.upstream do
-          # A branch tracking a local branch has no remote to fetch.
-          # A fetch still running past the wait goes on; the counts are the refs' as fetched
-          # so far (`HalC2.Vcs.Fetches`).
-          with %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch.head) do
-            HalC2.Vcs.Fetches.fetch(cwd, remote, opts[:fetch_wait] || status_fetch_wait())
-          end
+          fetch_upstream(cwd, branch.head, opts[:fetch_wait] || status_fetch_wait())
 
           # Only the counts can have moved: they are counted again, not the whole status
           # read again (upstream #29155).
@@ -319,6 +352,21 @@ defmodule HalC2.Vcs do
     end
   end
 
+  @doc """
+  Fetches the upstream of `branch` in `cwd` (`HalC2.Vcs.Fetches`), waiting `wait` ms at
+  most (a few seconds by default): a fetch still running past it goes on, and the refs
+  are as fetched so far. A branch tracking nothing, or a local branch, has no remote to
+  fetch.
+  """
+  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
+    with true <- is_binary(branch),
+         %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch) do
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait)
+    end
+
+    :ok
+  end
+
   # The branch's ahead and behind counts against its upstream as the refs stand now.
   defp ahead_behind(cwd, branch) do
     with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
@@ -336,12 +384,17 @@ defmodule HalC2.Vcs do
   git could not give (it would not start, ran too long, printed too much) is an error.
   """
   def refresh_status(%{"cwd" => cwd}) do
-    # Stamped before the local read: a watcher's read that begins after it is newer.
+    # Fetched before anything is read: the fetch can move the base the Changes totals are
+    # counted against while the ahead and behind counts stay (upstream #28600).
+    if File.dir?(cwd), do: fetch_upstream(cwd, Git.current_branch(cwd))
+
+    # Stamped after the fetch, before the local read: a watcher's read that began while
+    # the fetch ran is older, and cannot put back the totals from before it.
     read_at = HalC2.Vcs.Watch.stamp()
 
     # Git status is read once: the remote half takes its branch lines from the local read.
     with {:ok, local, status} <- read_local_status(cwd, true) do
-      remote = remote_status(cwd, fetch: true, pr: :fresh, status: status)
+      remote = remote_status(cwd, pr: :fresh, status: status)
       HalC2.Vcs.Watch.publish(cwd, local, remote, read_at)
       {:ok, Map.merge(local, remote || empty_remote())}
     else

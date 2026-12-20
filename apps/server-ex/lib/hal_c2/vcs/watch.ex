@@ -64,12 +64,14 @@ defmodule HalC2.Vcs.Watch do
 
   @doc """
   A turn in `cwd` ended: like `refresh/1`, and the branch's pull request is looked up
-  again at once (someone may have opened one meanwhile), unless the checkout is on no
-  branch or background work is paused for it.
+  again at once (someone may have opened one meanwhile). Only for the turn's thread's
+  own branch: not when the checkout is on no branch or its default branch, when
+  `own_branch?` (asked with the checked-out branch, when the lookup is due) says it is
+  not the thread's or a newer turn of it runs, or when background work is paused for it.
   """
-  def turn_ended(cwd) do
+  def turn_ended(cwd, own_branch?) when is_function(own_branch?, 1) do
     HalC2.Space.Files.changed(cwd)
-    if watch = lookup(cwd), do: GenServer.cast(watch, :turn_ended)
+    if watch = lookup(cwd), do: GenServer.cast(watch, {:turn_ended, own_branch?})
     :ok
   end
 
@@ -153,12 +155,14 @@ defmodule HalC2.Vcs.Watch do
 
   # A turn's end looks the pull request up afresh, off this process so subscribers are not
   # held behind the host; turns ending meanwhile share the lookup that follows it.
-  def handle_cast(:turn_ended, state) do
+  def handle_cast({:turn_ended, own_branch?}, state) do
     {:noreply, state} = handle_cast(:refresh, state)
     scope = %{"type" => "vcs-status", "cwd" => state.cwd}
+    branch = state.pr_branch
 
     cond do
-      is_nil(state.pr_branch) or not HalC2.BackgroundPolicy.run_scope_work?(scope) ->
+      is_nil(branch) or Vcs.default_ref?(branch, state.local["defaultRefName"]) or
+        not HalC2.BackgroundPolicy.run_scope_work?(scope) or not own_branch?.(branch) ->
         {:noreply, state}
 
       state.lookup ->
@@ -223,6 +227,9 @@ defmodule HalC2.Vcs.Watch do
   def handle_cast({:publish, local, remote}, state),
     do: handle_cast({:publish, local, remote, min(state.read, state.pr_read)}, state)
 
+  # From before a turn's end said whose it was: looked up as it was then.
+  def handle_cast(:turn_ended, state), do: handle_cast({:turn_ended, fn _ -> true end}, state)
+
   @impl true
   def code_change(_old, state, _extra) do
     {:ok, state |> Map.put_new(:pr_read, stamp()) |> Map.put_new(:read, stamp())}
@@ -235,8 +242,11 @@ defmodule HalC2.Vcs.Watch do
     state =
       if Application.get_env(:hal_c2, :auto_actions, true) and
            HalC2.BackgroundPolicy.run_scope_work?(scope) do
+        # Fetched first, then stamped: the fetch can move the base the Changes totals are
+        # counted against, and a read that began while it ran is older (upstream #28600).
+        Vcs.fetch_upstream(state.cwd, Git.current_branch(state.cwd))
         read_at = stamp()
-        remote = Vcs.remote_status(state.cwd, fetch: true, pr: true)
+        remote = Vcs.remote_status(state.cwd, pr: true)
         remote = maybe_auto_pull(state, remote)
         branch = Git.current_branch(state.cwd)
         state = %{state | pr_branch: branch, read: read_at, pr_read: read_at}

@@ -1194,6 +1194,21 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   defp drop_capture(_cwd, _checkpoint), do: :ok
 
+  @doc """
+  Whether a checkout on `branch` is still the thread's own once its run `run_id` ended:
+  the thread works on `branch`, and no newer turn of it runs. A turn's end looks the
+  pull request up only then (`HalC2.Vcs.Watch.turn_ended/2`).
+  """
+  def own_branch?(thread_id, run_id, branch) do
+    # Active runs are hot, so in memory with the thread.
+    stream = HalC2.Streams.state(thread_id)
+
+    (StreamState.get(stream, "thread")[thread_id] || %{})["branch"] == branch and
+      not Enum.any?(StreamState.get(stream, "run"), fn {id, run} ->
+        id != run_id and run["status"] in @active_runs
+      end)
+  end
+
   defp active?(stream, run_id),
     do: (StreamState.get(stream, "run")[run_id] || %{})["status"] in @active_runs
 
@@ -1433,7 +1448,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     # The turn may have changed the checkout; clients watching it see the result.
     if cwd = state.turn.cwd do
-      HalC2.Vcs.Watch.turn_ended(cwd)
+      {thread_id, run_id} = {state.thread_id, ids.run}
+      HalC2.Vcs.Watch.turn_ended(cwd, &own_branch?(thread_id, run_id, &1))
       HalC2.Workspace.invalidate(cwd)
     end
 
