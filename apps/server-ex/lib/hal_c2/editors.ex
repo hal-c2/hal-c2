@@ -500,7 +500,8 @@ defmodule HalC2.Editors do
 
   # A command shim (`code.cmd`) has cmd.exe read its arguments again, and a line break or
   # a double quote in them ends or splits the command line there. Neither can be in a
-  # Windows file name, so a path holding one is refused. Not run on a real Windows host.
+  # Windows file name, so a path holding one is refused. Not run on a real Windows host;
+  # whether `&`, `|` or `%` in an unquoted argument reach cmd.exe as syntax is #3238.
   defp shim_safe(command, target) do
     if os_type() == {:win32, :nt} and String.downcase(Path.extname(command)) in [".cmd", ".bat"] and
          String.match?(target, ~r/[\r\n"]/) do
