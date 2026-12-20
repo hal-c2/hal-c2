@@ -1257,8 +1257,9 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
   end
 
   step "the error is the model the second thread asked for not being offered", context do
+    # Followed by the models to retry with (upstream #31905).
     assert {:error, "model_unavailable",
-            "Model no-such-model is not advertised by provider codex."} =
+            "Model no-such-model is not advertised by provider codex. " <> _} =
              context.mcp_result
 
     context

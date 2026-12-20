@@ -919,7 +919,7 @@ Feature: Delegating tasks to subagents
       | names the provider kind "codex" but none is healthy        | provider_unavailable | No available V2 provider instance for driver codex. |
       | names an instance that is not registered                   | provider_unavailable | Provider instance ghost is not registered.      |
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
-      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. |
+      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-5.5. |
 
   @mc
   Scenario Outline: A task's model options are checked against the model
@@ -1572,7 +1572,7 @@ Feature: Delegating tasks to subagents
 
   # Upstream #27753: an organization limited to Sonnet ran an Opus task on Sonnet, and the parent
   # reported an "Opus review" Sonnet did.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A delegated task says when the provider ran another model than the one asked for
     Given the agent in "parent" delegated a task to "claudeAgent" on "claude-opus-5-5"
     When Claude reports running the task on "claude-sonnet-5-5"
@@ -1580,7 +1580,7 @@ Feature: Delegating tasks to subagents
     And the result the parent receives starts with "Requested model claude-opus-5-5; the provider reported running claude-sonnet-5-5."
 
   # Upstream #27753: a dated model id counts as the catalog model it belongs to.
-  @backlog @mc @plugin-claude @priority-low
+  @mc @plugin-claude @priority-low
   Scenario: A dated model the provider reports counts as the model asked for
     Given the agent in "parent" delegated a task to "claudeAgent" on "claude-opus-4-5"
     When Claude reports running the task on "claude-opus-4-5-20251101"
@@ -1776,21 +1776,21 @@ Feature: Delegating tasks to subagents
     Then the command stops and the follow-up reports cancellation
 
   # Upstream #31905: model refusals suggest accepted slugs from the provider.
-  @backlog @mc
+  @mc
   Scenario: A refused delegation suggests an advertised model name
     Given a provider offers "model-x"
     When an agent requests "vendor/model-x" which the provider does not offer
     Then the refusal suggests retrying with "model-x"
 
   # Upstream #31905: model refusals suggest accepted slugs from the provider.
-  @backlog @mc
+  @mc
   Scenario: An unknown model without a close match lists usable alternatives
     Given the provider advertises ten models
     When an agent requests an unrelated model name
     Then the refusal lists eight models with current ones first and explains how to find the remaining two
 
   # Upstream #29773: hal_c2_background_wait returned a normal success with zero matches when none of the requested IDs existed, causing agents to stop and wait forever.
-  @backlog @mc
+  @mc
   Scenario: Background wait fails when none of the requested task IDs exist on the thread
     Given an agent calls "hal_c2_background_wait" with task IDs that do not match any background task on the thread
     Then the tool returns an error instead of succeeding with zero matched tasks
