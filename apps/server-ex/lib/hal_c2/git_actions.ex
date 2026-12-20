@@ -256,10 +256,10 @@ defmodule HalC2.GitActions do
     name =
       unique_branch(existing, suggestion["branch"] || feature_branch_name(suggestion["subject"]))
 
-    # `checkout -b` ends a merge in progress; pointing HEAD at a new branch at the
-    # same commit keeps MERGE_HEAD and the staged merge. Outside a merge `checkout -b`
-    # also works on an unborn branch.
-    if merging?(cwd) do
+    # `checkout -b` can end a merge, cherry-pick or revert in progress; pointing HEAD
+    # at a new branch at the same commit keeps its state and what it staged. Outside
+    # one `checkout -b` also works on an unborn branch.
+    if operation(cwd) do
       git!(cwd, ["branch", "--no-track", name])
       git!(cwd, ["symbolic-ref", "-m", "feature branch #{name}", "HEAD", "refs/heads/#{name}"])
     else
@@ -428,85 +428,152 @@ defmodule HalC2.GitActions do
   end
 
   # Stages the chosen files (or everything) and writes the message; nil when
-  # nothing is staged.
+  # nothing is staged. Picked paths are relative to the repository's top, as status
+  # lists them, whichever folder of it the project is (upstream #20175). A message
+  # the writer model writes is written from a scratch copy of the index, and the
+  # real index is staged only once there is one: a writer that fails leaves the
+  # user's staging as it was (upstream #15532).
   defp suggestion(cwd, branch, input, include_branch) do
-    refuse_conflict_markers!(cwd, input["filePaths"])
+    paths = with [_ | _] = paths <- input["filePaths"], do: paths, else: (_ -> nil)
+    refuse_conflict_markers!(cwd, paths)
+    whole? = paths != nil and refuse_partial!(cwd, paths)
 
-    case input["filePaths"] do
-      [_ | _] = paths ->
-        if merging?(cwd) do
-          # The reset would end the merge, so a merge is committed whole: refused
-          # before the index changes when a file is left out. The picked paths still
-          # bound what is staged, so a file another writer changes after the check
-          # stays out.
-          if left_out?(cwd, paths),
-            do:
-              fail!(
-                "A merge must be committed whole: include every changed file to finish the merge."
-              )
+    case custom_message(input["commitMessage"]) do
+      {subject, body} ->
+        stage!(cwd, paths, whole?, [])
 
-          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
-        else
-          # A reset that fails (another git holds the index lock) stops the commit:
-          # carrying on could commit files the user left out.
-          case Git.run(cwd, ["reset"]) do
-            {:ok, %{status: 0}} -> :ok
-            {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
-            {:error, reason} -> fail!("git reset failed: #{reason}")
-          end
-
-          git!(cwd, ["--literal-pathspecs", "add", "-A", "--"] ++ paths)
-        end
-
-      _ ->
-        git!(cwd, ["add", "-A"])
-    end
-
-    {:ok, summary} = Git.ok(cwd, ~w(diff --cached --name-status))
-    summary = String.trim(summary)
-
-    if summary == "" do
-      nil
-    else
-      case custom_message(input["commitMessage"]) do
-        {subject, body} ->
+        if staged_summary(cwd, []) != "" do
           %{"subject" => subject, "body" => body}
           |> then(
             &if(include_branch, do: Map.put(&1, "branch", feature_branch_name(subject)), else: &1)
           )
+        end
 
-        nil ->
-          {:ok, %{out: patch}} =
-            Git.run(
-              cwd,
-              ~w(diff --no-ext-diff --no-textconv --cached --patch --minimal),
-              max_bytes: 200_000
-            )
+      nil ->
+        generated =
+          with_scratch_index(cwd, fn env ->
+            stage!(cwd, paths, whole?, env)
 
-          policy = Style.policy(cwd)
+            case staged_summary(cwd, env) do
+              "" -> nil
+              summary -> write_message(cwd, branch, summary, include_branch, env)
+            end
+          end)
 
-          case TextGeneration.commit_message(cwd, branch, summary, patch, include_branch,
-                 policy: policy
-               ) do
-            {:ok, generated} ->
-              generated
-
-            {:error, reason} ->
-              fail!("Could not write a commit message: #{reason}")
-          end
-      end
+        if generated, do: stage!(cwd, paths, whole?, [])
+        generated
     end
   end
 
-  # A merge is in progress (a cherry-pick or revert makes a one-parent commit, so
-  # committing part of one loses nothing).
-  defp merging?(cwd), do: match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify MERGE_HEAD)))
+  # Stages everything, or the picked paths alone. During a merge, cherry-pick or
+  # revert (`whole?`) the picked paths are every changed file and are added as they
+  # are; otherwise the index is first reset to HEAD. The real index is reset with
+  # `git reset`; a scratch one (`env` names it) with `read-tree`, which leaves the
+  # repository's state files (`SQUASH_MSG`, `MERGE_MSG`) alone.
+  defp stage!(cwd, nil, _whole?, env), do: git!(cwd, ~w(add -A), env: env)
+
+  defp stage!(cwd, paths, whole?, env) do
+    cond do
+      whole? ->
+        :ok
+
+      env != [] ->
+        tree = if match?({:ok, _}, Git.ok(cwd, ~w(rev-parse -q --verify HEAD))), do: "HEAD"
+        git!(cwd, ["read-tree", tree || "--empty"], env: env)
+
+      true ->
+        # A reset that fails (another git holds the index lock) stops the commit:
+        # carrying on could commit files the user left out.
+        case Git.run(cwd, ["reset"]) do
+          {:ok, %{status: 0}} -> :ok
+          {:ok, %{err: err}} -> fail!("git reset failed: #{last_lines(err)}")
+          {:error, reason} -> fail!("git reset failed: #{reason}")
+        end
+    end
+
+    git!(cwd, ["add", "-A", "--" | Enum.map(paths, &top_literal/1)], env: env)
+  end
+
+  defp top_literal(path), do: ":(top,literal)" <> path
+
+  defp staged_summary(cwd, env) do
+    {:ok, summary} = Git.ok(cwd, ~w(diff --cached --name-status), env: env)
+    String.trim(summary)
+  end
+
+  defp write_message(cwd, branch, summary, include_branch, env) do
+    {:ok, %{out: patch}} =
+      Git.run(cwd, ~w(diff --no-ext-diff --no-textconv --cached --patch --minimal),
+        max_bytes: 200_000,
+        env: env
+      )
+
+    policy = Style.policy(cwd)
+
+    case TextGeneration.commit_message(cwd, branch, summary, patch, include_branch,
+           policy: policy
+         ) do
+      {:ok, generated} -> generated
+      {:error, reason} -> fail!("Could not write a commit message: #{reason}")
+    end
+  end
+
+  # Runs `fun` with the environment (`GIT_INDEX_FILE`) of a copy of the checkout's
+  # index, removed afterwards whatever happens.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_scratch_index(cwd, fun) do
+    {:ok, index} = Git.ok(cwd, ~w(rev-parse --git-path index))
+    index = Path.expand(String.trim(index), cwd)
+    scratch = Path.join(System.tmp_dir!(), "hal-c2-index-#{System.unique_integer([:positive])}")
+
+    try do
+      # No index yet is an empty one.
+      File.cp(index, scratch)
+      fun.([{"GIT_INDEX_FILE", scratch}])
+    after
+      File.rm(scratch)
+    end
+  end
+
+  @operations [
+    {"MERGE_HEAD", "merge"},
+    {"CHERRY_PICK_HEAD", "cherry-pick"},
+    {"REVERT_HEAD", "revert"}
+  ]
+
+  # The merge, cherry-pick or revert in progress, or nil. `git reset` ends any of
+  # them, and committing part of one drops the rest of it (upstream #24744, #35120).
+  defp operation(cwd) do
+    Enum.find_value(@operations, fn {ref, name} ->
+      match?({:ok, _}, Git.ok(cwd, ["rev-parse", "-q", "--verify", ref])) && name
+    end)
+  end
+
+  # With an operation in progress the picked paths must hold every changed file:
+  # refused before the index changes when one is left out. True when one is in
+  # progress, so the picked paths are staged without the reset. They still bound
+  # what is staged, so a file another writer changes after the check stays out.
+  defp refuse_partial!(cwd, paths) do
+    case operation(cwd) do
+      nil ->
+        false
+
+      op ->
+        if left_out?(cwd, paths),
+          do:
+            fail!(
+              "A #{op} must be committed whole: include every changed file to finish the #{op}."
+            )
+
+        true
+    end
+  end
 
   # Whether any file changed anywhere in the repository (untracked included, and a
   # submodule whatever `diff.ignoreSubmodules` says) is not among `paths`, which are
-  # relative to `cwd`.
+  # relative to the repository's top.
   defp left_out?(cwd, paths) do
-    excludes = Enum.map(paths, &":(exclude,literal)#{&1}")
+    excludes = Enum.map(paths, &":(top,exclude,literal)#{&1}")
 
     args =
       ~w(status --porcelain -z --untracked-files=all --ignore-submodules=none --no-renames -- :\(top\)) ++
@@ -524,24 +591,19 @@ defmodule HalC2.GitActions do
   # staging (and before the reset of a picked-files commit, which would drop the
   # unmerged state), for the paths being committed.
   defp refuse_conflict_markers!(cwd, paths) do
-    pathspec =
-      case paths do
-        [_ | _] ->
-          ["--literal-pathspecs", "diff", "--name-only", "-z", "--diff-filter=U", "--"] ++ paths
+    args =
+      ~w(-c diff.relative=false diff --name-only -z --diff-filter=U --) ++
+        Enum.map(paths || [], &top_literal/1)
 
-        _ ->
-          ~w(diff --name-only -z --diff-filter=U)
-      end
-
-    with {:ok, out} when out != "" <- Git.ok(cwd, pathspec),
-         {:ok, top} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
-      top = String.trim(top)
+    with {:ok, out} when out != "" <- Git.ok(cwd, args),
+         {:ok, tree} <- Git.ok(cwd, ~w(hash-object -t tree /dev/null)) do
+      tree = String.trim(tree)
 
       unresolved =
         out
         |> String.split(<<0>>, trim: true)
         |> Enum.uniq()
-        |> Enum.filter(&unresolved?(Path.join(top, &1)))
+        |> Enum.filter(&unresolved?(cwd, tree, &1))
 
       if unresolved != [],
         do:
@@ -551,15 +613,41 @@ defmodule HalC2.GitActions do
     end
   end
 
-  # The path is one git lists as unmerged in the repository the user is committing.
-  # Read in chunks so a large file costs one chunk of memory, not its size, while
-  # every line of it is still looked at.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp unresolved?(path) do
-    path |> File.stream!(64 * 1024) |> conflict_markers?()
-  rescue
-    # Deleted on one side and not restored: nothing to read.
-    File.Error -> false
+  # The unmerged `path` (from the repository's top) as git reads it: its diff from
+  # the empty tree, so a `working-tree-encoding` such as UTF-16 and clean filters
+  # are applied as they are to what would be committed (upstream #36817). Scanned
+  # as it arrives, so a large file costs a chunk of memory, not its size. A file
+  # deleted on one side and not restored has no lines.
+  defp unresolved?(cwd, tree, path) do
+    caller = self()
+    ref = make_ref()
+
+    # `on_stdout` runs in the process reading git; it keeps its scan there.
+    scan_chunk = fn chunk ->
+      with {_rest, _want} = state <- Process.get(ref, {"", :opening}) do
+        case scan(chunk, state, :diff) do
+          {:cont, state} ->
+            Process.put(ref, state)
+
+          {:halt, found} ->
+            Process.put(ref, :done)
+            if found, do: send(caller, {ref, :unresolved})
+        end
+      end
+    end
+
+    Git.run(
+      cwd,
+      ~w(-c diff.relative=false diff --no-color --no-ext-diff --no-textconv --text) ++
+        [tree, "--", top_literal(path)],
+      on_stdout: scan_chunk
+    )
+
+    receive do
+      {^ref, :unresolved} -> true
+    after
+      0 -> false
+    end
   end
 
   @doc """
@@ -573,23 +661,34 @@ defmodule HalC2.GitActions do
   def conflict_markers?(chunks) do
     chunks
     |> Stream.concat([:eof])
-    |> Enum.reduce_while({"", :opening}, fn
-      :eof, {rest, want} -> {:halt, want == :closing and marker_line(rest) == :closing}
-      chunk, {rest, want} -> scan_lines(:binary.split(rest <> chunk, "\n", [:global]), want)
-    end)
+    |> Enum.reduce_while({"", :opening}, &scan(&1, &2, :text))
   end
+
+  # One chunk of text (`:text`), or of a diff whose lines are added (`:diff`: each
+  # starts with `+`), scanned on from `{rest, want}`.
+  defp scan(:eof, {rest, want}, mode),
+    do: {:halt, want == :closing and marker_line(rest, mode) == :closing}
+
+  defp scan(chunk, {rest, want}, mode),
+    do: scan_lines(:binary.split(rest <> chunk, "\n", [:global]), want, mode)
 
   # The last piece has no newline yet; it carries over to the next chunk.
-  defp scan_lines([rest], want),
-    do: {:cont, {binary_part(rest, 0, min(byte_size(rest), 9)), want}}
+  defp scan_lines([rest], want, mode) do
+    keep = if mode == :diff, do: 10, else: 9
+    {:cont, {binary_part(rest, 0, min(byte_size(rest), keep)), want}}
+  end
 
-  defp scan_lines([line | lines], want) do
-    case {want, marker_line(line)} do
-      {:opening, :opening} -> scan_lines(lines, :closing)
+  defp scan_lines([line | lines], want, mode) do
+    case {want, marker_line(line, mode)} do
+      {:opening, :opening} -> scan_lines(lines, :closing, mode)
       {:closing, :closing} -> {:halt, true}
-      _ -> scan_lines(lines, want)
+      _ -> scan_lines(lines, want, mode)
     end
   end
+
+  defp marker_line(line, :text), do: marker_line(line)
+  defp marker_line(<<"+", line::binary>>, :diff), do: marker_line(line)
+  defp marker_line(_line, :diff), do: nil
 
   # Seven marker characters, then a space, the line's end, or a CR ending it. The
   # first nine bytes decide, which is all a carried-over line keeps.
@@ -1339,8 +1438,8 @@ defmodule HalC2.GitActions do
       else: name
   end
 
-  defp git!(cwd, args) do
-    case Git.run(cwd, args, max_bytes: 256 * 1024) do
+  defp git!(cwd, args, opts \\ []) do
+    case Git.run(cwd, args, [max_bytes: 256 * 1024] ++ opts) do
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> fail!("git #{hd(args)} failed: #{last_lines(err)}")
       {:error, reason} -> fail!("git #{hd(args)} failed: #{reason}")

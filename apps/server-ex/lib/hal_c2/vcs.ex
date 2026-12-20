@@ -165,6 +165,14 @@ defmodule HalC2.Vcs do
     stats = numstat(cwd)
     default = default_branch(cwd, @host_default_wait)
 
+    # Status lists paths from the repository's top, which a project nested in its
+    # repository is not (upstream #20175): clients resolve them against `rootPath`.
+    root =
+      case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
+        {:ok, top} -> String.trim_trailing(top, "\n")
+        _ -> nil
+      end
+
     # Untracked and binary files have no line counts but are still changes.
     untracked = MapSet.new(untracked_paths(status))
 
@@ -173,18 +181,20 @@ defmodule HalC2.Vcs do
       changed
       |> Enum.reject(&Map.has_key?(stats, &1))
       |> Enum.map_reduce({0, 0}, fn path, budget ->
-        untracked_file(cwd, path, MapSet.member?(untracked, path), budget)
+        untracked_file(root || cwd, path, MapSet.member?(untracked, path), budget)
       end)
 
     files =
       (for({path, {ins, del, previous}} <- stats, do: file(path, ins, del, previous)) ++ others)
       |> Enum.sort_by(& &1["path"])
 
-    working_tree = %{
-      "files" => files,
-      "insertions" => Enum.sum_by(files, & &1["insertions"]),
-      "deletions" => Enum.sum_by(files, & &1["deletions"])
-    }
+    working_tree =
+      %{
+        "files" => files,
+        "insertions" => Enum.sum_by(files, & &1["insertions"]),
+        "deletions" => Enum.sum_by(files, & &1["deletions"])
+      }
+      |> then(&if(root, do: Map.put(&1, "rootPath", root), else: &1))
 
     %{
       "isRepo" => true,
@@ -237,7 +247,8 @@ defmodule HalC2.Vcs do
 
   # An untracked text file counts its lines as all inserted; other changes without line
   # counts (binary, mode only) count none. Files past a megabyte are not read.
-  # `path` is one git listed under `cwd`, and a link is never followed (`lstat`).
+  # `path` is one git listed under the repository's top, and a link is never
+  # followed (`lstat`).
   @untracked_read_limit 1_000_000
   # A read stops for good once 500 files or 8 MB have been read (upstream #16771: counting
   # thousands of untracked files pegged the CPU); `budget` is `{files, bytes}` spent.
@@ -614,9 +625,11 @@ defmodule HalC2.Vcs do
   defp parse_changed(["? " <> path | rest], acc), do: parse_changed(rest, [path | acc])
   defp parse_changed([_ | rest], acc), do: parse_changed(rest, acc)
 
+  @top_relative ~w(-c diff.relative=false)
+
   # Line counts against HEAD; before the first commit, staged plus unstaged.
   defp numstat(cwd) do
-    case Git.run(cwd, ~w(diff HEAD --numstat -z --)) do
+    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
       {:ok, %{status: 0, out: out}} ->
         parse_numstat(out)
 
@@ -629,8 +642,10 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Counts are keyed by status's paths, which are from the repository's top; a user's
+  # `diff.relative` would make diff's paths the project folder's instead.
   defp numstat_of(cwd, args) do
-    case Git.ok(cwd, args) do
+    case Git.ok(cwd, @top_relative ++ args) do
       {:ok, out} -> parse_numstat(out)
       _ -> %{}
     end

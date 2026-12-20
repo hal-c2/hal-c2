@@ -240,6 +240,8 @@ const VcsStatusLocalShape = {
     ),
     insertions: NonNegativeInt,
     deletions: NonNegativeInt,
+    /** The repository's top on the environment, which every `files[].path` is relative to. */
+    rootPath: Schema.optional(Schema.String),
   }),
   /**
    * The Changes totals: from the merge base of the branch's base and HEAD to the working
