@@ -109,4 +109,58 @@ defmodule HalC2.EditorsTest do
       refute match?({:error, _}, HalC2.Editors.open(%{"cwd" => dir, "editor" => "cursor"}))
     end
   end
+
+  # Agentic review on #3202: bundle names were sorted as text, so 2026.1.9 came before
+  # 2026.1.10.
+  test "the newest of several versioned app bundles is the one launched",
+       %{tmp_dir: dir, launches: socket} do
+    {:ok, port} = :inet.port(socket)
+    apps = Path.join(dir, "Applications")
+
+    for version <- ~w(2026.1.9 2026.1.10 2025.3.2) do
+      macos = Path.join([apps, "IntelliJ IDEA #{version}.app", "Contents/MacOS"])
+      File.mkdir_p!(macos)
+      script = Path.join(macos, "idea")
+
+      File.write!(script, """
+      #!/usr/bin/env bash
+      exec 3<>/dev/tcp/127.0.0.1/#{port}
+      printf '%s\\x1f' "$0" >&3
+      printf '\\n' >&3
+      """)
+
+      File.chmod!(script, 0o755)
+    end
+
+    Application.put_env(:hal_c2, :editor_app_dirs, [apps])
+    on_exit(fn -> Application.delete_env(:hal_c2, :editor_app_dirs) end)
+
+    assert {:ok, nil} = HalC2.Editors.open(%{"cwd" => dir, "editor" => "idea"})
+    {:ok, conn} = :gen_tcp.accept(socket, 5_000)
+    {:ok, line} = :gen_tcp.recv(conn, 0, 5_000)
+    :gen_tcp.close(conn)
+
+    assert [launched] = line |> String.trim_trailing("\n") |> String.split("\x1f", trim: true)
+    assert launched =~ "IntelliJ IDEA 2026.1.10.app"
+  end
+
+  # Agentic review on #3202: an empty LOCALAPPDATA came back from the stable Zed lookup as
+  # the command "", which listed Zed as installed.
+  test "an empty LOCALAPPDATA does not make Zed look installed on Windows",
+       %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :os_type, {:win32, :nt})
+    Application.put_env(:hal_c2, :editor_scan_cache_ms, 0)
+    local = System.get_env("LOCALAPPDATA")
+    path = System.get_env("PATH")
+    System.put_env("LOCALAPPDATA", "")
+    System.put_env("PATH", Path.join(dir, "empty"))
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :editor_scan_cache_ms)
+      if local, do: System.put_env("LOCALAPPDATA", local), else: System.delete_env("LOCALAPPDATA")
+      System.put_env("PATH", path)
+    end)
+
+    refute "zed" in HalC2.Editors.available()
+  end
 end

@@ -142,7 +142,7 @@ defmodule HalC2.Editors do
           {:ok, entries} ->
             entries
             |> Enum.filter(&Regex.match?(app, &1))
-            |> Enum.sort(:desc)
+            |> Enum.sort_by(&bundle_version(app, &1), :desc)
             |> Enum.find_value(
               &executable_in(
                 :unix,
@@ -161,12 +161,32 @@ defmodule HalC2.Editors do
 
   # Stable Zed lives in its own folder, which a Zed Preview on the PATH does not share.
   defp preferred({:win32, _} = os, "zed") do
-    with local when local not in [nil, ""] <- env("LOCALAPPDATA") do
-      executable_in(os, Path.join(local, "Programs/Zed/bin"), "zed", false)
+    case env("LOCALAPPDATA") do
+      local when local not in [nil, ""] ->
+        executable_in(os, Path.join(local, "Programs/Zed/bin"), "zed", false)
+
+      _ ->
+        nil
     end
   end
 
   defp preferred(_os, _id), do: nil
+
+  # An app bundle's place among its siblings: the plain name first, then by version
+  # number (2026.1.10 after 2026.1.9), newest first.
+  defp bundle_version(app, entry) do
+    case Regex.run(app, entry, capture: :all_but_first) do
+      [version] when version != "" ->
+        {0,
+         version
+         |> String.trim()
+         |> String.split(".", trim: true)
+         |> Enum.map(&(&1 |> Integer.parse() |> elem(0)))}
+
+      _ ->
+        {1, []}
+    end
+  end
 
   # Windows looks a command up by PATHEXT, whatever the case of that variable's name; the
   # lookup is never kept, so a changed PATHEXT is read at once.
