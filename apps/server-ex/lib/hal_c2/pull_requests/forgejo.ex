@@ -292,19 +292,23 @@ defmodule HalC2.PullRequests.Forgejo do
   # One status per context: the newest. Forgejo dates a status to the second, so a
   # pending status and the final one it shared a second with are told apart by their
   # state (the final one wins, upstream #24871) rather than by their order. Statuses
-  # without a time keep the later one.
+  # without a time keep the later one. A status with no context, or a blank one, names
+  # no check to supersede, so each is kept: a blank failure is never masked by a
+  # blank success.
   defp latest_per_context(statuses) do
     {order, latest} =
       Enum.reduce(statuses, {[], %{}}, fn status, {order, latest} ->
-        case status["context"] do
-          context when is_binary(context) ->
-            case latest do
-              %{^context => held} -> {order, %{latest | context => newer(held, status)}}
-              _ -> {[context | order], Map.put(latest, context, status)}
-            end
+        context = status["context"]
 
-          _ ->
+        cond do
+          is_nil(trimmed(context)) ->
             {[status | order], latest}
+
+          Map.has_key?(latest, context) ->
+            {order, Map.update!(latest, context, &newer(&1, status))}
+
+          true ->
+            {[context | order], Map.put(latest, context, status)}
         end
       end)
 
