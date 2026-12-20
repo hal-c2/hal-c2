@@ -1065,6 +1065,10 @@ defmodule HalC2.Acp do
 
         serve(conn, id, task)
 
+      {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", params}} ->
+        Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
+        serve(conn, id, task)
+
       {:json_rpc, ^conn, {:request, rpc_id, method, _params}} ->
         Connection.respond(conn, rpc_id, {:error, %{"code" => -32601, "message" => method}})
         serve(conn, id, task)

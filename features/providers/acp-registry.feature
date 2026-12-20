@@ -2851,7 +2851,9 @@ Feature: ACP registry agents
     And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
   # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
   # granted terminal/create permission.
-  @backlog @priority-high
+  # The MC advertises no client terminal and refuses every terminal/create, so no
+  # approval of any kind grants one.
+  @priority-high
   Scenario: Only an approved execute permission grants terminal creation to an ACP agent
     Given an ACP agent has not been granted execute permission in the current turn
     When the user approves a "switch_mode" or "other" permission request from that agent
@@ -2860,7 +2862,7 @@ Feature: ACP registry agents
 
   # Upstream #34531: ACP registry archive installation ran chmod on extracted binaries before
   # checking symlink containment inside the install root.
-  @backlog @priority-high
+  @priority-high
   Scenario: Installing an ACP registry archive never changes permissions outside its install root
     Given an ACP registry archive contains a symlink pointing to a file outside the install root
     When the MC installs the archive
@@ -2998,22 +3000,24 @@ Feature: ACP registry agents
     When a Command Code session starts
     Then the agent can use HAL-C2 tools over HTTP
 
-  # Upstream #35839: reject elicitation modes the client did not advertise.
-  @backlog @priority-high
+  # Upstream #35839: reject elicitation modes the client did not advertise. T3 Code advertised
+  # forms; the MC advertises only URL requests, so a form is the mode it did not advertise.
+  @priority-high
   Scenario: ACP refuses an unadvertised elicitation mode
-    Given the client advertised only form requests
-    When an ACP agent requests a URL response
+    Given the MC advertised only URL requests to an ACP agent
+    When the agent requests a form response
     Then the request fails with invalid parameters (-32602) without asking the user
 
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
-  @backlog @shared @priority-high
+  # The clients send only the decision; the MC picks the agent's option.
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Approving a Devin plan preserves permission checks
     Given Devin offers bypass before its accept-edits option
     When the user approves the plan
     Then Devin receives accept-edits and permission checks remain in force
 
   # Upstream #34474: approving a Devin plan never picks its bypass-permissions option.
-  @backlog @priority-high
+  @priority-high
   Scenario: Automatic Devin plan approval also avoids bypass
     Given Devin offers bypass before accept-edits in Full access
     When the MC automatically approves the plan

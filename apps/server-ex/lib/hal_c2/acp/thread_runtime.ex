@@ -787,6 +787,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
+  # HAL-C2 advertises only URL elicitations; any other mode is invalid params.
+  def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
+    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+    {:noreply, state}
+  end
+
   # Grok's questions for the user.
   def handle_info({:json_rpc, _conn, {:request, id, method, params}}, %{turn: turn} = state)
       when method in @xai_questions and turn != nil do
@@ -4986,8 +4992,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp filled_option?(value), do: is_binary(value) and String.trim(value) != ""
 
-  # The agent's option for a `ProviderApprovalDecision`, or a cancellation.
+  # The agent's option for a `ProviderApprovalDecision`, or a cancellation. An option
+  # that bypasses the agent's own permission checks (Devin's plan exit offers
+  # `plan_bypass` beside `plan_accept_edits`, both allow_once and in no promised
+  # order) is never the answer, whether the user approved or the access mode did.
   defp outcome(options, decision) do
+    options = Enum.reject(options, &bypass_option?/1)
+
     wanted =
       case decision do
         "accept" -> ["allow_once", "allow_always"]
@@ -5001,6 +5012,11 @@ defmodule HalC2.Acp.ThreadRuntime do
       nil -> %{"outcome" => "cancelled"}
     end
   end
+
+  defp bypass_option?(%{"optionId" => id}) when is_binary(id),
+    do: id |> String.downcase() |> String.contains?("bypass")
+
+  defp bypass_option?(_option), do: false
 
   defp cancel_requests(state) do
     Enum.reduce(state.requests, %{state | requests: %{}}, fn {request_id, request}, state ->

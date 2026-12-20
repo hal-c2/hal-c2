@@ -165,6 +165,7 @@ mine = set()
 held = None          # a prompt held until session/cancel: (id, session)
 asked = {}           # our request id -> (kind, prompt id, session)
 answers = {}         # replies collected for a "read file" turn
+permits = {}         # "permit" turns: prompt id -> the request spec and its answers
 authenticating = None
 
 def mode_entry(m):
@@ -283,6 +284,18 @@ def prompt(pid, sid, text):
             # "_session" sends the update for another session of the agent's.
             update(u.pop("_session", sid), u)
         return finish(pid, sid, "")
+    # "permit {toolCall, options, then}": one permission request as given; once it is
+    # answered, the client request "then" names (if any), and the turn ends saying both.
+    m = re.search(r"permit (\{.*\})", text)
+    if m and "<conversation_history>" not in text:
+        spec = json.loads(m.group(1))
+        asked["permit-%s" % pid] = ("permit", pid, sid)
+        permits[pid] = spec
+        call = dict(spec["toolCall"], toolCallId="call-%s" % pid)
+        update(sid, dict(call, sessionUpdate="tool_call", status="pending"))
+        send({"id": "permit-%s" % pid, "method": "session/request_permission",
+              "params": {"sessionId": sid, "toolCall": call, "options": spec["options"]}})
+        return
     m = re.search(r"ask (\S+) (\{.*\})", text)
     if m:
         # One client request; the turn ends with its answer.
@@ -393,6 +406,19 @@ for line in sys.stdin:
         elif kind == "permission":
             allowed = msg["result"]["outcome"].get("optionId") == "allow"
             finish(pid, sid, "allowed" if allowed else "denied")
+        elif kind == "permit":
+            spec = permits[pid]
+            spec["answer"] = msg.get("result") or msg.get("error")
+            if spec.get("then"):
+                asked["then-%s" % pid] = ("then", pid, sid)
+                send({"id": "then-%s" % pid, "method": spec["then"],
+                      "params": {"sessionId": sid, "command": "ls"}})
+            else:
+                finish(pid, sid, "permit: %s" % json.dumps(permits.pop(pid)))
+        elif kind == "then":
+            spec = permits.pop(pid)
+            spec["then_answer"] = msg.get("result") or msg.get("error")
+            finish(pid, sid, "permit: %s" % json.dumps(spec))
         elif kind == "ask":
             finish(pid, sid, "answer: %s" % json.dumps(msg.get("result") or msg.get("error")))
         elif kind == "read":

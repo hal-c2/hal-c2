@@ -40,6 +40,23 @@ defmodule HalC2.Acp.UrlAuth do
     :exit, _ -> %{"action" => "decline"}
   end
 
+  @doc """
+  The answer to an `elicitation/create` in a mode HAL-C2 did not advertise: its
+  clients advertise only `url`, so any other mode (a form, say) is refused as
+  invalid parameters and never reaches the user.
+  """
+  @spec unadvertised(term) :: {:error, map}
+  def unadvertised(params) do
+    mode = if is_map(params) and is_binary(params["mode"]), do: params["mode"], else: "form"
+
+    {:error,
+     %{
+       "code" => -32602,
+       "message" =>
+         "Elicitation mode '#{String.slice(mode, 0, 64)}' was not advertised by the client."
+     }}
+  end
+
   @doc "`server.acceptAcpRegistryUrlAuth`: `{:ok, %{\"accepted\" => boolean}}`."
   def accept(%{"instanceId" => instance, "elicitationId" => id}),
     do: {:ok, %{"accepted" => GenServer.call(__MODULE__, {:accept, instance, id})}}

@@ -716,12 +716,49 @@ defmodule HalC2.Acp.Catalog do
   # where `evil` is itself a link outside, and a linked folder on the
   # command's path can take it outside just as a linked command can.
   defp resolved_inside?(exe, root) do
-    with {:ok, resolved} <- canonical(Path.absname(exe)),
-         {:ok, canonical_root} <- canonical(Path.absname(root)) do
-      (resolved == canonical_root or String.starts_with?(resolved, canonical_root <> "/")) and
-        File.regular?(resolved)
+    case contained(exe, root) do
+      {:ok, resolved} -> File.regular?(resolved)
+      :error -> false
+    end
+  end
+
+  # Where `path` resolves to, when that is `root` or inside it.
+  defp contained(path, root) do
+    with {:ok, resolved} <- canonical(Path.absname(path)),
+         {:ok, canonical_root} <- canonical(Path.absname(root)),
+         true <-
+           resolved == canonical_root or String.starts_with?(resolved, canonical_root <> "/") do
+      {:ok, resolved}
     else
-      _ -> false
+      _ -> :error
+    end
+  end
+
+  # Every link an archive unpacked resolves inside the folder it was unpacked into,
+  # checked before anything there is made executable: chmod follows links, and the
+  # system tar (a bzip2 archive's) unpacks a link to a file anywhere.
+  defp check_links(dir) do
+    if Enum.all?(links(dir), &match?({:ok, _}, contained(&1, dir))),
+      do: :ok,
+      else: archive_error("ACP Registry archive links outside its installation directory.")
+  end
+
+  # The links under `dir`, without following any.
+  defp links(dir) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.flat_map(names, fn name ->
+          path = Path.join(dir, name)
+
+          case File.lstat(path) do
+            {:ok, %File.Stat{type: :symlink}} -> [path]
+            {:ok, %File.Stat{type: :directory}} -> links(path)
+            _ -> []
+          end
+        end)
+
+      _ ->
+        []
     end
   end
 
@@ -779,6 +816,7 @@ defmodule HalC2.Acp.Catalog do
            :ok <- verify(archive, target["sha256"]),
            :ok <- check_archive(agent, archive),
            :ok <- extract(archive, tmp, target["cmd"]),
+           :ok <- check_links(tmp),
            exe = Path.join([tmp | relative_segments(target["cmd"])]),
            :ok <- check_command(agent, tmp, exe, target["cmd"]) do
         File.chmod!(exe, 0o755)
