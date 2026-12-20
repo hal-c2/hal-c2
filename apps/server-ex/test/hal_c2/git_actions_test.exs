@@ -632,6 +632,33 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(config --get branch.feature/tax.gh-merge-base)) == "dev\n"
   end
 
+  # Review finding on #3190: a create has no pull request to be missing, so gh's
+  # 404 there names the repository or branch, not "Pull request not found."
+  test "a pull request create refused with a 404 names the repository or branch", %{repo: repo} do
+    dir = Path.dirname(repo)
+    gh = Path.join(dir, "gh")
+
+    File.write!(gh, """
+    #!/bin/sh
+    if [ "$1 $2" = "pr list" ]; then echo '[]'; exit 0; fi
+    if [ "$1 $2" = "pr create" ]; then echo 'HTTP 404: Not Found' >&2; exit 1; fi
+    echo '{}'
+    """)
+
+    File.chmod!(gh, 0o755)
+    fake_claude!(dir)
+    HalC2.Test.Env.put_app(:gh_command, gh)
+    git!(repo, ~w(checkout -q -b feature/tax))
+    File.write!(Path.join(repo, "t.txt"), "t\n")
+    git!(repo, ~w(add t.txt))
+    git!(repo, ~w(commit -q -m tax))
+
+    assert {{:error, "Repository or branch not found."}, events} =
+             run(%{"cwd" => repo, "action" => "create_pr"})
+
+    assert %{"kind" => "action_failed", "retryable" => false} = List.last(events)
+  end
+
   # Review finding r4705513530 on #1837: a branch published to a fork push
   # remote opens its pull request from the fork owner's head, and the
   # existing-PR lookup does not take a same-named branch on the base

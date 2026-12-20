@@ -862,7 +862,7 @@ defmodule HalC2.GitActions do
             end
 
           {:error, {reason, detail}} ->
-            case HostError.of_reason(reason) do
+            case HostError.of_create_reason(reason) do
               %{} = host -> fail_host!(host)
               nil -> fail!("gh pr create failed: #{detail}")
             end

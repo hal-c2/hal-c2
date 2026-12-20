@@ -9,14 +9,19 @@ defmodule HalC2.SourceControl.HostError do
   """
 
   @type kind ::
-          :authentication | :rate_limited | :pull_request_not_found | :merge_request_not_found
+          :authentication
+          | :rate_limited
+          | :pull_request_not_found
+          | :merge_request_not_found
+          | :repository_not_found
   @type t :: %{kind: kind(), message: String.t(), retryable: boolean()}
 
   @messages %{
     authentication: "Authentication failed.",
     rate_limited: "API rate limit exceeded.",
     pull_request_not_found: "Pull request not found.",
-    merge_request_not_found: "Merge request not found."
+    merge_request_not_found: "Merge request not found.",
+    repository_not_found: "Repository or branch not found."
   }
 
   @patterns [
@@ -46,6 +51,15 @@ defmodule HalC2.SourceControl.HostError do
   def of_reason(:rate_limited), do: of(:rate_limited)
   def of_reason(:not_found), do: of(:pull_request_not_found)
   def of_reason(_), do: nil
+
+  @doc """
+  `of_reason/1` for creating a pull request, where no pull request exists yet to be
+  missing: a `:not_found` there is the base repository or head branch that gh could
+  not resolve.
+  """
+  @spec of_create_reason(atom()) :: t() | nil
+  def of_create_reason(:not_found), do: of(:repository_not_found)
+  def of_create_reason(reason), do: of_reason(reason)
 
   # A rate limit passes; a refused sign-in or a missing request stays as it is
   # until the user does something about it.
