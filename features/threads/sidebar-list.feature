@@ -1056,7 +1056,7 @@ Feature: The thread list
     Given Claude left the background commands "tests" and "dev server" running in "Fix login"
     When Claude marks "tests" as work it waits on
     Then "Fix login" stays Working until "tests" ends
-    And marking a command that is not running reports it as unmatched and changes nothing
+    And marking a command that is not running is refused and changes nothing
     When Claude marks "dev server" as work it waits on
     Then "dev server" holds "Fix login"
     When Claude clears the mark on "dev server"
