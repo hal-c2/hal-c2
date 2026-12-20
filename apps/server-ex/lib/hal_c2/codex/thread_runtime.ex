@@ -3137,7 +3137,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           "message" => usage_limit_message(snapshot, at),
           "code" => error_code(error["codexErrorInfo"]),
           "retryable" => nil,
-          "resetAt" => usage_limit_reset(snapshot, at)
+          "resetAt" => usage_limit_reset(snapshot, at) || text_reset(error["message"], at, state)
         }
 
         %{state | failure: failure}
@@ -3416,7 +3416,12 @@ defmodule HalC2.Codex.ThreadRuntime do
   # as a usage limit, with the reset when Codex has reported one (upstream #33130).
   # Other retries, and other providers', fail as the provider error they were.
   defp usage_limited_retry(%{turn: %{retry_429: true, retry_failure: failure} = turn} = state) do
-    reset = usage_limit_reset(Map.get(state, :rate_limits), DateTime.utc_now())
+    at = DateTime.utc_now()
+
+    reset =
+      usage_limit_reset(Map.get(state, :rate_limits), at) ||
+        text_reset(failure["message"], at, state)
+
     failure = Map.merge(failure, %{"class" => "usage_limit", "resetAt" => reset})
     %{state | turn: %{turn | retry_failure: failure}}
   end
@@ -4372,6 +4377,14 @@ defmodule HalC2.Codex.ThreadRuntime do
       {_wait, _kind, resets} -> resets
       nil -> nil
     end
+  end
+
+  # The reset Codex wrote into its failure, read in Codex's own zone: all that is left
+  # when a proxy (CLIProxyAPI) strips the snapshot's (upstream #32188).
+  defp text_reset(message, at, state) do
+    instance = Map.get(state, :instance) || "codex"
+    zone = HalC2.ProviderUsageLimits.Codex.zone(HalC2.Codex.Home.instance_env(instance))
+    HalC2.ProviderUsageLimits.Codex.message_reset(message, at, zone)
   end
 
   # The used-up window that resets last: `{ms to wait, kind, resetsAt}`.

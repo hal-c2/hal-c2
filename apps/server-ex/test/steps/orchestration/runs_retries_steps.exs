@@ -40,6 +40,18 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
     |> await_retry_running()
   end
 
+  # The 429's own status line carries the proxy's reset in Codex's words
+  # (`context.codex_limit_text`, set by the proxied-limit Given), and no usage window.
+  step "Codex said it is reconnecting after a 429 that told it when to try again", context do
+    context
+    |> delegated_turn("t1")
+    |> retry_notice("Reconnecting... 1/5", %{
+      "codexErrorInfo" => %{"responseStreamDisconnected" => %{"httpStatusCode" => 429}},
+      "additionalDetails" => context.codex_limit_text
+    })
+    |> await_retry_running()
+  end
+
   # The deadline is ten minutes from the notice, not sooner: it fires once they pass.
   step "nothing more comes from Codex for ten minutes", context do
     left = elapse(context, 10 * 60_000)
@@ -60,6 +72,16 @@ defmodule HalC2.Steps.Orchestration.RunsRetries do
 
     assert failure["message"] =~ "429 Too Many Requests"
     assert StreamState.get(state, "run")[context.running]["failure"] =~ "429 Too Many Requests"
+    context
+  end
+
+  # Codex prints no seconds, so the first minute past its time (Dhaka, UTC+6).
+  step "the turn's usage limit resets at the reported time in Codex's time zone", context do
+    state = World.await_runs(context, context.thread, ["failed"])
+
+    assert [%{"failure" => %{"class" => "usage_limit", "resetAt" => "2033-11-11T09:38:00.000Z"}}] =
+             retry_items(state)
+
     context
   end
 

@@ -3294,14 +3294,14 @@ Feature: Claude
     Then its reported effort appears alongside its model
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A nested proxy error cannot set the pool's cooldown
     Given a proxy reports that all credentials are cooling down with a reset only inside the last credential error
     When Claude reports that limit
     Then the pool's reset time remains unknown
 
   # Upstream #36642: recover Claude cooldown reset times from proxy errors.
-  @backlog @shared @priority-high
+  @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A proxy cooldown uses the outer reset
     When Claude reports that all credentials are cooling down for 5 minutes with a nested last error resetting in an hour
     Then the pool's cooldown ends in 5 minutes
