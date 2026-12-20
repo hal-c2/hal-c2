@@ -17,6 +17,8 @@ defmodule HalC2.Wsl do
   # Windows programs start slowly on a cold distro; the answer is only an improvement,
   # so a late one is left out rather than waited for.
   @command_ms 5_000
+  # How soon a failed host read is tried again.
+  @retry_ms 60_000
 
   @doc "Whether this MC runs under WSL: Microsoft's Linux kernel."
   def wsl? do
@@ -70,24 +72,49 @@ defmodule HalC2.Wsl do
     end
   end
 
-  # The name is read once: a host does not rename itself while the MC runs.
+  # A name that was read is kept: a host does not rename itself while the MC runs. A failed
+  # read (a cold distro past the timeout, a non-zero exit) is not kept, and is retried at
+  # most once per `@retry_ms` so a Windows that keeps failing does not cost every label
+  # read the full command timeout. The time of the last failure lives in an `:atomics`
+  # whose reference is stored once, so a failure writes no persistent term.
   defp windows_host do
-    case Application.fetch_env(:hal_c2, :wsl) do
-      {:ok, _} ->
-        read_host()
-
-      :error ->
-        case :persistent_term.get({__MODULE__, :host}, :unread) do
-          :unread ->
-            host = read_host()
-            HalC2.PersistentTerm.put({__MODULE__, :host}, host)
-            host
-
-          host ->
-            host
-        end
+    case :persistent_term.get({__MODULE__, :host}, nil) do
+      host when is_binary(host) -> host
+      nil -> retry_host()
     end
   end
+
+  defp retry_host do
+    failed_at = failed_at()
+    now = System.monotonic_time(:millisecond)
+
+    if :atomics.get(failed_at, 2) == 0 or now - :atomics.get(failed_at, 1) >= retry_ms() do
+      case read_host() do
+        host when is_binary(host) ->
+          HalC2.PersistentTerm.put({__MODULE__, :host}, host)
+          host
+
+        _ ->
+          :atomics.put(failed_at, 1, now)
+          :atomics.put(failed_at, 2, 1)
+          nil
+      end
+    end
+  end
+
+  defp failed_at do
+    case :persistent_term.get({__MODULE__, :failed_at}, nil) do
+      nil ->
+        ref = :atomics.new(2, signed: true)
+        HalC2.PersistentTerm.put({__MODULE__, :failed_at}, ref)
+        ref
+
+      ref ->
+        ref
+    end
+  end
+
+  defp retry_ms, do: Application.get_env(:hal_c2, :wsl_retry_ms, @retry_ms)
 
   defp read_host do
     case run("cmd.exe", ["/c", "hostname"]) do

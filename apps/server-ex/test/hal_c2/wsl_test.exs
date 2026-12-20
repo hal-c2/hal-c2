@@ -8,12 +8,21 @@ defmodule HalC2.WslTest do
   setup %{tmp_dir: dir} do
     path = System.get_env("PATH")
     Application.put_env(:hal_c2, :wsl, true)
+    Application.put_env(:hal_c2, :wsl_retry_ms, 0)
     System.put_env("PATH", dir <> ":" <> path)
+    forget_host()
 
     on_exit(fn ->
+      forget_host()
       Application.delete_env(:hal_c2, :wsl)
+      Application.delete_env(:hal_c2, :wsl_retry_ms)
       System.put_env("PATH", path)
     end)
+  end
+
+  defp forget_host do
+    :persistent_term.erase({Wsl, :host})
+    :persistent_term.erase({Wsl, :failed_at})
   end
 
   defp fake(dir, name, body) do
@@ -64,6 +73,21 @@ defmodule HalC2.WslTest do
 
   test "a Windows host that does not answer leaves no label", %{tmp_dir: dir} do
     fake(dir, "cmd.exe", "exit 1")
+    assert Wsl.label() == nil
+  end
+
+  test "a failed first read is retried, not remembered as no host", %{tmp_dir: dir} do
+    fake(dir, "cmd.exe", "exit 1")
+    assert Wsl.label() == nil
+    fake(dir, "cmd.exe", "printf 'WINBOX\\r\\n'")
+    assert Wsl.label() =~ "WINBOX"
+  end
+
+  test "a failing host read is not repeated within the retry interval", %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :wsl_retry_ms, 60_000)
+    fake(dir, "cmd.exe", "exit 1")
+    assert Wsl.label() == nil
+    fake(dir, "cmd.exe", "printf 'WINBOX\\r\\n'")
     assert Wsl.label() == nil
   end
 end
