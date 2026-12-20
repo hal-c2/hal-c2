@@ -103,6 +103,16 @@ defmodule HalC2.PullRequests do
   }
 
   @reviewer_refusal "You need write access on this repository to ask for a review."
+
+  # Forgejo's refusals where its rules are not GitHub's (`Forgejo.viewer_permissions/1`).
+  @forgejo_refusals %{
+    "update-branch" => "You need write access on this repository to update its branch.",
+    "requestReviewers" =>
+      "You need write access on this repository, or to have opened this change request, to ask for a review.",
+    "comment" =>
+      "This conversation is locked: only people with write access on this repository can comment.",
+    "archived" => "This repository is archived, so nothing in it can be changed."
+  }
   @label_refusal "You need triage access on this repository to change its labels."
 
   # What a host cannot do at all, said as the user is told it (`PullRequestCapabilities`
@@ -258,6 +268,7 @@ defmodule HalC2.PullRequests do
           {:ok,
            Map.merge(detail, %{
              "provider" => "forgejo",
+             "capabilities" => Forgejo.capabilities(),
              "projectId" => project.id,
              "projectTitle" => project.title,
              "workspaceRoot" => project.root,
@@ -296,21 +307,20 @@ defmodule HalC2.PullRequests do
 
   defp forgejo("submitReview", input) do
     review_refusal(input) ||
-      change(
-        input,
-        "submitReview",
-        fn _project, ctx ->
-          verdict = input["verdict"]
-          comments = input["comments"] || []
+      change(input, "submitReview", fn _project, ctx -> forgejo_review(ctx, input) end, [
+        "forgejo"
+      ])
+  end
 
-          if verdict != "approve" and String.trim(input["body"] || "") == "" and comments == [] do
-            refuse("submitReview", "A review needs a summary or at least one comment.")
-          else
-            Forgejo.submit_review(ctx, verdict, input["body"] || "", comments, input["commitId"])
-          end
-        end,
-        ["forgejo"]
-      )
+  defp forgejo_review(ctx, input) do
+    verdict = input["verdict"]
+    comments = input["comments"] || []
+
+    if verdict != "approve" and String.trim(input["body"] || "") == "" and comments == [] do
+      refuse("submitReview", "A review needs a summary or at least one comment.")
+    else
+      Forgejo.submit_review(ctx, verdict, input["body"] || "", comments, input["commitId"])
+    end
   end
 
   @doc """
@@ -1027,6 +1037,10 @@ defmodule HalC2.PullRequests do
   # A GitLab merge request is read once for its detail and its checks; who is signed in
   # there is not asked, as nothing it lets a reader do is served yet.
   def detail(ref) do
+    if ref_kind(ref) == "forgejo", do: forgejo("detail", ref), else: host_detail(ref)
+  end
+
+  defp host_detail(ref) do
     read(
       ref,
       "detail",
@@ -1512,10 +1526,74 @@ defmodule HalC2.PullRequests do
   defp refusal_default(action, _viewer), do: @action_refusals[action]
 
   @doc """
-  `pullRequests.runAction`: refused when GitHub cannot do it or this account may not,
-  asked of the host fresh. Stack actions are not served.
+  `pullRequests.runAction`: refused when the host cannot do it or this account may not,
+  asked of the host fresh. Stack actions are served on GitHub alone.
   """
   def run_action(input) do
+    if(ref_kind(input) == "forgejo",
+      do: run_forgejo_action(input),
+      else: run_host_action(input)
+    )
+    # Linked threads show what the action did without waiting for the next sweep.
+    |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
+  end
+
+  # A merge uses a method the repository allows, read fresh with the account's standing:
+  # one whose settings cannot be read is not made.
+  defp run_forgejo_action(input) do
+    change(
+      input,
+      "runAction",
+      fn _project, ctx ->
+        action = input["action"]
+        method = input["mergeMethod"]
+        update = input["updateMethod"]
+        capabilities = Forgejo.capabilities()
+
+        cond do
+          input["stackNumber"] != nil ->
+            refuse("runAction", "This host has no stacks to act on.")
+
+          action not in capabilities["actions"] ->
+            refuse("runAction", "This host cannot #{action} a change request.")
+
+          method && method not in capabilities["mergeMethods"] ->
+            refuse("runAction", "This host cannot merge with the #{method} strategy.")
+
+          update && update not in capabilities["updateMethods"] ->
+            refuse("runAction", "This host cannot update a branch by #{update}.")
+
+          true ->
+            refusal = @forgejo_refusals[action] || @action_refusals[action]
+
+            forgejo_permitted(ctx, "runAction", &(action in &1["actions"]), refusal, fn
+              viewer, repo ->
+                cond do
+                  action == "merge" and
+                      Forgejo.merge_capabilities(repo)[method || "merge"] != true ->
+                    refuse(
+                      "runAction",
+                      "This repository does not allow merging with the #{method || "merge"} method."
+                    )
+
+                  action == "update-branch" and update != nil and
+                      update not in viewer["updateMethods"] ->
+                    refuse(
+                      "runAction",
+                      "This repository does not allow updating a branch by #{update}."
+                    )
+
+                  true ->
+                    Forgejo.action(ctx, repo, action, method, update)
+                end
+            end)
+        end
+      end,
+      ["forgejo"]
+    )
+  end
+
+  defp run_host_action(input) do
     input
     |> change(
       "runAction",
@@ -1525,8 +1603,6 @@ defmodule HalC2.PullRequests do
       end,
       ["github", "azure-devops"]
     )
-    # Linked threads show what the action did without waiting for the next sweep.
-    |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
   end
 
   # Azure says nothing of what the user may do, so an action it has is asked of it.
@@ -1621,7 +1697,20 @@ defmodule HalC2.PullRequests do
   def comment(input) do
     unless_blank(input["body"], "comment", "A comment cannot be empty.", fn ->
       host_refusal(input, "comment", :comment) ||
-        change(input, "comment", fn _project, ctx -> GitHub.comment(ctx, input["body"]) end)
+        change(
+          input,
+          "comment",
+          fn
+            %{kind: "forgejo"}, ctx ->
+              forgejo_permitted(ctx, "comment", & &1["comment"], @forgejo_refusals["comment"], fn
+                _, _ -> Forgejo.comment(ctx, input["body"])
+              end)
+
+            _project, ctx ->
+              GitHub.comment(ctx, input["body"])
+          end,
+          ["github", "forgejo"]
+        )
     end)
   end
 
@@ -1636,7 +1725,29 @@ defmodule HalC2.PullRequests do
 
   def submit_review(input) do
     review_refusal(input) ||
-      submit_review_on_host(input)
+      if(ref_kind(input) == "forgejo",
+        do: submit_forgejo_review(input),
+        else: submit_review_on_host(input)
+      )
+  end
+
+  defp submit_forgejo_review(input) do
+    verdict = input["verdict"]
+
+    change(
+      input,
+      "submitReview",
+      fn _project, ctx ->
+        forgejo_permitted(
+          ctx,
+          "submitReview",
+          &(verdict in &1["verdicts"]),
+          "You cannot #{@verdict_labels[verdict]} your own change request.",
+          fn _, _ -> forgejo_review(ctx, input) end
+        )
+      end,
+      ["forgejo"]
+    )
   end
 
   defp submit_review_on_host(input) do
@@ -1714,6 +1825,15 @@ defmodule HalC2.PullRequests do
       input,
       "requestReviewers",
       fn
+        %{kind: "forgejo"}, ctx ->
+          forgejo_permitted(
+            ctx,
+            "requestReviewers",
+            & &1["requestReviewers"],
+            @forgejo_refusals["requestReviewers"],
+            fn _, _ -> Forgejo.request_reviewers(ctx, input["reviewers"], input["requested"]) end
+          )
+
         %{kind: "azure-devops"} = project, ctx ->
           Azure.request_reviewers(project, ctx.number, input["reviewers"], input["requested"])
 
@@ -1722,7 +1842,7 @@ defmodule HalC2.PullRequests do
             GitHub.request_reviewers(ctx, input["reviewers"], input["requested"])
           end)
       end,
-      ["github", "azure-devops"]
+      ["github", "forgejo", "azure-devops"]
     )
   end
 
@@ -2481,6 +2601,18 @@ defmodule HalC2.PullRequests do
   defp permitted(ctx, operation, permission, refusal, fun) do
     with {:ok, viewer} <- GitHub.viewer_permissions(ctx) do
       if viewer[permission] == false, do: refuse(operation, refusal), else: fun.()
+    end
+  end
+
+  # As `permitted/5` on Forgejo, the account's standing read fresh: `fun.(permissions,
+  # repo)` runs when `allowed?.(permissions)`. In an archived repository nothing does.
+  defp forgejo_permitted(ctx, operation, allowed?, refusal, fun) do
+    with {:ok, viewer, repo} <- Forgejo.viewer_permissions(ctx) do
+      cond do
+        repo["archived"] == true -> refuse(operation, @forgejo_refusals["archived"])
+        allowed?.(viewer) -> fun.(viewer, repo)
+        true -> refuse(operation, refusal)
+      end
     end
   end
 

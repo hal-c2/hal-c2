@@ -513,21 +513,63 @@ defmodule HalC2.PullRequests.Forgejo do
   # `ctx` is `%{cwd, remote_url, repository, number}`: the checkout read through, its
   # remote, and the pull request.
 
+  @actions ~w(merge close reopen update-branch)
+  @verdicts ~w(approve request-changes comment)
+
+  # What each merge method is called in Forgejo's merge request (`Do`).
+  @merge_styles %{
+    "merge" => "merge",
+    "squash" => "squash",
+    "rebase" => "rebase",
+    "fast-forward" => "fast-forward-only"
+  }
+
   @doc """
-  The pull request as a reviewer needs it, in the fields `GitHub.detail/1` names them:
-  its title, body, author, branches, head, labels, size, the commit statuses of its
-  head as `checks` (`%{"name", "status"}`), the reviewers asked for, who is signed in
-  (`viewer`) and the verdicts they may give (`viewerPermissions.verdicts`): Forgejo
-  refuses an approval or change request on one's own pull request.
+  What a Forgejo pull request can be asked to do here, in `GitHub.capabilities/0`'s
+  shape. Who may do which of it, and which merge methods the repository allows, is the
+  detail's (`detail/1`).
+  """
+  def capabilities,
+    do: %{
+      "diff" => false,
+      "comment" => true,
+      "actions" => @actions,
+      "mergeMethods" => ~w(merge squash rebase fast-forward),
+      "updateMethods" => ~w(merge rebase),
+      "search" => false,
+      "reactions" => false,
+      "review" => %{
+        "inlineComment" => true,
+        "reply" => false,
+        "resolve" => false,
+        "verdicts" => @verdicts
+      },
+      "reviewers" => %{"request" => true, "listCandidates" => false},
+      "labels" => false
+    }
+
+  @doc """
+  The pull request in `PullRequestDetail`'s host fields: its title, body, author,
+  branches, head, labels, size, the commit statuses of its head as `checks`, the
+  reviewers asked for, who is signed in (`viewer`), what they may do
+  (`viewerPermissions`) and the merge methods the repository allows
+  (`mergeCapabilities`). The pull request, its repository and the account are read
+  once each; with a repository that cannot be read nothing is offered, as what the
+  account may do would be a guess.
   """
   def detail(ctx) do
     target = target(ctx)
     base = base(ctx)
 
-    with {:ok, %{"number" => _} = pull} <- get(ctx.cwd, target, "#{base}/pulls/#{ctx.number}") do
+    with {:ok, pull} <- pull(ctx) do
+      repo =
+        case repository(ctx) do
+          {:ok, repo} -> repo
+          _ -> nil
+        end
+
       viewer = viewer(ctx.cwd, target)
       author = actor(pull["user"])
-      own? = viewer != nil and author != nil and down(author["login"]) == down(viewer)
 
       {:ok,
        %{
@@ -537,25 +579,223 @@ defmodule HalC2.PullRequests.Forgejo do
          "url" => pull["html_url"],
          "state" => state(pull),
          "isDraft" => draft?(pull),
+         "mergeability" =>
+           case pull["mergeable"] do
+             true -> "mergeable"
+             false -> "conflicting"
+             _ -> "unknown"
+           end,
          "author" => author,
          "headBranch" => Forgejo.head_branch(pull),
          "baseBranch" => get_in(pull, ["base", "ref"]),
          "headSha" => trimmed(get_in(pull, ["head", "sha"])),
          "baseSha" => trimmed(get_in(pull, ["base", "sha"])),
-         "labels" => for(l <- pull["labels"] || [], n = trimmed(l["name"]), do: %{"name" => n}),
+         "labels" =>
+           for(
+             l <- pull["labels"] || [],
+             n = trimmed(l["name"]),
+             do: %{"name" => n, "color" => trimmed(l["color"])}
+           ),
          "additions" => pull["additions"] || 0,
          "deletions" => pull["deletions"] || 0,
+         "changedFiles" => pull["changed_files"] || 0,
+         "createdAt" => utc(pull["created_at"]) || utc(pull["updated_at"]),
          "updatedAt" => utc(pull["updated_at"]),
+         "mergedAt" => utc(pull["merged_at"]),
+         "closedAt" => utc(pull["closed_at"]),
+         "baseComparison" => base_comparison(pull),
          "checks" => statuses(ctx.cwd, target, base, get_in(pull, ["head", "sha"])),
-         "reviewers" =>
-           for(u <- pull["requested_reviewers"] || [], l = login(u), do: %{"login" => l}),
-         "viewer" => viewer,
-         "viewerPermissions" => %{
-           "verdicts" =>
-             if(own?, do: ["comment"], else: ["approve", "request-changes", "comment"])
-         }
-       }}
+         "reviewers" => for(u <- pull["requested_reviewers"] || [], a = actor(u), do: a),
+         "viewerPermissions" => permissions(pull, repo, viewer),
+         "mergeCapabilities" => merge_capabilities(repo)
+       }
+       |> then(&if(viewer, do: Map.put(&1, "viewer", viewer), else: &1))}
     end
+  end
+
+  @doc """
+  What the signed-in account may do with the pull request now, as `detail/1` reports
+  it (`viewerPermissions`), with the repository read: `{:ok, permissions, repo}`. Every
+  change asks it fresh rather than trusting the page.
+  """
+  def viewer_permissions(ctx) do
+    with {:ok, pull, repo, viewer} <- standing(ctx),
+         do: {:ok, permissions(pull, repo, viewer), repo}
+  end
+
+  # The pull request, its repository and the signed-in login (nil when the server does
+  # not say, which grants nothing an author would have).
+  defp standing(ctx) do
+    with {:ok, pull} <- pull(ctx),
+         {:ok, repo} <- repository(ctx) do
+      {:ok, pull, repo, viewer(ctx.cwd, target(ctx))}
+    end
+  end
+
+  defp pull(ctx) do
+    case get(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}") do
+      {:ok, %{"number" => _} = pull} -> {:ok, pull}
+      {:ok, _} -> {:error, {:failed, "Forgejo answered in an unexpected shape."}}
+      error -> error
+    end
+  end
+
+  defp repository(ctx) do
+    case get(ctx.cwd, target(ctx), base(ctx)) do
+      {:ok, %{} = repo} -> {:ok, repo}
+      {:ok, _} -> {:error, {:failed, "Forgejo answered in an unexpected shape."}}
+      error -> error
+    end
+  end
+
+  # Forgejo's own rules: nothing changes in an archived repository; merging, updating
+  # the branch and labels take push access; closing, reopening and asking for reviews
+  # take push access or authorship; a locked conversation takes comments only from those
+  # who may push; Forgejo refuses an approval or change request on one's own pull
+  # request. A repository that could not be read (nil) grants nothing but the verdicts,
+  # which Forgejo judges by authorship alone and refuses itself when archived.
+  defp permissions(pull, repo, viewer) do
+    push? = get_in(repo || %{}, ["permissions", "push"]) == true
+    author = login(pull["user"])
+    own? = viewer != nil and author != nil and down(author) == down(viewer)
+    edit? = push? or own?
+    verdicts = if(own?, do: ["comment"], else: @verdicts)
+
+    if repo == nil or repo["archived"] == true do
+      %{
+        "actions" => [],
+        "comment" => false,
+        "resolve" => false,
+        "verdicts" => if(repo == nil, do: verdicts, else: []),
+        "requestReviewers" => false,
+        "labels" => false,
+        "updateMethods" => []
+      }
+    else
+      %{
+        "actions" =>
+          for(a <- @actions, if(a in ~w(merge update-branch), do: push?, else: edit?), do: a),
+        "comment" => pull["is_locked"] != true or push?,
+        "resolve" => false,
+        "verdicts" => verdicts,
+        "requestReviewers" => edit?,
+        "labels" => push?,
+        "updateMethods" =>
+          cond do
+            not push? -> []
+            repo["allow_rebase_update"] == true -> ~w(merge rebase)
+            true -> ~w(merge)
+          end
+      }
+    end
+  end
+
+  @doc """
+  The merge methods the repository `repo` allows, as `PullRequestMergeCapabilities`. One
+  the repository says nothing of is allowed, as Forgejo allows it by default, except
+  fast-forward only, which older servers do not have. A repository that could not be
+  read (nil) allows none.
+  """
+  def merge_capabilities(nil),
+    do: %{"merge" => false, "squash" => false, "rebase" => false, "fast-forward" => false}
+
+  def merge_capabilities(repo),
+    do: %{
+      "merge" => repo["allow_merge_commits"] != false,
+      "squash" => repo["allow_squash_merge"] != false,
+      "rebase" => repo["allow_rebase"] != false,
+      "fast-forward" => repo["allow_fast_forward_only_merge"] == true
+    }
+
+  defp base_comparison(pull) do
+    merge_base = trimmed(pull["merge_base"])
+    base_sha = trimmed(get_in(pull, ["base", "sha"]))
+
+    cond do
+      merge_base == nil or base_sha == nil -> "unknown"
+      merge_base == base_sha -> "up-to-date"
+      true -> "behind"
+    end
+  end
+
+  @doc """
+  Takes `action` (`merge`, `close`, `reopen` or `update-branch`) on the pull request,
+  the caller having checked the account may (`viewer_permissions/1`, whose read of the
+  repository is `repo`). A merge uses `method` (one `repo` allows) and deletes the
+  branch when the repository's setting says to; one Forgejo made but whose branch it
+  could not delete is reported as made. A branch is updated by `update_method`.
+  """
+  def action(ctx, repo, action, method \\ nil, update_method \\ nil)
+
+  def action(ctx, repo, "merge", method, _update_method) do
+    method = method || "merge"
+    delete? = repo["default_delete_branch_after_merge"] == true
+
+    case Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}/merge",
+           method: "POST",
+           body: %{"Do" => @merge_styles[method], "delete_branch_after_merge" => delete?}
+         ) do
+      {:ok, _, _} ->
+        :ok
+
+      error ->
+        # Forgejo answers an error when it merged but could not delete the branch.
+        case delete? && get(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}") do
+          {:ok, %{"merged" => true}} -> :ok
+          _ -> error
+        end
+    end
+  end
+
+  def action(ctx, _repo, state, _method, _update_method) when state in ~w(close reopen) do
+    with {:ok, _, _} <-
+           Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/pulls/#{ctx.number}",
+             method: "PATCH",
+             body: %{"state" => if(state == "close", do: "closed", else: "open")}
+           ),
+         do: :ok
+  end
+
+  def action(ctx, _repo, "update-branch", _method, update_method) do
+    style = if update_method == "rebase", do: "rebase", else: "merge"
+
+    with {:ok, _, _} <-
+           Forgejo.api(
+             ctx.cwd,
+             target(ctx),
+             "#{base(ctx)}/pulls/#{ctx.number}/update?style=#{style}",
+             method: "POST",
+             body: %{}
+           ),
+         do: :ok
+  end
+
+  @doc "Posts `body` as a comment on the pull request's conversation."
+  def comment(ctx, body) do
+    with {:ok, _, _} <-
+           Forgejo.api(ctx.cwd, target(ctx), "#{base(ctx)}/issues/#{ctx.number}/comments",
+             method: "POST",
+             body: %{"body" => body}
+           ),
+         do: :ok
+  end
+
+  @doc """
+  Asks `reviewers` (`%{"kind" => "user" | "team", "id"}`) for a review of the pull
+  request, or with `requested` false takes the request back.
+  """
+  def request_reviewers(ctx, reviewers, requested) do
+    ids = fn kind -> for %{"kind" => ^kind, "id" => id} <- reviewers || [], do: id end
+
+    with {:ok, _, _} <-
+           Forgejo.api(
+             ctx.cwd,
+             target(ctx),
+             "#{base(ctx)}/pulls/#{ctx.number}/requested_reviewers",
+             method: if(requested == false, do: "DELETE", else: "POST"),
+             body: %{"reviewers" => ids.("user"), "team_reviewers" => ids.("team")}
+           ),
+         do: :ok
   end
 
   @doc """
@@ -992,11 +1232,18 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
-  # The head's statuses, as checks.
+  # The head's statuses, as checks. One without a context still counts, under a
+  # name of its own, as a check needs one.
   defp statuses(cwd, target, base, sha) do
     case commit_statuses(cwd, target, base, sha) do
       {:ok, statuses} ->
-        for s <- statuses, do: %{"name" => s["context"], "status" => check_status(s)}
+        for s <- statuses,
+            do: %{
+              "name" => trimmed(s["context"]) || "Commit status",
+              "status" => check_status(s),
+              "description" => s["description"],
+              "url" => trimmed(s["target_url"])
+            }
 
       _ ->
         []
