@@ -652,7 +652,7 @@ Feature: In-app preview browser
       When a client watches for local servers
       Then the suggestion list is empty
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Web servers on a Windows MC are suggested too
       Given the MC runs on Windows
       And a dev server is serving HTML on port 5173 of the MC's machine

@@ -167,12 +167,12 @@ Feature: Repository status and working tree changes
 
   # Upstream #31342: after a turn merged a branch, the counts stayed stale while the background
   # activity profile held periodic work back.
-  @backlog @mc
+  @mc
   Scenario: A finished turn updates the ahead and behind counts without fetching
     Given "feature/tax" is 3 commits ahead and 5 behind its upstream
     And the background activity profile holds periodic Git work back
     When a turn merges the upstream into "feature/tax" and finishes
-    Then the thread shows 7 commits ahead and 0 behind
+    Then the thread shows 4 commits ahead and 0 behind
     And nothing is fetched from the remote
 
   # Upstream #28439: an empty branch total of +0 -0 hid the working tree's edits, so Changes read
@@ -213,7 +213,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #28600: the lines-changed totals stayed counted against the old base when only the
   # base moved and the ahead and behind counts did not.
-  @backlog @mc
+  @mc
   Scenario Outline: The Changes totals follow a base that moved
     Given the thread's worktree in "shop" shows its Changes totals
     When <what>
@@ -228,7 +228,7 @@ Feature: Repository status and working tree changes
   # Upstream #26125: a status read that straddled the automatic rename after a thread's first
   # message guessed the remote's default branch as the base, and showed hundreds of thousands
   # of changed lines.
-  @backlog @mc
+  @mc
   Scenario: Changes totals read during the branch's automatic rename are not counted against a guess
     Given a new thread's worktree in "shop" has three changed lines
     When its temporary branch is renamed while its status is being read
@@ -600,7 +600,7 @@ Feature: Repository status and working tree changes
     Then the host is not asked about the pull request
 
   # Legacy: apps/server/src/orchestration-v2/RunFinalizationService.ts (observerLive refresh)
-  @mc @backlog
+  @mc
   Scenario Outline: The turn-end pull request check runs only for the thread's own branch
     Given a thread in "shop" works on "feature/tax"
     And <situation>

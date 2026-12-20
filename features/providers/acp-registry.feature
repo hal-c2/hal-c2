@@ -2309,7 +2309,7 @@ Feature: ACP registry agents
       | .zip     | unpacked as a zip archive                      |
       | .bin     | kept as the agent's command and made runnable  |
 
-  @backlog
+  @mc
   Scenario: A zip download is unpacked on Windows without an unzip tool
     Given the MC runs on Windows and the registry publishes "acme" as a zip download
     When the user installs "acme"
@@ -2992,7 +2992,7 @@ Feature: ACP registry agents
     Then the call keeps its original name
 
   # Upstream #34004: give Command Code T3's MCP endpoint over HTTP.
-  @backlog
+  @mc
   Scenario: Command Code reaches MCP on Windows from a path with spaces
     Given HAL-C2 is installed under "Program Files" on Windows
     When a Command Code session starts
@@ -3066,7 +3066,7 @@ Feature: ACP registry agents
 
   # Upstream #30544: owned ACP .cmd shim launches on Windows detached stdio pipes and hung
   # during agent startup.
-  @backlog @mc
+  @mc
   Scenario: Owned ACP .cmd shims on Windows keep stdio pipes attached
     Given HAL-C2 runs on Windows and starts an owned ACP registry agent packaged behind a ".cmd" shim
     When the MC spawns that ACP agent process

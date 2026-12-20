@@ -297,7 +297,12 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
           "status" => "active",
           "sourceRefName" => "refs/heads/feature/azure-checkout",
           "targetRefName" => "refs/heads/main",
-          "repository" => %{"name" => repository, "webUrl" => web}
+          "creationDate" => "2026-07-01T09:00:00Z",
+          "repository" => %{
+            "name" => repository,
+            "webUrl" => web,
+            "project" => %{"name" => "shop"}
+          }
         },
         extra
       )

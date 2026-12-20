@@ -3,7 +3,8 @@ defmodule HalC2.PullRequests.Checkout do
   Opening a pull request in a thread (`git.resolvePullRequest`,
   `git.preparePullRequestThread`). The checkout's primary remote names the host: the
   pull request is read through `gh` (GitHub, and any host not otherwise known),
-  `glab` (GitLab), Bitbucket's API or a Forgejo CLI, from a number, `#number` or URL.
+  `glab` (GitLab), `az` (Azure DevOps), Bitbucket's API or a Forgejo CLI, from a
+  number, `#number` or URL.
 
   `local` checks it out in the project's checkout as the host's CLI would (Forgejo:
   its `refs/pull/<n>/head` into `pulls/<n>`, brought to the head keeping uncommitted
@@ -247,21 +248,43 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, pr}
   end
 
-  # Azure publishes no ref for a pull request's head, so only an open one from this very
-  # repository (no fork) has a branch worth fetching by name; any other counts as from
-  # another repository, whose branch of the same name is not its head.
+  # Read as `HalC2.PullRequests.Azure` reads it: the organization named, not detected,
+  # and the pull request checked to be in this repository. Azure publishes no ref for a
+  # pull request's head, so only an active one not from a fork has a branch worth
+  # fetching by name; any other counts as from another repository, whose branch of the
+  # same name is not its head.
   defp fetch_pr(cwd, %{kind: "azure-devops"} = host, reference) do
+    project = %{
+      root: cwd,
+      host: PullRequests.parse_remote(host.url).host,
+      repository: host.repository
+    }
+
     with {:ok, number} <- number(reference, ~r/(?:^|\/pullrequest\/)(\d+)(?:$|[\/?#])/),
-         {:ok, out, _} <-
-           SourceControl.Cli.run(
-             "az",
-             ~w(repos pr show --detect true --only-show-errors --output json --id #{number}),
-             cd: cwd,
-             timeout: 30_000
-           ),
-         {:ok, pr} <- decode(out),
-         :ok <- azure_linked(reference, pr),
-         do: {:ok, azure(pr, host)}
+         {:ok, pr} <- PullRequests.Azure.show(project, number),
+         :ok <- azure_linked(reference, pr) do
+      case PullRequests.Hosts.azure_item(pr) do
+        [item] ->
+          {:ok,
+           %{
+             "number" => item["number"],
+             "title" => item["title"],
+             "url" => item["url"],
+             "baseRefName" => item["baseBranch"],
+             "headRefName" => item["headBranch"],
+             "state" => String.upcase(item["state"]),
+             "isCrossRepository" => pr["status"] != "active" or is_map(pr["forkSource"]),
+             "headRepository" => nil,
+             "headOwner" => nil,
+             "headSha" => get_in(pr, ["lastMergeSourceCommit", "commitId"])
+           }}
+
+        [] ->
+          {:error,
+           {:failed,
+            "Azure DevOps answered pull request #{number} without its title, branches or address."}}
+      end
+    end
   end
 
   # A pull request's id is its organization's, and is looked up in the checkout's: the
@@ -301,34 +324,6 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp azure_same?(_a, _b), do: false
 
-  defp azure(pr, host) do
-    web = get_in(pr, ["repository", "webUrl"])
-
-    same? =
-      pr["status"] == "active" and is_nil(pr["forkSource"]) and azure_same?(web, host.url)
-
-    %{
-      "number" => pr["pullRequestId"],
-      "title" => pr["title"],
-      "url" => web && "#{web}/pullrequest/#{pr["pullRequestId"]}",
-      "baseRefName" => azure_branch(pr["targetRefName"]),
-      "headRefName" => azure_branch(pr["sourceRefName"]),
-      "state" =>
-        case pr["status"] do
-          "completed" -> "MERGED"
-          "abandoned" -> "CLOSED"
-          _ -> "OPEN"
-        end,
-      "isCrossRepository" => not same?,
-      "headRepository" => nil,
-      "headOwner" => nil,
-      "headSha" => get_in(pr, ["lastMergeSourceCommit", "commitId"])
-    }
-  end
-
-  defp azure_branch("refs/heads/" <> branch), do: branch
-  defp azure_branch(other), do: other
-
   defp number(reference, pattern) do
     case Regex.run(pattern, reference) do
       [_, number] ->
@@ -337,7 +332,15 @@ defmodule HalC2.PullRequests.Checkout do
       _ ->
         {:error,
          {:failed,
-          "Specify a pull request number or #{if pattern.source =~ "pulls", do: "Forgejo", else: if(pattern.source =~ "pullrequest", do: "Azure DevOps", else: "Bitbucket")} pull request URL."}}
+          "Specify a pull request number or #{host_name(pattern.source)} pull request URL."}}
+    end
+  end
+
+  defp host_name(pattern) do
+    cond do
+      pattern =~ "pullrequest" -> "Azure DevOps"
+      pattern =~ "pulls" -> "Forgejo"
+      true -> "Bitbucket"
     end
   end
 
@@ -794,7 +797,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp pr_ref(%{kind: "gitlab"}, pr), do: "refs/merge-requests/#{pr["number"]}/head"
-  defp pr_ref(%{kind: kind}, _pr) when kind in ~w(bitbucket azure-devops), do: nil
+  defp pr_ref(%{kind: kind}, _pr) when kind in ["bitbucket", "azure-devops"], do: nil
   defp pr_ref(_host, pr), do: "refs/pull/#{pr["number"]}/head"
 
   defp fetch_branch(cwd, remote, head),

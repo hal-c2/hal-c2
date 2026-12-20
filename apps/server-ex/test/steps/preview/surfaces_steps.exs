@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Preview.Surfaces do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -609,7 +610,26 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   step "a dev server is serving HTML on port {int} of the MC's machine",
        %{args: [port]} = context do
-    serve(context, port, :html)
+    context = serve(context, port, :html)
+    if context[:host] == :windows, do: netstat(context, context.ports[port]), else: context
+  end
+
+  # On a Windows MC the listeners come from `netstat.exe -ano`, here a script on PATH
+  # that prints what Windows would for the scenario's listener (and a few it ignores).
+  defp netstat(context, port) do
+    path = Path.join(context.bin, "netstat.exe")
+
+    File.write!(path, """
+    #!/bin/sh
+    printf '\\nActive Connections\\n\\n  Proto  Local Address          Foreign Address        State           PID\\n'
+    printf '  TCP    0.0.0.0:135            0.0.0.0:0              ESTABLISHED     1\\n'
+    printf '  TCP    0.0.0.0:%s           0.0.0.0:0              LISTENING       4242\\n' #{sh(port)}
+    printf '  TCP    192.168.1.5:8080       0.0.0.0:0              LISTENING       77\\n'
+    printf '  TCP    [::]:%s              [::]:0                 LISTENING       4242\\n' #{sh(port)}
+    """)
+
+    File.chmod!(path, 0o755)
+    context
   end
 
   step ~r/^a program listening on port (?<port>\d+) that answers with (?<answer>.+)$/,
@@ -743,6 +763,18 @@ defmodule HalC2.Steps.Preview.Surfaces do
   step "a program listening on port {int} that answers an HTML page over HTTPS only",
        %{args: [port]} = context do
     serve(context, port, :html, tls: true)
+  end
+
+  step ~r/^"http:\/\/localhost:(?<port>\d+)" is suggested$/, %{args: [port]} = context do
+    actual = context.ports[String.to_integer(port)]
+    server = Enum.find(context.servers, &(&1["port"] == actual))
+    assert server, "port #{actual} was not suggested: #{inspect(context.servers)}"
+    assert server["url"] == "http://localhost:#{actual}"
+    # Windows names the owner by process id only; `processName` stays empty.
+    if context[:host] == :windows,
+      do: assert({server["pid"], server["processName"]} == {4242, nil})
+
+    context
   end
 
   step ~r/^"https:\/\/localhost:(?<port>\d+)" is suggested$/, %{args: [port]} = context do

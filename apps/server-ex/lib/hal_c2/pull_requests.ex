@@ -118,7 +118,8 @@ defmodule HalC2.PullRequests do
       resolve: false,
       reactions: false,
       verdicts: [],
-      edit_comment: false
+      edit_comment: false,
+      reviewer_candidates: false
     },
     "bitbucket" => %{reactions: false},
     "forgejo" => %{reply: false, resolve: false},
@@ -132,7 +133,8 @@ defmodule HalC2.PullRequests do
     resolve: "This host cannot resolve a review conversation.",
     reactions: "This host has no reactions.",
     edit_change_request: "This host cannot rewrite a change request.",
-    edit_comment: "This host cannot rewrite a comment."
+    edit_comment: "This host cannot rewrite a comment.",
+    reviewer_candidates: "This host cannot say who may review a change request."
   }
 
   @methods %{
@@ -1515,61 +1517,93 @@ defmodule HalC2.PullRequests do
   """
   def run_action(input) do
     input
-    |> change("runAction", fn _project, ctx ->
-      action = input["action"]
-      capabilities = GitHub.capabilities()
-
-      cond do
-        input["stackNumber"] != nil and
-            (capabilities["stackActions"] != true or action not in ["merge", "update-branch"] or
-               input["expectedStackHeads"] == nil or
-               (action == "update-branch" and input["updateMethod"] != "rebase")) ->
-          refuse(
-            "runAction",
-            "This stack action is not supported or has no expected head revision."
-          )
-
-        action not in capabilities["actions"] ->
-          refuse("runAction", "This host cannot #{action} a change request.")
-
-        input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
-          refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
-
-        input["updateMethod"] && input["updateMethod"] not in capabilities["updateMethods"] ->
-          refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
-
-        true ->
-          # Rebasing a stack needs write access to its branches, not GitHub's
-          # update-branch button on this one.
-          stack_rebase = input["stackNumber"] != nil and action == "update-branch"
-
-          with {:ok, viewer} <-
-                 GitHub.viewer_permissions(
-                   ctx,
-                   action == "update-branch"
-                 ) do
-            cond do
-              if(stack_rebase,
-                do: viewer["stackRebase"] != true,
-                else: action not in viewer["actions"]
-              ) ->
-                refuse("runAction", refusal(action, viewer))
-
-              (not stack_rebase and input["updateMethod"]) &&
-                  input["updateMethod"] not in (viewer["updateMethods"] || []) ->
-                refuse("runAction", @action_refusals["update-branch"])
-
-              input["stackNumber"] != nil ->
-                HalC2.PullRequests.GitHubStack.run(ctx, input)
-
-              true ->
-                GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"])
-            end
-          end
-      end
-    end)
+    |> change(
+      "runAction",
+      fn
+        %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input)
+        _project, ctx -> github_action(ctx, input)
+      end,
+      ["github", "azure-devops"]
+    )
     # Linked threads show what the action did without waiting for the next sweep.
     |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
+  end
+
+  # Azure says nothing of what the user may do, so an action it has is asked of it.
+  defp azure_action(project, ctx, input) do
+    action = input["action"]
+    capabilities = Azure.capabilities()
+
+    cond do
+      input["stackNumber"] != nil ->
+        refuse(
+          "runAction",
+          "This stack action is not supported or has no expected head revision."
+        )
+
+      action not in capabilities["actions"] ->
+        refuse("runAction", "This host cannot #{action} a change request.")
+
+      input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
+        refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
+
+      true ->
+        Azure.action(project, ctx.number, action, input["mergeMethod"])
+    end
+  end
+
+  defp github_action(ctx, input) do
+    action = input["action"]
+    capabilities = GitHub.capabilities()
+
+    cond do
+      input["stackNumber"] != nil and
+          (capabilities["stackActions"] != true or action not in ["merge", "update-branch"] or
+             input["expectedStackHeads"] == nil or
+             (action == "update-branch" and input["updateMethod"] != "rebase")) ->
+        refuse(
+          "runAction",
+          "This stack action is not supported or has no expected head revision."
+        )
+
+      action not in capabilities["actions"] ->
+        refuse("runAction", "This host cannot #{action} a change request.")
+
+      input["mergeMethod"] && input["mergeMethod"] not in capabilities["mergeMethods"] ->
+        refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
+
+      input["updateMethod"] && input["updateMethod"] not in capabilities["updateMethods"] ->
+        refuse("runAction", "This host cannot update a branch by #{input["updateMethod"]}.")
+
+      true ->
+        # Rebasing a stack needs write access to its branches, not GitHub's
+        # update-branch button on this one.
+        stack_rebase = input["stackNumber"] != nil and action == "update-branch"
+
+        with {:ok, viewer} <-
+               GitHub.viewer_permissions(
+                 ctx,
+                 action == "update-branch"
+               ) do
+          cond do
+            if(stack_rebase,
+              do: viewer["stackRebase"] != true,
+              else: action not in viewer["actions"]
+            ) ->
+              refuse("runAction", refusal(action, viewer))
+
+            (not stack_rebase and input["updateMethod"]) &&
+                input["updateMethod"] not in (viewer["updateMethods"] || []) ->
+              refuse("runAction", @action_refusals["update-branch"])
+
+            input["stackNumber"] != nil ->
+              HalC2.PullRequests.GitHubStack.run(ctx, input)
+
+            true ->
+              GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"])
+          end
+        end
+    end
   end
 
   # Rewriting is left to the host to allow: whoever wrote something may rewrite it,
@@ -1666,19 +1700,30 @@ defmodule HalC2.PullRequests do
 
   @doc "Who a review may be asked of, only for someone who may ask."
   def reviewer_candidates(ref) do
-    read(ref, "reviewerCandidates", fn _project, ctx ->
-      permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
-        GitHub.reviewer_candidates(ctx)
+    host_refusal(ref, "reviewerCandidates", :reviewer_candidates) ||
+      read(ref, "reviewerCandidates", fn _project, ctx ->
+        permitted(ctx, "reviewerCandidates", "requestReviewers", @reviewer_refusal, fn ->
+          GitHub.reviewer_candidates(ctx)
+        end)
       end)
-    end)
   end
 
+  # Azure says nothing of who may ask, so it is asked and its refusal shown.
   def request_reviewers(input) do
-    change(input, "requestReviewers", fn _project, ctx ->
-      permitted(ctx, "requestReviewers", "requestReviewers", @reviewer_refusal, fn ->
-        GitHub.request_reviewers(ctx, input["reviewers"], input["requested"])
-      end)
-    end)
+    change(
+      input,
+      "requestReviewers",
+      fn
+        %{kind: "azure-devops"} = project, ctx ->
+          Azure.request_reviewers(project, ctx.number, input["reviewers"], input["requested"])
+
+        _project, ctx ->
+          permitted(ctx, "requestReviewers", "requestReviewers", @reviewer_refusal, fn ->
+            GitHub.request_reviewers(ctx, input["reviewers"], input["requested"])
+          end)
+      end,
+      ["github", "azure-devops"]
+    )
   end
 
   def label_candidates(ref) do
@@ -1815,17 +1860,20 @@ defmodule HalC2.PullRequests do
     repository = String.trim(ref["repository"] || "")
     number = ref["number"]
 
+    azure? = identity && azure_repository?(identity)
+
     canonical =
       if identity do
         Links.normalize(%{
           "host" => identity.host,
+          "authority" => if(azure?, do: server_authority(identity)),
           "repository" => identity.repository,
           "number" => number
         })
       end
 
     cond do
-      identity && identity.kind == "azure-devops" && !String.contains?(repository, "/") ->
+      azure? && !String.contains?(repository, "/") ->
         selector = canonical["repository"] |> String.split("/") |> List.last()
 
         host =
@@ -1844,6 +1892,26 @@ defmodule HalC2.PullRequests do
         end
     end
   end
+
+  # Azure DevOps, or an Azure DevOps Server on its own host, known by its `_git` path.
+  defp azure_repository?(identity),
+    do:
+      identity.kind == "azure-devops" or
+        Regex.match?(~r{(?:\A|/)_git/[^/]+\z}, identity.repository)
+
+  # A server's port, kept in its links' host: `host:port` when the remote names one.
+  defp server_authority(%{remote_url: url}) when is_binary(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host, port: port}}
+      when scheme in ["http", "https"] and is_binary(host) ->
+        if port != URI.default_port(scheme), do: "#{String.downcase(host)}:#{port}"
+
+      _ ->
+        nil
+    end
+  end
+
+  defp server_authority(_identity), do: nil
 
   # Every Azure DevOps host spelling names the one canonical host.
   defp azure_host(host) do

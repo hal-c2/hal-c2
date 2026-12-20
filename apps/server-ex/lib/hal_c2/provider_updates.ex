@@ -96,6 +96,11 @@ defmodule HalC2.ProviderUpdates do
 
   defp latest_for("grok", path, _update, _instance) when is_binary(path), do: grok_latest(path)
 
+  # A Chocolatey Claude is compared with what Chocolatey offers, never with npm.
+  defp latest_for("claudeAgent", path, nil, _instance) when is_binary(path) do
+    if chocolatey?(path), do: choco_latest(), else: latest("claudeAgent", nil)
+  end
+
   # The MC's managed Codex follows the release the MC pins, and updates itself to it.
   defp latest_for("codex", path, update, _instance) when is_binary(path) do
     if HalC2.Codex.Installation.managed?(path),
@@ -218,12 +223,81 @@ defmodule HalC2.ProviderUpdates do
 
   # A command the MC shows but does not run: WinGet owns its Claude installs,
   # and updating one through `claude update` would fight it.
+  # Chocolatey owns its installs the same way, and a second native copy beside it
+  # (upstream #22941) would leave the Chocolatey one behind.
   defp manual_command("claudeAgent", path) do
     normalized = path |> String.replace("\\", "/") |> String.downcase()
-    if String.contains?(normalized, "/winget/"), do: ["winget", "upgrade", "Anthropic.ClaudeCode"]
+
+    cond do
+      String.contains?(normalized, "/winget/") -> ["winget", "upgrade", "Anthropic.ClaudeCode"]
+      chocolatey?(path) -> ["choco", "upgrade", "claude-code"]
+      true -> nil
+    end
   end
 
   defp manual_command(_driver, _path), do: nil
+
+  defp chocolatey?(path),
+    do: path |> String.replace("\\", "/") |> String.downcase() |> String.contains?("/chocolatey/")
+
+  # The version Chocolatey offers `claude-code`, as last read, starting a read when it is
+  # missing or stale. Like the release channel's, an unanswered lookup leaves it unknown.
+  defp choco_latest do
+    case :persistent_term.get({__MODULE__, :choco, "claude-code"}, nil) do
+      {version, read_at} ->
+        if System.monotonic_time(:millisecond) - read_at > @ttl, do: refresh_choco()
+        version
+
+      nil ->
+        refresh_choco()
+        nil
+    end
+  end
+
+  defp refresh_choco do
+    key = {__MODULE__, :choco, "claude-code", :reading}
+
+    if Application.get_env(:hal_c2, :provider_update_checks, true) &&
+         :persistent_term.get(key, false) == false do
+      HalC2.PersistentTerm.put(key, true)
+
+      Task.start(fn ->
+        try do
+          read_choco()
+        after
+          HalC2.PersistentTerm.put(key, false)
+          # Found or not, the read ended, and open clients hear so.
+          HalC2.Settings.notify_providers()
+        end
+      end)
+    end
+  end
+
+  # Asks the `choco` on the PATH (list args, no shell) within ten seconds and keeps what
+  # it said; answers it, or nil.
+  # sobelow_skip ["CI.System"]
+  defp read_choco do
+    with choco when is_binary(choco) <- System.find_executable("choco"),
+         task =
+           Task.async(fn ->
+             System.cmd(choco, ["search", "claude-code", "--exact", "--limit-output"],
+               stderr_to_stdout: true
+             )
+           end),
+         {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill),
+         [_, version] <- Regex.run(~r/^claude-code\|(\d+(?:\.\d+){1,3})\s*$/m, out) do
+      HalC2.PersistentTerm.put(
+        {__MODULE__, :choco, "claude-code"},
+        {version, System.monotonic_time(:millisecond)}
+      )
+
+      version
+    else
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
 
   @doc """
   `server.updateProvider`: runs the provider's updater, then reports providers again.
@@ -579,6 +653,10 @@ defmodule HalC2.ProviderUpdates do
     keg = keg(real)
 
     cond do
+      # Volta installed the package itself and runs it through its shim: Volta updates it.
+      package != nil and volta?(path, real, package) ->
+        ["volta", "install", package <> "@latest"]
+
       # A version manager's shim resolves into the manager's own keg (Homebrew's
       # mise): upgrading that keg would update the manager, not the provider.
       keg in @version_managers ->
@@ -615,6 +693,10 @@ defmodule HalC2.ProviderUpdates do
       String.contains?(real, "/lib/node_modules/") and package != nil ->
         npm_install(real, package)
 
+      # Chocolatey owns its Claude: `claude update` would install a second copy.
+      driver == "claudeAgent" and chocolatey?(real) ->
+        nil
+
       # Claude's own installer puts `claude` in the user's `.local/bin`, linked to
       # the version it keeps under `.local/share/claude`; it updates itself.
       driver == "claudeAgent" and
@@ -628,6 +710,34 @@ defmodule HalC2.ProviderUpdates do
 
       true ->
         nil
+    end
+  end
+
+  # The scripts Volta generates for a package's command on Windows: a `.cmd` for
+  # cmd.exe and a Bash script for Git Bash, each a line that hands the call to Volta.
+  @volta_scripts [
+    "@echo off\nvolta run %~n0 %*",
+    ~s|#!/bin/bash\nvolta run "$(basename $0)" "$@"|
+  ]
+
+  # Whether `path` is Volta's shim for `package`: a link to `volta-shim`, or a script
+  # Volta generated, in the `bin` of a Volta home that holds the package's image.
+  defp volta?(path, real, package) do
+    home = path |> Path.dirname() |> Path.dirname()
+
+    File.dir?(Path.join([home, "tools", "image", "packages", package])) and
+      (Path.basename(real, ".exe") == "volta-shim" or volta_script?(path))
+  end
+
+  # The path is the provider's own executable, which the MC already runs.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp volta_script?(path) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= 16_384 <- File.stat(path),
+         {:ok, script} <- File.read(path) do
+      script = script |> String.replace("\r\n", "\n") |> String.replace_suffix("\n", "")
+      script in @volta_scripts
+    else
+      _ -> false
     end
   end
 
@@ -960,12 +1070,30 @@ defmodule HalC2.ProviderUpdates do
   defp ssl(~c"https://" ++ _), do: [ssl: :httpc.ssl_verify_host_options(true)]
   defp ssl(_url), do: []
 
+  # Plain dotted numbers are compared part by part, so Chocolatey's two- and four-part
+  # versions (NuGet's) read too; anything else as semver.
   defp newer?(latest, current) do
-    with {:ok, latest} <- Version.parse(latest),
-         {:ok, current} <- Version.parse(current) do
-      Version.compare(latest, current) == :gt
-    else
-      _ -> false
+    case {numbers(latest), numbers(current)} do
+      {[_ | _] = latest, [_ | _] = current} ->
+        padded(latest) > padded(current)
+
+      _ ->
+        with {:ok, latest} <- Version.parse(latest),
+             {:ok, current} <- Version.parse(current) do
+          Version.compare(latest, current) == :gt
+        else
+          _ -> false
+        end
     end
   end
+
+  defp numbers(version) when is_binary(version) do
+    if version =~ ~r/\A\d+(\.\d+){1,3}\z/,
+      do: version |> String.split(".") |> Enum.map(&String.to_integer/1),
+      else: []
+  end
+
+  defp numbers(_version), do: []
+
+  defp padded(parts), do: parts ++ List.duplicate(0, 4 - length(parts))
 end

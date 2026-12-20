@@ -948,9 +948,13 @@ defmodule HalC2.Settings do
   end
 
   # A rules file that cannot be written fails the edit, not the table every service reads.
+  # The path is this MC's own keybindings file.
+  # sobelow_skip ["Traversal.FileModule"]
   defp edit_keybindings_file(fun) do
+    path = HalC2.Keybindings.path()
+    seen = File.read(path)
     rules = fun.(HalC2.Keybindings.rules())
-    write!(HalC2.Keybindings.path(), rules)
+    path |> stage!(rules) |> commit_waiting!(seen)
     {:ok, rules}
   rescue
     exception -> {:error, Exception.message(exception)}
@@ -1498,4 +1502,52 @@ defmodule HalC2.Settings do
   defp unstage(moves), do: for({tmp, _path} <- moves, do: File.rm(tmp))
 
   defp commit!({tmp, path}), do: File.rename!(tmp, path)
+
+  # On Windows a program that holds the file open (a virus scanner, a sync client) makes
+  # the rename fail for a moment: the save retries every `@hold_wait_ms` for about two
+  # seconds (`@hold_tries`). A save never writes over a file another program changed since
+  # `seen` was read: it fails and leaves theirs. `config :hal_c2, file_rename:` is the
+  # rename (tests make a holder with it), `hold_wait_ms:` the wait between tries.
+  @hold_tries 20
+  @hold_wait_ms 100
+  @held [:eacces, :ebusy, :eperm]
+
+  # `path` and `tmp` are this MC's own keybindings file and its staged copy.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp commit_waiting!({tmp, path}, seen), do: commit_waiting!({tmp, path}, seen, @hold_tries)
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp commit_waiting!({tmp, path} = move, seen, tries_left) do
+    rename = Application.get_env(:hal_c2, :file_rename, &File.rename/2)
+
+    # A holder can block reads too: that is the hold, not a change.
+    result =
+      case File.read(path) do
+        ^seen -> rename.(tmp, path)
+        {:error, reason} when reason in @held -> {:error, reason}
+        _ -> {:changed, path}
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:changed, path} ->
+        File.rm(tmp)
+        raise File.Error, reason: :eexist, action: "replace a file changed meanwhile", path: path
+
+      {:error, reason} when reason in @held and tries_left > 0 ->
+        if Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt} do
+          Process.sleep(Application.get_env(:hal_c2, :hold_wait_ms, @hold_wait_ms))
+          commit_waiting!(move, seen, tries_left - 1)
+        else
+          File.rm(tmp)
+          raise File.Error, reason: reason, action: "rename", path: path
+        end
+
+      {:error, reason} ->
+        File.rm(tmp)
+        raise File.Error, reason: reason, action: "rename", path: path
+    end
+  end
 end

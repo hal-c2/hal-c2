@@ -147,17 +147,15 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     azure!(dir, work, az_pr(head), "#{@web}.git")
 
     assert {:error, %{"detail" => detail}} = prepare(work, "42", "local")
-    assert detail =~ "not an open branch of this repository"
+    assert detail =~ "is in shop/web, not shop/web.git"
   end
 
   test "an Azure DevOps repository with a space is the same over SSH and the web",
        %{dir: dir, work: work, head: head} do
     pr =
-      put_in(
-        az_pr(head),
-        ["repository", "webUrl"],
-        "https://dev.azure.com/acme/shop/_git/My%20Repo"
-      )
+      az_pr(head)
+      |> put_in(["repository", "webUrl"], "https://dev.azure.com/acme/shop/_git/My%20Repo")
+      |> put_in(["repository", "name"], "My Repo")
 
     azure!(dir, work, pr, "git@ssh.dev.azure.com:v3/acme/shop/My Repo")
 
@@ -315,8 +313,9 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
       "status" => status,
       "sourceRefName" => "refs/heads/feature",
       "targetRefName" => "refs/heads/main",
+      "creationDate" => "2026-07-01T09:00:00Z",
       "lastMergeSourceCommit" => %{"commitId" => head},
-      "repository" => %{"name" => "web", "webUrl" => @web}
+      "repository" => %{"name" => "web", "webUrl" => @web, "project" => %{"name" => "shop"}}
     }
 
   # The checkout's remote is on Azure DevOps (`remote`, as configured) and reaches the

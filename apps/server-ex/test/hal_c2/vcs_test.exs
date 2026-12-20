@@ -126,6 +126,29 @@ defmodule HalC2.VcsTest do
              Vcs.local_status(repo)
   end
 
+  # Upstream #14942: every status read of a plain folder on a machine without git says
+  # it is no repository, rather than failing to start git or crashing on the answer.
+  test "without git, a plain folder reads as no repository on every status read" do
+    plain =
+      Path.join(System.tmp_dir!(), "hal-c2-no-git-#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(plain)
+    on_exit(fn -> File.rm_rf!(plain) end)
+
+    previous = Application.get_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, "/nonexistent/hal-c2-git")
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :git_command, previous),
+        else: Application.delete_env(:hal_c2, :git_command)
+    end)
+
+    assert %{"isRepo" => false} = Vcs.local_status(plain)
+    assert {:ok, %{"isRepo" => false}} = Vcs.read_status(plain)
+    assert {:ok, %{"isRepo" => false}} = Vcs.refresh_status(%{"cwd" => plain})
+  end
+
   test "a locked index leaves the checkout a repository, and the watcher's first snapshot too",
        %{repo: repo} do
     File.write!(Path.join(repo, ".git/index.lock"), "")

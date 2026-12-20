@@ -2311,7 +2311,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestList do
   end
 
   step "an open pull request on Azure DevOps", context do
-    hosted_project(context, "Azure DevOps", [h(1)])
+    context
+    |> hosted_project("Azure DevOps", [h(1)], title: "acme/shop/_git/shop")
+    |> HalC2.Steps.SourceControl.PullRequestActionsAzure.open(1)
   end
 
   step "its row shows no labels", context do
