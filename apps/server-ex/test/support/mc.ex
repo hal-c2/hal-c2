@@ -31,6 +31,11 @@ defmodule HalC2.Test.Mc do
     Application.put_env(:hal_c2, :home, spec)
     Application.put_env(:hal_c2, :port, port)
     :persistent_term.erase({HalC2.Web, :token})
+    # `HalC2.Wsl` keeps the Windows host it read, and the time of a failed read, for the
+    # VM's life, as one machine's never change. Each scenario's MC is another machine
+    # (`config :hal_c2, wsl:` stands in for its kernel), so it starts with neither.
+    :persistent_term.erase({HalC2.Wsl, :host})
+    :persistent_term.erase({HalC2.Wsl, :failed_at})
 
     unless is_binary(spec) do
       :persistent_term.erase({HalC2.Environment, :id})
@@ -94,10 +99,14 @@ defmodule HalC2.Test.Mc do
     # race with the streams stopping.
     ExUnit.Callbacks.stop_supervised(HalC2.Orchestration.TurnWatch)
 
-    # Provider processes die with the MC.
-    if Process.whereis(HalC2.Codex.Supervisor) do
-      for {_, pid, _, _} <- DynamicSupervisor.which_children(HalC2.Codex.Supervisor),
-          do: DynamicSupervisor.terminate_child(HalC2.Codex.Supervisor, pid)
+    # Provider processes die with the MC, side by side as its runtimes' supervisor stops
+    # them all at once. The test's supervisor then puts an empty one in its place.
+    if pid = Process.whereis(HalC2.Codex.Supervisor) do
+      try do
+        GenServer.stop(pid, :shutdown, :infinity)
+      catch
+        :exit, _ -> :ok
+      end
     end
 
     for child <- Enum.reverse(Process.get({__MODULE__, :ensured}, [])),

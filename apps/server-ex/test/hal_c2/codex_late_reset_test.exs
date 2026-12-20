@@ -9,6 +9,7 @@ defmodule HalC2.CodexLateResetTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.{LimitRecovery, TurnWatch}
+  alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
   @moduletag capture_log: true
@@ -20,10 +21,8 @@ defmodule HalC2.CodexLateResetTest do
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
-    Application.put_env(:hal_c2, :home, dir)
-    Application.put_env(:hal_c2, :codex_command, ["python3", "-u", @fake_codex])
-
-    on_exit(fn -> Application.delete_env(:hal_c2, :codex_command) end)
+    World.put_app_env(:home, dir)
+    World.put_app_env(:codex_command, ["python3", "-u", @fake_codex])
 
     start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
     start_supervised!(HalC2.Streams)

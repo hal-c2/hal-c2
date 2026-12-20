@@ -186,7 +186,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {message, ref} = :sys.get_state(pid).timer
     remaining = Process.cancel_timer(ref)
     send(pid, message)
-    _ = :sys.get_state(pid)
+    _ = HalC2.Test.VcsWatch.settle(pid)
     {message, remaining}
   end
 
@@ -407,7 +407,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {_, 0} = System.cmd("timeout", ["10", "sh", "-c", ~S(read _ < "$1"), "sh", started])
 
     HalC2.Vcs.Watch.refresh(cwd)
-    assert totals(:sys.get_state(watcher(context)).local) == {"origin/main", 6, 0}
+    assert totals(HalC2.Test.VcsWatch.settle(watcher(context)).local) == {"origin/main", 6, 0}
 
     {_, 0} = System.cmd("sh", ["-c", ~S(echo go > "$1"), "sh", held])
     assert {:ok, _} = Task.await(a, 10_000)
@@ -985,7 +985,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
     {event, context} = World.await_vcs(context, &shows_notes?/1, 10_000)
 
-    with %{lookup: {_ref, _again, pid}} <- :sys.get_state(watcher(context)) do
+    with %{lookup: {_ref, _again, pid}} <- HalC2.Test.VcsWatch.settle(watcher(context)) do
       down = Process.monitor(pid)
       assert_receive {:DOWN, ^down, :process, _, _}, 5_000
     end
@@ -1464,7 +1464,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     %{lookup: {_ref, _again, pid}} = :sys.get_state(watcher(context))
     down = Process.monitor(pid)
     assert_receive {:DOWN, ^down, :process, _, _}, 10_000
-    state = :sys.get_state(watcher(context))
+    state = HalC2.Test.VcsWatch.settle(watcher(context))
     Map.put(context, :reply, {:ok, Map.merge(state.local, state.remote)})
   end
 
@@ -1595,8 +1595,8 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   step "the status is refreshed and nothing about the checkout changed", context do
     HalC2.Vcs.Watch.refresh(context.cwd)
-    # The watcher has handled the refresh once it answers.
-    _ = :sys.get_state(watcher(context))
+    # The watcher has handled the refresh once its read has ended.
+    _ = HalC2.Test.VcsWatch.settle(watcher(context))
     context
   end
 
@@ -2151,6 +2151,61 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     assert %{"number" => 42, "url" => "https://github.com/acme/shop/pull/42"} =
              status(context)["pr"]
 
+    context
+  end
+
+  # --- the MC's own environment ----------------------------------------------------------
+
+  step "the MC's own environment has GIT_DIR or GIT_WORK_TREE pointing at another repository",
+       context do
+    decoy = Mc.tmp_dir(context.mc, "decoy")
+    World.git!(decoy, ["init", "-q", "-b", "decoy-branch"])
+    World.commit!(decoy, %{"decoy.txt" => "1\n"}, "Decoy")
+
+    previous = for name <- ~w(GIT_DIR GIT_WORK_TREE), do: {name, System.get_env(name)}
+    System.put_env("GIT_DIR", Path.join(decoy, ".git"))
+    System.put_env("GIT_WORK_TREE", decoy)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for {name, value} <- previous,
+          do: if(value, do: System.put_env(name, value), else: System.delete_env(name))
+    end)
+
+    Map.put(context, :decoy, decoy)
+  end
+
+  step "the MC runs git commands for a project checkout", context do
+    {reply, context} = World.call(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :reply, reply)
+  end
+
+  step "inherited Git repository override variables are cleared so commands operate on the project's own repository",
+       context do
+    # Not `git/2`: the test's own git sees the decoy variables too.
+    assert {:ok, %{out: branch}} = HalC2.Git.run(context.cwd, ~w(branch --show-current))
+    branch = String.trim(branch)
+    refute branch == "decoy-branch"
+    assert status(context)["refName"] == branch
+
+    assert {:ok, %{status: 0, out: out}} =
+             HalC2.Git.run(context.cwd, ~w(rev-parse --show-toplevel))
+
+    assert String.trim(out) == Path.expand(context.cwd) or
+             Path.basename(String.trim(out)) == Path.basename(context.cwd)
+
+    context
+  end
+
+  step "command-specific Git environment variables passed explicitly still apply", context do
+    git_dir = Path.join(context.decoy, ".git")
+
+    assert {:ok, %{status: 0, out: out}} =
+             HalC2.Git.run(context.cwd, ~w(rev-parse --absolute-git-dir),
+               env: [{"GIT_DIR", git_dir}]
+             )
+
+    # Git prints the resolved path (the tmp folder sits behind a link).
+    assert Path.basename(Path.dirname(String.trim(out))) == Path.basename(context.decoy)
     context
   end
 

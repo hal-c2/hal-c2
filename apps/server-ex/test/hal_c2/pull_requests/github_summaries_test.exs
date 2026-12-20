@@ -187,6 +187,28 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
     assert asked_with_queue(dir) == 1
   end
 
+  test "a pull request GitHub refuses this account is refused, beside one it answers",
+       %{dir: dir} do
+    serve(dir, [
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestSummaries"],
+        "viewer" => "monalisa",
+        "summaries" => %{
+          "acme/app#12" => pr_node(),
+          "acme/app#13" => pr_node(%{"number" => 13, "accessRefused" => true})
+        }
+      }
+    ])
+
+    ctx = %{cwd: dir, host: "ghes-refused-#{System.unique_integer([:positive])}.test"}
+
+    assert %{
+             {"acme/app", 12} => %{"state" => "open"},
+             {"acme/app", 13} => {:error, {:forbidden, "Resource not accessible by integration"}}
+           } = GitHub.summaries(ctx, [{"acme/app", 12}, {"acme/app", 13}])
+  end
+
   test "a failed read is an error, a pull request GitHub has nothing for is absent",
        %{dir: dir} do
     ctx = %{cwd: dir, host: "ghes-down-#{System.unique_integer([:positive])}.test"}

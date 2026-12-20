@@ -203,7 +203,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(add c.txt))
     commit!(repo, "local")
     :ok = HalC2.Vcs.Watch.refresh(repo)
-    assert %{remote: %{"aheadCount" => 1}} = :sys.get_state(pid)
+    assert %{remote: %{"aheadCount" => 1}} = HalC2.Test.VcsWatch.settle(pid)
 
     stale = %{"aheadCount" => 0, "pr" => %{"number" => 42}}
     GenServer.cast(pid, {:pr_found, "main", stale, HalC2.Vcs.Watch.stamp()})
@@ -250,7 +250,7 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
 
     assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false} = newer} =
-             :sys.get_state(pid)
+             HalC2.Test.VcsWatch.settle(pid)
 
     # The watcher sent what the switch changed before it answered.
     assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "localUpdated"}}
@@ -259,6 +259,81 @@ defmodule HalC2.VcsTest do
 
     assert %{local: %{"refName" => "feature/tax"}, remote: ^newer} = :sys.get_state(pid)
     refute_received {:hal_c2_vcs, ^repo, _}
+  end
+
+  # Upstream #36072: the timed fetch runs off the watcher, so a branch switched while the
+  # remote is slow shows at once, and the fetch reads the checkout once it is through.
+  test "a branch switched during a slow background fetch shows at once", %{repo: repo} do
+    test = self()
+    hold_fetch_wait()
+
+    start_supervised!(
+      {HalC2.Vcs.Fetches,
+       run: fn _cwd, _remote ->
+         send(test, {:fetching, self()})
+         receive(do: (:go -> :ok))
+       end}
+    )
+
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    send(pid, :fetch)
+    assert_receive {:fetching, fetch}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(fetch, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false}} =
+             HalC2.Test.VcsWatch.settle(pid)
+  end
+
+  # A fetch stamps its read once fetched; one that lands after a newer refresh leaves out
+  # what it read before it: here the pull request of the branch switched away from.
+  test "a background fetch that lands after a newer refresh does not show what it read before",
+       %{repo: repo} do
+    test = self()
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
+
+    open = %{
+      "number" => 12,
+      "state" => "open",
+      "headRef" => "main",
+      "crossRepository" => false,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         send(test, {:asking, self()})
+         receive(do: (:go -> {:ok, %{pulls: [open], complete: true}}))
+       end}
+    )
+
+    send(pid, :fetch)
+    assert_receive {:asking, host}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(host, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => nil} = remote} =
+             HalC2.Test.VcsWatch.settle(pid)
+
+    assert remote["hasUpstream"] == false
   end
 
   # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
@@ -280,7 +355,7 @@ defmodule HalC2.VcsTest do
     :ok = HalC2.Vcs.Watch.refresh(repo)
 
     assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => %{"number" => 7}}} =
-             :sys.get_state(pid)
+             HalC2.Test.VcsWatch.settle(pid)
   end
 
   test "a watcher upgraded from unstamped reads keeps running and keeps its pull request",
@@ -592,7 +667,8 @@ defmodule HalC2.VcsTest do
 
     # Nothing changed, so nothing is sent.
     :ok = HalC2.Vcs.Watch.refresh(repo)
-    refute_receive {:hal_c2_vcs, _, _}, 200
+    HalC2.Test.VcsWatch.settle_cwd(repo)
+    refute_received {:hal_c2_vcs, _, _}
   end
 
   test "a new branch started from a remote ref has no upstream", %{repo: repo} do
@@ -730,7 +806,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(remote set-url origin https://github.com/alice/app.git))
 
     test = self()
-    sync = spawn(fn -> sync_dummy(test) end)
+    sync = HalC2.Pump.spawn(__MODULE__.SyncDummy, test)
     Process.register(sync, HalC2.PullRequests.Sync)
     on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
 
@@ -772,7 +848,7 @@ defmodule HalC2.VcsTest do
     git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
 
     test = self()
-    sync = spawn(fn -> sync_dummy(test) end)
+    sync = HalC2.Pump.spawn(__MODULE__.SyncDummy, test)
     Process.register(sync, HalC2.PullRequests.Sync)
     on_exit(fn -> if Process.alive?(sync), do: Process.exit(sync, :kill) end)
 
@@ -915,15 +991,20 @@ defmodule HalC2.VcsTest do
     end
   end
 
-  defp sync_dummy(test) do
-    receive do
-      {:"$gen_cast", message} -> send(test, {:sync_cast, message})
-    end
+  # As if `branch` were pushed to origin.
+  # A fetch waits on the remote for as long as it takes, not the status's few seconds.
+  defp hold_fetch_wait do
+    prior = Application.fetch_env(:hal_c2, :vcs_status_fetch_wait)
+    Application.put_env(:hal_c2, :vcs_status_fetch_wait, :infinity)
 
-    sync_dummy(test)
+    on_exit(fn ->
+      case prior do
+        {:ok, wait} -> Application.put_env(:hal_c2, :vcs_status_fetch_wait, wait)
+        :error -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
+      end
+    end)
   end
 
-  # As if `branch` were pushed to origin.
   defp publish!(repo, branch),
     do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
@@ -941,5 +1022,17 @@ defmodule HalC2.VcsTest do
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
     out
+  end
+end
+
+defmodule HalC2.VcsTest.SyncDummy do
+  @moduledoc false
+  # Stands in for `HalC2.PullRequests.Sync`: each cast it is sent goes to the test.
+
+  def step(test, :start), do: {:receive, %{"$gen_cast": true}, :infinity, test}
+
+  def step(test, {:message, {:"$gen_cast", message}}) do
+    send(test, {:sync_cast, message})
+    step(test, :start)
   end
 end

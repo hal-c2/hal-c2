@@ -529,6 +529,8 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  @nothing_awaited "None of these IDs is running background work on this thread, so this request registers no wait for them. If the task already finished, read its output now. Otherwise pass the task ID of a background command or Monitor you started. Subagent, Agent tool and delegate_task IDs don't go here."
+
   # Marks the caller's own background work as awaited (or not), so it holds the thread
   # Working; only adapters that track a background roster can.
   def run("hal_c2_background_wait", args, %{row: me} = caller) do
@@ -545,8 +547,18 @@ defmodule HalC2.Mcp.Tools do
         {:error, "invalid_request", "This provider cannot mark background work as awaited."}
 
       true ->
-        {:ok, matched} = runtime.await_background(me["id"], ids, args["waiting"] != false)
-        {:ok, %{"matched" => matched, "unmatched" => Enum.uniq(ids) -- matched}}
+        waiting = args["waiting"] != false
+
+        case runtime.await_background(me["id"], ids, waiting) do
+          # A wait that marks nothing would read as one the agent can end its turn on,
+          # and nothing would wake it (upstream #29773). Clearing a mark on work that
+          # has ended is no mistake.
+          {:ok, []} when waiting ->
+            {:error, "invalid_request", @nothing_awaited}
+
+          {:ok, matched} ->
+            {:ok, %{"matched" => matched, "unmatched" => Enum.uniq(ids) -- matched}}
+        end
     end
   end
 

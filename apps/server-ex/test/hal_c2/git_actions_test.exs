@@ -362,6 +362,26 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
   end
 
+  # `rev-parse --verify MERGE_HEAD` also finds a branch of that name, which read as a
+  # merge in progress and refused every partial commit.
+  test "a branch named like a pseudoref is not an operation in progress", %{repo: repo} do
+    git!(repo, ~w(branch MERGE_HEAD))
+    git!(repo, ~w(branch CHERRY_PICK_HEAD))
+    File.write!(Path.join(repo, "a.txt"), "two\n")
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Only b",
+               "filePaths" => ["b.txt"]
+             })
+
+    assert git!(repo, ~w(show --name-only --format= HEAD)) == "b.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == " M a.txt\n"
+  end
+
   # Review of #3106: `checkout -b` ended the merge, so a merge committed on a new
   # branch had one parent.
   test "a merge with every file picked is finished on a new branch", %{repo: repo} do
@@ -1219,6 +1239,144 @@ defmodule HalC2.GitActionsTest do
 
   # Leaves `main` mid-merge of a branch adding b.txt, with an untracked d.txt beside
   # it; returns both sides of the merge.
+  # Review of #3293: status lists a folder of untracked files as `new/` when their
+  # listing runs past its bound, and that pick covered none of them.
+  test "a merge with a folder picked as status collapses it is committed whole", %{repo: repo} do
+    {_head, merge_head} = merge_in_progress!(repo)
+    File.mkdir_p!(Path.join(repo, "new"))
+    File.write!(Path.join(repo, "new/x.txt"), "x\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "d.txt", "new/"]
+             })
+
+    assert git!(repo, ~w(rev-list --parents -1 HEAD)) =~ merge_head
+    assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "new/x.txt"
+  end
+
+  # Review of #3293: the scratch object directory read the repository's through one
+  # alternate level more, so at git's limit of five the oldest objects were gone, git
+  # said so and exited 0, and an unchanged checkout read as changed.
+  test "a generated message in a checkout at git's alternates limit sees no change", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    shared =
+      Enum.reduce(1..6, repo, fn n, from ->
+        to = Path.join(dir, "shared#{n}")
+        git!(dir, ["clone", "-q", "--shared", from, to])
+        to
+      end)
+
+    assert git!(shared, ~w(status --porcelain)) == ""
+
+    assert {{:ok, %{"commit" => %{"status" => "skipped_no_changes"}}}, _} =
+             run(%{"cwd" => shared, "action" => "commit", "filePaths" => ["a.txt"]})
+
+    assert git!(shared, ~w(rev-list --count HEAD)) == "1\n"
+  end
+
+  # Review of #3293: the repository's paths were read from one output split at its
+  # newlines, so a folder with one in its name lost its index and objects.
+  test "a generated message for picked files in a folder named with a newline", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    odd = Path.join(dir, "new\nline")
+    git!(dir, ["clone", "-q", repo, odd])
+    git!(odd, ~w(config user.name t))
+    git!(odd, ~w(config user.email t@t))
+    File.write!(Path.join(odd, "a.txt"), "two\n")
+    File.write!(Path.join(odd, "b.txt"), "b\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created", "subject" => "Add greeting file"}}}, _} =
+             run(%{"cwd" => odd, "action" => "commit", "filePaths" => ["b.txt"]})
+
+    assert git!(odd, ~w(show --name-only --format= HEAD)) == "b.txt\n"
+    assert git!(odd, ~w(status --porcelain)) == " M a.txt\n"
+  end
+
+  # Review of #3293: the listing of changed files is cut at git's output bound (50
+  # MB), and a staged file left out past it was not seen, so the merge was committed
+  # with it.
+  test "a merge whose changed files list past git's output bound refuses a selection", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    {_head, merge_head} = merge_in_progress!(repo)
+    git!(repo, ~w(add d.txt))
+    padded_git!(dir, "status --porcelain -z --untracked-files=all", "M  pad/")
+
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge other",
+               "filePaths" => ["b.txt", "pad"]
+             })
+
+    assert message =~ "Too many changed files"
+    assert git!(repo, ~w(rev-parse MERGE_HEAD)) == merge_head <> "\n"
+  end
+
+  # Review of #3293: the unmerged files were listed whole and cut at git's output
+  # bound, so a picked one with markers past it was committed as it was.
+  test "unmerged files listed past git's output bound refuse the commit", %{
+    repo: repo,
+    tmp_dir: dir
+  } do
+    git!(repo, ~w(checkout -q -b other))
+    File.write!(Path.join(repo, "a.txt"), "theirs\n")
+    git!(repo, ~w(commit -q -am theirs))
+    git!(repo, ~w(checkout -q main))
+    File.write!(Path.join(repo, "a.txt"), "ours\n")
+    git!(repo, ~w(commit -q -am ours))
+    {_, 1} = System.cmd("git", ~w(merge -q other), cd: repo, stderr_to_stdout: true)
+    padded_git!(dir, "--diff-filter=U", "pad/")
+
+    assert {{:error, message}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Merge",
+               "filePaths" => ["a.txt"]
+             })
+
+    assert message =~ "too many unmerged files"
+    assert git!(repo, ~w(diff --name-only --diff-filter=U)) == "a.txt\n"
+  end
+
+  # Stands in a git whose output for a command containing `match` starts with a little
+  # over 50 MB of entries `<prefix><name>`, NUL-terminated, before git's own.
+  defp padded_git!(dir, match, prefix) do
+    name = String.duplicate("x", 1000)
+    entries = for n <- 1..50_100, do: [prefix, Integer.to_string(n), name, 0]
+    pad = Path.join(dir, "pad")
+    File.write!(pad, entries)
+    script = Path.join(dir, "padded-git")
+
+    File.write!(script, """
+    #!/bin/sh
+    case "$*" in *#{sh(match)}*) cat #{sh(pad)} ;; esac
+    exec git "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    previous = Application.fetch_env(:hal_c2, :git_command)
+    Application.put_env(:hal_c2, :git_command, script)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, command} -> Application.put_env(:hal_c2, :git_command, command)
+        :error -> Application.delete_env(:hal_c2, :git_command)
+      end
+    end)
+  end
+
   defp merge_in_progress!(repo) do
     git!(repo, ~w(checkout -q -b other))
     File.write!(Path.join(repo, "b.txt"), "b\n")

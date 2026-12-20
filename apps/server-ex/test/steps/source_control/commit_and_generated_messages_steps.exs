@@ -898,6 +898,284 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
     context
   end
 
+  # --- selected-file commits at the edges --------------------------------------------------
+
+  step "the user selects thousands of files whose combined paths exceed the OS argument length limit",
+       context do
+    # Two folders at the longest name a file system takes, so a few thousand files
+    # add up to more than the argument list a program can be started with.
+    {limit, 0} = System.cmd("getconf", ["ARG_MAX"])
+    folder = Path.join(String.duplicate("d", 250), String.duplicate("e", 250))
+
+    name =
+      &"#{folder}/#{String.pad_leading(Integer.to_string(&1), 5, "0")}-#{String.duplicate("x", 200)}.txt"
+
+    count = div(String.to_integer(String.trim(limit)), byte_size(name.(0))) + 100
+    File.mkdir_p!(Path.join(context.cwd, folder))
+    selected = for i <- 1..count, do: name.(i)
+    for path <- selected, do: File.write!(Path.join(context.cwd, path), "")
+    Map.put(context, :selected, selected)
+  end
+
+  step "the user commits the selected files", context do
+    commit(context, %{"commitMessage" => "Add the data", "filePaths" => context.selected})
+  end
+
+  step "the MC streams the file paths over stdin so the commit succeeds without an E2BIG error",
+       context do
+    assert result(context)["commit"]["status"] == "created"
+    assert length(head_files(context.cwd)) == length(context.selected)
+    status = World.git!(context.cwd, ~w(status --porcelain --untracked-files=all))
+    assert status =~ "src/cart.ts" and status =~ "src/tax.ts"
+    context
+  end
+
+  step "the environment's Git binary is older than 2.25", context do
+    # Git 2.24 has no `--pathspec-from-file`: it stops with a usage error, as git does
+    # for an option it does not know. Every other call goes to the real git.
+    real = System.find_executable("git")
+    bin = HalC2.Test.Mc.tmp_dir(context.mc, "old-git")
+    log = Path.join(bin, "calls.log")
+
+    File.write!(Path.join(bin, "git"), """
+    #!/bin/sh
+    printf '%s\\n' "$*" >> #{sh(log)}
+    case "$*" in
+      *--pathspec-from-file*) echo "error: unknown option \\`pathspec-from-file=-'" >&2; exit 129 ;;
+      version|--version) echo 'git version 2.24.4'; exit 0 ;;
+    esac
+    exec #{sh(real)} "$@"
+    """)
+
+    File.chmod!(Path.join(bin, "git"), 0o755)
+    World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    Map.put(context, :git_log, log)
+  end
+
+  step "the user commits only a subset of selected files", context do
+    commit(context, %{"commitMessage" => "Add the cart", "filePaths" => ["src/cart.ts"]})
+  end
+
+  step "the MC stages the selected paths using the legacy pathspec argument form and commits them cleanly",
+       context do
+    assert result(context)["commit"]["status"] == "created"
+    assert head_files(context.cwd) == ["src/cart.ts"]
+    assert World.git!(context.cwd, ~w(status --porcelain)) == "?? src/tax.ts"
+    # The commit went through the old git, by the paths' argument form.
+    assert File.read!(context.git_log) =~ ~r/ add -A -- :\(top,literal\)src\/cart\.ts$/m
+    context
+  end
+
+  step "a project's path is a symlink to a nested directory inside a git repository", context do
+    repository = World.git_repo(context, "linked")
+    nested = Path.join(repository, "sub/dir")
+    File.mkdir_p!(nested)
+    link = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "links"), "shop")
+    File.ln_s!(nested, link)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => World.project(context, "shop").id,
+        "workspaceRoot" => link
+      })
+
+    Map.merge(context, %{cwd: link, repository: repository})
+  end
+
+  step "{string} and {string} are both changed", %{args: paths} = context do
+    for path <- paths, do: File.write!(Path.join(context.repository, path), "#{path}\n")
+    context
+  end
+
+  step "the user commits only {string}", %{args: [path]} = context do
+    # The message is left to the writer, which reads the picked files from a scratch
+    # copy of the repository's index.
+    commit(context, %{"filePaths" => [path]})
+  end
+
+  step "{string} remains uncommitted", %{args: [path]} = context do
+    assert World.git!(context.repository, ~w(status --porcelain)) == "?? #{path}"
+    context
+  end
+
+  # --- a merge, cherry-pick or revert the commit finishes -----------------------------------
+
+  step "a resolved merge has no changes against HEAD", context do
+    cwd = context.cwd
+    for path <- context.changed, do: File.rm!(Path.join(cwd, path))
+    branch = World.git!(cwd, ~w(branch --show-current))
+    World.git!(cwd, ~w(checkout -q -b theirs))
+    World.commit!(cwd, %{"README.md" => "# shop, theirs\n"}, "Theirs")
+    World.git!(cwd, ["checkout", "-q", branch])
+    World.commit!(cwd, %{"README.md" => "# shop, ours\n"}, "Ours")
+    conflicted(cwd, ~w(merge theirs))
+    # Resolved in favour of the current branch: the merge's tree is HEAD's.
+    World.git!(cwd, ~w(checkout --ours README.md))
+    World.git!(cwd, ~w(add README.md))
+    assert World.git!(cwd, ~w(status --porcelain --untracked-files=all)) == ""
+    Map.put(context, :parents, World.git!(cwd, ~w(rev-parse HEAD MERGE_HEAD)))
+  end
+
+  step "the merge commit records both parents", context do
+    assert result(context)["commit"]["status"] == "created"
+    [_commit | parents] = String.split(World.git!(context.cwd, ~w(rev-list --parents -1 HEAD)))
+    assert parents == String.split(context.parents)
+    refute git_ok?(context.cwd, ~w(rev-parse -q --verify MERGE_HEAD))
+    context
+  end
+
+  step ~r/^the repository is stopped in (?<operation>.+)$/, %{args: [operation]} = context do
+    cwd = context.cwd
+    for path <- context.changed, do: File.rm!(Path.join(cwd, path))
+
+    case operation do
+      "a conflicted multi-commit cherry-pick with .git/sequencer" ->
+        sequencer_cherry_pick(cwd)
+
+      "a stopped " <> rest ->
+        [kind, "in a reftable repository"] = String.split(rest, " ", parts: 2)
+        {_, 0} = System.cmd("git", ~w(refs migrate --ref-format=reftable), cd: cwd)
+        assert World.git!(cwd, ~w(rev-parse --show-ref-format)) == "reftable"
+        stopped(cwd, kind)
+    end
+
+    Map.merge(context, %{
+      operation_state: stopped_state(cwd),
+      head_before: World.git!(cwd, ~w(rev-parse HEAD))
+    })
+  end
+
+  step "the user tries to commit only a subset of selected files", context do
+    commit(context, %{"commitMessage" => "Partly", "filePaths" => ["a.txt"]})
+  end
+
+  step "the partial commit is refused so the conflict state and ongoing operation are preserved",
+       context do
+    assert World.failure(context) =~ "must be committed whole"
+    assert World.git!(context.cwd, ~w(rev-parse HEAD)) == context.head_before
+    assert stopped_state(context.cwd) == context.operation_state
+    context
+  end
+
+  step "committing all files still works", context do
+    picked =
+      context.cwd
+      |> World.git!(~w(-c core.quotePath=false status --porcelain --untracked-files=all))
+      |> String.split("\n", trim: true)
+      |> Enum.map(&String.slice(&1, 3..-1//1))
+
+    context = commit(context, %{"commitMessage" => "Finish", "filePaths" => picked})
+    assert result(context)["commit"]["status"] == "created"
+    assert World.git!(context.cwd, ~w(rev-parse HEAD~1)) == context.head_before
+    assert World.git!(context.cwd, ~w(status --porcelain --untracked-files=all)) == ""
+    context
+  end
+
+  # `cherry-pick --no-commit` of two commits, stopped on the first one's conflict: git
+  # keeps the rest in .git/sequencer and writes no CHERRY_PICK_HEAD. The conflicts are
+  # resolved in the working tree but not yet staged.
+  defp sequencer_cherry_pick(cwd) do
+    branch = World.git!(cwd, ~w(branch --show-current))
+    World.commit!(cwd, %{"a.txt" => "base a\n", "b.txt" => "base b\n"}, "Base")
+    World.git!(cwd, ~w(checkout -q -b feature))
+    World.commit!(cwd, %{"a.txt" => "feature a\n", "b.txt" => "feature b\n"}, "Feature one")
+    World.commit!(cwd, %{"later.txt" => "later\n"}, "Feature two")
+    World.git!(cwd, ["checkout", "-q", branch])
+    World.commit!(cwd, %{"a.txt" => "main a\n", "b.txt" => "main b\n"}, "Main")
+    conflicted(cwd, ~w(cherry-pick --no-commit feature~1 feature))
+    assert File.dir?(Path.join(cwd, ".git/sequencer"))
+    refute File.exists?(Path.join(cwd, ".git/CHERRY_PICK_HEAD"))
+    File.write!(Path.join(cwd, "a.txt"), "resolved a\n")
+    File.write!(Path.join(cwd, "b.txt"), "resolved b\n")
+  end
+
+  # A cherry-pick or revert stopped on a conflict in a.txt, resolved and staged, beside
+  # a second file the operation brings.
+  defp stopped(cwd, kind) do
+    branch = World.git!(cwd, ~w(branch --show-current))
+    World.commit!(cwd, %{"a.txt" => "base\n"}, "Base")
+
+    case kind do
+      "cherry-pick" ->
+        World.git!(cwd, ~w(checkout -q -b picks))
+        World.commit!(cwd, %{"a.txt" => "theirs\n", "b.txt" => "picked\n"}, "Pick me")
+        World.git!(cwd, ["checkout", "-q", branch])
+        World.commit!(cwd, %{"a.txt" => "ours\n"}, "Ours")
+        conflicted(cwd, ~w(cherry-pick picks))
+
+      "revert" ->
+        World.commit!(cwd, %{"a.txt" => "one\n", "b.txt" => "reverted\n"}, "Revert me")
+        reverted = World.git!(cwd, ~w(rev-parse HEAD))
+        World.commit!(cwd, %{"a.txt" => "two\n"}, "Two")
+        conflicted(cwd, ["revert", "--no-edit", reverted])
+    end
+
+    head = if kind == "revert", do: "REVERT_HEAD", else: "CHERRY_PICK_HEAD"
+    # Reftable keeps the operation's head as a ref, with no file under .git.
+    refute File.exists?(Path.join([cwd, ".git", head]))
+    World.git!(cwd, ["rev-parse", "--verify", head])
+    File.write!(Path.join(cwd, "a.txt"), "resolved\n")
+    World.git!(cwd, ~w(add a.txt))
+  end
+
+  # What a refused commit must leave alone: the operation's heads and sequencer, the
+  # index and the working tree.
+  defp stopped_state(cwd) do
+    sequencer =
+      for name <- ~w(todo head), path = Path.join([cwd, ".git/sequencer", name]), into: %{} do
+        {name, File.read(path)}
+      end
+
+    heads =
+      for head <- ~w(CHERRY_PICK_HEAD REVERT_HEAD),
+          do: System.cmd("git", ["rev-parse", "-q", "--verify", head], cd: cwd)
+
+    %{
+      sequencer: sequencer,
+      heads: heads,
+      index: World.git!(cwd, ~w(ls-files --stage)),
+      status: World.git!(cwd, ~w(status --porcelain --untracked-files=all)),
+      diff: World.git!(cwd, ~w(diff))
+    }
+  end
+
+  # --- a message written for a commit that does not follow -----------------------------------
+
+  step "{string} has a large changed data file", %{args: [_project]} = context do
+    File.write!(Path.join(context.cwd, "data.bin"), :crypto.strong_rand_bytes(2_000_000))
+
+    Map.put(context, :objects, objects(context.cwd))
+  end
+
+  step "the user asks for a commit message and then cancels the commit", context do
+    # The MC writes a message as part of the commit it is for; a writer that gives
+    # none back is where the user is left without a commit, as after a cancel.
+    World.put_env("FAKE_TEXT_FAIL", "cancelled")
+    context = commit(context, %{})
+    assert World.failure(context) =~ "Could not write a commit message"
+    assert Shared.writer_prompts(context) != []
+    context
+  end
+
+  step "the repository holds no new objects", context do
+    assert objects(context.cwd) == context.objects
+
+    for path <- ["data.bin" | context.changed] do
+      blob = World.git!(context.cwd, ["hash-object", path])
+      refute git_ok?(context.cwd, ["cat-file", "-e", blob]), path
+    end
+
+    context
+  end
+
+  # The loose objects and packs of the repository.
+  defp objects(cwd),
+    do: cwd |> World.git!(~w(count-objects -v)) |> String.split("\n") |> Enum.take(4)
+
+  defp git_ok?(cwd, args),
+    do: match?({_, 0}, System.cmd("git", args, cd: cwd, stderr_to_stdout: true))
+
   defp hook(context, script) do
     hook = Path.join([context.cwd, ".git", "hooks", "pre-commit"])
     File.write!(hook, "#!/bin/sh\n#{script}\n")

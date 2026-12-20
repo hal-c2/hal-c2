@@ -1660,6 +1660,163 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- models a task names ---------------------------------------------------------
+
+  step "a provider offers {string}", %{args: [model]} = context do
+    codex_models(context, ["gpt-6-luna", model], [])
+  end
+
+  step "an agent requests {string} which the provider does not offer",
+       %{args: [model]} = context do
+    delegate(context, "parent", %{
+      "target" => %{"providerInstanceId" => "codex", "model" => model}
+    })
+  end
+
+  step "the refusal suggests retrying with {string}", %{args: [model]} = context do
+    assert {:error, "model_unavailable", message} = context.mcp_result
+    assert message =~ "is not advertised by provider codex. Did you mean #{model}?"
+    context
+  end
+
+  # Six current models and four superseded ones, the superseded listed first.
+  step "the provider advertises ten models", context do
+    current = for n <- 1..6, do: "gpt-6-current-#{n}"
+    legacy = for n <- 1..4, do: "gpt-5-legacy-#{n}"
+
+    context
+    |> codex_models(current, legacy, legacy ++ current)
+    |> Map.put(:models, current ++ legacy)
+  end
+
+  step "an agent requests an unrelated model name", context do
+    delegate(context, "parent", %{
+      "target" => %{"providerInstanceId" => "codex", "model" => "vendor/zeta"}
+    })
+  end
+
+  step "the refusal lists eight models with current ones first and explains how to find the remaining two",
+       context do
+    assert {:error, "model_unavailable", message} = context.mcp_result
+
+    assert message ==
+             "Model vendor/zeta is not advertised by provider codex. Advertised models: " <>
+               Enum.join(Enum.take(context.models, 8), ", ") <>
+               " and 2 more; orchestrator_capabilities with a query finds them."
+
+    context
+  end
+
+  # Codex's model list: `current` and `legacy` (each offering an upgrade), in `order`,
+  # re-read now. The first current model is the default.
+  defp codex_models(context, current, legacy, order \\ nil) do
+    listed =
+      for slug <- order || current ++ legacy do
+        %{
+          "id" => slug,
+          "model" => slug,
+          "displayName" => slug,
+          "isDefault" => slug == hd(current)
+        }
+        |> then(&if(slug in legacy, do: Map.put(&1, "upgrade", hd(current)), else: &1))
+      end
+
+    World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(listed))
+    :ok = HalC2.Codex.Provider.load()
+    context
+  end
+
+  # --- the model the provider ran ------------------------------------------------------
+
+  @claude_listed [
+    %{"value" => "opus", "resolvedModel" => "claude-opus-5-5", "displayName" => "Opus 5.5"},
+    %{"value" => "sonnet", "resolvedModel" => "claude-sonnet-5-5", "displayName" => "Sonnet 5.5"},
+    %{
+      "value" => "claude-opus-4-5",
+      "resolvedModel" => "claude-opus-4-5",
+      "displayName" => "Opus 4.5"
+    }
+  ]
+
+  step "the agent in {string} delegated a task to {string} on {string}",
+       %{args: [caller, instance, model]} = context do
+    # Claude Code lists its Claude 5 models under aliases (`opus` for `claude-opus-5-5`).
+    if instance == "claudeAgent" do
+      World.put_os_env("FAKE_CLAUDE_MODELS", JSON.encode!(@claude_listed))
+      :ok = HalC2.Claude.Provider.load()
+    end
+
+    context =
+      delegate(context, caller, %{
+        "mode" => "async",
+        "target" => %{"providerInstanceId" => instance, "model" => model}
+      })
+
+    assert {:ok, %{"taskId" => _}} = context.mcp_result
+    World.await_runs(context, "subagent", ["running"])
+    context
+  end
+
+  # Claude's answer comes from `model`, and its turn ends.
+  step "Claude reports running the task on {string}", %{args: [model]} = context do
+    claude_says(context, "subagent", [
+      %{
+        "type" => "assistant",
+        "parent_tool_use_id" => nil,
+        "message" => %{
+          "id" => "m-review",
+          "model" => model,
+          "role" => "assistant",
+          "content" => [%{"type" => "text", "text" => "The review found nothing."}]
+        }
+      },
+      %{"type" => "result", "subtype" => "success", "is_error" => false}
+    ])
+
+    await_task(context, &(&1["status"] == "completed"))
+    context
+  end
+
+  step "the task's status and the child's runs name {string} as the model that ran",
+       %{args: [model]} = context do
+    assert {:ok, %{"executedModel" => ^model}} = status(context)
+    assert [%{"appliedModel" => ^model}] = World.runs(context, "subagent")
+    context
+  end
+
+  step "the result the parent receives starts with {string}", %{args: [note]} = context do
+    assert task(context)["result"] == note <> "\n\nThe review found nothing."
+    context
+  end
+
+  step "the result the parent receives does not say another model ran", context do
+    assert task(context)["result"] == "The review found nothing."
+    context
+  end
+
+  # --- background waits ----------------------------------------------------------------
+
+  step "an agent calls {string} with task IDs that do not match any background task on the thread",
+       %{args: [tool]} = context do
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+
+    context =
+      World.launch_titled(context, "worker", nil, "wait for it", %{"modelSelection" => selection})
+
+    World.await_runs(context, "worker", ["running"])
+
+    reply =
+      World.mcp_tool(context, "worker", tool, %{"taskIds" => ["placeholder"]}, "claudeAgent")
+
+    Map.put(context, :mcp_result, reply)
+  end
+
+  step "the tool returns an error instead of succeeding with zero matched tasks", context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ "None of these IDs is running background work on this thread"
+    context
+  end
+
   # --- options on the caller's model ------------------------------------------------
 
   step "{string} runs with fast mode on", %{args: [thread]} = context do
@@ -1717,7 +1874,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   # selection still names fast mode, off.
   step "{string} was launched on a model without fast mode, with fast mode stored off",
        %{args: [thread]} = context do
-    System.put_env(
+    World.put_os_env(
       "FAKE_CODEX_MODELS",
       JSON.encode!([
         %{

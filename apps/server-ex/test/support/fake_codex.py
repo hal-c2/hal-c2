@@ -27,6 +27,25 @@ WILL_NOT_EXIT = os.path.exists("will-not-exit")
 if WILL_NOT_EXIT:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
+# A "helper-ignores-stop" file in the working directory has the process start a helper
+# in its process group that ignores SIGTERM, noting its pid in "helper.pid" once it does, and each
+# SIGTERM it ignores, as nanoseconds since the epoch, in "helper.term".
+if os.path.exists("helper-ignores-stop"):
+    HELPER = (
+        "import os, signal, time\n"
+        "def ignored(_sig, _frame):\n"
+        "    with open('helper.term', 'a') as f: f.write(f'{time.time_ns()}\\n')\n"
+        "signal.signal(signal.SIGTERM, ignored)\n"
+        "with open('helper.pid.tmp', 'w') as f: f.write(str(os.getpid()))\n"
+        "os.rename('helper.pid.tmp', 'helper.pid')\n"
+        "while True: time.sleep(60)\n"
+    )
+    subprocess.Popen([sys.executable, "-c", HELPER], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Ready before the MC hears from this process: the helper ignores SIGTERM by then.
+    while not os.path.exists("helper.pid"):
+        time.sleep(0.01)
+
 # With FAKE_CODEX_TRACE set, every message read is appended to it as a JSON line.
 # FAKE_CODEX_MODELS is the JSON `data` model/list answers with.
 TRACE = os.environ.get("FAKE_CODEX_TRACE")

@@ -10,7 +10,13 @@ defmodule HalC2.LoginShell do
   session of its own, with no terminal and standard input at end of input, and prints
   its environment between two markers. A shell that fails, prints no environment, or
   has not answered within `:login_shell_timeout` (5 seconds) is killed with everything
-  it started, and the MC keeps the environment it was given.
+  it started, and the MC keeps the environment it was given. One that ran out of time is
+  asked once more, for up to `:login_shell_retry_timeout` (20 seconds), since a slow
+  profile is likelier than a stuck one (upstream #23356).
+
+  The markers and the environment come from one `sh` the shell `exec`s, and the command
+  never spells a marker whole: a `DEBUG` trap that prints each command it runs (a common
+  terminal-title snippet) fires once, before the first marker, and cannot fake either.
 
   Windows has no login shell: a launcher hands the MC the environment of the moment it
   started, which misses what the user saved in their settings since. PowerShell reads
@@ -24,6 +30,7 @@ defmodule HalC2.LoginShell do
   @start "__HAL_C2_LOGIN_ENV_START__"
   @end_marker "__HAL_C2_LOGIN_ENV_END__"
   @timeout 5_000
+  @retry_timeout 20_000
 
   # Kept when the MC has them; taken from the login shell when it has not.
   @filled ~w(SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS SSH_AUTH_SOCK)
@@ -47,7 +54,7 @@ defmodule HalC2.LoginShell do
   folders ahead of the ones `env` names (each once), the variables in `@filled` and
   mise's record (`MISE_*`, `__MISE_*`) that `env` lacks, and on Linux the session bus.
   `opts`: `:shell` (default `SHELL`, then the account's, then `/bin/sh`), `:timeout`,
-  `:home` (a function giving the account's home folder), `:platform` (default
+  `:retry_timeout`, `:home` (a function giving the account's home folder), `:platform` (default
   `config :hal_c2, :os_type`, then the OS). On Windows it is `merge_windows/2` of the
   user's saved settings instead.
   """
@@ -70,22 +77,48 @@ defmodule HalC2.LoginShell do
     shell = Keyword.get_lazy(opts, :shell, fn -> shell(env) end)
 
     timeout = Keyword.get_lazy(opts, :timeout, &timeout/0)
+    retry = Keyword.get_lazy(opts, :retry_timeout, &retry_timeout/0)
 
     login =
-      case read(shell, env, timeout) do
+      case ask(shell, env, timeout, retry) do
         {:ok, login} ->
           login
 
         {:error, reason} ->
-          Logger.warning("could not read the environment of login shell #{shell}: #{reason}")
+          Logger.warning(
+            "could not read the environment of login shell #{shell}: #{describe(reason)}"
+          )
+
           %{}
       end
 
     home_change ++ merge(env, login) ++ bus(env, platform)
   end
 
+  # A shell that ran out of time is asked once more with the longer limit.
+  defp ask(shell, env, timeout, retry) do
+    case read_posix(shell, env, timeout) do
+      {:error, {:no_answer, waited}} ->
+        Logger.warning(
+          "login shell #{shell} gave no environment within #{waited} ms; " <>
+            "asking it again for up to #{retry} ms"
+        )
+
+        read_posix(shell, env, retry)
+
+      result ->
+        result
+    end
+  end
+
   @doc "How long boot waits for the login shell: `:login_shell_timeout`, 5 seconds."
   def timeout, do: Application.get_env(:hal_c2, :login_shell_timeout, @timeout)
+
+  @doc """
+  How long boot waits for a login shell that ran out of `timeout/0` when it asks again:
+  `:login_shell_retry_timeout`, 20 seconds.
+  """
+  def retry_timeout, do: Application.get_env(:hal_c2, :login_shell_retry_timeout, @retry_timeout)
 
   @doc "The changes the login shell's `login` environment makes to `env`."
   @spec merge(env, env) :: [{String.t(), String.t()}]
@@ -108,12 +141,15 @@ defmodule HalC2.LoginShell do
     path ++ Enum.sort(filled)
   end
 
-  @doc "The folders of `first` then `rest`, each once, empty entries dropped."
+  @doc """
+  The folders of `first` then `rest`, each once, blank entries dropped. A folder is kept
+  as written: POSIX allows spaces at its ends (`/opt/tools `), so trimming one would
+  lose it.
+  """
   def merge_path(first, rest) do
     [first, rest]
     |> Enum.flat_map(&String.split(&1 || "", ":"))
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
+    |> Enum.reject(&blank?/1)
     |> Enum.uniq()
     |> Enum.join(":")
   end
@@ -124,11 +160,18 @@ defmodule HalC2.LoginShell do
   """
   @spec read(String.t(), env, timeout()) :: {:ok, env} | {:error, String.t()}
   def read(shell, env, timeout) do
+    with {:error, reason} <- read_posix(shell, env, timeout), do: {:error, describe(reason)}
+  end
+
+  defp read_posix(shell, env, timeout) do
     case System.find_executable("sh") do
       nil -> {:error, "no sh to start it with"}
       sh -> run(sh, shell, env, timeout)
     end
   end
+
+  defp describe({:no_answer, timeout}), do: "it gave no environment within #{timeout} ms"
+  defp describe(reason), do: reason
 
   # `sh` closes standard input and drops the shell's error output before it becomes the
   # shell: its pid is the session's and process group's (an Erlang port's program
@@ -143,7 +186,7 @@ defmodule HalC2.LoginShell do
         :binary,
         :exit_status,
         :stderr_to_stdout,
-        args: ["-c", script, shell | args(shell)],
+        args: ["-c", script, shell | args(shell, sh)],
         env:
           for(
             {name, value} <- Enum.to_list(env) ++ unset,
@@ -193,7 +236,7 @@ defmodule HalC2.LoginShell do
       {^port, {:exit_status, status}} ->
         {true, {:error, "it exited with status #{status} before giving its environment"}}
     after
-      left -> {false, {:error, "it gave no environment within #{timeout} ms"}}
+      left -> {false, {:error, {:no_answer, timeout}}}
     end
   end
 
@@ -386,10 +429,10 @@ defmodule HalC2.LoginShell do
         let_go(port)
         result
 
-      {false, error} ->
+      {false, {:error, reason}} ->
         with {:os_pid, pid} <- Port.info(port, :os_pid), do: stop_windows(env, pid)
         let_go(port)
-        error
+        {:error, describe(reason)}
     end
   rescue
     error -> {:error, Exception.message(error)}
@@ -407,13 +450,25 @@ defmodule HalC2.LoginShell do
     end
   end
 
-  # Nushell takes neither `-i` with `-c` nor POSIX syntax; `^env` is the program.
-  defp args(shell) do
+  # Nushell takes neither `-i` with `-c` nor POSIX syntax; `^env` is the program. Any
+  # other shell `exec`s `sh`, which prints the markers it is given, split in two by
+  # quotes so no command the shell echoes holds one whole, around its environment.
+  defp args(shell, sh) do
     if Path.basename(shell) in ["nu", "nushell"] do
       ["-l", "-c", ~s(print "#{@start}"; ^env -0; print -n "#{@end_marker}")]
     else
-      ["-ilc", ~s(printf '%s\\n' '#{@start}'; env -0; printf '%s' '#{@end_marker}')]
+      script = ~s(printf "%s\\n" "$1"; env -0; printf "%s" "$2")
+      ["-ilc", "exec #{sh_word(sh)} -c '#{script}' sh #{halves(@start)} #{halves(@end_marker)}"]
     end
+  end
+
+  # A word every POSIX shell, and fish, reads back as `text`.
+  defp sh_word(text), do: "'" <> String.replace(text, "'", ~S('\'')) <> "'"
+
+  # `marker` as two quoted halves the shell joins into one word.
+  defp halves(marker) do
+    {left, right} = String.split_at(marker, div(String.length(marker), 2))
+    "'#{left}''#{right}'"
   end
 
   defp shell(env) do

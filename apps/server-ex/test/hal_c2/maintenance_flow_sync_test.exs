@@ -890,6 +890,40 @@ defmodule HalC2.MaintenanceFlowSyncTest do
              GenServer.call(pid, :snapshot)["schedule"]
   end
 
+  # #3022: the save made while off was lost to the canvas schedule adopted before it.
+  test "pushes settings saved while it was off when it comes back on" do
+    enable_maintenance!()
+    await_flow_loaded!()
+    pid = Process.whereis(HalC2Plugins.Maintenance)
+    await_until!(fn -> if :sys.get_state(pid).flow_synced, do: true end)
+
+    edit_schedule_node!(%{"timeOfDay" => "08:15", "weekdays" => [1, 5]})
+
+    await_until!(fn ->
+      if GenServer.call(pid, :snapshot)["schedule"]["schedule"] == "custom", do: true
+    end)
+
+    settle(pid)
+    assert {:ok, _} = Plugins.handle("disable", %{"id" => "maintenance"})
+
+    assert {:ok, _} =
+             Plugins.handle("saveSettings", %{
+               "id" => "maintenance",
+               "settings" => %{"schedule" => "daily", "time" => "06:00"}
+             })
+
+    enable_maintenance!()
+
+    pid = await_until!(fn -> Process.whereis(HalC2Plugins.Maintenance) end)
+    await_schedule_node!(&(&1["config"]["timeOfDay"] == "06:00"))
+    settle(pid)
+
+    assert %{"timeOfDay" => "06:00", "weekdays" => []} = schedule_node()["config"]
+
+    assert %{"schedule" => "daily", "time" => "06:00"} =
+             GenServer.call(pid, :snapshot)["schedule"]
+  end
+
   test "does not start a repository twice concurrently while it is still pending under overlapping custom triggers" do
     enable_maintenance!()
     await_flow_loaded!()

@@ -819,9 +819,10 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`. A merged
-  # pull request stays merged, and keeps its merge time once it has one: a read that
-  # answers otherwise started before the merge, or before the host timed it.
+  # A link's host snapshot and native stack, from `HalC2.PullRequests.Sync`, and its
+  # `accessRefused` when the host refused it until its watch ended (absent clears it). A
+  # merged pull request stays merged, and keeps its merge time once it has one: a read
+  # that answers otherwise started before the merge, or before the host timed it.
   def dispatch(%{"type" => "thread.pull-request-link.sync", "threadId" => thread_id} = command) do
     quiet_update(thread_id, fn thread ->
       links = PullRequests.of(thread)
@@ -839,7 +840,10 @@ defmodule HalC2.Orchestration do
         links
         |> Enum.map(fn link ->
           if PullRequests.key(link) == key,
-            do: %{link | "snapshot" => command["snapshot"], "stack" => command["stack"]},
+            do:
+              link
+              |> Map.merge(%{"snapshot" => command["snapshot"], "stack" => command["stack"]})
+              |> with_refusal(command["accessRefused"]),
             else: link
         end)
         |> then(&pull_request_fields(thread, &1))
@@ -6699,6 +6703,10 @@ defmodule HalC2.Orchestration do
     do: {:error, "#{thread["title"]} has moved to #{moved["label"]}."}
 
   defp settled_refusal(_thread), do: nil
+
+  # A link's `accessRefused` as a `thread.pull-request-link.sync` sets it: absent clears it.
+  defp with_refusal(link, nil), do: Map.delete(link, "accessRefused")
+  defp with_refusal(link, at), do: Map.put(link, "accessRefused", at)
 
   # Host state and branch discovery are not activity: they leave `updatedAt` where it is.
   defp quiet_update(thread_id, decide) do
