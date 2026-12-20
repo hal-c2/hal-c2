@@ -646,7 +646,7 @@ Feature: Checkpoints, diffs and rewinding
 
   # Upstream #28957: a git failure such as a bad .git/config read as "not a repository", so the
   # turn's checkpoints were recorded as missing and its changed files disappeared without a word.
-  @mc @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A git failure while checkpointing is reported instead of recording the checkpoint as missing
     Given the thread's project is a git repository whose config git cannot read
     When a turn ends
