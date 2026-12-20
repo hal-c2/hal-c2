@@ -185,32 +185,48 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
     # The query holds the branch escaped: a raw "#" would cut it off.
     escaped = URI.encode(branch, &(URI.char_unreserved?(&1) or &1 in ~c"/!*'()"))
 
+    pr = %{
+      "pullRequestId" => 42,
+      "title" => "Add the tax table",
+      "sourceRefName" => "refs/heads/#{branch}",
+      "targetRefName" => "refs/heads/main",
+      "status" => "active",
+      "isDraft" => false,
+      "creationDate" => "2026-09-20T10:00:00Z",
+      "repository" => %{
+        "id" => "shop-guid",
+        "name" => "shop",
+        "webUrl" => "https://dev.azure.com/acme/acme/_git/shop",
+        "project" => %{"id" => "project-guid", "name" => "acme"}
+      }
+    }
+
     context
     |> World.fake_cli(["gh", "glab", "az", "tea"])
     |> World.cli_rules([
       %{
         "cmd" => "az",
         "args" => ["repos pr list", "--source-branch #{escaped} "],
-        "stdout" => [
-          %{
-            "pullRequestId" => 42,
-            "title" => "Add the tax table",
-            "sourceRefName" => "refs/heads/#{branch}",
-            "targetRefName" => "refs/heads/main",
-            "status" => "active",
-            "isDraft" => false,
-            "creationDate" => "2026-09-20T10:00:00Z",
-            "repository" => %{"webUrl" => "https://dev.azure.com/acme/acme/_git/shop"}
-          }
-        ]
+        "stdout" => [pr]
       }
     ])
+    |> Map.put(:az_branch_pr, pr)
   end
 
+  # The pull request the status found for the branch, in the project it was found for.
   step "reviewing it shows the whole of a changed file named {string}",
        %{args: [path]} = context do
+    {title, _} = Enum.find(context.projects, fn {_, project} -> project.root == context.cwd end)
+
     review =
-      PullRequestReviewAzure.review_file(context, path, "total\n", "total + tax\n")
+      PullRequestReviewAzure.review_file(
+        context,
+        title,
+        context.az_branch_pr,
+        path,
+        "total\n",
+        "total + tax\n"
+      )
 
     patch = review.slices |> Enum.map_join(& &1["patch"])
     assert patch =~ "diff --git a/#{path} b/#{path}"
@@ -289,17 +305,22 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
     context
     |> World.fake_cli(["az"])
     |> World.cli_rules([%{"cmd" => "az", "args" => ["repos pr show"], "stdout" => pr}])
-    |> Map.put(:az_pr, %{root: root, bare: bare, branch: "feature/azure-checkout"})
+    |> Map.put(:az_pr, %{root: root, bare: bare, branch: "feature/azure-checkout", pr: pr})
   end
 
-  # The head of the pull request, pushed straight to the remote as its author did.
+  # The head of the pull request, pushed straight to the remote as its author did; `az`
+  # then names it as the pull request's last source commit.
   defp push_branch(%{az_pr: az} = context) do
     World.git!(az.root, ~w(checkout -q -b pr-head-source))
     head = World.commit!(az.root, %{"tax.txt" => "tax\n"}, "Charge tax")
     World.git!(az.root, ["push", "-q", az.bare, "HEAD:refs/heads/#{az.branch}"])
     World.git!(az.root, ~w(checkout -q main))
     World.git!(az.root, ~w(branch -q -D pr-head-source))
-    Map.put(context, :az_head, head)
+    pr = Map.put(az.pr, "lastMergeSourceCommit", %{"commitId" => head})
+
+    context
+    |> World.cli_rules([%{"cmd" => "az", "args" => ["repos pr show"], "stdout" => pr}])
+    |> Map.put(:az_head, head)
   end
 
   step "open Azure DevOps pull request 42 comes from the branch {string} of the checkout's own repository",
@@ -335,10 +356,57 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
 
     context = Map.put(context, :reply, reply)
 
+    # As the dialog does, the thread is made once the checkout is prepared.
     case reply do
-      {:ok, prepared} -> Map.put(context, :prepared, prepared)
-      _refused -> context
+      {:ok, prepared} ->
+        context
+        |> World.create_thread("PR 42", "azure-shop", %{
+          "branch" => prepared["branch"],
+          "worktreePath" => prepared["worktreePath"]
+        })
+        |> Map.put(:prepared, prepared)
+
+      _refused ->
+        context
     end
+  end
+
+  # The thread made for the prepared pull request works on `branch` in `path`.
+  defp assert_thread(context, branch, path) do
+    row = World.await_row(World.thread_id(context, "PR 42"), & &1)
+    assert row["branch"] == branch
+    assert row["worktreePath"] == path
+  end
+
+  step "the checkout already has {string} with a commit of its own",
+       %{args: [branch]} = context do
+    root = context.az_pr.root
+    World.git!(root, ["checkout", "-q", "-b", branch, "main"])
+    mine = World.commit!(root, %{"mine.txt" => "unpushed\n"}, "Local work")
+    World.git!(root, ~w(checkout -q main))
+    Map.put(context, :az_mine, mine)
+  end
+
+  step "the checkout is on {string} with that commit", %{args: [branch]} = context do
+    root = context.az_pr.root
+    assert %{"branch" => ^branch, "worktreePath" => nil} = context.prepared
+    assert World.git!(root, ~w(branch --show-current)) == branch
+    assert World.git!(root, ~w(rev-parse HEAD)) == context.az_mine
+    assert_thread(context, branch, nil)
+    context
+  end
+
+  step "the thread starts in the project's checkout on the pull request's head", context do
+    root = context.az_pr.root
+    branch = context.az_pr.branch
+
+    assert %{"branch" => ^branch, "worktreePath" => nil, "isOnPullRequestHead" => true} =
+             context.prepared
+
+    assert World.git!(root, ~w(branch --show-current)) == branch
+    assert World.git!(root, ~w(rev-parse HEAD)) == context.az_head
+    assert_thread(context, branch, nil)
+    context
   end
 
   step "{string} is fetched from the checkout's remote", %{args: [branch]} = context do
@@ -354,11 +422,13 @@ defmodule HalC2.Steps.SourceControl.AzureListStatus do
     assert branch == context.az_pr.branch
     assert World.git!(path, ["rev-parse", "HEAD"]) == context.az_head
     assert World.git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == upstream
+    assert_thread(context, branch, path)
     context
   end
 
   step "that branch is not fetched in place of the pull request", context do
     assert {:error, _, _} = context.reply
+    refute context[:threads]["PR 42"]
     az = context.az_pr
 
     assert World.git!(az.root, ["for-each-ref", "refs/remotes/origin/feature"]) == ""

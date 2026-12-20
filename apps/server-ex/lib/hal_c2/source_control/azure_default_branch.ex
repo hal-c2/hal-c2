@@ -3,11 +3,12 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
   The default branch of an Azure DevOps repository, asked of the host (`az repos show`)
   for a checkout whose remote records none (no `refs/remotes/<remote>/HEAD`), so the
   branch is not guessed (upstream #29586). The repository is the one the remote names,
-  never the checkout's detected one, and a name `az` would read as an option or as a
-  local file (a leading `-` or `@`) is not asked about.
+  in the organization it names, never the checkout's detected one, and a name `az`
+  would read as an option or as a local file (a leading `-` or `@`) is not asked about.
 
   Believed for ten minutes per repository, a failed or unanswered ask included: status
-  reads are frequent and `az` is slow.
+  reads are frequent and `az` is slow. A caller waits on the ask only as long as it
+  says; the ask goes on past that for the next caller, one at a time per repository.
   """
 
   alias HalC2.PullRequests.Identities
@@ -17,52 +18,108 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
 
   @doc """
   The default branch of the repository `remote_url` names when that is on Azure DevOps
-  and the host says, else nil.
+  and the host says so within `wait` ms, else nil.
   """
-  def lookup(cwd, remote_url) do
-    with %{kind: "azure-devops"} = remote <- HalC2.PullRequests.parse_remote(remote_url),
-         {:ok, args} <- args(remote) do
-      {:ok, branch} =
-        Identities.believed("azure-default-branch", remote.host, remote.repository, fn ->
-          {:ok, read(cwd, args)}
+  def lookup(cwd, remote_url, wait) do
+    with %{} = repository <- repository(remote_url),
+         {:ok, args} <- args(repository) do
+      key = {repository.organization, repository.project, repository.name}
+
+      # Let go of once the wait is over: the ask outlives this caller, and its late answer
+      # is dropped (the reply's alias is gone) rather than left in the caller's mailbox.
+      task =
+        Task.async(fn ->
+          ask_once(key, fn ->
+            Identities.believed("azure-default-branch", "azure-devops", key, fn ->
+              {:ok, read(cwd, args)}
+            end)
+          end)
         end)
 
-      branch
+      case Task.yield(task, wait) do
+        {:ok, branch} ->
+          branch
+
+        _ ->
+          Task.ignore(task)
+          nil
+      end
     else
       _ -> nil
     end
   end
 
-  # `--repository=<name>` joined, so the name is the option's value whatever it starts
-  # with; a leading "@" would still be read by `az` as a file.
-  defp args(%{repository: repository}) do
-    {project, name} = repository |> String.split("/", trim: true) |> split()
+  # An ask already running for the repository is not started again: this one answers nil.
+  defp ask_once(key, ask) do
+    lock = {{__MODULE__, key}, self()}
 
-    if is_binary(name) and name != "" and not String.starts_with?(name, ["@", "-"]) do
-      project = if project, do: ["--project", project], else: []
-      {:ok, ~w(repos show --detect true) ++ ["--repository=#{name}"] ++ project}
+    if :global.set_lock(lock, [node()], 0) do
+      try do
+        {:ok, branch} = ask.()
+        branch
+      after
+        :global.del_lock(lock, [node()])
+      end
     end
   end
 
-  # The name is the last segment, spelled as the host spells it (a space as `%20`); the
-  # project is the one before `_git/`, or the one an SSH path (`v3/org/project/name`)
-  # names. A repository named without a project (`org/_git/name`) is its project's own.
-  defp split(segments) do
-    name = segments |> List.last() |> decode()
-
-    project =
-      case segments do
-        ["v3", _org, project, _name] -> project
-        [_org, project, "_git", _name] -> project
-        [project, "_git", _name] -> project
-        _ -> nil
-      end
-
-    {project && decode(project), name}
+  @doc """
+  The Azure DevOps repository `url` (a clone or web address) names, as
+  `%{organization: url, project:, name:}` with the names decoded as the host spells
+  them (`My%20Repo` is `My Repo`) and a trailing `.git` kept as part of the name
+  (upstream #36576); nil for another host or a path that names no repository.
+  """
+  def repository(url) when is_binary(url) do
+    with %{kind: "azure-devops", host: host, repository: path} <-
+           HalC2.PullRequests.parse_remote(url),
+         segments = path |> String.split("/", trim: true) |> Enum.map(&URI.decode/1),
+         {organization, project, name} <- locate(host, segments),
+         true <- name != "" and project != "" do
+      %{organization: organization, project: project, name: name}
+    else
+      _ -> nil
+    end
   end
 
-  defp decode(nil), do: nil
-  defp decode(text), do: URI.decode(text)
+  def repository(_url), do: nil
+
+  # The organization's address and the project, from where the host puts them: an SSH
+  # path (`v3/org/project/name`), after the organization on dev.azure.com, or the host
+  # itself on visualstudio.com. A repository named without a project (`org/_git/name`)
+  # is its project's own.
+  defp locate(host, ["v3", org, project, name])
+       when host in ["ssh.dev.azure.com", "vs-ssh.visualstudio.com"],
+       do: {"https://dev.azure.com/#{org}", project, name}
+
+  defp locate("dev.azure.com", [org, project, "_git", name]),
+    do: {"https://dev.azure.com/#{org}", project, name}
+
+  defp locate("dev.azure.com", [org, "_git", name]),
+    do: {"https://dev.azure.com/#{org}", name, name}
+
+  defp locate(host, segments) do
+    with [org, "visualstudio", "com"] <- String.split(host, "."),
+         [project, "_git", name] <- Enum.drop_while(segments, &(&1 =~ ~r/^defaultcollection$/i)) do
+      {"https://#{org}.visualstudio.com", project, name}
+    else
+      _ -> nil
+    end
+  end
+
+  # Each value joined to its option, so it is the value whatever it starts with; a name
+  # starting with "@" would still be read by `az` as a file.
+  defp args(%{organization: organization, project: project, name: name}) do
+    if not String.starts_with?(name, ["@", "-"]),
+      do:
+        {:ok,
+         [
+           "repos",
+           "show",
+           "--organization=#{organization}",
+           "--project=#{project}",
+           "--repository=#{name}"
+         ]}
+  end
 
   defp read(cwd, args) do
     case Cli.run("az", args ++ ~w(--only-show-errors --output json), cd: cwd, timeout: @timeout) do

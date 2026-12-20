@@ -729,10 +729,19 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     context
     |> World.fake_cli(["az"])
     |> Map.merge(%{pr_repository: @repository, pr_number: number})
-    |> Map.put(:azure, %{
+    |> Map.put(
+      :azure,
+      azure(context, number, pr_fields(number, @web, "shop", "Add the tax table"))
+    )
+    |> answer()
+  end
+
+  # What the fake host holds of pull request `number` (`pr`), with no code or threads yet.
+  defp azure(context, number, pr),
+    do: %{
       number: number,
       dir: Mc.tmp_dir(context.mc, "azure"),
-      pr: pr_fields(number, @web, "shop", "Add the tax table"),
+      pr: pr,
       policies: [],
       threads: [],
       iterations: [],
@@ -741,9 +750,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
       blob_failure: nil,
       item_failure: nil,
       pages: nil
-    })
-    |> answer()
-  end
+    }
 
   # Pull request `number` of the repository at `web`, named `name` in a project of that name.
   defp pr_fields(number, web, name, title) do
@@ -1044,11 +1051,24 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
   end
 
   @doc """
-  The code of an Azure DevOps pull request that changes the one file `path`, read as the
-  client reads it; the diff's slices are in `:slices`.
+  The code of pull request `pr` (as `az repos pr show` answers it) of the project `title`,
+  changing the one file `path`, read as the client reads it; the diff's slices are in
+  `:slices`.
   """
-  def review_file(context, path, old, new),
-    do: context |> azure_code([[changed(path, old, new)]]) |> open_code()
+  def review_file(context, title, pr, path, old, new) do
+    %{"pullRequestId" => number, "title" => pr_title, "repository" => repository} = pr
+    fields = pr_fields(number, repository["webUrl"], repository["name"], pr_title)
+    # The repository as the client names it: the project's, read from its remote.
+    root = World.project(context, title).root
+    remote = World.git!(root, ~w(remote get-url origin))
+    %{repository: repository_path} = HalC2.PullRequests.parse_remote(remote)
+
+    context
+    |> Map.merge(%{pr_project: title, pr_repository: repository_path, pr_number: number})
+    |> Map.put(:azure, azure(context, number, Map.merge(fields, pr)))
+    |> azure_code([[changed(path, old, new)]])
+    |> open_code()
+  end
 
   defp open_code(context) do
     case post_diff(context, nil) do

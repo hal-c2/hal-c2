@@ -2607,7 +2607,7 @@ Feature: Browsing pull requests
       | labels=4089 |
 
   # Upstream #36576: preserve .git in Azure DevOps repository names.
-  @mc @shared @backlog-desktop @backlog-mobile
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Azure DevOps keeps a literal .git in a repository name
     Given an Azure DevOps project contains both "Tool.git" and "Tool"
     When the user lists pull requests for "Tool.git"
