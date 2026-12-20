@@ -411,7 +411,9 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
     context = start(context)
     send(HalC2.ScheduledTasks, :tick)
     settle()
-    assert %{"runCount" => 0, "lastRunStatus" => "never"} = task(context)
+    # The skipped slot is recorded as a failure (see the missed-slot outline in
+    # mc/orchestration/scheduled-tasks.feature); nothing runs.
+    assert %{"runCount" => 0, "lastRunAt" => nil} = task(context)
     context
   end
 

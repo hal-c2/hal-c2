@@ -734,7 +734,8 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   step "task {string} does not run and is next due at its following slot",
        %{args: [name]} = context do
     task = current(context, name)
-    assert %{"lastRunStatus" => "never", "runCount" => 0} = task
+    # Not run; the skipped slot shows as its last run (upstream #34815).
+    assert %{"lastRunAt" => nil, "runCount" => 0} = task
 
     assert local(task["nextRunAt"]) ==
              NaiveDateTime.add(local_at(context, task["schedule"]["timeOfDay"]), 1, :day)
@@ -961,6 +962,281 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
     assert {:ok, %{"task" => task}} = reply
     context |> Map.put(:reply, reply) |> put_in([:tasks, title], task["id"])
+  end
+
+  step "a scheduled task exists with freshSession turned off", context do
+    context = caller(context, "caller", "demo")
+
+    reply =
+      tool(context, "caller", "schedule_task", %{
+        "title" => "fresh",
+        "prompt" => "Check CI in a new conversation.",
+        "schedule" => every(1),
+        "freshSession" => false
+      })
+
+    assert {:ok, %{"task" => task}} = reply
+    assert task["threadMode"] != "fresh_session"
+    put_in(context, [:tasks, "fresh"], task["id"])
+  end
+
+  step "the scheduled task is updated with freshSession turned on", context do
+    args = %{"scheduledTaskId" => context.tasks["fresh"], "freshSession" => true}
+
+    assert {:ok, %{"freshSession" => true}} =
+             tool(context, "caller", "update_scheduled_task", args)
+
+    context
+  end
+
+  step "the stored task has freshSession turned on and its next run starts a fresh session",
+       context do
+    assert %{"threadMode" => "fresh_session", "threadId" => thread} = current(context, "fresh")
+    assert thread == World.thread_id(context, "caller")
+    context = run_due(context, "fresh")
+
+    assert [%{"freshSession" => true}] =
+             context
+             |> World.entities("caller", "message")
+             |> Enum.filter(&(&1["text"] == "Check CI in a new conversation."))
+
+    context
+  end
+
+  step "an agent's unbound scheduled task exists with freshSession turned off", context do
+    context = caller(context, "caller", "demo")
+
+    reply =
+      tool(context, "caller", "schedule_task", %{
+        "title" => "loose",
+        "prompt" => "Check CI in a new conversation.",
+        "schedule" => every(1),
+        "bindToCurrentThread" => false
+      })
+
+    assert {:ok, %{"task" => task}} = reply
+    assert task["threadId"] == nil
+    put_in(context, [:tasks, "loose"], task["id"])
+  end
+
+  step "an agent asks for freshSession on a new unbound task and on that unbound task", context do
+    created =
+      tool(context, "caller", "schedule_task", %{
+        "title" => "never",
+        "prompt" => "Never stored.",
+        "schedule" => every(1),
+        "bindToCurrentThread" => false,
+        "freshSession" => true
+      })
+
+    updated =
+      tool(context, "caller", "update_scheduled_task", %{
+        "scheduledTaskId" => context.tasks["loose"],
+        "freshSession" => true
+      })
+
+    Map.put(context, :refusals, {created, updated})
+  end
+
+  step "both calls are refused as invalid requests and the stored tasks are unchanged", context do
+    {created, updated} = context.refusals
+
+    for reply <- [created, updated] do
+      assert {:error, text} = reply
+      assert text =~ "freshSession needs a task bound to this thread"
+    end
+
+    loose = current(context, "loose")
+    assert loose["threadId"] == nil
+    refute loose["threadMode"] == "fresh_session"
+    assert Enum.map(tasks(), & &1["title"]) == ["loose"]
+    context
+  end
+
+  # --- runs that do not complete (upstream #34815) ------------------------------------------------
+
+  step "a project folder is outside any Git repository", context do
+    root = Mc.tmp_dir(context.mc, "plain")
+    refute HalC2.Checkpoint.repo?(root)
+    context |> World.providers() |> World.create_project("plain", %{"workspaceRoot" => root})
+  end
+
+  step "the user saves a scheduled task requesting a new worktree", context do
+    worktree = %{"type" => "worktree", "baseRef" => "main", "branch" => "hal-c2/plain"}
+
+    task(context, "plain", %{"projectId" => id(context, "plain"), "workspaceStrategy" => worktree})
+  end
+
+  step "the task is saved to run in the project folder", context do
+    assert current(context, "plain")["workspaceStrategy"] == %{"type" => "root"}
+    context
+  end
+
+  step "its runs start there", context do
+    context = run_due(context, "plain")
+    {context, thread} = launched(context, current(context, "plain"))
+    assert thread["worktreePath"] == nil
+    state = World.await_state(context, thread["id"], &ran?/1)
+    assert [%{"status" => "completed"}] = HalC2.StreamState.list(state, "run")
+    context
+  end
+
+  step "a scheduled task is due to run", context do
+    context |> World.providers() |> World.named_thread("scheduled")
+  end
+
+  step "a fixed-time slot is missed while the MC is stopped", context do
+    context = pin(context, at(context, "08:00"))
+    schedule = %{"type" => "fixed_time", "timeOfDay" => "09:00"}
+    context = context |> due(schedule: schedule) |> pin(at(context, "09:30"))
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    tick()
+    :sys.get_state(ScheduledTasks)
+    Map.put(context, :ended, nil)
+  end
+
+  step "the scheduled run fails without a provider message", context do
+    context
+    |> due(prompt: "refuse to start without a reason")
+    |> run_due("due")
+    |> ended("failed")
+  end
+
+  step "the user stops the scheduled run", context do
+    context = context |> due(prompt: "wait for it") |> run_due("due") |> ended("running")
+
+    context =
+      World.command(context, %{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "scheduled"),
+        "runId" => context.ended
+      })
+
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the queued scheduled run is cancelled before starting", context do
+    context = context |> World.running_turn("scheduled") |> due() |> run_due("due")
+    [queued] = queued_copies(context, "scheduled", "due")
+
+    context =
+      World.command(context, %{
+        "type" => "queued-run.cancel",
+        "threadId" => World.thread_id(context, "scheduled"),
+        "runId" => queued["id"]
+      })
+
+    assert {:ok, _} = context.reply
+    Map.put(context, :ended, queued["id"])
+  end
+
+  step "the scheduled run is rolled back", context do
+    World.finish_turn(context, "scheduled", "Hello.")
+    context = context |> due() |> run_due("due") |> ended("completed")
+    context = World.rollback(context, "scheduled", 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  step "the scheduled task records its last run status as failed with {string}",
+       %{args: [reason]} = context do
+    task = await_task(context, "due", &(&1["lastRunStatus"] == "failed"))
+    assert task["lastRunError"] =~ reason
+    # A skipped slot is no run.
+    if context.ended == nil, do: assert(%{"runCount" => 0, "lastRunAt" => nil} = task)
+    context
+  end
+
+  # The task runs again and completes; the outcome of the run before, told again
+  # late, leaves the newer run as it is.
+  step "a newer run's status is never overwritten by a stale outcome", context do
+    context = edit(context, "due", %{"prompt" => "All done."})
+    assert {:ok, _} = context.reply
+    context = run_due(context, "due")
+    assert %{"lastRunStatus" => "succeeded"} = current(context, "due")
+
+    if run = context.ended,
+      do: :ok = ScheduledTasks.run_ended(World.thread_id(context, "scheduled"), run)
+
+    :sys.get_state(ScheduledTasks)
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil} = current(context, "due")
+    context
+  end
+
+  step "a scheduled task queued a message on a busy thread", context do
+    context = World.running_turn(context, "scheduled")
+    context = context |> due() |> run_due("due")
+    [queued] = queued_copies(context, "scheduled", "due")
+    assert %{"lastRunStatus" => "succeeded"} = current(context, "due")
+    Map.put(context, :queued_run, queued["id"])
+  end
+
+  step "the queued message is promoted to steer the active run", context do
+    context =
+      World.command(context, %{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => World.thread_id(context, "scheduled"),
+        "queuedRunId" => context.queued_run,
+        "targetRunId" => context.running
+      })
+
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # Its queue entry ends cancelled, and even told of, it fails nothing: the message
+  # went on in the run it steered.
+  step "the cancelled queue wrapper does not mark the scheduled task as failed", context do
+    thread = World.thread_id(context, "scheduled")
+    id = context.queued_run
+
+    World.await_state(context, "scheduled", fn state ->
+      HalC2.StreamState.get(state, "run")[id]["status"] == "cancelled"
+    end)
+
+    :ok = ScheduledTasks.run_ended(thread, id)
+    :sys.get_state(ScheduledTasks)
+    assert %{"lastRunStatus" => "succeeded"} = current(context, "due")
+    context
+  end
+
+  # Upstream #32115. The model's window is 1,000 tokens, and the prompt alone overflows it
+  # even in a new conversation: the MC refuses the run as it starts.
+  step "a scheduled task requests a fresh session in its bound thread", context do
+    context = context |> World.providers() |> World.named_thread("scheduled")
+    World.finish_turn(context, "scheduled", "Hello.")
+
+    turn =
+      context
+      |> World.entities("scheduled", "provider-turn")
+      |> Enum.max_by(& &1["ordinal"])
+
+    World.put_entity(context, "scheduled", "provider-turn", turn["id"], %{
+      "s" => %{"tokenUsage" => %{"usedTokens" => 100, "maxTokens" => 1_000}}
+    })
+
+    due(context,
+      prompt: String.duplicate("word ", 1_000),
+      fields: %{"threadMode" => "fresh_session"}
+    )
+  end
+
+  step "the MC refuses the send", context do
+    context |> run_due("due") |> ended("failed")
+  end
+
+  step "the task's last error still gives the specific reason when reopened", context do
+    reason = "does not fit in the model's context window"
+    task = await_task(context, "due", &(&1["lastRunStatus"] == "failed"))
+    assert task["lastRunError"] =~ reason
+
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.Flows.Supervisor)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.ScheduledTasks)
+    context = restarted_scheduler(context)
+    assert %{"lastRunStatus" => "failed", "lastRunError" => error} = current(context, "due")
+    assert error =~ reason
+    context
   end
 
   step "the task's next run is tomorrow at {word}", %{args: [time]} = context do
@@ -1502,6 +1778,36 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
         messages[run["userMessageId"]]["scheduledTaskId"] == id,
         do: run
   end
+
+  # Task "due", posting `prompt` into the thread "scheduled".
+  defp due(context, opts \\ []) do
+    fields = %{
+      "prompt" => opts[:prompt] || "Prompt of due",
+      "threadId" => World.thread_id(context, "scheduled")
+    }
+
+    fields = if opts[:schedule], do: Map.put(fields, "schedule", opts[:schedule]), else: fields
+    task(context, "due", Map.merge(fields, opts[:fields] || %{}))
+  end
+
+  # Waits for task "due"'s prompt's run in "scheduled" to be `status`; keeps its id.
+  defp ended(context, status) do
+    id = task_id(context, "due")
+    state = World.await_state(context, "scheduled", &(scheduled_run(&1, id, status) != nil))
+    Map.put(context, :ended, scheduled_run(state, id, status)["id"])
+  end
+
+  defp scheduled_run(state, task_id, status) do
+    messages = HalC2.StreamState.get(state, "message")
+
+    Enum.find(
+      HalC2.StreamState.list(state, "run"),
+      &(&1["status"] == status and messages[&1["userMessageId"]]["scheduledTaskId"] == task_id)
+    )
+  end
+
+  defp ran?(state),
+    do: Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "completed"))
 
   defp at!(iso) do
     {:ok, at, _} = DateTime.from_iso8601(iso)

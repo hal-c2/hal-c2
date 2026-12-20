@@ -757,6 +757,7 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "queued-run.cancel", "threadId" => thread_id, "runId" => run_id}) do
     with {:ok, _} = reply <- cancel_queued(thread_id, run_id) do
       queued_run_cancelled(thread_id, run_id)
+      HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
       reply
     end
   end
@@ -3795,6 +3796,7 @@ defmodule HalC2.Orchestration do
           HalC2.Orchestration.Delegation.report(thread_id, run_id, status)
         end)
 
+        HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
         :ok
 
@@ -3954,6 +3956,7 @@ defmodule HalC2.Orchestration do
       HalC2.Orchestration.Delegation.report(thread_id, run_id, "interrupted")
     end)
 
+    HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
     :ok
   end
@@ -5984,8 +5987,9 @@ defmodule HalC2.Orchestration do
   end
 
   # A thread settles once its work is done: nothing running or queued, and nothing
-  # waiting on the user. A queued delegated-task result only wakes the agent, so it does
-  # not count; settling cancels it (`archived_queue/3`).
+  # waiting on the user. A queued message no person typed (a delegated-task result,
+  # another agent's message, a scheduled task's prompt) does not count; settling
+  # cancels it (`archived_queue/3`).
   defp refusal("thread.settle", command, _thread, state) do
     if blocker = settle_blocker(state, Entities.now(), :manual),
       do: {:error, unsettleable(command["threadId"], blocker)}
@@ -6257,7 +6261,7 @@ defmodule HalC2.Orchestration do
       Enum.any?(runs, &(&1["status"] in @active_statuses)) or queued_turn_start?(state, runs, at) ->
         :running
 
-      Enum.any?(runs, &(&1["status"] == "queued" and not automatic?(state, &1))) ->
+      Enum.any?(runs, &(&1["status"] == "queued" and not unattended_run?(state, &1))) ->
         :queued
 
       true ->
@@ -6469,7 +6473,7 @@ defmodule HalC2.Orchestration do
   # (`thread.user-input.dismiss`): nobody is going to answer them on a settled thread.
   defp archived_queue("thread.settle", state, at) do
     runs =
-      for run <- queued_runs(state), automatic?(state, run) do
+      for run <- queued_runs(state), unattended_run?(state, run) do
         upsert(
           state,
           "run",
@@ -6489,6 +6493,12 @@ defmodule HalC2.Orchestration do
   end
 
   defp archived_queue(_type, _state, _at), do: []
+
+  # A queued run of a message nobody typed here (`unattended?/1`): another agent's, a
+  # scheduled task's or the MC's. Settling does not wait on it, and cancels it
+  # (upstream #24891); what the user typed still blocks the settle.
+  defp unattended_run?(state, run),
+    do: unattended?(StreamState.get(state, "message")[run["userMessageId"]])
 
   defp automatic?(state, run),
     do: StreamState.get(state, "message")[run["userMessageId"]]["delegatedCompletion"] != nil
