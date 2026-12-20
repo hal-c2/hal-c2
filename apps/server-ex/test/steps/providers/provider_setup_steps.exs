@@ -1783,6 +1783,45 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- Volta on Windows ------------------------------------------------------------------
+
+  # Volta writes a `.cmd` for cmd.exe and a Bash script for Git Bash beside it. The
+  # MC here runs the Bash one, through a `volta` on the PATH that answers for Codex.
+  step "Volta installed a provider on Windows with a generated command script and matching package",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context = HalC2.Steps.Settings.Updates.install(context, "Codex", "a global npm install")
+    volta = Path.join(context.mc.home, "Volta")
+    File.mkdir_p!(Path.join(volta, "tools/image/packages/@openai/codex"))
+    File.mkdir_p!(Path.join(volta, "bin"))
+    File.write!(Path.join(volta, "bin/codex.cmd"), "@echo off\r\nvolta run %~n0 %*\r\n")
+    codex = Path.join(volta, "bin/codex")
+    File.write!(codex, ~s|#!/bin/bash\nvolta run "$(basename $0)" "$@"\n|)
+    File.chmod!(codex, 0o755)
+
+    cli = Path.join(context.mc.home, "Program Files/Volta")
+    File.mkdir_p!(cli)
+    File.write!(Path.join(cli, "volta"), "#!/bin/sh\necho 'codex-cli 0.1.0'\n")
+    File.chmod!(Path.join(cli, "volta"), 0o755)
+    World.put_env("PATH", cli <> ":" <> System.get_env("PATH", ""))
+    World.put_app_env(:codex_command, [codex])
+    context
+  end
+
+  step "a new version is available", context do
+    {providers, ctx} = opened_providers(context)
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    assert codex["versionAdvisory"]["latestVersion"] == "9.9.9"
+    Map.put(ctx, :codex, codex)
+  end
+
+  step "the user can update the provider in the app", context do
+    assert %{"canUpdate" => true, "updateCommand" => "volta install @openai/codex@latest"} =
+             context.codex["versionAdvisory"]
+
+    context
+  end
+
   # --- an update runs with the provider's own PATH ---------------------------------------
 
   step "Codex was installed with npm into a Node that only Codex's environment puts on the PATH",

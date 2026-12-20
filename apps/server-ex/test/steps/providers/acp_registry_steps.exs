@@ -2313,6 +2313,72 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # --- Command Code and HAL-C2's tools on Windows ---------------------------------
+
+  # Command Code runs a stdio MCP command through cmd.exe, which splits an unquoted
+  # path at its first space; the release here lives under such a path.
+  step "HAL-C2 is installed under {string} on Windows", %{args: [folder]} = context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    root = Path.join([context.mc.home, folder, "HAL-C2"])
+    File.mkdir_p!(Path.join(root, "bin"))
+    World.put_env("RELEASE_ROOT", root)
+    Map.put(context, :release_root, root)
+  end
+
+  # Command Code, as the registry runs it, advertises MCP over HTTP.
+  step "a Command Code session starts", context do
+    Mc.ensure(HalC2.Mcp)
+
+    config = %{
+      "turns" => FakeAcp.turns(),
+      "capabilities" => %{"mcpCapabilities" => %{"http" => true}}
+    }
+
+    context = FakeAcp.install(context, "command-code", config)
+    World.put_app_env(:acp_commands, %{"command-code" => [context.fakes["command-code"].bin]})
+
+    FakeAcp.settings(fn settings ->
+      put_in(settings, [Access.key("providerInstances", %{}), "command-code"], %{
+        "driver" => "acpRegistry",
+        "enabled" => true,
+        "config" => %{"agentId" => "command-code"}
+      })
+    end)
+
+    context = context |> FakeAcp.thread("Command Code work") |> FakeAcp.send_message("hello")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "the agent can use HAL-C2 tools over HTTP", context do
+    assert [%{"params" => %{"mcpServers" => servers}}] =
+             FakeAcp.received(context, "session/new", "command-code")
+
+    # No server is a command for cmd.exe to split at the install's space.
+    refute Enum.any?(servers, &Map.has_key?(&1, "command"))
+
+    assert [%{"url" => url, "headers" => [%{"name" => "Authorization", "value" => auth}]}] =
+             Enum.filter(servers, &(&1["type"] == "http" and &1["name"] == "hal-c2"))
+
+    assert url =~ ~r{^http://127\.0\.0\.1:\d+/mcp$}
+
+    body =
+      JSON.encode!(%{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => "hal_c2_thread_list", "arguments" => %{}}
+      })
+
+    # The tools find the calling thread through its sidebar row.
+    thread_id = World.thread_id(context, "Command Code work")
+    :ok = HalC2.Shell.subscribe(self())
+    World.await_row(thread_id, & &1)
+    assert {200, %{"result" => %{"structuredContent" => listed}}} = HalC2.Mcp.handle(auth, body)
+    assert listed["currentThreadId"] == thread_id
+    context
+  end
+
   # --- the registry, fetched and read -------------------------------------------
 
   defp fetches(ctx), do: Enum.count(Acp.registry_requests(ctx), &(&1 == "registry.json"))
@@ -3013,6 +3079,54 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the registry publishes {string} as a download ending in {string}",
        %{args: [id, ending]} = context do
+    publish_download(context, id, ending)
+  end
+
+  # A `tar` on the PATH that reads zip archives as Windows' bsdtar does, and logs each
+  # call. The real tar takes anything else.
+  step "the MC runs on Windows and the registry publishes {string} as a zip download",
+       %{args: [id]} = context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    bin = Path.join(context.mc.home, "windows-bin")
+    log = Path.join(context.mc.home, "tar.log")
+    File.mkdir_p!(bin)
+
+    File.write!(Path.join(bin, "tar"), """
+    #!/usr/bin/env python3
+    import json, os, sys, zipfile
+    args = sys.argv[1:]
+    with open(#{inspect(log)}, "a") as f:
+        f.write(json.dumps(args) + "\\n")
+    if args[:1] == ["-tf"] and zipfile.is_zipfile(args[1]):
+        for name in zipfile.ZipFile(args[1]).namelist():
+            print(name)
+    elif args[:1] == ["-xf"] and args[2:3] == ["-C"] and zipfile.is_zipfile(args[1]):
+        zipfile.ZipFile(args[1]).extractall(args[3])
+    else:
+        os.execv(#{inspect(System.find_executable("tar"))}, ["tar"] + args)
+    """)
+
+    File.chmod!(Path.join(bin, "tar"), 0o755)
+    World.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+    context |> publish_download(id, ".zip") |> Map.put(:tar_log, log)
+  end
+
+  step "the archive is listed and unpacked with the system's tar", context do
+    assert {:ok, %{"prepared" => true}} = context.reply
+    assert Path.wildcard(Path.join([tools(context), "**", "bin", "acme"])) != []
+
+    calls =
+      context.tar_log
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    assert [["-tf", listed], ["-xf", unpacked, "-C", _dir]] = calls
+    assert Path.basename(listed) == "agent.zip" and unpacked == listed
+    context
+  end
+
+  defp publish_download(context, id, ending) do
     ctx = Acp.serve_registry(context)
     script = Acp.wrapper(ctx, Path.join([ctx.mc.home, "kind-src", id]), id)
     served = Path.join(ctx.acp.served, "#{id}#{ending}")
