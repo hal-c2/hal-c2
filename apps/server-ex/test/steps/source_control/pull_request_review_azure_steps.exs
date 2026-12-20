@@ -52,12 +52,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
   step "an Azure DevOps pull request with one thread on {string} and one thread on no file",
        %{args: [path]} = context do
     # Each thread's replies come newest first, as Azure need not order them, and the
-    # host's own notes of what happened are among them.
+    # host's own notes of what happened are among them. A reply half a second on is
+    # written with a fraction, which sorts before the whole second as text.
     context
     |> azure_pull_request(42)
     |> put_in([:azure, :threads], [
       thread(11, "/" <> path, [
-        {2, "Done, it is.", "2026-07-05T10:20:00Z"},
+        {2, "Done, it is.", "2026-07-05T10:00:00.5Z"},
         {3, "Policy evaluation", "2026-07-05T10:21:00Z", "system"},
         {1, "This should round down.", "2026-07-05T10:00:00Z"}
       ]),
@@ -94,8 +95,12 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     assert Enum.map(thread["comments"], & &1["body"]) ==
              ["This should round down.", "Done, it is."]
 
-    times = Enum.map(context.activity["comments"], & &1["createdAt"])
-    assert times == Enum.sort(times)
+    times =
+      for c <- context.activity["comments"],
+          {:ok, at, _} = DateTime.from_iso8601(c["createdAt"]),
+          do: at
+
+    assert times == Enum.sort(times, DateTime)
     assert length(times) == 4
     context
   end
@@ -171,6 +176,221 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     context
   end
 
+  step "an Azure DevOps pull request has more passing build evaluations than the MC reads",
+       context do
+    context = azure_pull_request(context, 42)
+
+    # Every page of a hundred is full, up to the thousand the MC reads.
+    pages =
+      for skip <- 0..900//100 do
+        %{
+          "cmd" => "az",
+          "args" => ["repos pr policy list", "--id 42", "--skip #{skip} "],
+          "stdout" =>
+            for(
+              n <- 1..100,
+              do:
+                policy(@build, "Build", %{"displayName" => "CI #{skip + n}"}, "approved", %{
+                  "buildId" => skip + n
+                })
+            )
+        }
+      end
+
+    World.cli_rules(context, pages)
+  end
+
+  step "the checks read are listed but the watch's summary does not call them passing",
+       context do
+    %{detail: detail, checks: checks, summary: summary} = context.azure_reads
+    assert {:ok, %{"checks" => from_checks}} = checks
+    assert length(from_checks) == 1000
+    assert length(detail["checks"]) == 1000
+    assert Enum.all?(from_checks, &(&1["status"] == "success"))
+    assert summary["checksState"] == nil
+    assert summary["failedChecks"] in [nil, []]
+    context
+  end
+
+  step "an Azure DevOps pull request whose build passed on an earlier push", context do
+    context
+    |> azure_pull_request(42)
+    |> put_in([:azure, :policies], [
+      policy(@build, "Build", %{"displayName" => "CI"}, "approved", %{
+        "buildId" => 99,
+        "lastMergeSourceCommitId" => "head-0"
+      })
+    ])
+    |> answer()
+  end
+
+  step "the build is pending, saying it ran on an earlier push", context do
+    %{detail: detail, checks: checks, summary: summary} = context.azure_reads
+
+    expected = [
+      %{
+        "name" => "CI",
+        "status" => "pending",
+        "description" => "Ran on an earlier push of this pull request.",
+        "url" => "https://dev.azure.com/acme/shop/_build/results?buildId=99"
+      }
+    ]
+
+    assert {:ok, %{"checks" => ^expected}} = checks
+    assert detail["checks"] == expected
+    assert summary["checksState"] == "pending"
+    context
+  end
+
+  # --- which pull request -----------------------------------------------------------------
+
+  step "checkouts of two other Azure DevOps organizations, each with a pull request 42",
+       context do
+    context =
+      for repository <- ["globex/tools/_git/tools", "initech/web/_git/web"], reduce: context do
+        context ->
+          context = World.create_project(context, repository)
+          root = World.project(context, repository).root
+          World.git!(root, ["remote", "add", "origin", "https://dev.azure.com/" <> repository])
+          context
+      end
+
+    acme = ["--org https://dev.azure.com/acme "]
+    globex = "https://dev.azure.com/globex/tools/_git/tools"
+    threads = ["--resource pullRequestThreads", "pullRequestId=42"]
+
+    context
+    |> World.fake_cli(["az"])
+    |> Map.put(:azure_via, World.project(context, "globex/tools/_git/tools").id)
+    # Asked without the organization, `az` answers for the checkout it runs in.
+    |> World.cli_rules([
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr show", "--id 42"] ++ acme,
+        "stdout" => pr_fields(42, @web, "shop", "Add the tax table")
+      },
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr policy list", "--id 42"] ++ acme,
+        "stdout" => [policy(@build, "Build", %{"displayName" => "CI"}, "approved", %{})]
+      },
+      %{
+        "cmd" => "az",
+        "args" => threads ++ acme,
+        "stdout" => %{
+          "value" => [thread(11, nil, [{1, "Round it down.", "2026-07-05T10:00:00Z"}])]
+        }
+      },
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr show", "--id 42"],
+        "stdout" => pr_fields(42, globex, "tools", "Retire the old tools")
+      },
+      %{
+        "cmd" => "az",
+        "args" => ["repos pr policy list", "--id 42"],
+        "stdout" => [policy(@status, "Status", %{"statusName" => "lint"}, "rejected", %{})]
+      },
+      %{
+        "cmd" => "az",
+        "args" => threads,
+        "stdout" => %{"value" => [thread(11, nil, [{1, "Retire it.", "2026-07-05T10:00:00Z"}])]}
+      }
+    ])
+  end
+
+  step "Azure DevOps pull request {int} of the organization is in another of its repositories",
+       %{args: [number]} = context do
+    context
+    |> azure_pull_request(number)
+    |> update_in([:azure, :pr, "repository"], fn repository ->
+      %{
+        repository
+        | "name" => "storefront",
+          "webUrl" => "https://dev.azure.com/acme/shop/_git/storefront"
+      }
+    end)
+    |> answer()
+  end
+
+  step "an Azure DevOps pull request is open and az is not installed", context do
+    context |> azure_pull_request(42) |> World.remove_cli("az")
+  end
+
+  step "an Azure DevOps pull request is open and az is signed out of Azure", context do
+    context
+    |> azure_pull_request(42)
+    |> World.cli_rules(%{
+      "cmd" => "az",
+      "args" => [],
+      "exit" => 1,
+      "stderr" =>
+        "ERROR: Before you can run Azure DevOps commands, you need to run the login command (az login if using AAD/MSA identity else az devops login if using PAT token) to setup credentials.\n"
+    })
+  end
+
+  step "the user opens pull request {int} of {string} on Azure DevOps",
+       %{args: [number, repository]} = context do
+    ref = %{
+      "projectId" => context[:azure_via] || World.project(context, repository).id,
+      "host" => "dev.azure.com",
+      "repository" => repository,
+      "number" => number
+    }
+
+    {detail, context} = World.call(context, "pullRequests.detail", ref)
+    {checks, context} = World.call(context, "pullRequests.checks", ref)
+    {activity, context} = World.call(context, "pullRequests.activity", ref)
+    diff = World.http_post(context, "/api/pull-requests/diff", ref)
+    Map.put(context, :opened, %{detail: detail, checks: checks, activity: activity, diff: diff})
+  end
+
+  step "its detail, checks and conversation are those of {string}",
+       %{args: [repository]} = context do
+    %{detail: detail, checks: checks, activity: activity} = context.opened
+    assert {:ok, %{"title" => "Add the tax table", "url" => url}} = detail
+    assert url =~ repository
+    assert {:ok, %{"checks" => [%{"name" => "CI", "status" => "success"}]}} = checks
+    assert {:ok, %{"comments" => [%{"body" => "Round it down."}]}} = activity
+
+    for call <- World.cli_calls(context, "repos pr show") do
+      assert Enum.join(call["args"], " ") =~ "--org https://dev.azure.com/acme"
+    end
+
+    context
+  end
+
+  step "each read is told the pull request is not in that repository", context do
+    %{diff: diff} = reads = context.opened
+    said = "Pull request 42 of acme is in shop/storefront, not shop/shop."
+
+    for read <- [:detail, :checks, :activity] do
+      assert {:error, _, %{"detail" => ^said}} = reads[read], "#{read}"
+    end
+
+    assert {502, %{"detail" => ^said}} = diff
+    context
+  end
+
+  step "each read tells the user to install az with its azure-devops extension", context do
+    for message <- az_trouble(context, "cli-missing") do
+      assert message =~ "az extension add --name azure-devops"
+      refute message =~ "gh "
+    end
+
+    context
+  end
+
+  step "each read tells the user to sign in to az, with what Azure said", context do
+    for message <- az_trouble(context, "cli-unauthenticated") do
+      assert message =~ "az login"
+      assert message =~ "Azure said: ERROR: Before you can run Azure DevOps commands"
+      refute message =~ "gh "
+    end
+
+    context
+  end
+
   # --- the code -------------------------------------------------------------------------
 
   step "an Azure DevOps pull request whose change is larger than one slice may carry", context do
@@ -230,6 +450,50 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
       assert section =~ ~r/^@@ /m, path
     end
 
+    context
+  end
+
+  step "an Azure DevOps pull request changes a binary file", context do
+    azure_code(context, [
+      [
+        changed("src/cart.ts", "total\n", "total + tax\n"),
+        changed("assets/logo.png", <<137, 80, 78, 71, 0, 1>>, <<137, 80, 78, 71, 0, 2>>),
+        changed("src/tax.ts", "rate\n", "rate * 2\n")
+      ]
+    ])
+    |> Map.put(:azure_file, "assets/logo.png")
+  end
+
+  step "an Azure DevOps pull request changes UTF-16 text files", context do
+    azure_code(context, [
+      [
+        changed("src/cart.ts", "total\n", "total + tax\n"),
+        changed("docs/le.txt", utf16("total\n", :little), utf16("total + tax\n", :little)),
+        changed("docs/be.txt", utf16("rate\n", :big), utf16("rate * 2\n", :big))
+      ]
+    ])
+    |> Map.put(:azure_file, nil)
+  end
+
+  step "the UTF-16 files are shown with their changes", context do
+    listed = by_path(context.slices)
+    assert Enum.map(listed, &elem(&1, 0)) == paths(context, 1)
+
+    for {path, added} <- [{"docs/le.txt", "+total + tax"}, {"docs/be.txt", "+rate * 2"}] do
+      {_, section} = List.keyfind(listed, path, 0)
+      refute section =~ "Binary files", path
+      assert section =~ ~r/^@@ /m, path
+      assert section =~ added, path
+    end
+
+    context
+  end
+
+  step "the file is listed in its place as a binary file that differs", context do
+    context = assert_withheld_in_place(context)
+    {_, section} = List.keyfind(by_path(context.slices), "assets/logo.png", 0)
+    assert section =~ "Binary files a/assets/logo.png and b/assets/logo.png differ\n"
+    refute section =~ ~r/^---/m
     context
   end
 
@@ -331,8 +595,36 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
   end
 
   step "the diff starts again from its first file", context do
-    assert slice_paths(context.slices) == paths(context, 1)
+    read = slice_paths(context.slices)
+    assert read != []
+    assert read == Enum.take(paths(context, 1), length(read))
     context
+  end
+
+  step "the client is told to drop what it gathered", context do
+    assert [%{"restarted" => true}] = context.slices
+    context
+  end
+
+  step "a client holds a diff position of another Azure DevOps pull request", context do
+    context = eight_long_files(context)
+    {200, first} = post_diff(context, nil)
+    assert is_binary(first["nextCursor"])
+
+    context
+    |> Map.put(:pr_number, 43)
+    |> update_in([:azure], &%{&1 | number: 43, pr: Map.put(&1.pr, "pullRequestId", 43)})
+    |> answer()
+    |> Map.put(:cursor, first["nextCursor"])
+  end
+
+  step "a client holds a diff position of an Azure DevOps push that is gone", context do
+    context |> eight_long_files() |> Map.put(:cursor, "9:2:#{cursor_tag(42)}")
+  end
+
+  step "a client holds a diff position of the file past an Azure DevOps change's last",
+       context do
+    context |> eight_long_files() |> Map.put(:cursor, "1:8:#{cursor_tag(42)}")
   end
 
   step "an Azure DevOps pull request whose list of changed files runs past the longest list the MC follows",
@@ -430,26 +722,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     |> Map.put(:azure, %{
       number: number,
       dir: Mc.tmp_dir(context.mc, "azure"),
-      pr: %{
-        "pullRequestId" => number,
-        "title" => "Add the tax table",
-        "description" => "Adds the tax table.",
-        "status" => "active",
-        "isDraft" => false,
-        "sourceRefName" => "refs/heads/feature/tax",
-        "targetRefName" => "refs/heads/main",
-        "creationDate" => "2026-07-01T09:00:00Z",
-        "createdBy" => %{"uniqueName" => "ada@example.com", "displayName" => "Ada"},
-        "reviewers" => [%{"uniqueName" => "grace@example.com", "displayName" => "Grace"}],
-        "lastMergeSourceCommit" => %{"commitId" => "head-1"},
-        "repository" => %{
-          "id" => "repo-guid",
-          "name" => "shop",
-          "webUrl" => @web,
-          "project" => %{"id" => "project-guid", "name" => "shop"}
-        },
-        "_links" => %{"web" => %{"href" => "#{@web}/pullrequest/#{number}"}}
-      },
+      pr: pr_fields(number, @web, "shop", "Add the tax table"),
       policies: [],
       threads: [],
       iterations: [],
@@ -460,6 +733,64 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
       pages: nil
     })
     |> answer()
+  end
+
+  # Pull request `number` of the repository at `web`, named `name` in a project of that name.
+  defp pr_fields(number, web, name, title) do
+    %{
+      "pullRequestId" => number,
+      "title" => title,
+      "description" => "Adds the tax table.",
+      "status" => "active",
+      "isDraft" => false,
+      "sourceRefName" => "refs/heads/feature/tax",
+      "targetRefName" => "refs/heads/main",
+      "creationDate" => "2026-07-01T09:00:00Z",
+      "createdBy" => %{"uniqueName" => "ada@example.com", "displayName" => "Ada"},
+      "reviewers" => [%{"uniqueName" => "grace@example.com", "displayName" => "Grace"}],
+      "lastMergeSourceCommit" => %{"commitId" => "head-1"},
+      "repository" => %{
+        "id" => "#{name}-guid",
+        "name" => name,
+        "webUrl" => web,
+        "project" => %{"id" => "project-guid", "name" => name}
+      },
+      "_links" => %{"web" => %{"href" => "#{web}/pullrequest/#{number}"}}
+    }
+  end
+
+  # Eight files long enough that the pull request's code takes several slices.
+  defp eight_long_files(context) do
+    azure_code(context, [
+      for(f <- 1..8, do: added("src/gen/f#{f}.ts", lines(1000, &"v1 #{f}.#{&1}")))
+    ])
+  end
+
+  # The tag a diff cursor of the scenario's pull request `number` carries (`HalC2.PullRequests.Azure`).
+  defp cursor_tag(number),
+    do:
+      :crypto.hash(:sha256, "acme/shop/shop##{number}")
+      |> binary_part(0, 4)
+      |> Base.encode16(case: :lower)
+
+  defp utf16(text, endian) do
+    bom = if endian == :little, do: <<0xFF, 0xFE>>, else: <<0xFE, 0xFF>>
+    bom <> :unicode.characters_to_binary(text, :utf8, {:utf16, endian})
+  end
+
+  # The messages of the reads `the user opens pull request …` made, each refused with
+  # `reason` for Azure DevOps; the diff's answer carries the reason without one.
+  defp az_trouble(context, reason) do
+    %{diff: diff} = reads = context.opened
+    assert {503, %{"reason" => ^reason, "provider" => "azure-devops"}} = diff
+
+    for read <- [:detail, :checks, :activity] do
+      assert {:error, message, %{"reason" => ^reason, "provider" => "azure-devops"}} =
+               reads[read],
+             "#{read}"
+
+      message
+    end
   end
 
   # The pull request with `iterations`, each the files one push left changed.
@@ -574,7 +905,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
     for {files, i} <- Enum.with_index(az.iterations, 1),
         %{folder: false} = file <- files,
         {text, commit} <- [{file.old, "base"}, {file.new, "head-#{i}"}],
-        is_binary(text) do
+        is_binary(text) and String.valid?(text) do
       args = [
         "--resource items",
         "path=#{URI.encode("/" <> file.path, &URI.char_unreserved?/1)} ",

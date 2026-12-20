@@ -54,6 +54,13 @@ defmodule HalC2.PullRequests do
     unauthenticated: "GitLab CLI is not authenticated. Run `glab auth login` and retry."
   }
 
+  @azure_requirements %{
+    missing:
+      "Azure CLI (`az`) with its azure-devops extension is required to read pull requests on this host. Install it from https://learn.microsoft.com/cli/azure/install-azure-cli, run `az extension add --name azure-devops`, and reload.",
+    unauthenticated:
+      "Azure CLI is not signed in to this organization. Run `az login` (or `az devops login` with a personal access token) and retry."
+  }
+
   @forgejo_requirements %{
     "cli-missing" =>
       "Forgejo CLI (`fj` 0.6 or later) or Gitea CLI (`tea` 0.16 or later) is required to read pull requests on this host. Install one and reload.",
@@ -1394,15 +1401,16 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  # An Azure DevOps pull request is read through a checkout of its own repository.
+  # An Azure DevOps pull request is read through a checkout of its own repository: the
+  # same organization, project and repository however its remote spells them.
   defp azure_summaries(refs, projects) do
+    alias HalC2.Projection.PullRequests, as: Links
+    place = &Links.normalize(%{"host" => &1, "repository" => &2})
+
     Map.new(refs, fn ref ->
-      project =
-        Enum.find(
-          projects,
-          &(&1.id == ref["projectId"] and same?(&1.repository, ref["repository"]))
-        ) ||
-          Enum.find(projects, &same?(&1.repository, ref["repository"]))
+      wanted = place.(ref["host"], ref["repository"])
+      own = Enum.filter(projects, &(place.(&1.host, &1.repository) == wanted))
+      project = Enum.find(own, &(&1.id == ref["projectId"])) || List.first(own)
 
       number = ref["number"]
 
@@ -2475,6 +2483,22 @@ defmodule HalC2.PullRequests do
       if(reason == :missing, do: "cli-missing", else: "cli-unauthenticated"),
       "gitlab",
       @gitlab_requirements[reason]
+    )
+  end
+
+  # Azure's own word on what failed follows what to do, as `az` names the organization
+  # and the extension it wanted.
+  defp provider_error(_operation, {reason, detail}, "azure-devops")
+       when reason in [:missing, :unauthenticated] do
+    said = if is_binary(detail) and reason == :unauthenticated, do: String.trim(detail)
+
+    unavailable(
+      if(reason == :missing, do: "cli-missing", else: "cli-unauthenticated"),
+      "azure-devops",
+      if(said in [nil, ""],
+        do: @azure_requirements[reason],
+        else: "#{@azure_requirements[reason]} Azure said: #{said}"
+      )
     )
   end
 

@@ -2,27 +2,39 @@ defmodule HalC2.PullRequests.Azure do
   @moduledoc """
   An Azure DevOps pull request's detail (`pullRequests.detail`), checks
   (`pullRequests.checks`), conversation (`pullRequests.activity`) and diff
-  (`pullRequests.diff`), read through `az` in the project's checkout, in the shapes
-  `HalC2.PullRequests.GitHub` answers them: `az repos pr` where the CLI has a command,
-  `az devops invoke` for the REST routes it has none for. Nothing is changed here.
+  (`pullRequests.diff`), read through `az` in the shapes `HalC2.PullRequests.GitHub`
+  answers them: `az repos pr` where the CLI has a command, `az devops invoke` for the
+  REST routes it has none for. Nothing is changed here.
+
+  A read is bound to the organization, project and repository the project names (its
+  own remote, or the repository a reference named, `HalC2.PullRequests` relabels a
+  checkout on the same host with): the organization is named to `az` rather than
+  detected from the checkout, and a pull request Azure answers from another repository
+  is refused before anything of it is returned.
 
   The checks are the pull request's Build and Status policy evaluations (upstream
-  #31146); reviewer and other policies are no checks. The conversation is its threads:
+  #31146); reviewer and other policies are no checks. A build Azure says ran on another
+  push than the pull request's head is pending, not its old result. A pull request with
+  more evaluations than the MC reads has its checks counted as unknown in a watch's
+  summary unless one it read fails. The conversation is its threads:
   one tied to a file is a line comment and a review thread, the rest plain comments.
   Its commits are not read.
 
   Azure has no patch route, so the patch is written here, a slice at a time, from one
   iteration (push) of the pull request: its change list, both sides of each file fetched
   as blobs a hundred to a request (upstream #35295), and each file's hunks from
-  `git diff --no-index`. The cursor, `"<iteration>:<file index>"`, pins the iteration,
-  so a push between slices renumbers nothing; one this MC did not hand out starts from
-  the top of the newest iteration. A slice stops once it carries its share of bytes,
-  edits or files. A file too large or too changed to compare, a binary one, and one
+  `git diff --no-index`. The cursor, `"<iteration>:<file index>:<tag>"`, the tag naming
+  the pull request, pins the iteration, so a push between slices renumbers nothing.
+  One this MC did not hand out for this pull request, or whose iteration is gone, starts
+  from the top of the newest iteration, and that slice says `"restarted"`, so a reader
+  drops what it gathered rather than appending to it. A slice stops once it carries its
+  share of bytes, edits or files. A file too large or too changed to compare, a binary one, and one
   Azure will not hand over are listed in their place without hunks and the slice marked
   truncated. Not reaching Azure, its sign-in or its rate limit fails the slice instead,
   rather than listing every file as unreadable.
   """
 
+  alias HalC2.Projection.PullRequests, as: Links
   alias HalC2.PullRequests.{GitHub, Hosts}
   alias HalC2.SourceControl.Cli
 
@@ -46,8 +58,9 @@ defmodule HalC2.PullRequests.Azure do
 
   @doc "`project`'s pull request `number`: its state and checks (`PullRequestChecks`)."
   def checks(project, number) do
-    with {:ok, pr} <- pull_request(project, number),
-         {:ok, checks} <- policy_checks(project, pr) do
+    with {:ok, project} <- bind(project),
+         {:ok, pr} <- pull_request(project, number),
+         {:ok, checks, _complete?} <- policy_checks(project, pr) do
       {:ok, %{"state" => state(pr), "checks" => checks}}
     end
   end
@@ -78,9 +91,15 @@ defmodule HalC2.PullRequests.Azure do
   `{:ok, detail, pull_request}`. Azure reports no line or file counts here, so they are 0.
   """
   def detail(project, number) do
-    with {:ok, pr} <- pull_request(project, number),
+    with {:ok, detail, pr, _complete?} <- read(project, number), do: {:ok, detail, pr}
+  end
+
+  # The detail with whether every policy evaluation was read.
+  defp read(project, number) do
+    with {:ok, project} <- bind(project),
+         {:ok, pr} <- pull_request(project, number),
          {:ok, item} <- item(pr),
-         {:ok, checks} <- policy_checks(project, pr) do
+         {:ok, checks, complete?} <- policy_checks(project, pr) do
       closed = utc(trimmed(pr["closedDate"]))
 
       detail =
@@ -116,7 +135,7 @@ defmodule HalC2.PullRequests.Azure do
         })
         |> put_present("headSha", commit_id(pr["lastMergeSourceCommit"]))
 
-      {:ok, detail, pr}
+      {:ok, detail, pr, complete?}
     end
   end
 
@@ -125,8 +144,8 @@ defmodule HalC2.PullRequests.Azure do
   or `{:error, reason}` when it could not be read.
   """
   def summary(project, number) do
-    case detail(project, number) do
-      {:ok, detail, _pr} ->
+    case read(project, number) do
+      {:ok, detail, _pr, complete?} ->
         checks = detail["checks"]
         statuses = Enum.map(checks, & &1["status"])
 
@@ -144,6 +163,8 @@ defmodule HalC2.PullRequests.Azure do
             cond do
               "failure" in statuses -> "failing"
               Enum.any?(statuses, &(&1 in ["pending", "action-required"])) -> "pending"
+              # Evaluations past the last one read could be pending or failing.
+              not complete? -> nil
               "success" in statuses -> "passing"
               true -> nil
             end,
@@ -166,7 +187,8 @@ defmodule HalC2.PullRequests.Azure do
   truncated rather than failing the read.
   """
   def activity(project, number) do
-    with {:ok, pr} <- pull_request(project, number) do
+    with {:ok, project} <- bind(project),
+         {:ok, pr} <- pull_request(project, number) do
       read =
         case location(pr) do
           {:ok, location} ->
@@ -202,7 +224,7 @@ defmodule HalC2.PullRequests.Azure do
           "reviewState" => nil
         })
       end
-      |> Enum.sort_by(& &1["createdAt"])
+      |> Enum.sort_by(&instant(&1["createdAt"]), DateTime)
 
     %{
       "author" => Hosts.azure_actor(pr["createdBy"]),
@@ -244,7 +266,7 @@ defmodule HalC2.PullRequests.Azure do
         "url" => url && "#{url}?discussionId=#{thread["id"]}"
       }
     end
-    |> Enum.sort_by(& &1["createdAt"])
+    |> Enum.sort_by(&instant(&1["createdAt"]), DateTime)
   end
 
   # Azure writes a file's path with a leading slash, and the repository's root as "/",
@@ -273,18 +295,26 @@ defmodule HalC2.PullRequests.Azure do
     if commit != nil do
       {:error, {:failed, "An Azure DevOps pull request's diff is read whole, not by commit."}}
     else
-      with {:ok, pr} <- pull_request(project, number),
+      with {:ok, project} <- bind(project),
+           {:ok, pr} <- pull_request(project, number),
            {:ok, location} <- location(pr),
            {:ok, iterations} <- iterations(project, location, number) do
-        case position(iterations, decode_cursor(cursor)) do
-          nil ->
-            {:ok, %{"patch" => "", "truncated" => false, "nextCursor" => nil}}
+        from = continuation(cursor, tag(project, number))
 
-          {iteration, index} ->
+        case position(iterations, from) do
+          nil ->
+            {:ok, restarted(%{"patch" => "", "truncated" => false, "nextCursor" => nil}, from)}
+
+          {iteration, index, from} ->
             with {:ok, changes, cut?} <- changes(project, location, number, iteration["id"]) do
-              index = if index > length(changes), do: 0, else: index
+              # An index this MC never handed out for the iteration starts it over.
+              {index, from} =
+                if index == 0 or index < length(changes), do: {index, from}, else: {0, :restart}
+
               ctx = %{project: project, location: location, iteration: iteration}
-              slice(ctx, changes, index, cut?)
+
+              with {:ok, result} <- slice(ctx, changes, index, cut?, tag(project, number)),
+                   do: {:ok, restarted(result, from)}
             end
         end
       end
@@ -292,30 +322,55 @@ defmodule HalC2.PullRequests.Azure do
   end
 
   @doc """
-  The iteration and file index a diff cursor this module handed out names, or nil for
-  anything else: `"<iteration>:<index>"`, both decimal, the iteration from 1.
+  The iteration, file index and pull request tag a diff cursor this module handed out
+  names, or nil for anything else: `"<iteration>:<index>:<tag>"`, the iteration and
+  index decimal from 1, the tag eight hex digits.
   """
   def decode_cursor(cursor) when is_binary(cursor) do
-    case Regex.run(~r/\A([1-9][0-9]{0,8}):(0|[1-9][0-9]{0,8})\z/, cursor) do
-      [_, iteration, index] -> {String.to_integer(iteration), String.to_integer(index)}
-      _ -> nil
+    case Regex.run(~r/\A([1-9][0-9]{0,8}):([1-9][0-9]{0,8}):([0-9a-f]{8})\z/, cursor) do
+      [_, iteration, index, tag] ->
+        {String.to_integer(iteration), String.to_integer(index), tag}
+
+      _ ->
+        nil
     end
   end
 
   def decode_cursor(_cursor), do: nil
 
-  # Where to read from: the cursor's iteration where it is one of the pull request's,
-  # else the top of the newest.
-  defp position([], _cursor), do: nil
+  # Where a cursor goes on: `{iteration, index}`, nil for the first slice, or `:restart`
+  # for a cursor not handed out for this pull request.
+  defp continuation(cursor, _tag) when cursor in [nil, ""], do: nil
 
-  defp position(iterations, {id, index}) do
-    case Enum.find(iterations, &(&1["id"] == id)) do
-      nil -> position(iterations, nil)
-      iteration -> {iteration, index}
+  defp continuation(cursor, tag) do
+    case decode_cursor(cursor) do
+      {iteration, index, ^tag} -> {iteration, index}
+      _ -> :restart
     end
   end
 
-  defp position(iterations, nil), do: {List.last(iterations), 0}
+  # Names the pull request a cursor was handed out for, so another's is not followed.
+  defp tag(project, number) do
+    %{org: org, project: name, repository: repo} = project.azure
+    key = String.downcase("#{org}/#{name}/#{repo}##{number}")
+    :crypto.hash(:sha256, key) |> binary_part(0, 4) |> Base.encode16(case: :lower)
+  end
+
+  defp restarted(result, :restart), do: Map.put(result, "restarted", true)
+  defp restarted(result, _from), do: result
+
+  # Where to read from: the cursor's iteration where it is one of the pull request's,
+  # else the top of the newest, which a cursor that named another restarts at.
+  defp position([], _from), do: nil
+
+  defp position(iterations, {id, index} = from) do
+    case Enum.find(iterations, &(&1["id"] == id)) do
+      nil -> {List.last(iterations), 0, :restart}
+      iteration -> {iteration, index, from}
+    end
+  end
+
+  defp position(iterations, from), do: {List.last(iterations), 0, from}
 
   defp iterations(project, location, number) do
     case invoke(project, "pullRequestIterations", pull_route(location, number)) do
@@ -394,7 +449,7 @@ defmodule HalC2.PullRequests.Azure do
 
   defp change(_entry), do: []
 
-  defp slice(ctx, changes, index, cut?) do
+  defp slice(ctx, changes, index, cut?, tag) do
     start = %{sections: [], bytes: 0, edits: 0, files: 0, truncated: false}
 
     result =
@@ -423,7 +478,7 @@ defmodule HalC2.PullRequests.Azure do
          %{
            "patch" => acc.sections |> Enum.reverse() |> Enum.join(),
            "truncated" => acc.truncated or cut?,
-           "nextCursor" => if(next < length(changes), do: "#{ctx.iteration["id"]}:#{next}")
+           "nextCursor" => if(next < length(changes), do: "#{ctx.iteration["id"]}:#{next}:#{tag}")
          }}
 
       error ->
@@ -609,11 +664,11 @@ defmodule HalC2.PullRequests.Azure do
       File.write!(request, JSON.encode!(ids))
 
       args =
-        ["devops", "invoke", "--detect", "true", "--area", "git", "--resource", "blobs"] ++
+        ["devops", "invoke", "--area", "git", "--resource", "blobs"] ++
           ["--api-version", @api, "--route-parameters" | repo_route(ctx.location)] ++
           ["--http-method", "POST", "--in-file", request] ++
           ["--accept-media-type", "application/zip", "--out-file", archive] ++
-          ["--only-show-errors"]
+          organization(ctx.project) ++ ["--only-show-errors"]
 
       case Cli.run("az", args, cd: ctx.project.root, timeout: 2 * @timeout) do
         {:ok, _, _} -> {:ok, unzip(archive, MapSet.new(ids))}
@@ -654,24 +709,49 @@ defmodule HalC2.PullRequests.Azure do
     end
   end
 
-  # A blob as text, or `:binary`; nil for one to read again by path, whose encoding Azure
-  # knows (UTF-16, say) and these bytes do not.
+  # A blob as text, `:binary` or `:heavy`; nil for one to read again by path, whose
+  # encoding Azure knows and these bytes do not. A byte-order mark names the encoding,
+  # as UTF-16 text is full of NULs that would otherwise read as binary.
   defp blob(bytes) do
-    cond do
-      String.contains?(bytes, <<0>>) -> :binary
-      String.valid?(bytes) -> bytes
-      true -> nil
+    case unicode(bytes) do
+      {:ok, text} ->
+        text(text)
+
+      :error ->
+        nil
+
+      :none ->
+        cond do
+          String.contains?(bytes, <<0>>) -> :binary
+          String.valid?(bytes) -> bytes
+          true -> nil
+        end
+    end
+  end
+
+  defp unicode(<<0xFF, 0xFE, 0, 0, rest::binary>>), do: utf8(rest, {:utf32, :little})
+  defp unicode(<<0, 0, 0xFE, 0xFF, rest::binary>>), do: utf8(rest, {:utf32, :big})
+  defp unicode(<<0xFF, 0xFE, rest::binary>>), do: utf8(rest, {:utf16, :little})
+  defp unicode(<<0xFE, 0xFF, rest::binary>>), do: utf8(rest, {:utf16, :big})
+  defp unicode(_bytes), do: :none
+
+  defp utf8(bytes, encoding) do
+    case :unicode.characters_to_binary(bytes, encoding, :utf8) do
+      text when is_binary(text) -> {:ok, text}
+      _ -> :error
     end
   end
 
   # --- policies -----------------------------------------------------------------------
 
+  # The Build and Status evaluations, a page at a time up to the most the MC reads:
+  # `{:ok, checks, complete?}`, not complete when the page at that ceiling was full.
   defp policy_checks(project, pr, skip \\ 0, acc \\ []) do
     number = Integer.to_string(pr["pullRequestId"])
     page = Integer.to_string(@policy_page)
 
     args =
-      ["repos", "pr", "policy", "list", "--detect", "true", "--id", number] ++
+      ["repos", "pr", "policy", "list", "--id", number] ++
         ["--top", page, "--skip", Integer.to_string(skip)]
 
     case az(project, args) do
@@ -679,9 +759,11 @@ defmodule HalC2.PullRequests.Azure do
         with {:ok, checks} <- evaluations(rows, pr) do
           acc = acc ++ checks
 
-          if length(rows) < @policy_page or skip + @policy_page >= @policy_max,
-            do: {:ok, acc},
-            else: policy_checks(project, pr, skip + @policy_page, acc)
+          cond do
+            length(rows) < @policy_page -> {:ok, acc, true}
+            skip + @policy_page >= @policy_max -> {:ok, acc, false}
+            true -> policy_checks(project, pr, skip + @policy_page, acc)
+          end
         end
 
       {:ok, _} ->
@@ -714,15 +796,42 @@ defmodule HalC2.PullRequests.Azure do
     status = String.downcase(status)
 
     cond do
-      String.downcase(type) not in [@build_policy, @status_policy] -> nil
-      config["isEnabled"] == false or config["isDeleted"] == true -> nil
+      String.downcase(type) not in [@build_policy, @status_policy] ->
+        nil
+
+      config["isEnabled"] == false or config["isDeleted"] == true ->
+        nil
+
       # A draft does not queue its builds; one never queued is no check of it yet.
-      pr["isDraft"] == true and status == "queued" and context["buildId"] == nil -> nil
-      true -> check(config, settings, context, status)
+      pr["isDraft"] == true and status == "queued" and context["buildId"] == nil ->
+        nil
+
+      stale?(context, pr) and status in ~w(approved rejected broken) ->
+        stale(config, settings, context)
+
+      true ->
+        check(config, settings, context, status)
     end
   end
 
   defp evaluation(_row, _pr), do: :bad
+
+  # A build Azure says ran on another push than the head the pull request was read at.
+  # A Status policy names no commit.
+  defp stale?(context, pr) do
+    head = commit_id(pr["lastMergeSourceCommit"])
+    built = trimmed(context["lastMergeSourceCommitId"])
+
+    context["buildIsNotCurrent"] == true or
+      (is_binary(head) and is_binary(built) and String.downcase(head) != String.downcase(built))
+  end
+
+  defp stale(config, settings, context) do
+    %{
+      check(config, settings, context, "pending")
+      | "description" => "Ran on an earlier push of this pull request."
+    }
+  end
 
   defp check(config, settings, context, status) do
     {status, description} =
@@ -776,13 +885,61 @@ defmodule HalC2.PullRequests.Azure do
 
   # --- reading ------------------------------------------------------------------------
 
-  defp pull_request(project, number) do
-    case az(project, ["repos", "pr", "show", "--detect", "true", "--id", "#{number}"]) do
-      {:ok, %{"pullRequestId" => ^number} = pr} -> {:ok, pr}
-      {:ok, _} -> unexpected()
-      error -> error
+  # The organization, project and repository a read is bound to, from the project's host
+  # and repository: its remote's, or the reference's `HalC2.PullRequests` relabelled a
+  # checkout on the same host with.
+  defp bind(project) do
+    %{"host" => host, "repository" => repository} =
+      Links.normalize(%{"host" => project.host, "repository" => project.repository})
+
+    # A repository named without a project (`org/_git/repo`) is its project's own.
+    place =
+      case host == "dev.azure.com" && String.split(repository, "/") do
+        [org, name, "_git", repo] -> [org, name, repo]
+        [org, "_git", repo] -> [org, repo, repo]
+        _ -> nil
+      end
+
+    case place && Enum.map(place, &URI.decode/1) do
+      [org, name, repo] when org != "" and name != "" and repo != "" ->
+        {:ok, Map.put(project, :azure, %{org: org, project: name, repository: repo})}
+
+      _ ->
+        {:error,
+         {:failed,
+          "#{project.repository} names no Azure DevOps organization, project and repository."}}
     end
   end
+
+  # Pull request ids are unique to an organization, so the one Azure answers is checked
+  # to be in the repository asked about before anything of it is used.
+  defp pull_request(project, number) do
+    case az(project, ["repos", "pr", "show", "--id", "#{number}"]) do
+      {:ok, %{"pullRequestId" => ^number} = pr} ->
+        repository = map(pr["repository"])
+        at_project = trimmed(map(repository["project"])["name"])
+        at_repo = trimmed(repository["name"])
+        %{org: org, project: name, repository: repo} = project.azure
+
+        if same?(at_project, name) and same?(at_repo, repo),
+          do: {:ok, pr},
+          else:
+            {:error,
+             {:not_found,
+              "Pull request #{number} of #{org} is in #{at_project || "?"}/#{at_repo || "?"}, not #{name}/#{repo}."}}
+
+      {:ok, _} ->
+        unexpected()
+
+      error ->
+        error
+    end
+  end
+
+  defp same?(left, right) when is_binary(left) and is_binary(right),
+    do: String.downcase(left) == String.downcase(right)
+
+  defp same?(_left, _right), do: false
 
   defp item(pr) do
     case Hosts.azure_item(pr) do
@@ -812,7 +969,7 @@ defmodule HalC2.PullRequests.Azure do
 
   defp invoke(project, resource, route, query \\ [], opts \\ []) do
     args =
-      ["devops", "invoke", "--detect", "true", "--area", "git", "--resource", resource] ++
+      ["devops", "invoke", "--area", "git", "--resource", resource] ++
         ["--api-version", @api, "--route-parameters" | route] ++
         if(query == [], do: [], else: ["--query-parameters" | query])
 
@@ -820,7 +977,7 @@ defmodule HalC2.PullRequests.Azure do
   end
 
   defp az(project, args, opts \\ []) do
-    args = args ++ ["--only-show-errors", "--output", "json"]
+    args = args ++ organization(project) ++ ["--only-show-errors", "--output", "json"]
 
     case Cli.run("az", args, Keyword.merge([cd: project.root, timeout: @timeout], opts)) do
       {:ok, out, _} ->
@@ -833,6 +990,10 @@ defmodule HalC2.PullRequests.Azure do
         {:error, said(failure)}
     end
   end
+
+  # The organization named, not detected from the checkout, which may be another's.
+  defp organization(project),
+    do: ["--detect", "false", "--org", "https://dev.azure.com/#{URI.encode(project.azure.org)}"]
 
   # A rate limit says so, as TF400733 itself does not.
   defp said({:rate_limited, detail}), do: {:rate_limited, "Azure DevOps rate limit: #{detail}"}
@@ -865,6 +1026,12 @@ defmodule HalC2.PullRequests.Azure do
       {:ok, at, _offset} -> DateTime.to_iso8601(at)
       _ -> nil
     end
+  end
+
+  # A remark's time as an instant to order by; `utc/1` wrote it.
+  defp instant(text) do
+    {:ok, at, _offset} = DateTime.from_iso8601(text)
+    at
   end
 
   defp list(value) when is_list(value), do: value

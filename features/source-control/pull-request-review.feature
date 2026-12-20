@@ -2817,6 +2817,22 @@ Feature: Reviewing a pull request
     And the other files are shown with theirs
 
   @mc @priority-low
+  Scenario: A binary file is listed as binary in its place on Azure DevOps
+    Given an Azure DevOps pull request changes a binary file
+    When the user opens its code
+    Then the file is listed in its place as a binary file that differs
+    And the other files are shown with theirs
+
+  # Review of hal-c2#3206: UTF-16 text is full of NUL bytes, so it was listed as binary without
+  # its changes.
+  @mc @priority-low
+  Scenario: A UTF-16 text file on Azure DevOps is shown with its changes
+    Given an Azure DevOps pull request changes UTF-16 text files
+    When the user opens its code
+    Then the UTF-16 files are shown with their changes
+    And the other files are shown with theirs
+
+  @mc @priority-low
   Scenario: Azure DevOps being unreachable fails the diff instead of hiding every file
     Given the connection to Azure DevOps fails while its code is being read
     When the user opens the code of an Azure DevOps pull request
@@ -3405,6 +3421,23 @@ Feature: Reviewing a pull request
     Given a client holds a diff position that did not come from Azure DevOps
     When it asks for the next slice of an Azure DevOps pull request
     Then the diff starts again from its first file
+    And the client is told to drop what it gathered
+
+  # Review of hal-c2#3206: a position from another pull request, one past the last file, or of a
+  # push that is gone was followed, or silently read from the newest push and appended to what
+  # the client held.
+  @mc @priority-low
+  Scenario Outline: A position not handed out for this Azure DevOps pull request starts its diff over
+    Given a client holds a diff position of <where>
+    When it asks for the next slice of an Azure DevOps pull request
+    Then the diff starts again from its first file
+    And the client is told to drop what it gathered
+
+    Examples:
+      | where                                    |
+      | another Azure DevOps pull request        |
+      | an Azure DevOps push that is gone        |
+      | the file past an Azure DevOps change's last |
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (change pages ceiling), azureDevOpsPullRequestJson.ts (folders)
   @mc @priority-low
@@ -3887,6 +3920,51 @@ Feature: Reviewing a pull request
     Given an Azure DevOps pull request has Build and Status policy evaluations alongside reviewer policies
     When the MC loads pull request detail, summary or checks for a watch
     Then Build and Status policy evaluations are reported as pull request checks while reviewer policies are excluded
+
+  # Review of hal-c2#3206: the policies were read to a ceiling and what was read called passing,
+  # so a watch could say checks pass again with failures past the ceiling unread.
+  @mc @priority-low
+  Scenario: Azure DevOps checks read only up to the ceiling are not called passing
+    Given an Azure DevOps pull request has more passing build evaluations than the MC reads
+    When the MC loads pull request detail, summary or checks for a watch
+    Then the checks read are listed but the watch's summary does not call them passing
+
+  # Review of hal-c2#3206: a build Azure ran on an earlier push was reported as the head's result.
+  @mc @priority-low
+  Scenario: An Azure DevOps build of an earlier push is pending for the head
+    Given an Azure DevOps pull request whose build passed on an earlier push
+    When the MC loads pull request detail, summary or checks for a watch
+    Then the build is pending, saying it ran on an earlier push
+
+  # Review of hal-c2#3206: a pull request no checkout holds was read through any checkout on the
+  # host, and `az` took that checkout's organization, so another organization's pull request of
+  # the same number was shown in its place.
+  @mc
+  Scenario: An Azure DevOps pull request is read from its own organization, not another checkout's
+    Given checkouts of two other Azure DevOps organizations, each with a pull request 42
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then its detail, checks and conversation are those of "acme/shop/_git/shop"
+
+  # Review of hal-c2#3206: pull request ids are unique to an organization, so the one `az` found
+  # could be in another repository of it.
+  @mc
+  Scenario: An Azure DevOps pull request of another repository in the organization is not shown
+    Given Azure DevOps pull request 42 of the organization is in another of its repositories
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then each read is told the pull request is not in that repository
+
+  # Review of hal-c2#3206: an Azure DevOps read without `az`, or signed out of it, told the user to
+  # install the GitHub CLI or sign in to it.
+  @mc @priority-low
+  Scenario Outline: An Azure DevOps read without a working az says how to get one
+    Given an Azure DevOps pull request is open and <trouble>
+    When the user opens pull request 42 of "acme/shop/_git/shop" on Azure DevOps
+    Then each read tells the user <advice>
+
+    Examples:
+      | trouble                   | advice                                                       |
+      | az is not installed       | to install az with its azure-devops extension                |
+      | az is signed out of Azure | to sign in to az, with what Azure said                       |
 
   # Upstream #36504: pull request @ mention completion only matched ASCII word characters and
   # missed display names in other scripts.
