@@ -349,6 +349,9 @@ describe("inlineMarkdown", () => {
       "foo&#27;bar",
       "https://a.dev/&#7;x",
       "src/&#x9b;31m",
+      "foo&#10;",
+      "&#9;https://a.dev/",
+      "https://a.dev/&#13;",
     ])
       expect(linked(url)).toBe(false);
   });
