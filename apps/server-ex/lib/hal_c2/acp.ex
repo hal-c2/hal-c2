@@ -340,9 +340,9 @@ defmodule HalC2.Acp do
   defp args("grok", "auto"), do: ["--permission-mode", "auto", "agent", "stdio"]
   defp args("grok", _mode), do: ["agent", "stdio"]
 
-  # A path the user wrote as `~/bin/grok` names their home directory, as a shell would.
   defp executable?(command), do: find_executable(command) != nil
 
+  # A path the user wrote as `~/bin/grok` names their home directory, as a shell would.
   defp binary(driver, entry, default) do
     [
       get_in(entry, ["config", "binaryPath"]),
