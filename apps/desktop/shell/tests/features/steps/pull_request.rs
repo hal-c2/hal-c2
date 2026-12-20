@@ -2553,11 +2553,13 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             let fake = world.mc.part::<FakeReview>();
             fake.commented = c[0].parse().unwrap_or(0);
-            // In angle brackets, the address is the link's as written: a
-            // backslash or a tab in it stays.
+            // In angle brackets a space or a tab in the address stays as
+            // written, but Markdown still decodes backslash escapes there, so
+            // a backslash is escaped to reach the link as the one it names.
+            let address = c[2].replace('\\', "\\\\");
             fake.comments = vec![
                 json!({"id": "c2", "kind": "comment", "author": actor("ada"),
-                                        "body": format!("See [{}](<{}>).", c[1], c[2]),
+                                        "body": format!("See [{}](<{address}>).", c[1]),
                                         "createdAt": "2026-09-23T09:40:00Z",
                                         "reviewState": null}),
             ];
