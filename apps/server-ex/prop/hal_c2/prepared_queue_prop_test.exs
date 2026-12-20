@@ -11,6 +11,9 @@ defmodule HalC2.PreparedQueuePropTest do
   this way. Progress (`prepared-run.progress`) is taken only while the run waits. A
   setup's release that comes after the run ended (`WorktreeSetup.release/2`) changes
   nothing, and after a stop it says so, so the setup ends as cancelled, not failed.
+  Archiving the thread while its run waits cancels the run and the queue behind it,
+  and a release after says it was stopped, as after the user's stop; a run the setup
+  itself cancelled is not stopped, and its release fails.
   """
 
   use ExUnit.Case, async: false
@@ -67,10 +70,13 @@ defmodule HalC2.PreparedQueuePropTest do
 
   # first: the message whose run waits for the worktree, once sent;
   # runs: msg -> %{status, held}, the queued ones the user's follow-ups.
-  def initial_state, do: %{first: nil, runs: %{}, next: 1}
+  # archived: the thread was archived, after which only the setup's late release comes.
+  def initial_state, do: %{first: nil, runs: %{}, next: 1, archived: false}
 
   def command(%{first: nil, next: next}),
     do: {:call, __MODULE__, :prepare, ["m#{next}"]}
+
+  def command(%{archived: true, first: first}), do: {:call, __MODULE__, :release, [first]}
 
   def command(%{first: first, next: next} = state) do
     frequency([
@@ -81,11 +87,17 @@ defmodule HalC2.PreparedQueuePropTest do
       {1, {:call, __MODULE__, :interrupt, [first]}},
       {1, {:call, __MODULE__, :progress, [first, elements(["worktree", "setup"])]}},
       {1, {:call, __MODULE__, :release, [first]}},
+      {1, {:call, __MODULE__, :archive, [first]}},
       {2, {:call, __MODULE__, :retry, [first]}}
     ])
   end
 
   def precondition(%{first: first}, {:call, _, :prepare, _}), do: first == nil
+
+  def precondition(%{archived: true}, {:call, _, fun, _}), do: fun == :release
+
+  # The archive of a thread whose run waits for its workspace (Upstream #20073).
+  def precondition(state, {:call, _, :archive, _}), do: preparing?(state)
 
   # Only while nothing could start it: a run is waiting, or the queue is held.
   def precondition(state, {:call, _, :follow_up, _}),
@@ -124,6 +136,17 @@ defmodule HalC2.PreparedQueuePropTest do
   def next_state(state, _result, {:call, _, :interrupt, [first]}),
     do: ended(state, first, "interrupted", true)
 
+  def next_state(state, _result, {:call, _, :archive, [first]}) do
+    runs =
+      Map.new(state.runs, fn
+        {^first, _} -> {first, %{status: "cancelled"}}
+        {msg, %{status: "queued"}} -> {msg, %{status: "cancelled"}}
+        other -> other
+      end)
+
+    %{state | runs: runs, archived: true}
+  end
+
   def next_state(state, _result, {:call, _, :progress, _}), do: state
   def next_state(state, _result, {:call, _, :release, _}), do: state
 
@@ -158,9 +181,14 @@ defmodule HalC2.PreparedQueuePropTest do
       interrupted_before_start?(first)
   end
 
-  # The run stays as it ended; one the user stopped is not a failed setup.
+  def postcondition(state, {:call, _, :archive, _} = call, result),
+    do: match?({:ok, _}, result) and matches?(next_state(state, result, call))
+
+  # The run stays as it ended; one the user stopped, or the archive cancelled, is not a
+  # failed setup.
   def postcondition(%{first: first, runs: runs} = state, {:call, _, :release, _} = call, result) do
-    expected = if runs[first][:status] == "interrupted", do: :interrupted, else: :error
+    stopped = runs[first][:status] == "interrupted" or state.archived
+    expected = if stopped, do: :interrupted, else: :error
 
     if(match?({:error, _}, result), do: :error, else: result) == expected and
       matches?(next_state(state, result, call))
@@ -279,6 +307,9 @@ defmodule HalC2.PreparedQueuePropTest do
       })
 
   def progress(msg, phase), do: Orchestration.progress_prepared(@thread, run_id(msg), phase)
+
+  def archive(_msg),
+    do: Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => @thread})
 
   # The setup worker's last step, come late.
   def release(msg), do: HalC2.WorktreeSetup.release(@thread, run_id(msg))

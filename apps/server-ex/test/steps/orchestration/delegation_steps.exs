@@ -3623,19 +3623,24 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  step "the agent in {string} delegated a task and {string} is archived",
+  step "the agent in {string} delegated a task and an earlier MC archived {string}",
        %{args: [caller, caller]} = context do
     context = context |> delegate(caller, %{"mode" => "async"}) |> end_caller_turn(caller)
-
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.archive",
-        "commandId" => "cmd-archive-#{System.unique_integer([:positive])}",
-        "threadId" => World.thread_id(context, caller)
-      })
-
+    archived_by_earlier_mc(context, caller)
     World.await_row(World.thread_id(context, caller), &(&1["archivedAt"] != nil))
     context
+  end
+
+  # This MC refuses to archive a caller whose task still works; one that archived it
+  # before that refusal left the thread as this commits it.
+  defp archived_by_earlier_mc(context, caller) do
+    id = World.thread_id(context, caller)
+    at = HalC2.Orchestration.Entities.now()
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"archivedAt" => at}}}])
+
+    :ok
   end
 
   step "the agent in {string} delegated a task it cancelled", %{args: [caller]} = context do
@@ -5269,15 +5274,10 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  step "{string} was archived while the task was still working", %{args: [parent]} = context do
+  step "{string} was archived by an earlier MC while the task was still working",
+       %{args: [parent]} = context do
     context = end_caller_turn(context, parent)
-
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "thread.archive",
-        "threadId" => World.thread_id(context, parent)
-      })
-
+    archived_by_earlier_mc(context, parent)
     context
   end
 

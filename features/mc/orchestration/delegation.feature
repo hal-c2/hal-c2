@@ -454,6 +454,10 @@ Feature: Delegating tasks to subagents
     Then it is told whether the subagent is blocked or still working
     And a wake still queued when the question is answered is cancelled
 
+  # The MC refuses to archive a thread whose delegated task still works (threads/
+  # archive-delete.feature, "Archiving waits for delegated work"). A caller archived
+  # while its task worked comes from an MC that archived it before that refusal, and
+  # keeps running across the upgrade.
   @mc
   Scenario Outline: A subagent's question does not reach its delegating agent when <why>
     Given <situation>
@@ -461,10 +465,10 @@ Feature: Delegating tasks to subagents
     Then "parent" does not hear of the subagent's question
 
     Examples:
-      | why                               | situation                                                |
-      | the agent is waiting on the task  | the agent in "parent" delegated a task and is waiting    |
-      | the parent is archived            | the agent in "parent" delegated a task and "parent" is archived |
-      | the task was cancelled            | the agent in "parent" delegated a task it cancelled      |
+      | why                              | situation                                                                  |
+      | the agent is waiting on the task | the agent in "parent" delegated a task and is waiting                      |
+      | the parent is archived           | the agent in "parent" delegated a task and an earlier MC archived "parent" |
+      | the task was cancelled           | the agent in "parent" delegated a task it cancelled                        |
 
   # Upstream #29909: a question notice queued behind the parent's running turn, and an orchestrator
   # whose turn ran for hours never saw its subagents' questions. Here a notice is steered
@@ -1188,6 +1192,8 @@ Feature: Delegating tasks to subagents
     When the user stops "parent"
     Then "parent" is not woken for "two"
 
+  # A caller archived while its task works comes from an earlier MC, as above: this MC
+  # refuses that archive.
   @mc
   Scenario Outline: A task result is not delivered into a caller that is gone
     Given the agent in "parent" delegated a task without waiting
@@ -1198,9 +1204,9 @@ Feature: Delegating tasks to subagents
     And the result can still be read from the task's status
 
     Examples:
-      | gone     |
-      | archived |
-      | deleted  |
+      | gone                      |
+      | archived by an earlier MC |
+      | deleted                   |
 
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
