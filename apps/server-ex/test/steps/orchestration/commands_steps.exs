@@ -719,6 +719,127 @@ defmodule HalC2.Steps.Orchestration.Commands do
     context
   end
 
+  # --- a provider that never answers on one thread ----------------------------------------
+
+  # Notes every effect as it runs, and holds the first matching one
+  # (`:effects_hold_match`) until the test releases it: a provider that does not answer.
+  def hang_first_effect(count, test, :execute, record) do
+    send(test, {:effect_ran, record["threadId"], record["id"]})
+    hold_first_effect(count, test, :execute, record)
+  end
+
+  step "thread {string} has a provider effect that hangs for more than 30 seconds",
+       %{args: [thread]} = context do
+    context = World.providers(context)
+
+    Application.put_env(
+      :hal_c2,
+      :effects_hold_match,
+      {World.thread_id(context, thread), "provider-turn.start"}
+    )
+
+    {:ok, count} = Agent.start_link(fn -> 0 end)
+    Application.put_env(:hal_c2, :effects_hook, {__MODULE__, :hang_first_effect, [count, self()]})
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Application.delete_env(:hal_c2, :effects_hook)
+      Application.delete_env(:hal_c2, :effects_hold_match)
+    end)
+
+    # The message goes over the same socket t2's commands will use, unanswered for now.
+    rpc = System.unique_integer([:positive])
+    client = World.client(context)
+
+    Mc.rpc(
+      client,
+      context.mc.environment,
+      rpc,
+      "orchestration.dispatchCommand",
+      World.message_command(context, thread, "hello")
+    )
+
+    context = World.put_client(context, client)
+    {held_id, held} = await_held()
+
+    # A turn start has no time limit: held, it stays running for as long as the
+    # provider does not answer, 30 seconds or more, and is never given up.
+    assert HalC2.Orchestration.Effects.attempt_limit("provider-turn.start") == nil
+
+    # More of the thread's own work, queued behind the provider that hangs.
+    id = World.thread_id(context, thread)
+    {:ok, first} = HalC2.Orchestration.Effects.enqueue(id, "terminal.cleanup", %{})
+    {:ok, second} = HalC2.Orchestration.Effects.enqueue(id, "attachment.cleanup", %{})
+
+    Map.merge(context, %{
+      held: held,
+      held_id: held_id,
+      held_rpc: rpc,
+      held_thread: thread,
+      queued: [first, second]
+    })
+  end
+
+  step "another thread {string} dispatches commands or effects during that time",
+       %{args: [thread]} = context do
+    context = World.create_thread(context, thread, "demo")
+    id = World.thread_id(context, thread)
+
+    # A command, a provider turn, and an effect of its own.
+    context =
+      answer(context, %{
+        "type" => "thread.metadata.update",
+        "threadId" => id,
+        "title" => "Renamed"
+      })
+
+    assert {:ok, _} = context.reply
+    context = answer(context, World.message_command(context, thread, "hello"))
+    assert {:ok, _} = context.reply
+    {:ok, cleanup} = HalC2.Orchestration.Effects.enqueue(id, "terminal.cleanup", %{})
+    Map.put(context, :other_effect, cleanup)
+  end
+
+  step "{string} proceeds without waiting on {string}", %{args: [other, thread]} = context do
+    other_id = World.thread_id(context, other)
+    World.await_runs(context, other, ["completed"])
+    assert World.thread(context, other)["title"] == "Renamed"
+    assert :ok = HalC2.Orchestration.Effects.drain(other_id, 10_000)
+    cleanup = context.other_effect
+    assert_received {:effect_ran, ^other_id, ^cleanup}
+
+    # All of that while the provider of the other thread still has not answered.
+    assert find_effect(context, context.held_id)["status"] == "running"
+    assert context.held_thread == thread
+    context
+  end
+
+  step "effects belonging to {string} itself remain serialized in order",
+       %{args: [thread]} = context do
+    id = World.thread_id(context, thread)
+    queued = Enum.filter(effects(context, thread), &(&1["id"] in context.queued))
+    assert Enum.map(queued, & &1["status"]) == ["pending", "pending"]
+
+    send(context.held, {:release_effect, context.held_id})
+    {frame, client} = Mc.await(World.client(context), Mc.reply?(context.held_rpc))
+    assert frame["t"] == "rpc.result"
+    context = World.put_client(context, client)
+    assert :ok = HalC2.Orchestration.Effects.drain(id, 10_000)
+    World.await_runs(context, thread, ["completed"])
+
+    mine = [context.held_id | context.queued]
+    assert Enum.filter(ran(id), &(&1 in mine)) == mine
+    context
+  end
+
+  # The effects of `thread_id` noted as they ran, in that order.
+  defp ran(thread_id, acc \\ []) do
+    receive do
+      {:effect_ran, ^thread_id, id} -> ran(thread_id, [id | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   # --- the title lane --------------------------------------------------------------------
 
   step "{string} is generating its title", %{args: [thread]} = context do

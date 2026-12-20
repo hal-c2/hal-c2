@@ -359,4 +359,37 @@ defmodule HalC2.WorkspaceTest do
     assert {:ok, %{"contents" => "inner project\n"}} =
              Workspace.read_file(%{"cwd" => inner, "relativePath" => "notes.txt"})
   end
+
+  test "entries that lead into the MC's own state are left out of every listing and search",
+       %{tmp_dir: dir, root: root} do
+    previous = Application.get_env(:hal_c2, :home)
+    home = Path.join(dir, "mc-home")
+    Application.put_env(:hal_c2, :home, home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    File.mkdir_p!(Path.join(home, "secrets"))
+    File.write!(Path.join(home, "access-token"), "master-token\n")
+    File.write!(Path.join(home, "hal-c2.sqlite"), "")
+    File.write!(Path.join(home, "settings.json"), "{}")
+
+    links = ~w(access-token hal-c2.sqlite secrets settings.json)
+    File.mkdir_p!(Path.join(root, "state"))
+    File.write!(Path.join(root, "state/notes.txt"), "the project's own\n")
+    for name <- links, do: File.ln_s!(Path.join(home, name), Path.join(root, "state/" <> name))
+
+    paths = fn {:ok, %{"entries" => entries}} -> Enum.map(entries, & &1["path"]) end
+
+    for listed <- [
+          paths.(Workspace.list_entries(%{"cwd" => root})),
+          paths.(Workspace.list_entries(%{"cwd" => root, "directoryPath" => "state"})),
+          paths.(Workspace.search_entries(%{"cwd" => root, "query" => "state", "limit" => 50}))
+        ] do
+      assert "state/notes.txt" in listed
+      for name <- links, do: refute(("state/" <> name) in listed)
+    end
+
+    # A folder listing of a project around the MC home leaves the home out too.
+    assert "mc-home" not in paths.(Workspace.list_entries(%{"cwd" => dir, "directoryPath" => ""}))
+    assert "repo" in paths.(Workspace.list_entries(%{"cwd" => dir, "directoryPath" => ""}))
+  end
 end

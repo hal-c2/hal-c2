@@ -167,7 +167,7 @@ Feature: Searching project files
 
     # Upstream #26126: a project at the home folder read nearly every file under it, which on
     # Windows downloaded online-only OneDrive files.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A project at the home folder does not read every file under it
       Given the project's folder is the user's home folder
       When the user searches its files by name
@@ -175,7 +175,7 @@ Feature: Searching project files
       And files kept only online are not downloaded
     # Upstream #35239: file search treated a literal "{" in a query as a glob brace pattern,
     # returning no matches for filenames containing braces.
-    @backlog @mc
+    @mc
     Scenario: File search finds filenames containing literal curly braces
       Given "shop" contains "src/foo{bar}.ts"
       When a client searches files in "shop" for "foo{bar}.ts"

@@ -165,8 +165,13 @@ defmodule HalC2.Orchestration.Effects do
     |> HalC2.Store.metas("effect:#{thread_id}:")
     |> Map.values()
     |> Enum.map(&JSON.decode!/1)
-    |> Enum.sort_by(& &1["createdAt"])
+    |> Enum.sort_by(&recorded_order/1)
   end
+
+  # The order effects were recorded in. `createdAt` is to the millisecond, and work
+  # recorded in one millisecond must still run again in its order after a restart:
+  # `order` breaks the tie, rising strictly within a boot.
+  defp recorded_order(record), do: {record["createdAt"], record["order"]}
 
   @doc "Waits until no effect waits or runs (on `thread_id`, or anywhere): a drain, not a sleep."
   @spec drain(String.t() | nil, timeout) :: :ok | {:error, :timeout}
@@ -194,6 +199,7 @@ defmodule HalC2.Orchestration.Effects do
       "error" => nil,
       "args" => args,
       "createdAt" => at,
+      "order" => System.unique_integer([:monotonic]),
       "updatedAt" => at
     }
   end
@@ -298,7 +304,7 @@ defmodule HalC2.Orchestration.Effects do
         |> HalC2.Store.metas("effect:")
         |> Map.values()
         |> Enum.map(&JSON.decode!/1)
-        |> Enum.sort_by(& &1["createdAt"])
+        |> Enum.sort_by(&recorded_order/1)
       else
         []
       end

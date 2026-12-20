@@ -26,10 +26,18 @@ defmodule HalC2.DelegationWakesPropTest do
     after it (Upstream #28204);
   - every wake carries the flow provenance of the turn that delegated the tasks, a
     flow's or a person's, however many wakes came before it;
+  - a task the caller's agent delegated and waits on (`settled_only`) reaches it once:
+    in the wait's answer when it ended while the wait held the turn, else in a wake,
+    also when the user steered the turn or the turn ended during the wait, in either
+    order with the task's end (Upstream #27387, #32573);
+  - a notice of a child's request that was answered or closed while it waited in the
+    caller's queue never runs (Upstream #25680);
 
   and once the commands are done and the caller has worked through its queue, every
   task that ended was named by exactly one wake, and that wake ran to its end or was
-  interrupted.
+  interrupted, unless the wait on it answered with its result, when no wake names it.
+  The caller's turns end, wakes and the user's own included, are interrupted and sent
+  again (a retry), and are steered throughout (Upstream #34568).
   """
 
   use ExUnit.Case, async: false
@@ -107,20 +115,42 @@ defmodule HalC2.DelegationWakesPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # ended: the tasks that ended, in order. asked: the requests the children opened.
-  # returned: what each `ask_waiting` returned, the request its wait told, or nil.
-  def initial_state, do: %{ended: [], asked: [], returned: []}
+  # tasks: the tasks delegated, those of the first turn and those delegated later to be
+  # waited on. ended: the tasks that ended, in order. asked: the requests the children
+  # opened. returned: what each `ask_waiting` returned, the request its wait told, or
+  # nil. waited: each waited-on task with how its wait answered (`delegate_wait/3`).
+  # answered: each request answered or closed, with the caller's runs started by then.
+  def initial_state,
+    do: %{tasks: @tasks, ended: [], asked: [], returned: [], waited: [], answered: []}
 
   def command(state) do
-    working = @tasks -- state.ended
+    working = state.tasks -- state.ended
+    order = oneof([:report_first, :queue_first])
+    unanswered = state.asked -- Enum.map(state.answered, &elem(&1, 0))
 
     frequency(
       [
-        {3, {:call, __MODULE__, :end_turn, [oneof([:report_first, :queue_first])]}},
-        {1, {:call, __MODULE__, :interrupt_wake, [oneof([:report_first, :queue_first])]}},
+        {3, {:call, __MODULE__, :end_turn, [order]}},
+        {1, {:call, __MODULE__, :interrupt_wake, [order]}},
+        {1, {:call, __MODULE__, :retry, [order]}},
         {2, {:call, __MODULE__, :start_next, []}},
-        {1, {:call, __MODULE__, :user_turn, []}}
+        {1, {:call, __MODULE__, :user_turn, []}},
+        {1, {:call, __MODULE__, :steer, []}}
       ] ++
+        if(length(state.tasks) >= length(@tasks) + 3,
+          do: [],
+          else: [
+            {2,
+             {:call, __MODULE__, :delegate_wait,
+              ["w#{length(state.tasks) - length(@tasks) + 1}", during(), order]}}
+          ]
+        ) ++
+        if(unanswered == [],
+          do: [],
+          else: [
+            {2, {:call, __MODULE__, :answer, [oneof(unanswered), oneof(~w(resolved cancelled))]}}
+          ]
+        ) ++
         if(working == [],
           do: [],
           else: [
@@ -133,9 +163,28 @@ defmodule HalC2.DelegationWakesPropTest do
     )
   end
 
+  # What happens while the caller's agent waits on the task it delegated, in order.
+  defp during do
+    oneof([
+      [:finish],
+      [:steer],
+      [:end_run],
+      [:finish, :steer],
+      [:steer, :finish],
+      [:finish, :end_run],
+      [:end_run, :finish],
+      [:steer, :end_run]
+    ])
+  end
+
   def precondition(state, {:call, _, call, [task | _]})
       when call in [:finish, :ask, :ask_waiting],
-      do: task not in state.ended
+      do: task in state.tasks and task not in state.ended
+
+  def precondition(state, {:call, _, :delegate_wait, [task | _]}), do: task not in state.tasks
+
+  def precondition(state, {:call, _, :answer, [request, _status]}),
+    do: request in state.asked and not List.keymember?(state.answered, request, 0)
 
   def precondition(_state, _call), do: true
 
@@ -148,37 +197,82 @@ defmodule HalC2.DelegationWakesPropTest do
   def next_state(state, result, {:call, _, :ask_waiting, [task, _kind, n]}),
     do: %{state | asked: state.asked ++ [request(task, n)], returned: [result | state.returned]}
 
-  def next_state(state, _result, _call), do: state
-
-  def postcondition(state, {:call, _, call, args}, result) do
-    ended = if call == :finish, do: state.ended ++ args, else: state.ended
-
-    asked =
-      case {call, args} do
-        {call, [task, _kind, n]} when call in [:ask, :ask_waiting] ->
-          state.asked ++ [request(task, n)]
-
-        _ ->
-          state.asked
-      end
-
-    returned = if call == :ask_waiting, do: [result | state.returned], else: state.returned
-    caller = stream(@parent)
-
-    ended?(caller, ended) and never_dropped?(caller) and wakes_agree?(caller) and
-      own_turns?(caller) and told_once?(caller, asked, returned) and provenance?(caller)
+  def next_state(state, result, {:call, _, :delegate_wait, [task, during, _order]}) do
+    %{
+      state
+      | tasks: state.tasks ++ [task],
+        ended: if(:finish in during, do: state.ended ++ [task], else: state.ended),
+        waited: state.waited ++ [{task, result}]
+    }
   end
 
-  # Each wake is the delegating turn's: a flow's when it was, never when it was not.
+  def next_state(state, result, {:call, _, :answer, [request, _status]}),
+    do: %{state | answered: state.answered ++ [{request, result}]}
+
+  def next_state(state, _result, _call), do: state
+
+  def postcondition(state, {:call, _, call, args} = command, result) do
+    next = next_state(state, result, command)
+    caller = stream(@parent)
+
+    answered?(call, args, result) and ended?(caller, next.ended) and
+      never_dropped?(caller, read(next)) and wakes_agree?(caller) and own_turns?(caller) and
+      told_once?(caller, next.asked, next.returned) and provenance?(caller) and
+      stale_notices_dropped?(caller, next.answered)
+  end
+
+  # A wait answers with the task's result when the task ended while the wait still held
+  # the caller's turn, and otherwise says the result comes as a message.
+  defp answered?(:delegate_wait, [_task, [first | _], _order], result),
+    do: result == if(first == :finish, do: :read, else: :by_message)
+
+  defp answered?(_call, _args, _result), do: true
+
+  # The tasks whose result a wait handed the caller.
+  defp read(state), do: for({task, :read} <- state.waited, do: task)
+
+  # No notice of a request answered or closed runs after it was: each that started a
+  # run had started it by then.
+  defp stale_notices_dropped?(caller, answered) do
+    messages = StreamState.get(caller, "message")
+
+    Enum.all?(StreamState.list(caller, "run"), fn run ->
+      request = get_in(messages, [run["userMessageId"], "notification", "requestId"])
+
+      case List.keyfind(answered, request, 0) do
+        {_, started} when request != nil ->
+          run["status"] in ["queued", "cancelled"] or run["id"] in started
+
+        _ ->
+          true
+      end
+    end)
+  end
+
+  # Each wake is the delegating turn's (a wake names the tasks of one turn): the first
+  # turn's is the case's flow or nobody's, as the caller is; a turn the user started is
+  # nobody's. A turn a wake or a notice started is a flow's when the turn it goes back
+  # to is (`HalC2.Flows.run_origin/4`), so it is the case's flow or nobody's, never
+  # another's.
   defp provenance?(caller) do
-    expected =
+    runs = StreamState.get(caller, "run")
+    tasks = StreamState.get(caller, "subagent")
+
+    flow =
       case Process.get(:caller_flow) do
         nil -> %{}
         flow -> %{"flowId" => flow, "fromFlow" => true}
       end
 
-    Enum.all?(wakes(caller), fn {message, _ids} ->
-      Map.take(message, ["flowId", "fromFlow"]) == expected
+    Enum.all?(wakes(caller), fn {message, [id | _]} ->
+      run = runs[tasks[id]["runId"]] || %{}
+      origin = Map.take(message, ["flowId", "fromFlow"])
+
+      cond do
+        run["id"] == "parent-run" -> origin == flow
+        String.starts_with?(run["userMessageId"] || "", "msg-user-") -> origin == %{}
+        true -> origin in [%{}, flow]
+      end
     end)
   end
 
@@ -217,19 +311,36 @@ defmodule HalC2.DelegationWakesPropTest do
   end
 
   # Every ended task is delivered, by a wake naming it, or pending on a wake for its
-  # turn that is with the caller now; never acknowledged to no one or disposed.
-  defp never_dropped?(caller) do
+  # turn that is with the caller now, or acknowledged to the wait that handed it over
+  # and named by no wake; never acknowledged to no one, nor disposed unless the turn
+  # that delegated it was interrupted (`given_up/1`).
+  defp never_dropped?(caller, read) do
     named = caller |> wakes() |> Enum.flat_map(fn {_message, ids} -> ids end)
     in_flight = in_flight(caller)
+    given_up = given_up(caller)
 
     Enum.all?(StreamState.list(caller, "subagent"), fn task ->
       case {task["status"], task["completionDelivery"]["state"]} do
         {"running", "pending"} -> true
         {"completed", "delivered"} -> task["id"] in named
         {"completed", "pending"} -> task["runId"] in in_flight and task["id"] not in named
+        {"completed", "acknowledged"} -> task["id"] in read and task["id"] not in named
+        {_status, "disposed"} -> task["id"] in given_up and task["id"] not in named
         _ -> false
       end
     end)
+  end
+
+  # The tasks delegated in a turn that was interrupted, which no longer wake the caller:
+  # an interrupt that is not the user's Stop stops the wakes of the tasks its turn
+  # delegated (`Delegation.stop_wakes/3`), a retry's included.
+  defp given_up(caller) do
+    runs = StreamState.get(caller, "run")
+
+    for task <- StreamState.list(caller, "subagent"),
+        task["completionDelivery"]["state"] == "disposed",
+        runs[task["runId"]]["status"] == "interrupted",
+        do: task["id"]
   end
 
   # No task in two wakes, none named twice in one.
@@ -240,21 +351,37 @@ defmodule HalC2.DelegationWakesPropTest do
 
   # With the commands done, the caller works through what it has: each turn ends and
   # the next starts, until nothing is left. Every task that ended was then named by
-  # one wake, which ran to its end or was interrupted with the task's result in it.
+  # one wake, which ran to its end or was interrupted with the task's result in it,
+  # unless a wait handed its result over or the turn that delegated it was interrupted.
   defp drained?(state) do
-    drain(length(@tasks) * 2 + 20)
+    drain(length(state.tasks) * 2 + 20)
     caller = stream(@parent)
     runs = StreamState.get(caller, "run")
     wakes = wakes(caller)
+    read = read(state)
+    given_up = given_up(caller)
 
     Enum.all?(state.ended, fn task ->
-      case Enum.filter(wakes, fn {_message, ids} -> task in ids end) do
-        [{message, _ids}] -> runs[message["runId"]]["status"] in ["completed", "interrupted"]
-        _ -> false
+      case {task in read or task in given_up,
+            Enum.filter(wakes, fn {_message, ids} -> task in ids end)} do
+        {true, []} ->
+          true
+
+        {false, [{message, _ids}]} ->
+          runs[message["runId"]]["status"] in ~w(completed interrupted)
+
+        _ ->
+          false
       end
     end) and
       Enum.all?(StreamState.list(caller, "subagent"), fn task ->
-        task["status"] != "completed" or task["completionDelivery"]["state"] == "delivered"
+        case {task["status"], task["completionDelivery"]["state"]} do
+          {"completed", "delivered"} -> true
+          {"completed", "acknowledged"} -> task["id"] in read
+          {"completed", "disposed"} -> task["id"] in given_up
+          {"completed", _} -> false
+          _ -> true
+        end
       end)
   end
 
@@ -278,10 +405,14 @@ defmodule HalC2.DelegationWakesPropTest do
   end
 
   # The wakes the caller was sent: a message naming the tasks it carries, with its run.
+  # A queued wake that was cancelled (`Delegation.stop_wakes/3`) never runs, so is none.
   defp wakes(caller) do
+    runs = StreamState.get(caller, "run")
+
     for message <- StreamState.list(caller, "message"),
         ids = get_in(message, ["delegatedCompletion", "taskIds"]),
         ids != nil,
+        (runs[message["runId"]] || %{})["status"] != "cancelled",
         do: {message, ids}
   end
 
@@ -310,8 +441,6 @@ defmodule HalC2.DelegationWakesPropTest do
         "interactionMode" => "default"
       })
 
-    open = %{"status" => "running", "completedAt" => nil}
-
     commit(
       @parent,
       [
@@ -326,34 +455,128 @@ defmodule HalC2.DelegationWakesPropTest do
            "userMessageId" => "parent-message",
            "providerInstanceId" => selection()["instanceId"]
          }}
-      ] ++
-        Enum.flat_map(@tasks, fn task ->
-          [
-            {"subagent", task,
-             Map.merge(open, %{
-               "id" => task,
-               "origin" => "app_owned",
-               "runId" => "parent-run",
-               "childThreadId" => child(task),
-               "title" => task,
-               "completionWake" => "always",
-               "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
-             })},
-            {"node", task, Map.put(open, "id", task)}
-          ]
-        end)
+      ] ++ Enum.flat_map(@tasks, &delegated(&1, "parent-run", "always"))
     )
 
-    for task <- @tasks do
-      commit(child(task), [
-        {"thread", child(task),
-         %{
-           "id" => child(task),
-           "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}
-         }},
-        {"run", "run-1", %{"id" => "run-1", "ordinal" => 1, "status" => "running"}}
-      ])
+    Enum.each(@tasks, &start_child/1)
+  end
+
+  # The task and its node, as the caller's run `run_id` delegating it leaves them.
+  defp delegated(task, run_id, wake) do
+    open = %{"status" => "running", "completedAt" => nil}
+
+    [
+      {"subagent", task,
+       Map.merge(open, %{
+         "id" => task,
+         "origin" => "app_owned",
+         "runId" => run_id,
+         "childThreadId" => child(task),
+         "title" => task,
+         "completionWake" => wake,
+         "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+       })},
+      {"node", task, Map.put(open, "id", task)}
+    ]
+  end
+
+  # The task's child thread, its run working.
+  defp start_child(task) do
+    commit(child(task), [
+      {"thread", child(task),
+       %{
+         "id" => child(task),
+         "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}
+       }},
+      {"run", "run-1", %{"id" => "run-1", "ordinal" => 1, "status" => "running"}}
+    ])
+  end
+
+  # The caller's agent delegates `task` in its turn and waits on it (a turn of the user's
+  # starts first when the caller is idle); meanwhile `during` happens, in order: the
+  # child finishes, the user steers the turn, or the turn ends (`end_turn/1`). Returns
+  # how the wait answered: `:read` with the task's result, `:by_message` saying the
+  # result comes as a message, or what else it said.
+  def delegate_wait(task, during, order) do
+    run = active_run()
+    commit(@parent, delegated(task, run["id"], "settled_only"))
+    start_child(task)
+    waiter = Task.async(fn -> Delegation.wait(@parent, task, 30_000) end)
+
+    Enum.each(during, fn
+      :finish -> finish(task)
+      :steer -> steer()
+      :end_run -> end_turn(order)
+    end)
+
+    case Task.await(waiter, :infinity) do
+      {:ok, %{"status" => "completed", "summary" => _} = reply}
+      when not is_map_key(reply, "waitEnded") ->
+        :read
+
+      {:ok, %{"waitEnded" => true} = reply}
+      when not is_map_key(reply, "summary") or
+             :erlang.map_get("summary", reply) == nil ->
+        :by_message
+
+      other ->
+        other
     end
+  end
+
+  # The caller's active turn, a user's one started for it when it has none.
+  defp active_run do
+    Enum.find_value([fn -> :ok end, &user_turn/0, &start_next/0], fn step ->
+      step.()
+      active()
+    end) || raise "the caller has no turn"
+  end
+
+  defp active, do: Enum.find(StreamState.list(stream(@parent), "run"), &(&1["status"] in @active))
+
+  # The user steers the caller's active turn, if it has one: the message the MC writes
+  # into the turn once its provider took the steer.
+  def steer do
+    case active() do
+      nil ->
+        :ok
+
+      run ->
+        id = "steer-#{System.unique_integer([:positive])}"
+
+        commit(@parent, [
+          {"message", id,
+           %{
+             "id" => id,
+             "runId" => run["id"],
+             "role" => "user",
+             "text" => "steer",
+             "createdBy" => "user"
+           }}
+        ])
+
+        :ok
+    end
+  end
+
+  # The user retries a wake: its turn is interrupted (`interrupt_wake/1`) and the user
+  # sends their message again.
+  def retry(order) do
+    interrupt_wake(order)
+    user_turn()
+  end
+
+  # The child's request is answered or closed. Returns the caller's runs started by
+  # then.
+  def answer(request, status) do
+    started =
+      for run <- StreamState.list(stream(@parent), "run"),
+          run["status"] != "queued",
+          do: run["id"]
+
+    [_, task, _n] = String.split(request, "-")
+    commit(child(task), [{"runtime-request", request, %{"status" => status}}])
+    started
   end
 
   # The task's child answers and its run ends, which reports to the caller at once.
@@ -426,7 +649,7 @@ defmodule HalC2.DelegationWakesPropTest do
   # reports to delegation and starts the next queued turn, from two processes, so
   # either may come first.
   def end_turn(order) do
-    case Enum.find(StreamState.list(stream(@parent), "run"), &(&1["status"] in @active)) do
+    case active() do
       nil ->
         :ok
 

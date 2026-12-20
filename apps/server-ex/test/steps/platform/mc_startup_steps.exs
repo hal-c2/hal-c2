@@ -219,7 +219,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   step "its pairing links use that address", context do
     [link, _expires] = World.mix_output(Mix.Tasks.HalC2.Pair, :run, [[]])
-    base = "http://#{context.lan_host}:#{context.mc.port}/?token="
+    base = "http://#{context.lan_host}:#{context.mc.port}/pair#token="
     assert String.starts_with?(link, base), link
 
     # The link's token pairs over that address.
