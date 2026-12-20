@@ -1,5 +1,5 @@
 name: Triage report
-description: Filed with `npx hal-c2 triage`, where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
+description: Filed after `hal-c2-service triage`, where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
 labels:
   - via-triage
 body:
