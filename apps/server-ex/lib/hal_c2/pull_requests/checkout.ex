@@ -227,7 +227,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp fetch_pr(_cwd, %{kind: "bitbucket", repository: repository}, reference) do
     with {:ok, number} <- number(reference, ~r/(?:^|\/pull-requests\/)(\d+)(?:$|[\/?#])/) do
-      case SourceControl.bitbucket_get("/repositories/#{repository}/pullrequests/#{number}") do
+      # The user's own checkout goes out while background reads wait out a rate limit.
+      case SourceControl.bitbucket_get("/repositories/#{repository}/pullrequests/#{number}",
+             user: true
+           ) do
         nil -> {:error, {:not_found, @not_found}}
         pr -> {:ok, bitbucket(pr)}
       end

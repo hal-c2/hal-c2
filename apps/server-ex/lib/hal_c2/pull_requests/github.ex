@@ -444,7 +444,8 @@ defmodule HalC2.PullRequests.GitHub do
     input = JSON.encode!(%{"query" => query, "variables" => variables})
 
     case gh_json(ctx.cwd, ["api", "graphql", "--hostname", ctx.host, "--input", "-"],
-           input: input
+           input: input,
+           partial: &hidden_reviewers?/1
          ) do
       {:ok, %{"data" => %{} = data}} -> {:ok, data}
       {:ok, _} -> decoded(:error)
@@ -467,10 +468,24 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # The answer's errors that are not a pull request GitHub no longer has: none means
-  # every field that failed is a missing pull request (`NOT_FOUND`), which is an answer.
+  # Whether every error is GitHub refusing to show the app a requested reviewer (a team
+  # or user its token may not see): the reviewer comes back null and the rest of the
+  # answer stands.
+  defp hidden_reviewers?(errors), do: Enum.all?(errors, &hidden_reviewer?/1)
+
+  defp hidden_reviewer?(%{"type" => "FORBIDDEN", "path" => [_ | _] = path}),
+    do: List.last(path) == "requestedReviewer"
+
+  defp hidden_reviewer?(_), do: false
+
+  # The answer's errors that are not a pull request GitHub no longer has, nor a reviewer
+  # it hides: none means every field that failed is a missing pull request
+  # (`NOT_FOUND`) or a hidden reviewer, which is an answer.
   defp other_errors(errors) do
-    case Enum.reject(errors, &(is_map(&1) and &1["type"] == "NOT_FOUND")) do
+    case Enum.reject(
+           errors,
+           &(is_map(&1) and (&1["type"] == "NOT_FOUND" or hidden_reviewer?(&1)))
+         ) do
       [] -> nil
       [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
       _ -> {:failed, "GitHub answered the summaries with an error."}
@@ -2144,7 +2159,8 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  defp nodes(pr, path, key), do: for(n <- get_in(pr, path) || [], n, do: n[key])
+  defp nodes(pr, path, key),
+    do: Enum.flat_map(get_in(pr, path) || [], &List.wrap(&1 && &1[key]))
 
   # The author carries the facts the code review plugin trusts a comment by (`trust/2`'s
   # `isUser`, `association`, `id` and `type`).

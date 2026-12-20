@@ -11,8 +11,10 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
+  alias HalC2.SourceControl.{BitbucketGate, Http}
 
   @timeout 10_000
+  @bitbucket_timeout 30_000
 
   @vcs [
     {"git", "Git", "git", true,
@@ -124,29 +126,89 @@ defmodule HalC2.SourceControl do
   end
 
   @doc "A Bitbucket API GET's decoded JSON object (`path` under the API base), or nil."
-  def bitbucket_get(path) do
+  def bitbucket_get(path, opts \\ []) do
+    case bitbucket_request(path, opts) do
+      {:ok, object} -> object
+      {:error, _} -> nil
+    end
+  end
+
+  @doc """
+  A Bitbucket API GET (`path` under the API base): `{:ok, object}`, or `{:error, {reason,
+  detail}}` with `reason` `:rate_limited`, `:timeout` (no whole answer within 30
+  seconds), `:unauthenticated`, `:not_found` or `:failed`. It waits its turn at
+  `HalC2.SourceControl.BitbucketGate`, as a background read unless `user: true` (a
+  request the user made), which goes out while Bitbucket's rate limit pauses the rest.
+  """
+  def bitbucket_request(path, opts \\ []) do
     %{base: base, authorization: authorization} = bitbucket_config()
     url = String.trim_trailing(base, "/") <> path
-    headers = if authorization, do: [{~c"authorization", to_charlist(authorization)}], else: []
+    headers = if authorization, do: [{"authorization", authorization}], else: []
+    timeout = bitbucket_timeout()
+    kind = if opts[:user], do: :user, else: :background
 
-    case :httpc.request(
-           :get,
-           {to_charlist(url), headers},
-           [timeout: @timeout, ssl: :httpc.ssl_verify_host_options(true)],
-           body_format: :binary
-         ) do
-      {:ok, {{_, 200, _}, _, body}} ->
-        case JSON.decode(body) do
-          {:ok, %{} = user} -> user
-          _ -> nil
-        end
+    BitbucketGate.run(
+      kind,
+      fn -> bitbucket_answer(Http.request(:get, url, headers, timeout: timeout), timeout) end,
+      &bitbucket_now/0
+    )
+    |> case do
+      # Held back unsent while the pause lasts.
+      {:error, {:rate_limited, until}} when is_integer(until) ->
+        {:error, {:rate_limited, "Bitbucket's rate limit was reached; try again shortly."}}
 
-      _ ->
-        nil
+      other ->
+        other
     end
-  rescue
-    _ -> nil
   end
+
+  @doc "How long a Bitbucket request may take for its whole answer (ms): 30 seconds."
+  def bitbucket_timeout, do: Application.get_env(:hal_c2, :bitbucket_timeout, @bitbucket_timeout)
+
+  # `{outcome, result}` for the gate: what the answer tells it, and what the caller gets.
+  defp bitbucket_answer({:ok, 200, _headers, body}, _timeout) do
+    case JSON.decode(body) do
+      {:ok, %{} = object} -> {:answered, {:ok, object}}
+      _ -> {:answered, {:error, {:failed, "Bitbucket answered in an unexpected shape."}}}
+    end
+  end
+
+  defp bitbucket_answer({:ok, 429, headers, _body}, _timeout) do
+    {{:limited, retry_after(headers["retry-after"])},
+     {:error, {:rate_limited, "Bitbucket's rate limit was reached; try again shortly."}}}
+  end
+
+  defp bitbucket_answer({:ok, status, _headers, _body}, _timeout) when status in [401, 403],
+    do: {:answered, {:error, {:unauthenticated, "Bitbucket refused the credentials."}}}
+
+  defp bitbucket_answer({:ok, 404, _headers, _body}, _timeout),
+    do: {:answered, {:error, {:not_found, "Bitbucket has no such repository or pull request."}}}
+
+  defp bitbucket_answer({:ok, status, _headers, _body}, _timeout),
+    do: {:answered, {:error, {:failed, "Bitbucket answered with HTTP #{status}."}}}
+
+  defp bitbucket_answer({:error, :timeout}, timeout) do
+    seconds = if rem(timeout, 1000) == 0, do: div(timeout, 1000), else: timeout / 1000
+    {:failed, {:error, {:timeout, "Bitbucket did not answer within #{seconds} seconds."}}}
+  end
+
+  defp bitbucket_answer({:error, detail}, _timeout), do: {:failed, {:error, {:failed, detail}}}
+
+  # Retry-After in seconds, as Bitbucket gives it; a date or nothing leaves the backoff.
+  defp retry_after(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {seconds, ""} when seconds >= 0 -> seconds * 1000
+      _ -> nil
+    end
+  end
+
+  defp retry_after(_), do: nil
+
+  # `:bitbucket_clock` (ms) stands in for the monotonic clock in tests.
+  defp bitbucket_now,
+    do:
+      (Application.get_env(:hal_c2, :bitbucket_clock) ||
+         fn -> System.monotonic_time(:millisecond) end).()
 
   defp tool(label, exe, hint) do
     base = %{"label" => label, "executable" => exe, "installHint" => hint}
@@ -432,7 +494,9 @@ defmodule HalC2.SourceControl do
       "bitbucket" ->
         with [workspace, slug] <- String.split(repository, "/", parts: 2),
              %{"full_name" => name, "links" => links} <-
-               bitbucket_get("/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}") do
+               bitbucket_get("/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}",
+                 user: true
+               ) do
           clone = fn kind ->
             Enum.find_value(
               links["clone"] || [],
