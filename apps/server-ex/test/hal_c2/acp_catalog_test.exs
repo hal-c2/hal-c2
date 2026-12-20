@@ -357,6 +357,40 @@ defmodule HalC2.Acp.CatalogTest do
     refute_receive {:EXIT, _, _}, 100
   end
 
+  test "an archive whose listing runs past the cap is refused and not installed",
+       %{served: served, base: base, tmp_dir: dir} do
+    # A tar that lists a little over 1 MiB, the cap on what the MC holds of a listing.
+    bin = Path.join(dir, "fake-tar-bin")
+    File.mkdir_p!(bin)
+    File.write!(Path.join(bin, "tar"), "#!/bin/sh\nhead -c 1100000 /dev/zero | tr '\\0' 'a'\n")
+    File.chmod!(Path.join(bin, "tar"), 0o755)
+    path = System.get_env("PATH")
+    on_exit(fn -> if path, do: System.put_env("PATH", path), else: System.delete_env("PATH") end)
+    System.put_env("PATH", bin <> ":" <> (path || ""))
+
+    File.write!(Path.join(served, "fake.tar.bz2"), "not really bzip2")
+    sha = :crypto.hash(:sha256, "not really bzip2") |> Base.encode16(case: :lower)
+
+    agent = fake(base, sha)
+
+    agent =
+      put_in(
+        agent,
+        ["distribution", "binary", HalC2.Acp.Catalog.platform(), "archive"],
+        "#{base}/fake.tar.bz2"
+      )
+
+    publish(served, [agent])
+
+    assert {:error, %{"_tag" => "AcpRegistryOperationError", "reason" => "archive_invalid"} = err} =
+             HalC2.Acp.Catalog.prepare(%{"agentId" => "fake-agent"})
+
+    assert err["message"] =~ "produced more output than expected"
+
+    home = Application.fetch_env!(:hal_c2, :home)
+    assert Path.wildcard(Path.join(home, "tools/fake-agent/**/bin/fake")) == []
+  end
+
   # An MC that loads new code keeps the index it read before: the new code's entries
   # still apply to it.
   test "an index read before an upgrade runs Kimi Code", %{base: base, sha: sha} do
