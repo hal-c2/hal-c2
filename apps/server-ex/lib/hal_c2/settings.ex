@@ -1520,7 +1520,13 @@ defmodule HalC2.Settings do
   defp commit_waiting!({tmp, path} = move, seen, tries_left) do
     rename = Application.get_env(:hal_c2, :file_rename, &File.rename/2)
 
-    result = if File.read(path) == seen, do: rename.(tmp, path), else: {:changed, path}
+    # A holder can block reads too: that is the hold, not a change.
+    result =
+      case File.read(path) do
+        ^seen -> rename.(tmp, path)
+        {:error, reason} when reason in @held -> {:error, reason}
+        _ -> {:changed, path}
+      end
 
     case result do
       :ok ->

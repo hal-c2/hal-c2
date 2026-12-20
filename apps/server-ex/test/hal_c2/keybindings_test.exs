@@ -172,6 +172,22 @@ defmodule HalC2.KeybindingsTest do
       assert message =~ "changed meanwhile"
       assert JSON.decode!(File.read!(path)) == [theirs]
     end
+
+    test "a holder that blocks reads too is waited out, not taken for a change", %{path: path} do
+      File.write!(path, "[]")
+      on_exit(fn -> File.chmod(path, 0o600) end)
+
+      put_env(:file_rename, fn _tmp, path ->
+        File.chmod!(path, 0o000)
+        {:error, :eacces}
+      end)
+
+      assert {:error, message} = HalC2.Settings.edit_keybindings(&(&1 ++ [@rule]))
+      refute message =~ "changed meanwhile"
+      assert message =~ "permission denied"
+      File.chmod!(path, 0o600)
+      assert File.read!(path) == "[]"
+    end
   end
 
   test "on any other system a held file fails the save at once", %{path: path} do
