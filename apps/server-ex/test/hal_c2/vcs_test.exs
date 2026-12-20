@@ -400,8 +400,7 @@ defmodule HalC2.VcsTest do
   end
 
   # The branch, its upstream and its repository are read for the fetch before git status,
-  # within its
-  # time limit: a git that hangs there never holds the refresh past it.
+  # within its time limit: a git that hangs there never holds the refresh past it.
   describe "a refresh with a git that hangs" do
     setup %{tmp_dir: dir} do
       on_exit(fn ->
