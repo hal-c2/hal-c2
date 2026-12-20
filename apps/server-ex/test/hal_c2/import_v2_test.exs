@@ -57,10 +57,47 @@ defmodule HalC2.Import.V2Test do
     assert report.source_events == 6
     assert report.events == 2
 
+    assert for(%{sequence: n, reason: "its payload is not an object"} <- report.unreadable, do: n) ==
+             [2, 3, 4, 5]
+
     {kind, id, entity} = HalC2.Import.V2.entity("thread.visited", renamed)
 
     assert HalC2.StreamState.load(HalC2.Store.path(store), "thread-1").entities ==
              %{kind => %{id => entity}}
+  end
+
+  # Upstream #35884: one payload that is not JSON stopped the whole upgrade.
+  @tag :tmp_dir
+  test "an event whose payload is not JSON is left out and named, and the import goes on",
+       %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    thread = %{"id" => "thread-1", "title" => "New thread", "projectId" => "project-1"}
+    renamed = Map.put(thread, "title", "Renamed")
+    next = %{"id" => "thread-2", "title" => "Next", "projectId" => "project-1"}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread},
+      {"thread", "thread-1", "thread.visited", {:raw, ~s({"id": "thread-1", )}},
+      {"thread", "thread-1", "thread.visited", renamed},
+      {"thread", "thread-2", "thread.created", next}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, report} = HalC2.Import.V2.run(source, store)
+    assert report.streams == 2
+
+    assert [%{stream: "thread-1", sequence: 2, type: "thread.visited"} = left_out] =
+             report.unreadable
+
+    assert HalC2.Import.V2.describe(left_out) =~
+             ~r/^thread-1, event 2 \(thread.visited\): its payload is not JSON \(.+\)$/
+
+    for {stream, payload} <- [{"thread-1", renamed}, {"thread-2", next}] do
+      {kind, id, entity} = HalC2.Import.V2.entity("thread.visited", payload)
+
+      assert HalC2.StreamState.load(HalC2.Store.path(store), stream).entities ==
+               %{kind => %{id => entity}}
+    end
   end
 
   @tag :tmp_dir
@@ -348,7 +385,7 @@ defmodule HalC2.Import.V2Test do
           agg,
           stream,
           type,
-          IO.iodata_to_binary(JSON.encode_to_iodata!(payload)),
+          payload_json(payload),
           "2026-09-01T12:00:00.000Z",
           if(agg == "project", do: nil, else: 2)
         ])
@@ -359,4 +396,8 @@ defmodule HalC2.Import.V2Test do
     :ok = Sqlite3.release(db, stmt)
     Sqlite3.execute(db, "COMMIT")
   end
+
+  # `{:raw, text}` is stored as it is, as a damaged log holds it.
+  defp payload_json({:raw, text}), do: text
+  defp payload_json(payload), do: IO.iodata_to_binary(JSON.encode_to_iodata!(payload))
 end

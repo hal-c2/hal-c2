@@ -4238,16 +4238,18 @@ defmodule HalC2.Steps.Threads do
       Exqlite.Sqlite3.prepare(db, """
       INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json,
         occurred_at, application_event_version)
-      VALUES ('thread', ?1, 'message.sent', ?2, '2026-09-01T12:00:00.000Z', 2)
+      VALUES ('thread', ?1, 'message.sent', ?2, ?3, 2)
       """)
 
     # One transaction: thousands of commits, each synced to disk, outlast the test on a
     # busy disk.
     :ok = Exqlite.Sqlite3.execute(db, "BEGIN")
 
+    # The last one's time cannot be read, which stops the import there; a payload that
+    # cannot be read would be left out instead (`HalC2.Import.V2`).
     for k <- 1..n do
-      payload = if k == n, do: "{", else: JSON.encode!(t3_more_message(id, k))
-      :ok = Exqlite.Sqlite3.bind(stmt, [id, payload])
+      at = if k == n, do: "not a time", else: "2026-09-01T12:00:00.000Z"
+      :ok = Exqlite.Sqlite3.bind(stmt, [id, JSON.encode!(t3_more_message(id, k)), at])
       :done = Exqlite.Sqlite3.step(db, stmt)
     end
 
@@ -4265,11 +4267,10 @@ defmodule HalC2.Steps.Threads do
     {:ok, stmt} =
       Exqlite.Sqlite3.prepare(
         db,
-        "UPDATE orchestration_events SET payload_json = ?1 WHERE sequence = (SELECT MAX(sequence) FROM orchestration_events)"
+        "UPDATE orchestration_events SET occurred_at = '2026-09-01T12:00:00.000Z' WHERE stream_id = ?1 AND sequence = (SELECT MAX(sequence) FROM orchestration_events)"
       )
 
-    message = t3_more_message(context.t3.ids[title], context.t3_more)
-    :ok = Exqlite.Sqlite3.bind(stmt, [JSON.encode!(message)])
+    :ok = Exqlite.Sqlite3.bind(stmt, [context.t3.ids[title]])
     :done = Exqlite.Sqlite3.step(db, stmt)
     :ok = Exqlite.Sqlite3.release(db, stmt)
     :ok = Exqlite.Sqlite3.close(db)
@@ -4318,7 +4319,7 @@ defmodule HalC2.Steps.Threads do
     {:ok, stmt} =
       Exqlite.Sqlite3.prepare(db, """
       DELETE FROM orchestration_events
-      WHERE stream_id = ?1 AND occurred_at = '2026-09-01T12:00:00.000Z'
+      WHERE stream_id = ?1 AND occurred_at IN ('2026-09-01T12:00:00.000Z', 'not a time')
       """)
 
     :ok = Exqlite.Sqlite3.bind(stmt, [context.t3.ids[title]])

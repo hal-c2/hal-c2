@@ -23,6 +23,12 @@ defmodule HalC2.Import.V2 do
   its v2 thread lacks from its version 1 events (`@v1_details`), as that install's
   later repair did; a detail its v2 thread holds, even as null, is kept.
 
+  An event whose payload cannot be read (not JSON, or JSON that is not an object) is
+  left out, and the rest of its stream and the streams after it go on. The source is
+  never written, so it stays as it was; the report names each one left out
+  (`describe/1`). Anything else an event's import trips on fails the import, naming
+  the stream and the event.
+
   Options: `:only`, the stream ids to import, and `:rewrite`, a function every event's
   payload goes through first (`HalC2.ThreadArchive.rewriter/4`, to land in another project).
   `:resume` names streams an import that stopped partway left in the store, as
@@ -66,7 +72,16 @@ defmodule HalC2.Import.V2 do
           source_events: non_neg_integer,
           events: non_neg_integer,
           source_bytes: non_neg_integer,
-          bytes: non_neg_integer
+          bytes: non_neg_integer,
+          unreadable: [unreadable]
+        }
+
+  @typedoc "An event left out: its stream, its `sequence` in the source, its type and why."
+  @type unreadable :: %{
+          stream: String.t(),
+          sequence: integer,
+          type: String.t(),
+          reason: String.t()
         }
 
   @spec run(String.t(), GenServer.server(), keyword) :: {:ok, report}
@@ -85,7 +100,15 @@ defmodule HalC2.Import.V2 do
         raise "#{id} holds more here than its install now has, so it cannot be continued"
       end
 
-      totals = %{streams: 0, source_events: 0, events: 0, source_bytes: 0, bytes: 0}
+      totals = %{
+        streams: 0,
+        source_events: 0,
+        events: 0,
+        source_bytes: 0,
+        bytes: 0,
+        unreadable: []
+      }
+
       progress = progress(db, streams, opts[:progress])
 
       report =
@@ -102,7 +125,10 @@ defmodule HalC2.Import.V2 do
               &progress.(totals.source_events + &1)
             )
 
-          Map.merge(totals, stream_report, fn _k, a, b -> a + b end)
+          Map.merge(totals, stream_report, fn
+            :unreadable, a, b -> a ++ b
+            _k, a, b -> a + b
+          end)
           |> Map.update!(:streams, &(&1 + 1))
         end)
 
@@ -133,6 +159,11 @@ defmodule HalC2.Import.V2 do
     :ok = Sqlite3.release(db, stmt)
     fn read -> report.(read, total) end
   end
+
+  @doc "One line naming an event the import left out and why."
+  @spec describe(unreadable) :: String.t()
+  def describe(%{stream: stream, sequence: sequence, type: type, reason: reason}),
+    do: "#{stream}, event #{sequence} (#{type}): #{reason}"
 
   @doc "Maps an earlier install's event to `{kind, entity_id, entity}`, or `nil` when it carries no entity."
   @spec entity(String.t(), map) :: {String.t(), String.t(), map} | nil
@@ -186,7 +217,7 @@ defmodule HalC2.Import.V2 do
   defp import_stream(db, store, aggregate, stream_id, legacy?, {skip, last}, rewrite, progress) do
     {:ok, stmt} =
       Sqlite3.prepare(db, """
-      SELECT event_type, payload_json, occurred_at FROM orchestration_events
+      SELECT sequence, event_type, payload_json, occurred_at FROM orchestration_events
       WHERE aggregate_kind = ?1 AND stream_id = ?2
         AND (?3 OR aggregate_kind = 'project' OR application_event_version = 2)
       ORDER BY sequence
@@ -215,7 +246,8 @@ defmodule HalC2.Import.V2 do
       source_events: 0,
       events: 0,
       source_bytes: 0,
-      bytes: 0
+      bytes: 0,
+      unreadable: []
     }
 
     acc = step(db, stmt, acc, store, stream_kind, stream_id)
@@ -231,7 +263,10 @@ defmodule HalC2.Import.V2 do
     acc = flush(acc, store, stream_kind, stream_id)
     acc = verify_tail(acc, store, stream_id)
     HalC2.Projection.rebuild(store, stream_id)
-    Map.take(acc, [:source_events, :events, :source_bytes, :bytes])
+
+    acc
+    |> Map.update!(:unreadable, &Enum.reverse/1)
+    |> Map.take([:source_events, :events, :source_bytes, :bytes, :unreadable])
   end
 
   # The `@v1_details` a migrated thread's version 1 events give it, or nil for none.
@@ -274,20 +309,32 @@ defmodule HalC2.Import.V2 do
       end
 
     acc =
-      Enum.reduce(rows, acc, fn [type, json, occurred_at], acc ->
+      Enum.reduce(rows, acc, fn [sequence, type, json, occurred_at], acc ->
         acc = %{
           acc
           | source_events: acc.source_events + 1,
             source_bytes: acc.source_bytes + byte_size(json)
         }
 
-        # An event whose payload is not an object cannot be read: skip it. One that is
-        # not JSON at all fails the thread's import instead, so a retry can pick it up
-        # once the log is readable (`HalC2.Import.PreviousInstall`).
         acc =
-          case JSON.decode!(json) do
-            %{} = payload -> diff_event(acc, type, acc.rewrite.(payload), occurred_at)
-            _ -> acc
+          case payload(json) do
+            {:ok, payload} ->
+              try do
+                diff_event(acc, type, acc.rewrite.(payload), occurred_at)
+              rescue
+                # The import's own failures (a resume that cannot go on) name the stream.
+                error in RuntimeError ->
+                  reraise error, __STACKTRACE__
+
+                error ->
+                  reraise "#{stream_id}, event #{sequence} (#{type}) could not be imported: " <>
+                            Exception.message(error),
+                          __STACKTRACE__
+              end
+
+            {:error, reason} ->
+              left_out = %{stream: stream_id, sequence: sequence, type: type, reason: reason}
+              %{acc | unreadable: [left_out | acc.unreadable]}
           end
 
         if acc.pending_count >= @batch, do: flush(acc, store, stream_kind, stream_id), else: acc
@@ -297,9 +344,25 @@ defmodule HalC2.Import.V2 do
     if status == :more, do: step(db, stmt, acc, store, stream_kind, stream_id), else: acc
   end
 
+  # An event's payload, or why it cannot be read.
+  defp payload(json) do
+    case JSON.decode(json) do
+      {:ok, %{} = payload} -> {:ok, payload}
+      {:ok, _} -> {:error, "its payload is not an object"}
+      {:error, reason} -> {:error, "its payload is not JSON (#{json_error(reason)})"}
+    end
+  end
+
+  defp json_error({:unexpected_end, at}), do: "it ends early, at byte #{at}"
+  defp json_error({:invalid_byte, at, _byte}), do: "unexpected byte at #{at}"
+  defp json_error({:unexpected_sequence, at, _bytes}), do: "unexpected text at byte #{at}"
+  defp json_error(reason), do: inspect(reason)
+
   defp unix_ms(iso) do
-    {:ok, dt, _} = DateTime.from_iso8601(iso)
-    DateTime.to_unix(dt, :millisecond)
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
+      {:error, _} -> raise ArgumentError, "its time #{inspect(iso)} cannot be read"
+    end
   end
 
   defp diff_event(%{v1: %{} = v1} = acc, type, payload, occurred_at) do

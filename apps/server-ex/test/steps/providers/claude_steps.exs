@@ -4675,7 +4675,14 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # Shared with migration.feature, whose thread was migrated (`context.migrated`).
   step "the user sends another message", context do
+    if context[:migrated],
+      do: HalC2.Steps.Orchestration.Migration.send_another(context),
+      else: send_another(context)
+  end
+
+  defp send_another(context) do
     selection = %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6", "options" => []}
     context = World.post_message(context, @thread, "what next?", %{"modelSelection" => selection})
 
