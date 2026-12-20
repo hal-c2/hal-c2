@@ -602,9 +602,17 @@
   },
   {
     "name": "list_scheduled_tasks",
-    "description": "List the scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
+    "description": "List the scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Give scheduledTaskId to look up one task, and projectId to require the project too: a task is returned only when every given id matches it. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
     "inputSchema": {
       "type": "object",
+      "properties": {
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
       "additionalProperties": false
     }
   },

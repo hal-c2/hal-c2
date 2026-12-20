@@ -1132,16 +1132,24 @@ defmodule HalC2.ScheduledTasks do
     Process.flag(:trap_exit, true)
     path = Path.join(HalC2.Paths.data_dir(), "scheduled-tasks.json")
 
+    {stored, unreadable} = path |> load() |> Enum.split_with(&readable?/1)
+
     tasks =
-      for task <- load(path), into: %{} do
+      for task <- stored, into: %{} do
         # A run this MC was in the middle of when it stopped did not finish.
         task =
-          if task["lastRunStatus"] == "running",
-            do:
+          cond do
+            task["lastRunStatus"] == "running" ->
               task
               |> stopped_deliveries()
-              |> finished({:error, "The server stopped during this run."}, now()),
-            else: task
+              |> finished({:error, "The server stopped during this run."}, now())
+
+            task["cutShort"] ->
+              task |> Map.delete("cutShort") |> reaimed(now())
+
+            true ->
+              task
+          end
 
         {task["id"], task}
       end
@@ -1163,9 +1171,13 @@ defmodule HalC2.ScheduledTasks do
       # Per timer record, when its recent webhook deliveries passed its checks and
       # when its recent ignored ones were logged: the rate limits, kept in memory.
       webhook_hits: %{},
-      webhook_logged: %{}
+      webhook_logged: %{},
+      # Records this MC cannot read: never run, and kept as they are, but no longer
+      # marked running, so a repaired one is not taken for a run still going.
+      unreadable: Enum.map(unreadable, &released/1)
     }
 
+    if unreadable != [], do: save(state)
     {:ok, state, {:continue, :pages}}
   end
 
@@ -1529,14 +1541,24 @@ defmodule HalC2.ScheduledTasks do
     # A run that dies because what it was waiting on stopped — the MC going
     # down around it, its flow's processes first — is the run the next start
     # would have found still running and marked in the same words.
-    message =
-      case reason do
-        :shutdown -> "The server stopped during this run."
-        {:shutdown, _} -> "The server stopped during this run."
-        _ -> "The run stopped: #{inspect(reason)}"
-      end
+    stopping? = match?(:shutdown, reason) or match?({:shutdown, _}, reason)
 
-    {state, _task} = complete(state, pid, {:error, message})
+    message =
+      if stopping?,
+        do: "The server stopped during this run.",
+        else: "The run stopped: #{inspect(reason)}"
+
+    trigger = runs[pid][:trigger]
+    {state, task} = complete(state, pid, {:error, message})
+
+    # Its next run is aimed from now, but the MC may be down long past it: marked,
+    # the next start aims it from there instead (`init/1`), as it would a run
+    # still marked running.
+    state =
+      if stopping? and task != nil and trigger == "scheduled",
+        do: put(state, Map.put(task, "cutShort", true)),
+        else: state
+
     {:noreply, changed(state)}
   end
 
@@ -1602,6 +1624,7 @@ defmodule HalC2.ScheduledTasks do
       |> Map.put_new(:view_generation, 0)
       |> Map.put_new(:webhook_hits, %{})
       |> Map.put_new(:webhook_logged, %{})
+      |> Map.put_new(:unreadable, [])
 
     {:ok, %{state | runs: runs}}
   end
@@ -1621,7 +1644,11 @@ defmodule HalC2.ScheduledTasks do
       "#{task["id"]}:#{DateTime.to_unix(at, :millisecond)}:#{trigger}" <>
         if(delivery, do: ":#{delivery}", else: "")
 
-    running = Map.merge(task, %{"lastRunStatus" => "running", "updatedAt" => iso(at)})
+    running =
+      task
+      |> Map.delete("cutShort")
+      |> Map.merge(%{"lastRunStatus" => "running", "updatedAt" => iso(at)})
+
     # The thread this run's prompt lands in, for a run stopped mid-send: a flow
     # run's own cleanup finds it on its run record, but a prompt sent in the
     # flow's place (a test's fake) is cleaned up here, in the thread the task
@@ -2174,7 +2201,7 @@ defmodule HalC2.ScheduledTasks do
   defp ignored_entry(state, task, outcome, detail, at) do
     case skipped(state, task, outcome, detail, at) do
       {:logged, state, delivery} ->
-        save(state.path, sorted(state))
+        save(state)
         tell(state)
         {state, delivery}
 
@@ -2460,6 +2487,16 @@ defmodule HalC2.ScheduledTasks do
 
   defp running?(state, id), do: Enum.any?(state.runs, fn {_, run} -> run.id == id end)
 
+  # A run the MC's stop cut short aimed its next run from the stop; one that
+  # passed while the MC was down is aimed from the start instead.
+  defp reaimed(%{"nextRunAt" => next} = task, at) when is_binary(next) do
+    if before?(next, at, 0) and task["enabled"] == true,
+      do: Map.put(task, "nextRunAt", next_run(task["schedule"], at)),
+      else: task
+  end
+
+  defp reaimed(task, _at), do: task
+
   defp put(state, task), do: %{state | tasks: Map.put(state.tasks, task["id"], aim(task))}
 
   # A held task has no next run, whatever else just aimed it.
@@ -2539,7 +2576,7 @@ defmodule HalC2.ScheduledTasks do
 
   # Saves, tells watchers, shows page tasks on their pages, and re-arms the timer.
   defp changed(state) do
-    save(state.path, sorted(state))
+    save(state)
     tell(state)
     state |> show_pages() |> schedule()
   end
@@ -2684,6 +2721,41 @@ defmodule HalC2.ScheduledTasks do
     else
       _ -> []
     end
+  end
+
+  # A record whose fields the scheduler cannot work with: hand-edited, or written by
+  # a broken build. One such record must not take the others down with it.
+  defp readable?(task) do
+    is_binary(task["id"]) and is_boolean(task["enabled"]) and is_map(task["schedule"]) and
+      Enum.all?(~w(nextRunAt lastRunStatus threadId), &(task[&1] == nil or is_binary(task[&1]))) and
+      (task["runCount"] == nil or is_integer(task["runCount"])) and
+      (task["flow"] == nil or
+         (is_map(task["flow"]) and is_binary(task["flow"]["flowId"]) and
+            is_binary(task["flow"]["nodeId"]))) and
+      (task["page"] == nil or is_map(task["page"])) and
+      Enum.all?(~w(webhookDeliveries webhookIgnored), &list_of_maps?(task[&1])) and
+      (task["webhookKeys"] == nil or is_map(task["webhookKeys"]))
+  end
+
+  defp list_of_maps?(nil), do: true
+  defp list_of_maps?(list) when is_list(list), do: Enum.all?(list, &is_map/1)
+  defp list_of_maps?(_), do: false
+
+  defp released(%{"lastRunStatus" => "running"} = task),
+    do:
+      Map.merge(task, %{
+        "lastRunStatus" => "failed",
+        "lastRunError" => "The server stopped during this run."
+      })
+
+  defp released(task), do: task
+
+  # The readable records, then each unreadable one that no readable record has
+  # replaced (flows arm a fresh record for their task's node).
+  defp save(state) do
+    ids = MapSet.new(Map.keys(state.tasks))
+    kept = Enum.reject(state.unreadable, &MapSet.member?(ids, &1["id"]))
+    save(state.path, sorted(state) ++ kept)
   end
 
   defp save(path, tasks) do
