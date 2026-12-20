@@ -42,13 +42,6 @@ defmodule HalC2.ProviderVersionsPropTest do
 
   defp versions, do: oneof([semver(), dotted()])
 
-  defp same_kind(kind) do
-    case kind do
-      :semver -> semver()
-      :dotted -> dotted()
-    end
-  end
-
   property "of two versions at most one is newer, and none is newer than itself",
     numtests: HalC2.Prop.numtests(200) do
     forall {a, b} <- {versions(), versions()} do
@@ -58,12 +51,10 @@ defmodule HalC2.ProviderVersionsPropTest do
 
   property "newer is transitive, and two versions that neither is newer than agree on every third",
     numtests: HalC2.Prop.numtests(300) do
-    forall kind <- oneof([:semver, :dotted]) do
-      forall {a, b, c} <- {same_kind(kind), same_kind(kind), same_kind(kind)} do
-        implies_transitive = not (newer?(a, b) and newer?(b, c)) or newer?(a, c)
-        tied = not (not newer?(a, b) and not newer?(b, a)) or newer?(a, c) == newer?(b, c)
-        implies_transitive and tied
-      end
+    forall {a, b, c} <- {versions(), versions(), versions()} do
+      implies_transitive = not (newer?(a, b) and newer?(b, c)) or newer?(a, c)
+      tied = not (not newer?(a, b) and not newer?(b, a)) or newer?(a, c) == newer?(b, c)
+      implies_transitive and tied
     end
   end
 

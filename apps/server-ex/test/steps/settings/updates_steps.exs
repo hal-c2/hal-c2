@@ -756,9 +756,21 @@ defmodule HalC2.Steps.Settings.Updates do
 
   step "the MC matches the configured mise tool and runs the upgrade with that backend name",
        context do
-    assert context.mise_log |> File.read!() |> String.split("\n", trim: true) ==
-             ["ls --json --installed", "upgrade npm:@openai/codex"]
+    # Listing the tools also happens whenever the update command is shown.
+    lines = context.mise_log |> File.read!() |> String.split("\n", trim: true)
+    assert "ls --json --installed" in lines
 
+    assert Enum.filter(lines, &String.starts_with?(&1, "upgrade")) == [
+             "upgrade npm:@openai/codex"
+           ]
+
+    context
+  end
+
+  step "the update command shown for that provider is the one the MC ran", context do
+    assert {:ok, %{"providers" => providers}} = context.reply
+    shown = advisory(%{providers: providers}, "Codex")["updateCommand"]
+    assert shown == "mise upgrade npm:@openai/codex"
     context
   end
 

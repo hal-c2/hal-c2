@@ -1602,6 +1602,7 @@ Feature: Updating the server, the desktop app and providers
       Given a provider is installed through mise under its backend name rather than a short alias
       When the user updates that provider
       Then the MC matches the configured mise tool and runs the upgrade with that backend name
+      And the update command shown for that provider is the one the MC ran
 
   Rule: Maintaining an environment from a phone
 

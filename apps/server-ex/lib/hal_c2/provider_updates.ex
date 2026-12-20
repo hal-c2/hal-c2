@@ -41,6 +41,14 @@ defmodule HalC2.ProviderUpdates do
   # An update is given 30 "minutes" (`:provider_update_minute` shortens one in tests)
   # before it is killed: a silent 300 MB download outlives five.
   @update_minutes 30
+  # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
+  # configures the tool by, not the provider's short name (always as `mise`).
+  defp shown_command(driver, path, instance, ["mise", "upgrade", _] = command) do
+    ["mise" | tl(mise_backend(command, path, update_env(driver, instance, command)))]
+  end
+
+  defp shown_command(_driver, _path, _instance, command), do: command
+
   # What mise calls each provider's tool when it is not configured by a backend name.
   @mise_tools %{
     "codex" => "codex",
@@ -67,7 +75,9 @@ defmodule HalC2.ProviderUpdates do
         do: latest_for(driver, path, update, instance)
 
     # A command the user runs by hand (WinGet) is shown, but never run for them.
-    shown = update || manual_command(driver, path)
+    shown =
+      (update && shown_command(driver, path, instance, update)) || manual_command(driver, path)
+
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
       do: HalC2.PersistentTerm.put({__MODULE__, instance, :offered}, update)
@@ -1207,17 +1217,25 @@ defmodule HalC2.ProviderUpdates do
   # asked to do: it rejects a numeric prerelease identifier past 53 bits.
   @doc false
   def newer?(latest, current) do
-    case {numbers(latest), numbers(current)} do
-      {[_ | _] = latest, [_ | _] = current} ->
-        padded(latest) > padded(current)
+    with {:ok, {core, pre}} <- version_key(latest),
+         {:ok, {other, other_pre}} <- version_key(current) do
+      if core == other, do: compare_pre(pre, other_pre) == :gt, else: core > other
+    else
+      _ -> false
+    end
+  end
 
-      _ ->
-        with {:ok, latest} <- parse_semver(latest),
-             {:ok, current} <- parse_semver(current) do
-          compare_semver(latest, current) == :gt
-        else
-          _ -> false
-        end
+  # `{numeric core padded to four parts, prerelease identifiers}` whichever form the
+  # text has, so dotted and semver versions share one total order: core first, then
+  # prerelease.
+  defp version_key(text) do
+    case numbers(text) do
+      [_ | _] = parts ->
+        {:ok, {padded(parts), []}}
+
+      [] ->
+        with {:ok, {{major, minor, patch}, pre}} <- parse_semver(text),
+             do: {:ok, {padded([major, minor, patch]), pre}}
     end
   end
 
@@ -1250,9 +1268,6 @@ defmodule HalC2.ProviderUpdates do
   end
 
   defp prerelease(_none), do: {:ok, []}
-
-  defp compare_semver({core, pre}, {core, other}), do: compare_pre(pre, other)
-  defp compare_semver({core, _}, {other, _}), do: if(core > other, do: :gt, else: :lt)
 
   # A release outranks its prereleases; identifiers go left to right, numbers below
   # text, text by code point (the byte order of its UTF-8), a prefix below what extends it.

@@ -76,6 +76,43 @@ defmodule HalC2.ProviderUpdatesTest do
              HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
   end
 
+  test "dotted and semver versions order together: core first, then prerelease" do
+    import HalC2.ProviderUpdates, only: [newer?: 2]
+
+    # A dotted version is a release of its core: above the core's prereleases.
+    assert newer?("1.2.3.0", "1.2.3-beta.1")
+    refute newer?("1.2.3-beta.1", "1.2.3.0")
+    # The fourth part outranks the same core's prerelease, not the other way round.
+    assert newer?("1.2.3.1", "1.2.3")
+    assert newer?("1.2.4-rc.1", "1.2.3.9")
+    refute newer?("1.2.3", "1.2.3.0")
+    refute newer?("1.2.3.0", "1.2.3")
+  end
+
+  test "the shown mise command names the tool mise upgrades, not the short name",
+       %{tmp_dir: dir} do
+    installs = Path.join(dir, "mise/installs/npm-openai-codex/0.1.0")
+    path = install(dir, "mise/installs/npm-openai-codex/0.1.0/bin/codex", "bin/codex")
+    bin = Path.join(dir, "mise-bin")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "mise"),
+      """
+      #!/bin/sh
+      echo '{"npm:@openai/codex":[{"install_path":"#{installs}"}]}'
+      """
+    )
+
+    File.chmod!(Path.join(bin, "mise"), 0o755)
+    old = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> old)
+    on_exit(fn -> System.put_env("PATH", old) end)
+
+    assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
+             "mise upgrade npm:@openai/codex"
+  end
+
   test "npm updates global packages kept in a Homebrew Node, not brew", %{tmp_dir: dir} do
     path =
       install(
