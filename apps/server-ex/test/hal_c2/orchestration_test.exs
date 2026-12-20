@@ -2704,11 +2704,14 @@ defmodule HalC2.OrchestrationTest do
                })
     end
 
+    # A running thread is not archived, so the queue is one a Stop held.
     test "archiving a thread cancels what it had queued" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")
       {:ok, _} = send_message(thread_id, "m2", "then list the files")
       _ = await_statuses(thread_id, ["running", "queued"])
+      {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+      _ = await_statuses(thread_id, ["interrupted", "queued"])
 
       {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
 
@@ -3469,7 +3472,8 @@ defmodule HalC2.OrchestrationTest do
     end
 
     # Archiving cancels the queue, and the promoted run, out of the queue while Codex
-    # was asked, was not in it: the refusal must not queue it again.
+    # was asked, was not in it: the refusal must not queue it again. A running thread is
+    # not archived, so the turn ends first, from what the thread recorded.
     @tag :capture_log
     test "a promote refused after its thread was archived leaves its run cancelled",
          %{tmp_dir: dir} do
@@ -3490,6 +3494,7 @@ defmodule HalC2.OrchestrationTest do
         end)
 
       :ok = await_turn_item(thread_id, "turn-item:user:m2")
+      HalC2.Orchestration.TurnWriter.abandon(thread_id, active["id"], "interrupted", nil)
       {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
       [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
       Process.exit(runtime, :kill)

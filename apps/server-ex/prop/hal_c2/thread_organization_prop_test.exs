@@ -41,8 +41,11 @@ defmodule HalC2.ThreadOrganizationPropTest do
   (re-settling keeps when it settled, a re-pin and a reorder keep when it was pinned;
   every snooze is stamped afresh, even to the same wake time), that a refused command
   and the other threads changed nothing, and that the sidebar row shows the same
-  organization as the thread. Archiving an idle thread stops every provider session it
-  has, saying "Thread archived.", and leaves no runtime of it running.
+  organization as the thread. A thread whose turn is running is never archived: the
+  engine refuses until the user stops it. Archiving or settling an idle thread stops
+  every provider session it has, saying "Thread archived." or "Thread settled.", and
+  leaves no runtime of it running; the session's stop is an outcome only, so a settled
+  thread stays settled.
 
   A snooze carries a command id, and the MC can stop while it is recorded: inside the
   store's transaction, which leaves nothing, or after the commit and before its
@@ -551,7 +554,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
         {:error, "Thread #{tid} changed before automatic settlement."}
 
       thread.running or held?(thread) ->
-        {:error, "Thread #{tid} has active or blocked work and cannot be settled."}
+        {:error, "Thread #{tid} is still running. Stop it before settling."}
 
       true ->
         :ok
@@ -572,6 +575,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
 
   defp refusal(%{status: :archived}, :archive, tid),
     do: {:error, "Thread #{tid} is already archived."}
+
+  # A thread whose turn is running is never archived: the user stops it first.
+  defp refusal(%{running: true}, :archive, tid),
+    do: {:error, "Thread #{tid} is still running. Stop it before archiving."}
 
   defp refusal(%{status: status}, :unarchive, tid) when status != :archived,
     do: {:error, "Thread #{tid} is not archived."}
@@ -594,7 +601,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
   defp refusal(thread, :settle, tid) when thread.running or thread.newest in [:m30, :p30],
     do:
       if(thread.running or held?(thread),
-        do: {:error, "Thread #{tid} has active or blocked work and cannot be settled."},
+        do: {:error, "Thread #{tid} is still running. Stop it before settling."},
         else: :ok
       )
 
@@ -714,8 +721,15 @@ defmodule HalC2.ThreadOrganizationPropTest do
     # An idle thread archived keeps nothing running: every session it had stops, the
     # ones still up saying why, and its runtime is gone.
     checks =
-      if fun == :archive and expected == :ok and not state.threads[tid].running,
-        do: [{tid, archived_idle?(tid, before[tid], now[tid])} | checks],
+      if fun == :archive and expected == :ok,
+        do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
+        else: checks
+
+    # So does one settled, by the user or the MC: its live session stops saying why,
+    # and the session's stop, an outcome only, leaves it settled.
+    checks =
+      if settled_idle?(state, call, expected),
+        do: [{tid, released?(tid, before[tid], now[tid], "Thread settled.")} | checks],
         else: checks
 
     reply_ok? = reply == expected
@@ -733,14 +747,20 @@ defmodule HalC2.ThreadOrganizationPropTest do
     reply_ok? and Enum.all?(checks, fn {_, ok} -> ok end)
   end
 
-  defp archived_idle?(_tid, _before, nil), do: false
+  defp settled_idle?(state, {:call, _, fun, [tid | _]}, :ok)
+       when fun in [:settle, :settle_after_turn, :auto_settle],
+       do: not state.threads[tid].running
 
-  defp archived_idle?(tid, before, now) do
+  defp settled_idle?(_state, _call, _expected), do: false
+
+  defp released?(_tid, _before, nil, _reason), do: false
+
+  defp released?(tid, before, now, stop_reason) do
     stopped? =
       Enum.all?(now.sessions, fn {id, {status, reason}} ->
         case before.sessions[id] do
           {"stopped", _} -> now.sessions[id] == before.sessions[id]
-          _ -> status == "stopped" and reason == "Thread archived."
+          _ -> status == "stopped" and reason == stop_reason
         end
       end)
 

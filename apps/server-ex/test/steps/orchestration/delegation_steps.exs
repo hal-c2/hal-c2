@@ -3569,7 +3569,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the agent in {string} delegated a task and {string} is archived",
        %{args: [caller, caller]} = context do
-    context = delegate(context, caller, %{"mode" => "async"})
+    context = context |> delegate(caller, %{"mode" => "async"}) |> end_caller_turn(caller)
 
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
@@ -5146,6 +5146,8 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "{string} was archived while the task was still working", %{args: [parent]} = context do
+    context = end_caller_turn(context, parent)
+
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "thread.archive",
@@ -6299,6 +6301,21 @@ defmodule HalC2.Steps.Orchestration.Delegation do
       "turn/completed",
       Map.put(child, "turn", %{"id" => child["turnId"], "status" => "completed"})
     )
+
+    context
+  end
+
+  # The caller's own turn ends, its task still working: a running thread is not archived
+  # (thread-organization.feature), and stopping it would stop the task too.
+  defp end_caller_turn(context, caller) do
+    World.send_turn(context, caller, "say Carrying on")
+
+    World.await_state(context, caller, fn state ->
+      Enum.all?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] not in ~w(preparing starting running waiting))
+      )
+    end)
 
     context
   end

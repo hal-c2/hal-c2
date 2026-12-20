@@ -2321,7 +2321,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
   step "the refusal carries the reason the MC gave, up to 1000 characters", context do
     id = World.thread_id(context, "t2")
     assert {:error, "orchestration_error", message} = context.mcp_result
-    assert message == "Thread #{id} has active or blocked work and cannot be settled."
+    assert message == "Thread #{id} is still running. Stop it before settling."
     assert String.length(message) <= 1000
     refute World.row(context, "t2")["settledOverride"] == "settled"
     context

@@ -141,9 +141,11 @@ Feature: Thread lifecycle in the orchestration engine
     Then thread "t1" is archived
     And a thread-archived event is recorded
 
+  # A thread whose agent is running is not archived (thread-organization.feature), so
+  # the queue is one a Stop held.
   @mc
   Scenario: Archiving a thread cancels its queued messages
-    Given thread "t1" has a running turn and two queued messages
+    Given thread "t1" holds two messages the user queued, paused by a Stop
     When a client archives "t1"
     Then both queued runs are cancelled
 
@@ -190,7 +192,7 @@ Feature: Thread lifecycle in the orchestration engine
   # archived thread cannot be resumed (queue-and-steering.feature).
   @mc
   Scenario: An archived thread starts nothing from its queue until it is unarchived
-    Given thread "t1" was archived with a running turn and a message queued after it
+    Given thread "t1" was archived, then given a running turn and a message queued after it
     When the user interrupts the run
     And a client tries to resume the queue of "t1"
     Then the command fails with "Thread t1 is not active."

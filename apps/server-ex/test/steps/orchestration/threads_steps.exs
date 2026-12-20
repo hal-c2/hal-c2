@@ -382,12 +382,9 @@ defmodule HalC2.Steps.Orchestration.Threads do
     context
   end
 
-  step "thread {string} has a running turn and two queued messages",
+  step "thread {string} holds two messages the user queued, paused by a Stop",
        %{args: [thread]} = context do
-    context
-    |> World.running_turn(thread)
-    |> World.queue_message(thread, "first")
-    |> World.queue_message(thread, "second")
+    World.held_queue(context, thread, ["first", "second"])
   end
 
   step "both queued runs are cancelled", context do
@@ -399,10 +396,11 @@ defmodule HalC2.Steps.Orchestration.Threads do
     context
   end
 
+  # A thread is archived with nothing running (thread-organization.feature), so the
+  # queue is one a Stop held.
   step "thread {string} was archived with a queued message", %{args: [thread]} = context do
     context
-    |> World.running_turn(thread)
-    |> World.queue_message(thread, "later")
+    |> World.held_queue(thread, ["later"])
     |> thread_command("thread.archive", thread)
     |> ok!()
   end
@@ -415,12 +413,15 @@ defmodule HalC2.Steps.Orchestration.Threads do
     context
   end
 
-  step "thread {string} was archived with a running turn and a message queued after it",
+  # Archived while idle (a running thread is not archived, thread-organization.feature),
+  # then sent a turn and a message to queue behind it.
+  step "thread {string} was archived, then given a running turn and a message queued after it",
        %{args: [thread]} = context do
     context
-    |> World.running_turn(thread)
+    |> World.named_thread(thread)
     |> thread_command("thread.archive", thread)
     |> ok!()
+    |> World.running_turn(thread)
     |> World.queue_message(thread, "after archiving")
   end
 
@@ -902,16 +903,18 @@ defmodule HalC2.Steps.Orchestration.Threads do
 
   step "thread {string} is idle with a live provider session that left work running in the background",
        %{args: [thread]} = context do
-    context =
-      context
-      |> World.providers()
-      |> World.named_thread(thread)
-      |> World.dispatch_message(thread, "Hi")
-      |> ok!()
+    context = World.providers(context)
 
+    # thread-organization.feature's background has made it already.
+    context =
+      if (context[:threads] || %{})[thread],
+        do: Map.put(context, :thread, thread),
+        else: World.named_thread(context, thread)
+
+    context = context |> World.dispatch_message(thread, "Hi") |> ok!()
     World.await_latest_run(context, thread, "completed")
     # The session's runtime outlives the turn: the provider process stays up.
-    [pid] = for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread), do: pid
+    [pid] = for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, id(context, thread)), do: pid
     assert [%{"status" => status}] = World.entities(context, thread, "provider-session")
     assert status != "stopped"
     Map.put(context, :runtime, pid)
