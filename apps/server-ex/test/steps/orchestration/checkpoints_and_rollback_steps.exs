@@ -2511,6 +2511,205 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  # --- turns in a checkout a rollback is restoring -----------------------------------
+
+  # The rollback of "t1" restores run 1's files and then holds at the provider's
+  # revert, which says so down a fifo (a receipt, not a poll) and waits on another.
+  # The checkout has a folder "packages/app" that every checkpoint keeps.
+  step "a thread is restoring checkpoint files while provider rollback is pending", context do
+    context = World.providers(context)
+    dir = Mc.tmp_dir(context.mc, "revert-hold")
+    notify = Path.join(dir, "notify")
+    gate = Path.join(dir, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    ["env" | rest] = Application.get_env(:hal_c2, :codex_command)
+    World.put_app_env(:codex_command, ["env", "FAKE_CODEX_HOLD_REVERT=" <> dir | rest])
+
+    cwd = cwd(context, "t1")
+    File.mkdir_p!(Path.join(cwd, "packages/app"))
+    File.write!(Path.join(cwd, "packages/app/keep.txt"), "kept\n")
+    git(cwd, ~w(add packages/app/keep.txt))
+    git(cwd, ~w(-c user.name=t -c user.email=t@t commit -q -m app))
+    context = complete_through(context, "t1", 2)
+
+    id = World.thread_id(context, "t1")
+    scope = Checkpoint.scope_id(id)
+
+    command = %{
+      "type" => "checkpoint.rollback",
+      "threadId" => id,
+      "scopeId" => scope,
+      "checkpointId" => Checkpoint.checkpoint_id(scope, 1),
+      "restoreFiles" => true
+    }
+
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    task = Task.async(fn -> HalC2.Orchestration.dispatch(command) end)
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+
+    Map.merge(context, %{rewind_task: task, revert_gate: gate})
+  end
+
+  # Each turn's start says it waits with a receipt naming the real path it waits on.
+  step "another turn starts in the same checkout through a symlink or an overlapping parent or child folder",
+       context do
+    worktree = cwd(context, "t1")
+    link = Path.join(context.mc.home, "t1-link")
+    File.ln_s!(worktree, link)
+
+    overlapping = %{
+      "through a symlink" => link,
+      "inside it" => Path.join(worktree, "packages/app"),
+      "around it" => Path.dirname(worktree)
+    }
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :restore_wait],
+        fn _event, _measurements, %{path: path}, _ -> send(test, {:restore_wait, path}) end,
+        nil
+      )
+
+    context =
+      Enum.reduce(overlapping, context, fn {name, path}, context ->
+        context = World.create_thread(context, name, "demo", %{"worktreePath" => path})
+        command = World.message_command(context, name, "a turn #{name}")
+        task = Task.async(fn -> HalC2.Orchestration.dispatch(command) end)
+        Map.update(context, :turn_tasks, [task], &[task | &1])
+      end)
+
+    waiting =
+      for _ <- overlapping do
+        assert_receive {:restore_wait, path}, 15_000
+        path
+      end
+
+    :telemetry.detach(handler)
+
+    assert Enum.sort(waiting) ==
+             overlapping
+             |> Map.values()
+             |> Enum.map(&HalC2.Checkpoint.Restores.real/1)
+             |> Enum.sort()
+
+    Map.put(context, :overlapping, Map.keys(overlapping))
+  end
+
+  step "provider work waits until the restore finishes", context do
+    started = fn ->
+      prompts = World.provider_prompts(context, "codex")
+      for name <- context.overlapping, Enum.any?(prompts, &(&1 =~ "a turn #{name}")), do: name
+    end
+
+    # Every waiting turn is held before its provider starts.
+    assert started.() == []
+    File.write!(context.revert_gate, "go\n")
+    assert {:ok, _} = Task.await(context.rewind_task, 15_000)
+    for task <- context.turn_tasks, do: assert({:ok, _} = Task.await(task, 15_000))
+
+    for name <- context.overlapping, do: World.await_runs(context, name, ["completed"], 15_000)
+    assert Enum.sort(started.()) == Enum.sort(context.overlapping)
+    context
+  end
+
+  # --- a capture stopped while writing a pack ------------------------------------------
+
+  # Run 2's capture stages a large "a-media.bin" first, then "z-gate", whose clean
+  # filter holds the capture's `git add` (a receipt down a fifo) part way. Git before
+  # 2.5x streams files of at least `core.bigFileThreshold` into `pack/tmp_pack_*`; newer
+  # git writes them loose. So the filter also leaves a temporary pack where git's own
+  # goes (the object directory git hands its filters), the same on every git. Another
+  # git's temporary pack and the repository's packs sit beside it. Stopping the
+  # capture's effect is what a timeout does too.
+  step "a checkpoint times out or is cancelled while writing a temporary Git pack", context do
+    context = complete(context, "t1", "write run-1.txt")
+    cwd = cwd(context, "t1")
+    git(cwd, ~w(repack -a -d -q))
+    objects = String.trim(git(cwd, ~w(rev-parse --path-format=absolute --git-path objects)))
+    pack = Path.join(objects, "pack")
+    others = Path.join(pack, "tmp_pack_another_git")
+    File.write!(others, "another git's pack\n")
+    packs = File.ls!(pack) |> Enum.sort()
+
+    dir = Mc.tmp_dir(context.mc, "pack-stop")
+    notify = Path.join(dir, "notify")
+    gate = Path.join(dir, "gate")
+    for fifo <- [notify, gate], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    filter = Path.join(dir, "barrier")
+
+    File.write!(filter, """
+    #!/bin/sh
+    case "$GIT_INDEX_FILE" in *hal-c2-checkpoint-index-*)
+      pack="$(git rev-parse --path-format=absolute --git-path objects)/pack"
+      mkdir -p "$pack" && head -c 65536 /dev/zero > "$pack/tmp_pack_capture"
+      echo held > #{sh(notify)}; read _ < #{sh(gate)};;
+    esac
+    exec cat
+    """)
+
+    File.chmod!(filter, 0o755)
+    git(cwd, ["config", "core.bigFileThreshold", "1m"])
+    git(cwd, ["config", "filter.barrier.clean", filter])
+    File.write!(Path.join(cwd, ".gitattributes"), "z-gate filter=barrier\n")
+    File.write!(Path.join(cwd, "a-media.bin"), :crypto.strong_rand_bytes(2 * 1024 * 1024))
+    File.write!(Path.join(cwd, "z-gate"), "gate\n")
+
+    cat = System.find_executable("cat")
+    port = Port.open({:spawn_executable, cat}, [:binary, :exit_status, args: [notify]])
+    context = World.send_turn(context, "t1", "write run-2.txt")
+    assert_receive {^port, {:data, "held\n"}}, 15_000
+    assert [_ | _] = Path.wildcard(Path.join(objects, "**/pack/tmp_pack_capture"))
+
+    id = World.thread_id(context, "t1")
+
+    [effect] =
+      for effect <- HalC2.Orchestration.Effects.effects(id),
+          effect["type"] == "checkpoint.capture" and effect["status"] == "running",
+          do: effect
+
+    test = self()
+    handler = {__MODULE__, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:hal_c2, :checkpoint, :capture_stopped],
+        fn _event, _measurements, metadata, _ -> send(test, {:capture_stopped, metadata}) end,
+        nil
+      )
+
+    :ok = HalC2.Orchestration.Effects.cancel(effect["id"])
+    assert_receive {:capture_stopped, %{operation: :capture} = stopped}, 15_000
+    :telemetry.detach(handler)
+
+    Map.merge(context, %{
+      run_title: "t1",
+      objects: objects,
+      packs: packs,
+      other_pack: others,
+      stopped: stopped
+    })
+  end
+
+  step "the unfinished pack no longer takes up disk space", context do
+    assert Path.wildcard(Path.join(context.objects, "pack/tmp_pack_*")) == [context.other_pack]
+    assert Path.wildcard(Path.join(context.objects, "hal-c2-checkpoint-objects-*")) == []
+    refute File.exists?(context.stopped.index)
+    context
+  end
+
+  step "the repository keeps its other packs", context do
+    assert File.read!(context.other_pack) == "another git's pack\n"
+    assert File.ls!(Path.join(context.objects, "pack")) |> Enum.sort() == context.packs
+    assert git(cwd(context, "t1"), ~w(fsck --connectivity-only --no-progress)) == ""
+    context
+  end
+
   # --- a message sent while a rewind runs ---------------------------------------------
 
   # The restore gate is installed with the runs, so the rewind a later step

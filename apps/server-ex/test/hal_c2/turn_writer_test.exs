@@ -15,6 +15,37 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     assert TurnWriter.split_ready("a\n \nb") == {"", "a\n \nb"}
   end
 
+  test "a section title waits for the text under it" do
+    # A heading or a bold-only line is held until a block follows it.
+    assert TurnWriter.split_ready("Intro\n\n## Plan\n\n") == {"Intro\n\n", "## Plan\n\n"}
+
+    assert TurnWriter.split_ready("Intro\n\n**Risks**\n\nNone") ==
+             {"Intro\n\n", "**Risks**\n\nNone"}
+
+    assert TurnWriter.split_ready("## Plan\n\nFirst step.\n\n") ==
+             {"## Plan\n\nFirst step.\n\n", ""}
+
+    # Found by the paragraph streaming property: the title waits for its paragraph to
+    # be ready, not only for its first line.
+    assert TurnWriter.split_ready("**Risks**\n\nSome text.\n") ==
+             {"", "**Risks**\n\nSome text.\n"}
+
+    # A run of titles waits as one, and a heading right under a paragraph ends it.
+    assert TurnWriter.split_ready("# A\n\n## B\n\n") == {"", "# A\n\n## B\n\n"}
+    assert TurnWriter.split_ready("Intro\n## Plan\n\n") == {"Intro\n", "## Plan\n\n"}
+    # A title above a code block ships with the whole block.
+    assert TurnWriter.split_ready("## Code\n\n```\nx\n") == {"", "## Code\n\n```\nx\n"}
+    assert TurnWriter.split_ready("## Code\n\n```\nx\n```\n") == {"## Code\n\n```\nx\n```\n", ""}
+    # Not titles: a heading inside a fence, a bold line continuing a paragraph, bold
+    # text with more after it, a rule, a hash without a space.
+    assert TurnWriter.split_ready("```\n## x\n```\n") == {"```\n## x\n```\n", ""}
+    assert TurnWriter.split_ready("Text\n**more**\n\n") == {"Text\n**more**\n\n", ""}
+    assert TurnWriter.split_ready("**Bold** and more\n\n") == {"**Bold** and more\n\n", ""}
+    assert TurnWriter.split_ready("A\n\n****\n\n") == {"A\n\n****\n\n", ""}
+    assert TurnWriter.split_ready("#tag\n\n") == {"#tag\n\n", ""}
+    assert TurnWriter.split_ready("**Risk *by* area**\n\n") == {"", "**Risk *by* area**\n\n"}
+  end
+
   describe "timed flushes" do
     setup %{tmp_dir: dir} do
       start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})

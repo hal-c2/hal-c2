@@ -805,7 +805,7 @@ Feature: Repository status and working tree changes
     Then the Changes totals read +0 -0
   # Upstream #34460: a folder whose untracked files failed to list once failed the same way on
   # every status refresh, each time walking the whole tree.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Branch totals stop listing untracked files that failed to list
     Given listing the untracked files of "shop" failed because there were too many
     When the MC refreshes the status of "shop" again
@@ -814,13 +814,15 @@ Feature: Repository status and working tree changes
 
   # Upstream #33423: git 2.56 words a worktree whose .git points at a missing folder differently,
   # and such a folder read as a git failure.
-  @backlog @mc
+  @mc
   Scenario: A worktree whose git folder is gone is not a repository
     Given the folder "old-tree" has a .git file pointing at a git folder that no longer exists
     When the MC reads the status of "old-tree" with git 2.56 or later
     Then "old-tree" is treated as a folder that is not a repository
   # Upstream #34916: counting lines across huge untracked trees timed out branch status, and
   # unstaged copies of staged-deleted (git rm --cached) files were miscounted against the budget.
+  # The MC no longer times out, but the wire has no way to say totals are unavailable yet
+  # (hal-c2/hal-c2#3193).
   @backlog @mc
   Scenario: Huge untracked files report branch totals unavailable instead of timing out status
     Given a repository has untracked files whose total size exceeds 256 MiB
@@ -838,20 +840,20 @@ Feature: Repository status and working tree changes
     And command-specific Git environment variables passed explicitly still apply
 
   # Upstream #35766: remote status keeps a local upstream named without a slash.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Status counts divergence from a local upstream
     Given the current branch tracks the local branch "main"
     When the user checks sync status
     Then the upstream is "main" with its ahead and behind counts
 
   # Upstream #35780: branches whose names start with a parenthesis are no longer reported as detached.
-  @backlog @mc @shared @priority-low
+  @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A leading parenthesis is part of a branch name
     When the user checks status on branch "(fix)login"
     Then the branch is shown as "(fix)login" with HEAD attached
 
   # Upstream #35919: refresh sync status after agent merges.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Sync status reflects an agent merge before the forge responds
     Given an agent merged the upstream branch and an older pull request lookup is pending
     When the turn ends
@@ -859,27 +861,27 @@ Feature: Repository status and working tree changes
     And the late lookup cannot replace them with stale counts
 
   # Upstream #31781: recognize SSH remotes with a single path component.
-  @backlog @mc
+  @mc
   Scenario: A single repository name can identify an SSH remote
     Given the repository fetches from "gitserver:repo.git"
     When the MC identifies the remote
     Then it recognizes SSH with host "gitserver"
 
   # Upstream #29625: branch PRs stay matched when a remote has a second push URL.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A second remote URL leaves branch discovery on the fetch host
     Given origin lists a GitHub URL followed by a GitLab mirror
     When the user checks the current branch
     Then the branch still shows its GitHub pull request
 
   # Upstream #29155: git status refresh reads local status once unless refs moved.
-  @backlog @mc
+  @mc
   Scenario: A refresh reads local Git status once when refs stay unchanged
     When the MC refreshes Git status and fetching leaves all refs unchanged
     Then the MC reads local status only once
 
   # Upstream #36870: skip the full untracked scan when Git status shows none.
-  @backlog @mc
+  @mc
   Scenario: A clean Git status avoids a second scan for untracked files
     Given Git status includes untracked files and reports none
     When the MC computes branch totals
@@ -887,7 +889,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #23134: when Git config set status.showUntrackedFiles=no, status reported a clean
   # working tree even while the Diff panel showed a new untracked file.
-  @backlog @mc
+  @mc
   Scenario: Working-tree status includes untracked files even when Git config hides them
     Given a repository has "status.showUntrackedFiles=no" in Git config and a new untracked file exists
     When the MC reads working-tree status

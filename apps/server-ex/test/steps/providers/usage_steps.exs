@@ -1617,12 +1617,14 @@ defmodule HalC2.Steps.Providers.Usage do
   step "two clients wait on the same usage scan", context do
     test = self()
 
+    # The gate goes in before the first caller exists, or its scan can start ungated.
+    context = hold_scans(context)
+
     # The first caller is a process of its own, so it can leave mid-scan.
     caller =
       spawn(fn -> send(test, {:first_caller, HalC2.Usage.summary(default_input())}) end)
 
     context
-    |> hold_scans()
     |> Map.put(:first_caller, caller)
     |> scan_started()
     |> ask_usage("second")

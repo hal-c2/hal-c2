@@ -2948,6 +2948,8 @@ defmodule HalC2.Test.Mc.World do
           # runs on a five-minute timer, so only a step that asks for it runs.
           HalC2.Orchestration.IdleSessions,
           HalC2.Orchestration.CommandTail,
+          # The checkouts rollbacks are restoring, which starting turns wait on.
+          HalC2.Checkpoint.Restores,
           HalC2.Orchestration.Effects
         ],
         do: Mc.ensure(child)
@@ -3564,6 +3566,34 @@ defmodule HalC2.Test.Mc.World do
     context
     |> Map.delete(:reply)
     |> Map.update(:queued, [queued["id"]], &(&1 ++ [queued["id"]]))
+  end
+
+  @doc """
+  A running turn in the named thread with `texts` queued behind it, then stopped by the
+  user: the Stop holds the queue, so the messages stay queued with nothing running.
+  """
+  def held_queue(context, title, texts) do
+    context = running_turn(context, title)
+    context = Enum.reduce(texts, context, &queue_message(&2, title, &1))
+    %{running: running, queued: queued} = context
+
+    context =
+      command(context, %{
+        "type" => "run.interrupt",
+        "threadId" => thread_id(context, title),
+        "runId" => running
+      })
+
+    assert {:ok, _} = context.reply, "run.interrupt failed: #{inspect(context.reply)}"
+
+    await_thread(context, title, fn state ->
+      runs = HalC2.StreamState.get(state, "run")
+
+      runs[running]["status"] == "interrupted" and
+        Enum.all?(queued, &match?(%{"status" => "queued", "queueHeld" => true}, runs[&1]))
+    end)
+
+    Map.delete(context, :reply)
   end
 
   @doc """

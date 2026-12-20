@@ -83,7 +83,7 @@ defmodule HalC2.Web.Socket do
 
   # The tags of the messages watched services send (`watched/3`).
   @watched ~w(hal_c2_settings hal_c2_themes hal_c2_usage_limit_sources hal_c2_keybindings
-              hal_c2_providers_changed hal_c2_usage_limits_command hal_c2_upgraded
+              hal_c2_providers_changed hal_c2_usage_limits_command hal_c2_upgraded hal_c2_discovered
               hal_c2_auth_access hal_c2_resource_telemetry hal_c2_preview hal_c2_local_servers
               hal_c2_devices hal_c2_slack hal_c2_aws hal_c2_project_clones hal_c2_openshell
               hal_c2_scheduled_tasks
@@ -910,14 +910,7 @@ defmodule HalC2.Web.Socket do
       state = if command, do: update_commands(state, &MapSet.put(&1, id)), else: state
 
       config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
-      frame = %{"t" => "config", "id" => id, "mc" => Atom.to_string(mc), "config" => config}
-
-      # How the MC's last update went, so a client reconnecting after one can tell.
-      frame =
-        case remote(mc, HalC2.Upgrade, :outcome, []) do
-          {:ok, %{} = outcome} -> Map.put(frame, "updateOutcome", outcome)
-          _ -> frame
-        end
+      frame = config_frame(mc, id, config, update_outcome(mc))
 
       {:push,
        [Protocol.encode(frame), Protocol.encode(themes_frame), Protocol.encode(sources_frame)],
@@ -1149,6 +1142,23 @@ defmodule HalC2.Web.Socket do
 
       {:error, reason} ->
         {:push, Protocol.encode(error_frame(id, reason)), unreached(state, id, shape)}
+    end
+  end
+
+  # A `config` frame, with how the MC's last update went (`update_outcome/1`) so a
+  # client reconnecting after one can tell. Every `config` frame carries it, the first
+  # and any re-push.
+  defp config_frame(mc, id, config, outcome) do
+    frame = %{"t" => "config", "id" => id, "mc" => Atom.to_string(mc), "config" => config}
+    if outcome, do: Map.put(frame, "updateOutcome", outcome), else: frame
+  end
+
+  # How `mc`'s last in-place update went, or nil. Looked up once per push, however
+  # many config subscriptions it goes to.
+  defp update_outcome(mc) do
+    case remote(mc, HalC2.Upgrade, :outcome, []) do
+      {:ok, %{} = outcome} -> outcome
+      _ -> nil
     end
   end
 
@@ -2438,6 +2448,26 @@ defmodule HalC2.Web.Socket do
   # The hubs now cover other drivers: only `/usage-limits` clients see a change.
   defp watched(state, {:hal_c2_usage_limits_command, mc}, refs),
     do: push_providers(state, mc, Enum.filter(config_ids(state, mc, refs), &command?(state, &1)))
+
+  # The host's editors or SSH names were found after the config went out
+  # (`HalC2.HostDiscovery`): the config again, built now, so settings and keybindings
+  # changed meanwhile stay.
+  defp watched(state, {:hal_c2_discovered, mc}, refs) do
+    with [_ | _] = ids <- config_ids(state, mc, refs),
+         {:ok, config} <- remote(mc, HalC2.Environment, :server_config, [:cached]) do
+      outcome = update_outcome(mc)
+
+      frames =
+        for id <- ids do
+          config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
+          Protocol.encode(config_frame(mc, id, config, outcome))
+        end
+
+      {:push, frames, state}
+    else
+      _ -> {:ok, state}
+    end
+  end
 
   # The MC moved to another version in place; clients watching it see its new
   # descriptor as a `ready`.

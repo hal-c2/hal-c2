@@ -69,7 +69,7 @@ defmodule HalC2.Import.PreviousInstallTest do
       Exqlite.Sqlite3.prepare(db, """
       INSERT INTO orchestration_events (aggregate_kind, stream_id, event_type, payload_json,
         occurred_at, application_event_version)
-      VALUES ('thread', ?1, ?2, ?3, '2026-09-01T10:00:00.000Z', 2)
+      VALUES ('thread', ?1, ?2, ?3, ?4, 2)
       """)
 
     thread = %{
@@ -81,16 +81,19 @@ defmodule HalC2.Import.PreviousInstallTest do
       "updatedAt" => "2026-09-01T10:00:00.000Z"
     }
 
-    # The last message cannot be read, so the first import stops there.
+    # The last message's time cannot be read, so the first import stops there (a payload
+    # that cannot be read would be left out instead).
+    at = "2026-09-01T10:00:00.000Z"
+
     events =
-      [{"thread.created", JSON.encode!(thread)}] ++
-        for(k <- 1..(@messages - 1), do: {"message.sent", JSON.encode!(message(k))}) ++
-        [{"message.sent", "{"}]
+      [{"thread.created", JSON.encode!(thread), at}] ++
+        for(k <- 1..(@messages - 1), do: {"message.sent", JSON.encode!(message(k)), at}) ++
+        [{"message.sent", JSON.encode!(message(@messages)), "not a time"}]
 
     :ok = Exqlite.Sqlite3.execute(db, "BEGIN")
 
-    for {type, payload} <- events do
-      :ok = Exqlite.Sqlite3.bind(stmt, [@id, type, payload])
+    for {type, payload, at} <- events do
+      :ok = Exqlite.Sqlite3.bind(stmt, [@id, type, payload, at])
       :done = Exqlite.Sqlite3.step(db, stmt)
     end
 
@@ -146,10 +149,10 @@ defmodule HalC2.Import.PreviousInstallTest do
     {:ok, stmt} =
       Exqlite.Sqlite3.prepare(
         db,
-        "UPDATE orchestration_events SET payload_json = ?1 WHERE sequence = (SELECT MAX(sequence) FROM orchestration_events)"
+        "UPDATE orchestration_events SET occurred_at = '2026-09-01T10:00:00.000Z' WHERE sequence = (SELECT MAX(sequence) FROM orchestration_events)"
       )
 
-    :ok = Exqlite.Sqlite3.bind(stmt, [JSON.encode!(message(@messages))])
+    :ok = Exqlite.Sqlite3.bind(stmt, [])
     :done = Exqlite.Sqlite3.step(db, stmt)
     :ok = Exqlite.Sqlite3.release(db, stmt)
     :ok = Exqlite.Sqlite3.close(db)

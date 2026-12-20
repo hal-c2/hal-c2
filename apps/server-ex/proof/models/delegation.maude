@@ -40,6 +40,8 @@ mod DELEGATION is
   op cancel-call : -> Item [ctor] .
   --- The user's Stop on the parent to come, and the stop it marks on the task in the store.
   ops stop-call stop-req : -> Item [ctor] .
+  --- The user's Stop on the child (the Agents panel's), which they may press at any time.
+  op child-stop : -> Item [ctor] .
   --- The caller's wait for the task.
   op wait : Wait -> Item [ctor] .
   --- The report of the end of a child's run: its number and the retries left.
@@ -54,6 +56,10 @@ mod DELEGATION is
   --- many more a run may start.
   op bg : -> Item [ctor] .
   op bgs : Nat -> Item [ctor] .
+  --- A provider's own subagent a run left running whose end its provider never reports,
+  --- upstream #32307, and how many more a run may start.
+  op stale : -> Item [ctor] .
+  op stales : Nat -> Item [ctor] .
   --- The provider's run about a command that ended, yet to be queued (a process).
   op wake-due : -> Item [ctor] .
   --- A check for a quiet child, started off the provider's process (a process).
@@ -135,7 +141,12 @@ mod DELEGATION is
 
   op owes : Conf -> Bool .
   eq owes(bg C) = true .
+  eq owes(stale C) = true .
   eq owes(C) = false [owise] .
+  --- A background command still running, which only its end or a cancel clears.
+  op commanding : Conf -> Bool .
+  eq commanding(bg C) = true .
+  eq commanding(C) = false [owise] .
 
   --- background work ------------------------------------------------------------------
 
@@ -143,6 +154,10 @@ mod DELEGATION is
   crl [bg-start] :
     child(true, N, K) bgs(s F) mc(up) task(running, D, W)
     => child(true, N, K) bg bgs(F) mc(up) task(running, D, W) if K < N .
+  --- A working run leaves a provider subagent no report will end.
+  crl [stale-start] :
+    child(true, N, K) stales(s F) mc(up) task(running, D, W)
+    => child(true, N, K) stale stales(F) mc(up) task(running, D, W) if K < N .
   --- The command ends. A provider that wakes itself is woken between turns with a run
   --- about it; for one that does not, the child is checked (end_task/3 in the ACP
   --- runtime).
@@ -186,6 +201,23 @@ mod DELEGATION is
     stop-call mc(up) task(running, D, W) => mc(up) task(running, D, W) stop-req cancel-call .
   crl [stop-mark] : stop-call mc(up) task(T, D, W) => mc(up) task(T, D, W) if T =/= running .
 
+  --- child_stopped/2 --------------------------------------------------------------------
+
+  --- The user stops the child. A run that works is interrupted, and reports as it ends.
+  --- With no run left working the task ends from its last run now, though a provider
+  --- subagent still reads as running: nothing would report its end (upstream #32307).
+  --- A background command still running keeps the task open, for its end or a cancel.
+  rl [stop-child] : { child-stop mc(up) child(true, N, K) C }
+    => { child-stop mc(up) stop-settle(child(true, N, K) C) } .
+
+  op stop-settle : Conf -> Conf .
+  ceq stop-settle(task(running, D, W) child(true, K, K) parent(B) settles(S) wakes(A) C)
+    = task(ended, deliver(D, W, B), W) child(true, K, K) parent(B) settles(s S)
+      wakes(if deliver(D, W, B) == delivered then s A else A fi) C
+    if K > 0 /\ not commanding(C) .
+  ceq stop-settle(child(true, N, K) C) = child(true, N, N) rep(N, attempts) C if K < N .
+  eq stop-settle(C) = C [owise] .
+
   --- recovery -------------------------------------------------------------------------
 
   --- Recovery.run/0, thread by thread: reconcile/1 first, then settle/1.
@@ -212,7 +244,8 @@ mod DELEGATION is
   ceq interrupt(child(E, N, K) C) = child(E, N, N) cut unbg(C) if K < N or owes(C) .
   eq interrupt(C) = C [owise] .
   op unbg : Conf -> Conf .
-  eq unbg(bg C) = C .
+  eq unbg(bg C) = unbg(C) .
+  eq unbg(stale C) = unbg(C) .
   eq unbg(C) = C [owise] .
   op idle-parent : Conf -> Conf .
   eq idle-parent(parent(B) C) = parent(idle) C .
@@ -280,6 +313,14 @@ mod DELEGATION is
                              wakes(0) child(false, 0, 0) wait(nowait) call(always)
                              stop-call faults(F) prov(P) bgs(1) } .
 
+  --- As async-start, with the user's Stop on the child in place of a cancel, and a
+  --- provider subagent a run may leave that no report ends.
+  op child-stopped-start : Nat Prov -> Sys .
+  eq child-stopped-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always)
+                                   settles(0) wakes(0) child(false, 0, 0) wait(nowait)
+                                   call(always) child-stop faults(F) prov(P) bgs(1)
+                                   stales(1) } .
+
   --- No task is left running.
   op resting : Sys -> Bool .
   eq resting({ task(running, D, W) C }) = false .
@@ -332,7 +373,9 @@ mod DELEGATION-PROPS is
   --- launched.
   --- The task settled.
   --- The user stopped the parent while the task ran.
-  ops stopped over asked : -> Prop [ctor] .
+  --- The task is running and its child is not going to work for it but for a provider
+  --- subagent no report ends, which only the user's Stop (or a boot) clears.
+  ops stopped over asked held : -> Prop [ctor] .
   var D : Delivery .
   var W : Wake .
   var T : Status .
@@ -349,6 +392,9 @@ mod DELEGATION-PROPS is
     if K > 0 /\ not owes(C) /\ not to-check(C) .
   ceq { task(running, D, W) child(false, 0, 0) C } |= stopped = true if not launching(C) .
   eq { C } |= stopped = false [owise] .
+  ceq { task(running, D, W) child(true, K, K) C } |= held = true
+    if K > 0 /\ not commanding(C) /\ not to-check(C) .
+  eq { C } |= held = false [owise] .
   ceq { task(T, D, W) C } |= over = true if T =/= running /\ T =/= unrecorded .
   eq { C } |= over = false [owise] .
   eq { stop-req C } |= asked = true .

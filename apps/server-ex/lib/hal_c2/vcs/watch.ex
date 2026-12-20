@@ -269,10 +269,11 @@ defmodule HalC2.Vcs.Watch do
   # `defaultAutoPull` and it is safe: on its default branch, clean, with nothing of its
   # own to push (the same rule as `HalC2.Projects.auto_pull/0` at boot).
   defp maybe_auto_pull(state, remote) do
-    with %{"isRepo" => true, "isDefaultRef" => true, "hasWorkingTreeChanges" => false} <-
-           Vcs.local_status(state.cwd),
-         %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
+    # The counts first: the working tree is read only for a branch that fell behind.
+    with %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
            remote,
+         %{"isRepo" => true, "isDefaultRef" => true, "hasWorkingTreeChanges" => false} <-
+           Vcs.local_status(state.cwd),
          id when is_binary(id) <- HalC2.Projects.at(state.cwd),
          true <- HalC2.Settings.for_project(id)["defaultAutoPull"] == true,
          pulled <- Vcs.pull(%{"cwd" => state.cwd}) do

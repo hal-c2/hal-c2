@@ -2349,20 +2349,28 @@ defmodule HalC2.Orchestration.TurnWriter do
   Splits text at its last blank line or closing code fence outside an open
   fence: `{ready, rest}`, where `ready` will not change shape as more arrives.
   Only whole lines count, so a partial line is never delivered.
+
+  A section title (an ATX heading, or a line of only bold text that does not
+  continue a paragraph) stays in `rest` until a content line follows it, so it is
+  written with its paragraph, list item, table or whole code block, never alone.
+  A title inside a code fence is code.
   """
   def split_ready(text) do
-    {boundary, _fence, _offset} =
+    # `para`: the line before was paragraph text. `title`: where the run of titles
+    # (and blank lines) since the last content line starts, or nil; a blank line ends
+    # what is ready there rather than after the titles.
+    {boundary, _fence, _offset, _para, _title} =
       text
       |> String.split("\n")
       # The last piece has no newline after it yet.
       |> Enum.drop(-1)
-      |> Enum.reduce({0, nil, 0}, fn raw, {boundary, fence, offset} ->
+      |> Enum.reduce({0, nil, 0, false, nil}, fn raw, {boundary, fence, offset, para, title} ->
         line = String.replace(raw, ~r/[ \t\r]+$/, "")
         next = offset + byte_size(raw) + 1
 
         case Regex.run(~r/^( *)(`{3,}|~{3,})/, line) do
           [_, indent, marker] when fence == nil ->
-            {boundary, {marker, byte_size(indent)}, next}
+            {boundary, {marker, byte_size(indent)}, next, false, title}
 
           [_, indent, marker] ->
             {open, open_indent} = fence
@@ -2371,17 +2379,40 @@ defmodule HalC2.Orchestration.TurnWriter do
                  byte_size(marker) >= byte_size(open) and
                  byte_size(indent) <= open_indent + 3 and
                  byte_size(line) == byte_size(indent) + byte_size(marker),
-               do: {next, nil, next},
-               else: {boundary, fence, next}
+               do: {next, nil, next, false, nil},
+               else: {boundary, fence, next, false, title}
 
           nil ->
-            if fence == nil and offset > 0 and Regex.match?(~r/^[ \t]*$/, line),
-              do: {next, nil, next},
-              else: {boundary, fence, next}
+            cond do
+              fence != nil -> {boundary, fence, next, false, title}
+              blank?(line) and offset > 0 -> {title || next, nil, next, false, title}
+              blank?(line) -> {boundary, nil, next, false, title}
+              section_title?(line, para) -> {boundary, nil, next, false, title || offset}
+              true -> {boundary, nil, next, true, nil}
+            end
         end
       end)
 
     {binary_part(text, 0, boundary), binary_part(text, boundary, byte_size(text) - boundary)}
+  end
+
+  defp blank?(line), do: Regex.match?(~r/^[ \t]*$/, line)
+
+  # An ATX heading, or a bold-only line that starts a block: after paragraph text
+  # (`para`) a bold line only continues the paragraph.
+  defp section_title?(line, para) do
+    Regex.match?(~r/^ {0,3}[#]{1,6}(?:[ \t]|$)/, line) or
+      (not para and bold_line?(line))
+  end
+
+  defp bold_line?(line) do
+    case Regex.run(~r/^ {0,3}(\*\*|__)(?=\S)(.+?)(?<=\S)\1$/u, line) do
+      [_, delimiter, inner] ->
+        not String.contains?(inner, delimiter) and Regex.match?(~r/[\p{L}\p{N}]/u, inner)
+
+      nil ->
+        false
+    end
   end
 
   # --- provider retries ---------------------------------------------------------------

@@ -1963,4 +1963,422 @@ defmodule HalC2.Steps.Platform.Diagnostics do
     refute Enum.any?(rest, &(&1["depth"] == 0))
     context
   end
+
+  # --- triage ------------------------------------------------------------------------
+
+  # The agent CLIs are `fake_triage_agent.sh` copied in as `claude` and `codex`, or
+  # absolute paths to nothing for one that is not installed. A scenario that names no
+  # agent has neither: never this machine's.
+  @fake_agent Path.expand("../../support/fake_triage_agent.sh", __DIR__)
+
+  defp triage_agents(context, installed, exit_status \\ 0) do
+    bin = Mc.tmp_dir(context.mc, "triage-bin")
+
+    for {name, key} <- [{"claude", :claude_command}, {"codex", :codex_command}] do
+      path = Path.join(bin, name)
+
+      if name in installed do
+        File.cp!(@fake_agent, path)
+        File.chmod!(path, 0o755)
+        File.write!(path <> ".exit", "#{exit_status}\n")
+      end
+
+      put_env(key, if(key == :codex_command, do: [path, "app-server"], else: [path]))
+    end
+
+    Map.put(context, :triage_bin, bin)
+  end
+
+  # The fake records its `$PWD`, which resolves links in the scenario's TMPDIR.
+  defp same_dir?(a, b), do: File.stat!(a).inode == File.stat!(b).inode
+
+  defp triage_call(context, name) do
+    [cwd, args] =
+      String.split(File.read!(Path.join(context.triage_bin, name <> ".call")), "\n", parts: 2)
+
+    {cwd, String.split(args, <<0>>, trim: true)}
+  end
+
+  defp triage_folders do
+    case File.ls(HalC2.Triage.reports_dir()) do
+      {:ok, names} -> MapSet.new(names)
+      {:error, _} -> MapSet.new()
+    end
+  end
+
+  @doc "`hal-c2 triage [args]` as the operator types it (`the operator runs {string}`)."
+  def run_triage(context, line) do
+    ["hal-c2", "triage" | args] = OptionParser.split(line)
+    context = if context[:triage_bin], do: context, else: triage_agents(context, [])
+    before = triage_folders()
+
+    opts = [
+      tty?: context[:triage_tty] || false,
+      launched_as: "hal-c2-service triage"
+    ]
+
+    output =
+      ExUnit.CaptureIO.capture_io(context[:triage_input] || "", fn ->
+        send(self(), {:triage_result, HalC2.Triage.command(args, opts)})
+      end)
+
+    assert_received {:triage_result, result}
+
+    session =
+      case MapSet.to_list(MapSet.difference(triage_folders(), before)) do
+        [name] -> session(Path.join(HalC2.Triage.reports_dir(), name))
+        [] -> nil
+      end
+
+    Map.merge(context, %{triage: result, triage_output: output, triage_session: session})
+  end
+
+  defp session(dir),
+    do: %{dir: dir, context: Path.join(dir, "context.md"), prompt: Path.join(dir, "prompt.md")}
+
+  defp triage_context(context), do: File.read!(context.triage_session.context)
+
+  step "a new folder under the triage reports holds {string} and {string}",
+       %{args: names} = context do
+    assert %{dir: dir} = context.triage_session
+    assert Path.dirname(dir) == Path.join(HalC2.Paths.state_dir(), "triage")
+    assert Enum.sort(File.ls!(dir)) == Enum.sort(names)
+    context
+  end
+
+  step "the context names the HAL-C2 version, its release tag, the operating system and the launch command",
+       context do
+    text = triage_context(context)
+    version = HalC2.Upgrade.version()
+    assert text =~ "- HAL-C2 version: #{version}\n"
+    assert text =~ "- Release tag: v#{version} "
+    {_family, os} = :os.type()
+    assert text =~ ~r/- OS: \w+\/#{os} /
+    assert text =~ "- Launched as: hal-c2-service triage\n"
+    context
+  end
+
+  # The scenario's MC is running and its runtime record says so; a record whose
+  # process has exited is then named as stale.
+  step "the context says whether an MC is running, naming the dead process when its state file is stale",
+       context do
+    path = HalC2.RuntimeRecord.path()
+    record = File.read!(path)
+    assert triage_context(context) =~ "- MC: running (pid #{System.pid()}, http"
+
+    {pid, 0} = System.cmd("sh", ["-c", "echo $$"])
+    pid = String.to_integer(String.trim(pid))
+    File.write!(path, JSON.encode!(%{"pid" => pid, "origin" => "http://127.0.0.1:3773"}))
+    context = run_triage(context, "hal-c2 triage")
+    File.write!(path, record)
+
+    assert triage_context(context) =~
+             "- MC: not running (server-runtime.json is stale: pid #{pid} is dead; last at http://127.0.0.1:3773)"
+
+    context
+  end
+
+  step "the context lists the folders HAL-C2 keeps its files in", context do
+    text = triage_context(context)
+    dirs = HalC2.Paths.dirs()
+
+    for dir <- [dirs.config, dirs.data, dirs.state, dirs.cache, Path.join(dirs.state, "logs")],
+        do: assert(text =~ dir)
+
+    assert text =~ "- MC log: #{HalC2.LogFile.path()}\n"
+    assert text =~ "- Trace file (ndjson): #{HalC2.Traces.path()}\n"
+    assert text =~ "- Provider logs: #{HalC2.ProviderLog.dir()}\n"
+    assert text =~ "- Secrets (NEVER read this): "
+
+    assert text =~
+             "- Source checkouts (clone the source here, one folder per tag): #{HalC2.Triage.source_dir()}\n"
+
+    context
+  end
+
+  step "only the Claude command-line agent is installed", context do
+    triage_agents(context, ["claude"])
+  end
+
+  step "only the Codex command-line agent is installed", context do
+    triage_agents(context, ["codex"])
+  end
+
+  step "both Claude and Codex are installed", context do
+    triage_agents(context, ["claude", "codex"])
+  end
+
+  # "Codex is not installed" is updates_steps.exs': `:codex_command` names nothing,
+  # and `run_triage/2` leaves Claude uninstalled too.
+
+  step "neither Claude nor Codex is installed", context do
+    triage_agents(context, [])
+  end
+
+  step "Codex or Claude is installed but exits with a non-zero status when started", context do
+    triage_agents(context, ["codex"], 3)
+  end
+
+  # Picks the first agent listed when asked.
+  step "the operator is at a terminal", context do
+    Map.merge(context, %{triage_tty: true, triage_input: "1\n"})
+  end
+
+  step "there is no terminal to ask on", context do
+    Map.put(context, :triage_tty, false)
+  end
+
+  # The agent runs on the operator's terminal (it gets this process's stdio) with the
+  # prompt as its only argument: no print or exec mode.
+  step "Claude opens interactively in the triage folder with the prompt", context do
+    assert {cwd, args} = triage_call(context, "claude")
+    assert same_dir?(cwd, context.triage_session.dir)
+    assert args == [HalC2.Triage.launch_prompt(context.triage_session.prompt)]
+    context
+  end
+
+  step "the triage command exits with Claude's exit status", context do
+    assert File.read!(Path.join(context.triage_bin, "claude.exit")) == "0\n"
+    assert context.triage == {:ok, 0}
+    context
+  end
+
+  step "Codex opens with the model {string}", %{args: [model]} = context do
+    assert {cwd, args} = triage_call(context, "codex")
+    assert same_dir?(cwd, context.triage_session.dir)
+    assert args == ["--model", model, HalC2.Triage.launch_prompt(context.triage_session.prompt)]
+    context
+  end
+
+  step "the operator is asked which agent to use", context do
+    assert context.triage_output =~ "Run triage with:\n  [1] Claude\n  [2] Codex\n> "
+    assert {_cwd, _args} = triage_call(context, "claude")
+    refute File.exists?(Path.join(context.triage_bin, "codex.call"))
+    assert context.triage == {:ok, 0}
+    context
+  end
+
+  step "the command fails saying to re-run with an agent named", context do
+    assert {:error, message} = context.triage
+    assert message =~ "there is no terminal to ask which to use"
+    assert message =~ "Run it again with --agent claude or --agent codex."
+    refute File.exists?(Path.join(context.triage_bin, "claude.call"))
+    context
+  end
+
+  step "the command fails saying {string} is not installed or was not found on the path",
+       %{args: [agent]} = context do
+    assert context.triage == {:error, "#{agent} is not installed or was not found on the PATH."}
+    context
+  end
+
+  step "the command says where {string} and {string} were written", %{args: names} = context do
+    assert context.triage == {:ok, 0}
+
+    for name <- names,
+        do: assert(context.triage_output =~ "  #{Path.join(context.triage_session.dir, name)}\n")
+
+    context
+  end
+
+  step "it says to paste the prompt into an agent of the operator's choice", context do
+    assert context.triage_output =~ "Paste the prompt into an agent of your choice"
+    context
+  end
+
+  step "the command exits with the agent's status and prints which agent exited and its exit code",
+       context do
+    assert context.triage == {:ok, 3}
+    assert context.triage_output =~ "Codex exited with code 3.\n"
+    context
+  end
+
+  step "it prints the paths to {string} and {string} along with the launch prompt so the operator can run an agent manually",
+       %{args: names} = context do
+    output = context.triage_output
+    for name <- names, do: assert(output =~ Path.join(context.triage_session.dir, name))
+    assert output =~ HalC2.Triage.launch_prompt(context.triage_session.prompt)
+    context
+  end
+
+  # What the prompt tells the agent: the playbook's own rules.
+  step "the agent follows the triage prompt", context do
+    context = run_triage(context, "hal-c2 triage")
+    Map.put(context, :triage_prompt, File.read!(context.triage_session.prompt))
+  end
+
+  step "it asks the user what went wrong before looking", context do
+    prompt = context.triage_prompt
+    assert prompt =~ "starting by asking the user what went wrong"
+
+    assert prompt =~
+             "your first message asks what went wrong, in\ntheir own words, before you look at anything"
+
+    context
+  end
+
+  step "it reads the source at the installed release tag, not the latest source", context do
+    prompt = context.triage_prompt
+
+    assert prompt =~
+             "Read the source at the release tag the context file names, not the latest source"
+
+    assert triage_context(context) =~
+             "- Release tag: v#{HalC2.Upgrade.version()} (read the source at this tag)"
+
+    context
+  end
+
+  step "it does not patch the installed source", context do
+    assert context.triage_prompt =~ "Never patch the installed source."
+    context
+  end
+
+  step "it files a report only after the user explicitly agrees", context do
+    prompt = context.triage_prompt
+    assert prompt =~ "Never file, post or comment anywhere"
+    assert prompt =~ "explicitly said yes to posting it"
+    context
+  end
+
+  # --- triage from a client ----------------------------------------------------------
+
+  # The source the MC fetches: a repository with this version's release tag.
+  defp triage_source(context) do
+    repo = World.git_repo(context, "hal-c2-source")
+    World.git!(repo, ["tag", HalC2.Triage.release_tag(HalC2.Upgrade.version())])
+    put_env(:triage_source_url, repo)
+    put_env(:triage_source_notify, self())
+    context
+  end
+
+  defp prepare_triage(context) do
+    {result, context} =
+      World.call(context, "server.prepareTriage", %{"client" => %{"label" => "Desktop"}})
+
+    case result do
+      {:ok, %{"prompt" => prompt}} ->
+        [_, path] = Regex.run(~r/\ARead \[prompt\.md\]\(([^)]+)\) and follow it\. \z/, prompt)
+        session = session(Path.dirname(URI.decode(path)))
+        Map.merge(context, %{triage: result, triage_session: session, triage_draft: prompt})
+
+      _ ->
+        Map.put(context, :triage, result)
+    end
+  end
+
+  step "a client asks the MC to prepare triage", context do
+    context |> triage_source() |> prepare_triage()
+  end
+
+  step "the context file and the prompt are written as {string} writes them", context do
+    assert Enum.sort(File.ls!(context.triage_session.dir)) == ["context.md", "prompt.md"]
+    text = triage_context(context)
+    assert text =~ "- Release tag: v#{HalC2.Upgrade.version()} "
+    assert text =~ "- Provider logs: #{HalC2.ProviderLog.dir()}\n"
+    assert text =~ "- Started from: Desktop "
+    assert File.read!(context.triage_session.prompt) =~ HalC2.Triage.playbook()
+    context
+  end
+
+  step "the source of the MC's version is fetched into the triage source checkouts in the background",
+       context do
+    tag = HalC2.Triage.release_tag(HalC2.Upgrade.version())
+    dir = Path.join(HalC2.Triage.source_dir(), tag)
+
+    assert triage_context(context) =~
+             "The MC is fetching the source of #{tag} into:\n\n    #{dir}\n"
+
+    assert_receive {:hal_c2_triage_source, ^dir, :ok}, 30_000
+    assert File.read!(Path.join(dir, "README.md")) == "# hal-c2-source\n"
+    context
+  end
+
+  step "the context tells the agent it runs inside the MC it checks, so it gives restart steps instead of restarting",
+       context do
+    text = triage_context(context)
+    assert text =~ "## This session runs inside the MC it checks"
+    assert text =~ "give the user the exact steps and let them do it"
+    assert text =~ "- MC: running (pid #{System.pid()}); this session runs inside it"
+    context
+  end
+
+  # The client's half: the palette entry, the thread it opens and its "What went
+  # wrong?" placeholder. The MC's: the triage files and a thread under no project.
+  step "the user chooses {string} in the command palette", context do
+    context = prepare_triage(context)
+    World.create_thread(context, "Triage", nil, %{"projectId" => nil})
+  end
+
+  step "a thread under {string} opens on the machine on screen, asking {string}", context do
+    assert %{"projectId" => nil} = World.thread(context, "Triage")
+    context
+  end
+
+  step "its draft links the triage playbook", context do
+    assert context.triage_draft =~ "[prompt.md](#{URI.encode(context.triage_session.prompt)})"
+    assert File.read!(context.triage_session.prompt) =~ HalC2.Triage.playbook()
+    context
+  end
+
+  step "the user can pick any provider, describe the problem and send it", context do
+    text = context.triage_draft <> "The sidebar is empty after an update."
+    context = World.send_turn(context, "Triage", text)
+    World.await_run(context, "Triage", &(&1["status"] == "completed"))
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure(World.thread_id(context, "Triage")))
+
+    assert [text] ==
+             for(
+               m <- HalC2.StreamState.list(state, "message"),
+               m["role"] == "user",
+               do: m["text"]
+             )
+
+    assert [_ | _] = World.replies(context, "Triage")
+    context
+  end
+
+  # The draft and its move are the clients'. The MC's half: the destination answers its
+  # own triage files, as a link the client puts in place of the old one.
+  step "the user moves an unsent triage draft to another machine", context do
+    origin = "Read [prompt.md](/elsewhere/triage/prompt.md) and follow it. "
+    context |> Map.put(:triage_origin, origin) |> prepare_triage()
+  end
+
+  step "the destination prepares its own context and playbook", context do
+    assert Path.dirname(context.triage_session.dir) == HalC2.Triage.reports_dir()
+    assert File.read!(context.triage_session.prompt) =~ HalC2.Triage.playbook()
+    assert File.exists?(context.triage_session.context)
+    context
+  end
+
+  step "the draft links the new playbook while preserving edits made during the move", context do
+    assert {:ok, %{"prompt" => prompt}} = context.triage
+
+    assert prompt ==
+             "Read [prompt.md](#{URI.encode(context.triage_session.prompt)}) and follow it. "
+
+    refute prompt == context.triage_origin
+    context
+  end
+
+  # Triage's folder is a file, so the destination cannot write its triage files.
+  step "the destination cannot prepare triage", context do
+    File.mkdir_p!(HalC2.Paths.state_dir())
+    File.write!(HalC2.Triage.reports_dir(), "")
+    context
+  end
+
+  step "the user moves a triage draft there", context do
+    prepare_triage(context)
+  end
+
+  step "the draft stays on the original machine and the user sees the reason", context do
+    assert {:error, message, %{"_tag" => "ServerPrepareTriageError"}} = context.triage
+
+    assert message =~ "Could not write the triage files: "
+    assert message =~ HalC2.Triage.reports_dir()
+    File.rm!(HalC2.Triage.reports_dir())
+    context
+  end
 end

@@ -18,7 +18,7 @@ defmodule HalC2.Editors do
     {"vscodium", ["codium"], [], :goto},
     {"zed", ["zed", "zeditor"], [], :direct_path},
     {"sublime", ["subl"], [], :direct_path},
-    {"antigravity", ["agy"], [], :goto},
+    {"antigravity", ["antigravity"], [], :goto},
     {"idea", ["idea"], [], :line_column},
     {"aqua", ["aqua"], [], :line_column},
     {"clion", ["clion"], [], :line_column},
@@ -32,6 +32,34 @@ defmodule HalC2.Editors do
     {"rustrover", ["rustrover"], [], :line_column},
     {"webstorm", ["webstorm"], [], :line_column}
   ]
+
+  # Mac editors found by their application bundle, `{bundle name, launcher in the bundle}`.
+  # A bundle may carry a version (`IntelliJ IDEA 2026.1.4.app`) but no other word, so
+  # `Visual Studio Code - Insiders.app` is not `Visual Studio Code`.
+  @jetbrains ~w(idea aqua clion datagrip dataspell goland phpstorm pycharm rider rubymine rustrover webstorm)
+  @jetbrains_apps %{
+    "idea" => "IntelliJ IDEA",
+    "aqua" => "Aqua",
+    "clion" => "CLion",
+    "datagrip" => "DataGrip",
+    "dataspell" => "DataSpell",
+    "goland" => "GoLand",
+    "phpstorm" => "PhpStorm",
+    "pycharm" => "PyCharm",
+    "rider" => "Rider",
+    "rubymine" => "RubyMine",
+    "rustrover" => "RustRover",
+    "webstorm" => "WebStorm"
+  }
+  @code_launcher "Contents/Resources/app/bin/code"
+  @apps Map.merge(
+          %{
+            "zed" => {"Zed", "Contents/MacOS/cli"},
+            "vscode" => {"Visual Studio Code", @code_launcher},
+            "vscode-insiders" => {"Visual Studio Code - Insiders", @code_launcher}
+          },
+          Map.new(@jetbrains, &{&1, {Map.fetch!(@jetbrains_apps, &1), "Contents/MacOS/#{&1}"}})
+        )
 
   @doc """
   The ids of the editors installed here: the host's default first, the file manager last.
@@ -76,49 +104,164 @@ defmodule HalC2.Editors do
     manager = Task.async(&file_manager/0)
 
     installed =
-      for {id, commands, _, style} <- @editors, find_command(commands, style), do: id
+      for {id, commands, _, style} <- @editors, find_command(id, commands, style), do: id
 
     if(Task.await(default, :infinity), do: ["default"], else: []) ++
       installed ++ if(Task.await(manager, :infinity), do: ["file-manager"], else: [])
   end
 
-  # An editor's command on the PATH, else where Linux installers put it when that is not
-  # on the PATH (an MC run as a service has a short one): `~/.local/bin`, the system
-  # folders and, for JetBrains IDEs, the Toolbox's scripts. Nil when none is found.
-  defp find_command(commands, style) do
-    Enum.find_value(commands, &System.find_executable/1) ||
-      Enum.find_value(install_dirs(style), fn dir ->
-        Enum.find_value(commands, &executable_in(dir, &1))
+  # An editor's command: on a Mac its application bundle first (a `zed` on the PATH may be
+  # another program), on Windows a stable Zed before a prerelease one that is earlier on
+  # the PATH. Then the PATH, then where installers put it when that is not on the PATH (an
+  # MC run as a service has a short one): `~/.local/bin`, the system folders and, for
+  # JetBrains IDEs, the Toolbox's scripts, numbered ones (`idea1`) included. Nil when none
+  # is found.
+  defp find_command(id, commands, style) do
+    os = os_type()
+
+    preferred(os, id) || Enum.find_value(commands, &on_path(os, &1)) ||
+      Enum.find_value(install_dirs(os, style), fn {dir, numbered?} ->
+        Enum.find_value(commands, &executable_in(os, dir, &1, numbered?))
       end)
   end
 
-  defp install_dirs(style) do
-    case Application.get_env(:hal_c2, :os_type, :os.type()) do
-      {:unix, :linux} ->
-        home = System.get_env("HOME", "")
-        data = xdg_dirs("XDG_DATA_HOME", Path.join(home, ".local/share")) |> hd()
-        toolbox = if style == :line_column, do: [Path.join(data, "JetBrains/Toolbox/scripts")]
+  defp os_type, do: Application.get_env(:hal_c2, :os_type, :os.type())
 
-        ([Path.join(home, ".local/bin")] ++
-           Application.get_env(
-             :hal_c2,
-             :editor_system_dirs,
-             ~w(/usr/local/bin /usr/bin /snap/bin)
-           ) ++
-           (toolbox || []))
-        |> Enum.filter(&absolute?/1)
+  defp preferred({:unix, :darwin}, id) do
+    with {name, launcher} <- @apps[id] do
+      dirs =
+        Application.get_env(:hal_c2, :editor_app_dirs, [
+          "/Applications",
+          Path.join(home(), "Applications")
+        ])
 
-      _ ->
-        []
+      app = ~r/\A#{Regex.escape(name)}( \d[\d.]*)?\.app\z/
+
+      Enum.find_value(dirs, fn dir ->
+        case File.ls(dir) do
+          {:ok, entries} ->
+            entries
+            |> Enum.filter(&Regex.match?(app, &1))
+            |> Enum.sort_by(&bundle_version(app, &1), :desc)
+            |> Enum.find_value(
+              &executable_in(
+                :unix,
+                Path.join([dir, &1, Path.dirname(launcher)]),
+                Path.basename(launcher),
+                false
+              )
+            )
+
+          _ ->
+            nil
+        end
+      end)
     end
   end
 
-  defp executable_in(dir, name) do
+  # Stable Zed lives in its own folder, which a Zed Preview on the PATH does not share.
+  defp preferred({:win32, _} = os, "zed") do
+    case env("LOCALAPPDATA") do
+      local when local not in [nil, ""] ->
+        executable_in(os, Path.join(local, "Programs/Zed/bin"), "zed", false)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp preferred(_os, _id), do: nil
+
+  # An app bundle's place among its siblings: the plain name first, then by version
+  # number (2026.1.10 after 2026.1.9), newest first.
+  defp bundle_version(app, entry) do
+    case Regex.run(app, entry, capture: :all_but_first) do
+      [version] when version != "" ->
+        {0,
+         version
+         |> String.trim()
+         |> String.split(".", trim: true)
+         |> Enum.map(&(&1 |> Integer.parse() |> elem(0)))}
+
+      _ ->
+        {1, []}
+    end
+  end
+
+  # Windows looks a command up by PATHEXT, whatever the case of that variable's name; the
+  # lookup is never kept, so a changed PATHEXT is read at once.
+  defp on_path({:win32, _} = os, command) do
+    Enum.find_value(path_dirs(), &executable_in(os, &1, command, false))
+  end
+
+  defp on_path(_os, command), do: System.find_executable(command)
+
+  defp path_dirs do
+    separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+    (env("PATH") || "") |> String.split(separator, trim: true)
+  end
+
+  # An environment variable by name, found whatever the case of its key: Windows has
+  # `Path` and `PathExt` where others have `PATH` and `PATHEXT`.
+  defp env(name) do
+    System.get_env(name) ||
+      Enum.find_value(System.get_env(), fn {key, value} ->
+        if String.upcase(key) == name, do: value
+      end)
+  end
+
+  defp pathext do
+    (env("PATHEXT") || ".COM;.EXE;.BAT;.CMD")
+    |> String.split(";", trim: true)
+    |> Enum.flat_map(&[&1, String.downcase(&1)])
+    |> Enum.uniq()
+  end
+
+  # `{folder, numbered scripts too}`.
+  defp install_dirs({:unix, :linux}, style) do
+    home = home()
+    data = xdg_dirs("XDG_DATA_HOME", Path.join(home, ".local/share")) |> hd()
+    toolbox = if style == :line_column, do: [{Path.join(data, "JetBrains/Toolbox/scripts"), true}]
+
+    (Enum.map(
+       [Path.join(home, ".local/bin")] ++
+         Application.get_env(:hal_c2, :editor_system_dirs, ~w(/usr/local/bin /usr/bin /snap/bin)),
+       &{&1, false}
+     ) ++ (toolbox || []))
+    |> Enum.filter(fn {dir, _} -> absolute?(dir) end)
+  end
+
+  defp install_dirs({:unix, :darwin}, :line_column),
+    do: [{Path.join(home(), "Library/Application Support/JetBrains/Toolbox/scripts"), true}]
+
+  defp install_dirs(_os, _style), do: []
+
+  # The program `name` in `dir`; on Windows with one of PATHEXT's extensions, and with
+  # `numbered?` also `name1`, `name2` (a JetBrains Toolbox that has several installs).
+  defp executable_in({:win32, _}, dir, name, _numbered?) do
+    names = if Path.extname(name) == "", do: Enum.map(pathext(), &(name <> &1)), else: [name]
+    Enum.find_value(names, &regular_in(dir, &1, false))
+  end
+
+  defp executable_in(_os, dir, name, numbered?) do
+    regular_in(dir, name, true) || (numbered? && numbered_in(dir, name)) || nil
+  end
+
+  defp regular_in(dir, name, check_mode?) do
     path = Path.join(dir, name)
 
     case File.stat(path) do
-      {:ok, %{type: :regular} = stat} -> if executable?(stat), do: path
+      {:ok, %{type: :regular} = stat} -> if !check_mode? or executable?(stat), do: path
       _ -> nil
+    end
+  end
+
+  defp numbered_in(dir, name) do
+    with {:ok, entries} <- File.ls(dir) do
+      entries
+      |> Enum.filter(&Regex.match?(~r/\A#{Regex.escape(name)}\d+\z/, &1))
+      |> Enum.sort()
+      |> Enum.find_value(&regular_in(dir, &1, true))
     end
   end
 
@@ -183,17 +326,17 @@ defmodule HalC2.Editors do
         {:error, %{"_tag" => "ExternalLauncherUnsupportedEditorError", "editor" => "default"}}
 
       {command, args} ->
-        launch(command, with_file(args, Regex.replace(~r/:\d+(?::\d+)?$/, target, "")))
+        launch(command, with_file(args, tilde(Regex.replace(~r/:\d+(?::\d+)?$/, target, ""))))
     end
   end
 
-  def open(%{"cwd" => target, "editor" => id}) do
+  def open(%{"cwd" => target, "editor" => id} = input) do
     case List.keyfind(@editors, id, 0) do
       nil ->
         {:error, %{"_tag" => "ExternalLauncherUnknownEditorError", "editor" => id}}
 
       {_, commands, base, style} ->
-        case find_command(commands, style) do
+        case find_command(id, commands, style) do
           nil ->
             {:error,
              %{
@@ -203,7 +346,7 @@ defmodule HalC2.Editors do
              }}
 
           command ->
-            launch(command, base ++ args(style, target))
+            launch(command, base ++ args(style, target, input["projectRoot"]))
         end
     end
   end
@@ -258,32 +401,48 @@ defmodule HalC2.Editors do
   defp placeholder_value(_file_parameter, file), do: file
 
   # The target is expanded to an absolute path first: a relative name that
-  # starts with `-` would otherwise reach the editor as one of its own flags.
-  defp args(style, target) do
+  # starts with `-` would otherwise reach the editor as one of its own flags. A
+  # JetBrains IDE is also given the project's root (when the client says it) ahead of the
+  # file, so it opens the file in that project's window, not the one used last.
+  defp args(style, target, project_root) do
     case {style, Regex.run(~r/^(.*?):(\d+)(?::(\d+))?$/, target)} do
       {:goto, [_, path, line]} ->
-        ["--goto", "#{Path.expand(path)}:#{line}"]
+        ["--goto", "#{expand(path)}:#{line}"]
 
       {:goto, [_, path, line, column]} ->
-        ["--goto", "#{Path.expand(path)}:#{line}:#{column}"]
+        ["--goto", "#{expand(path)}:#{line}:#{column}"]
 
       {:line_column, [_, path, line]} ->
-        ["--line", line, Path.expand(path)]
+        project(project_root) ++ ["--line", line, expand(path)]
 
       {:line_column, [_, path, line, column]} ->
         # JetBrains IDEs (the `:line_column` family) count columns from zero.
-        [
-          "--line",
-          line,
-          "--column",
-          to_string(max(String.to_integer(column) - 1, 0)),
-          Path.expand(path)
-        ]
+        project(project_root) ++
+          [
+            "--line",
+            line,
+            "--column",
+            to_string(max(String.to_integer(column) - 1, 0)),
+            expand(path)
+          ]
 
       _ ->
-        [Path.expand(target)]
+        [expand(target)]
     end
   end
+
+  defp project(root) when is_binary(root) and root != "", do: [expand(root)]
+  defp project(_), do: []
+
+  defp home, do: env("HOME") || env("USERPROFILE") || System.user_home!()
+
+  # A leading `~` is the user's home folder, which the editor or file manager would
+  # otherwise take for a folder of that name inside the project.
+  defp tilde("~"), do: home()
+  defp tilde("~/" <> rest), do: Path.join(home(), rest)
+  defp tilde(path), do: path
+
+  defp expand(path), do: path |> tilde() |> Path.expand()
 
   # How to launch the user's default text editor, or nil without one. On Linux that is the
   # desktop entry `xdg-mime` names for text/plain, run through `gio launch`, which also
@@ -351,9 +510,9 @@ defmodule HalC2.Editors do
     end
   end
 
-  # Runs `fun` in a task for at most 2 s: a lookup that hangs, raises (a program path that
-  # is not valid UTF-8, a vanished executable) or exits counts as `default`, and never
-  # takes the caller down with it.
+  # Runs `fun` in a task for at most 2 s (`:editor_lookup_ms`): a lookup that hangs, raises
+  # (a program path that is not valid UTF-8, a vanished executable) or exits counts as
+  # `default`, and never takes the caller down with it.
   defp lookup(fun, default) do
     task =
       Task.async(fn ->
@@ -366,7 +525,9 @@ defmodule HalC2.Editors do
         end
       end)
 
-    case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
+    deadline = Application.get_env(:hal_c2, :editor_lookup_ms, 2_000)
+
+    case Task.yield(task, deadline) || Task.shutdown(task, :brutal_kill) do
       {:ok, value} -> value
       _ -> default
     end
@@ -582,19 +743,19 @@ defmodule HalC2.Editors do
   # is quoted on its own (written to Microsoft's documented form; unverified on a real
   # Windows host, like #397).
   defp show("xdg-open", target, _reveal) do
-    path = Path.expand(target)
+    path = expand(target)
     [if(File.dir?(path), do: path, else: Path.dirname(path))]
   end
 
   # The path is expanded first so what is checked is what is opened: no trailing slash
   # that makes `lstat` follow a link, no `..` that a link would take somewhere else.
   defp show("open", target, reveal) do
-    path = Path.expand(target)
+    path = expand(target)
     if reveal or not plain_folder?(path), do: ["-R", path], else: [path]
   end
 
   defp show("explorer", target, reveal) do
-    path = Path.expand(target)
+    path = expand(target)
     windows = String.replace(path, "/", "\\")
     if reveal or not plain_folder?(path), do: ["/select,", windows], else: [windows]
   end

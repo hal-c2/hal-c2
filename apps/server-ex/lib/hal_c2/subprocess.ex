@@ -571,6 +571,15 @@ defmodule HalC2.Subprocess do
   def scope(%__MODULE__{scope: scope}), do: scope
 
   @doc """
+  Whether an out-of-memory kill in its scope ended `sub` (`Scopes.oom_killed?/1`). Asked
+  by its owner once it has ended and before `stop/2`, whose waiting stop forgets it. Each
+  start gets a scope of its own, so the answer is about this program alone.
+  """
+  @spec oom_killed?(t) :: boolean
+  def oom_killed?(%__MODULE__{scope: scope}) when is_binary(scope), do: Scopes.oom_killed?(scope)
+  def oom_killed?(_sub), do: false
+
+  @doc """
   The exit status in `message`, when it is an owned program's exit as Exile sends it to
   the owner. That can arrive before its output ends, and `stop/2` cannot get it once
   the owner has taken it from its mailbox, so an owner that receives every message

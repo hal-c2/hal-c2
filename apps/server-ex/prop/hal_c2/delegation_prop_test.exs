@@ -51,6 +51,11 @@ defmodule HalC2.DelegationPropTest do
     all); cancelling one that ended is refused and changes nothing;
   - the user stopping a child that never started a run cancels its task, which wakes
     no one;
+  - the user stopping a child whose runs have all ended (the Agents panel's Stop, naming
+    its last ended run) ends its task as that run did, whatever provider subagent still
+    reads as running and nothing will report ended (upstream #32307): the task leaves
+    the caller's running list, and its result reaches the caller at most once; a
+    background command still running keeps it open, as it would without the Stop;
   - the user stopping the caller marks its task as being stopped before it is cancelled;
     a restart that comes between the two finishes the cancel and does not continue the
     child (upstream #27222), unless the child had finished already, when the boot
@@ -167,6 +172,10 @@ defmodule HalC2.DelegationPropTest do
         {1, {:call, __MODULE__, :stop_caller, []}}
       ] ++
         if(state.runs == [], do: [{1, {:call, __MODULE__, :stop_child, []}}], else: []) ++
+        case stopped_run(state) do
+          nil -> []
+          id -> [{2, {:call, __MODULE__, :stop_finished, [id]}}]
+        end ++
         case held do
           [] ->
             if working?(state),
@@ -320,6 +329,14 @@ defmodule HalC2.DelegationPropTest do
 
   defp held_runs(state), do: for(%{status: "held", id: id} <- state.runs, do: id)
 
+  # The run the Agents panel's Stop names on a child with no run left working: its last
+  # one that ran and ended (a queued run cancelled never ran). Nil while a run works,
+  # queues or waits on a continuation, or before any ended.
+  defp stopped_run(state) do
+    ended = for %{status: s, id: id} <- state.runs, s in @ended, s != "cancelled", do: id
+    if working?(state) or ended == [], do: nil, else: List.last(ended)
+  end
+
   # The child had finished when the MC stopped: a run of it ended and nothing of it
   # works on (a command of a run rolled back is not its work, as in `owing?/1`), so the
   # boot settles its task before the stop is finished.
@@ -400,6 +417,8 @@ defmodule HalC2.DelegationPropTest do
   end
 
   defp admissible?(state, {:call, _, :stop_child, []}), do: state.runs == []
+
+  defp admissible?(state, {:call, _, :stop_finished, [id]}), do: stopped_run(state) == id
 
   # What boot does to a worktree still being prepared is not modelled.
   defp admissible?(state, {:call, _, :restart_stopped, []}),
@@ -512,6 +531,10 @@ defmodule HalC2.DelegationPropTest do
 
   def next_state(state, _result, {:call, _, :stop_child, []}), do: state
 
+  # Nothing of the child works, so the Stop interrupts nothing; what still reads as
+  # running stays so.
+  def next_state(state, _result, {:call, _, :stop_finished, [_id]}), do: state
+
   def next_state(state, _result, {:call, _, :restart_stopped, []}) do
     if finished?(state),
       do: next_state(state, nil, {:call, __MODULE__, :restart_unresumed, []}),
@@ -579,6 +602,16 @@ defmodule HalC2.DelegationPropTest do
           task["subagent"]["status"] == "cancelled" and
             task["subagent"]["completionDelivery"]["state"] == "disposed" and
             not Enum.any?(runs(child), &(&1["status"] in ~w(queued starting running waiting)))
+  end
+
+  # The Stop ends a task that had not ended as the child's last run did, though a
+  # provider subagent still reads as running; a background command still running keeps
+  # it open. One that ended stays as it was.
+  def postcondition(_state, {:call, _, :stop_finished, [_id]}, {before, task, child}) do
+    agree?(task) and unmarked?(task) and kept?(before, task) and
+      as_ended?(before, task, child) and delivered_once?() and pending_has_wake?() and
+      wakes_agree?() and failed_stops?(task, child) and
+      settled?(task) == (settled?(before) or not owing?(child, ["command_execution"]))
   end
 
   def postcondition(state, {:call, module, :stop_caller, []}, result),
@@ -846,15 +879,15 @@ defmodule HalC2.DelegationPropTest do
       HalC2.Projection.Shell.held_never_started?(run) and run["status"] == "queued" and
         match?(%{"notification" => %{}}, messages[run["userMessageId"]])
 
-  # A background command or provider subagent still running, of a run not rolled back,
-  # after a latest run that was not.
-  defp owing?(child) do
+  # A background command or provider subagent (of `types`) still running, of a run not
+  # rolled back, after a latest run that was not.
+  defp owing?(child, types \\ @owed_types) do
     rolled_back = for %{"status" => "rolled_back", "id" => id} <- runs(child), do: id
 
     List.last(runs(child))["status"] != "rolled_back" and
       Enum.any?(
         StreamState.list(child, "turn-item"),
-        &(&1["type"] in @owed_types and &1["status"] == "running" and
+        &(&1["type"] in types and &1["status"] == "running" and
             &1["runId"] not in rolled_back)
       )
   end
@@ -1290,6 +1323,23 @@ defmodule HalC2.DelegationPropTest do
       # A Stop of a task that already ended has nothing left to stop, and is answered
       # (hal-c2#2432).
       if ended, do: assert({:ok, _} = result)
+    end)
+  end
+
+  # The user presses Stop on the child's last ended run in the Agents panel, which
+  # sends it with what the child delegated. It is answered, or, with nothing ended,
+  # refused as a Stop of a turn that is over (a run that failed or was interrupted).
+  def stop_finished(id) do
+    observe(fn ->
+      result =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => @child,
+          "runId" => id,
+          "stopDelegated" => true
+        })
+
+      assert match?({:ok, _}, result) or match?({:error, "no " <> _}, result)
     end)
   end
 

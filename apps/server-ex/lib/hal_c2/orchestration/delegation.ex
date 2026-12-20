@@ -621,28 +621,23 @@ defmodule HalC2.Orchestration.Delegation do
     :ok
   end
 
-  # Settles `task` if its child is quiet; true once the task has ended.
-  defp settle_quiet(child, child_id, parent_id, task) do
+  # Settles `task` if its child is quiet (`quiet?/2` by `mode`: `:quiet`, or `:stop`
+  # for the user's Stop from `child_stopped/2`, settled by `settled_result/7`); true
+  # once the task has ended.
+  defp settle_quiet(child, child_id, parent_id, task, mode \\ :quiet) do
     # A child that has not started its first run yet has not begun the task. Quiet in
     # the earlier snapshot, then decided from a newer one read after its continuations.
     # A follow-up begins with the run its message starts: until then the child's quiet
     # is the end of the task before it, not of this one.
     with [_ | _] <- StreamState.list(child, "run"),
          true <- begun?(child, task),
-         true <- quiet?(child),
+         true <- quiet?(child, mode),
          {child, continuations} = continuations(child_id),
          [_ | _] = runs <- StreamState.list(child, "run"),
-         true <- quiet?(child),
+         true <- quiet?(child, mode),
          false <- continuing?(child, continuations),
          {status, run, ended_at} <- last_end(child, runs) do
-      result =
-        child_id
-        |> result_for(task, run, status)
-        |> with_pull_requests(child, child_id, parent_id)
-
-      # Before the result starts the caller's turn, so a link its agent makes from the
-      # report finds the child's already there, with what the child heard of it.
-      hand_over_pull_requests(child_id)
+      result = settled_result(child, child_id, parent_id, task, run, status, mode)
       hook(:handed_over, child_id)
 
       # A child found quiet twice (two runs' ends, a provider replaying its turn's end
@@ -660,6 +655,29 @@ defmodule HalC2.Orchestration.Delegation do
     else
       _ -> false
     end
+  end
+
+  # The settled task's result, with the pull requests the child hands its caller, which
+  # are handed over before the result starts the caller's turn, so a link its agent
+  # makes from the report finds the child's already there, with what the child heard of
+  # it. A Stop's settle hands them over first and names only those its caller now holds:
+  # a stale item can keep the child's later handovers waiting for good.
+  defp settled_result(child, child_id, parent_id, task, run, status, :quiet) do
+    result =
+      child_id
+      |> result_for(task, run, status)
+      |> with_pull_requests(child, child_id, parent_id)
+
+    hand_over_pull_requests(child_id)
+    result
+  end
+
+  defp settled_result(_child, child_id, parent_id, task, run, status, :stop) do
+    hand_over_pull_requests(child_id, :stop)
+
+    child_id
+    |> result_for(task, run, status)
+    |> with_pull_requests(stream(child_id), child_id, parent_id, :moved)
   end
 
   @doc """
@@ -730,9 +748,10 @@ defmodule HalC2.Orchestration.Delegation do
   Idempotent, and called whenever the child may be done: as its task ends, before the
   result reaches the caller, and from `HalC2.PullRequests.Wakes` whenever there is news
   for the child, so a handover cut short (a restart, a refused dispatch) completes,
-  settled or not.
+  settled or not. The user's Stop that ends the task (`child_stopped/2`) hands over with
+  `mode` `:stop`: the child counts as done past a stale native item (`quiet?/2`).
   """
-  def hand_over_pull_requests(child_id) do
+  def hand_over_pull_requests(child_id, mode \\ :quiet) do
     child = stream(child_id)
     thread = StreamState.get(child, "thread")[child_id] || %{}
 
@@ -740,12 +759,14 @@ defmodule HalC2.Orchestration.Delegation do
          when is_binary(parent_id) <- thread["lineage"],
          [_ | _] = links <- Links.visible(Links.of(thread)),
          [_ | _] <- StreamState.list(child, "run"),
-         true <- quiet?(child),
+         true <- quiet?(child, mode),
          # A caller deleted since takes nothing; the child keeps its links.
          %{} = parent <- StreamState.get(stream(parent_id), "thread")[parent_id],
          nil <- parent["deletedAt"] do
       Enum.reduce_while(links, :ok, fn link, :ok ->
-        if hand_over(link, child_id, parent_id) == :active, do: {:halt, :ok}, else: {:cont, :ok}
+        if hand_over(link, child_id, parent_id, mode) == :active,
+          do: {:halt, :ok},
+          else: {:cont, :ok}
       end)
     end
 
@@ -760,8 +781,9 @@ defmodule HalC2.Orchestration.Delegation do
   # so a link the child dismissed is named when the caller carries the same PR on
   # its own visible links, named from the caller's copy. A PR the caller itself
   # dismissed (its tombstone stays, so nothing is handed over), or does not carry,
-  # is not one the child handed back.
-  defp with_pull_requests(result, child, child_id, parent_id) do
+  # is not one the child handed back. With `:moved`, a link the child still shows is
+  # not named either: its handover has not happened.
+  defp with_pull_requests(result, child, child_id, parent_id, which \\ :all) do
     thread = StreamState.get(child, "thread")[child_id] || %{}
     parent = StreamState.get(stream(parent_id), "thread")[parent_id] || %{}
     mine = Links.of(parent)
@@ -774,7 +796,7 @@ defmodule HalC2.Orchestration.Delegation do
       |> Enum.flat_map(fn link ->
         cond do
           Links.key(link) in dismissed -> []
-          link["source"] != "stack-dismissed" -> [link]
+          link["source"] != "stack-dismissed" -> if which == :all, do: [link], else: []
           copy = carried[Links.key(link)] -> [copy]
           true -> []
         end
@@ -800,10 +822,10 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
-  defp hand_over(link, child_id, parent_id) do
+  defp hand_over(link, child_id, parent_id, mode) do
     key = Map.take(link, ~w(host repository number))
 
-    if quiet?(stream(child_id)) do
+    if quiet?(stream(child_id), mode) do
       linked =
         Orchestration.dispatch(
           link
@@ -825,7 +847,7 @@ defmodule HalC2.Orchestration.Delegation do
                  "commandId" => "command:pr-handover:#{HalC2.Environment.uuid4()}",
                  "threadId" => child_id,
                  "tombstone" => true,
-                 "onlyWhenQuiet" => true
+                 "onlyWhenQuiet" => if(mode == :stop, do: "stop", else: true)
                })
              ) do
           {:ok, _} = done ->
@@ -970,7 +992,23 @@ defmodule HalC2.Orchestration.Delegation do
   the user aside), and no background work owed, which is when its task ends. Persistent monitors never finish, so they
   are not owed (`BackgroundWork`).
   """
-  def quiet?(child), do: not working?(owed_runs(child)) and owed(child) == []
+  def quiet?(child), do: quiet?(child, :quiet)
+
+  @doc """
+  `quiet?/1` with `:quiet`. With `:stop`, for the user's Stop that ends the task
+  (`child_stopped/2`): a provider's own subagent its turn left running, as its turn
+  items have it, is not work owed, since no run of the child is left to report its
+  end (upstream #32307). Everything else still is: a background command, what its
+  provider's roster still lists, a result still to reach the child.
+  """
+  def quiet?(child, :quiet), do: not working?(owed_runs(child)) and owed(child) == []
+
+  def quiet?(child, :stop),
+    do: not working?(owed_runs(child)) and Enum.reject(owed(child), &stale_item?/1) == []
+
+  # A provider's subagent turn item still running (`BackgroundWork` names it `subagent`;
+  # a provider roster's task keeps the provider's own type).
+  defp stale_item?(work), do: match?(%{"taskType" => "subagent"}, work)
 
   @doc """
   As `quiet?/1`, except that a queued run held for the user to resume the queue
@@ -1339,9 +1377,17 @@ defmodule HalC2.Orchestration.Delegation do
   cancelled (`cancel/3`), and its caller is not woken for it. A child that ran ends its
   task from how that run ended, as it always does. A task that already ended has its
   state sent again, and answers `:ended`: the Stop had nothing to stop, and is done.
+
+  `stop: run_id` is the user's Stop of the child's run `run_id`, with what it delegated
+  (`stopDelegated`), that reached its provider (nothing refused to stop): when that run
+  is one of the open task's and no run of the child is left working, the Stop ends the
+  task that way now, though a provider's own subagent still reads as running
+  (`quiet?/2`, upstream #32307), and answers `:ended`. Background work the child still
+  owes keeps it open, for its end, `task_cancel` or another Stop.
   """
-  def child_stopped(thread_id) do
+  def child_stopped(thread_id, opts \\ []) do
     child = stream(thread_id)
+    stop = Keyword.get(opts, :stop)
 
     runs = StreamState.list(child, "run")
 
@@ -1361,11 +1407,38 @@ defmodule HalC2.Orchestration.Delegation do
           cancel(parent_id, task["id"])
           :ok
 
+        is_binary(stop) and task["status"] not in @terminal and task_run?(runs, task, stop) and
+            settle_quiet(child, thread_id, parent_id, task, :stop) ->
+          # It may have been the last thing its caller, itself a subagent, waited on.
+          settle_if_quiet(parent_id)
+          :ended
+
         true ->
           :ok
       end
     else
       _ -> :ok
+    end
+  end
+
+  # Whether the child's run `run_id` works on `task`: a follow-up's from the run its
+  # message started; any other task's from the child's first. A Stop of a run of an
+  # earlier task is not one of a follow-up's.
+  defp task_run?(runs, task, run_id) do
+    ordinal = fn run -> run["ordinal"] || 0 end
+
+    case Enum.find(runs, &(&1["id"] == run_id)) do
+      nil ->
+        false
+
+      run ->
+        case task["followUpMessageId"] do
+          id when is_binary(id) ->
+            Enum.any?(runs, &(&1["userMessageId"] == id and ordinal.(&1) <= ordinal.(run)))
+
+          _ ->
+            true
+        end
     end
   end
 
@@ -2155,7 +2228,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   @interrupted_next "The subagent stopped before it finished, so summary is the last thing it said, not its answer. Read its thread to see how far it got, then resume it with a message or delegate again."
 
-  @running_next "Completion wakes this thread, so end your turn. Do not wait on it or poll it."
+  @running_next "Completion wakes this thread, so end your turn once your other work is done. Meanwhile, carry on with work that does not need its result. Do not wait on it or poll it."
   @by_message_next "The result reaches this thread as a message once this turn ends, so end your turn."
 
   @doc "The hint a result of a task still working carries: its completion wakes the caller."

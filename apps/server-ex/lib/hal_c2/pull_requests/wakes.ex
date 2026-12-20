@@ -465,7 +465,7 @@ defmodule HalC2.PullRequests.Wakes do
   @heard_fields %{
     "merged" => ~w(state),
     "closed" => ~w(state),
-    "checks" => ~w(checksState checksFailed),
+    "checks" => ~w(checksState checksFailed noChecksHead),
     "conflicts" => ~w(mergeability conflictHead),
     "merge_queue" => ~w(mergeQueueRemovalAt),
     "reviews" => ~w(reviewActivityAt),
@@ -543,6 +543,7 @@ defmodule HalC2.PullRequests.Wakes do
   def event(:closed), do: "closed"
   def event(:checks_failing), do: "checks"
   def event(:checks_passing), do: "checks"
+  def event(:no_checks), do: "checks"
   def event(:conflicting), do: "conflicts"
   def event({:left_merge_queue, _reason}), do: "merge_queue"
   def event({:activity, %{"kind" => "review"}}), do: "reviews"
@@ -592,6 +593,23 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_activity(heard, snapshot)
     |> advance_removal(heard, snapshot)
     |> advance_conflict(heard, snapshot, mergeability)
+    |> advance_no_checks(heard, snapshot)
+  end
+
+  # `noChecksHead` is the last head the thread heard had no checks past the deadline
+  # (the snapshot's `noChecks`, `HalC2.PullRequests.Sync`), kept only once snapshots
+  # carry it, so a link synced before is not told of a head long without checks.
+  defp advance_no_checks(next, heard, snapshot) do
+    cond do
+      Map.has_key?(snapshot, "noChecks") ->
+        Map.put(next, "noChecksHead", snapshot["noChecks"] || heard["noChecksHead"])
+
+      Map.has_key?(heard, "noChecksHead") ->
+        Map.put(next, "noChecksHead", heard["noChecksHead"])
+
+      true ->
+        next
+    end
   end
 
   # `conflictHead` is the head the heard conflict was on, kept only while the
@@ -699,7 +717,8 @@ defmodule HalC2.PullRequests.Wakes do
   The news in `snapshot` for a thread that heard `heard`, oldest kind first: a merge
   or a close; while open, checks that went to failing, checks that pass again after
   the thread heard they failed, a conflict with the base branch, and leaving the
-  merge queue (`{:left_merge_queue, reason}`) later than any removal it heard; and the
+  merge queue (`{:left_merge_queue, reason}`) later than any removal it heard, a head
+  with no checks 15 minutes on (`:no_checks`) once per head; and the
   newest review and the newest comment each newer than any of its kind it heard
   (`{:activity, activity}`). One by the signed-in account counts only when none of the
   thread's `runs` was going as it was posted: that one is the agent's own. A removal is open-only news, so one whose pull
@@ -721,7 +740,10 @@ defmodule HalC2.PullRequests.Wakes do
         (heard["mergeability"] != "conflicting" or new_head?(heard, snapshot)) and :conflicting,
       open? and Map.has_key?(heard, "mergeQueueRemovalAt") and is_map(removal) and
         later?(removal["at"], heard["mergeQueueRemovalAt"]) and
-        {:left_merge_queue, removal["reason"]}
+        {:left_merge_queue, removal["reason"]},
+      open? and Map.has_key?(heard, "noChecksHead") and is_binary(snapshot["noChecks"]) and
+        snapshot["noChecks"] == snapshot["headSha"] and
+        heard["noChecksHead"] != snapshot["noChecks"] and :no_checks
     ]
     |> Enum.filter(& &1)
     |> Kernel.++(activity_changes(heard, snapshot, runs))
@@ -835,6 +857,9 @@ defmodule HalC2.PullRequests.Wakes do
         :checks_passing ->
           "- Checks pass again."
 
+        :no_checks ->
+          no_checks(link)
+
         :conflicting ->
           "- It conflicts with its base branch."
 
@@ -877,6 +902,9 @@ defmodule HalC2.PullRequests.Wakes do
 
         :checks_passing ->
           "- Checks pass again."
+
+        :no_checks ->
+          no_checks(link)
 
         :conflicting ->
           "- It conflicts with its base branch."
@@ -924,6 +952,16 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   defp left_merge_queue(_link, _repository, _number, _reason), do: "It left the merge queue."
+
+  # Not a pass: nothing reported, which a workflow that skips the change (a docs-only
+  # one) also looks like (upstream #23863).
+  defp no_checks(link) do
+    head = get_in(link, ["snapshot", "noChecks"])
+    commit = if is_binary(head), do: " (#{String.slice(head, 0, 12)})", else: ""
+
+    "- No checks have reported on its latest commit#{commit} for over 15 minutes. " <>
+      "None may be set to run for this change; nothing says they passed."
+  end
 
   # The checks that failed, named with their links when the snapshot carries
   # them (the sync's summary read names them), so the wake itself says what
@@ -973,9 +1011,11 @@ defmodule HalC2.PullRequests.Wakes do
 
   @doc """
   What a wake quotes of a review's or comment's `body` (`said/1`), kept on the
-  snapshot's activity as `"excerpt"` by the host reads: its text with HTML comments
-  dropped and whitespace run together, and past 200 characters cut to 197 and "..."; nil
-  when nothing is left. Characters are graphemes, so a cut keeps a flag, a joined or
+  snapshot's activity as `"excerpt"` by the host reads: its Markdown with HTML comments
+  and the HTML tags of its prose dropped (`without_markup/1`) and whitespace run
+  together, and past 200 characters cut to 197 and "..."; nil when nothing is left.
+  Dropping the tags comes before the cut, so a review bot's leading badge does not use
+  up the quote (upstream #37032). Characters are graphemes, so a cut keeps a flag, a joined or
   skin-toned emoji and a combining accent whole (upstream #29633: half an emoji in
   the quote made Codex and the Anthropic API refuse the wake). No provider limits the
   length; the quote stays short because the agent reads the whole of it with `gh`.
@@ -986,6 +1026,7 @@ defmodule HalC2.PullRequests.Wakes do
         do:
           body
           |> String.replace(~r/<!--.*?-->/s, " ")
+          |> without_markup()
           |> String.replace(~r/\s+/u, " ")
           |> String.trim(),
         else: ""
@@ -999,9 +1040,101 @@ defmodule HalC2.PullRequests.Wakes do
 
   def excerpt(_body), do: nil
 
+  # The HTML tags of Markdown prose, which the host renders, so they are presentation
+  # and not what the reviewer said; fenced and indented code blocks pass through as
+  # written. A fence opens on three or more backticks or tildes (an info string with
+  # a backtick is no fence) and closes on a line of at least as many of its own;
+  # indented code needs a blank line before it, as after text the indent continues
+  # the paragraph.
+  defp without_markup(body) do
+    {parts, prose, _fence, _after_text} =
+      body
+      |> String.split("\n")
+      |> Enum.reduce({[], [], nil, false}, fn line, {parts, prose, fence, after_text} ->
+        opener = Regex.run(~r/^ {0,3}(`{3,}|~{3,})(.*)$/s, line, capture: :all_but_first)
+
+        cond do
+          fence != nil ->
+            closer = String.trim(line)
+
+            fence =
+              if byte_size(closer) >= byte_size(fence) and
+                   String.replace(closer, binary_part(fence, 0, 1), "") == "",
+                 do: nil,
+                 else: fence
+
+            {[line | flush_prose(parts, prose)], [], fence, false}
+
+          match?([_, _], opener) and
+              not (String.starts_with?(hd(opener), "`") and
+                       String.contains?(List.last(opener), "`")) ->
+            {[line | flush_prose(parts, prose)], [], hd(opener), false}
+
+          not after_text and Regex.match?(~r/^(?: {4}| {0,3}\t)\s*\S/, line) ->
+            {[line | flush_prose(parts, prose)], [], nil, false}
+
+          true ->
+            {parts, [line | prose], nil, String.trim(line) != ""}
+        end
+      end)
+
+    parts |> flush_prose(prose) |> Enum.reverse() |> Enum.join("\n")
+  end
+
+  defp flush_prose(parts, []), do: parts
+
+  defp flush_prose(parts, prose),
+    do: [prose |> Enum.reverse() |> Enum.join("\n") |> without_tags() | parts]
+
+  # A code span comes first, so the tags in it stay as written; it cannot cross a blank
+  # line. A tag is one of the lowercase names a host renders (`Promise<T>` is a type
+  # argument) and stops at the next `<`, so an unclosed one does not rescan the rest.
+  # Groups: 1 the span's backticks, 2 a closing tag's "/", 3 the tag's name.
+  defp prose_markup,
+    do:
+      ~r/(?<!`)(`+)(?!`)(?:(?!\n[ \t\r]*\n)[\s\S])*?(?<!`)\1(?!`)|<(\/?)(a|abbr|b|blockquote|br|caption|cite|code|dd|del|details|div|dl|dt|em|h[1-6]|hr|i|img|ins|kbd|li|mark|ol|p|picture|pre|q|s|samp|small|source|span|strike|strong|sub|summary|sup|table|tbody|td|tfoot|th|thead|tr|tt|ul|var)(?=[\s\/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/
+
+  # Each tag becomes a space; an opener glued to a word (`Vec<code>`) is a type
+  # argument, which stays with its closer.
+  defp without_tags(prose) do
+    {text, from, _kept} =
+      prose_markup()
+      |> Regex.scan(prose, return: :index)
+      |> Enum.reduce({[], 0, %{}}, fn
+        [{at, length} | groups], {text, from, kept} ->
+          case groups do
+            [_ticks, {_, closing_length}, {name_at, name_length}] when name_at >= 0 ->
+              name = binary_part(prose, name_at, name_length)
+              held = Map.get(kept, name, 0)
+
+              cond do
+                closing_length > 0 and held > 0 ->
+                  {text, from, Map.put(kept, name, held - 1)}
+
+                closing_length == 0 and at > 0 and
+                    word_byte?(:binary.at(prose, at - 1)) ->
+                  {text, from, Map.put(kept, name, held + 1)}
+
+                true ->
+                  {[" ", binary_part(prose, from, at - from) | text], at + length, kept}
+              end
+
+            # A code span.
+            _ ->
+              {text, from, kept}
+          end
+      end)
+
+    IO.iodata_to_binary([Enum.reverse(text), binary_part(prose, from, byte_size(prose) - from)])
+  end
+
+  defp word_byte?(byte),
+    do: byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte == ?_
+
   defp name(link), do: "#{link["repository"]}##{link["number"]}"
 
   defp label(:checks_failing), do: "checks failing"
+  defp label(:no_checks), do: "no checks reported"
   defp label(:checks_passing), do: "checks pass"
   defp label(:conflicting), do: "merge conflict"
   defp label(:merged), do: "merged"

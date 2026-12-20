@@ -774,7 +774,12 @@ defmodule HalC2.SubprocessScopesPropTest do
     if pid = Process.whereis(Orphans) do
       ref = Process.monitor(pid)
       Process.exit(pid, :kill)
-      receive do: ({:DOWN, ^ref, :process, _, _} -> :ok)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        5_000 -> raise "Orphans did not stop"
+      end
     end
   end
 
@@ -793,7 +798,8 @@ defmodule HalC2.SubprocessScopesPropTest do
           pid_file
         ],
         unit,
-        slice
+        slice,
+        []
       )
 
     {:ok, proc} = Exile.Process.start_link(argv, stderr: :disable)

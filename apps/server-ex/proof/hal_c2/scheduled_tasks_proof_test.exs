@@ -85,6 +85,8 @@ defmodule HalC2.ScheduledTasksProofTest do
         "Spaces not to wait on when showing a page's task: it only puts off writing the page's view, and the model has no view; no task or run reads it",
       "HalC2.ScheduledTasks state :path" =>
         "where the tasks are saved; the model keeps them across a crash without a file",
+      "HalC2.ScheduledTasks state :unreadable" =>
+        "saved records this MC cannot read, written back as they are and never run; the model has only tasks it can read",
       # A webhook request starts a run as `run-now` does, in one call and only when
       # the task has no run (else it answers busy), but answers at once and leaves no
       # caller waiting on the run; the run itself is the modelled one from there on.
