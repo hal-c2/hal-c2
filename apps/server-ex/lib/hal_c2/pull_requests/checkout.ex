@@ -157,7 +157,13 @@ defmodule HalC2.PullRequests.Checkout do
     kind =
       if parsed && parsed.kind in ~w(gitlab bitbucket forgejo), do: parsed.kind, else: "github"
 
-    %{remote: remote, url: url, kind: kind, repository: parsed && parsed.repository}
+    %{
+      remote: remote,
+      url: url,
+      kind: kind,
+      repository: parsed && parsed.repository,
+      host: parsed && parsed.host
+    }
   end
 
   # A pull request as `gh pr view` names it, plus `headRepository` (`owner/name`, nil
@@ -184,6 +190,10 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
+  # The GitLab server the merge request is on: another host's its URL named, else the
+  # checkout's primary remote's, so glab does not pick one from the other remotes.
+  defp gitlab_host(host), do: Map.get(host, :hostname) || Map.get(host, :host)
+
   defp fetch_pr(cwd, %{kind: "github"}, reference) do
     with {:ok, out} <- GitHub.gh(cwd, ["pr", "view", reference, "--json", @gh_fields]),
          {:ok, pr} <- decode(out) do
@@ -207,9 +217,10 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  defp fetch_pr(cwd, %{kind: "gitlab"}, reference) do
+  defp fetch_pr(cwd, %{kind: "gitlab"} = host, reference) do
     case SourceControl.Cli.run("glab", ["mr", "view", reference, "--output", "json"],
            cd: cwd,
+           host: gitlab_host(host),
            timeout: 30_000
          ) do
       {:ok, out, _} ->
@@ -482,10 +493,11 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, nil}
   end
 
-  defp checkout(cwd, %{kind: "gitlab"}, pr) do
+  defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
     with {:ok, _, _} <-
            SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
              cd: cwd,
+             host: gitlab_host(host),
              timeout: 120_000
            ),
          do: {:ok, nil}

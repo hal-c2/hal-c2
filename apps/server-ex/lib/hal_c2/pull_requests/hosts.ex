@@ -62,7 +62,7 @@ defmodule HalC2.PullRequests.Hosts do
     # Believed as `ViewedMarks` believes it, under the same key, so a run of reads asks once.
     believed =
       Identities.believed("gitlab", project.host, credential(project), fn ->
-        case glab_json(root, "user") do
+        case glab_json(root, project.host, "user") do
           {:ok, %{"username" => login}} when is_binary(login) and login != "" -> {:ok, login}
           {:ok, _} -> {:ok, ""}
           error -> error
@@ -176,7 +176,7 @@ defmodule HalC2.PullRequests.Hosts do
         URI.encode_query(query ++ [{"page", Integer.to_string(page)}])
     end
 
-    fetch = fn page -> glab_json_list(project.root, path.(page)) end
+    fetch = fn page -> glab_json_list(project, path.(page)) end
 
     with {:ok, items, more} <- collect(fetch, &gitlab_item/1, 100, opts[:before]) do
       {:ok, %{items: items |> gitlab_approvals(project) |> by_update(), more: more}}
@@ -249,6 +249,7 @@ defmodule HalC2.PullRequests.Hosts do
 
     case Cli.run("glab", ["api", "graphql", "-f", "query=" <> query],
            cd: project.root,
+           host: project.host,
            timeout: @timeout
          ) do
       {:ok, out, _} ->
@@ -369,10 +370,10 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
-  defp glab_json(root, path), do: cli_json("glab", ["api", path], root)
+  defp glab_json(root, host, path), do: cli_json("glab", ["api", path], root, host: host)
 
-  defp glab_json_list(root, path) do
-    case glab_json(root, path) do
+  defp glab_json_list(project, path) do
+    case glab_json(project.root, project.host, path) do
       {:ok, rows} when is_list(rows) -> {:ok, rows}
       {:ok, _} -> {:error, {:failed, "GitLab answered in an unexpected shape."}}
       error -> error
@@ -916,10 +917,10 @@ defmodule HalC2.PullRequests.Hosts do
   # where the host pages by another (Azure, by creation).
   defp cursor_at(item), do: item["cursorAt"] || item["updatedAt"]
 
-  defp cli_json(exe, args, root) do
+  defp cli_json(exe, args, root, opts \\ []) do
     args = if exe == "az", do: args ++ ["--only-show-errors", "--output", "json"], else: args
 
-    case Cli.run(exe, args, cd: root, timeout: @timeout) do
+    case Cli.run(exe, args, [cd: root, timeout: @timeout] ++ opts) do
       {:ok, out, _} ->
         case out |> String.trim() |> JSON.decode() do
           {:ok, decoded} -> {:ok, decoded}

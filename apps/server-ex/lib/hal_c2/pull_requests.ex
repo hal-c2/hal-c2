@@ -2291,13 +2291,17 @@ defmodule HalC2.PullRequests do
   end
 
   # A routed operation names the account it expects to act as, as `routing` answered
-  # it (GitHub's account id, Forgejo's login); anything else is refused.
+  # it (GitHub's account id, Forgejo's login); anything else is refused. On GitHub the
+  # operation then runs pinned to the token the account was verified by
+  # (`HalC2.GitHub.pinned/3`), so it cannot act as another account or on another host.
   defp verified(project, %{"expectedAccountId" => expected} = ref) when is_binary(expected) do
     host = ref["host"] && String.downcase(ref["host"])
+    on_host? = is_binary(host) and on_host?(project, host)
+    pin = if on_host? and project.kind == "github", do: pin(project), else: &apply(&1, [])
 
-    case (is_binary(host) and on_host?(project, host)) && account(project) do
+    case on_host? && pin.(fn -> account(project) end) do
       {:ok, ^expected} ->
-        {:ok, project}
+        {:ok, Map.put(project, :pin, pin)}
 
       _ ->
         refuse(
@@ -2308,6 +2312,11 @@ defmodule HalC2.PullRequests do
   end
 
   defp verified(project, _ref), do: {:ok, project}
+
+  defp pin(project) do
+    token = HalC2.GitHub.token(project.root, project.host)
+    fn body -> HalC2.GitHub.pinned(project.host, token, body) end
+  end
 
   # Whether `host`, as a reference names it, is the server of `project`. A Forgejo
   # reference keeps its server's web port, which a project's host does not, so the
@@ -2381,7 +2390,9 @@ defmodule HalC2.PullRequests do
   defp number_for(_project, number, _operation), do: number
 
   defp run(fun, project, number, operation) do
-    case fun.(project, ctx(project, number)) do
+    pin = Map.get(project, :pin, &apply(&1, []))
+
+    case pin.(fn -> fun.(project, ctx(project, number)) end) do
       :ok ->
         {:ok, nil}
 

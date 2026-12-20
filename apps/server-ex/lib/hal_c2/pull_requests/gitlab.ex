@@ -641,7 +641,11 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp glab(project, args, opts \\ []) do
     with {:ok, out, _} <-
-           Cli.run("glab", args, Keyword.merge([cd: project.root, timeout: @timeout], opts)) do
+           Cli.run(
+             "glab",
+             args,
+             Keyword.merge([cd: project.root, host: project.host, timeout: @timeout], opts)
+           ) do
       case out |> String.trim() |> JSON.decode() do
         {:ok, decoded} -> {:ok, decoded}
         _ -> {:ok, nil}

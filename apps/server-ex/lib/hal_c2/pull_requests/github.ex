@@ -576,16 +576,8 @@ defmodule HalC2.PullRequests.GitHub do
   one signed-in account from another without keeping the token.
   """
   def credential_fingerprint(cwd, host) do
-    case gh(cwd, ["auth", "token", "--hostname", host]) do
-      {:ok, out} ->
-        case String.trim(out) do
-          "" -> nil
-          token -> :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
-        end
-
-      _ ->
-        nil
-    end
+    if token = HalC2.GitHub.token(cwd, host),
+      do: :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
   end
 
   @doc "Who `gh` is signed in as on `host`: `%{\"id\" => id, \"login\" => login}`."

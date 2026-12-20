@@ -111,7 +111,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestRouting do
     at = System.monotonic_time(:millisecond) - minutes * 60_000
     identity = %{"id" => "#{@accounts["octocat"]}", "login" => "octocat"}
     # The MC's clock cannot be moved, so the verification is dated back where it is held.
-    :persistent_term.put({HalC2.PullRequests.Identities, :held}, %{
+    HalC2.PersistentTerm.put({HalC2.PullRequests.Identities, :held}, %{
       {"github", "github.com", fingerprint} => {at, identity}
     })
 
@@ -149,6 +149,50 @@ defmodule HalC2.Steps.SourceControl.PullRequestRouting do
       %{"args" => ["auth token"], "stdout" => token("octocat") <> "\n"},
       %{"args" => ["api user"], "stdout" => %{}}
     ])
+  end
+
+  # Commands a pinned credential must not reach: another host by `--hostname`, by
+  # `--repo host/owner/name`, by an address, and by naming none.
+  @off_host %{
+    "asks another host by name" => ~w(api user --hostname ghe.example.test),
+    "names a repository on another host" => ~w(pr view 42 --repo ghe.example.test/acme/shop),
+    "fetches an address on another host" =>
+      ~w(pr view https://ghe.example.test/acme/shop/pull/42),
+    "names no host at all" => ~w(api user)
+  }
+
+  step "{string} verified its account on {string}", %{args: [remote, host]} = context do
+    assert remote == context.remote
+    context = context |> World.github_project("acme/shop") |> sign_in("octocat")
+
+    {reply, context} = World.call(context, "pullRequests.routingIdentity", %{"host" => host})
+    assert {:ok, %{"viewer" => "octocat"}} = reply
+    assert HalC2.GitHub.token(context.cwd, host) == token("octocat")
+    Map.put(context, :pin, {host, token("octocat")})
+  end
+
+  step ~r/^a GitHub command is run for that account that (?<command>.+)$/,
+       %{args: [command]} = context do
+    args = Map.fetch!(@off_host, command)
+    {host, token} = context.pin
+    started = length(World.cli_calls(context))
+    reply = HalC2.GitHub.pinned(host, token, fn -> HalC2.GitHub.gh(context.cwd, args) end)
+    Map.merge(context, %{reply: reply, started: started})
+  end
+
+  step "the command is refused before the GitHub CLI is started", context do
+    assert {:error,
+            {:failed, "The GitHub command does not target the verified credential's host."}} =
+             context.reply
+
+    assert length(World.cli_calls(context)) == context.started
+    context
+  end
+
+  step "the credential appears nowhere in the error", context do
+    {_host, token} = context.pin
+    refute inspect(context.reply) =~ token
+    context
   end
 
   defp token(login), do: "gho_#{login}_token"
