@@ -858,7 +858,8 @@ defmodule HalC2.Vcs do
 
   @doc """
   `vcs.switchRef`. A remote ref checks out the local branch tracking it, creating
-  one when there is none.
+  one when there is none. A local branch of its name that tracks something else refuses
+  the switch: checking the remote ref out would detach HEAD.
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
     with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
@@ -869,13 +870,12 @@ defmodule HalC2.Vcs do
     local? = ref?(cwd, "refs/heads/#{ref}")
     remote? = ref?(cwd, "refs/remotes/#{ref}")
     tracking = if remote?, do: tracking_branch(cwd, ref)
-    derived = ref |> String.split("/", parts: 2) |> List.last()
 
+    # `--track` fails when the local branch it would create exists (upstream 7bf2a43).
     args =
       cond do
         local? -> ["checkout", ref]
         remote? and tracking -> ["checkout", tracking]
-        remote? and ref?(cwd, "refs/heads/#{derived}") -> ["checkout", ref]
         remote? -> ["checkout", "--track", ref]
         true -> ["checkout", ref]
       end

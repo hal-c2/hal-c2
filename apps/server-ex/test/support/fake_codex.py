@@ -13,7 +13,7 @@
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
-import glob, json, os, re, signal, string, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -561,10 +561,14 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
-        # printed (a commandExecution item) before the usual answer.
+        # printed (a commandExecution item) before the usual answer; with "run": true it
+        # runs the command in the turn's checkout first and reports what it printed.
         if text.startswith("run command "):
             run = json.loads(text[len("run command "):])
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": 0}}})
+            if run.get("run"):
+                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True)
+                run["output"], run["exit"] = done.stdout + done.stderr, done.returncode
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": run.get("exit", 0)}}})
         if text.startswith("write "):
             name = text.split()[1]
             os.makedirs(os.path.dirname(name) or ".", exist_ok=True)
