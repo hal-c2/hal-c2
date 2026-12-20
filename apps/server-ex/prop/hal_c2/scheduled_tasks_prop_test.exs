@@ -1415,18 +1415,21 @@ defmodule HalC2.ScheduledTasksPropTest do
   def flows_bounce(moment, delta) do
     flush()
     sup = Process.get({HalC2.Prop, :services})
-    # The gate goes up before the clock moves, so a tick of the service's own
-    # that lands between them cannot start a run past it.
-    if moment == :during, do: :persistent_term.put(@gate, self())
-    :persistent_term.put(@clock, :persistent_term.get(@clock) + delta)
+    later = :persistent_term.get(@clock) + delta
 
+    # The clock moves only once flows are down (`:before`) or the gate is up
+    # (`:during`), so a tick of the service's own that lands in between can
+    # neither see flows up past a missed slot nor start a run past the gate.
     case moment do
       :before ->
         :ok = Supervisor.terminate_child(sup, HalC2.Flows.Supervisor)
+        :persistent_term.put(@clock, later)
         send(ScheduledTasks, :tick)
         :sys.get_state(ScheduledTasks)
 
       :during ->
+        :persistent_term.put(@gate, self())
+        :persistent_term.put(@clock, later)
         send(ScheduledTasks, :tick)
         # The tick has started every due run once the service answers. One whose
         # last prompt still waits ends without reaching the gate.
