@@ -186,7 +186,7 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     {message, ref} = :sys.get_state(pid).timer
     remaining = Process.cancel_timer(ref)
     send(pid, message)
-    _ = :sys.get_state(pid)
+    _ = HalC2.Test.VcsWatch.settle(pid)
     {message, remaining}
   end
 

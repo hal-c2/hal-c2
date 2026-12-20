@@ -261,6 +261,81 @@ defmodule HalC2.VcsTest do
     refute_received {:hal_c2_vcs, ^repo, _}
   end
 
+  # Upstream #36072: the timed fetch runs off the watcher, so a branch switched while the
+  # remote is slow shows at once, and the fetch reads the checkout once it is through.
+  test "a branch switched during a slow background fetch shows at once", %{repo: repo} do
+    test = self()
+    hold_fetch_wait()
+
+    start_supervised!(
+      {HalC2.Vcs.Fetches,
+       run: fn _cwd, _remote ->
+         send(test, {:fetching, self()})
+         receive(do: (:go -> :ok))
+       end}
+    )
+
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    send(pid, :fetch)
+    assert_receive {:fetching, fetch}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(fetch, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"hasUpstream" => false}} =
+             HalC2.Test.VcsWatch.settle(pid)
+  end
+
+  # A fetch stamps its read once fetched; one that lands after a newer refresh leaves out
+  # what it read before it: here the pull request of the branch switched away from.
+  test "a background fetch that lands after a newer refresh does not show what it read before",
+       %{repo: repo} do
+    test = self()
+    HalC2.Vcs.Watch.subscribe(repo, self())
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
+
+    open = %{
+      "number" => 12,
+      "state" => "open",
+      "headRef" => "main",
+      "crossRepository" => false,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         send(test, {:asking, self()})
+         receive(do: (:go -> {:ok, %{pulls: [open], complete: true}}))
+       end}
+    )
+
+    send(pid, :fetch)
+    assert_receive {:asking, host}, 30_000
+
+    git!(repo, ~w(switch -q -c feature/tax))
+    :ok = HalC2.Vcs.Watch.switched(repo)
+
+    assert_received {:hal_c2_vcs, ^repo,
+                     %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    send(host, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"pr" => nil} = remote} =
+             HalC2.Test.VcsWatch.settle(pid)
+
+    assert remote["hasUpstream"] == false
+  end
+
   # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
   # branch's pull request; a refresh on the same branch keeps it.
   test "a newest refresh on a new branch keeps the pull request it read there",
@@ -869,6 +944,19 @@ defmodule HalC2.VcsTest do
   end
 
   # As if `branch` were pushed to origin.
+  # A fetch waits on the remote for as long as it takes, not the status's few seconds.
+  defp hold_fetch_wait do
+    prior = Application.fetch_env(:hal_c2, :vcs_status_fetch_wait)
+    Application.put_env(:hal_c2, :vcs_status_fetch_wait, :infinity)
+
+    on_exit(fn ->
+      case prior do
+        {:ok, wait} -> Application.put_env(:hal_c2, :vcs_status_fetch_wait, wait)
+        :error -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
+      end
+    end)
+  end
+
   defp publish!(repo, branch),
     do: git!(repo, ["update-ref", "refs/remotes/origin/#{branch}", "HEAD"])
 
