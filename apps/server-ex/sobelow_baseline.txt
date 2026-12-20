@@ -131,7 +131,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/plugin
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/plugins/host.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/portable_sessions.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/portable_sessions.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/projects.ex | root
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/provider_log.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/provider_secrets.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/runtime_record.ex | Elixir.Path

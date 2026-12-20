@@ -1391,13 +1391,158 @@ defmodule HalC2.Vcs do
       end
   end
 
-  @doc "`vcs.removeWorktree`; a worktree that is already gone is pruned instead."
+  @doc """
+  `vcs.removeWorktree`; a worktree that is already gone is pruned instead.
+
+  On Windows git deletes nothing (`remove_on_windows/3`): Git for Windows before 2.54
+  follows the junctions in a worktree it removes and deletes what they point to (pnpm
+  fills `node_modules` with them; upstream #21099), and later ones skip them but leave
+  them behind, so the worktree cannot be made there again (upstream #15833).
+  """
   def remove_worktree(%{"cwd" => cwd, "path" => path} = input) do
     path = Path.expand(path, cwd)
 
-    args =
-      @long_paths ++
-        ["worktree", "remove"] ++ if(input["force"], do: ["--force"], else: []) ++ [path]
+    if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
+      do: remove_on_windows(cwd, path, input["force"] == true),
+      else: git_remove_worktree(cwd, path, input["force"] == true)
+  end
+
+  # The checks `git worktree remove` makes before it deletes anything, in its words, then
+  # the folder deleted with no link followed, then git told to forget the missing
+  # worktree. Not a worktree of `cwd`'s, or already missing: git's to refuse or prune.
+  defp remove_on_windows(cwd, path, force) do
+    with {:ok, entry} <- linked_worktree(cwd, path),
+         :ok <- unlocked(entry),
+         :ok <- if(force, do: :ok, else: clean_worktree(path)),
+         :ok <- delete_worktree_folder(path) do
+      git_remove_worktree(cwd, path, false)
+    else
+      :git -> git_remove_worktree(cwd, path, force)
+      {:refused, detail} -> {:error, git_error(cwd, "vcs.removeWorktree", detail)}
+    end
+  end
+
+  # The lines git lists for the linked worktree at `path`. A folder that is none of
+  # `cwd`'s linked worktrees (the main one included) is refused, never handed to git.
+  defp linked_worktree(cwd, path) do
+    with true <- File.exists?(path),
+         {:ok, out} <- Git.ok(cwd, ~w(worktree list --porcelain)) do
+      [_main | linked] = String.split(out, "\n\n", trim: true)
+
+      Enum.find_value(linked, {:refused, "'#{path}' is not a working tree"}, fn entry ->
+        ["worktree " <> listed | lines] = String.split(entry, "\n")
+        if same_folder?(listed, path), do: {:ok, lines}
+      end)
+    else
+      false -> :git
+      {:error, reason} -> {:refused, "git worktree list failed: #{inspect(reason)}"}
+    end
+  end
+
+  # Windows names a folder whatever the case of its path; git lists it with its links resolved.
+  defp same_folder?(listed, path) do
+    real = HalC2.Paths.canonical(listed)
+
+    String.downcase(Path.expand(listed)) == String.downcase(path) or
+      (real != nil and real == HalC2.Paths.canonical(path))
+  end
+
+  defp unlocked(entry) do
+    case Enum.find(entry, &String.starts_with?(&1, "locked")) do
+      nil ->
+        :ok
+
+      "locked " <> reason ->
+        {:refused,
+         "cannot remove a locked working tree, lock reason: #{reason}\nuse 'remove -f -f' to override or unlock first"}
+
+      _ ->
+        {:refused,
+         "cannot remove a locked working tree;\nuse 'remove -f -f' to override or unlock first"}
+    end
+  end
+
+  # As git's `check_clean_worktree`: no populated submodule, and nothing `status` shows
+  # (submodules included), with the work tree named so `core.worktree` cannot move it.
+  defp clean_worktree(path) do
+    with {:ok, staged} <- Git.ok(path, ["--work-tree", path, "ls-files", "--stage", "-z"]),
+         false <-
+           staged
+           |> String.split(<<0>>, trim: true)
+           |> Enum.any?(fn line ->
+             [info, name] = String.split(line, "\t", parts: 2)
+
+             String.starts_with?(info, "160000 ") and
+               File.exists?(Path.join([path, name, ".git"]))
+           end),
+         {:ok, ""} <-
+           Git.ok(path, ["--work-tree", path, "status", "--porcelain", "--ignore-submodules=none"]) do
+      :ok
+    else
+      true ->
+        {:refused, "working trees containing submodules cannot be moved or removed"}
+
+      {:ok, _} ->
+        {:refused, "'#{path}' contains modified or untracked files, use --force to delete it"}
+
+      {:error, reason} ->
+        {:refused, "the worktree's changes could not be read: #{inspect(reason)}"}
+    end
+  end
+
+  # Everything in the worktree, a link (a junction is a directory link) as the link alone,
+  # never what it points to. `.git` goes last, so git can still remove a worktree whose
+  # delete stopped partway (a file another program holds open).
+  defp delete_worktree_folder(path) do
+    with :ok <- delete_children(path, [".git"]),
+         :ok <- delete_entry(Path.join(path, ".git")),
+         :ok <- remove_dir(path) do
+      :ok
+    else
+      {:error, file, reason} ->
+        {:refused, "could not delete #{file}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  defp delete_children(dir, last \\ []) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.reduce_while(names -- last, :ok, fn name, :ok ->
+          case delete_entry(Path.join(dir, name)) do
+            :ok -> {:cont, :ok}
+            error -> {:halt, error}
+          end
+        end)
+
+      {:error, reason} ->
+        {:error, dir, reason}
+    end
+  end
+
+  # Paths inside a folder git listed as one of the checkout's linked worktrees.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp delete_entry(path) do
+    case {File.lstat(path), :file.read_link_all(path)} do
+      {{:error, :enoent}, _} -> :ok
+      {_, {:ok, _target}} -> unlink(path)
+      {{:ok, %{type: :symlink}}, _} -> unlink(path)
+      {{:ok, %{type: :directory}}, _} -> with :ok <- delete_children(path), do: remove_dir(path)
+      {_, _} -> with {:error, reason} <- File.rm(path), do: {:error, path, reason}
+    end
+  end
+
+  # A Windows directory link is removed as a folder; neither call follows a link.
+  # Only links inside a linked worktree reach it (`delete_entry/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp unlink(path) do
+    with {:error, _} <- File.rm(path), do: remove_dir(path)
+  end
+
+  defp remove_dir(path),
+    do: with({:error, reason} <- File.rmdir(path), do: {:error, path, reason})
+
+  defp git_remove_worktree(cwd, path, force) do
+    args = @long_paths ++ ["worktree", "remove"] ++ if(force, do: ["--force"], else: []) ++ [path]
 
     case Git.run(cwd, args, timeout: worktree_timeout()) do
       {:ok, %{status: 0}} ->
