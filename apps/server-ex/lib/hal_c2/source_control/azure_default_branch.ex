@@ -25,27 +25,36 @@ defmodule HalC2.SourceControl.AzureDefaultBranch do
          {:ok, args} <- args(repository) do
       key = {repository.organization, repository.project, repository.name}
 
-      # Let go of once the wait is over: the ask outlives this caller, and its late answer
-      # is dropped (the reply's alias is gone) rather than left in the caller's mailbox.
-      task =
-        Task.async(fn ->
-          ask_once(key, fn ->
-            Identities.believed("azure-default-branch", "azure-devops", key, fn ->
-              {:ok, read(cwd, args)}
-            end)
-          end)
-        end)
-
-      case Task.yield(task, wait) do
-        {:ok, branch} ->
-          branch
-
-        _ ->
-          Task.ignore(task)
-          nil
+      # A held answer is given here and now, whatever the wait: a task would answer it
+      # only once scheduled, which a wait of 0 does not allow for.
+      case Identities.held("azure-default-branch", "azure-devops", key) do
+        {:ok, branch} -> branch
+        :miss -> ask(cwd, args, key, wait)
       end
     else
       _ -> nil
+    end
+  end
+
+  # Let go of once the wait is over: the ask outlives this caller, and its late answer
+  # is dropped (the reply's alias is gone) rather than left in the caller's mailbox.
+  defp ask(cwd, args, key, wait) do
+    task =
+      Task.async(fn ->
+        ask_once(key, fn ->
+          Identities.believed("azure-default-branch", "azure-devops", key, fn ->
+            {:ok, read(cwd, args)}
+          end)
+        end)
+      end)
+
+    case Task.yield(task, wait) do
+      {:ok, branch} ->
+        branch
+
+      _ ->
+        Task.ignore(task)
+        nil
     end
   end
 

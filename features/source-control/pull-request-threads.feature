@@ -1305,7 +1305,7 @@ Feature: Threads that work on or link pull requests
     And only that branch is added to the existing fetch mappings
 
   # Upstream #24674: opening a PR in a new worktree force-reset an existing local branch even when it had unpushed local commits.
-  @backlog @mc
+  @mc
   Scenario: Opening a pull request in a new worktree keeps unpushed commits on an existing local branch
     Given a pull request's local branch already exists with unpushed commits and is not checked out in any worktree
     When the user opens that pull request in a new worktree

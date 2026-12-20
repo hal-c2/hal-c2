@@ -699,14 +699,17 @@ defmodule HalC2.PullRequests.Checkout do
           {:ok, prepared(pr, branch, path, false)}
 
         # A branch of that name already here keeps its commits: it gets the worktree and
-        # moves onto the head only when that loses nothing.
+        # moves onto the head only by a fast-forward, whatever it followed before (an
+        # upstream it was not following the pull request on vouches for no reset).
         nil ->
           kept? = rev(cwd, "refs/heads/#{branch}") != nil
 
           with :ok <- if(kept?, do: :ok, else: materialize(cwd, host, pr, branch)),
                {:ok, %{"worktree" => %{"path" => path}}} <-
                  HalC2.Vcs.create_worktree(%{"cwd" => cwd, "refName" => branch}),
-               do: {:ok, prepared(pr, branch, path, not kept? or reuse(path, host, pr, branch))}
+               do:
+                 {:ok,
+                  prepared(pr, branch, path, not kept? or reuse(path, host, pr, branch, false))}
       end
     else
       {:error, {_status, detail}} -> error("preparePullRequestThread", cwd, detail)
@@ -902,12 +905,13 @@ defmodule HalC2.PullRequests.Checkout do
 
   # A reused worktree: its branch follows the pull request's, then moves onto the head
   # the host's pull request ref names (else the head branch, as fetched just now) when
-  # that loses nothing. Whether it is on the head afterwards: an upstream a failed fetch
-  # left in place may be stale or another remote's, so it names no head.
-  defp reuse(path, host, pr, branch) do
+  # that loses nothing; with `rewrite?` false, only by a fast-forward. Whether it is on
+  # the head afterwards: an upstream a failed fetch left in place may be stale or
+  # another remote's, so it names no head.
+  defp reuse(path, host, pr, branch, rewrite? \\ true) do
     # Read before the upstream is fetched: once it has jumped to a rewritten head there
     # is no telling a checkout that holds nothing of its own from one with commits.
-    before = rev(path, "@{upstream}")
+    before = if rewrite?, do: rev(path, "@{upstream}")
     followed = configure_upstream(path, host, pr, branch)
 
     target =

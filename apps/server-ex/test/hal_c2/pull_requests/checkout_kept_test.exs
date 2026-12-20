@@ -92,6 +92,25 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert rev!(path, "HEAD") == head
   end
 
+  test "a worktree for a pull request whose branch follows another upstream is not reset onto it",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+
+    # The user's "feature" follows "origin/topic", holds just what that has, and is off
+    # the head's line: that upstream says nothing of the pull request's branch.
+    git!(seed, ~w(checkout -q -b topic main))
+    topic = commit!(seed, "topic.txt", "t\n")
+    git!(seed, ["push", "-q", origin, "topic"])
+    git!(work, ~w(fetch -q origin))
+    git!(work, ~w(branch -q --track feature origin/topic))
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => path, "isOnPullRequestHead" => false}} =
+             prepare(work, "5", "worktree")
+
+    assert rev!(work, "refs/heads/feature") == topic
+    assert rev!(path, "HEAD") == topic
+  end
+
   test "Azure DevOps checks out in place without resetting a branch that has commits of its own",
        %{dir: dir, work: work, head: head} do
     azure!(dir, work, az_pr(head))
@@ -213,6 +232,21 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
 
     assert AzureDefaultBranch.lookup(work, "git@ssh.dev.azure.com:v3/acme/shop/fast", 5_000) ==
              "trunk"
+  end
+
+  test "a default branch already asked is answered without waiting at all",
+       %{dir: dir, work: work} do
+    rules!(dir, [
+      %{
+        "cmd" => "az",
+        "args" => ["repos show", "--repository=held"],
+        "stdout" => %{"defaultBranch" => "refs/heads/trunk"}
+      }
+    ])
+
+    remote = "https://dev.azure.com/acme/shop/_git/held"
+    assert AzureDefaultBranch.lookup(work, remote, 5_000) == "trunk"
+    assert AzureDefaultBranch.lookup(work, remote, 0) == "trunk"
   end
 
   test "branch status does not wait out a slow host for the default branch",
