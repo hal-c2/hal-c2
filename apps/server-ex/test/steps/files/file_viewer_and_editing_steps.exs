@@ -398,6 +398,66 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # Links in the project's `state` folder lead into the MC's own data: its secrets
+  # folder, its token and its state database with the database's write-ahead files.
+  # Links are what a project can hold that resolves there; a project folder around
+  # the MC's directories is `HalC2.WorkspaceTest`'s. `state/notes.txt` is the
+  # project's own file, which the answers must still carry.
+  step "the MC's secrets directory or state database sits under a path requested for metadata",
+       context do
+    root = World.project(context, "shop").root
+    data = HalC2.Paths.data_dir()
+    state = Path.join(root, "state")
+    File.mkdir_p!(state)
+    File.write!(Path.join(state, "notes.txt"), "the project's own\n")
+
+    targets =
+      for name <- ~w(secrets access-token hal-c2.sqlite hal-c2.sqlite-wal hal-c2.sqlite-shm) do
+        File.ln_s!(Path.join(data, name), Path.join(state, name))
+        "state/" <> name
+      end
+
+    assert File.dir?(Path.join(data, "secrets"))
+    assert File.regular?(Path.join(data, "hal-c2.sqlite"))
+    Map.put(context, :mc_state_links, targets)
+  end
+
+  # Every way a client learns what is in a folder: the index, a search by name, and
+  # one folder's children.
+  step "a client asks for metadata on that path", context do
+    Mc.ensure(HalC2.Workspace)
+    root = World.project(context, "shop").root
+
+    calls = [
+      {"projects.listEntries", %{}},
+      {"projects.listEntries", %{"directoryPath" => "state"}},
+      {"projects.searchEntries", %{"query" => "", "limit" => 200}}
+      | for(
+          query <- ~w(state secrets access-token sqlite wal shm),
+          do: {"projects.searchEntries", %{"query" => query, "limit" => 200}}
+        )
+    ]
+
+    {paths, context} =
+      Enum.flat_map_reduce(calls, context, fn {method, input}, context ->
+        {reply, context} = World.call(context, method, Map.put(input, "cwd", root))
+        assert {:ok, %{"entries" => entries}} = reply, "#{method}: #{inspect(reply)}"
+        {Enum.map(entries, & &1["path"]), context}
+      end)
+
+    Map.put(context, :metadata_paths, Enum.uniq(paths))
+  end
+
+  step "the MC returns nothing for it", context do
+    assert "state/notes.txt" in context.metadata_paths
+
+    for link <- context.mc_state_links,
+        do:
+          refute(link in context.metadata_paths, "#{link} in #{inspect(context.metadata_paths)}")
+
+    context
+  end
+
   defp write(context, project, file, contents) do
     path = Path.join(World.project(context, project).root, file)
     File.mkdir_p!(Path.dirname(path))
