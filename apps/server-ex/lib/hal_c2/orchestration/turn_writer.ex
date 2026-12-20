@@ -1440,11 +1440,13 @@ defmodule HalC2.Orchestration.TurnWriter do
     # The thread is idle now: its next queued message can start. Off this process,
     # since starting a turn calls back into the runtime that is finishing this one.
     thread_id = state.thread_id
+    started_ms = Map.get(state.turn, :started_ms, System.system_time(:millisecond))
+    HalC2.Metrics.turn(Entities.driver(ids), Map.get(state.turn, :model), status, started_ms)
 
     HalC2.Traces.finished(
       "provider.turn",
       Map.put(trace_attributes(state), "turn.status", status),
-      Map.get(state.turn, :started_ms, System.system_time(:millisecond)),
+      started_ms,
       if(status == "failed",
         do: %{"_tag" => "Failure", "cause" => failure_cause(failure)},
         else: %{"_tag" => "Success"}

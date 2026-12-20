@@ -988,6 +988,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
     case :os.type() do
       {:unix, :linux} ->
+        # A reading of its own, not the one shared with the request before it.
+        put_env(:host_reading_ttl_ms, 0)
         before = meminfo()
         {host, context} = rpc!(context, "server.getHostResources")
         after_ = meminfo()
@@ -1628,6 +1630,292 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   step "other requests still do", context do
     assert "ws.rpc.server.getSettings" in Enum.map(rpc_spans(), & &1["name"])
+    context
+  end
+
+  # --- request metrics, shared host readings, history windows, starts and exits -----
+
+  # `event`'s measurements and metadata, sent to the scenario as `{:metric, event, m, meta}`.
+  defp metrics(context, event) do
+    test = self()
+    handler = "diagnostics-metrics-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn event, measurements, meta, _ -> send(test, {:metric, event, measurements, meta}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    context
+  end
+
+  @request [:hal_c2, :request, :stop]
+
+  step ~r/^a client's request (?<ending>.+)$/, %{args: [ending]} = context do
+    context |> metrics(@request) |> request(ending)
+  end
+
+  defp request(context, "is answered") do
+    {_, context} = rpc!(context, "server.getSettings")
+    Map.put(context, :request, {:rpc, "server.getSettings"})
+  end
+
+  defp request(context, "fails") do
+    {{:error, "unknown environment", _}, client} =
+      Mc.call(World.client(context), "env-missing", "server.getSettings")
+
+    context |> World.put_client(client) |> Map.put(:request, {:rpc, "server.getSettings"})
+  end
+
+  defp request(context, "is stopped because the client left") do
+    context
+    |> follow()
+    |> World.disconnect()
+    |> Map.put(:request, {:subscription, "resourceTelemetry"})
+  end
+
+  defp request(context, "is a subscription that ends with an error") do
+    client =
+      World.client(context) |> Mc.sub(11, %{"type" => "config", "environment" => "env-missing"})
+
+    {%{"reason" => "unknown environment"}, client} =
+      Mc.await(client, &(&1["t"] == "error" and &1["id"] == 11))
+
+    context |> World.put_client(client) |> Map.put(:request, {:subscription, "config"})
+  end
+
+  step "the MC counts it with the outcome {string}", %{args: [outcome]} = context do
+    {kind, method} = context.request
+
+    assert_receive {:metric, @request, %{duration: duration},
+                    %{kind: ^kind, method: ^method} = meta},
+                   5_000
+
+    assert meta.outcome == outcome
+    Map.put(context, :duration, duration)
+  end
+
+  step "its duration is recorded", context do
+    assert is_integer(context.duration) and context.duration >= 0
+    context
+  end
+
+  @turn [:hal_c2, :provider, :turn, :stop]
+
+  step "a turn runs on the model {string}", %{args: [model]} = context do
+    context =
+      context
+      |> metrics(@turn)
+      |> World.create_thread("modelled", "widgets", %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => model}
+      })
+
+    assert World.finish_turn(context, "modelled", "hello")["status"] == "completed"
+    context
+  end
+
+  step "its metrics carry the model label {string}", %{args: [label]} = context do
+    assert_receive {:metric, @turn, %{duration: _}, meta}, 5_000
+    assert meta.model_family == label
+    assert meta.provider == "codex"
+    context
+  end
+
+  step "three clients ask for the host's resources within five seconds", context do
+    # Every read of the host's CPU counters, counted; one reading reads them twice.
+    {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+    put_env(:cpu_counters, fn ->
+      n = Agent.get_and_update(reads, &{&1, &1 + 1})
+      {:ok, {100 + n * 40, 1_000 + n * 100, 8}}
+    end)
+
+    ask = fn context, name ->
+      id = System.unique_integer([:positive])
+
+      client =
+        World.client(context, name)
+        |> Mc.rpc(context.mc.environment, id, "server.getHostResources", %{})
+
+      {World.put_client(context, name, client), id}
+    end
+
+    answer = fn context, name, id ->
+      {frame, client} =
+        Mc.await(World.client(context, name), &(&1["t"] == "rpc.result" and &1["id"] == id))
+
+      {frame["result"], World.put_client(context, name, client)}
+    end
+
+    # Two ask while the host is being read; the third asks after they have their answer.
+    {context, first} = ask.(context, "first")
+    {context, second} = ask.(context, "second")
+    {one, context} = answer.(context, "first", first)
+    {two, context} = answer.(context, "second", second)
+    {context, third} = ask.(context, "third")
+    {three, context} = answer.(context, "third", third)
+    Map.merge(context, %{host_reads: reads, readings: [one, two, three]})
+  end
+
+  step "the host is read once and all three get that reading", context do
+    assert Agent.get(context.host_reads, & &1) == 2
+    assert [reading, reading, reading] = context.readings
+    assert reading["cpuUtilization"] == 0.6
+    context
+  end
+
+  # Three processes around the window's start (`from`), each a copy of the provider's row:
+  # "before" did most of its work before the window, "straddling" has a reading on either
+  # side of its start, "absent" is missing from the sample between two of its readings.
+  @window 10 * 60_000
+  @pids %{before: 90_000_001, straddling: 90_000_002, absent: 90_000_003}
+
+  step "a process whose counters were read before and during the window", context do
+    row = provider_row()
+    from = System.system_time(:millisecond) - @window
+
+    read = fn name, cpu_ms, read_mib ->
+      %{row | pid: @pids[name], cpu_time: cpu_ms, io: {read_mib * @mib, 0}}
+    end
+
+    seed_samples([
+      {from + 40_000, [read.(:before, 5_600, 6), read.(:absent, 1_600, 3)]},
+      {from + 20_000, [read.(:straddling, 2_000, 10)]},
+      {from + 10_000, [read.(:before, 5_000, 5), read.(:absent, 1_000, 1)]},
+      {from - 20_000, [read.(:straddling, 1_000, 0)]},
+      {from - 30_000, [read.(:before, 5_000, 5)]},
+      {from - 50_000, [read.(:before, 0, 0)]}
+    ])
+
+    context
+  end
+
+  step "a client asks for resource history over that window", context do
+    {history, context} =
+      rpc!(context, "server.getResourceTelemetryHistory", %{
+        "windowMs" => @window,
+        "bucketMs" => 60_000
+      })
+
+    # Every byte a process is counted with is in one of the buckets too.
+    counted = fn key -> history[key] |> Enum.map(& &1["ioReadBytes"]) |> Enum.sum() end
+    assert counted.("buckets") == counted.("topProcesses")
+    Map.put(context, :history, history)
+  end
+
+  defp windowed(context, name) do
+    process =
+      Enum.find(context.history["topProcesses"], &(&1["identity"]["pid"] == @pids[name]))
+
+    assert process, "no #{name} process in #{inspect(context.history["topProcesses"])}"
+    {process["cpuTimeMs"], process["ioReadBytes"]}
+  end
+
+  step "what the process did before the window started is not attributed to the window",
+       context do
+    assert windowed(context, :before) == {600, @mib}
+    context
+  end
+
+  step "a reading that straddles the window's start is shared out by the time that falls inside",
+       context do
+    # Half its interval falls inside the window, less the moments the request took to arrive.
+    {cpu, read} = windowed(context, :straddling)
+    assert_in_delta cpu, 500, 25
+    assert_in_delta read, 5 * @mib, div(@mib, 4)
+    context
+  end
+
+  step "a process missing from one sample keeps its earlier reading as its baseline for the next",
+       context do
+    assert windowed(context, :absent) == {600, 2 * @mib}
+    context
+  end
+
+  step "the MC saw an agent process start and exit between two samples", context do
+    # The sample before this one had an agent that has since exited, and not the provider.
+    {_, context} = rpc!(context, "server.retryResourceTelemetry")
+    %{samples: [{at, rows} | _]} = :sys.get_state(HalC2.Diagnostics)
+    provider = provider_row()
+    exited = %{provider | pid: 90_000_004, started: provider.started - 60_000}
+    earlier = [exited | List.delete(rows, provider)]
+
+    :sys.replace_state(
+      HalC2.Diagnostics,
+      &Map.merge(&1, %{samples: [{at, earlier}], lifecycle: {0, 0}})
+    )
+
+    context
+  end
+
+  step "a client reads the resource telemetry", context do
+    follow(context)
+  end
+
+  step "the backend group shows one start and one exit", context do
+    group = context.telemetry["groups"]["backend"]
+    assert {group["processStarts"], group["processExits"]} == {1, 1}
+    context
+  end
+
+  step "the total across everything HAL-C2 runs shows them too", context do
+    group = context.telemetry["groups"]["allHalC2"]
+    assert {group["processStarts"], group["processExits"]} == {1, 1}
+    context
+  end
+
+  step "the MC started a provider that started two helpers", context do
+    # The helpers read their stdin, so they end with the provider that holds it.
+    context =
+      scripted_provider(context, ~S"""
+      import json, subprocess, sys
+      helpers = [subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) for _ in range(2)]
+      sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "helpers", "params": {}}) + "\n")
+      sys.stdout.flush()
+      for line in sys.stdin:
+          pass
+      """)
+
+    conn = context.conn
+    assert_receive {:json_rpc, ^conn, {:notification, "helpers", _}}, 10_000
+    Map.put(context, :helpers_parent, HalC2.JsonRpc.Connection.os_pid(conn))
+  end
+
+  step "each process is listed right after its parent, followed by that process's own children",
+       context do
+    # Walked in order, a process's parent is the last one listed a level up.
+    Enum.reduce(context.processes, [], fn process, above ->
+      above = Enum.drop(above, length(above) - process["depth"])
+      assert length(above) == process["depth"]
+      if above != [], do: assert(process["ppid"] == hd(above)["pid"])
+      [process | above]
+    end)
+
+    pids = Enum.map(context.processes, & &1["pid"])
+    at = Enum.find_index(pids, &(&1 == context.helpers_parent))
+    parent = Enum.at(context.processes, at)
+    assert length(parent["childPids"]) == 2
+    assert Enum.slice(pids, at + 1, 2) == parent["childPids"]
+    context
+  end
+
+  step "a process's children are ordered by id", context do
+    for process <- context.processes do
+      children = for child <- context.processes, child["ppid"] == process["pid"], do: child["pid"]
+      assert children == Enum.sort(children)
+      assert process["childPids"] == children
+    end
+
+    context
+  end
+
+  step "the list starts at the MC's own process", context do
+    assert [%{"depth" => 0, "pid" => pid} | rest] = context.processes
+    assert pid == String.to_integer(System.pid())
+    refute Enum.any?(rest, &(&1["depth"] == 0))
     context
   end
 end

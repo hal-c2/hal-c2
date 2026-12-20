@@ -35,6 +35,8 @@ defmodule HalC2.Diagnostics do
   # A counter that moved over a longer gap than this is not attributed to the gap: the process
   # was probably not watched for part of it.
   @max_delta_gap 60_000
+  # How long a host reading is shared with the clients asking after it.
+  @host_ttl 5_000
   @providers ~w(codex claude opencode grok cursor-agent pi-acp node devin gemini muse)
   @shells ~w(zsh bash fish sh nu)
 
@@ -144,23 +146,35 @@ defmodule HalC2.Diagnostics do
     }
   end
 
-  @doc "`server.getHostResources`: CPU use comes from two readings of the CPU counters 200ms apart."
+  @doc """
+  `server.getHostResources`: CPU use comes from two readings of the CPU counters 200ms apart.
+  A reading is shared: clients asking while one is taken, or within five seconds of it
+  (`:host_reading_ttl_ms`), get that one. Nothing reads the host when nobody asks.
+  """
   def host(_input \\ %{}) do
+    if Process.whereis(__MODULE__),
+      do: {:ok, GenServer.call(__MODULE__, :host, 15_000)},
+      else: {:ok, read_host()}
+  catch
+    # The sampler went away mid-call: this client reads for itself.
+    :exit, _ -> {:ok, read_host()}
+  end
+
+  defp read_host do
     {total, available} = memory()
     cpu = cpu_utilization()
 
-    {:ok,
-     %{
-       "sampledAt" => System.system_time(:millisecond),
-       "cpuUtilization" => cpu,
-       "cpuCount" =>
-         case :erlang.system_info(:logical_processors) do
-           count when is_integer(count) -> count
-           _ -> System.schedulers_online()
-         end,
-       "availableMemoryBytes" => available,
-       "totalMemoryBytes" => total
-     }}
+    %{
+      "sampledAt" => System.system_time(:millisecond),
+      "cpuUtilization" => cpu,
+      "cpuCount" =>
+        case :erlang.system_info(:logical_processors) do
+          count when is_integer(count) -> count
+          _ -> System.schedulers_online()
+        end,
+      "availableMemoryBytes" => available,
+      "totalMemoryBytes" => total
+    }
   end
 
   @doc "`server.getProcessResourceHistory`."
@@ -214,10 +228,15 @@ defmodule HalC2.Diagnostics do
 
   # --- sampler -----------------------------------------------------------------
 
+  # Kept beside the samples: the processes seen to start and exit (`lifecycle/2`), counted as
+  # samples are taken, and the host reading shared with clients (`host/1`), `{at, reading}`,
+  # and the one being taken, `{task_ref, waiting_callers}`.
+  @added %{lifecycle: {0, 0}, host: nil, host_read: nil}
+
   @impl true
   def init(nil) do
     HalC2.Diagnostics.Attribution.create()
-    {:ok, %{samples: [], watchers: %{}, timer: nil, interval: 0}}
+    {:ok, Map.merge(%{samples: [], watchers: %{}, timer: nil, interval: 0}, @added)}
   end
 
   @impl true
@@ -243,8 +262,23 @@ defmodule HalC2.Diagnostics do
     state = retained(state)
     {window, bucket} = history_bounds(window, bucket)
     at = System.system_time(:millisecond)
-    samples = state.samples |> Enum.filter(fn {t, _} -> at - t <= window end) |> Enum.reverse()
-    {:reply, history(kind, samples, window, bucket, state), state}
+
+    {:reply, history(kind, Enum.reverse(state.samples), at - window, window, bucket, state),
+     state}
+  end
+
+  def handle_call(:host, from, state) do
+    fresh = Application.get_env(:hal_c2, :host_reading_ttl_ms, @host_ttl)
+
+    case state do
+      %{host: {at, reading}} when is_integer(at) ->
+        if System.monotonic_time(:millisecond) - at < fresh,
+          do: {:reply, reading, state},
+          else: read_host(%{state | host: nil}, from)
+
+      _ ->
+        read_host(state, from)
+    end
   end
 
   @impl true
@@ -270,21 +304,40 @@ defmodule HalC2.Diagnostics do
     {:noreply, state}
   end
 
+  def handle_info({ref, reading}, %{host_read: {ref, waiting}} = state) do
+    Process.demonitor(ref, [:flush])
+    for from <- waiting, do: GenServer.reply(from, reading)
+    {:noreply, %{state | host: {System.monotonic_time(:millisecond), reading}, host_read: nil}}
+  end
+
   def handle_info({:DOWN, _ref, :process, pid, _}, state),
     do: {:noreply, unwatched(%{state | watchers: Map.delete(state.watchers, pid)})}
 
   # A sampler from before it kept its armed interval: a running timer is armed again at the
   # watched cadence, which the next sample corrects for the host power. It asks nothing of
   # `HalC2.BackgroundPolicy`, which may be suspended by the same upgrade.
+  # One from before it counted starts and exits or shared host readings counts from its
+  # next sample and reads the host on the next ask.
   @impl true
-  def code_change(_old, %{interval: _} = state, _extra), do: {:ok, state}
+  def code_change(_old, state, _extra), do: {:ok, Map.merge(@added, armed(state))}
 
-  def code_change(_old, %{timer: nil} = state, _extra), do: {:ok, Map.put(state, :interval, 0)}
+  defp armed(%{interval: _} = state), do: state
+  defp armed(%{timer: nil} = state), do: Map.put(state, :interval, 0)
 
-  def code_change(_old, state, _extra) do
+  defp armed(state) do
     Process.cancel_timer(state.timer)
     timer = Process.send_after(self(), :sample, @watched_every)
-    {:ok, Map.merge(state, %{timer: timer, interval: @watched_every})}
+    Map.merge(state, %{timer: timer, interval: @watched_every})
+  end
+
+  # A client asking while the host is being read waits for that reading; otherwise one is
+  # taken, off this process (it takes 200ms), and shared with whoever asks meanwhile.
+  defp read_host(%{host_read: {ref, waiting}} = state, from),
+    do: {:noreply, %{state | host_read: {ref, [from | waiting]}}}
+
+  defp read_host(state, from) do
+    %Task{ref: ref} = Task.async(&read_host/0)
+    {:noreply, %{state | host_read: {ref, [from]}}}
   end
 
   # `power` is the host power as shown, resolved once per sample (`reported_power/0`).
@@ -292,10 +345,18 @@ defmodule HalC2.Diagnostics do
     if state.timer, do: Process.cancel_timer(state.timer)
     at = System.system_time(:millisecond)
 
-    samples =
-      case tree(os_pid()) do
-        {:ok, rows} -> [{at, rows} | state.samples]
-        _ -> state.samples
+    {samples, lifecycle} =
+      case {tree(os_pid()), state.samples} do
+        {{:ok, rows}, [{_, before} | _]} ->
+          {starts, exits} = lifecycle(before, rows)
+          {seen_starts, seen_exits} = state.lifecycle
+          {[{at, rows} | state.samples], {seen_starts + starts, seen_exits + exits}}
+
+        {{:ok, rows}, []} ->
+          {[{at, rows}], state.lifecycle}
+
+        _ ->
+          {state.samples, state.lifecycle}
       end
 
     # 0 is "On demand": nobody watches, so nothing samples on its own.
@@ -304,9 +365,22 @@ defmodule HalC2.Diagnostics do
     retained(%{
       state
       | samples: samples,
+        lifecycle: lifecycle,
         timer: if(interval > 0, do: Process.send_after(self(), :sample, interval)),
         interval: interval
     })
+  end
+
+  @doc """
+  The processes that started and exited between two samples' rows: `{starts, exits}`. A
+  process is the same only by pid and start time, so a reused id is one exit and one start.
+  """
+  def lifecycle(before, rows) do
+    earlier = MapSet.new(before, &key/1)
+    later = MapSet.new(rows, &key/1)
+
+    {MapSet.size(MapSet.difference(later, earlier)),
+     MapSet.size(MapSet.difference(earlier, later))}
   end
 
   # Samples an hour old and older are gone.
@@ -409,8 +483,8 @@ defmodule HalC2.Diagnostics do
         }
       end
 
-    backend = aggregate(rows, state.samples)
-    empty = aggregate([], [])
+    backend = aggregate(rows, state.samples, state.lifecycle)
+    empty = aggregate([], [], {0, 0})
 
     %{
       "readAt" => iso(at),
@@ -432,7 +506,8 @@ defmodule HalC2.Diagnostics do
     }
   end
 
-  defp aggregate(rows, samples) do
+  # `{starts, exits}` are the processes seen to start and exit since the sampler started.
+  defp aggregate(rows, samples, {starts, exits}) do
     %{
       "processCount" => length(rows),
       "currentCpuPercent" => rows |> Enum.map(& &1.cpu) |> Enum.sum(),
@@ -446,8 +521,8 @@ defmodule HalC2.Diagnostics do
       "ioWriteBytes" => rows |> Enum.map(&elem(io(&1), 1)) |> Enum.sum(),
       "ioReadBytesPerSecond" => 0,
       "ioWriteBytesPerSecond" => 0,
-      "processStarts" => 0,
-      "processExits" => 0
+      "processStarts" => starts,
+      "processExits" => exits
     }
   end
 
@@ -505,28 +580,43 @@ defmodule HalC2.Diagnostics do
 
   # --- history -----------------------------------------------------------------
 
-  defp history(kind, samples, window, bucket, state) do
-    io_added = io_added(samples, bucket)
+  # `samples` are every sample kept, oldest first; the window is those taken from `from` on.
+  defp history(kind, samples, from, window, bucket, state) do
+    in_window = Enum.drop_while(samples, fn {t, _} -> t < from end)
+    # Each sample in the window beside what its processes added.
+    added = Enum.zip(in_window, window_added(samples, from))
 
     buckets =
-      samples
-      |> Enum.group_by(fn {t, _} -> div(t, bucket) end)
+      added
+      |> Enum.group_by(fn {{t, _}, _} -> div(t, bucket) end)
       |> Enum.sort()
       |> Enum.map(fn {index, in_bucket} ->
-        bucket(kind, index, bucket, in_bucket, Map.get(io_added, index, {0, 0}))
+        io =
+          for {_, moved} <- in_bucket, {_, read, write} <- Map.values(moved), reduce: {0, 0} do
+            {sum_read, sum_write} -> {sum_read + read, sum_write + write}
+          end
+
+        bucket(kind, index, bucket, Enum.map(in_bucket, &elem(&1, 0)), io)
       end)
 
     root = os_pid()
 
     top =
-      samples
-      |> Enum.flat_map(fn {t, rows} -> Enum.map(rows, &{t, &1}) end)
-      |> Enum.group_by(fn {_, row} -> key(row) end)
+      added
+      |> Enum.flat_map(fn {{t, rows}, moved} ->
+        Enum.map(rows, &{t, &1, Map.get(moved, key(&1), {0, 0, 0})})
+      end)
+      |> Enum.group_by(fn {_, row, _} -> key(row) end)
       |> Enum.map(fn {key, seen} ->
-        {first, _} = hd(seen)
-        {last, latest} = List.last(seen)
-        cpu = Enum.map(seen, fn {_, row} -> row.cpu end)
-        peak = seen |> Enum.map(fn {_, row} -> row.rss end) |> Enum.max()
+        {first, _, _} = hd(seen)
+        {last, latest, _} = List.last(seen)
+        cpu = Enum.map(seen, fn {_, row, _} -> row.cpu end)
+        peak = seen |> Enum.map(fn {_, row, _} -> row.rss end) |> Enum.max()
+
+        counted =
+          for {_, _, {cpu, read, write}} <- seen, reduce: {0, 0, 0} do
+            {sum_cpu, sum_read, sum_write} -> {sum_cpu + cpu, sum_read + read, sum_write + write}
+          end
 
         stats = %{
           "avgCpuPercent" => Enum.sum(cpu) / length(cpu),
@@ -534,7 +624,7 @@ defmodule HalC2.Diagnostics do
           "sampleCount" => length(seen)
         }
 
-        {latest.cpu_time, summary(kind, key, latest, stats, {first, last, peak}, root)}
+        {elem(counted, 0), summary(kind, key, latest, stats, {first, last, peak, counted}, root)}
       end)
       |> Enum.sort_by(&elem(&1, 0), :desc)
       |> Enum.take(20)
@@ -552,7 +642,7 @@ defmodule HalC2.Diagnostics do
 
     case kind do
       :telemetry ->
-        latest = samples |> List.last({0, []}) |> elem(1)
+        latest = in_window |> List.last({0, []}) |> elem(1)
         Map.put(base, "health", health(state, length(latest)))
 
       :process ->
@@ -585,29 +675,55 @@ defmodule HalC2.Diagnostics do
     )
   end
 
-  # Storage bytes each bucket adds: per process, what its counters moved between one sample and
-  # the next, attributed to the later sample's bucket. A process is the same only by pid and
-  # start time, so a reused id starts from nothing.
-  defp io_added(samples, bucket) do
-    samples
-    |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.reduce(%{}, fn [{before, earlier}, {at, later}], added ->
-      earlier = Map.new(earlier, &{key(&1), &1})
+  @doc """
+  The CPU time and storage bytes each process added in the window from `from` on: for every
+  sample taken then (`samples` are `{at, rows}`, oldest first), in order, `%{key => {cpu_ms,
+  read, write}}` with what each process's counters moved since its last reading
+  (`counter_delta/3`). A process missing from a sample keeps its last reading as the baseline.
+  A reading that straddles `from` counts only the share of its interval that falls inside, so
+  the windows on either side of any instant add up to the whole; a process is the same only
+  by pid and start time.
+  """
+  def window_added(samples, from) do
+    {_baselines, added} =
+      Enum.reduce(samples, {%{}, []}, fn {at, rows}, {baselines, added} ->
+        moved =
+          for row <- rows, {before, earlier} <- [baselines[key(row)]], at >= from, into: %{} do
+            {key(row), moved(earlier, row, before, at, from)}
+          end
 
-      {read, write} =
-        for %{io: {read, write}} = row <- later,
-            %{io: {read0, write0}} <- [earlier[key(row)]],
-            reduce: {0, 0} do
-          {sum_read, sum_write} ->
-            {sum_read + counter_delta(read0, read, at - before),
-             sum_write + counter_delta(write0, write, at - before)}
-        end
+        baselines = Enum.reduce(rows, baselines, &Map.put(&2, key(&1), {at, &1}))
+        {baselines, if(at >= from, do: [moved | added], else: added)}
+      end)
 
-      Map.update(added, div(at, bucket), {read, write}, fn {r, w} -> {r + read, w + write} end)
-    end)
+    Enum.reverse(added)
   end
 
-  defp summary(:telemetry, _key, row, stats, {first, last, peak}, _root) do
+  # A process's I/O counts only where both readings have it.
+  defp moved(earlier, later, before, at, from) do
+    inside = &inside(counter_delta(&1, &2, at - before), before, at, from)
+
+    {read, write} =
+      case {Map.get(earlier, :io), Map.get(later, :io)} do
+        {{read0, write0}, {read, write}} -> {inside.(read0, read), inside.(write0, write)}
+        _ -> {0, 0}
+      end
+
+    {inside.(earlier.cpu_time, later.cpu_time), read, write}
+  end
+
+  @doc """
+  The share of `amount`, added evenly from `before` to `at`, that falls at or after `from`.
+  Taken as `amount` less the share before `from`, rounded down, so shares on either side of
+  an instant add up to `amount` exactly.
+  """
+  def inside(amount, before, at, from) when from > before and at > before,
+    do: amount - div(amount * (min(from, at) - before), at - before)
+
+  def inside(amount, _before, _at, _from), do: amount
+
+  # `counted` is what the process added inside the window: `{cpu_ms, read, write}`.
+  defp summary(:telemetry, _key, row, stats, {first, last, peak, {cpu, read, write}}, _root) do
     Map.merge(stats, %{
       "identity" => identity(row),
       "ppid" => row.ppid,
@@ -618,16 +734,16 @@ defmodule HalC2.Diagnostics do
       "firstSeenAt" => iso(first),
       "lastSeenAt" => iso(last),
       "currentCpuPercent" => row.cpu,
-      "cpuTimeMs" => row.cpu_time,
+      "cpuTimeMs" => cpu,
       "currentRssBytes" => row.rss,
       "peakRssBytes" => peak,
-      "ioReadBytes" => elem(io(row), 0),
-      "ioWriteBytes" => elem(io(row), 1),
+      "ioReadBytes" => read,
+      "ioWriteBytes" => write,
       "ioSemantics" => elem(io(row), 2)
     })
   end
 
-  defp summary(:process, key, row, stats, {first, last, peak}, root) do
+  defp summary(:process, key, row, stats, {first, last, peak, {cpu, _read, _write}}, root) do
     Map.merge(stats, %{
       "processKey" => key,
       "pid" => row.pid,
@@ -638,7 +754,7 @@ defmodule HalC2.Diagnostics do
       "firstSeenAt" => iso(first),
       "lastSeenAt" => iso(last),
       "currentCpuPercent" => row.cpu,
-      "cpuSecondsApprox" => row.cpu_time / 1000,
+      "cpuSecondsApprox" => cpu / 1000,
       "currentRssBytes" => row.rss,
       "maxRssBytes" => peak
     })
@@ -784,8 +900,9 @@ defmodule HalC2.Diagnostics do
     )
   end
 
+  # Each process right after its parent, then its own children, in order of id.
   defp walk(row, depth, children) do
-    kids = Map.get(children, row.pid, [])
+    kids = children |> Map.get(row.pid, []) |> Enum.sort_by(& &1.pid)
     row = Map.merge(row, %{depth: depth, children: Enum.map(kids, & &1.pid)})
     [row | Enum.flat_map(kids, &walk(&1, depth + 1, children))]
   end
@@ -859,6 +976,8 @@ defmodule HalC2.Diagnostics do
     else
       _ -> nil
     end
+  rescue
+    _ -> nil
   end
 
   @doc false

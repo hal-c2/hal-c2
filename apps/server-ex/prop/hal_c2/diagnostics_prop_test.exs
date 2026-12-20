@@ -111,4 +111,113 @@ defmodule HalC2.DiagnosticsPropTest do
       end
     end
   end
+
+  # One process's readings: each step waits up to 40 seconds and adds to its counters, and
+  # the process may be missing from that sample. Long absences outrun the 60 second gap.
+  defp timeline do
+    let steps <- list({integer(1, 40_000), integer(0, 10_000), boolean()}) do
+      {samples, _, _} =
+        Enum.reduce(steps, {[], 1_000_000, 0}, fn {gap, add, present}, {samples, at, cpu} ->
+          at = at + gap
+          cpu = cpu + add
+
+          rows =
+            if present, do: [%{pid: 7, started: 1, cpu_time: cpu, io: {cpu * 3, cpu}}], else: []
+
+          {[{at, rows} | samples], at, cpu}
+        end)
+
+      Enum.reverse(samples)
+    end
+  end
+
+  defp counted(samples, from) do
+    for moved <- Diagnostics.window_added(samples, from),
+        {cpu, read, write} <- Map.values(moved),
+        reduce: {0, 0, 0} do
+      {sum_cpu, sum_read, sum_write} -> {sum_cpu + cpu, sum_read + read, sum_write + write}
+    end
+  end
+
+  # What the window from `from` should count, as exact shares: each interval between two of
+  # the process's readings no more than 60 seconds apart, spread evenly over its time.
+  defp share(samples, from) do
+    readings = for {at, [%{cpu_time: cpu}]} <- samples, do: {at, cpu}
+
+    readings
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.map(fn [{before, earlier}, {at, later}] ->
+      amount = if at - before > 60_000, do: 0, else: later - earlier
+      amount * min(1, max(0, (at - from) / (at - before)))
+    end)
+    |> Enum.sum()
+  end
+
+  property "a window counts the share of each interval that falls inside it" do
+    forall {samples, offset} <- {timeline(), integer(-50_000, 1_000_000)} do
+      from = 1_000_000 + offset
+      {cpu, read, write} = counted(samples, from)
+      intervals = max(length(samples), 1)
+
+      abs(cpu - share(samples, from)) < intervals and write == cpu and
+        abs(read - 3 * share(samples, from)) < 3 * intervals
+    end
+  end
+
+  property "nothing before the window is counted in it, and windows add up to the whole" do
+    forall {samples, a, b} <-
+             {timeline(), integer(-50_000, 1_000_000), integer(-50_000, 1_000_000)} do
+      {early, late} = {1_000_000 + min(a, b), 1_000_000 + max(a, b)}
+      {whole, _, _} = counted(samples, 0)
+      {from_early, _, _} = counted(samples, early)
+      {from_late, _, _} = counted(samples, late)
+
+      # The process idle from `late` on: what it did before then counts in no window after it.
+      frozen =
+        Enum.reduce(samples, 0, fn
+          {at, [%{cpu_time: cpu}]}, _ when at <= late -> cpu
+          _, cpu -> cpu
+        end)
+
+      idle =
+        for {at, rows} <- samples,
+            do: {at, if(at > late, do: Enum.map(rows, &%{&1 | cpu_time: frozen}), else: rows)}
+
+      whole == round(share(samples, 0)) and from_late <= from_early and from_early <= whole and
+        elem(counted(idle, late), 0) == 0
+    end
+  end
+
+  property "a reading's shares on either side of an instant add up to it" do
+    forall {amount, before, length, at_a, at_b} <-
+             {non_neg_integer(), integer(), pos_integer(), integer(), integer()} do
+      at = before + length
+      {a, b} = {min(at_a, at_b), max(at_a, at_b)}
+      inside_a = Diagnostics.inside(amount, before, at, a)
+      inside_b = Diagnostics.inside(amount, before, at, b)
+
+      inside_a >= inside_b and inside_b >= 0 and inside_a <= amount and
+        Diagnostics.inside(amount, before, at, before) == amount and
+        Diagnostics.inside(amount, before, at, at) == 0
+    end
+  end
+
+  property "the processes seen to start and exit account for every change in the count" do
+    forall samples <- non_empty(list(resize(8, list({integer(1, 6), integer(1, 2)})))) do
+      samples =
+        Enum.map(
+          samples,
+          &(&1 |> Enum.uniq() |> Enum.map(fn {pid, started} -> %{pid: pid, started: started} end))
+        )
+
+      {starts, exits} =
+        samples
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.map(fn [before, rows] -> Diagnostics.lifecycle(before, rows) end)
+        |> Enum.reduce({0, 0}, fn {s, e}, {starts, exits} -> {starts + s, exits + e} end)
+
+      starts - exits == length(List.last(samples)) - length(hd(samples)) and
+        Diagnostics.lifecycle(hd(samples), hd(samples)) == {0, 0}
+    end
+  end
 end
