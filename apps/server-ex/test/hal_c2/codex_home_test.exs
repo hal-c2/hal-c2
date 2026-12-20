@@ -86,6 +86,29 @@ defmodule HalC2.Codex.HomeTest do
     assert [{"CODEX_HOME", ^cli_home}] = Home.instance_env("codex-work")
   end
 
+  # Regression (#3231): the session scan and thread moves read `~/.codex` for an
+  # instance whose settings name its own homePath.
+  test "an instance's sessions are in the home its settings name, else Codex's default",
+       %{tmp_dir: dir} do
+    user = Path.join(dir, "user")
+    work = Path.join(dir, "work-codex")
+    HalC2.Test.Env.put_system("CODEX_HOME", "")
+
+    {:ok, _} =
+      Settings.put(
+        %{
+          "providerInstances" => %{
+            "codex-work" => %{"driver" => "codex", "config" => %{"homePath" => work}}
+          }
+        },
+        0
+      )
+
+    assert Home.sessions_home("codex-work", user) == work
+    assert Home.sessions_home(nil, user) == Path.join(user, ".codex")
+    assert Home.sessions_home("codex-other", user) == Path.join(user, ".codex")
+  end
+
   # Regression: `ChatGpt.home/1` raised from `env/1` when the secrets directory could
   # not be made, instead of answering the error a start refuses with.
   test "a managed instance whose secrets directory cannot be made is an error, not a raise",

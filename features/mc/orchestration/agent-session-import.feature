@@ -463,7 +463,7 @@ Feature: Importing history from agents already used on this machine
     Then "lib" is a candidate
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (collectCandidates: resolveProviderInstanceEnabled)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A disabled agent account is not scanned
     Given the Claude account "work" is disabled and its home holds sessions
     When a client scans for agent sessions

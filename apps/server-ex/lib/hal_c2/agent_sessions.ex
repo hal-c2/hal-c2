@@ -65,15 +65,16 @@ defmodule HalC2.AgentSessions do
     {transcripts, capped} = transcripts()
     projects = projects_by_root()
     never = never_projects()
-    {read, out_of_budget} = with_cwds(transcripts, imported_headers())
-    truncated = capped or out_of_budget
+    {read, out_of_budget, _failed} = with_cwds(transcripts, imported_headers())
+    placed = moved_chats(read, never)
+    # A Codex chat whose move could not be looked up may belong to any project.
+    truncated = capped or out_of_budget or Enum.any?(placed, & &1[:unplaced])
 
     candidates =
-      read
-      |> moved_chats(never)
+      placed
       |> Enum.group_by(&real_path(&1.cwd))
       |> Enum.reject(fn {real, _group} -> excluded?(real, never) end)
-      |> Enum.group_by(fn {real, _group} -> elem(checkout(real), 0) end)
+      |> Enum.group_by(fn {real, _group} -> elem(owner(real, projects), 0) end)
       |> Enum.reject(fn {root, _folders} -> excluded?(root, never) end)
       |> Enum.flat_map(fn {root, folders} -> candidate(root, folders, projects) end)
       |> Enum.sort_by(&{&1["lastActiveAt"], &1["path"]}, fn {a, pa}, {b, pb} ->
@@ -92,8 +93,9 @@ defmodule HalC2.AgentSessions do
     group = Enum.flat_map(folders, &elem(&1, 1))
     own = for {^real, transcripts} <- folders, t <- transcripts, do: t
 
+    # A project made at a linked worktree is the repository its main checkout is.
     with true <- File.dir?(real),
-         {:ok, git} <- git_identity(real) do
+         {:ok, git} <- git_identity(elem(checkout(real), 0)) do
       {project_id, project_root} = projects[real] || {nil, nil}
       newest = Enum.max_by(group, & &1.mtime)
 
@@ -141,12 +143,14 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # `{driver, instance, home}` of every account of both agents, the default one first:
-  # accounts that share a home are that home's first account.
+  # `{driver, instance, home}` of every enabled account of both agents, the default one
+  # first: accounts that share a home are that home's first enabled account. A disabled
+  # account's home is never read.
   defp homes do
     for driver <- ["claudeAgent", "codex"],
         {instance, home} <-
           [driver | HalC2.Settings.instances_of(driver)]
+          |> Enum.filter(&HalC2.Settings.instance_enabled?(&1, driver))
           |> Enum.map(&{&1, Path.expand(agent_home(driver, &1))})
           |> Enum.uniq_by(&elem(&1, 1)),
         do: {driver, instance, home}
@@ -188,11 +192,12 @@ defmodule HalC2.AgentSessions do
   defp identity(info), do: {info.size, info.mtime, info.inode, info.major_device}
 
   # Reads each transcript's working directory and session id, a few files at a time:
-  # `{transcripts, truncated}`, truncated when a source's header budget ran out or a
-  # header read crashed or took longer than its timeout (a stalled network disk, say).
-  # Such a transcript is dropped, and the rest are still read. One imported as it is
-  # now (`known`, by `imported_headers/0`) is not read again: so many imported
-  # transcripts would leave no budget for the ones still to offer.
+  # `{transcripts, truncated, dropped}`, truncated when a source's header budget ran
+  # out or a header read crashed or took longer than its timeout (a stalled network
+  # disk, say). Such a transcript is dropped, and the rest are still read; `dropped`
+  # are the ones read again that gave no header, so any remembered one is stale. One
+  # imported as it is now (`known`, by `imported_headers/0`) is not read again: so
+  # many imported transcripts would leave no budget for the ones still to offer.
   defp with_cwds(transcripts, known) do
     {remembered, unknown} =
       Enum.split_with(transcripts, &(known[&1.path][:identity] == transcript_record(&1.identity)))
@@ -204,7 +209,8 @@ defmodule HalC2.AgentSessions do
       end
 
     {read, truncated} = read_headers(unknown)
-    {remembered ++ read, truncated}
+    kept = MapSet.new(read, & &1.path)
+    {remembered ++ read, truncated, Enum.reject(unknown, &MapSet.member?(kept, &1.path))}
   end
 
   # The headers of transcripts imported as they are on disk now, by path: `identity`,
@@ -650,8 +656,9 @@ defmodule HalC2.AgentSessions do
 
   @doc """
   `agentSessions.import`: threads for a project from its transcripts of the last 30
-  days. Only threads the run creates count as imported, sessions it could not read
-  as skipped; sessions imported before and empty ones count neither way.
+  days. Every session the project holds an import of counts imported, those this run
+  made also created; sessions it could not read, or could not place, count skipped,
+  and empty ones neither way.
   One run reads at most #{@max_imports} transcripts, new sessions newest first and then
   import threads to check again; sessions already imported do not count, so running it
   again imports the rest.
@@ -717,15 +724,19 @@ defmodule HalC2.AgentSessions do
     cutoff = now - @window_ms
     {transcripts, _} = transcripts()
 
-    {read, _} =
+    {read, _, dropped} =
       transcripts
       |> Enum.filter(&(&1.mtime >= cutoff and &1.mtime <= now))
       |> with_cwds(imported_headers())
 
+    # A Codex chat whose move could not be looked up (Codex holding its database, say)
+    # may be this project's: it counts skipped, so the project is imported again.
+    {unplaced, placed} =
+      read |> moved_chats(never_projects()) |> Enum.split_with(& &1[:unplaced])
+
     recent =
-      read
-      |> moved_chats(never_projects())
-      |> in_checkout(root)
+      placed
+      |> in_checkout(root, Map.put(projects_by_root(), root, nil))
       |> Enum.sort_by(& &1.mtime, :desc)
 
     # Other threads' sessions only matter to a session without its import row.
@@ -758,8 +769,8 @@ defmodule HalC2.AgentSessions do
       Enum.reduce(
         pending,
         %{
-          imported: 0,
-          skipped: continued + length(too_big),
+          created: 0,
+          skipped: continued + length(too_big) + length(unplaced),
           seen: done |> Enum.map(&thread_id/1) |> MapSet.new(),
           slots: config(:agent_sessions_max_imports, @max_imports),
           left: config(:agent_sessions_max_import_total_bytes, @max_import_total_bytes),
@@ -769,12 +780,18 @@ defmodule HalC2.AgentSessions do
         &import_one(Map.put(&1, :saved_name, names[&1.session_id]), &2, project_id, root)
       )
 
-    remember_headers(run.whole, run.stale)
-    %{"importedCount" => run.imported, "skippedCount" => run.skipped}
+    remember_headers(run.whole, run.stale ++ dropped)
+
+    %{
+      "importedCount" => MapSet.size(run.seen),
+      "createdCount" => run.created,
+      "skippedCount" => run.skipped
+    }
   end
 
-  # One transcript of an import `run`: only a thread it creates counts imported. One
-  # past the run's slots or budget counts skipped unread.
+  # One transcript of an import `run`: each import thread it holds certified is `seen`,
+  # each it creates `created` too. One past the run's slots or budget counts skipped
+  # unread.
   defp import_one(_transcript, %{slots: 0} = run, _project_id, _root),
     do: %{run | skipped: run.skipped + 1}
 
@@ -815,7 +832,7 @@ defmodule HalC2.AgentSessions do
   defp written(run, :created, transcript, thread_id),
     do: %{
       run
-      | imported: run.imported + 1,
+      | created: run.created + 1,
         seen: MapSet.put(run.seen, thread_id),
         whole: [transcript | run.whole]
     }
@@ -826,25 +843,36 @@ defmodule HalC2.AgentSessions do
   defp written(run, _failed, transcript, _thread_id),
     do: %{run | skipped: run.skipped + 1, stale: [transcript | run.stale]}
 
-  defp thread_id(%{source: source, session_id: id}), do: "import:#{source}:#{id}"
+  # A session's import thread, by the account (`instance`) it ran under: two accounts'
+  # sessions are two threads, each resumed by its own account. The default account's
+  # id is its driver's, as before accounts were imported.
+  defp thread_id(%{source: source, session_id: id} = session),
+    do: "import:#{session[:instance] || source}:#{id}"
 
   # The transcripts that ran in the checkout `root` or in one of its linked worktrees,
-  # the latter with `worktree` set to where they ran.
-  defp in_checkout(transcripts, root) do
+  # the latter with `worktree` set to where they ran. A linked worktree that is a
+  # project of its own (in `projects`, by root) keeps its sessions.
+  defp in_checkout(transcripts, root, projects) do
     places =
       transcripts
       |> Enum.map(&real_path(&1.cwd))
       |> Enum.uniq()
-      |> Map.new(&{&1, checkout(&1)})
+      |> Map.new(&{&1, owner(&1, projects)})
 
     for t <- transcripts, {^root, worktree} <- [places[real_path(t.cwd)]] do
       if worktree, do: Map.put(t, :worktree, worktree), else: t
     end
   end
 
+  # `{root, worktree}` as `checkout/1`, except that a folder that is a project's root
+  # (a key of `projects`) is its own checkout.
+  defp owner(real, projects),
+    do: if(is_map_key(projects, real), do: {real, nil}, else: checkout(real))
+
   # Codex chats started with no project, in its scratch folder, and moved into a
   # project in Codex since: each placed at that project's first root (`cwd`), with
-  # `scratch_cwd` where it ran. Codex keeps the move in its state database only.
+  # `scratch_cwd` where it ran. Codex keeps the move in its state database only; a chat
+  # in the scratch folder of a home whose database cannot be read now is `unplaced`.
   defp moved_chats(transcripts, never) do
     scratch =
       for %{source: "codex", cwd: cwd, home: home} <- transcripts,
@@ -856,15 +884,21 @@ defmodule HalC2.AgentSessions do
 
     Enum.map(transcripts, fn
       %{source: "codex", home: home} = t when is_map_key(roots, home) ->
-        root = roots[home][codex_thread(t)]
-
-        if is_binary(root) and excluded?(real_path(t.cwd), never),
-          do: Map.merge(t, %{cwd: root, scratch_cwd: t.cwd}),
-          else: t
+        if excluded?(real_path(t.cwd), never), do: place(t, roots[home]), else: t
 
       t ->
         t
     end)
+  end
+
+  # A scratch Codex chat `t` placed by its home's project roots (`codex_project_roots/1`).
+  defp place(t, :unavailable), do: Map.put(t, :unplaced, true)
+
+  defp place(t, roots) do
+    case roots[codex_thread(t)] do
+      root when is_binary(root) -> Map.merge(t, %{cwd: root, scratch_cwd: t.cwd})
+      _ -> t
+    end
   end
 
   defp codex_thread(%{path: path} = t) do
@@ -875,8 +909,9 @@ defmodule HalC2.AgentSessions do
   end
 
   # Each Codex chat's project root, `thread id => path`, from `state_5.sqlite` in its
-  # home: the first root of its project. Empty when there is none or it cannot be read
-  # (Codex holding it locked, say).
+  # home: the first root of its project. Empty when there is none, or a Codex whose
+  # database keeps no projects; `:unavailable` when it cannot be read now (Codex
+  # holding it locked, say), so a later look may place its chats.
   # `home` is a Codex home of this machine's own accounts, only ever read.
   # sobelow_skip ["Traversal.FileModule"]
   defp codex_project_roots(home) do
@@ -893,15 +928,24 @@ defmodule HalC2.AgentSessions do
           |> Enum.filter(fn [_id, root] -> Path.type(root) == :absolute end)
           |> Enum.reduce(%{}, fn [id, root], acc -> Map.put_new(acc, id, root) end)
         else
-          _ -> %{}
+          {:error, reason} -> if no_projects?(reason), do: %{}, else: :unavailable
+          _ -> :unavailable
         end
       after
         Sqlite3.close(db)
       end
     else
-      _ -> %{}
+      false -> %{}
+      _ -> :unavailable
     end
   end
+
+  # A Codex database without the tables or columns of its projects: an older or newer
+  # Codex, which no later look will place chats with either.
+  defp no_projects?(reason),
+    do:
+      is_binary(reason) and
+        String.contains?(reason, ["no such table", "no such column", "not a database"])
 
   # Where a session stands for this import: `:imported` (its import thread is here,
   # certified for this very transcript), `:uncertified` (its import thread is here but
@@ -912,7 +956,7 @@ defmodule HalC2.AgentSessions do
   # row trails its write by a moment.
   defp session_state(%{source: source, session_id: id} = transcript, project_id, owned)
        when is_binary(id) do
-    thread_id = "import:#{source}:#{id}"
+    thread_id = thread_id(transcript)
 
     case HalC2.Shell.row(node(), thread_id) do
       {"thread", %{"projectId" => ^project_id, "latestRunId" => nil}} ->
@@ -929,9 +973,8 @@ defmodule HalC2.AgentSessions do
   defp session_state(_transcript, _project_id, _owned), do: :new
 
   # The id of this session's import thread when its stream holds it here, certified.
-  defp imported_here(%{source: source, session_id: id} = transcript, project_id)
-       when is_binary(id) do
-    thread_id = "import:#{source}:#{id}"
+  defp imported_here(%{session_id: id} = transcript, project_id) when is_binary(id) do
+    thread_id = thread_id(transcript)
     if certified?(thread_id, project_id, transcript), do: thread_id
   end
 
@@ -955,11 +998,11 @@ defmodule HalC2.AgentSessions do
   # A transcript's identity as the import records it; a string, so no client rounds it.
   defp transcript_record({size, mtime, inode, device}), do: "#{size}:#{mtime}:#{inode}:#{device}"
 
-  defp import_row?(%{source: source, session_id: id}, project_id) when is_binary(id),
+  defp import_row?(%{session_id: id} = transcript, project_id) when is_binary(id),
     do:
       match?(
         {"thread", %{"projectId" => ^project_id}},
-        HalC2.Shell.row(node(), "import:#{source}:#{id}")
+        HalC2.Shell.row(node(), thread_id(transcript))
       )
 
   defp import_row?(_transcript, _project_id), do: false
@@ -1294,7 +1337,7 @@ defmodule HalC2.AgentSessions do
   defp ran_in?(_transcript, nil, _root), do: false
 
   defp ran_in?(%{scratch_cwd: scratch} = transcript, scratch, root),
-    do: real_path(transcript.cwd) == root
+    do: real_path(transcript.cwd) == (transcript[:worktree] || root)
 
   defp ran_in?(transcript, cwd, root), do: real_path(cwd) == (transcript[:worktree] || root)
 

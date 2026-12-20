@@ -214,15 +214,15 @@ defmodule HalC2.Steps.Navigation.WelcomeWizard do
           put_app_env(:agent_sessions_max_import_bytes, 4_096)
           claude(context, root, conversation(String.duplicate("big ", 2_000)), @day)
 
+        # A conversation whose prompt cannot be read: only the reply parses, so there is
+        # something to import but no prompt to resume it from. (A transcript with no
+        # message at all is an unused session, which counts neither way.)
         "not parseable" ->
-          session = claude(context, root, [], @day)
-
-          File.write!(
-            transcript(context, root, session),
-            "{\"cwd\": #{JSON.encode!(root)}}\n{not json\n",
-            [:append]
-          )
-
+          at = DateTime.to_iso8601(~U[2026-09-20 08:01:00Z])
+          session = claude(context, root, [{"assistant", "Done: broken", at}], @day)
+          path = transcript(context, root, session)
+          File.write!(path, "{not json\n" <> File.read!(path))
+          File.touch!(path, System.os_time(:second) - @day)
           session
 
         "older than 30 days" ->
@@ -282,9 +282,12 @@ defmodule HalC2.Steps.Navigation.WelcomeWizard do
   end
 
   step "the rest are imported", context do
-    # Only threads this run creates count (agent-session-import.feature, "An import
-    # counts only newly created threads").
-    assert context.import_result["importedCount"] ==
+    # Every thread the project holds from this history counts imported; only those
+    # this run makes count created (agent-session-import.feature, "An import counts
+    # only newly created threads").
+    assert context.import_result["importedCount"] == length(context.sessions)
+
+    assert context.import_result["createdCount"] ==
              length(context.sessions) - map_size(context.first_import)
 
     assert Enum.all?(context.sessions, &thread/1)

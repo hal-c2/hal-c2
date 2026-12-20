@@ -179,7 +179,22 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "that folder is not a candidate", context do
-    assert Enum.map(context.scan["candidates"], & &1["path"]) == [dir(context, "~/code/app")]
+    candidates = context.scan["candidates"]
+    paths = Enum.map(candidates, & &1["path"])
+    refute context.folder in paths
+    main = dir(context, "~/code/main")
+
+    if File.dir?(main) do
+      # A linked worktree's history is its main checkout's, offered there. No session
+      # ran in the main checkout's own folder, so it shows with links followed.
+      {real, 0} = System.cmd("realpath", [main])
+      real = String.trim(real)
+      assert Enum.sort(paths) == Enum.sort([dir(context, "~/code/app"), real])
+      assert [%{"threadCount" => 1}] = Enum.filter(candidates, &(&1["path"] == real))
+    else
+      assert paths == [dir(context, "~/code/app")]
+    end
+
     context
   end
 
@@ -289,7 +304,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the import reports {int} imported and {int} skipped", %{args: [n, m]} = context do
-    assert context.import == %{"importedCount" => n, "skippedCount" => m}
+    assert counts(context.import) == %{"importedCount" => n, "skippedCount" => m}
     context
   end
 
@@ -366,7 +381,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "no thread is created for it", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 0}
     assert imported(context, "demo") == []
     context
   end
@@ -418,7 +433,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "the newest {int} are imported and {int} are reported skipped",
        %{args: [n, m]} = context do
-    assert context.import == %{"importedCount" => n, "skippedCount" => m}
+    assert counts(context.import) == %{"importedCount" => n, "skippedCount" => m}
 
     assert imported(context, "demo") |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
              context.session_ids |> Enum.take(n) |> Enum.map(&"import:codex:#{&1}") |> Enum.sort()
@@ -543,7 +558,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "it is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert imported(context, "demo") == []
     context
   end
@@ -605,7 +620,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the line is skipped and the rest of the session is imported", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     assert context |> messages() |> Enum.map(& &1["text"]) == ["Take a screenshot", "Here it is"]
     context
   end
@@ -664,7 +679,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "{string} is counted as neither imported nor failed", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 0}
     context
   end
 
@@ -706,7 +721,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the session is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     context
   end
 
@@ -735,7 +750,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the session is imported with its other messages", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
 
     assert context |> messages() |> Enum.map(& &1["text"]) == [
              "Before the damage",
@@ -1089,7 +1104,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "that session is counted as skipped", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     context
   end
 
@@ -1343,7 +1358,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "all four conversations are imported", context do
-    assert context.import == %{"importedCount" => 4, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 4, "skippedCount" => 0}
     context
   end
 
@@ -1582,7 +1597,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "it skips marking the continued transcript as imported rather than recording the new revision without its messages",
        context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     assert import_record(context) == context.recorded
     refute import_record(context) == transcript_identity(context)
@@ -1605,7 +1620,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the changed session is skipped and remains unconfirmed", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 1}
+    assert counts(context.import) == %{"importedCount" => 0, "skippedCount" => 1}
     assert import_record(context) == nil
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     context
@@ -1615,9 +1630,9 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     import_sessions(context, "demo")
   end
 
-  # Repaired, not new: only a thread an import creates counts imported.
+  # Repaired, not new: imported, but not created.
   step "the session is marked imported and each message appears once", context do
-    assert context.import == %{"importedCount" => 0, "skippedCount" => 0}
+    assert context.import == %{"importedCount" => 1, "createdCount" => 0, "skippedCount" => 0}
     assert import_record(context) == transcript_identity(context)
     assert texts(context) == ["Fix the login bug", "Fixed it."]
     assert length(Enum.uniq_by(session_messages(context), & &1["id"])) == 2
@@ -1650,10 +1665,36 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     |> Map.merge(%{session_id: session_id, account_home: home})
   end
 
+  step "the Claude account {string} is disabled and its home holds sessions",
+       %{args: [account]} = context do
+    home = mkdir(Path.join(context.agent_home, "#{account}-claude"))
+
+    context =
+      World.update_settings(context, %{
+        "providerInstances" => %{
+          account => %{
+            "driver" => "claudeAgent",
+            "enabled" => false,
+            "config" => %{"homePath" => home}
+          }
+        }
+      })
+
+    folder = mkdir(dir(context, "~/code/#{account}-only"))
+    session(context, folder, source: "claude", home: home)
+    Map.put(context, :folder, folder)
+  end
+
+  step "those sessions are not offered", context do
+    refute context.folder in Enum.map(context.scan["candidates"], & &1["path"])
+    context
+  end
+
   step "the thread belongs to the account {string}", %{args: [account]} = context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     [{id, _row}] = imported(context, "demo")
-    assert id == "import:claudeAgent:#{context.session_id}"
+    # Its import thread is the account's: another account's session of that id is another.
+    assert id == "import:#{account}:#{context.session_id}"
     thread = HalC2.Streams.read(id, &HalC2.StreamState.get(&1, "thread"))[id]
 
     assert %{"providerInstanceId" => ^account, "modelSelection" => %{"instanceId" => ^account}} =
@@ -1731,7 +1772,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     assert [%{"path" => ^root, "threadCount" => 1}] = context.scan["candidates"]
 
     context = context |> project("shop", root) |> import_sessions("shop")
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     assert [{id, _row}] = imported(context, "shop")
     assert id == "import:codex:#{context.session_id}"
     context
@@ -1746,7 +1787,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     now = System.os_time(:second)
     for i <- 1..3, do: session(context, path, source: "claude", mtime: now - 60 - i)
     context = context |> project("demo", path) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 3, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 3, "skippedCount" => 0}
     assert length(imported(context, "demo")) == 3
     World.put_app_env(:agent_sessions_scan_source_bytes, 8 * 1024)
 
@@ -1801,7 +1842,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     World.put_app_env(:agent_sessions_max_imports, 2)
 
     context = context |> project("demo", main) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 2, "skippedCount" => 2}
+    assert counts(context.import) == %{"importedCount" => 2, "skippedCount" => 2}
     assert length(imported(context, "demo")) == 2
     assert worktrees(context) == Map.new(trees, fn {id, tree} -> {id, tree} end)
     Map.merge(context, %{trees: Map.new(trees), older: older})
@@ -1813,7 +1854,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "older sessions are reached and the earlier imports keep their worktree directories",
        context do
-    assert context.import == %{"importedCount" => 2, "skippedCount" => 0}
+    assert context.import == %{"importedCount" => 4, "createdCount" => 2, "skippedCount" => 0}
     expected = Map.merge(context.trees, Map.new(context.older, &{&1, nil}))
     for id <- Map.keys(expected), do: World.await_row("import:claudeAgent:#{id}", & &1)
     assert length(imported(context, "demo")) == 4
@@ -1835,7 +1876,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "the user imports the repository's sessions and continues that thread", context do
     context = context |> project("demo", context.main) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
 
     context
     |> World.providers()
@@ -1870,7 +1911,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
       for i <- 1..2, do: session(context, path, source: "claude", mtime: now - 600 - i)
 
     context = context |> project("demo", path) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 2, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 2, "skippedCount" => 0}
     assert length(imported(context, "demo")) == 2
     context |> Map.put(:session_id, repair) |> uncertify()
   end
@@ -1885,7 +1926,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the import reports one new thread", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    # All three are the project's threads; only the new one is created.
+    assert context.import == %{"importedCount" => 3, "createdCount" => 1, "skippedCount" => 0}
     # The repaired thread is certified again.
     assert import_record(context) == transcript_identity(context)
     context
@@ -1905,7 +1947,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   step "the conversation imports with no skipped or failed sessions", context do
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     assert [{id, _row}] = imported(context, "demo")
     assert id == "import:claudeAgent:#{context.session_id}"
     context
@@ -2004,7 +2046,7 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     path = mkdir(dir(context, "~/code/app"))
     session_id = session(context, path, source: "claude", mtime: System.os_time(:second) - 60)
     context = context |> project("demo", path) |> import_sessions("demo")
-    assert context.import == %{"importedCount" => 1, "skippedCount" => 0}
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
     context = Map.put(context, :session_id, session_id)
     Map.put(context, :recorded, import_record(context))
   end
@@ -2149,6 +2191,9 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
     Map.put(context, :import, result)
   end
+
+  # An import's counts, but for `createdCount`, which only the scenarios about it check.
+  defp counts(import), do: Map.take(import, ["importedCount", "skippedCount"])
 
   # Imported threads of a project, as `{id, row}`, once the import's
   # `importedCount` threads have their sidebar rows.
