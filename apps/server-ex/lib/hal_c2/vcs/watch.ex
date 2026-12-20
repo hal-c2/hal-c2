@@ -179,7 +179,7 @@ defmodule HalC2.Vcs.Watch do
   end
 
   # HEAD is read here and a new branch published at once; the rest is read off this
-  # process (`start_read/1`). Every read that began before this one loses to it.
+  # process (`start_read/2`). Every read that began before this one loses to it.
   def handle_cast(:refresh, state) do
     read_at = stamp()
     branch = Git.current_branch(state.cwd)
