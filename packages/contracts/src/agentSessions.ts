@@ -98,7 +98,11 @@ export class AgentSessionImportProjectChangedError extends Schema.TaggedError<Ag
 }
 
 export const AgentSessionImportResult = Schema.Struct({
+  /** Sessions of the project's history that are threads in it after this run. */
   importedCount: NonNegativeInt,
+  /** Of those, the threads this run created. */
+  createdCount: Schema.optional(NonNegativeInt),
+  /** Sessions this run could not read or place; importing again may reach them. */
   skippedCount: NonNegativeInt,
 });
 export type AgentSessionImportResult = typeof AgentSessionImportResult.Type;

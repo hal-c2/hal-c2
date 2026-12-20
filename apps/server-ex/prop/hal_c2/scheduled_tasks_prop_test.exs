@@ -612,7 +612,7 @@ defmodule HalC2.ScheduledTasksPropTest do
           {put_in(state.tasks[id].next, next_run(state, task.schedule, state.now)), fired}
 
         # A missed fixed-time slot is no run, but the task shows it failed (#34815).
-        match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace ->
+        missed?(state, task) ->
           task = %{task | next: next_run(state, task.schedule, state.now), status: "failed"}
           {put_in(state.tasks[id], task), fired}
 
@@ -634,6 +634,11 @@ defmodule HalC2.ScheduledTasksPropTest do
       end
     end)
   end
+
+  # Whether a due task's fixed-time slot is ten minutes or more behind the clock, so
+  # the tick skips it as missed instead of running it.
+  defp missed?(state, task),
+    do: match?({:fixed, _, _}, task.schedule) and state.now - task.next >= @grace
 
   # A prompt that is sent into a bound thread whose queue is held waits there.
   defp sent(state, id, %{prompt: "ok", thread: thread}) when is_binary(thread) do
@@ -903,13 +908,23 @@ defmodule HalC2.ScheduledTasksPropTest do
   end
 
   # While flows were down no run counted, failed or fired: every task showed its
-  # runs and last outcome as before.
+  # runs and last outcome as before, but for a fixed-time slot the clock moved well
+  # past, which the tick skipped as missed (no run, but failed) whether flows were up
+  # or not.
   # A Live's stop leaves flows up, so its held runs fire again at once: the tasks and
   # the fires after the command show that no run counted twice or failed.
   defp ok?(_state, {:call, _, :flows_bounce, _}, {:flows_bounce, :live}), do: true
 
-  defp ok?(state, {:call, _, :flows_bounce, _}, {:flows_bounce, held, fired_down}) do
-    expected = for {id, task} <- Enum.sort(state.tasks), do: {id, task.status, task.count}
+  defp ok?(state, {:call, _, :flows_bounce, [_when, delta]}, {:flows_bounce, held, fired_down}) do
+    later = %{state | now: state.now + delta}
+
+    expected =
+      for {id, task} <- Enum.sort(state.tasks) do
+        due? = task.enabled and task.next != nil and task.next <= later.now
+        status = if due? and later.auto and missed?(later, task), do: "failed", else: task.status
+        {id, status, task.count}
+      end
+
     held == expected and fired_down == []
   end
 

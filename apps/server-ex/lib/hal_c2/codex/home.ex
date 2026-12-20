@@ -109,11 +109,29 @@ defmodule HalC2.Codex.Home do
     end
   end
 
+  @doc """
+  The home `instance`'s Codex keeps its sessions in, as `env/1` runs it: a shadow
+  home links its sessions into the home it is made over, so this is that one.
+  `user_home` is whose `~/.codex` is the default (a test's fixture home).
+  """
+  @spec sessions_home(String.t() | nil, String.t()) :: String.t()
+  def sessions_home(instance, user_home \\ HalC2.Paths.user_home()) do
+    shadowed =
+      not managed?(instance) and
+        HalC2.Settings.instance_setting(instance, "shadowHomePath") != nil
+
+    cond do
+      home = shared(instance) -> home
+      shadowed -> Path.join(user_home, ".codex")
+      true -> default_home(user_home)
+    end
+  end
+
   # Codex's own default: `$CODEX_HOME`, else `~/.codex`.
-  defp default_home do
+  defp default_home(user_home \\ HalC2.Paths.user_home()) do
     case System.get_env("CODEX_HOME") do
       home when is_binary(home) and home != "" -> expand(home)
-      _ -> Path.join(HalC2.Paths.user_home(), ".codex")
+      _ -> Path.join(user_home, ".codex")
     end
   end
 

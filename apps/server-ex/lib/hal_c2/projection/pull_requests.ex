@@ -351,6 +351,11 @@ defmodule HalC2.Projection.PullRequests do
             Regex.run(~r{^/((?:[^/]+/)*_git/[^/]+)/pullrequest/([0-9]+)(?:/|\z)}u, path)
           )
 
+        # Azure DevOps Server runs on any host, known by its path; the port tells
+        # two servers on one host apart (upstream #14626).
+        match = Regex.run(~r{^/((?:[^/]+/)*_git/[^/]+)/pullrequest/([0-9]+)(?:/|\z)}u, path) ->
+          with %{} = link <- claim(host, match), do: Map.put(link, :authority, authority(uri))
+
         true ->
           nil
       end

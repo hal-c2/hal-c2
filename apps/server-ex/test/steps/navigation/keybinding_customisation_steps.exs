@@ -161,6 +161,47 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
     context
   end
 
+  # --- a program holding the file (Windows) --------------------------------------------
+
+  # The program holds keybindings.json for the first `@held` tries to put a file over it:
+  # the rename the save goes through fails as Windows fails it, and does not wait.
+  @held 5
+
+  step "a virus scanner holds keybindings.json open for half a second", context do
+    World.put_app_env(:hold_wait_ms, 0)
+    holder(@held)
+    context
+  end
+
+  step "the rule is saved once the scanner lets go", context do
+    assert {:ok, _} = context.reply
+    assert :counters.get(Application.fetch_env!(:hal_c2, :holds), 1) == 0
+    assert context.rule in JSON.decode!(File.read!(file(context)))
+    assert context.rule in HalC2.Keybindings.rules()
+    context
+  end
+
+  # Someone else saves the file while the first save is held back.
+  step "a save that finds keybindings.json changed by someone else meanwhile fails and keeps their change",
+       context do
+    Mc.ensure(HalC2.Settings)
+    theirs = rule("mod+j", "terminal.toggle")
+    holder(@held, fn -> File.write!(file(context), JSON.encode!([theirs])) end)
+
+    {reply, context} =
+      World.call(context, "server.upsertKeybinding", rule("mod+shift+u", "terminal.new"))
+
+    assert {:error, message, _detail} = reply
+    assert message =~ "changed meanwhile"
+    assert JSON.decode!(File.read!(file(context))) == [theirs]
+
+    assert File.ls!(Path.dirname(file(context))) |> Enum.filter(&(&1 =~ "keybindings")) == [
+             "keybindings.json"
+           ]
+
+    context
+  end
+
   # --- limits ----------------------------------------------------------------------------
 
   step ~r/^a client adds a rule whose (?<part>key|condition|script id) is (?<size>.+)$/,
@@ -204,6 +245,26 @@ defmodule HalC2.Steps.Navigation.KeybindingCustomisation do
   defp file(context), do: Path.join(context.mc.home, "keybindings.json")
 
   defp rule(key, command), do: %{"key" => key, "command" => command}
+
+  # The rename of a save, held for `count` tries. `during` runs on the first.
+  defp holder(count, during \\ fn -> :ok end) do
+    holds = :counters.new(1, [])
+    :counters.put(holds, 1, count)
+    World.put_app_env(:holds, holds)
+
+    World.put_app_env(:file_rename, fn tmp, path ->
+      if :counters.get(holds, 1) == count, do: during.()
+
+      case :counters.get(holds, 1) do
+        0 ->
+          File.rename(tmp, path)
+
+        left ->
+          :counters.put(holds, 1, left - 1)
+          {:error, :eacces}
+      end
+    end)
+  end
 
   # The settings server makes the edit, in turn with a member's rules.
   defp add(context, rule, extra \\ %{}, client \\ "default") do

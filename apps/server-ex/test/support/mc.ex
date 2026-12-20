@@ -1701,28 +1701,23 @@ defmodule HalC2.Test.Mc.World do
   def first_pages(listings), do: Enum.filter(listings, &(&1["variables"]["after"] == nil))
 
   @doc """
-  Makes `tool` impossible to find: its fake goes, `gh` is looked up under a name
-  that does not exist (`:gh_command`), and other tools lose the PATH entries
-  outside the system directories that hold them.
+  Makes `tool` impossible to find: its fake goes and the MC looks it up under a name
+  that does not exist (`:"<tool>_command"`, which every host CLI lookup honours), so
+  a real copy on the PATH, such as the `az` in a CI runner's `/usr/bin`, is not found
+  either. The setting comes back when the scenario ends.
   """
   def remove_cli(context, tool) do
     context = if context[:cli], do: context, else: fake_cli(context, [])
     File.rm(Path.join(context.cli.bin, tool))
+    key = :"#{tool}_command"
+    previous = Application.get_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, "hal-c2-test-no-#{tool}")
 
-    if tool == "gh" do
-      Application.put_env(:hal_c2, :gh_command, "hal-c2-test-no-gh")
-    else
-      path =
-        System.get_env("PATH")
-        |> String.split(":")
-        |> Enum.reject(
-          &(&1 not in [context.cli.bin, "/usr/bin", "/bin"] and
-              File.exists?(Path.join(&1, tool)))
-        )
-        |> Enum.join(":")
-
-      System.put_env("PATH", path)
-    end
+    ExUnit.Callbacks.on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, key, previous),
+        else: Application.delete_env(:hal_c2, key)
+    end)
 
     HalC2.PullRequests.invalidate(%{})
     context

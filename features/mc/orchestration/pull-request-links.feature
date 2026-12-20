@@ -600,7 +600,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #14626: Azure DevOps Server pull request links on a self-hosted host were refused; they
   # are linked by their /_git/<repo>/pullrequest/<n> path, keeping the host's port.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A pull request on a self-hosted Azure DevOps Server can be linked
     Given the project's checkout was cloned from "https://devops.acme.test:8443/tfs/acme/shop/_git/web"
     When a client links "https://devops.acme.test:8443/tfs/acme/shop/_git/web/pullrequest/7"

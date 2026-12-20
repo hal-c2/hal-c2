@@ -235,6 +235,26 @@ defmodule HalC2.Acp do
     end
   end
 
+  @doc """
+  The path of `command` on `PATH`, or nil. On Windows a command without an extension
+  also finds the installer's `.exe`, `.cmd` and `.bat` (`HalC2.Subprocess` runs the
+  scripts through `cmd.exe`).
+  """
+  def find_executable(command) do
+    candidates =
+      if windows?() and Path.extname(command) == "",
+        do: [command | for(ext <- ~w(.exe .cmd .bat), do: command <> ext)],
+        else: [command]
+
+    Enum.find_value(candidates, &System.find_executable/1)
+  end
+
+  @doc "`command` as the MC starts it: its path when found, as given otherwise."
+  def executable(command), do: find_executable(command) || command
+
+  @doc "Whether this MC runs on Windows (`config :hal_c2, os_type:` stands in for `:os.type()` in tests)."
+  def windows?, do: match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type()))
+
   @doc false
   def route_launch_args(id) when is_binary(id) do
     case HalC2.Plugins.ProviderRoutes.get(id) do
@@ -292,7 +312,7 @@ defmodule HalC2.Acp do
         System.find_executable(binary("pi", entry, "pi")) != nil
 
       {"muse", entry} ->
-        System.find_executable(binary("muse", entry, "muse")) != nil
+        executable?(binary("muse", entry, "muse"))
 
       {"antigravity", _entry} ->
         match?(
@@ -319,6 +339,8 @@ defmodule HalC2.Acp do
 
   defp args("grok", "auto"), do: ["--permission-mode", "auto", "agent", "stdio"]
   defp args("grok", _mode), do: ["agent", "stdio"]
+
+  defp executable?(command), do: find_executable(command) != nil
 
   # A path the user wrote as `~/bin/grok` names their home directory, as a shell would.
   defp binary(driver, entry, default) do
@@ -601,7 +623,7 @@ defmodule HalC2.Acp do
   # load says it is missing, so the client never waits on an entry that will not come.
   defp base_entry(id, "muse", instance) do
     cond do
-      System.find_executable(binary("muse", instance, "muse")) ->
+      executable?(binary("muse", instance, "muse")) ->
         {:ok, %{}}
 
       enabled?(id, "muse", instance) ->
@@ -1586,7 +1608,7 @@ defmodule HalC2.Acp do
   defp check_version(id, "muse", entry) do
     result =
       with path when is_binary(path) <-
-             System.find_executable(binary("muse", entry, "muse")) || :missing,
+             find_executable(binary("muse", entry, "muse")) || :missing,
            task =
              Task.async(fn ->
                System.cmd(path, ["--version"],

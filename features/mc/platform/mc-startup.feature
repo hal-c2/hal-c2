@@ -321,7 +321,7 @@ Feature: Starting the MC
 
   # Upstream #27938: on Windows a PowerShell stuck in the kernel (a drive that stopped answering)
   # ignored being killed and kept its output open, so startup never finished.
-  @backlog @mc @desktop @priority-low
+  @mc @desktop @backlog-desktop @priority-low
   Scenario: A Windows shell that cannot even be killed does not hold up startup
     Given the PowerShell that reads the user's environment on Windows is stuck and cannot be stopped
     When the MC or the desktop starts
@@ -390,7 +390,7 @@ Feature: Starting the MC
     When the MC starts
     Then the MC takes the PATH of the user's login session
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On Windows the MC repairs a stale environment from the user's settings
     Given the MC runs on Windows with an environment that predates the user's latest settings
     When the MC starts
@@ -398,7 +398,7 @@ Feature: Starting the MC
     And a failure to read them is written to the log without stopping the MC
 
   # Legacy: apps/desktop/src/shell/DesktopShellEnvironment.ts (installWindowsEnvironment, knownWindowsCliDirs)
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On Windows the places command line tools are usually installed are searched
     Given the MC runs on Windows and the user's PATH does not name where npm, Node, Volta, pnpm, bun or scoop put commands
     When the MC starts

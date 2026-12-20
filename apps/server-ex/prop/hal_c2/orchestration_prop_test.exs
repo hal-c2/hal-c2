@@ -8,8 +8,9 @@ defmodule HalC2.OrchestrationPropTest do
   reconnect does, or send the same steer twice at once, which Codex takes or refuses:
   the repeat hears it is still being sent, and the first hears how it went;
   cancel, edit, reorder and promote queued messages (and have Codex refuse to take a
-  promoted one); archive a thread, which is refused while its turn runs or its
-  provider waits on a question; send a
+  promoted one, also one whose thread a client tries to archive while Codex is asked,
+  which is refused as the turn still runs); archive a thread, which is refused while
+  its turn runs or its provider waits on a question; send a
   queued message now on an idle thread, held or not; resume a held queue; interrupt a turn, or the run of a message as a
   client that read it as active does (#403, #474), or as an agent does, which records
   the agent and its reason as who stopped the run; interrupt a run the thread does
@@ -440,6 +441,22 @@ defmodule HalC2.OrchestrationPropTest do
           {4, let({t, m} <- oneof(queued), do: {:call, __MODULE__, :start_queued, [t, m]})}
         ]
 
+    # Archiving while Codex is asked needs Codex to be asked: a running turn that can
+    # take the message, which is why the archive is refused.
+    steerable = for {t, thread} <- threads, m <- thread.queue, steers?(thread, m), do: {t, m}
+
+    on_queued =
+      if steerable == [],
+        do: on_queued,
+        else: [
+          {2,
+           let(
+             {t, m} <- oneof(steerable),
+             do: {:call, __MODULE__, :promote, [t, m, :archive_asked]}
+           )}
+          | on_queued
+        ]
+
     running =
       for {t, thread} <- threads, Enum.any?(thread.runs, &(&1.status == :running)), do: t
 
@@ -698,6 +715,12 @@ defmodule HalC2.OrchestrationPropTest do
 
   def precondition(%{threads: threads}, {:call, _, :implement_twice, [tid, _, pt, plan]}),
     do: match?(%{status: :live}, threads[tid]) and planned?(threads, pt, plan)
+
+  def precondition(%{threads: threads}, {:call, _, :promote, [tid, msg, :archive_asked]}),
+    do:
+      match?(%{status: :live}, threads[tid]) and msg in threads[tid].queue and
+        steers?(threads[tid], msg) and
+        off_refusal(threads[tid], instance_of(threads[tid], msg)) == nil
 
   def precondition(%{threads: threads}, {:call, _, fun, [tid, msg | _]})
       when fun in [:cancel, :edit, :reorder, :promote, :resend, :interrupt_run, :start_queued],
@@ -1278,6 +1301,12 @@ defmodule HalC2.OrchestrationPropTest do
     end
   end
 
+  # Codex is asked to take the message, a client tries to archive the thread meanwhile,
+  # which is refused as its turn still runs, and then Codex refuses the message: it goes
+  # back first in the queue as any refused promote's does.
+  defp step(state, _result, {:call, _, :promote, [tid, msg, :archive_asked]}),
+    do: update(state, tid, &promoted(&1, msg, :refused))
+
   defp step(state, _result, {:call, _, :promote, [tid, msg, how]}) do
     case promote_refusal(state, tid, msg) do
       nil -> update(state, tid, &promoted(&1, msg, how))
@@ -1539,6 +1568,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp expected_reply(state, :reorder, [tid, msg, before]),
     do: refusal(state, tid, :queue) || reorder_refusal(state, tid, msg, before) || :ok
+
+  defp expected_reply(state, :promote, [tid, _msg, :archive_asked]),
+    do: {refusal(state, tid, :archive), :ok}
 
   defp expected_reply(state, :promote, [tid, msg, _how]),
     do: promote_refusal(state, tid, msg) || :ok
@@ -2506,7 +2538,7 @@ defmodule HalC2.OrchestrationPropTest do
   end
 
   # The same steer sent twice at once, as a client retrying while the first is still on
-  # its way: Codex holds the first (`hold-steer`)
+  # its way: Codex holds the first (`hold-steer`, as a promote whose archive is refused does)
   # until the repeat has been decided, so the overlap does not depend on the
   # scheduler. `how` has Codex refuse it (`:refused`) once it lets it go. A repeat of a
   # steer Codex holds hears it is still being sent, whatever Codex goes on to answer;
@@ -3601,6 +3633,47 @@ defmodule HalC2.OrchestrationPropTest do
         "runId" => run_of(tid, msg),
         "beforeRunId" => before && run_of(tid, before)
       })
+
+  # Codex holds the promoted message's `turn/steer` while a client tries to archive the
+  # thread, then refuses it. The reply is the archive's and the promote's.
+  def promote(tid, msg, :archive_asked) do
+    ending = active_runs(tid)
+    asked = steer_requests()
+    File.touch!(Process.get(:hold_steer))
+    File.touch!(Process.get(:reject_steer))
+
+    task =
+      Task.async(fn ->
+        Orchestration.dispatch(%{
+          "type" => "queued-message.promote-to-steer",
+          "threadId" => tid,
+          "queuedRunId" => run_of(tid, msg),
+          "targetRunId" => List.first(active_runs(tid))
+        })
+      end)
+
+    {archived, result} =
+      case asked(tid, msg, task) do
+        {:done, result} ->
+          File.rm!(Process.get(:hold_steer))
+          {:not_asked, result}
+
+        asked ->
+          archived =
+            if asked == :asked,
+              do:
+                outcome(Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => tid})),
+              else: asked
+
+          File.rm!(Process.get(:hold_steer))
+          {archived, Task.await(task, @wait_ms)}
+      end
+
+    File.rm!(Process.get(:reject_steer))
+    Process.put(:refused_steers, Process.get(:refused_steers) ++ (steer_requests() -- asked))
+    {promoted, projection} = reply(result, if(match?({:ok, _}, result), do: ending, else: []))
+    {{archived, promoted}, projection}
+  end
 
   # A refused promote has Codex refuse every `turn/steer` it is sent meanwhile; their
   # texts are taken back off the ones Codex took (`provider_steers/1`). A `:compacting`

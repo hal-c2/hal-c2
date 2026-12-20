@@ -955,7 +955,7 @@ Feature: Generated titles, branch names and source control text
 
   # Upstream #22881: pull request description generation discovered GitHub and GitLab templates
   # but ignored Azure DevOps template locations (.azuredevops, .vsts, docs, and repo root).
-  @backlog @mc
+  @mc
   Scenario: Pull request description generation reads Azure DevOps pull request templates
     Given an Azure DevOps repository commits a pull request template under ".azuredevops", ".vsts", "docs" or the repository root
     When the MC generates a pull request description for a branch in that repository

@@ -16,6 +16,7 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   - a check wakes it at most once, and only while it is neither settled nor archived
     and has no run working; nothing else wakes it;
+  - a thread with a run working is not archived: the MC refuses until it is stopped;
   - a delegated task's child is never woken: idle after a run, it has nothing left of
     its task, so a check hands its links to its caller, with what it missed;
   - a wake tells what changed since the thread was last told (`news/2`), all of it,
@@ -70,6 +71,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   @moduletag timeout: :infinity
 
   @thread "t"
+  @still_running "Owner is still running. Stop it before archiving."
   @numbers [1, 2]
   # Host times are fixed: activity numbered `n` is posted `n` seconds after @base,
   # and a run started or finished at `clock` does so half a second after its newest
@@ -363,7 +365,10 @@ defmodule HalC2.PullRequestWakesPropTest do
   def next_state(state, _result, {:call, _, :plugin_on, []}), do: %{state | plugin: true}
   def next_state(state, _result, {:call, _, :settle, []}), do: %{state | settled: true}
   def next_state(state, _result, {:call, _, :unsettle, []}), do: %{state | settled: false}
-  def next_state(state, _result, {:call, _, :archive, []}), do: %{state | archived: true}
+  # A thread whose run is working is not archived: the user stops it first.
+  def next_state(state, _result, {:call, _, :archive, []}),
+    do: %{state | archived: not state.busy}
+
   def next_state(state, _result, {:call, _, :delegate, []}), do: %{state | delegated: true}
   def next_state(state, _result, {:call, _, :unarchive, []}), do: %{state | archived: false}
   def next_state(state, _result, {:call, _, :work, [k, _]}), do: %{state | busy: true, runs: k}
@@ -649,6 +654,9 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
+  def postcondition(state, {:call, _, :archive, []}, {result, wakes, _, _}),
+    do: wakes == [] and result == if(state.busy, do: {:error, @still_running}, else: :ok)
+
   def postcondition(_state, {:call, _, :notify, [n, _]}, {result, wakes, _, shown}),
     do: wakes == [] and (result == :ok or n not in shown)
 
@@ -833,7 +841,7 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   def settle, do: observe(fn -> dispatch(%{"type" => "thread.settle"}) end)
   def unsettle, do: observe(fn -> dispatch(%{"type" => "thread.unsettle"}) end)
-  def archive, do: observe(fn -> dispatch(%{"type" => "thread.archive"}) end)
+  def archive, do: observe(fn -> reply(%{"type" => "thread.archive"}) end)
   def unarchive, do: observe(fn -> dispatch(%{"type" => "thread.unarchive"}) end)
 
   # What `delegate_task` records on the child it starts.
@@ -904,15 +912,20 @@ defmodule HalC2.PullRequestWakesPropTest do
   end
 
   defp dispatch(command) do
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(
-        Map.merge(
-          %{"commandId" => "cmd-#{System.unique_integer([:positive])}", "threadId" => @thread},
-          command
-        )
-      )
+    :ok = reply(command)
+  end
 
-    :ok
+  # The command's reply: `:ok`, or the MC's refusal.
+  defp reply(command) do
+    case HalC2.Orchestration.dispatch(
+           Map.merge(
+             %{"commandId" => "cmd-#{System.unique_integer([:positive])}", "threadId" => @thread},
+             command
+           )
+         ) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp commit(entities) do

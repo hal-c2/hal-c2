@@ -71,6 +71,66 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     Map.put(context, :boot_env, :prod)
   end
 
+  # Under WSL's default networking Windows reaches the distro through localhost, so the
+  # port the MC would take must be one no Windows program listens on (`HalC2.Wsl`).
+  step "the MC runs inside WSL with no port configured", context do
+    World.put_app_env(:wsl, true)
+    World.put_os_env("HAL_C2_MC_PORT", nil)
+    Map.put(context, :boot_env, :dev)
+  end
+
+  # `netstat.exe` as Windows prints it, on the PATH: the default port and the next one.
+  step "a Windows program already listens on the MC's default port", context do
+    default = boot_config(context.boot_env)[:port] || 3780
+    bin = Mc.tmp_dir(context.mc, "wsl-bin")
+    File.mkdir_p!(bin)
+
+    rows =
+      for port <- [default, default + 1],
+          do: "  TCP    0.0.0.0:#{port}           0.0.0.0:0              LISTENING\r\n"
+
+    listing =
+      "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State\r\n" <>
+        Enum.join(rows) <>
+        "  TCP    127.0.0.1:50000        127.0.0.1:#{default}          ESTABLISHED\r\n"
+
+    File.write!(Path.join(bin, "netstat.exe"), """
+    #!/usr/bin/env bash
+    printf '%s' #{sh(listing)}
+    """)
+
+    File.chmod!(Path.join(bin, "netstat.exe"), 0o755)
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    Map.put(context, :windows_ports, [default, default + 1])
+  end
+
+  step "it serves clients on a port that neither WSL nor Windows uses", context do
+    boot = boot_config(context.boot_env)
+
+    {port, advertised} =
+      with_app_env(
+        [port: boot[:port], port_configured: boot[:port_configured], host: boot[:host]],
+        fn ->
+          %{start: {Bandit, :start_link, [opts]}} = HalC2.Web.child_spec([])
+          {opts[:port], Application.get_env(:hal_c2, :port)}
+        end
+      )
+
+    refute port in context.windows_ports
+    assert port > hd(context.windows_ports)
+    # Nothing in the distro listens there either.
+    assert {:error, _} = :gen_tcp.connect({127, 0, 0, 1}, port, [], 1_000)
+    Map.merge(context, %{served_port: port, advertised_port: advertised})
+  end
+
+  # A running MC's pairing links take its bound port from its runtime record
+  # (`HalC2.RuntimeRecord`); one not running yet reads the port setting, which the
+  # choice updates.
+  step "its pairing link names that port", context do
+    assert context.advertised_port == context.served_port
+    context
+  end
+
   step "HAL_C2_MC_PORT is {int} and HAL_C2_HOME is {string}", %{args: [port, home]} = context do
     clear_home_env()
     World.put_os_env("HAL_C2_MC_PORT", to_string(port))
@@ -1671,6 +1731,120 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  # --- Windows -----------------------------------------------------------------------------
+
+  # Windows is `config :hal_c2, :os_type` and a `;`-separated PATH whose first folder
+  # holds a fake `pwsh.exe`: a script that prints the user's saved settings framed as
+  # the MC's PowerShell probe frames them, so the framing and the merge are what run.
+
+  step "the MC runs on Windows with an environment that predates the user's latest settings",
+       context do
+    context
+    |> World.capture_log()
+    |> windows_launch("C:\\Windows\\system32")
+    |> windows_settings(%{
+      "Path" => "C:\\Windows\\system32;C:\\Program Files\\Git\\cmd",
+      "JAVA_HOME" => "C:\\Program Files\\Java\\jdk-21",
+      "ProgramFiles(x86)" => "C:\\Program Files (x86)"
+    })
+  end
+
+  step "the MC uses the user's current PATH and variables", context do
+    bin = context.windows_bin
+
+    assert [^bin, "C:\\Windows\\system32", "C:\\Program Files\\Git\\cmd" | usual] =
+             String.split(context.booted["Path"], ";")
+
+    assert usual == usual_folders()
+    assert context.booted["JAVA_HOME"] == "C:\\Program Files\\Java\\jdk-21"
+    assert context.booted["ProgramFiles(x86)"] == "C:\\Program Files (x86)"
+    refute Map.has_key?(context.booted, "PATH")
+    context
+  end
+
+  step "a failure to read them is written to the log without stopping the MC", context do
+    pwsh = Path.join(context.windows_bin, "pwsh.exe")
+    File.write!(pwsh, "#!/bin/sh\nexit 1\n")
+    booted = Launch.boot(context.launch)
+
+    assert World.logged(context) =~
+             "could not read the user's environment settings with #{pwsh}: " <>
+               "it exited with status 1"
+
+    assert String.split(booted["Path"], ";") ==
+             [context.windows_bin, "C:\\Windows\\system32" | usual_folders()]
+
+    refute Map.has_key?(booted, "JAVA_HOME")
+    context
+  end
+
+  step "the MC runs on Windows and the user's PATH does not name where npm, Node, Volta, pnpm, bun or scoop put commands",
+       context do
+    context
+    |> windows_launch("C:\\Windows\\system32")
+    |> windows_settings(%{"Path" => "\"c:\\windows\\System32\\\";C:/Users/ada/.bun/bin/"})
+  end
+
+  step "those usual folders under the user's profile are searched as well", context do
+    path = String.split(context.booted["Path"], ";")
+    for folder <- usual_folders() -- ["C:\\Users\\ada\\.bun\\bin"], do: assert(folder in path)
+    assert "C:/Users/ada/.bun/bin/" in path
+    context
+  end
+
+  step "a folder that is already on the PATH is not listed twice", context do
+    assert String.split(context.booted["Path"], ";") ==
+             [context.windows_bin, "C:\\Windows\\system32", "C:/Users/ada/.bun/bin/"] ++
+               (usual_folders() -- ["C:\\Users\\ada\\.bun\\bin"])
+
+    context
+  end
+
+  # Upstream #27938. The fake PowerShell ignores being asked to stop and holds its output
+  # open, and `taskkill` does nothing, as for a process stuck in the kernel.
+  step "the PowerShell that reads the user's environment on Windows is stuck and cannot be stopped",
+       context do
+    pids = Mc.tmp_dir(context.mc, "windows-pids")
+    context = context |> World.capture_log() |> windows_launch("C:\\Windows\\system32")
+    tool(context.windows_bin, "taskkill.exe", "exit 0")
+
+    tool(context.windows_bin, "pwsh.exe", """
+    trap '' TERM INT HUP
+    echo $$ > #{pids}/shell
+    sleep 600 &
+    wait
+    """)
+
+    # The port's program leads a process group of its own: the group goes with it.
+    ExUnit.Callbacks.on_exit(fn ->
+      case File.read(Path.join(pids, "shell")) do
+        {:ok, pid} ->
+          System.cmd("kill", ["-KILL", "-" <> String.trim(pid)], stderr_to_stdout: true)
+
+        _ ->
+          :ok
+      end
+    end)
+
+    update_launch(context, &%{&1 | opts: [timeout: 1_000]})
+  end
+
+  step "the MC or the desktop starts", context do
+    {micros, booted} = :timer.tc(fn -> Launch.boot(context.launch) end)
+    Map.merge(context, %{booted: booted, boot_ms: div(micros, 1_000)})
+  end
+
+  step "it gives up on the shell after its time limit and starts with the environment it has",
+       context do
+    assert context.boot_ms < 2_000, "startup took #{context.boot_ms} ms"
+    assert World.logged(context) =~ "gave no environment within 1000 ms"
+
+    assert String.split(context.booted["Path"], ";") ==
+             [context.windows_bin, "C:\\Windows\\system32" | usual_folders()]
+
+    context
+  end
+
   # --- a leading tilde ---------------------------------------------------------------------
 
   step "a folder setting or flag is written as {string}", %{args: [written]} = context do
@@ -2073,6 +2247,49 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
   defp search_path(env), do: String.split(env["PATH"] || "", ":")
 
+  # A Windows launch: `Path` is the folder of the fake programs, then `rest`.
+  defp windows_launch(context, rest) do
+    World.put_app_env(:os_type, {:win32, :nt})
+    bin = Mc.tmp_dir(context.mc, "windows-bin")
+
+    env = %{
+      "Path" => "#{bin};#{rest}",
+      "SystemRoot" => "C:\\Windows",
+      "USERPROFILE" => "C:\\Users\\ada",
+      "APPDATA" => "C:\\Users\\ada\\AppData\\Roaming",
+      "LOCALAPPDATA" => "C:\\Users\\ada\\AppData\\Local"
+    }
+
+    Map.merge(context, %{launch: %{env: env, opts: []}, windows_bin: bin})
+  end
+
+  # A `pwsh.exe` that prints `settings` as the MC's probe frames them.
+  defp windows_settings(context, settings) do
+    output = Path.join(context.windows_bin, "settings")
+
+    File.write!(
+      output,
+      "__HAL_C2_LOGIN_ENV_START__\n" <>
+        Enum.map_join(settings, fn {name, value} -> "#{name}=#{value}\0" end) <>
+        "__HAL_C2_LOGIN_ENV_END__"
+    )
+
+    tool(context.windows_bin, "pwsh.exe", "exec cat '#{output}'")
+    context
+  end
+
+  defp usual_folders do
+    [
+      "C:\\Users\\ada\\AppData\\Roaming\\npm",
+      "C:\\Users\\ada\\AppData\\Local\\Programs\\nodejs",
+      "C:\\Users\\ada\\AppData\\Local\\Volta\\bin",
+      "C:\\Users\\ada\\AppData\\Local\\pnpm",
+      "C:\\Users\\ada\\.local\\bin",
+      "C:\\Users\\ada\\.bun\\bin",
+      "C:\\Users\\ada\\scoop\\shims"
+    ]
+  end
+
   # Gone, a zombie, or with SIGKILL pending: it runs nothing more.
   defp killed?(pid) do
     case File.read("/proc/#{pid}/status") do
@@ -2245,7 +2462,10 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   # `{ip, port}` of the listener `HalC2.Web` would start under `boot`.
   defp listener(boot) do
     %{start: {Bandit, :start_link, [opts]}} =
-      with_app_env([port: boot[:port], host: boot[:host]], fn -> HalC2.Web.child_spec([]) end)
+      with_app_env(
+        [port: boot[:port], port_configured: boot[:port_configured], host: boot[:host]],
+        fn -> HalC2.Web.child_spec([]) end
+      )
 
     {opts[:ip], opts[:port]}
   end
