@@ -155,8 +155,9 @@ defmodule HalC2.LoginShell do
     pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
     deadline = System.monotonic_time(:millisecond) + timeout
     {exited?, result} = collect(port, {[], ""}, deadline, {timeout, :posix})
-    # Whatever the shell left running in its group goes too.
-    if pid, do: System.cmd("kill", ["-KILL", "-#{pid}"], stderr_to_stdout: true)
+    # Whatever the shell left running in its group goes too. `--` keeps procps' `kill`
+    # (Debian, Ubuntu) from reading the group as a signal number and killing nothing.
+    if pid, do: System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
     unless exited?, do: reap(port)
     result
   rescue
