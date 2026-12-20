@@ -171,7 +171,7 @@ Feature: The MC working with its host machine
 
   # Upstream #17749: a command shim re-reads its arguments through cmd.exe, which mangles
   # a line break or a double quote. Neither can be in a Windows file name.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: On Windows an editor started through a command shim is not given a path it would mangle
     Given the MC runs on Windows and the chosen editor is the command shim "code.cmd"
     When a client opens <path> in that editor
@@ -492,13 +492,13 @@ Feature: The MC working with its host machine
     Then the file manager is still offered for folders
     But revealing a file in it is not offered
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: On WSL a file is revealed in Windows Explorer through its Windows path
     Given the MC runs inside WSL with Explorer and PowerShell reachable from it
     When a client reveals a file in the file manager
     Then Windows Explorer shows that file selected under the distro's network path
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: On WSL a reveal that Windows cannot do falls back to the Linux file manager
     Given the MC runs inside WSL and <situation>
     When a client reveals a file in the file manager
@@ -873,7 +873,7 @@ Feature: The MC working with its host machine
     And once allowed, the command reaches "build-box.local"
 
   # Upstream #18549: File Explorer opens the folder asked for, whatever its slashes
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A folder written with forward slashes opens in File Explorer on Windows
     Given the MC runs on Windows
     When the user opens "C:/work/shop" in the file manager
@@ -887,7 +887,7 @@ Feature: The MC working with its host machine
     Then the MC serves the thread while the launch is still waiting
 
   # Upstream #31816: open WSL-mounted Windows drives directly in File Explorer.
-  @backlog @mc @desktop
+  @backlog-desktop @mc @desktop
   Scenario: Explorer opens a mounted Windows drive directly from WSL
     Given the project is at "/mnt/c/projects/app" in WSL
     When the user opens the project folder in Explorer
@@ -923,7 +923,7 @@ Feature: The MC working with its host machine
 
   # Upstream #26030: when the MC ran inside WSL, Windows drive paths (C:\..., C:/..., file:///C:/...)
   # were rejected or unresolved instead of mapping to the WSL mount path.
-  @backlog @mc
+  @mc
   Scenario: Windows drive paths open and resolve when the MC runs under WSL
     Given the MC runs inside a WSL distribution with Windows drives mounted
     When a client opens or resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
@@ -947,7 +947,7 @@ Feature: The MC working with its host machine
 
   # Upstream #28205: opening or revealing folders on Windows hardcoded Explorer instead of
   # respecting a custom default folder handler such as Directory Opus.
-  @backlog @mc
+  @mc
   Scenario: Opening a folder on Windows respects a custom default file manager
     Given Windows is configured with a non-Explorer default folder handler such as Directory Opus
     When the user opens a project folder in the system file manager

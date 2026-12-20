@@ -797,6 +797,182 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context
   end
 
+  # --- Windows and WSL hosts -------------------------------------------------------------
+
+  step ~s(the MC runs on Windows and the chosen editor is the command shim "code.cmd"), context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    install(context, "code", "code.cmd")
+  end
+
+  # The row's path as the client sends it: a description of one a shim would mangle, or the
+  # Windows path itself with its position.
+  step ~r/^a client opens (?<path>.+) in that editor$/, %{args: [path]} = context do
+    target =
+      case path do
+        "a path holding a line break" -> "C:\\work\\a\nb.ts:12:4"
+        "a path holding a double quote" -> ~s(C:\\work\\a"b.ts:12:4)
+        quoted -> String.replace(quoted, ~r/^"(.+)" at (\d+):(\d+)$/, "\\1:\\2:\\3")
+      end
+
+    context |> Map.put(:target, target) |> open(%{"cwd" => target, "editor" => "vscode"})
+  end
+
+  step "the editor is not started and the client is told it could not be opened", context do
+    refused(context, "ExternalLauncherEditorSpawnError")
+    assert {:error, :timeout} = :gen_tcp.accept(context.launches, 0)
+    context
+  end
+
+  step "the editor opens that file at line 12 column 4", context do
+    assert {:ok, nil} = context.reply
+    assert launched_and_released(context) == ["code", "--goto", context.target]
+    context
+  end
+
+  # A WSL distro with its Windows bridge: `explorer.exe` and `powershell.exe` on the PATH
+  # as programs that report their arguments, and a `wslpath` that names the distro's
+  # network share. `left_out` leaves one of them away. The Linux file manager is there too.
+  defp wsl_host(context, left_out \\ nil) do
+    context = isolated(context)
+    context = with_display(context)
+    World.put_app_env(:wsl, true)
+
+    context =
+      for program <- ["explorer.exe", "powershell.exe"], program != left_out, reduce: context do
+        context -> install(context, program)
+      end
+
+    if left_out != "wslpath" do
+      install_script(context, "wslpath", ~S"""
+      [ "$1" = "-w" ] || exit 1
+      p=$(printf '%s' "$2" | tr '/' '\\')
+      printf '%s\n' "\\\\wsl.localhost\\Ubuntu$p"
+      """)
+    else
+      install_script(context, "wslpath", "exit 1")
+    end
+  end
+
+  step "the MC runs inside WSL with Explorer and PowerShell reachable from it", context do
+    wsl_host(context)
+  end
+
+  step ~r/^the MC runs inside WSL and (?<situation>.+)$/, %{args: [situation]} = context do
+    case situation do
+      "PowerShell is not reachable from the distro" -> wsl_host(context, "powershell.exe")
+      "the Explorer bridge is not installed" -> wsl_host(context, "explorer.exe")
+      "Explorer cannot select the path the file lives under" -> wsl_host(context, "wslpath")
+    end
+  end
+
+  step "Windows Explorer shows that file selected under the distro's network path", context do
+    assert {:ok, nil} = context.reply
+    win = "\\\\wsl.localhost\\Ubuntu" <> String.replace(context.target, "/", "\\")
+
+    assert launched_and_released(context) == [
+             "powershell.exe",
+             "-NoProfile",
+             "-NonInteractive",
+             "-Command",
+             ~s(Start-Process explorer.exe -ArgumentList '/select,"#{win}"')
+           ]
+
+    context
+  end
+
+  step "the Linux file manager opens the folder that holds the file", context do
+    assert {:ok, nil} = context.reply
+    assert launched_and_released(context) == ["xdg-open", Path.dirname(context.target)]
+    context
+  end
+
+  # Folders of a stand-in host's drives, which exist only there: the MC looks them up under
+  # a folder of this one.
+  defp host_folder(context, folder) do
+    root = Mc.tmp_dir(context.mc, "host-root")
+    File.mkdir_p!(Path.join(root, folder))
+    World.put_app_env(:host_root, root)
+    context
+  end
+
+  step ~r{^the user opens "C:/work/shop" in the file manager$}, context do
+    context
+    |> host_folder("C:/work/shop")
+    |> open(%{"cwd" => "C:/work/shop", "editor" => "file-manager"})
+  end
+
+  step ~r/^File Explorer opens the folder "C:\\work\\shop"$/, context do
+    assert {:ok, nil} = context.reply
+    assert launched_and_released(context) == ["explorer", "C:\\work\\shop"]
+    context
+  end
+
+  step ~r{^the project is at "/mnt/c/projects/app" in WSL$}, context do
+    context |> wsl_host() |> host_folder("mnt/c/projects/app")
+  end
+
+  step "the user opens the project folder in Explorer", context do
+    open(context, %{"cwd" => "/mnt/c/projects/app", "editor" => "file-manager"})
+  end
+
+  step ~r/^Explorer opens "C:\\projects\\app" directly on the drive$/, context do
+    assert {:ok, nil} = context.reply
+    assert launched_and_released(context) == ["explorer.exe", "C:\\projects\\app"]
+    context
+  end
+
+  step "the MC runs inside a WSL distribution with Windows drives mounted", context do
+    context |> wsl_host() |> install("code")
+  end
+
+  step ~r/^a client opens or resolves a Windows drive path such as "(?<plain>[^"]+)" or "(?<url>[^"]+)"$/,
+       %{args: paths} = context do
+    opened =
+      for path <- paths do
+        context = open(context, %{"cwd" => path, "editor" => "vscode"})
+        assert {:ok, nil} = context.reply
+        launched_and_released(context)
+      end
+
+    Map.put(context, :opened, opened)
+  end
+
+  step "the MC translates the path to its WSL mount path and opens the file", context do
+    assert context.opened == List.duplicate(["code", "/mnt/c/work/app/README.md"], 2)
+    context
+  end
+
+  # A Windows host whose `Directory` shell verb is Directory Opus' own, as `reg` answers it.
+  step "Windows is configured with a non-Explorer default folder handler such as Directory Opus",
+       context do
+    World.put_app_env(:os_type, {:win32, :nt})
+    context = install(context, "dopusrt", "dopusrt.exe")
+    program = Path.join(context.bin, "dopusrt.exe")
+
+    install_script(context, "reg", ~s"""
+    case "$2" in
+      *'HKCR\\Directory\\shell\\dopus\\command'*) printf '\\r\\nHKEY\\r\\n%s\\r\\n' '    (Default)    REG_SZ    "#{program}" /cmd Go "%1"' ;;
+      *'HKCR\\Directory\\shell'*) printf '\\r\\nHKEY\\r\\n    (Default)    REG_SZ    dopus\\r\\n' ;;
+      *) exit 1 ;;
+    esac
+    """)
+  end
+
+  step "the user opens a project folder in the system file manager", context do
+    folder = Mc.tmp_dir(context.mc, "project")
+    context |> Map.put(:target, folder) |> open(%{"cwd" => folder, "editor" => "file-manager"})
+  end
+
+  step "HAL-C2 delegates to the configured default file manager instead of forcing Explorer",
+       context do
+    assert {:ok, nil} = context.reply
+
+    assert launched_and_released(context) ==
+             ["dopusrt", "/cmd", "Go", String.replace(context.target, "/", "\\")]
+
+    context
+  end
+
   step "a client opens a folder in an editor id the MC does not know", context do
     open(context, %{"cwd" => Mc.tmp_dir(context.mc, "project"), "editor" => "notepad"})
   end
