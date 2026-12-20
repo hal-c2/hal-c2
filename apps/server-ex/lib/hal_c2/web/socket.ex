@@ -896,7 +896,7 @@ defmodule HalC2.Web.Socket do
       state = if command, do: update_commands(state, &MapSet.put(&1, id)), else: state
 
       config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
-      frame = config_frame(mc, id, config)
+      frame = config_frame(mc, id, config, update_outcome(mc))
 
       {:push,
        [Protocol.encode(frame), Protocol.encode(themes_frame), Protocol.encode(sources_frame)],
@@ -1131,14 +1131,20 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  # A `config` frame, with how the MC's last update went so a client reconnecting
-  # after one can tell. Every `config` frame carries it, the first and any re-push.
-  defp config_frame(mc, id, config) do
+  # A `config` frame, with how the MC's last update went (`update_outcome/1`) so a
+  # client reconnecting after one can tell. Every `config` frame carries it, the first
+  # and any re-push.
+  defp config_frame(mc, id, config, outcome) do
     frame = %{"t" => "config", "id" => id, "mc" => Atom.to_string(mc), "config" => config}
+    if outcome, do: Map.put(frame, "updateOutcome", outcome), else: frame
+  end
 
+  # How `mc`'s last in-place update went, or nil. Looked up once per push, however
+  # many config subscriptions it goes to.
+  defp update_outcome(mc) do
     case remote(mc, HalC2.Upgrade, :outcome, []) do
-      {:ok, %{} = outcome} -> Map.put(frame, "updateOutcome", outcome)
-      _ -> frame
+      {:ok, %{} = outcome} -> outcome
+      _ -> nil
     end
   end
 
@@ -2425,10 +2431,12 @@ defmodule HalC2.Web.Socket do
   defp watched(state, {:hal_c2_discovered, mc}, refs) do
     with [_ | _] = ids <- config_ids(state, mc, refs),
          {:ok, config} <- remote(mc, HalC2.Environment, :server_config, [:cached]) do
+      outcome = update_outcome(mc)
+
       frames =
         for id <- ids do
           config = Map.update(config, "providers", [], &providers_for(state, mc, id, &1))
-          Protocol.encode(config_frame(mc, id, config))
+          Protocol.encode(config_frame(mc, id, config, outcome))
         end
 
       {:push, frames, state}
