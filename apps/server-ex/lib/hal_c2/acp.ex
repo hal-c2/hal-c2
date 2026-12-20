@@ -2560,7 +2560,10 @@ defmodule HalC2.Acp do
             changed = stale?.()
 
             if changed do
-              HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
+              # Stale only because the list was saved: clearing the flag is enough.
+              if :persistent_term.get({__MODULE__, id, :models}, nil) != models,
+                do: HalC2.PersistentTerm.put({__MODULE__, id, :models}, models)
+
               :persistent_term.erase({__MODULE__, id, :models_saved})
             end
 
