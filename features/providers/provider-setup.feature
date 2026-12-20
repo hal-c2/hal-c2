@@ -477,7 +477,7 @@ Feature: Provider setup, updates and sign-in
 
   Scenario: An update that runs too long is stopped
     Given Codex is behind the latest version
-    And its update command does not finish within five minutes
+    And its update command does not finish within 30 minutes
     When the user updates Codex
     Then the update fails as timed out
 

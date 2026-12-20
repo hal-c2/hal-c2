@@ -4,7 +4,9 @@ defmodule HalC2.ProviderUpdates do
   `ServerProvider` entry), and updating it (`server.updateProvider`).
 
   The latest version is what npm on the MC's PATH says, which follows the machine's
-  registry setup (the public registry's without npm) — or, for a Claude install from
+  registry setup (the public registry's without npm); for a global npm install it is
+  the release `npm outdated` says npm would install, so a `min-release-age` is
+  honoured, and an npm that cannot say leaves it unknown — or, for a Claude install from
   Claude's own installer, the newest its release channel offers — read in the
   background at most hourly unless the user turned off
   `enableProviderUpdateChecks`; providers are re-announced when it arrives.
@@ -36,6 +38,31 @@ defmodule HalC2.ProviderUpdates do
     "pi" => "Pi"
   }
   @ttl :timer.hours(1)
+  # An update is given 30 "minutes" (`:provider_update_minute` shortens one in tests)
+  # before it is killed: a silent 300 MB download outlives five.
+  @update_minutes 30
+  # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
+  # configures the tool by once a version check has read it (`mise_tool/3`), else under
+  # the provider's short name (always as `mise`). Listing providers never waits on mise.
+  defp shown_command(driver, path, instance, ["mise", "upgrade", short] = command, checks?) do
+    name =
+      if checks?,
+        do: mise_tool(path, command, update_env(driver, instance, command)),
+        else: known_mise_tool(path)
+
+    ["mise", "upgrade", name || short]
+  end
+
+  defp shown_command(_driver, _path, _instance, command, _checks?), do: command
+
+  # What mise calls each provider's tool when it is not configured by a backend name.
+  @mise_tools %{
+    "codex" => "codex",
+    "claudeAgent" => "claude",
+    "opencode" => "opencode",
+    "grok" => "grok",
+    "pi" => "pi"
+  }
   # Version managers: their shims resolve into the manager's own Homebrew keg.
   @version_managers ~w(mise rtx asdf volta fnm nvm n proto)
 
@@ -48,13 +75,14 @@ defmodule HalC2.ProviderUpdates do
     instance = instance || driver
 
     update = update_command(driver, path)
-
-    latest =
-      if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false,
-        do: latest_for(driver, path, update, instance)
+    checks? = HalC2.Settings.settings()["enableProviderUpdateChecks"] != false
+    latest = if checks?, do: latest_for(driver, path, update, instance)
 
     # A command the user runs by hand (WinGet) is shown, but never run for them.
-    shown = update || manual_command(driver, path)
+    shown =
+      (update && shown_command(driver, path, instance, update, checks?)) ||
+        manual_command(driver, path)
+
     # What the user was shown; an update checks the installation still matches it.
     if :persistent_term.get({__MODULE__, instance, :offered}, nil) != update,
       do: HalC2.PersistentTerm.put({__MODULE__, instance, :offered}, update)
@@ -410,20 +438,27 @@ defmodule HalC2.ProviderUpdates do
 
       true ->
         argv = if target, do: targeted(command, target), else: command
+        env = update_env(driver, instance, command)
 
-        case command(argv, update_env(driver, instance, command)) do
-          {0, output} ->
+        case command(mise_named(argv, path, env), env) do
+          {0, output, _line} ->
             verify(driver, instance, started, output, target)
 
           {:timeout, output} ->
-            failed(driver, instance, started, "Update timed out.", output)
-
-          {status, output} when is_integer(status) ->
             failed(
               driver,
               instance,
               started,
-              "Update command exited with code #{status}.",
+              "Update timed out after #{@update_minutes} minutes.",
+              output
+            )
+
+          {status, output, line} when is_integer(status) ->
+            failed(
+              driver,
+              instance,
+              started,
+              "Update command exited with code #{status}#{line}",
               output
             )
 
@@ -479,14 +514,35 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # Runs an update's argv, for at most `:provider_update_timeout` (five minutes),
+  # What a failed updater said last, for the message the user is told: the last line of
+  # stderr (else stdout) that mentions an error or failure, else the last line of stderr
+  # (else stdout) at all, at most 200 characters. An updater prints its error first and
+  # a hint to run its diagnostics last. ": <line>", or "." when it printed nothing.
+  @doc false
+  def failure_line(out, err) do
+    [err, out] = for text <- [err, out], do: lines(text)
+    pick = fn lines -> Enum.find(Enum.reverse(lines), &(&1 =~ ~r/error|fail/i)) end
+    line = pick.(err) || pick.(out) || List.last(err) || List.last(out)
+    if line, do: ": " <> String.slice(line, 0, 200), else: "."
+  end
+
+  defp lines(text) do
+    text
+    |> String.replace_invalid()
+    |> String.split("\n")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  # Runs an update's argv, for at most `:provider_update_minute` a minute, 30 of them,
   # and answers its exit status (or `:timeout`) and what it printed: stderr then
   # stdout, each read up to 10,000 bytes, and of that the first 10,000 characters.
   # A command that runs too long is killed with the task that owns it.
   defp command(argv, env) do
     argv = resolve(argv, env)
 
-    timeout = Application.get_env(:hal_c2, :provider_update_timeout, :timer.minutes(5))
+    timeout =
+      @update_minutes * Application.get_env(:hal_c2, :provider_update_minute, :timer.minutes(1))
 
     task =
       Task.async(fn ->
@@ -499,7 +555,9 @@ defmodule HalC2.ProviderUpdates do
             {:exit, {:status, status}}, {_, out, err} -> {status, out, err}
             {:exit, _}, {_, out, err} -> {1, out, err}
           end)
-          |> then(fn {status, out, err} -> {status, output(out, err)} end)
+          |> then(fn {status, out, err} ->
+            {status, output(out, err), failure_line(out, err)}
+          end)
         rescue
           exception -> {:error, Exception.message(exception)}
         end
@@ -508,6 +566,122 @@ defmodule HalC2.ProviderUpdates do
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
       _ -> {:timeout, nil}
+    end
+  end
+
+  # `mise upgrade <short name>` misses a tool configured by its backend name (such as
+  # `npm:@openai/codex`), so an update runs under the name `run/3` was shown: read afresh
+  # while version checks are on, as the latest release is, else the one last read, else
+  # the short name.
+  defp mise_named(["mise", "upgrade", short] = argv, path, env) do
+    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
+         Application.get_env(:hal_c2, :provider_update_checks, true),
+       do: read_mise_tool(path, argv, env)
+
+    ["mise", "upgrade", known_mise_tool(path) || short]
+  end
+
+  defp mise_named(argv, _path, _env), do: argv
+
+  # The name mise upgrades `path`'s tool by, as last read, starting a read in the
+  # background when it is missing or stale; nil until a read has answered.
+  defp mise_tool(path, argv, env) do
+    case :persistent_term.get({__MODULE__, :mise_tool, path}, nil) do
+      {name, read_at} ->
+        if System.monotonic_time(:millisecond) - read_at > @ttl,
+          do: refresh_mise_tool(path, argv, env)
+
+        name
+
+      nil ->
+        refresh_mise_tool(path, argv, env)
+        nil
+    end
+  end
+
+  defp known_mise_tool(path) do
+    with {name, _read_at} <- :persistent_term.get({__MODULE__, :mise_tool, path}, nil),
+         do: name
+  end
+
+  defp refresh_mise_tool(path, argv, env) do
+    key = {__MODULE__, :mise_tool, path, :reading}
+
+    if Application.get_env(:hal_c2, :provider_update_checks, true) &&
+         :persistent_term.get(key, false) == false do
+      HalC2.PersistentTerm.put(key, true)
+
+      Task.start(fn ->
+        try do
+          read_mise_tool(path, argv, env)
+        after
+          HalC2.PersistentTerm.put(key, false)
+          # Found or not, the read ended, and open clients hear so.
+          HalC2.Settings.notify_providers()
+        end
+      end)
+    end
+  end
+
+  # Asks mise now and keeps what it said; a mise that does not answer keeps what an
+  # earlier read found.
+  defp read_mise_tool(path, ["mise", "upgrade", short] = argv, env) do
+    now = System.monotonic_time(:millisecond)
+    {last, _} = :persistent_term.get({__MODULE__, :mise_tool, path}, {nil, now})
+
+    name =
+      case mise_lookup(hd(resolve(argv, env)), path, short, env) do
+        {:ok, name} -> name
+        :error -> last
+      end
+
+    HalC2.PersistentTerm.put({__MODULE__, :mise_tool, path}, {name, now})
+    name
+  end
+
+  # The tool whose installs hold the executable, by the name mise lists it under; `short`
+  # when mise lists no such tool, `:error` when mise does not answer.
+  defp mise_lookup(mise, path, short, env) do
+    owner =
+      if String.contains?(path, "/mise/shims/") do
+        with {:ok, text} <- mise_out(mise, ["which", Path.basename(path)], env),
+             do: {:ok, String.trim(text)}
+      else
+        {:ok, real_path(path)}
+      end
+
+    with {:ok, owner} when owner != "" <- owner,
+         {:ok, text} <- mise_out(mise, ["ls", "--json", "--installed"], env),
+         {:ok, %{} = tools} <- JSON.decode(String.trim(text)) do
+      {:ok,
+       Enum.find_value(tools, short, fn {name, installs} -> holds?(installs, owner) && name end)}
+    else
+      :error -> :error
+      _ -> {:ok, short}
+    end
+  end
+
+  defp holds?(installs, owner) do
+    is_list(installs) and
+      Enum.any?(installs, fn
+        %{"install_path" => root} when is_binary(root) and root != "" ->
+          String.starts_with?(owner, String.trim_trailing(root, "/") <> "/")
+
+        _ ->
+          false
+      end)
+  end
+
+  # What mise printed when it exited 0, `:refused` when it exited otherwise, `:error`
+  # when it did not answer within `:mise_lookup_timeout` (it is stopped by then) or
+  # could not start.
+  defp mise_out(mise, args, env) do
+    timeout = Application.get_env(:hal_c2, :mise_lookup_timeout, 10_000)
+
+    case HalC2.Command.run(mise, args, env: env, timeout: timeout) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, out}
+      {:ok, _} -> :refused
+      {:error, _} -> :error
     end
   end
 
@@ -662,6 +836,11 @@ defmodule HalC2.ProviderUpdates do
       keg in @version_managers ->
         nil
 
+      # mise's own installs, or its shim: mise upgrades the tool, by the name it is
+      # configured under (`mise_named/3` finds it).
+      @mise_tools[driver] != nil and mise?(path, real) ->
+        ["mise", "upgrade", @mise_tools[driver]]
+
       # A global package manager that put the package where it lives owns it.
       package != nil and String.contains?(real, "/.vite-plus/") ->
         [sibling(real, "/.vite-plus/", "bin/vp", "vp"), "install", "-g", package <> "@latest"]
@@ -740,6 +919,9 @@ defmodule HalC2.ProviderUpdates do
       _ -> false
     end
   end
+
+  defp mise?(path, real),
+    do: String.contains?(real, "/mise/installs/") or String.contains?(path, "/mise/shims/")
 
   defp npm_install(real, package) do
     prefix = real |> String.split("/lib/node_modules/") |> hd()
@@ -1004,15 +1186,52 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp npm_latest(npm, package, update) do
-    prefix =
-      case update do
-        [_npm, "install", "-g", "--prefix", prefix, _package] -> ["--prefix", prefix]
-        _ -> []
-      end
+  # A global install's latest is what `npm outdated` at its prefix says: unlike
+  # `npm view`, it honours `min-release-age` and `before`, so only a release npm would
+  # install is offered. An empty answer means the installed release is the newest
+  # eligible one. An npm that cannot say leaves it unknown, never the registry's tag.
+  defp npm_latest(npm, package, [_npm, "install", "-g", "--prefix", prefix, _package]) do
+    task =
+      Task.async(fn ->
+        case run_json([npm, "outdated", "-g", "--prefix", prefix, "--json", package], [], [0, 1]) do
+          {:ok, %{^package => %{"latest" => version}}}
+          when is_binary(version) and version != "" ->
+            version
 
-    args = ["view", "--global"] ++ prefix ++ ["--json", package <> "@latest", "version"]
-    task = Task.async(fn -> npm_view([npm | args]) end)
+          {:ok, empty} when empty == %{} ->
+            ls = [npm, "ls", "-g", "--prefix", prefix, "--json", "--depth", "0", package]
+
+            case run_json(ls, [], [0]) do
+              {:ok, %{"dependencies" => %{^package => %{"version" => version}}}}
+              when is_binary(version) and version != "" ->
+                version
+
+              _ ->
+                nil
+            end
+
+          _ ->
+            nil
+        end
+      end)
+
+    case Task.yield(task, 20_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, version} when is_binary(version) -> version
+      _ -> :npm_failed
+    end
+  end
+
+  defp npm_latest(npm, package, _update) do
+    task =
+      Task.async(fn ->
+        case run_json([npm, "view", "--global", "--json", package <> "@latest", "version"], [], [
+               0
+             ]) do
+          {:ok, version} when is_binary(version) and version != "" -> version
+          {:ok, [version]} when is_binary(version) and version != "" -> version
+          _ -> nil
+        end
+      end)
 
     case Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, version} when is_binary(version) -> version
@@ -1020,28 +1239,34 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # `npm view --json` prints the version as a JSON string, or a list of one.
-  defp npm_view(argv) do
+  # What `argv` printed as JSON when it exited with one of `statuses` (npm outdated
+  # exits 1 for an outdated package); no shell, nothing on stderr kept.
+  defp run_json(argv, env, statuses) do
+    with {:ok, text} <- run_text(argv, env, statuses),
+         {:ok, json} <- JSON.decode(String.trim(text)) do
+      {:ok, json}
+    else
+      _ -> :error
+    end
+  end
+
+  defp run_text(argv, env, statuses) do
     argv
-    |> Exile.stream(stderr: :disable, ignore_epipe: true)
+    |> Exile.stream(stderr: :disable, ignore_epipe: true, env: env)
     |> Enum.reduce({[], nil}, fn
       {:exit, status}, {out, _} -> {out, status}
       data, {out, status} when is_binary(data) -> {[out, data], status}
       _, acc -> acc
     end)
     |> case do
-      {out, {:status, 0}} ->
-        case out |> IO.iodata_to_binary() |> String.trim() |> JSON.decode() do
-          {:ok, version} when is_binary(version) and version != "" -> version
-          {:ok, [version]} when is_binary(version) and version != "" -> version
-          _ -> nil
-        end
+      {out, {:status, status}} ->
+        if status in statuses, do: {:ok, IO.iodata_to_binary(out)}, else: :error
 
       _ ->
-        nil
+        :error
     end
   rescue
-    _ -> nil
+    _ -> :error
   end
 
   defp registry_latest(package) do
@@ -1071,21 +1296,78 @@ defmodule HalC2.ProviderUpdates do
   defp ssl(_url), do: []
 
   # Plain dotted numbers are compared part by part, so Chocolatey's two- and four-part
-  # versions (NuGet's) read too; anything else as semver.
-  defp newer?(latest, current) do
-    case {numbers(latest), numbers(current)} do
-      {[_ | _] = latest, [_ | _] = current} ->
-        padded(latest) > padded(current)
-
-      _ ->
-        with {:ok, latest} <- Version.parse(latest),
-             {:ok, current} <- Version.parse(current) do
-          Version.compare(latest, current) == :gt
-        else
-          _ -> false
-        end
+  # versions (NuGet's) read too; anything else as semver, which `Version` cannot be
+  # asked to do: it rejects a numeric prerelease identifier past 53 bits.
+  @doc false
+  def newer?(latest, current) do
+    with {:ok, {core, pre}} <- version_key(latest),
+         {:ok, {other, other_pre}} <- version_key(current) do
+      cond do
+        core != other -> core > other
+        # A release outranks its prereleases; below that, identifiers decide.
+        pre == [] -> other_pre != []
+        other_pre == [] -> false
+        true -> compare_pre(pre, other_pre) == :gt
+      end
+    else
+      _ -> false
     end
   end
+
+  # `{numeric core padded to four parts, prerelease identifiers}` whichever form the
+  # text has, so dotted and semver versions share one total order: core first, then
+  # prerelease.
+  defp version_key(text) do
+    case numbers(text) do
+      [_ | _] = parts ->
+        {:ok, {padded(parts), []}}
+
+      [] ->
+        with {:ok, {{major, minor, patch}, pre}} <- parse_semver(text),
+             do: {:ok, {padded([major, minor, patch]), pre}}
+    end
+  end
+
+  @semver ~r/\A(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\z/
+
+  # `{core, prerelease identifiers}`: a numeric identifier is an integer of any size.
+  @doc false
+  def parse_semver(text) when is_binary(text) do
+    with [_, major, minor, patch | rest] <- Regex.run(@semver, text),
+         {:ok, pre} <- prerelease(rest) do
+      {:ok, {{String.to_integer(major), String.to_integer(minor), String.to_integer(patch)}, pre}}
+    else
+      _ -> :error
+    end
+  end
+
+  def parse_semver(_text), do: :error
+
+  @doc false
+  def print_semver({{major, minor, patch}, pre}) do
+    "#{major}.#{minor}.#{patch}" <> if(pre == [], do: "", else: "-" <> Enum.join(pre, "."))
+  end
+
+  defp prerelease([pre]) when pre != "" do
+    ids = String.split(pre, ".")
+
+    if Enum.all?(ids, &(&1 != "" and not (&1 =~ ~r/\A0\d/))),
+      do: {:ok, Enum.map(ids, &if(&1 =~ ~r/\A\d+\z/, do: String.to_integer(&1), else: &1))},
+      else: :error
+  end
+
+  defp prerelease(_none), do: {:ok, []}
+
+  # Both lists are non-empty at the top (`newer?/2` settles release vs prerelease).
+  # Identifiers go left to right, numbers below text, text by code point (the byte order
+  # of its UTF-8), a prefix below what extends it.
+  defp compare_pre([], []), do: :eq
+  defp compare_pre([], _), do: :lt
+  defp compare_pre(_, []), do: :gt
+  defp compare_pre([same | a], [same | b]), do: compare_pre(a, b)
+  defp compare_pre([a | _], [b | _]) when is_integer(a) and is_binary(b), do: :lt
+  defp compare_pre([a | _], [b | _]) when is_binary(a) and is_integer(b), do: :gt
+  defp compare_pre([a | _], [b | _]), do: if(a > b, do: :gt, else: :lt)
 
   defp numbers(version) when is_binary(version) do
     if version =~ ~r/\A\d+(\.\d+){1,3}\z/,
