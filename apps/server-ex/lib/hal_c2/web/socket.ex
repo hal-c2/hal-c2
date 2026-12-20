@@ -31,7 +31,9 @@ defmodule HalC2.Web.Socket do
   Following a stream is the one subscribe whose cost grows with the data (a long
   thread resumed from an old offset), so it runs off this process (`following`):
   the socket keeps answering pings and other frames meanwhile, and what the stream
-  sends before the follow is answered is held until it is.
+  sends before the follow is answered is held until it is. A service's watch is waited
+  on for a moment only (`:watch_patience_ms`): one slower to answer (a checkout's status
+  read by a git that is slow to start) is answered from `watching` the same way.
 
   Each socket logs when it opens and closes, under the trace id of the client's
   attempt (its handshake's `traceparent`).
@@ -56,7 +58,8 @@ defmodule HalC2.Web.Socket do
   @state_version 13
   defguardp outdated(state)
             when not is_map_key(state, :v) or :erlang.map_get(:v, state) != @state_version or
-                   not is_map_key(state, :unreached) or not is_map_key(state, :services)
+                   not is_map_key(state, :unreached) or not is_map_key(state, :services) or
+                   not is_map_key(state, :watching)
 
   # In the dictionary of a socket that hears MCs come and go, where older code leaves it.
   @hears {__MODULE__, :hears_mcs}
@@ -160,6 +163,10 @@ defmodule HalC2.Web.Socket do
       # Stream follows still on their way (`subscribe/4`), by the follow's tag:
       # %{id, stream_id, mc, shape, held: [messages, newest first], more: items asked, parted: bool}.
       following: %{},
+      # Watches of a service answered later than `watch_patience/0` (`subscribe/4`), by
+      # the watch's tag: %{id (nil once unsubscribed), shape, ref, verdict, held:
+      # [messages for its ref, newest first]}.
+      watching: %{},
       # What the session may do; the MC's own token may do anything.
       scopes: session_scopes(session),
       subs: %{},
@@ -361,8 +368,15 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  # A change from a service this socket watches, for the subscriptions it was sent to.
-  def handle_info({:hal_c2_watched, refs, message}, state), do: watched(state, message, refs)
+  # A change from a service this socket watches, for the subscriptions it was sent to,
+  # and held for those whose watch is still on its way.
+  def handle_info({:hal_c2_watched, refs, message}, state),
+    do: watched(hold_for_watches(state, refs, message), message, refs)
+
+  def handle_info({:hal_c2_watch_answer, tag, result}, state),
+    do: watch_answered(state, tag, result)
+
+  def handle_info({:hal_c2_watch_late, tag}, state), do: watch_late(state, tag)
 
   # Slack's, sent before an upgrade in place.
   def handle_info({:hal_c2_slack, mc, refs, status}, state) when is_list(refs),
@@ -1102,10 +1116,25 @@ defmodule HalC2.Web.Socket do
   # changes. The subscription's own ref keeps an unsubscribe cast landing after a later
   # subscribe from dropping that one, and the changes sent before it from following
   # its snapshot.
+  #
+  # A watch the service has not answered within `watch_patience/0` is answered later
+  # (`watch_answered/3`), so the socket keeps answering pings while, say, a checkout's
+  # first status read waits on a git that is slow to start.
   defp subscribe(state, id, shape, _offset) do
+    case watch(state, shape, watch_patience()) do
+      {:pending, pending} ->
+        pending = Map.merge(pending, %{id: id, shape: shape, held: []})
+        {:ok, %{state | watching: Map.put(state.watching, pending.tag, pending)}}
+
+      result ->
+        watched_sub(state, id, shape, result)
+    end
+  end
+
+  defp watched_sub(state, id, shape, result) do
     key = elem(watch_spec(shape), 0)
 
-    case watch(state, shape) do
+    case result do
       {:ok, ref, reply, found} ->
         case snapshot(shape, reply) do
           {:error, detail} ->
@@ -1288,19 +1317,24 @@ defmodule HalC2.Web.Socket do
   # unsubscribe sent now, and keep the ref as long as this socket lives. Whichever of
   # the two settles the atomic first decides: the process hands the answer over, or
   # it lets go of the ref itself once the subscribe has been taken, ordered after it.
-  defp watch(state, shape) do
+  #
+  # With `patience` (milliseconds) the socket waits that long only, and answers
+  # `{:pending, %{tag, ref, verdict}}`: the answer comes as `{:hal_c2_watch_answer, tag,
+  # result}`, and `{:hal_c2_watch_late, tag}` gives up on it at `remote_timeout/0`.
+  defp watch(state, shape, patience \\ nil) do
     {key, mc, module, sub, unsub, args} = watch_spec(shape)
     {sub, args} = downgrade_sub(shape, mc, sub, args)
     socket = self()
     tag = make_ref()
+    ref = make_ref()
     verdict = :atomics.new(1, [])
 
     spawn(fn ->
-      result = subscribe_call(mc, module, sub, args, make_ref(), service?(shape))
+      result = subscribe_call(mc, module, sub, args, ref, service?(shape))
 
       case :atomics.compare_exchange(verdict, 1, 0, 1) do
         :ok ->
-          send(socket, {tag, result})
+          send(socket, {:hal_c2_watch_answer, tag, result})
 
         # An old MC's watch without a ref may be shared with the socket's others, which
         # this process knows nothing of: one left over is let go of with the socket's
@@ -1311,21 +1345,105 @@ defmodule HalC2.Web.Socket do
       end
     end)
 
-    receive do
-      {^tag, result} -> settle(state, shape, key, result)
-    after
-      remote_timeout() ->
-        case :atomics.compare_exchange(verdict, 1, 0, 2) do
-          :ok ->
-            {:error, "MC unavailable: timeout"}
+    wait = min(patience || remote_timeout(), remote_timeout())
 
-          _handed_over ->
-            receive do
-              {^tag, result} -> settle(state, shape, key, result)
-            end
+    receive do
+      {:hal_c2_watch_answer, ^tag, result} -> settle(state, shape, key, result)
+    after
+      wait ->
+        if patience do
+          Process.send_after(self(), {:hal_c2_watch_late, tag}, remote_timeout() - wait)
+          {:pending, %{tag: tag, ref: ref, verdict: verdict}}
+        else
+          case :atomics.compare_exchange(verdict, 1, 0, 2) do
+            :ok ->
+              {:error, "MC unavailable: timeout"}
+
+            _handed_over ->
+              receive do
+                {:hal_c2_watch_answer, ^tag, result} -> settle(state, shape, key, result)
+              end
+          end
         end
     end
   end
+
+  # How long a subscribe waits on a service's watch before answering it later
+  # (`:watch_patience_ms`): short of any client's heartbeat timeout.
+  defp watch_patience, do: Application.get_env(:hal_c2, :watch_patience_ms, 1_000)
+
+  # A watch answered after `watch_patience/0`: the subscription it was for is answered as
+  # it would have been then, followed by the changes its service sent meanwhile. One
+  # unsubscribed meanwhile is let go of.
+  defp watch_answered(state, tag, result) do
+    case Map.pop(state.watching, tag) do
+      {nil, _} ->
+        {:ok, state}
+
+      {pending, watching} ->
+        state = %{state | watching: watching}
+        key = elem(watch_spec(pending.shape), 0)
+        result = settle(state, pending.shape, key, result)
+
+        case {pending.id, result} do
+          {nil, {:ok, ref, _reply, _found}} ->
+            let_go(pending.shape, ref, Map.get(state.by_terminal, key, %{}))
+            {:ok, state}
+
+          {nil, _error} ->
+            {:ok, state}
+
+          {id, result} ->
+            pending.held
+            |> Enum.reverse()
+            |> Enum.reduce(watched_sub(state, id, pending.shape, result), fn message, reply ->
+              {frames, state} = pushed(reply)
+              {more, state} = pushed(watched(state, message, [pending.ref]))
+              {:push, frames ++ more, state}
+            end)
+            |> then(fn reply ->
+              case pushed(reply) do
+                {[], state} -> {:ok, state}
+                {frames, state} -> {:push, frames, state}
+              end
+            end)
+        end
+    end
+  end
+
+  defp pushed({:ok, state}), do: {[], state}
+  defp pushed({:push, frames, state}), do: {List.wrap(frames), state}
+
+  # A watch still unanswered at `remote_timeout/0` is given up on, unless its answer is
+  # already on its way.
+  defp watch_late(state, tag) do
+    with %{} = pending <- state.watching[tag],
+         :ok <- :atomics.compare_exchange(pending.verdict, 1, 0, 2) do
+      state = %{state | watching: Map.delete(state.watching, tag)}
+
+      if pending.id,
+        do:
+          {:push, Protocol.encode(error_frame(pending.id, "MC unavailable: timeout")),
+           unreached(state, pending.id, pending.shape)},
+        else: {:ok, state}
+    else
+      _ -> {:ok, state}
+    end
+  end
+
+  # Keeps `message` for the watches on their way that it is for.
+  defp hold_for_watches(%{watching: watching} = state, refs, message) when watching != %{} do
+    watching =
+      Map.new(watching, fn {tag, pending} ->
+        if pending.id != nil and pending.ref in refs,
+          do: {tag, %{pending | held: [message | pending.held]}},
+          else: {tag, pending}
+      end)
+
+    %{state | watching: watching}
+  end
+
+  defp hold_for_watches(state, _refs, _message), do: state
 
   # The MC's config for a watch of its settings just made under `ref`, which is let go
   # of if the MC cannot answer.
@@ -1716,6 +1834,10 @@ defmodule HalC2.Web.Socket do
   # Version 9: followed terminals are monitored, and those lost with their MC kept.
   defp migrate(%{v: 8} = state),
     do: state |> Map.merge(%{terminals: %{}, lost: %{}, v: 9}) |> migrate()
+
+  # Version 13 with `watching`: watches that answer late are answered from it.
+  defp migrate(%{v: 13} = state) when not is_map_key(state, :watching),
+    do: Map.put(state, :watching, %{})
 
   defp migrate(state), do: state
 
@@ -2252,8 +2374,15 @@ defmodule HalC2.Web.Socket do
             unwatch_node(follow.mc)
             %{state | following: Map.delete(state.following, tag)}
 
+          # A watch on its way is let go of once it is answered (`watch_answered/3`).
           nil ->
-            state
+            watching =
+              Map.new(state.watching, fn
+                {tag, %{id: ^id} = pending} -> {tag, %{pending | id: nil}}
+                entry -> entry
+              end)
+
+            %{state | watching: watching}
         end
 
       {shape, subs} ->

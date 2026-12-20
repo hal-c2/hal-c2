@@ -51,6 +51,17 @@ defmodule HalC2.Test.LateUnsubscribe do
   @doc "Lets the subscribe an `arm(gate, hold: true)` held go ahead, then the unsubscribes."
   def release(gate), do: send(gate, :release)
 
+  @doc "The process waiting on the subscribe the gate holds, which its answer goes to."
+  def caller(gate) do
+    send(gate, {:caller, self()})
+
+    receive do
+      {:caller, ^gate, pid} -> pid
+    after
+      5_000 -> exit(:gate_down)
+    end
+  end
+
   defp flush_held do
     receive do
       held when held in [:unsubscribe_held, :subscribe_held] -> flush_held()
@@ -83,6 +94,10 @@ defmodule HalC2.Test.LateUnsubscribe do
 
       :release when call != nil ->
         pass(server, call, held)
+
+      {:caller, pid} when call != nil ->
+        send(pid, {:caller, self(), elem(elem(call, 1), 0)})
+        loop(server, armer, hold, call, held)
 
       message ->
         send(server, message)

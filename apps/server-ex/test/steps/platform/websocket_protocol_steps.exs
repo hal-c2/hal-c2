@@ -1538,7 +1538,72 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
     context
   end
 
+  # --- a slow process launch ------------------------------------------------------------
+
+  # The heartbeat timeout a client gives the MC here, and how long the first git launch in
+  # the checkout takes: longer, as Windows can take to start a process. The client's own
+  # timeouts are longer (20 s on the desktop); the MC's patience with a watch (1 s) is not.
+  @heartbeat_timeout 2_000
+  @slow_launch 3_000
+
+  step "Windows takes longer than the heartbeat timeout to start Git", context do
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    repo = World.git_repo(context)
+    dir = Mc.tmp_dir(context.mc, "slow-git")
+    git = Path.join(dir, "git")
+    started = Path.join(dir, "started")
+
+    File.write!(git, """
+    #!/bin/sh
+    if [ "$(pwd -P)" = '#{resolved(repo)}' ] && mkdir '#{started}' 2>/dev/null; then
+      sleep #{@slow_launch / 1_000}
+    fi
+    exec '#{System.find_executable("git")}' "$@"
+    """)
+
+    File.chmod!(git, 0o755)
+    World.put_app_env(:git_command, git)
+    Map.put(context, :slow_git, %{repo: repo, started: started})
+  end
+
+  # The subscribe that starts the launch (a client opening a checkout's status) and the
+  # ping come in that order: the socket takes the ping only after the subscribe.
+  step "a connected client sends a heartbeat during the launch", context do
+    id = System.unique_integer([:positive])
+    shape = %{"type" => "vcs", "mc" => Atom.to_string(node()), "cwd" => context.slow_git.repo}
+
+    client =
+      context
+      |> World.client()
+      |> Mc.sub(id, shape)
+      |> WsClient.send_json(%{"t" => "ping"})
+
+    context |> World.put_client(client) |> Map.put(:vcs_id, id)
+  end
+
+  step "the MC replies before the client disconnects", context do
+    id = context.vcs_id
+    pong? = &(&1["t"] == "pong")
+
+    {_pong, skipped, client} =
+      WsClient.recv_until(World.client(context), pong?, @heartbeat_timeout)
+
+    assert File.dir?(context.slow_git.started), "git was never launched for the checkout"
+    refute Enum.any?(skipped, &(&1["id"] == id)), "the pong waited for the checkout's status"
+
+    # The checkout's status still arrives, once git has started.
+    {frame, client} = Mc.await(client, &(&1["t"] == "vcs" and &1["id"] == id), 15_000)
+    assert %{"_tag" => "snapshot"} = frame["event"]
+    World.put_client(context, client)
+  end
+
   # --- helpers -----------------------------------------------------------------------------
+
+  defp resolved(path) do
+    {out, 0} = System.cmd("pwd", ["-P"], cd: path)
+    String.trim(out)
+  end
 
   defp stream_id, do: "th-ws-#{System.unique_integer([:positive])}"
 

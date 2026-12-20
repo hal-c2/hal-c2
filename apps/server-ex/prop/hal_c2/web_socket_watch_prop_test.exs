@@ -20,6 +20,12 @@ defmodule HalC2.WebSocketWatchPropTest do
   snapshot for a sub, nothing for an unsub, each step of a change for each subscription
   to that shape, and only where it ended for one made during it.
 
+  A service can also be slower to answer a subscribe than the socket's patience
+  (`sub_slow/4`, as a checkout's watch waiting on a git slow to start): the socket answers
+  pings meanwhile, and once the service answers, the subscription gets its snapshot
+  and then each change the service sent before the socket heard the answer, in order;
+  one unsubscribed meanwhile gets nothing.
+
   An MC that parted from the socket's comes back (`ready/1`, as the socket hears of
   the old member once it can answer): every subscription watching it, and every one
   that failed there (`away`: its Slack, which it doesn't run), is told to resync and
@@ -151,6 +157,8 @@ defmodule HalC2.WebSocketWatchPropTest do
     free =
       for kind <- @kinds, id <- @ids[kind], id not in state.subs[kind], do: {kind, id}
 
+    free_late = for {kind, _id} = free <- free, kind in @late, do: free
+
     frequency(
       [
         {1, {:call, __MODULE__, :ready, [state.subs.old != []]}},
@@ -167,6 +175,16 @@ defmodule HalC2.WebSocketWatchPropTest do
       ] ++
         if(free != [],
           do: [{3, let({kind, id} <- oneof(free), do: {:call, __MODULE__, :sub, [kind, id]})}],
+          else: []
+        ) ++
+        if(free_late != [],
+          do: [
+            {2,
+             let(
+               [{kind, id} <- oneof(free_late), unsub <- boolean()],
+               do: {:call, __MODULE__, :sub_slow, [kind, id, state.values[kind], unsub]}
+             )}
+          ],
           else: []
         ) ++
         if(held != [],
@@ -208,6 +226,9 @@ defmodule HalC2.WebSocketWatchPropTest do
 
   def precondition(state, {:call, _, :resub, [kind, id]}), do: id in state.subs[kind]
 
+  def precondition(state, {:call, _, :sub_slow, [kind, id, value, _unsub]}),
+    do: kind in @late and id not in state.subs[kind] and value == state.values[kind]
+
   def precondition(state, {:call, _, :resub_changing, [kind, id, value]}),
     do: id in state.subs[kind] and value == state.values[kind]
 
@@ -231,6 +252,11 @@ defmodule HalC2.WebSocketWatchPropTest do
     do: update_in(state.subs.old, &List.delete(&1, id))
 
   def next_state(state, _result, {:call, _, :resub, _}), do: state
+
+  def next_state(state, _result, {:call, _, :sub_slow, [kind, id, value, unsub]}) do
+    state = put_in(state.values[kind], List.last(steps(kind, value)))
+    if unsub, do: state, else: update_in(state.subs[kind], &[id | &1])
+  end
 
   def next_state(state, _result, {:call, _, :ready, [_held]}),
     do: %{put_in(state.subs.old, []) | unreached: []}
@@ -260,6 +286,19 @@ defmodule HalC2.WebSocketWatchPropTest do
     do: frames == [{kind, id, state.values[kind]}]
 
   def postcondition(_state, {:call, _, :unsub, _}, frames), do: frames == []
+
+  # Nothing for the id until the service answers, then its snapshot and the change.
+  def postcondition(state, {:call, _, :sub_slow, [kind, id, value, unsub]}, result) do
+    steps = steps(kind, value)
+    others = for other <- state.subs[kind], step <- steps, do: {kind, other, step}
+
+    own =
+      if unsub,
+        do: [],
+        else: [{kind, id, state.values[kind]} | for(s <- steps, do: {kind, id, s})]
+
+    result == {[], own, Enum.sort(others)}
+  end
 
   # The old member lets go of the socket with its last subscription, and not before.
   def postcondition(_state, {:call, _, :unsub_old, [_id, last]}, result),
@@ -322,6 +361,59 @@ defmodule HalC2.WebSocketWatchPropTest do
     unsubbed = frames()
     unsubbed ++ sub(kind, id)
   end
+
+  # Subs `id` with the service taking the subscribe only after the socket's patience (0
+  # here) is out, and the change after it answered but before the socket hears that,
+  # its caller suspended meanwhile. With `unsub`, `id` is unsubscribed before the service
+  # takes it. Answers {the frames before the service took it, `id`'s since in the order
+  # sent, the others' since}.
+  def sub_slow(kind, id, value, unsub) do
+    gate = gate(kind)
+    LateUnsubscribe.arm(gate, hold: :alone)
+    patience = Application.fetch_env(:hal_c2, :watch_patience_ms)
+    Application.put_env(:hal_c2, :watch_patience_ms, 0)
+
+    try do
+      client = Process.get({__MODULE__, :client})
+      frame = %{"t" => "sub", "id" => id, "shape" => shape(kind)}
+      Process.put({__MODULE__, :client}, WsClient.send_json(client, frame))
+      await(:subscribe_held)
+    after
+      restore(:watch_patience_ms, patience)
+    end
+
+    waiting = frames() ++ if(unsub, do: unsub(kind, id), else: [])
+    caller = LateUnsubscribe.caller(gate)
+    true = :erlang.suspend_process(caller)
+
+    try do
+      LateUnsubscribe.release(gate)
+      :sys.get_state(@services[kind])
+      change!(kind, value)
+      :sys.get_state(@services[kind])
+    after
+      true = :erlang.resume_process(caller)
+    end
+
+    answered =
+      if unsub do
+        raw_frames()
+      else
+        own? = &(&1["id"] == id)
+
+        {snapshot, before, client} =
+          WsClient.recv_until(Process.get({__MODULE__, :client}), own?, 10_000)
+
+        Process.put({__MODULE__, :client}, client)
+        values(before ++ [snapshot]) ++ raw_frames()
+      end
+
+    {own, others} = Enum.split_with(answered, &(elem(&1, 1) == id and elem(&1, 0) == kind))
+    {waiting, own, Enum.sort(others)}
+  end
+
+  defp restore(key, {:ok, value}), do: Application.put_env(:hal_c2, key, value)
+  defp restore(key, :error), do: Application.delete_env(:hal_c2, key)
 
   # Unsubs `id`, then subs it again with the subscribe held at the service until it has
   # changed, as if the change landed while the socket waited on its answer.
@@ -542,15 +634,19 @@ defmodule HalC2.WebSocketWatchPropTest do
   # {kind, id, value}. A service may answer a change before it tells the socket (a
   # bump is a cast), so the ping waits for both to finish what they were sent first;
   # the socket reads its frames in order, so everything a step caused is in.
-  defp frames do
+  defp frames, do: Enum.sort(raw_frames())
+
+  # `frames/0` in the order the socket sent them.
+  defp raw_frames do
     HalC2.Slack.status()
     :sys.get_state(Refreshes)
     client = WsClient.send_json(Process.get({__MODULE__, :client}), %{"t" => "ping"})
     {_pong, frames, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 10_000)
     Process.put({__MODULE__, :client}, client)
-
-    Enum.sort(for frame <- frames, value = value(frame), value != nil, do: value)
+    values(frames)
   end
+
+  defp values(frames), do: for(frame <- frames, value = value(frame), value != nil, do: value)
 
   defp value(%{"t" => "slack", "id" => id, "status" => status}), do: {:slack, id, status["state"]}
 

@@ -120,6 +120,8 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Web.Socket handle_info {:hal_c2_server_update, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_desktop_update_control, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_watched, _, _}" => @other,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_answer, _, _}" => @other,
+      "HalC2.Web.Socket handle_info {:hal_c2_watch_late, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_git_action, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_preview_automation, _, _, _}" => @other,
       "HalC2.Web.Socket handle_info {:hal_c2_slack, _, _, _}" => @other,
