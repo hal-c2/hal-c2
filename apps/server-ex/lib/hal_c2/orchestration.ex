@@ -674,13 +674,22 @@ defmodule HalC2.Orchestration do
 
       notify_again(heard)
 
-      child = HalC2.Orchestration.Delegation.child_stopped(thread_id)
+      # The user's Stop of a run, with what it delegated, may end the child's task held
+      # open by a stale item (`Delegation.child_stopped/2`); one whose provider refused
+      # to stop background work does not, and its refusal stands.
+      stop =
+        if command["stopDelegated"] == true and is_binary(command["runId"]) and
+             stop_reached?(interrupted),
+           do: command["runId"]
+
+      child = HalC2.Orchestration.Delegation.child_stopped(thread_id, stop: stop)
 
       # A run that ended interrupted under this stop is stopped, though its runtime
       # had no turn left to stop: one ended before its prompt went out
       # (`TurnWriter.started/1`, #1737). One that ended longer ago is not: stopping
       # it again is refused. A subagent whose task already ended counts as stopped,
-      # which a client that missed the end still showed working (hal-c2#2432).
+      # which a client that missed the end still showed working (hal-c2#2432), as
+      # does one whose task this Stop ended.
       interrupted =
         if interrupted != :ok and
              (child == :ended or (target_active? and stopped?(thread_id, target))),
@@ -4169,6 +4178,11 @@ defmodule HalC2.Orchestration do
   defp no_turn?({:error, message}),
     do: String.starts_with?(message, "no active") or String.starts_with?(message, "no running")
 
+  # A stop that reached the thread: stopped, or with no turn left to stop.
+  defp stop_reached?(:ok), do: true
+  defp stop_reached?({:error, message} = refusal) when is_binary(message), do: no_turn?(refusal)
+  defp stop_reached?(_refusal), do: false
+
   # A runtime's answer to a stop: `:ok`, its `{:error, message}`, or `:gone` for
   # one that died as it was asked (its turn is `interrupt_undriven/2`'s to end).
   defp interrupt_result(runtime, thread_id, run_id) do
@@ -5979,14 +5993,17 @@ defmodule HalC2.Orchestration do
   # still quiet: if a new turn started meanwhile, its links stay with the child.
   # When the link is already gone or tombstoned (for example, a concurrent handover
   # finished before the new turn started), let the no-op succeed so the caller does not
-  # roll back a link that was already handed over.
-  defp refusal("thread.pull-request.unlink", %{"onlyWhenQuiet" => true} = command, thread, state) do
+  # roll back a link that was already handed over. `"stop"` is the user's Stop ending
+  # the child's task, quiet past a stale item (`Delegation.quiet?/2`).
+  defp refusal("thread.pull-request.unlink", %{"onlyWhenQuiet" => quiet} = command, thread, state)
+       when quiet in [true, "stop"] do
     key = PullRequests.normalize(command)
     existing = Enum.find(PullRequests.of(thread), &(PullRequests.normalize(&1) == key))
+    mode = if quiet == "stop", do: :stop, else: :quiet
 
     cond do
       existing == nil or existing["source"] == "stack-dismissed" -> nil
-      HalC2.Orchestration.Delegation.quiet?(state) -> nil
+      HalC2.Orchestration.Delegation.quiet?(state, mode) -> nil
       true -> {:error, :not_quiet}
     end
   end
