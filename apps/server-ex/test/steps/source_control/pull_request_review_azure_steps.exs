@@ -597,7 +597,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
   step "the diff starts again from its first file", context do
     read = slice_paths(context.slices)
     assert read != []
-    assert read == Enum.take(paths(context, 1), length(read))
+    assert read == Enum.take(paths(context, length(context.azure.iterations)), length(read))
     context
   end
 
@@ -625,6 +625,16 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewAzure do
   step "a client holds a diff position of the file past an Azure DevOps change's last",
        context do
     context |> eight_long_files() |> Map.put(:cursor, "1:8:#{cursor_tag(42)}")
+  end
+
+  step "a client holds a diff position of the file past an older Azure DevOps push's last, with a newer push",
+       context do
+    old = for f <- 1..2, do: added("src/old/o#{f}.ts", "old #{f}\n")
+    new = for f <- 1..8, do: added("src/gen/f#{f}.ts", lines(1000, &"v2 #{f}.#{&1}"))
+
+    context
+    |> azure_code([old, new])
+    |> Map.put(:cursor, "1:5:#{cursor_tag(42)}")
   end
 
   step "an Azure DevOps pull request whose list of changed files runs past the longest list the MC follows",

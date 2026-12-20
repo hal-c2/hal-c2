@@ -2816,7 +2816,7 @@ Feature: Reviewing a pull request
     Then the file is listed in its place without its changes
     And the other files are shown with theirs
 
-  @mc @priority-low
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
   Scenario: A binary file is listed as binary in its place on Azure DevOps
     Given an Azure DevOps pull request changes a binary file
     When the user opens its code
@@ -2825,7 +2825,7 @@ Feature: Reviewing a pull request
 
   # Review of hal-c2#3206: UTF-16 text is full of NUL bytes, so it was listed as binary without
   # its changes.
-  @mc @priority-low
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile @priority-low
   Scenario: A UTF-16 text file on Azure DevOps is shown with its changes
     Given an Azure DevOps pull request changes UTF-16 text files
     When the user opens its code
@@ -3438,6 +3438,7 @@ Feature: Reviewing a pull request
       | another Azure DevOps pull request        |
       | an Azure DevOps push that is gone        |
       | the file past an Azure DevOps change's last |
+      | the file past an older Azure DevOps push's last, with a newer push |
 
   # Legacy: apps/server/src/pullRequest/AzureDevOpsPullRequestCli.ts (change pages ceiling), azureDevOpsPullRequestJson.ts (folders)
   @mc @priority-low

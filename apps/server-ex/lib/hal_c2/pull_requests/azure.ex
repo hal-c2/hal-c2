@@ -188,7 +188,7 @@ defmodule HalC2.PullRequests.Azure do
   """
   def activity(project, number) do
     with {:ok, project} <- bind(project),
-         {:ok, pr} <- pull_request(project, number) do
+         {:ok, pr} <- pull_request(project, number, :unplaced_ok) do
       read =
         case location(pr) do
           {:ok, location} ->
@@ -307,18 +307,34 @@ defmodule HalC2.PullRequests.Azure do
 
           {iteration, index, from} ->
             with {:ok, changes, cut?} <- changes(project, location, number, iteration["id"]) do
-              # An index this MC never handed out for the iteration starts it over.
-              {index, from} =
-                if index == 0 or index < length(changes), do: {index, from}, else: {0, :restart}
+              ctx = %{project: project, location: location, number: number}
 
-              ctx = %{project: project, location: location, iteration: iteration}
+              if index == 0 or index < length(changes) do
+                slice_of(ctx, iteration, {changes, cut?}, index, from)
+              else
+                # An index this MC never handed out starts over, at the top of the newest
+                # push rather than of the older one the cursor named.
+                newest = List.last(iterations)
 
-              with {:ok, result} <- slice(ctx, changes, index, cut?, tag(project, number)),
-                   do: {:ok, restarted(result, from)}
+                with {:ok, changes, cut?} <-
+                       if(newest == iteration,
+                         do: {:ok, changes, cut?},
+                         else: changes(project, location, number, newest["id"])
+                       ),
+                     do: slice_of(ctx, newest, {changes, cut?}, 0, :restart)
+              end
             end
         end
       end
     end
+  end
+
+  defp slice_of(ctx, iteration, {changes, cut?}, index, from) do
+    slice_ctx = %{project: ctx.project, location: ctx.location, iteration: iteration}
+
+    with {:ok, result} <-
+           slice(slice_ctx, changes, index, cut?, tag(ctx.project, ctx.number)),
+         do: {:ok, restarted(result, from)}
   end
 
   @doc """
@@ -913,7 +929,9 @@ defmodule HalC2.PullRequests.Azure do
 
   # Pull request ids are unique to an organization, so the one Azure answers is checked
   # to be in the repository asked about before anything of it is used.
-  defp pull_request(project, number) do
+  # `:unplaced_ok` lets one that names no project or repository through, for a read that
+  # can do without them; naming another repository is refused either way.
+  defp pull_request(project, number, unplaced \\ :unplaced_refused) do
     case az(project, ["repos", "pr", "show", "--id", "#{number}"]) do
       {:ok, %{"pullRequestId" => ^number} = pr} ->
         repository = map(pr["repository"])
@@ -921,7 +939,9 @@ defmodule HalC2.PullRequests.Azure do
         at_repo = trimmed(repository["name"])
         %{org: org, project: name, repository: repo} = project.azure
 
-        if same?(at_project, name) and same?(at_repo, repo),
+        agrees? = if unplaced == :unplaced_ok, do: &(&1 == nil or same?(&1, &2)), else: &same?/2
+
+        if agrees?.(at_project, name) and agrees?.(at_repo, repo),
           do: {:ok, pr},
           else:
             {:error,
