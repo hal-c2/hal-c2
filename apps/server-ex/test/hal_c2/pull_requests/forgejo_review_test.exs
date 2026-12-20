@@ -695,6 +695,54 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
     assert {:ok, %{"checks" => []}} = Forgejo.detail(ctx(base))
   end
 
+  # Forgejo dates statuses to the second (upstream #24871): within one second the final
+  # state wins whatever the order, and across seconds the later one does.
+  test "a head's status that finished in the second it started counts as finished",
+       %{tmp_dir: tmp} do
+    row = fn state, at -> %{"context" => "ci/test", "status" => state, "updated_at" => at} end
+
+    checks = fn rows ->
+      {base, _} =
+        serve(
+          tmp,
+          routes("reviewer", %{
+            "/api/v1/repos/acme/shop/commits/abc123/status" =>
+              {200, %{"total_count" => length(rows), "statuses" => rows}}
+          })
+        )
+
+      assert {:ok, %{"checks" => checks}} = Forgejo.detail(ctx(base))
+      Enum.map(checks, & &1["status"])
+    end
+
+    at = "2030-01-01T10:00:00Z"
+    assert checks.([row.("success", at), row.("pending", at)]) == ["success"]
+    assert checks.([row.("pending", at), row.("success", at)]) == ["success"]
+    assert checks.([row.("success", at), row.("pending", "2030-01-01T10:00:01Z")]) == ["pending"]
+    assert checks.([row.("pending", "2030-01-01T10:00:01Z"), row.("success", at)]) == ["pending"]
+  end
+
+  # A blank context names no check, so two blank statuses in one second are two
+  # statuses, as two without a context are: the failure is not lost to the success.
+  test "a head's statuses with blank contexts are each kept", %{tmp_dir: tmp} do
+    rows =
+      for context <- ["", " ", nil],
+          state <- ["failure", "success"],
+          do: %{"context" => context, "status" => state, "updated_at" => "2030-01-01T10:00:00Z"}
+
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          "/api/v1/repos/acme/shop/commits/abc123/status" =>
+            {200, %{"total_count" => length(rows), "statuses" => rows}}
+        })
+      )
+
+    assert {:ok, %{"checks" => checks}} = Forgejo.detail(ctx(base))
+    assert Enum.map(checks, & &1["status"]) == ~w(failure success failure success failure success)
+  end
+
   # A full page whose body counts only itself: the header says 20 more follow.
   test "a head with more statuses than a page reads them all", %{tmp_dir: tmp} do
     rows = for i <- 1..70, do: %{"context" => "c#{i}", "status" => "success"}
