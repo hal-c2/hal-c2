@@ -343,8 +343,28 @@ describe("inlineMarkdown", () => {
       String.raw`\\host\share\notes.md`,
       String.raw`/\host\share`,
       String.raw`\/host/share`,
+      "d:alert(1)",
+      String.raw`\/\/host/share`,
+      "&#47;/host/share",
     ])
       expect(linked(url)).toBe(false);
+  });
+
+  it("keeps a Windows destination's backslashes and decodes its character references once", () => {
+    const linkOf = (text: string) =>
+      inlineMarkdown(text, THEME)
+        .filter((part) => part.link)
+        .map((part) => part.link!.url);
+    expect(linkOf(String.raw`![shot](C:\Users\me\.t3\shot.png)`)).toEqual([
+      String.raw`C:\Users\me\.t3\shot.png`,
+    ]);
+    expect(linkOf(String.raw`[x](<C:\R&amp;D folder\.t3\shot.png>)`)).toEqual([
+      String.raw`C:\R&D folder\.t3\shot.png`,
+    ]);
+    expect(linkOf(String.raw`[x](<C:\R&amp;amp;D\a.png>)`)).toEqual([String.raw`C:\R&amp;D\a.png`]);
+    expect(linkOf("[x](C:/work/a.ts)")).toEqual(["C:/work/a.ts"]);
+    // Elsewhere a backslash escapes punctuation, as Markdown reads it.
+    expect(linkOf(String.raw`[x](src/a\_b.ts)`)).toEqual(["src/a_b.ts"]);
   });
 
   it("opens only the author's URL over a label that is itself an address", () => {

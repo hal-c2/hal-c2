@@ -33,7 +33,9 @@ function escapeHtml(text) {
 
 // The href a link may carry, or null when it must render as plain text: web
 // and mail links, file URLs, and scheme-less paths or fragments (the thread
-// opens those in the file panel). A one-letter "scheme" is a Windows drive.
+// opens those in the file panel). A one-letter "scheme" before a separator is
+// a Windows drive (`C:\work`); before anything else (`d:alert(1)`) it is no
+// drive, and no link.
 // With `tasks`, a link to a task box (`task:<n>`, which the Files viewer makes
 // of the boxes in a file it renders) is kept too; in a reply it never is, or
 // the model could write a link that ticks a box in the user's file. With
@@ -44,13 +46,26 @@ function safeHref(url, tasks, spaceLinks) {
     if (href.length === 0 || /[\u0000-\u001f]/.test(href))
         return null;
     var scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(href);
-    if (!scheme || scheme[1].length === 1)
+    if (!scheme || WINDOWS_DRIVE.test(href))
         return href;
     if (tasks && /^task:\d+$/.test(href))
         return href;
     if (spaceLinks && /^hal-c2-space-wiki:\/\//i.test(href))
         return href;
     return SAFE_SCHEMES.indexOf(scheme[1].toLowerCase()) >= 0 ? href : null;
+}
+
+var WINDOWS_DRIVE = /^[a-zA-Z]:[\\\/]/;
+
+// A link's destination as Markdown reads it: escapes and character references
+// decode once, except that a Windows drive path keeps every backslash, which
+// is its separator there (`C:\R&amp;D\.t3` is `C:\R&D\.t3`).
+function destination(authored) {
+    var unescaped = WINDOWS_DRIVE.test(authored) ? authored : authored.replace(/\\([!-\/:-@\[-`{-~])/g, "$1");
+    return unescaped.replace(/&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);/g, function (whole, entity) {
+        var decoded = decodeEntity(entity);
+        return decoded === null ? whole : decoded;
+    });
 }
 
 var ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: "\u00a0", copy: "\u00a9", reg: "\u00ae", trade: "\u2122", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013", larr: "\u2190", rarr: "\u2192", times: "\u00d7", middot: "\u00b7", bull: "\u2022" };
@@ -171,7 +186,7 @@ function readInlineLink(src, i) {
         var close = src.indexOf(">", j);
         if (close < 0 || src.slice(j, close).indexOf("\n") >= 0)
             return null;
-        dest = src.slice(j + 1, close);
+        dest = destination(src.slice(j + 1, close));
         j = close + 1;
     } else {
         var depth = 0;
@@ -190,7 +205,7 @@ function readInlineLink(src, i) {
             }
             ++j;
         }
-        dest = src.slice(start, j).replace(/\\([!-\/:-@\[-`{-~])/g, "$1");
+        dest = destination(src.slice(start, j));
     }
     while (j < src.length && /[ \t\n]/.test(src[j]))
         ++j;
@@ -223,6 +238,26 @@ function renderInline(src, ctx, inLink) {
             text = "";
         }
     }
+    // Whether src[at] sits in a whitespace-delimited word that is a Windows
+    // path (`C:\Users\me\.t3`, `\\server\share`), whose backslashes are its
+    // separators and escape nothing. The word is found once for all of its
+    // backslashes.
+    var wordStart = 0;
+    var wordEnd = -1;
+    var wordIsPath = false;
+    function inWindowsPath(at) {
+        if (at < wordStart || at >= wordEnd) {
+            wordStart = at;
+            while (wordStart > 0 && !/\s/.test(src[wordStart - 1]))
+                --wordStart;
+            wordEnd = at;
+            while (wordEnd < src.length && !/\s/.test(src[wordEnd]))
+                ++wordEnd;
+            var word = src.slice(wordStart, wordEnd);
+            wordIsPath = /^[a-zA-Z]:\\/.test(word) || word.indexOf("\\\\") === 0;
+        }
+        return wordIsPath;
+    }
     while (i < src.length) {
         var ch = src[i];
         if (ch === "\\") {
@@ -233,7 +268,7 @@ function renderInline(src, ctx, inLink) {
                 i += 2;
                 continue;
             }
-            if (next !== undefined && /[!-\/:-@\[-`{-~]/.test(next)) {
+            if (next !== undefined && /[!-\/:-@\[-`{-~]/.test(next) && !inWindowsPath(i)) {
                 text += next;
                 i += 2;
                 continue;
@@ -646,7 +681,7 @@ function parseBlock(lines, i, ctx) {
             if (definition) {
                 var label = normalizeLabel(definition[1]);
                 if (!ctx.refs.has(label)) {
-                    ctx.refs.set(label, definition[2]);
+                    ctx.refs.set(label, destination(definition[2]));
                     if (ctx.defined !== null)
                         ctx.defined.push(label);
                 }

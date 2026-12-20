@@ -59,13 +59,15 @@ const INLINE = new RegExp(
     /~~(?<struck>[^~\n]+)~~/u.source,
     /\*(?<em>[^*\s][^*\n]*)\*/u.source,
     /(?<![\p{L}\p{N}_])_(?<emu>[^_\s][^_\n]*?)_(?![\p{L}\p{N}_])/u.source,
-    /(?<image>!)?\[(?<label>[^\]\n]*)\]\((?<url>(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"\n]*")?\)/u
+    /(?<image>!)?\[(?<label>[^\]\n]*)\]\((?:<(?<angled>[^<>\n]*)>|(?<url>(?:[^()\s]|\([^()\s]*\))+))(?:\s+"[^"\n]*")?\)/u
       .source,
     /<(?<auto>https?:\/\/[^>\s]+)>/u.source,
     /(?<![\p{L}\p{N}_/.])(?<www>www\.[^\s<>]*[^\s<>.,;:!?'"\]*_~])/u.source,
   ].join("|"),
   "gu",
 );
+
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
 /**
  * A link the terminal may open: the web, mail, or a path. A message's text is
@@ -75,8 +77,23 @@ const INLINE = new RegExp(
  */
 export function isSafeLink(url: string): boolean {
   if (/^\s*[\\/][\\/]/.test(url)) return false;
+  // A drive path (`C:\work\a.ts`, `C:/work`) is a path; any other one-letter
+  // "scheme" (`d:alert(1)`) is not.
+  if (WINDOWS_DRIVE_PATH.test(url.trim())) return true;
   const scheme = /^\s*([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
   return scheme === undefined || scheme === "http" || scheme === "https" || scheme === "mailto";
+}
+
+/**
+ * A link's destination as Markdown reads it: escapes and character references
+ * decode once, except that a Windows drive path keeps every backslash, which
+ * is its separator there (`C:\R&amp;D\.t3` is `C:\R&D\.t3`).
+ */
+export function linkDestination(authored: string): string {
+  const unescaped = WINDOWS_DRIVE_PATH.test(authored)
+    ? authored
+    : authored.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+  return decodeEntities(unescaped);
 }
 
 /**
@@ -190,7 +207,11 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
     const span = match.groups ?? {};
     push(text.slice(last, index), {});
     last = index + match[0].length;
-    if (inLabel && (span.url !== undefined || span.auto !== undefined || span.www !== undefined)) {
+    const authoredUrl = span.angled ?? span.url;
+    if (
+      inLabel &&
+      (authoredUrl !== undefined || span.auto !== undefined || span.www !== undefined)
+    ) {
       push(match[0], {});
     } else if (span.esc !== undefined) {
       // A backslash escapes punctuation (`\*` is a star), except inside a
@@ -203,14 +224,15 @@ export function inlineMarkdown(text: string, palette: Palette, base: ChunkStyle 
     } else if (span.struck !== undefined) pushInline(span.struck, { strikethrough: true });
     else if (span.em !== undefined || span.emu !== undefined) {
       pushInline(span.em ?? span.emu!, { italic: true });
-    } else if (span.url !== undefined) {
-      const url = span.url;
+    } else if (authoredUrl !== undefined) {
+      const url = linkDestination(authoredUrl);
+      // Safe as written and as read: `\/host` and `&#47;/host` are network paths too.
+      const safe = isSafeLink(authoredUrl) && isSafeLink(url);
       const label = span.label !== "" ? span.label! : span.image ? url : "";
       if (label === "") push(match[0], {});
       // An image with no alt text shows its address itself: plain, not reparsed.
-      else if (isSafeLink(url) && span.label === "") linked(label, url);
-      else if (isSafeLink(url))
-        pushInline(label, { fg: palette.accent, underline: true, link: url });
+      else if (safe && span.label === "") linked(label, url);
+      else if (safe) pushInline(label, { fg: palette.accent, underline: true, link: url });
       else pushInline(label, {});
     } else if (span.auto !== undefined) linked(span.auto, span.auto);
     else if (span.www !== undefined) {
