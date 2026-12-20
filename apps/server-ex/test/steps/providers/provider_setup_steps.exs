@@ -403,7 +403,9 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     World.put_app_env(:os_type, {:win32, :nt})
     World.put_app_env(:provider_compatibility, [])
     root = Mc.tmp_dir(ctx.mc, "chocolatey")
-    shim = Path.join(root, "chocolatey/bin/claude")
+    # Under a `claude` folder, as a Chocolatey package can keep it: Claude's own installer
+    # does too, so only the Chocolatey path decides it is not updated in place.
+    shim = Path.join(root, "chocolatey/lib/claude-code/tools/claude/claude")
     File.mkdir_p!(Path.dirname(shim))
 
     File.write!(shim, """
@@ -432,12 +434,13 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   @choco_answers %{
     "a newer Claude than the installed one" => "newer",
+    "a newer four-part release of the installed version" => "four-part",
     "the installed version, though npm has a newer one" => "installed",
     "no answer to the version lookup" => "none"
   }
 
   # The `choco` on the PATH answers the search; the read it starts is waited for.
-  step ~r/^Chocolatey (?<offers>a newer Claude than the installed one|the installed version, though npm has a newer one|no answer to the version lookup)$/,
+  step ~r/^Chocolatey (?<offers>a newer Claude than the installed one|a newer four-part release of the installed version|the installed version, though npm has a newer one|no answer to the version lookup)$/,
        %{args: [offers]} = context do
     choco = Path.join(context.choco_bin, "choco")
 
@@ -445,6 +448,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     #!/bin/sh
     case #{sh(Map.fetch!(@choco_answers, offers))} in
       newer) echo 'claude-code|2.2.0' ;;
+      four-part) echo 'claude-code|2.1.0.1' ;;
       installed) echo 'claude-code|2.1.0' ;;
       *) echo 'Unable to reach the feed' >&2; exit 1 ;;
     esac

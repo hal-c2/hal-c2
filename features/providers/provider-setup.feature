@@ -247,6 +247,7 @@ Feature: Provider setup, updates and sign-in
     Examples:
       | offers                                    | outcome                                                            |
       | a newer Claude than the installed one     | the user can copy "choco upgrade claude-code"                      |
+      | a newer four-part release of the installed version | the user can copy "choco upgrade claude-code"             |
       | the installed version, though npm has a newer one | Claude shows no update                                     |
       | no answer to the version lookup           | Claude's latest version is unknown and npm is not asked             |
 

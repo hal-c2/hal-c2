@@ -1038,12 +1038,30 @@ defmodule HalC2.ProviderUpdates do
   defp ssl(~c"https://" ++ _), do: [ssl: :httpc.ssl_verify_host_options(true)]
   defp ssl(_url), do: []
 
+  # Plain dotted numbers are compared part by part, so Chocolatey's two- and four-part
+  # versions (NuGet's) read too; anything else as semver.
   defp newer?(latest, current) do
-    with {:ok, latest} <- Version.parse(latest),
-         {:ok, current} <- Version.parse(current) do
-      Version.compare(latest, current) == :gt
-    else
-      _ -> false
+    case {numbers(latest), numbers(current)} do
+      {[_ | _] = latest, [_ | _] = current} ->
+        padded(latest) > padded(current)
+
+      _ ->
+        with {:ok, latest} <- Version.parse(latest),
+             {:ok, current} <- Version.parse(current) do
+          Version.compare(latest, current) == :gt
+        else
+          _ -> false
+        end
     end
   end
+
+  defp numbers(version) when is_binary(version) do
+    if version =~ ~r/\A\d+(\.\d+){1,3}\z/,
+      do: version |> String.split(".") |> Enum.map(&String.to_integer/1),
+      else: []
+  end
+
+  defp numbers(_version), do: []
+
+  defp padded(parts), do: parts ++ List.duplicate(0, 4 - length(parts))
 end
