@@ -473,6 +473,101 @@ defmodule HalC2.AgentSessionsTest do
              AgentSessions.import_project(%{"projectId" => "p1"})
   end
 
+  test "a backslash ending a git config comment does not continue it" do
+    for line <- ["# ours \\", "; ours \\", "\tpushurl = https://a/push.git # ours \\"],
+        eol <- ["\n", "\r\n"] do
+      config =
+        Enum.join(
+          [
+            ~s([remote "up"]),
+            "\turl = https://a/up.git",
+            line,
+            ~s([remote "origin"]),
+            "\turl = https://a/origin.git",
+            ""
+          ],
+          eol
+        )
+
+      assert AgentSessions.origin_url(config) == "https://a/origin.git", inspect(config)
+    end
+  end
+
+  test "a Codex title skips a leading page-context block, not markup the user wrote", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+
+    cases = [
+      {"page-1", page <> "\nFix the import titles", "Fix the import titles"},
+      {"page-2", "Explain <external_codex_apps_open_page> in this transcript", nil},
+      {"page-3", "<external_codex_apps_open_page>Keep this incomplete example", nil}
+    ]
+
+    for {id, prompt, _title} <- cases do
+      path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-#{id}.jsonl"])
+
+      jsonl(path, [
+        %{"type" => "session_meta", "payload" => %{"id" => id, "cwd" => app}},
+        typed(prompt)
+      ])
+    end
+
+    project("p1", app)
+    assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+    for {id, prompt, title} <- cases do
+      state = thread("import:codex:#{id}")
+      assert thread_entity(state)["title"] == (title || prompt)
+      # The message keeps what the user's text held.
+      assert texts(state) == [{"user", prompt}]
+    end
+  end
+
+  describe "a rewound Codex session" do
+    test "is imported with the history each rollout builds on", %{tmp_dir: dir, app: app} do
+      {session, _paths, _offsets} = rewound_codex(dir, app)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+
+    # The newest rollout's own bytes count first; the chain gets what is left, whole or not at all.
+    test "past the import's bytes, is the newest rollout alone", %{tmp_dir: dir, app: app} do
+      {session, [newest | _], [_, second, first]} = rewound_codex(dir, app)
+      total = File.stat!(newest).size + second + first - 1
+      Application.put_env(:hal_c2, :agent_sessions_max_import_total_bytes, total)
+      on_exit(fn -> Application.delete_env(:hal_c2, :agent_sessions_max_import_total_bytes) end)
+
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
+
+    test "whose rollouts build on each other in a loop is the newest rollout alone", %{
+      tmp_dir: dir,
+      app: app
+    } do
+      {session, paths, _offsets} = rewound_codex(dir, app, cycle: true)
+      test = self()
+      id = "rewind-cycle-#{inspect(test)}"
+      handler = fn _event, _measurements, %{path: path}, _ -> send(test, {:read, path}) end
+      :ok = :telemetry.attach(id, [:hal_c2, :agent_sessions, :read], handler, nil)
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+
+      # The loop is seen when it comes back round, not run until the budget stops it.
+      for path <- paths, do: assert_received({:read, ^path})
+      for path <- paths, do: refute_received({:read, ^path})
+    end
+  end
+
   describe "thread.history.import" do
     setup do
       at = "2026-09-20T09:00:00.000Z"
@@ -645,6 +740,61 @@ defmodule HalC2.AgentSessionsTest do
 
     db
   end
+
+  # A Codex session rewound twice: three rollouts, each keeping the first turn of the
+  # one before it, as `{session id, paths newest first, kept bytes newest first}`.
+  # With `cycle: true` the first rollout builds on the second.
+  defp rewound_codex(dir, cwd, opts \\ []) do
+    ids = for k <- 0..2, do: "019f0000-0000-7000-8000-00000000000#{k}"
+    [session | _] = ids
+    first = if opts[:cycle], do: %{"thread_id" => Enum.at(ids, 1), "end_byte_offset" => 1}
+    now = System.os_time(:second)
+
+    {_base, paths, offsets} =
+      ids
+      |> Enum.with_index()
+      |> Enum.reduce({first, [], []}, fn {own, k}, {base, paths, offsets} ->
+        meta = %{"id" => session, "cwd" => cwd}
+        meta = if base, do: Map.put(meta, "history_base", base), else: meta
+
+        kept =
+          for record <- [
+                %{"type" => "session_meta", "payload" => meta},
+                typed("Prompt #{k}"),
+                reply("Reply #{k}")
+              ],
+              do: JSON.encode!(record) <> "\n"
+
+        undone = if k < 2, do: [JSON.encode!(typed("Undone #{k}")), "\n"], else: []
+        name = if k == 0, do: session, else: "#{session}_#{own}"
+        folder = Path.join([dir, "codex", "sessions", "2026", "09", "23"])
+        path = Path.join(folder, "rollout-2026-09-23T10-00-0#{k}-#{name}.jsonl")
+        File.mkdir_p!(folder)
+        File.write!(path, [kept | undone])
+        File.touch!(path, now - 10 + k)
+        offset = IO.iodata_length(kept)
+        {%{"thread_id" => own, "end_byte_offset" => offset}, [path | paths], [offset | offsets]}
+      end)
+
+    {session, paths, offsets}
+  end
+
+  defp typed(text),
+    do: %{"type" => "event_msg", "payload" => %{"type" => "user_message", "message" => text}}
+
+  defp reply(text) do
+    %{
+      "type" => "response_item",
+      "payload" => %{
+        "type" => "message",
+        "role" => "assistant",
+        "content" => [%{"type" => "output_text", "text" => text}]
+      }
+    }
+  end
+
+  defp sorted_texts(state),
+    do: state |> StreamState.list("message") |> Enum.sort_by(& &1["id"]) |> Enum.map(& &1["text"])
 
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()

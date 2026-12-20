@@ -577,7 +577,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #30652: a Codex rewind writes a new transcript that builds on the one it replaces; only
   # the newest was read, so the imported thread began at the last rewind.
-  @mc @backlog @plugin-codex
+  @mc @plugin-codex
   Scenario: A rewound Codex session is imported with what came before the rewind
     Given a Codex session was rewound four times, leaving five transcripts that each build on the last
     When it is imported
@@ -585,7 +585,7 @@ Feature: Importing history from agents already used on this machine
     And the import stays within its usual history and size budgets
 
   # Upstream #30652: a broken chain keeps today's import of the newest transcript.
-  @mc @backlog @plugin-codex @priority-low
+  @mc @plugin-codex @priority-low
   Scenario: A rewound Codex session whose earlier transcript is gone imports the newest alone
     Given a rewound Codex session whose earlier transcript is missing
     When it is imported
@@ -698,7 +698,7 @@ Feature: Importing history from agents already used on this machine
     Then the import reports one new thread
 
   # Upstream #31788: preserve Git remote headers after comments.
-  @backlog @mc
+  @mc
   Scenario: A trailing backslash in a Git comment leaves the next remote intact
     Given a Git configuration lists another remote before a comment ending in a backslash
     When the import scan reads the origin section immediately after that comment
@@ -713,7 +713,7 @@ Feature: Importing history from agents already used on this machine
 
   # Upstream #31090: imported Codex desktop sessions beginning with an injected
   # external_codex_apps_open_page context block used that markup as the thread title.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Imported Codex session titles skip leading injected page-context blocks
     Given a Codex desktop session begins with an injected page-context record before the user's real prompt
     When the MC derives a title while importing that session
