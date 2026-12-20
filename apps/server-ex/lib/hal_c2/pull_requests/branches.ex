@@ -16,7 +16,9 @@ defmodule HalC2.PullRequests.Branches do
   A repository's open pull requests (`open_pull_requests/4`) are held the same way, keyed
   by host and repository, so every branch and commit of it is matched from one read:
   believed for 30 seconds, under the minute discovery sweeps at, so each sweep reads
-  it once. A change made through the MC forgets them too.
+  it once. A change made through the MC forgets them too. A Forgejo repository's pull
+  requests (`repository_pull_requests/3`), which Forgejo cannot list by branch, are held
+  the same way, so its branches are all matched from one read (upstream #36387).
 
   The last pull request found for a branch, by its own read or matched from the open list
   for a reader that names the branch's head (`identity:`), is kept apart (`last_known/3`)
@@ -46,7 +48,8 @@ defmodule HalC2.PullRequests.Branches do
 
   @doc """
   Options: `fetch`, `(cwd, branch) -> {:ok, pull request | nil} | {:error, reason}`, and
-  `fetch_open`, `(cwd, host, repository) -> {:ok, %{pulls, complete}} | {:error, reason}`.
+  `fetch_open`, `(cwd, host, repository) -> {:ok, %{pulls, complete}} | {:error, reason}`,
+  and `fetch_list`, `(cwd, remote) -> {:ok, %{pulls}} | {:error, reason}`.
   """
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -80,6 +83,22 @@ defmodule HalC2.PullRequests.Branches do
       GenServer.call(__MODULE__, {:lookup, key, fresh(opts), cwd}, :infinity)
     else
       {GitHub.open_pull_requests(cwd, host, repository), true}
+    end
+  end
+
+  @doc """
+  The pull requests of Forgejo `remote` (`HalC2.PullRequests.parse_remote/1`, with the
+  remote's `:url`), read from checkout `cwd` when nothing is believed of them, as
+  `HalC2.SourceControl.ChangeRequests.forgejo_pulls/2` gives them:
+  `{{:ok, %{pulls}} | {:error, reason}, read?}`. Option `fresh: true`.
+  """
+  def repository_pull_requests(cwd, remote, opts \\ []) do
+    key = {:list, String.downcase(remote.host), String.downcase(remote.repository)}
+
+    if GenServer.whereis(__MODULE__) && not HalC2.GitHub.asked?() do
+      GenServer.call(__MODULE__, {:lookup, key, fresh(opts), {cwd, remote}}, :infinity)
+    else
+      {HalC2.SourceControl.ChangeRequests.forgejo_pulls(cwd, remote), true}
     end
   end
 
@@ -210,6 +229,8 @@ defmodule HalC2.PullRequests.Branches do
      %{
        fetch: Keyword.get(opts, :fetch, &GitHub.branch_pull_request/2),
        fetch_open: Keyword.get(opts, :fetch_open, &GitHub.open_pull_requests/3),
+       fetch_list:
+         Keyword.get(opts, :fetch_list, &HalC2.SourceControl.ChangeRequests.forgejo_pulls/2),
        entries: %{},
        known: %{},
        known_max: Keyword.get(opts, :known_max, @known_max),
@@ -260,7 +281,7 @@ defmodule HalC2.PullRequests.Branches do
 
   def handle_call({:drop_checkout, cwd}, _from, state) do
     dropped? = fn
-      {{:open, _, _}, _} -> false
+      {{_kind, _, _}, _} -> false
       {{key_cwd, _}, _} -> key_cwd == cwd
     end
 
@@ -276,7 +297,7 @@ defmodule HalC2.PullRequests.Branches do
   def handle_call({:forget, cwd}, _from, state) do
     # A change to any checkout can change its repository's open pull requests.
     keep = fn
-      {{:open, _, _}, _} -> false
+      {{_kind, _, _}, _} -> false
       {{key_cwd, _}, _} -> cwd != nil and key_cwd != cwd
     end
 
@@ -297,7 +318,7 @@ defmodule HalC2.PullRequests.Branches do
     names? = fn url -> is_binary(url) and String.downcase(URI.parse(url).path || "") == path end
 
     held? = fn
-      {{:open, _, _}, _} -> true
+      {{_kind, _, _}, _} -> true
       {_, %{answer: {:ok, %{"url" => url}}}} -> names?.(url)
       _ -> false
     end
@@ -343,7 +364,7 @@ defmodule HalC2.PullRequests.Branches do
   # as `{seq, pr}`, and past `known_max` the oldest goes: a checkout deleted on disk
   # or with its project, rather than through `drop_checkout/1`, is otherwise never asked
   # about again. A cap rather than a look at the disk keeps file reads out of this process.
-  defp known(%{known: known}, {:open, _, _}, _answer), do: known
+  defp known(%{known: known}, {_kind, _, _}, _answer), do: known
 
   defp known(%{known: known, known_max: max}, key, {:ok, %{} = pr}) do
     known = Map.put(known, key, {System.unique_integer([:monotonic]), pr})
@@ -369,6 +390,9 @@ defmodule HalC2.PullRequests.Branches do
   # key's lowercased repository reads the same one.
   defp reader(%{fetch_open: fetch}, {:open, host, repository}, cwd),
     do: fn -> fetch.(cwd, host, repository) end
+
+  defp reader(%{fetch_list: fetch}, {:list, _, _}, {cwd, remote}),
+    do: fn -> fetch.(cwd, remote) end
 
   defp reader(%{fetch: fetch}, {_cwd, branch}, cwd), do: fn -> fetch.(cwd, branch) end
 

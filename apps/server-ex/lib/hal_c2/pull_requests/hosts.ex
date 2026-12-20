@@ -425,7 +425,7 @@ defmodule HalC2.PullRequests.Hosts do
        )
        when is_integer(number) and is_binary(title) and is_binary(url) and is_binary(created) and
               is_binary(updated) do
-    head = get_in(raw, ["head", "ref"])
+    head = HalC2.SourceControl.Forgejo.head_branch(raw)
     base = get_in(raw, ["base", "ref"])
 
     if is_binary(head) and is_binary(base) do

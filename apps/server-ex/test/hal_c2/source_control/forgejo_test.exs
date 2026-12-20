@@ -105,10 +105,16 @@ defmodule HalC2.SourceControl.ForgejoTest do
 
   describe "through fj" do
     setup %{tmp_dir: tmp} do
+      {elsewhere, elsewhere_log} = FakeHttp.start(%{})
+
       {base, log} =
         FakeHttp.start(%{
           "/api/v1/user" => {200, %{"login" => "octocat"}},
-          "/api/v1/repos/acme/shop" => {200, %{"full_name" => "acme/shop"}}
+          "/api/v1/repos/acme/shop" => {200, %{"full_name" => "acme/shop"}},
+          "/api/v1/repos/acme/renamed" => redirect("/api/v1/repos/acme/shop"),
+          "/api/v1/repos/acme/moved" => redirect(elsewhere <> "/api/v1/repos/acme/shop"),
+          "/api/v1/repos/acme/signed-out" => redirect("/user/login"),
+          "/api/v1/repos/acme/loop" => redirect("/api/v1/repos/acme/loop")
         })
 
       host = String.replace_prefix(base, "http://", "")
@@ -121,7 +127,7 @@ defmodule HalC2.SourceControl.ForgejoTest do
 
       put_app_env(:fj_keys_paths, [keys])
       put_app_env(:fj_command, fj)
-      %{base: base, log: log, host: host}
+      %{base: base, log: log, host: host, elsewhere_log: elsewhere_log}
     end
 
     test "the account comes from the server with fj's token", %{base: base, log: log, host: host} do
@@ -140,6 +146,133 @@ defmodule HalC2.SourceControl.ForgejoTest do
     test "a missing repository is named not found", %{base: base} do
       assert {:error, {:not_found, "Forgejo repository or pull request was not found."}} =
                Forgejo.api(nil, [remote_url: base <> "/acme/gone.git"], "repos/acme/gone")
+    end
+
+    # Upstream #32629.
+    test "a renamed repository's relative redirect is followed with the token", %{
+      base: base,
+      log: log,
+      host: host
+    } do
+      assert {:ok, body, %{status: 200}} =
+               Forgejo.api(nil, [remote_url: base <> "/acme/renamed.git"], "repos/acme/renamed")
+
+      assert JSON.decode!(body) == %{"full_name" => "acme/shop"}
+
+      assert [
+               %{"path" => "/api/v1/repos/acme/renamed"},
+               %{"path" => "/api/v1/repos/acme/shop", "authorization" => "token t-" <> ^host}
+             ] = FakeHttp.requests(log)
+    end
+
+    test "a redirect to another server is not followed, so the token stays", %{
+      base: base,
+      elsewhere_log: elsewhere_log
+    } do
+      assert {:error, {:failed, "Forgejo redirected away from this server's API" <> _}} =
+               Forgejo.api(nil, [remote_url: base <> "/acme/moved.git"], "repos/acme/moved")
+
+      assert FakeHttp.requests(elsewhere_log) == []
+    end
+
+    test "a redirect out of the API on the same server is not followed", %{base: base, log: log} do
+      assert {:error, {:failed, "Forgejo redirected away from this server's API" <> _}} =
+               Forgejo.api(
+                 nil,
+                 [remote_url: base <> "/acme/signed-out.git"],
+                 "repos/acme/signed-out"
+               )
+
+      assert [%{"path" => "/api/v1/repos/acme/signed-out"}] = FakeHttp.requests(log)
+    end
+
+    test "redirects are followed a bounded number of times", %{base: base, log: log} do
+      assert {:error, {:failed, "Forgejo redirected too many times."}} =
+               Forgejo.api(nil, [remote_url: base <> "/acme/loop.git"], "repos/acme/loop")
+
+      assert length(FakeHttp.requests(log)) == 6
+    end
+  end
+
+  # Upstream #32244: tea's failures keep what the server said.
+  describe "through tea" do
+    setup %{tmp_dir: tmp} do
+      keys = Path.join(tmp, "keys.json")
+      File.write!(keys, JSON.encode!(keys([])))
+      put_app_env(:fj_keys_paths, [keys])
+      put_app_env(:fj_command, Path.join(tmp, "no-fj"))
+      %{tmp: tmp}
+    end
+
+    test "an HTTP error keeps the server's message", %{tmp: tmp} do
+      tea(tmp, ~s(printf 'HTTP/1.1 422 Unprocessable Entity\\n' >&2
+        echo '{"message":"Please try again later"}'))
+
+      assert {:error, {:failed, detail}} = merge(tmp)
+      assert detail == "Forgejo API request failed (HTTP 422). Please try again later"
+    end
+
+    test "a denied request keeps its advice and the server's reason", %{tmp: tmp} do
+      tea(tmp, ~s{printf 'HTTP/1.1 403 Forbidden\\n' >&2
+        echo 'token does not have at least one of required scope(s)'})
+
+      assert {:error, {:forbidden, detail}} = merge(tmp)
+      assert detail =~ "Check this server's `tea login` credentials"
+      assert detail =~ "token does not have at least one of required scope(s)"
+    end
+
+    test "an empty answer keeps the bare HTTP failure", %{tmp: tmp} do
+      tea(tmp, ~s(printf 'HTTP/1.1 500 Internal Server Error\\n' >&2))
+      assert {:error, {:failed, "Forgejo API request failed (HTTP 500)."}} = merge(tmp)
+    end
+
+    test "tea failing keeps what it said", %{tmp: tmp} do
+      tea(tmp, ~s(echo 'Error: dial tcp: lookup forge.example: no such host' >&2; exit 1))
+      assert {:error, {_, detail}} = merge(tmp)
+
+      assert detail ==
+               "Forgejo CLI command failed. Error: dial tcp: lookup forge.example: no such host"
+    end
+
+    # A fake tea signed in to forge.example whose `tea api` runs `api`.
+    defp tea(tmp, api) do
+      login =
+        JSON.encode!([
+          %{
+            "name" => "forge",
+            "url" => "https://forge.example",
+            "user" => "octocat",
+            "default" => "true"
+          }
+        ])
+
+      script = Path.join(tmp, "tea")
+
+      File.write!(script, """
+      #!/bin/sh
+      if [ "$1 $2" = "login list" ]; then echo '#{login}'; exit 0; fi
+      cat > /dev/null
+      #{api}
+      """)
+
+      File.chmod!(script, 0o755)
+      put_app_env(:tea_command, script)
+    end
+
+    defp merge(tmp),
+      do:
+        Forgejo.api(
+          tmp,
+          [remote_url: "https://forge.example/acme/shop.git"],
+          "repos/acme/shop/pulls/7/merge",
+          method: "POST",
+          body: %{"Do" => "merge"}
+        )
+  end
+
+  defp redirect(location) do
+    fn conn ->
+      conn |> Plug.Conn.put_resp_header("location", location) |> Plug.Conn.send_resp(301, "")
     end
   end
 

@@ -14,14 +14,18 @@ defmodule HalC2.SourceControl.ChangeRequests do
   alias HalC2.SourceControl.{Cli, Forgejo}
 
   @timeout 10_000
+  @forgejo_pages 4
   @bitbucket_states ~w(OPEN MERGED DECLINED SUPERSEDED)
 
   @doc """
   The newest change request whose source is `branch`, in any state, on the host of
   `remote` (`HalC2.PullRequests.parse_remote/1`, with the remote's `:url`), as a
   `VcsStatusChangeRequest`; nil when there is none or the host is not one of these.
+  Option `fresh: true` asks past the Forgejo list held for the repository.
   """
-  def for_branch(cwd, %{kind: "gitlab"}, branch) do
+  def for_branch(cwd, remote, branch, opts \\ [])
+
+  def for_branch(cwd, %{kind: "gitlab"}, branch, _opts) do
     args = ["mr", "list", "--source-branch", branch, "--all", "--per-page", "1"]
 
     with [%{"iid" => number} = mr | _] <- cli_json("glab", args ++ ~w(--output json), cwd) do
@@ -35,7 +39,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(cwd, %{kind: "azure-devops"}, branch) do
+  def for_branch(cwd, %{kind: "azure-devops"}, branch, _opts) do
     args =
       ["repos", "pr", "list", "--detect", "true", "--source-branch", branch] ++
         ~w(--status all --top 20 --only-show-errors --output json)
@@ -59,10 +63,19 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(cwd, %{kind: "forgejo"} = remote, branch),
-    do: cwd |> forgejo_list(remote, branch, limit: 1, pages: 1) |> List.first()
+  # Matched from the repository's list, read once for every branch asking
+  # (`HalC2.PullRequests.Branches.repository_pull_requests/3`, upstream #36387).
+  def for_branch(cwd, %{kind: "forgejo"} = remote, branch, opts) do
+    case HalC2.PullRequests.Branches.repository_pull_requests(cwd, remote, opts) do
+      {{:ok, %{pulls: pulls}}, _read?} ->
+        Enum.find_value(pulls, &(Forgejo.head_branch(&1) == branch && forgejo_change_request(&1)))
 
-  def for_branch(_cwd, %{kind: "bitbucket", repository: repository}, branch) do
+      _ ->
+        nil
+    end
+  end
+
+  def for_branch(_cwd, %{kind: "bitbucket", repository: repository}, branch, _opts) do
     states = Enum.map_join(@bitbucket_states, " OR ", &~s(state = "#{&1}"))
     source = ~s(source.branch.name = "#{String.replace(branch, "\"", "\\\"")}")
 
@@ -92,7 +105,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(_cwd, _remote, _branch), do: nil
+  def for_branch(_cwd, _remote, _branch, _opts), do: nil
 
   @doc """
   Change request `number` of `remote`'s repository as the host's full read gives it,
@@ -159,13 +172,43 @@ defmodule HalC2.SourceControl.ChangeRequests do
     |> Stream.take_while(&(&1 != []))
     |> Stream.flat_map(fn pulls ->
       for %{} = pr <- pulls,
-          get_in(pr, ["head", "ref"]) == branch,
+          Forgejo.head_branch(pr) == branch,
           head_repository?(pr, opts[:head_repository]),
           change = forgejo_change_request(pr),
           change != nil and state in ["all", change["state"]],
           do: change
     end)
     |> Enum.take(limit)
+  end
+
+  @doc """
+  The repository's Forgejo pull requests in every state, the most recently updated
+  first, for every branch's look-up to match from: 50 a page until the server's
+  `X-Total-Count` (or a short page) says there are no more, at most
+  #{@forgejo_pages} pages. `{:ok, %{pulls: pulls}}`, or the first page's error; a later
+  page's failure keeps what was read.
+  """
+  def forgejo_pulls(cwd, %{repository: repository} = remote) do
+    target = [repository: repository, remote_url: remote[:url]]
+
+    path =
+      "repos/#{Forgejo.encode_repository(repository)}/pulls?state=all&sort=recentupdate&limit=50&page="
+
+    Enum.reduce_while(1..@forgejo_pages, {:ok, %{pulls: []}}, fn page, {:ok, %{pulls: read}} ->
+      with {:ok, body, meta} <- Forgejo.api(cwd, target, path <> "#{page}"),
+           {:ok, pulls} when is_list(pulls) <- JSON.decode(body) do
+        read = read ++ pulls
+
+        more? =
+          pulls != [] and if(meta.total, do: length(read) < meta.total, else: length(pulls) == 50)
+
+        {if(more?, do: :cont, else: :halt), {:ok, %{pulls: read}}}
+      else
+        _ when page > 1 -> {:halt, {:ok, %{pulls: read}}}
+        {:error, {_, _}} = error -> {:halt, error}
+        _ -> {:halt, {:error, {:failed, "Forgejo answered in an unexpected shape."}}}
+      end
+    end)
   end
 
   defp head_repository?(_pr, nil), do: true
@@ -190,7 +233,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
       pr["title"],
       pr["html_url"],
       get_in(pr, ["base", "ref"]),
-      get_in(pr, ["head", "ref"]),
+      Forgejo.head_branch(pr),
       state: state,
       draft: draft == true,
       updated_at: pr["updated_at"]

@@ -302,7 +302,7 @@ defmodule HalC2.Vcs do
   defp host_pull_request(cwd, url, branch, head, fresh?) do
     if String.contains?(url, "github.com"),
       do: github_pull_request(cwd, url, branch, head, fresh?),
-      else: other_host_change_request(cwd, url, branch)
+      else: other_host_change_request(cwd, url, branch, fresh?)
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -372,12 +372,14 @@ defmodule HalC2.Vcs do
   end
 
   # A host that does not answer in ten seconds has no change request, as with `gh`.
-  defp other_host_change_request(cwd, url, branch) do
+  defp other_host_change_request(cwd, url, branch, fresh?) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
 
       task =
-        Task.async(fn -> HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch) end)
+        Task.async(fn ->
+          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, fresh: fresh?)
+        end)
 
       case Task.yield(task, 10_000) || Task.shutdown(task, :brutal_kill) do
         {:ok, change_request} -> change_request

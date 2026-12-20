@@ -17,7 +17,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
   - a forgotten or removed checkout's branches are asked again, and no other's; a
     forgotten pull request's branches are asked again, and no other's;
   - a repository's open pull requests are held as one answer, believed for 30 seconds,
-    and forgotten with any checkout or pull request;
+    and forgotten with any checkout or pull request; a Forgejo repository's pull
+    requests (`repository_pull_requests/3`) are held the same way;
   - a pooled look-up matches non-fork open pull requests from the repository's held open
     list without asking per branch, falls back per branch only when no same-repo open
     pull request matches, skips the open list when `fresh:` is set, and returns a pooled
@@ -103,6 +104,12 @@ defmodule HalC2.PullRequestBranchesPropTest do
      }},
     {:error, {:failed, "offline"}}
   ]
+  @list {:list, "codeberg.org", "o/r"}
+  @list_answers [
+    {:ok, %{pulls: []}},
+    {:ok, %{pulls: [%{"number" => 1, "head" => %{"ref" => "x"}}]}},
+    {:error, {:failed, "offline"}}
+  ]
 
   property "each branch's pull request is asked of GitHub once for every reader",
     numtests: HalC2.Prop.numtests(300),
@@ -115,7 +122,11 @@ defmodule HalC2.PullRequestBranchesPropTest do
             answers = :ets.new(:answers, [:public])
             :persistent_term.put({__MODULE__, :world}, {clock, answers, self()})
             Application.put_env(:hal_c2, :github_clock, fn -> :atomics.get(clock, 1) end)
-            HalC2.Prop.start_services([{Branches, fetch: &fetch/2, fetch_open: &fetch_open/3}])
+
+            HalC2.Prop.start_services([
+              {Branches, fetch: &fetch/2, fetch_open: &fetch_open/3, fetch_list: &fetch_list/2}
+            ])
+
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             Application.delete_env(:hal_c2, :github_clock)
@@ -136,6 +147,8 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   def fetch_open(_cwd, host, repository), do: ask({:open, host, repository})
 
+  def fetch_list(_cwd, remote), do: ask({:list, remote.host, remote.repository})
+
   defp ask(key) do
     {_, answers, test} = :persistent_term.get({__MODULE__, :world})
     send(test, {:fetching, key, self()})
@@ -151,6 +164,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   end
 
   defp nothing(@open), do: {:ok, %{pulls: [], complete: true}}
+  defp nothing(@list), do: {:ok, %{pulls: []}}
   defp nothing(_key), do: {:ok, nil}
 
   # --- model ----------------------------------------------------------------------
@@ -168,6 +182,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
         [oneof(@cwds), oneof(@branches), fresh(), boolean(), oneof([:none, "h1", "h2"])]}},
       {2, {:call, __MODULE__, :answers, [branch_key(), oneof(@answers)]}},
       {3, {:call, __MODULE__, :answers, [@open, oneof(@open_answers)]}},
+      {2, {:call, __MODULE__, :answers, [@list, oneof(@list_answers)]}},
       {1, {:call, __MODULE__, :forget, [oneof([nil | @cwds])]}},
       {1, {:call, __MODULE__, :drop_checkout, [oneof(@cwds)]}},
       {1, {:call, __MODULE__, :forget_pull_request, [oneof([1, 2, 3])]}},
@@ -183,7 +198,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
 
   defp branch_key, do: {oneof(@cwds), oneof(@branches)}
 
-  defp key, do: frequency([{4, branch_key()}, {1, @open}])
+  defp key, do: frequency([{4, branch_key()}, {1, @open}, {1, @list}])
 
   def precondition(_state, _call), do: true
 
@@ -207,9 +222,9 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :forget, [cwd]}),
     do: %{state | held: Map.reject(state.held, fn {key, _} -> forgotten?(key, cwd) end)}
 
-  # The open list stands: removing a checkout changes nothing on the host.
+  # The repository's lists stand: removing a checkout changes nothing on the host.
   def next_state(state, _result, {:call, _, :drop_checkout, [cwd]}) do
-    forgotten? = fn {key, _} -> key != @open and forgotten?(key, cwd) end
+    forgotten? = fn {key, _} -> key not in [@open, @list] and forgotten?(key, cwd) end
 
     %{
       state
@@ -221,7 +236,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :forget_pull_request, [number]}) do
     held =
       Map.reject(state.held, fn {key, {answer, _, _, _}} ->
-        key == @open or match?({:ok, %{"number" => ^number}}, answer)
+        key in [@open, @list] or match?({:ok, %{"number" => ^number}}, answer)
       end)
 
     %{state | held: held}
@@ -233,6 +248,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   def next_state(state, _result, {:call, _, :last_known, _}), do: state
 
   defp forgotten?(@open, _cwd), do: true
+  defp forgotten?(@list, _cwd), do: true
   defp forgotten?({c, _}, cwd), do: cwd in [nil, c]
 
   defp step_lookup(state, key, fresh) do
@@ -282,6 +298,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
   end
 
   defp known(known, @open, _answer), do: known
+  defp known(known, @list, _answer), do: known
   defp known(known, key, {:ok, %{} = pr}), do: Map.put(known, key, pr)
   defp known(known, key, {:ok, nil}), do: Map.delete(known, key)
   defp known(known, _key, {:error, _}), do: known
@@ -363,6 +380,7 @@ defmodule HalC2.PullRequestBranchesPropTest do
     message =
       case key do
         @open -> {:lookup, key, fresh, "/a"}
+        @list -> {:lookup, key, fresh, {"/a", %{host: "codeberg.org", repository: "o/r"}}}
         {_cwd, _branch} -> {:lookup, key, fresh}
       end
 
