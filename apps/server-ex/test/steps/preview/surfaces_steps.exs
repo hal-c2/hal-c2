@@ -11,6 +11,7 @@ defmodule HalC2.Steps.Preview.Surfaces do
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -622,9 +623,9 @@ defmodule HalC2.Steps.Preview.Surfaces do
     #!/bin/sh
     printf '\\nActive Connections\\n\\n  Proto  Local Address          Foreign Address        State           PID\\n'
     printf '  TCP    0.0.0.0:135            0.0.0.0:0              ESTABLISHED     1\\n'
-    printf '  TCP    0.0.0.0:%s           0.0.0.0:0              LISTENING       4242\\n' #{port}
+    printf '  TCP    0.0.0.0:%s           0.0.0.0:0              LISTENING       4242\\n' #{sh(port)}
     printf '  TCP    192.168.1.5:8080       0.0.0.0:0              LISTENING       77\\n'
-    printf '  TCP    [::]:%s              [::]:0                 LISTENING       4242\\n' #{port}
+    printf '  TCP    [::]:%s              [::]:0                 LISTENING       4242\\n' #{sh(port)}
     """)
 
     File.chmod!(path, 0o755)
