@@ -870,9 +870,14 @@ defmodule HalC2.Checkpoint do
     end
   end
 
+  # A directory holding `.git` is its own top, which spares every capture a git run.
   defp top(cwd) do
-    with {:ok, top} <- listing(cwd, ~w(rev-parse --show-toplevel)),
-         do: {:ok, String.trim_trailing(top, "\n")}
+    if File.exists?(Path.join(cwd, ".git")) do
+      {:ok, cwd}
+    else
+      with {:ok, top} <- listing(cwd, ~w(rev-parse --show-toplevel)),
+           do: {:ok, String.trim_trailing(top, "\n")}
+    end
   end
 
   # A listing git gave, or why not, as a capture or restore says it.

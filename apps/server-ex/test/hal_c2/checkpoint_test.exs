@@ -246,6 +246,16 @@ defmodule HalC2.CheckpointTest do
     assert whole =~ "+++ b/partial.txt"
   end
 
+  test "baselines git cannot read are errors, not missing", %{dir: dir} do
+    scope = Checkpoint.scope_id("t")
+    :ok = Checkpoint.baseline(dir, scope, 0)
+    config = Path.join([dir, ".git", "config"])
+    File.write!(config, File.read!(config) <> "[broken\n")
+
+    assert ["error", "error"] =
+             for(b <- Checkpoint.baselines(dir, scope, 2, "n", "t", nil), do: b["status"])
+  end
+
   # A run abandoned as failed captures nothing; the next run's start baseline holds what
   # it wrote, as an ownerless checkpoint at its ordinal, so the next turn's own diff
   # starts after it.
