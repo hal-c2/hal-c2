@@ -4,8 +4,12 @@ defmodule HalC2.VcsWatchPropTest do
   git index locked and unlocked by another git, and the watcher told that the checkout
   changed or that a turn ended. After each command the watcher is read back:
 
-  - the status it shows names the branch the checkout was on at the last read git
-    could give, and a read refused for the index lock leaves the last one standing;
+  - the status it shows names the branch the checkout was on at the last read: a refresh
+    reads HEAD first, even while another git holds the index, and runs the rest of the
+    read off the watcher (upstream #36072); a full read refused for the index lock leaves
+    the rest of the last one standing, as the fetch timer's read does all of it;
+  - a branch switch (`HalC2.Vcs.Watch.switched/1`) returns with the new branch already
+    shown (upstream #28575);
   - the branch its pull request was looked up for follows the checkout, so a pull
     request found for one branch is never held for another;
   - the threads in the checkout are told to follow its branch once when the watcher starts
@@ -120,7 +124,13 @@ defmodule HalC2.VcsWatchPropTest do
         {1, {:call, __MODULE__, :unlock, []}},
         {if(s.branch == s.pr_branch, do: 2, else: 6), {:call, __MODULE__, :begin_read, [s.next]}}
       ] ++
-        if(s.locked, do: [], else: [{3, {:call, __MODULE__, :checkout, [oneof(@branches)]}}]) ++
+        if(s.locked,
+          do: [],
+          else: [
+            {3, {:call, __MODULE__, :checkout, [oneof(@branches)]}},
+            {2, {:call, __MODULE__, :switched, [oneof(@branches)]}}
+          ]
+        ) ++
         answers(s)
     )
   end
@@ -143,6 +153,7 @@ defmodule HalC2.VcsWatchPropTest do
   end
 
   def precondition(s, {:call, _, :checkout, _}), do: not s.locked
+  def precondition(s, {:call, _, :switched, _}), do: not s.locked
   def precondition(s, {:call, _, :lock, _}), do: not s.locked
   def precondition(s, {:call, _, :unlock, _}), do: s.locked
   def precondition(s, {:call, _, :begin_read, [i]}), do: i == s.next
@@ -150,6 +161,11 @@ defmodule HalC2.VcsWatchPropTest do
   def precondition(_s, _call), do: true
 
   def next_state(s, _res, {:call, _, :checkout, [branch]}), do: %{s | branch: branch}
+
+  # A switch is a checkout the watcher is told of as a refresh.
+  def next_state(s, res, {:call, mod, :switched, [branch]}),
+    do: next_state(%{s | branch: branch}, res, {:call, mod, :refresh, []})
+
   def next_state(s, _res, {:call, _, :lock, _}), do: %{s | locked: true}
   def next_state(s, _res, {:call, _, :unlock, _}), do: %{s | locked: false}
   def next_state(s, _res, {:call, _, :search_branch_list, _}), do: s
@@ -193,13 +209,13 @@ defmodule HalC2.VcsWatchPropTest do
     end
   end
 
-  # A refresh keeps what is held while the branch stays, and a switched branch holds
-  # nothing read before it; a turn's end on its thread's own branch, not the default one
-  # ("main": the checkout has no remote to name another), then looks it up afresh, newest
-  # of all.
+  # A refresh shows HEAD's branch, locked index or not. It keeps what is held while the
+  # branch stays, and a switched branch holds nothing read before it; a turn's end on its
+  # thread's own branch, not the default one ("main": the checkout has no remote to name
+  # another), then looks it up afresh, newest of all.
   def next_state(s, _res, {:call, _, read, args})
       when read in [:refresh, :turn_ended, :open_branch_list] do
-    s = if(s.locked, do: s, else: %{s | shown: s.branch})
+    s = %{s | shown: s.branch}
     s = %{s | read_rank: 2 * s.next}
 
     s =
@@ -218,9 +234,13 @@ defmodule HalC2.VcsWatchPropTest do
     follows() == if(shown == s.shown, do: [], else: [shown]) and holds?(s, call, result)
   end
 
+  defp holds?(s, {:call, _, :switched, [branch]} = call, {early, result}),
+    do: early == branch and holds?(%{s | branch: branch}, put_elem(call, 2, :refresh), result)
+
   defp holds?(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
        when read in [:refresh, :turn_ended, :open_branch_list, :fetch_tick] do
-    shown == if(s.locked, do: s.shown, else: s.branch) and pr_branch == s.branch and
+    shown == if(s.locked and read == :fetch_tick, do: s.shown, else: s.branch) and
+      pr_branch == s.branch and
       number(pr) == next_state(s, nil, call).pr and counts?(next_state(s, nil, call), counts) and
       pr_belongs?(result)
   end
@@ -265,6 +285,16 @@ defmodule HalC2.VcsWatchPropTest do
   def lock, do: File.write!(Path.join(Process.get(:cwd), ".git/index.lock"), "")
   def unlock, do: File.rm!(Path.join(Process.get(:cwd), ".git/index.lock"))
   def refresh, do: read(&HalC2.Vcs.Watch.refresh/1)
+
+  # A branch switched as `vcs.switchRef` does: what the watcher shows when `switched/1`
+  # returns, before its full read lands, and once it has.
+  def switched(branch) do
+    checkout(branch)
+    :ok = HalC2.Vcs.Watch.switched(Process.get(:cwd))
+    early = :sys.get_state(watcher()).local["refName"]
+    {early, read(fn _cwd -> :ok end)}
+  end
+
   # The turn of a thread on `thread_branch` ends (nil: on no branch, or a newer turn of it
   # already running).
   def turn_ended(thread_branch),
@@ -312,12 +342,12 @@ defmodule HalC2.VcsWatchPropTest do
   end
 
   # What the watcher shows once it has handled the news: a call behind the cast sees it,
-  # and a turn's lookup has answered.
+  # its full read has landed, and a turn's lookup has answered.
   defp read(tell) do
     tell.(Process.get(:cwd))
     pid = watcher()
 
-    case :sys.get_state(pid) do
+    case HalC2.Test.VcsWatch.settle(pid) do
       %{lookup: {_ref, _again?, lookup}} ->
         down = Process.monitor(lookup)
 

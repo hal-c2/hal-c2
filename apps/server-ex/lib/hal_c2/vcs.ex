@@ -719,7 +719,7 @@ defmodule HalC2.Vcs do
 
       locals =
         for {"refs/heads/" <> name, _} <- locals do
-          path = worktrees[name]
+          path = worktrees[name] || if(name == current, do: root)
 
           %{
             "name" => name,
@@ -814,8 +814,16 @@ defmodule HalC2.Vcs do
 
   # Branch name to the worktree it is checked out in, for worktrees still on disk.
   # `-z` keeps paths with newlines whole, but git before 2.36 lacks it; there the
-  # newline-separated list is read instead.
+  # newline-separated list is read instead. A repository whose git folder lives
+  # elsewhere (`--separate-git-dir`) lists that folder as its main worktree: it is
+  # no checkout, so it is left out.
   defp worktree_branches(cwd) do
+    git_dir =
+      case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
+        {:ok, out} -> String.trim(out)
+        _ -> nil
+      end
+
     listed =
       case Git.ok(cwd, ~w(worktree list --porcelain -z)) do
         {:ok, out} ->
@@ -847,7 +855,9 @@ defmodule HalC2.Vcs do
 
           prunable = Enum.any?(fields, &String.starts_with?(&1, "prunable"))
 
-          if path && branch && not prunable && File.dir?(path), do: [{branch, path}], else: []
+          if path && branch && path != git_dir && not prunable && File.dir?(path),
+            do: [{branch, path}],
+            else: []
         end)
         |> Map.new()
 
@@ -863,7 +873,12 @@ defmodule HalC2.Vcs do
   """
   def switch_ref(%{"cwd" => cwd, "refName" => ref}) do
     with :ok <- check_ref(cwd, ref, "vcs.switchRef"),
-         do: CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end)
+         {:ok, _} = switched <-
+           CheckoutLock.run(cwd, "vcs.switchRef", fn -> do_switch_ref(cwd, ref) end) do
+      # Published before the reply, outside the lock a watcher's pull may wait on.
+      HalC2.Vcs.Watch.switched(cwd)
+      switched
+    end
   end
 
   defp do_switch_ref(cwd, ref) do
@@ -880,22 +895,52 @@ defmodule HalC2.Vcs do
         true -> ["checkout", ref]
       end
 
+    created = if remote? and not local? and tracking == nil, do: new_branch(cwd, ref)
+
     # A stale ref must not turn into a path checkout that discards local edits.
-    with :ok <- run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed") do
-      changed(cwd)
-      {:ok, %{"refName" => Git.current_branch(cwd)}}
+    case run(cwd, args ++ ["--"], "vcs.switchRef", "git checkout failed") do
+      :ok ->
+        {:ok, %{"refName" => Git.current_branch(cwd)}}
+
+      error ->
+        if created, do: drop_untracked(cwd, created)
+        error
     end
   end
 
+  # The local branch `checkout --track <remote>/<name>` would create, when none of that
+  # name exists yet: `{name, the remote ref's commit}`.
+  defp new_branch(cwd, remote_ref) do
+    remote = Enum.find(remotes(cwd), &String.starts_with?(remote_ref, &1 <> "/"))
+    name = remote && String.replace_prefix(remote_ref, remote <> "/", "")
+
+    with name when is_binary(name) <- name,
+         false <- ref?(cwd, "refs/heads/#{name}"),
+         {:ok, sha} <- Git.ok(cwd, ["rev-parse", "--verify", "refs/remotes/#{remote_ref}"]) do
+      {name, String.trim(sha)}
+    else
+      _ -> nil
+    end
+  end
+
+  # `checkout --track` creates the branch before it writes its upstream; a failed
+  # write (a held config lock) leaves an untracked branch that would block the next
+  # try. Only that branch goes: still where it was made, and not checked out.
+  defp drop_untracked(cwd, {name, sha}) do
+    if Git.current_branch(cwd) != name,
+      do: Git.ok(cwd, ["update-ref", "-d", "refs/heads/#{name}", sha])
+  end
+
+  # The local branch whose upstream is `remote_ref`. Full ref names: `refname:short`
+  # turns a branch sharing a tag's name into `heads/<name>`, which checks out detached.
   defp tracking_branch(cwd, remote_ref) do
-    case Git.ok(
-           cwd,
-           ~w(for-each-ref --format=%\(refname:short\)%09%\(upstream:short\) refs/heads)
-         ) do
+    upstream = "refs/remotes/" <> remote_ref
+
+    case Git.ok(cwd, ~w(for-each-ref --format=%\(refname:lstrip=2\)%09%\(upstream\) refs/heads)) do
       {:ok, out} ->
         Enum.find_value(String.split(out, "\n", trim: true), fn line ->
           case String.split(line, "\t") do
-            [branch, ^remote_ref] -> branch
+            [branch, ^upstream] -> branch
             _ -> nil
           end
         end)

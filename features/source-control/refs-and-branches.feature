@@ -200,7 +200,7 @@ Feature: Picking, switching and creating branches
     And a read that fails while the connection is coming back is retried quietly
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (listRefs: isRepo false)
-  @mc @backlog
+  @mc
   Scenario Outline: A folder with no repository has no branches and says so
     Given <situation>
     When a client lists the branches of "notes"
@@ -229,7 +229,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #14157: with a git folder kept outside the checkout, git listed that folder as the
   # branch's worktree.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A repository whose git folder lives elsewhere is not listed as a worktree
     Given "shop" keeps its git folder outside the project folder
     When the user lists branches
@@ -532,7 +532,7 @@ Feature: Picking, switching and creating branches
     Then the checkout finishes and the thread is on "release"
   # Upstream #35400: switching to a remote branch detached HEAD when a tag shared the branch's
   # name or when a prior attempt left an untracked local branch after a git config lock failure.
-  @backlog @mc
+  @mc
   Scenario: Selecting a remote branch lands on its local tracking branch even with a matching tag
     Given local branch "v1.2" tracks "origin/v1.2" and a tag named "v1.2" also exists
     When the user selects "origin/v1.2"
@@ -540,7 +540,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #35400: if recording upstream tracking fails under a git config lock, the newly
   # created local branch is rolled back so a later retry creates and tracks it cleanly.
-  @backlog @mc
+  @mc
   Scenario: A failed remote-branch switch leaves no untracked local branch behind
     Given ".git/config.lock" blocks writing upstream configuration
     When the user selects "origin/feature"
@@ -593,7 +593,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #36072: refreshing the current branch waited behind a slow detailed git status diff
   # instead of reading HEAD directly and publishing the branch update right away.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Branch refresh publishes the new HEAD immediately without waiting for detailed Git status
     Given a detailed Git status diff is taking a long time to finish in a large checkout
     When the branch changes and a branch refresh runs
@@ -609,7 +609,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #28575: switching branches in the composer or thread details briefly reverted the
   # branch label back to the old branch while the server finished refreshing status.
-  @backlog @desktop @mc @priority-low
+  @desktop @mc @priority-low @backlog-desktop
   Scenario: Switching branches does not flip the branch label back to the old branch
     Given the thread is on branch "main"
     When the user switches to branch "feature/login" in the composer or thread details
