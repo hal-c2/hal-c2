@@ -12,6 +12,7 @@
 # in FAKE_CODEX_GATE (see stream_reply); "answer from gate" waits for the gate file
 # "answer" and replies with its contents, or with no message when it is empty; a steer
 # with "hold ..." writes "steer.held" and waits for the gate file "steer" before it answers.
+# FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
 import glob, json, os, re, signal, string, sys, threading, time, uuid
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
@@ -846,6 +847,14 @@ for line in sys.stdin:
     elif method == "thread/revert" and paginated and page_size and int(params["beforeTurnId"].rsplit("-", 1)[1]) <= turns - page_size:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
+        # FAKE_CODEX_HOLD_REVERT names a folder with the fifos "notify" and "gate": the
+        # revert says "held" down notify and waits for a line on gate before it answers.
+        hold = os.environ.get("FAKE_CODEX_HOLD_REVERT")
+        if hold:
+            with open(os.path.join(hold, "notify"), "w") as notify:
+                notify.write("held\n")
+            with open(os.path.join(hold, "gate")) as gate:
+                gate.readline()
         thread_id = f"native-thread-1-before-{params['beforeTurnId']}"
         send({"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}})
     elif method == "thread/rollback" and paginated:

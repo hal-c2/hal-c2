@@ -2948,6 +2948,8 @@ defmodule HalC2.Test.Mc.World do
           # runs on a five-minute timer, so only a step that asks for it runs.
           HalC2.Orchestration.IdleSessions,
           HalC2.Orchestration.CommandTail,
+          # The checkouts rollbacks are restoring, which starting turns wait on.
+          HalC2.Checkpoint.Restores,
           HalC2.Orchestration.Effects
         ],
         do: Mc.ensure(child)

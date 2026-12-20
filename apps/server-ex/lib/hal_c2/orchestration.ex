@@ -2252,7 +2252,12 @@ defmodule HalC2.Orchestration do
   # Every turn starts here, whatever set it going (a message, the queue, a prepared
   # workspace, a restart), so a provider turned off after its message was accepted
   # starts no turn: the run fails and says why. So does a run the handoff refused.
+  # Files a restore is putting back in this checkout (or one overlapping it) would
+  # change under the provider's work, so the turn first waits for it, and what it
+  # checks next holds for after the wait (a provider turned off meanwhile).
   defp begin_turn_now(thread_id, turn) do
+    HalC2.Checkpoint.Restores.await(Map.get(turn, :cwd))
+
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
         HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", failure)

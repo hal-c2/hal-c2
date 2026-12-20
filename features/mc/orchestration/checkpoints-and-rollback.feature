@@ -692,14 +692,14 @@ Feature: Checkpoints, diffs and rewinding
     And the leftover worktree folder and its untracked file are put back in place
 
   # Upstream #23671: new turns wait for overlapping checkpoint file restores.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: New turns wait for overlapping file restores
     Given a thread is restoring checkpoint files while provider rollback is pending
     When another turn starts in the same checkout through a symlink or an overlapping parent or child folder
     Then provider work waits until the restore finishes
 
   # Upstream #23715: interrupted checkpoints no longer leak temporary packs.
-  @backlog @mc
+  @mc
   Scenario: Interrupted checkpoints release unfinished packs
     When a checkpoint times out or is cancelled while writing a temporary Git pack
     Then the unfinished pack no longer takes up disk space
