@@ -89,6 +89,23 @@ defmodule HalC2.ProviderUpdatesTest do
     refute newer?("1.2.3.0", "1.2.3")
   end
 
+  test "a prerelease that extends another is newer, and a release beats every prerelease" do
+    import HalC2.ProviderUpdates, only: [newer?: 2]
+
+    assert newer?("1.0.0-alpha.1", "1.0.0-alpha")
+    refute newer?("1.0.0-alpha", "1.0.0-alpha.1")
+    assert newer?("1.0.0", "1.0.0-alpha.1")
+    refute newer?("1.0.0-alpha.1", "1.0.0")
+
+    # The semver spec's precedence chain, every pair in order.
+    chain =
+      ~w(1.0.0-alpha 1.0.0-alpha.1 1.0.0-alpha.beta 1.0.0-beta 1.0.0-beta.2 1.0.0-beta.11 1.0.0-rc.1 1.0.0)
+
+    for {low, i} <- Enum.with_index(chain), {high, j} <- Enum.with_index(chain), i != j do
+      assert newer?(high, low) == j > i, "#{high} vs #{low}"
+    end
+  end
+
   test "the shown mise command names the tool mise upgrades, not the short name",
        %{tmp_dir: dir} do
     installs = Path.join(dir, "mise/installs/npm-openai-codex/0.1.0")

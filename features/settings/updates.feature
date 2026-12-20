@@ -98,6 +98,13 @@ Feature: Updating the server, the desktop app and providers
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
   @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  Scenario: An up-to-date npm provider reads as current
+    Given npm finds nothing newer than the installed version it would install
+    When the user checks a global npm provider for updates
+    Then the provider reads as current
+
+  # Upstream #24062: npm provider updates only offer versions npm will install.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An unsuccessful npm check leaves the available version unknown
     When npm cannot check an installed provider's eligible releases
     Then the user sees no advertised update based on the registry tag alone

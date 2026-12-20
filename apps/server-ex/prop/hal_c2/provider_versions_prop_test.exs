@@ -58,6 +58,28 @@ defmodule HalC2.ProviderVersionsPropTest do
     end
   end
 
+  # Numbers that fit `Version` (it rejects numeric identifiers past 53 bits), text kept
+  # to what its parser takes.
+  # A small alphabet, so one prerelease often extends another (`alpha` and `alpha.1`).
+  defp oracle_semver do
+    let {major, minor, patch, pre} <-
+          {range(0, 1), range(0, 1), range(0, 1),
+           resize(3, list(oneof(["0", "1", "11", "2", "a", "b", "B", "ab"])))} do
+      base = "#{major}.#{minor}.#{patch}"
+      if pre == [], do: base, else: base <> "-" <> Enum.join(pre, ".")
+    end
+  end
+
+  property "newer agrees with Version.compare on semver strings Version can parse",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {a, b} <- {oracle_semver(), oracle_semver()} do
+      case {Version.parse(a), Version.parse(b)} do
+        {{:ok, va}, {:ok, vb}} -> newer?(a, b) == (Version.compare(va, vb) == :gt)
+        _ -> true
+      end
+    end
+  end
+
   property "a semantic version reads back from what it prints, whole",
     numtests: HalC2.Prop.numtests(200) do
     forall v <- semver() do

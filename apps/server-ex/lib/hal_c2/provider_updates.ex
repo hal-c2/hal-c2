@@ -1219,7 +1219,13 @@ defmodule HalC2.ProviderUpdates do
   def newer?(latest, current) do
     with {:ok, {core, pre}} <- version_key(latest),
          {:ok, {other, other_pre}} <- version_key(current) do
-      if core == other, do: compare_pre(pre, other_pre) == :gt, else: core > other
+      cond do
+        core != other -> core > other
+        # A release outranks its prereleases; below that, identifiers decide.
+        pre == [] -> other_pre != []
+        other_pre == [] -> false
+        true -> compare_pre(pre, other_pre) == :gt
+      end
     else
       _ -> false
     end
@@ -1269,11 +1275,12 @@ defmodule HalC2.ProviderUpdates do
 
   defp prerelease(_none), do: {:ok, []}
 
-  # A release outranks its prereleases; identifiers go left to right, numbers below
-  # text, text by code point (the byte order of its UTF-8), a prefix below what extends it.
+  # Both lists are non-empty at the top (`newer?/2` settles release vs prerelease).
+  # Identifiers go left to right, numbers below text, text by code point (the byte order
+  # of its UTF-8), a prefix below what extends it.
   defp compare_pre([], []), do: :eq
-  defp compare_pre([], _), do: :gt
-  defp compare_pre(_, []), do: :lt
+  defp compare_pre([], _), do: :lt
+  defp compare_pre(_, []), do: :gt
   defp compare_pre([same | a], [same | b]), do: compare_pre(a, b)
   defp compare_pre([a | _], [b | _]) when is_integer(a) and is_binary(b), do: :lt
   defp compare_pre([a | _], [b | _]) when is_binary(a) and is_integer(b), do: :gt

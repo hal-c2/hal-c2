@@ -609,6 +609,19 @@ defmodule HalC2.Steps.Settings.Updates do
     context
   end
 
+  step "npm finds nothing newer than the installed version it would install", context do
+    npm_says(context, "{}", 0)
+  end
+
+  step "the provider reads as current", context do
+    advisory = advisory(context, "Codex")
+    assert advisory["status"] == "current"
+    assert advisory["latestVersion"] == "0.1.0"
+    assert advisory["currentVersion"] == "0.1.0"
+    refute File.read!(npm_log(context)) =~ "@openai/codex@latest"
+    context
+  end
+
   step "npm cannot check an installed provider's eligible releases", context do
     context
     |> npm_says(~s({"error":{"code":"ENOTFOUND","summary":"registry unreachable"}}), 1)
@@ -787,12 +800,18 @@ defmodule HalC2.Steps.Settings.Updates do
     File.mkdir_p!(bin)
     File.write!(Path.join(bin, "outdated.json"), json)
 
+    File.write!(
+      Path.join(bin, "ls.json"),
+      ~s({"dependencies":{"@openai/codex":{"version":"0.1.0"}}})
+    )
+
     File.write!(Path.join(bin, "npm"), """
     #!/bin/sh
     dir=$(dirname "$0")
     echo "$@" >> "$dir/npm.log"
     case "$1" in
       outdated) cat "$dir/outdated.json"; exit #{sh(to_string(status))} ;;
+      ls) cat "$dir/ls.json" ;;
       view) echo '"9.9.9"' ;;
     esac
     """)
