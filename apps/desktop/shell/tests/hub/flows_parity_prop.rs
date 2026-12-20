@@ -681,6 +681,29 @@ fn step(sut: &mut Sut, model: &mut Model, op: &Op) {
     }
 }
 
+/// A shell with no shell store (no MC origin) still lists this machine,
+/// which it knows from the connection, and follows its index once the route
+/// opens (the property's first step, which found the store was needed).
+#[test]
+fn this_machine_s_flows_are_followed_without_a_shell_store() {
+    let mut sut = Sut::new();
+    sut.pump();
+    sut.hub
+        .with_controller::<Navigation, _>(|n, engine| n.open(engine, Route::Flows));
+    sut.pump();
+    let index: Vec<Value> = sut
+        .hub
+        .mc
+        .subscriptions()
+        .into_iter()
+        .map(|(_, shape)| shape)
+        .filter(|shape| shape["stream"] == "flows")
+        .collect();
+    assert_eq!(index.len(), 1, "{index:?}");
+    assert_eq!(index[0]["environment"], "env-1");
+    assert_eq!(sut.asks, 1, "this machine's node types are asked once");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
 
