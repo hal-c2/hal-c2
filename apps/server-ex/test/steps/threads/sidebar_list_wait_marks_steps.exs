@@ -110,7 +110,7 @@ defmodule HalC2.Steps.Threads.SidebarListWaitMarks do
     context
   end
 
-  step "marking a command that is not running reports it as unmatched and changes nothing",
+  step "marking a command that is not running is refused and changes nothing",
        context do
     title = World.current(context)
     before = World.row(context, title)
