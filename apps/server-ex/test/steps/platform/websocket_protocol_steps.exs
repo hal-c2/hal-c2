@@ -2,6 +2,7 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
   @moduledoc "Steps for `features/mc/platform/websocket-protocol.feature`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -1556,10 +1557,10 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
 
     File.write!(git, """
     #!/bin/sh
-    if [ "$(pwd -P)" = '#{resolved(repo)}' ] && mkdir '#{started}' 2>/dev/null; then
-      sleep #{@slow_launch / 1_000}
+    if [ "$(pwd -P)" = #{sh(resolved(repo))} ] && mkdir #{sh(started)} 2>/dev/null; then
+      sleep #{sh(div(@slow_launch, 1_000))}
     fi
-    exec '#{System.find_executable("git")}' "$@"
+    exec #{sh(System.find_executable("git"))} "$@"
     """)
 
     File.chmod!(git, 0o755)

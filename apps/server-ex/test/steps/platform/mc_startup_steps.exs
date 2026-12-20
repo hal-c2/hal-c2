@@ -1684,7 +1684,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     |> windows_launch("C:\\Windows\\system32")
     |> windows_settings(%{
       "Path" => "C:\\Windows\\system32;C:\\Program Files\\Git\\cmd",
-      "JAVA_HOME" => "C:\\Program Files\\Java\\jdk-21"
+      "JAVA_HOME" => "C:\\Program Files\\Java\\jdk-21",
+      "ProgramFiles(x86)" => "C:\\Program Files (x86)"
     })
   end
 
@@ -1696,6 +1697,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
 
     assert usual == usual_folders()
     assert context.booted["JAVA_HOME"] == "C:\\Program Files\\Java\\jdk-21"
+    assert context.booted["ProgramFiles(x86)"] == "C:\\Program Files (x86)"
     refute Map.has_key?(context.booted, "PATH")
     context
   end

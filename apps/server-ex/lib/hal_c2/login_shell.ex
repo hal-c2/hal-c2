@@ -154,7 +154,7 @@ defmodule HalC2.LoginShell do
     # A shell that exits at once has closed its port already and has no pid to ask for.
     pid = with {:os_pid, pid} <- Port.info(port, :os_pid), do: pid
     deadline = System.monotonic_time(:millisecond) + timeout
-    {exited?, result} = collect(port, {[], ""}, deadline, timeout)
+    {exited?, result} = collect(port, {[], ""}, deadline, {timeout, :posix})
     # Whatever the shell left running in its group goes too.
     if pid, do: System.cmd("kill", ["-KILL", "-#{pid}"], stderr_to_stdout: true)
     unless exited?, do: reap(port)
@@ -176,8 +176,9 @@ defmodule HalC2.LoginShell do
   defp charlist(false), do: false
   defp charlist(value), do: to_charlist(value)
 
-  # `tail` is the end of what came before, for a marker split across two reads.
-  defp collect(port, {acc, tail}, deadline, timeout) do
+  # `tail` is the end of what came before, for a marker split across two reads. `names` is
+  # whose variable names are kept: `:posix` or `:windows`.
+  defp collect(port, {acc, tail}, deadline, {timeout, names} = limits) do
     left = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
@@ -185,8 +186,8 @@ defmodule HalC2.LoginShell do
         acc = [acc | data]
 
         if String.contains?(tail <> data, @end_marker),
-          do: {false, parse(acc)},
-          else: collect(port, {acc, last(tail <> data)}, deadline, timeout)
+          do: {false, parse(acc, names)},
+          else: collect(port, {acc, last(tail <> data)}, deadline, limits)
 
       {^port, {:exit_status, status}} ->
         {true, {:error, "it exited with status #{status} before giving its environment"}}
@@ -200,7 +201,7 @@ defmodule HalC2.LoginShell do
     if byte_size(text) > size, do: binary_part(text, byte_size(text) - size, size), else: text
   end
 
-  defp parse(acc) do
+  defp parse(acc, names) do
     text = IO.iodata_to_binary(acc)
 
     with [_, after_start] <- :binary.split(text, @start <> "\n"),
@@ -208,7 +209,7 @@ defmodule HalC2.LoginShell do
       env =
         for entry <- String.split(body, <<0>>),
             [name, value] <- [String.split(entry, "=", parts: 2)],
-            name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/,
+            name?(name, names),
             into: %{},
             do: {name, value}
 
@@ -218,10 +219,14 @@ defmodule HalC2.LoginShell do
     end
   end
 
+  # A shell's variable names. Windows allows any name without `=`, `ProgramFiles(x86)` too.
+  defp name?(name, :posix), do: name =~ ~r/^[A-Za-z_][A-Za-z0-9_]*$/
+  defp name?(name, :windows), do: name =~ ~r/^[^=\x00-\x1f]+$/
+
   # --- Windows -------------------------------------------------------------------------
 
   # What the user saved in their settings, Machine then User (User wins), with `Path` the
-  # two joined. Written straight to the output in UTF-8, the same framing `parse/1` reads.
+  # two joined. Written straight to the output in UTF-8, the same framing `parse/2` reads.
   @windows_script """
   $ErrorActionPreference = 'Stop'
   try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}
@@ -372,7 +377,7 @@ defmodule HalC2.LoginShell do
 
     deadline = System.monotonic_time(:millisecond) + timeout
 
-    case collect(port, {[], ""}, deadline, timeout) do
+    case collect(port, {[], ""}, deadline, {timeout, :windows}) do
       {true, result} ->
         result
 
