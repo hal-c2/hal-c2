@@ -298,6 +298,8 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
   end
 
   test "a read that keeps failing is warned of once, and again after it succeeded", %{dir: dir} do
+    # The log-once table belongs to the rate limit gate.
+    start_supervised!(HalC2.GitHub.Limits)
     host = "ghes-unread-#{System.unique_integer([:positive])}.test"
     ctx = %{cwd: dir, host: host}
 

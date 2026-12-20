@@ -495,16 +495,18 @@ defmodule HalC2.PullRequests.GitHub do
   # again only when the kind changes or a read in between succeeded, so a failure GitHub
   # keeps repeating does not fill the log on every sweep.
   defp note_unread(ctx, repository, number, unread_kind) do
-    key = {__MODULE__, :unread, ctx.host, String.downcase(repository), number}
+    table = HalC2.GitHub.Limits.unread_table()
+    key = {ctx.host, String.downcase(repository), number}
+    told = if table, do: :ets.lookup(table, key), else: []
 
-    case {unread_kind, :persistent_term.get(key, nil)} do
-      {nil, nil} ->
+    case {unread_kind, told} do
+      {nil, []} ->
         :ok
 
       {nil, _told} ->
-        :persistent_term.erase(key)
+        :ets.delete(table, key)
 
-      {kind, kind} ->
+      {kind, [{_, kind}]} ->
         :ok
 
       {{field, message} = kind, _} ->
@@ -513,8 +515,10 @@ defmodule HalC2.PullRequests.GitHub do
             "read (#{message}); its other news stands"
         )
 
-        HalC2.PersistentTerm.put(key, kind)
+        if table, do: :ets.insert(table, {key, kind})
     end
+
+    :ok
   end
 
   defp activity_alias(%{"path" => [alias, "pullRequest", field | _]})
