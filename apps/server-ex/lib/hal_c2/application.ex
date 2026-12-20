@@ -191,6 +191,8 @@ defmodule HalC2.Application do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
       # Background fetches for branch status, shared per repository.
       HalC2.Vcs.Fetches,
+      # Checkouts whose untracked files failed to list, so status does not list them again.
+      HalC2.Vcs.UntrackedFailures,
       # One git action or branch change at a time per checkout.
       HalC2.Vcs.CheckoutLock,
       {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one},

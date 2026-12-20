@@ -1,0 +1,175 @@
+defmodule HalC2.VcsUntrackedFailuresPropTest do
+  @moduledoc """
+  A state machine over one checkout's status reads (`HalC2.Vcs.read_status/1`) and the
+  memory of untracked listings that failed (`HalC2.Vcs.UntrackedFailures`, upstream
+  #34460). Untracked folders come and go, one of them too big to list one by one within
+  the status output limit; time passes; the memory's server restarts. After each read:
+
+  - the untracked files were listed one by one exactly when no failure was remembered,
+    its retry time had come, or the untracked roots had changed since it failed;
+  - a listing that failed is retried a minute later, then after twice as long each time
+    it fails again, up to 30 minutes; one that worked forgets the failure, and so does a
+    restart;
+  - the read still answers, with the tracked change counted and the too-big folder shown
+    as one entry.
+  """
+
+  use ExUnit.Case, async: false
+  use PropCheck
+  use PropCheck.StateM
+
+  alias HalC2.Vcs.UntrackedFailures
+
+  @moduletag timeout: :infinity
+  @moduletag capture_log: true
+
+  @minute 60_000
+  @max_delay 30 * @minute
+
+  property "a failed untracked listing is retried on its backoff, or when the roots change",
+    numtests: HalC2.Prop.numtests(60),
+    max_size: 20 do
+    forall cmds <- commands(__MODULE__) do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            home = HalC2.Prop.scratch_home("vcs-untracked")
+            work = Path.join(home, "work")
+            File.mkdir_p!(work)
+            git(work, ~w(init -q -b main))
+            File.write!(Path.join(work, "cart.ts"), "one\n")
+            git(work, ~w(add cart.ts))
+            git(work, ~w(-c user.email=p@example.com -c user.name=P commit -q -m one))
+            File.write!(Path.join(work, "cart.ts"), "one\ntwo\n")
+
+            log = Path.join(home, "git-calls")
+            script = Path.join(home, "git")
+            File.write!(script, "#!/bin/sh\necho \"$*\" >> '#{log}'\nexec git \"$@\"\n")
+            File.chmod!(script, 0o755)
+            File.touch!(log)
+
+            clock = :atomics.new(1, signed: true)
+            HalC2.Prop.put_env(:git_command, script)
+            HalC2.Prop.put_env(:vcs_clock, fn -> :atomics.get(clock, 1) end)
+            # Listed one by one the big folder prints past this; collapsed it fits.
+            HalC2.Prop.put_env(:vcs_status_limits, max_bytes: 4_000)
+            HalC2.Prop.start_services([UntrackedFailures])
+
+            Process.put(:case, %{work: work, log: log, clock: clock})
+            {history, state, result} = run_commands(__MODULE__, cmds)
+            HalC2.Prop.stop_services()
+
+            (result == :ok)
+            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+            |> aggregate(command_names(cmds))
+          end,
+          fn -> %{cmds: cmds} end
+        )
+      end
+    end
+  end
+
+  # big: whether the folder too big to list is there; roots: the small untracked files
+  # there; memory: nil, or the failure remembered as %{roots, retry_at, delay}.
+  def initial_state, do: %{now: 0, big: false, roots: [], memory: nil}
+
+  def command(state) do
+    frequency([
+      {4, {:call, __MODULE__, :read, []}},
+      {3, {:call, __MODULE__, :pass, [oneof([1_000, @minute, 10 * @minute | edges(state)])]}},
+      {1, {:call, __MODULE__, :set_big, [not state.big]}},
+      {1, {:call, __MODULE__, :toggle_root, [oneof(~w(a.txt b.txt))]}},
+      {1, {:call, __MODULE__, :restart, []}}
+    ])
+  end
+
+  # Steps to just before and exactly at a remembered failure's retry time, where a
+  # wrong delay shows.
+  defp edges(%{memory: %{retry_at: at}, now: now}) when at - now > 1,
+    do: [at - now - 1, at - now]
+
+  defp edges(_state), do: []
+
+  def precondition(_state, _call), do: true
+
+  def next_state(state, _result, {:call, _, :pass, [ms]}), do: %{state | now: state.now + ms}
+  def next_state(state, _result, {:call, _, :set_big, [big]}), do: %{state | big: big}
+
+  def next_state(state, _result, {:call, _, :toggle_root, [root]}) do
+    roots = if root in state.roots, do: state.roots -- [root], else: [root | state.roots]
+    %{state | roots: roots}
+  end
+
+  def next_state(state, _result, {:call, _, :restart, []}), do: %{state | memory: nil}
+
+  def next_state(state, _result, {:call, _, :read, []}) do
+    cond do
+      not lists?(state) ->
+        state
+
+      state.big ->
+        delay = if state.memory, do: min(state.memory.delay * 2, @max_delay), else: @minute
+
+        %{
+          state
+          | memory: %{roots: roots_now(state), retry_at: state.now + delay, delay: delay}
+        }
+
+      true ->
+        %{state | memory: nil}
+    end
+  end
+
+  def postcondition(state, {:call, _, :read, []}, {listed, status}) do
+    files = Map.new(status["workingTree"]["files"], &{&1["path"], &1})
+
+    listed == if(lists?(state), do: 1, else: 0) and
+      match?(%{"insertions" => 1, "deletions" => 0}, files["cart.ts"]) and
+      Map.has_key?(files, "vendor/") == state.big and
+      Enum.all?(state.roots, &Map.has_key?(files, &1))
+  end
+
+  def postcondition(_state, _call, _result), do: true
+
+  defp lists?(%{memory: nil}), do: true
+
+  defp lists?(state),
+    do: state.now >= state.memory.retry_at or state.memory.roots != roots_now(state)
+
+  defp roots_now(state),
+    do: Enum.sort(if(state.big, do: ["vendor/" | state.roots], else: state.roots))
+
+  # --- commands ------------------------------------------------------------------------
+
+  # How many listings one by one the read made, and the status it answered.
+  def read do
+    %{work: work, log: log} = Process.get(:case)
+    before = calls(log)
+    {:ok, status} = HalC2.Vcs.read_status(work)
+    listed = Enum.count(calls(log) -- before, &String.contains?(&1, "--untracked-files=all"))
+    {listed, status}
+  end
+
+  def pass(ms), do: :atomics.add(Process.get(:case).clock, 1, ms)
+
+  def set_big(true) do
+    vendor = Path.join(Process.get(:case).work, "vendor")
+    File.mkdir_p!(vendor)
+
+    for n <- 1..300,
+        do: File.write!(Path.join(vendor, "package-#{n}-with-a-long-name.js"), "x\n")
+  end
+
+  def set_big(false), do: File.rm_rf!(Path.join(Process.get(:case).work, "vendor"))
+
+  def toggle_root(root) do
+    path = Path.join(Process.get(:case).work, root)
+    if File.exists?(path), do: File.rm!(path), else: File.write!(path, "x\n")
+  end
+
+  def restart, do: HalC2.Prop.restart_service(UntrackedFailures)
+
+  defp calls(log), do: log |> File.read!() |> String.split("\n", trim: true)
+
+  defp git(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+end
