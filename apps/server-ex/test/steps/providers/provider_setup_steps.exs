@@ -1185,7 +1185,10 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   # npm on the PATH answers from the registry it is set up with, which has 8.8.8.
   step "npm on the MC's path is configured for a company registry", context do
-    npm_on_path(context, ~s(echo '"8.8.8"'))
+    npm_on_path(
+      context,
+      ~s(echo '{"@openai/codex":{"current":"0.1.0","wanted":"8.8.8","latest":"8.8.8"}}'; exit 1)
+    )
   end
 
   step "npm on the MC's path fails to look the version up", context do
@@ -1274,7 +1277,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     prefix = Path.join(context.mc.home, "npm")
 
     assert context.mc.home |> Path.join("npm-view.log") |> File.read!() |> codex_lines() ==
-             ["view --global --prefix #{prefix} --json @openai/codex@latest version"]
+             ["outdated -g --prefix #{prefix} --json @openai/codex"]
 
     assert public_reads(context) == []
     context
@@ -1425,14 +1428,17 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   # It runs until it is killed, and says which process it is.
   step "its update command does not finish within five minutes", context do
-    World.put_app_env(:provider_update_timeout, 200)
+    World.put_app_env(:provider_update_minute, 10)
     pid = Path.join(context.mc.home, "npm/update.pid")
     context |> npm_update(~s(echo $$ > #{sh(pid)}\nexec sleep 600)) |> Map.put(:update_pid, pid)
   end
 
   step "the update fails as timed out", context do
-    assert {:error, "Update timed out.", _} = context.reply
-    assert %{"status" => "failed", "message" => "Update timed out."} = codex_update_state()
+    assert {:error, "Update timed out after 30 minutes.", _} = context.reply
+
+    assert %{"status" => "failed", "message" => "Update timed out after 30 minutes."} =
+             codex_update_state()
+
     # The command was stopped: `tail --pid` returns once that process is gone.
     pid = context.update_pid |> File.read!() |> String.trim()
 

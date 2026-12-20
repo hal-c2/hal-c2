@@ -90,14 +90,14 @@ Feature: Updating the server, the desktop app and providers
   clearly whether they worked.
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Provider updates respect npm's minimum release age
     Given npm would install an older version than the latest published release
     When the user checks a global npm provider for updates
     Then only the version npm would install is offered if it is newer than the installed one
 
   # Upstream #24062: npm provider updates only offer versions npm will install.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An unsuccessful npm check leaves the available version unknown
     When npm cannot check an installed provider's eligible releases
     Then the user sees no advertised update based on the registry tag alone
@@ -759,7 +759,7 @@ Feature: Updating the server, the desktop app and providers
       And installing it is allowed to go back in version
 
     # Upstream #23430: prerelease names with a second hyphen were cut short and compared equal.
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Prereleases that differ after a second hyphen are different versions
       Given an environment runs "1.4.0-nightly-2"
       When "1.4.0-nightly-3" is released
@@ -1192,14 +1192,14 @@ Feature: Updating the server, the desktop app and providers
       Then the switch proceeds without requiring a local database check
 
     # Upstream #32169: compare prerelease versions without locale or precision loss.
-    @backlog @desktop @mc @priority-low
+    @mc @backlog-desktop @priority-low
     Scenario: Prerelease text sorts by code point across locales
       Given two prereleases differ only in the identifiers "Z" and "a"
       When the updater compares them
       Then it ranks "Z" before "a" in every locale
 
     # Upstream #32169: compare prerelease versions without locale or precision loss.
-    @backlog @desktop @mc @priority-low
+    @mc @backlog-desktop @priority-low
     Scenario: Large numeric prerelease identifiers keep their precision
       Given two prereleases end in "9007199254740992" and "9007199254740993"
       When the updater compares them
@@ -1280,7 +1280,7 @@ Feature: Updating the server, the desktop app and providers
         | was installed in a way the MC cannot update | This installation cannot be updated from here. |
 
     # Upstream #22506: a failed update said only that it failed.
-    @backlog @mc
+    @mc
     Scenario Outline: A failed provider update says what the updater said last
       Given updating Codex fails and its updater wrote <output>
       When the user updates Codex
@@ -1297,11 +1297,11 @@ Feature: Updating the server, the desktop app and providers
     Scenario: A provider update that times out says so
       Given updating Codex takes longer than the MC waits
       When the user updates Codex
-      Then the user is told "Update timed out."
+      Then the user is told "Update timed out after 30 minutes."
 
     # Upstream #28132: a silent 300 MB download outlived the five-minute limit and was killed,
     # leaving the provider half installed; the limit is now 30 minutes and the message names it.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario Outline: A provider update is given 30 minutes before it times out
       Given updating Claude stays silent for <duration> while it downloads
       When the user updates Claude
@@ -1587,7 +1587,7 @@ Feature: Updating the server, the desktop app and providers
       And the check stays busy until both have answered
     # Upstream #26298: a failed Claude update showed the updater's closing hint ("Try running
     # claude doctor") instead of the error it printed first.
-    @backlog @mc
+    @mc
     Scenario: A failed provider update shows the updater's error, not its closing hint
       Given updating Claude fails with the error "release host unreachable"
       And the updater ends its output with a hint to run its diagnostics
@@ -1597,7 +1597,7 @@ Feature: Updating the server, the desktop app and providers
 
     # Upstream #36472: mise updates looked up only short tool names and missed tools configured
     # by their backend name (such as "npm:@openai/codex").
-    @backlog @mc
+    @mc
     Scenario: mise updates a provider tool configured by its backend name
       Given a provider is installed through mise under its backend name rather than a short alias
       When the user updates that provider

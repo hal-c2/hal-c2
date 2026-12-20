@@ -11,11 +11,13 @@ defmodule HalC2.Steps.Settings.Updates do
 
   Providers are fake CLIs under the MC's home, laid out the way each installer
   lays them out, as `HalC2.ProviderUpdatesTest` does. `--version` prints the version
-  in the file beside the script; an update writes 9.9.9 there. The latest release
+  in the file beside the script; an update writes 9.9.9 there, after the seconds in
+  `delay`, or says what `stderr` holds and fails. The latest release
   is 9.9.9, as if already read from the registry.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Steps.Settings.HotCodeUpgrade
   alias HalC2.Test.Mc
@@ -30,7 +32,10 @@ defmodule HalC2.Steps.Settings.Updates do
   dir=$(dirname "$(readlink -f "$0")")
   case "$1" in
     --version) printf "$(cat "$dir/format")\\n" "$(cat "$dir/version")" ;;
-    update) echo 9.9.9 > "$dir/version" ;;
+    update)
+      [ -f "$dir/delay" ] && sleep "$(cat "$dir/delay")"
+      if [ -f "$dir/stderr" ]; then cat "$dir/stderr" >&2; exit 1; fi
+      echo 9.9.9 > "$dir/version" ;;
   esac
   """
 
@@ -469,7 +474,7 @@ defmodule HalC2.Steps.Settings.Updates do
     npm = Path.join([context.mc.home, "npm", "bin", "npm"])
     File.write!(npm, "#!/bin/sh\nsleep 5\n")
     File.chmod!(npm, 0o755)
-    World.put_app_env(:provider_update_timeout, 200)
+    World.put_app_env(:provider_update_minute, 10)
     context
   end
 
@@ -508,6 +513,298 @@ defmodule HalC2.Steps.Settings.Updates do
     refute :persistent_term.get({HalC2.ProviderUpdates, "codex", :reading}, false)
     context
   end
+
+  # --- version order -------------------------------------------------------------------------
+
+  # `HalC2.ProviderUpdates.newer?/2` is the one place the MC orders release versions;
+  # `prop/hal_c2/provider_versions_prop_test.exs` states its laws.
+  step "an environment runs {string}", %{args: [version]} = context do
+    context = install(context, "Codex", "a global npm install")
+    codex = Path.join([context.mc.home, "npm/lib/node_modules/@openai/codex/bin"])
+    File.write!(Path.join(codex, "version"), version <> "\n")
+    Map.put(context, :running, version)
+  end
+
+  step "{string} is released", %{args: [version]} = context do
+    HalC2.PersistentTerm.put(
+      {HalC2.ProviderUpdates, "codex"},
+      {version, System.monotonic_time(:millisecond)}
+    )
+
+    context |> check() |> Map.put(:released, version)
+  end
+
+  step "{string} is offered as an update", %{args: [version]} = context do
+    advisory = advisory(context, "Codex")
+    assert advisory["currentVersion"] == context.running
+    assert advisory["latestVersion"] == version
+    assert advisory["status"] == "behind_latest"
+    context
+  end
+
+  step ~r/^two prereleases differ only in the identifiers "(?<low>[^"]+)" and "(?<high>[^"]+)"$/,
+       %{args: [one, other]} = context do
+    Map.put(context, :pair, {"1.0.0-" <> one, "1.0.0-" <> other})
+  end
+
+  step ~r/^two prereleases end in "(?<one>\d+)" and "(?<other>\d+)"$/,
+       %{args: [one, other]} = context do
+    Map.put(context, :pair, {"1.0.0-rc." <> one, "1.0.0-rc." <> other})
+  end
+
+  step "the updater compares them", context do
+    {one, other} = context.pair
+
+    Map.put(
+      context,
+      :order,
+      {HalC2.ProviderUpdates.newer?(one, other), HalC2.ProviderUpdates.newer?(other, one)}
+    )
+  end
+
+  # Byte order, whatever LC_ALL says: the comparison never asks the locale.
+  step ~r/^it ranks "(?<first>[^"]+)" before "(?<second>[^"]+)" in every locale$/,
+       %{args: [first, second]} = context do
+    {one, other} = context.pair
+    assert String.ends_with?(one, first) and String.ends_with?(other, second)
+    assert {false, true} = context.order
+
+    for locale <- ["C", "en_US.UTF-8", "tr_TR.UTF-8", "sv_SE.UTF-8"] do
+      previous = System.get_env("LC_ALL")
+      System.put_env("LC_ALL", locale)
+      assert HalC2.ProviderUpdates.newer?(other, one)
+      refute HalC2.ProviderUpdates.newer?(one, other)
+      if previous, do: System.put_env("LC_ALL", previous), else: System.delete_env("LC_ALL")
+    end
+
+    context
+  end
+
+  step "it ranks the second release higher", context do
+    assert {false, true} = context.order
+    context
+  end
+
+  # --- what npm would install ----------------------------------------------------------------
+
+  step "npm would install an older version than the latest published release", context do
+    npm_says(
+      context,
+      ~s({"@openai/codex":{"current":"0.1.0","wanted":"9.8.0","latest":"9.8.0"}}),
+      1
+    )
+  end
+
+  step "the user checks a global npm provider for updates", context do
+    read_provider_latest(context)
+  end
+
+  step "only the version npm would install is offered if it is newer than the installed one",
+       context do
+    advisory = advisory(context, "Codex")
+    assert advisory["latestVersion"] == "9.8.0"
+    assert advisory["status"] == "behind_latest"
+    # `npm view` would have said 9.9.9: it never asked.
+    refute File.read!(npm_log(context)) =~ "@openai/codex@latest"
+    context
+  end
+
+  step "npm cannot check an installed provider's eligible releases", context do
+    context
+    |> npm_says(~s({"error":{"code":"ENOTFOUND","summary":"registry unreachable"}}), 1)
+    |> read_provider_latest()
+  end
+
+  step "the user sees no advertised update based on the registry tag alone", context do
+    advisory = advisory(context, "Codex")
+    assert advisory["status"] == "unknown"
+    assert advisory["latestVersion"] == nil
+    assert advisory["currentVersion"] == "0.1.0"
+    context
+  end
+
+  # --- what a failed update says -------------------------------------------------------------
+
+  step ~r/^updating Codex fails and its updater wrote (?<output>.+)$/,
+       %{args: [output]} = context do
+    {stdout, stderr} =
+      case output do
+        ~s("EACCES: permission denied" as its last error line) ->
+          {"installing @openai/codex\n", "EACCES: permission denied\n"}
+
+        ~s(no error lines and "npm ERR! code E404" as its last output line) ->
+          {"looking up @openai/codex\nnpm ERR! code E404\n", ""}
+
+        "an error line 500 characters long" ->
+          {"", "Error: " <> String.duplicate("x", 493) <> "\n"}
+      end
+
+    context = install(context, "Codex", "a global npm install")
+    prefix = Path.join(context.mc.home, "npm")
+    File.write!(Path.join(prefix, "stdout"), stdout)
+    File.write!(Path.join(prefix, "stderr"), stderr)
+
+    npm = Path.join(prefix, "bin/npm")
+
+    File.write!(
+      npm,
+      "#!/bin/sh\nprefix=$(dirname \"$(dirname \"$0\")\")\ncat \"$prefix/stdout\"\ncat \"$prefix/stderr\" >&2\nexit 1\n"
+    )
+
+    Map.put(context, :said, String.trim(stderr <> stdout))
+  end
+
+  step ~r/^the update fails with a message ending in (?<ending>.+)$/,
+       %{args: [ending]} = context do
+    ending =
+      case ending do
+        "its first 200 characters" ->
+          context.said |> String.split("\n") |> hd() |> String.slice(0, 200)
+
+        quoted ->
+          String.trim(quoted, ~s("))
+      end
+
+    assert {:error, message, _} = context.reply
+    assert message == "Update command exited with code 1: " <> ending
+    context
+  end
+
+  step "updating Claude fails with the error {string}", %{args: [error]} = context do
+    context = install(context, "Claude", "its own updater")
+    File.write!(Path.join(claude_dir(context), "stderr"), "Error: " <> error <> "\n")
+    context
+  end
+
+  step "the updater ends its output with a hint to run its diagnostics", context do
+    File.write!(
+      Path.join(claude_dir(context), "stderr"),
+      ~s(Try running "claude doctor" for diagnostics\n),
+      [:append]
+    )
+
+    context
+  end
+
+  step "the update fails with a message naming {string}", %{args: [error]} = context do
+    assert {:error, message, _} = context.reply
+    assert message =~ error
+    refute message =~ "claude doctor"
+    context
+  end
+
+  # A minute is a tenth of a second here, so the 30 minutes an update is given pass in 3.
+  step ~r/^updating Claude stays silent for (?<minutes>\d+) minutes while it downloads$/,
+       %{args: [minutes]} = context do
+    World.put_app_env(:provider_update_minute, 100)
+    context = install(context, "Claude", "its own updater")
+    delay = :erlang.float_to_binary(String.to_integer(minutes) / 10, decimals: 1)
+    File.write!(Path.join(claude_dir(context), "delay"), delay)
+    context
+  end
+
+  step "the update finishes", context do
+    assert {:ok, %{"providers" => providers}} = context.reply
+    claude = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    assert %{"status" => "succeeded"} = claude["updateState"]
+    context
+  end
+
+  # --- mise --------------------------------------------------------------------------------
+
+  step "a provider is installed through mise under its backend name rather than a short alias",
+       context do
+    context = setup_providers(context)
+    installs = Path.join(context.mc.home, "mise/installs/npm-openai-codex/0.1.0")
+
+    codex =
+      cli(context, "mise/installs/npm-openai-codex/0.1.0/bin/codex", "bin/codex", "codex-cli %s")
+
+    World.put_app_env(:codex_command, [codex])
+
+    bin = Path.join(context.mc.home, "mise-bin")
+    File.mkdir_p!(bin)
+
+    File.write!(
+      Path.join(bin, "mise.json"),
+      JSON.encode!(%{
+        "node" => [%{"install_path" => Path.join(context.mc.home, "mise/installs/node/22.0.0")}],
+        "npm:@openai/codex" => [%{"install_path" => installs}]
+      })
+    )
+
+    File.write!(Path.join(bin, "mise"), """
+    #!/bin/sh
+    dir=$(dirname "$0")
+    echo "$@" >> "$dir/mise.log"
+    case "$1" in
+      ls) cat "$dir/mise.json" ;;
+      upgrade) echo 9.9.9 > #{sh(Path.join(installs, "bin/version"))} ;;
+    esac
+    """)
+
+    File.chmod!(Path.join(bin, "mise"), 0o755)
+    World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    Map.put(context, :mise_log, Path.join(bin, "mise.log"))
+  end
+
+  step "the user updates that provider", context do
+    {reply, context} = World.call(context, "server.updateProvider", %{"provider" => "codex"})
+    assert {:ok, _} = reply
+    Map.put(context, :reply, reply)
+  end
+
+  step "the MC matches the configured mise tool and runs the upgrade with that backend name",
+       context do
+    assert context.mise_log |> File.read!() |> String.split("\n", trim: true) ==
+             ["ls --json --installed", "upgrade npm:@openai/codex"]
+
+    context
+  end
+
+  # An npm on the PATH that logs what it is asked, answers `npm outdated` with `json` and
+  # exits `status`, and answers `npm view` with the registry's 9.9.9 (which ignores a
+  # minimum release age).
+  defp npm_says(context, json, status) do
+    context = install(context, "Codex", "a global npm install")
+    :persistent_term.erase({HalC2.ProviderUpdates, "codex"})
+    World.put_app_env(:provider_update_checks, true)
+    :ok = HalC2.Settings.watch(self())
+
+    bin = Path.join(context.mc.home, "path-bin")
+    File.mkdir_p!(bin)
+    File.write!(Path.join(bin, "outdated.json"), json)
+
+    File.write!(Path.join(bin, "npm"), """
+    #!/bin/sh
+    dir=$(dirname "$0")
+    echo "$@" >> "$dir/npm.log"
+    case "$1" in
+      outdated) cat "$dir/outdated.json"; exit #{sh(to_string(status))} ;;
+      view) echo '"9.9.9"' ;;
+    esac
+    """)
+
+    File.chmod!(Path.join(bin, "npm"), 0o755)
+    World.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    Map.put(context, :npm_log, Path.join(bin, "npm.log"))
+  end
+
+  defp npm_log(context), do: context.npm_log
+
+  # A check starts the read of the latest release; the providers are asked again once it ends.
+  defp read_provider_latest(context) do
+    context = check(context)
+    await_read()
+    check(context)
+  end
+
+  defp await_read do
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+    :ok
+  end
+
+  defp claude_dir(context), do: Path.join(context.mc.home, "claude/bin")
 
   # --- desktop app helpers -------------------------------------------------------------------
 
