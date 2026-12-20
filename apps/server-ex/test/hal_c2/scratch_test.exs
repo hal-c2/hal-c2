@@ -17,6 +17,13 @@ defmodule HalC2.ScratchTest do
     assert Path.basename(one) =~ ~r/^x-#{System.pid()}-\d+\.json$/
   end
 
+  # Review of #3293: a scratch folder took the umask's mode, so another account could
+  # read what it held.
+  test "a scratch folder is its owner's alone" do
+    assert {:ok, %{mode: mode}} = File.stat(Scratch.dir("x"))
+    assert Bitwise.band(mode, 0o777) == 0o700
+  end
+
   test "idle days: seven until chosen, and null keeps folders" do
     assert Scratch.idle_days(%{}) == 7
     assert Scratch.idle_days(%{"storageCleanup" => %{"threadTempAfterDays" => 30}}) == 30
