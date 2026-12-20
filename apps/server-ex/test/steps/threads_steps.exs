@@ -2433,6 +2433,206 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # --- limited-threads.feature: delegated subagents ------------------------------------
+
+  # The agent in the thread delegates a task while its turn runs; the subagent stops on the
+  # limit, and the caller's turn is stopped so it can be put away, letting the task's
+  # result it queued run.
+  step ~r/^the subagent of a delegated task stopped on a usage limit that resets at (?<time>\d{1,2}:\d{2})(?: and is set to resume at the reset)?$/,
+       %{args: [time]} = context do
+    caller = World.current(context)
+    caller_id = World.thread_id(context, caller)
+    reset = next_clock(time)
+    {{:ok, _}, context} = World.send_message(context, caller, "wait for it")
+    World.await_runs(context, caller, ["running"])
+
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(
+               context,
+               caller,
+               "delegate_task",
+               %{"task" => "usage limit until #{div(reset, 1000)}", "mode" => "async"},
+               "claudeAgent"
+             )
+
+    state = World.await_state(context, caller, &HalC2.StreamState.get(&1, "subagent")[task])
+    child = HalC2.StreamState.get(state, "subagent")[task]["childThreadId"]
+    World.await_row(child, &(&1["lastErrorClass"] == "usage_limit"))
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => caller_id,
+        "holdQueue" => false
+      })
+
+    World.await_thread(context, caller, fn state ->
+      Enum.all?(
+        HalC2.StreamState.list(state, "run"),
+        &(&1["status"] in ~w(completed failed interrupted cancelled))
+      )
+    end)
+
+    World.await_row(caller_id, &(&1["activeRunId"] == nil))
+
+    context
+    |> put_in([:threads, "subagent"], child)
+    |> Map.merge(%{limit_reset: reset, limit_time: time, caller: caller, task_id: task})
+  end
+
+  step "the user turned on snoozing for limited threads", context do
+    Mc.ensure(HalC2.Settings)
+    write_settings(context, %{"snoozeLimitedThreads" => true})
+    assert HalC2.Settings.settings()["snoozeLimitedThreads"] == true
+    context
+  end
+
+  step ~r/^the thread that delegated it is (?<state>archived|deleted|settled)$/,
+       %{args: [put_away]} = context do
+    id = World.thread_id(context, context.caller)
+    type = %{"archived" => "thread.archive", "deleted" => "thread.delete"}[put_away]
+    type = type || "thread.settle"
+    {{:ok, _}, context} = World.dispatch(context, %{"type" => type, "threadId" => id})
+
+    World.await_row(
+      id,
+      &(&1["archivedAt"] != nil or &1["deletedAt"] != nil or &1["settledOverride"] == "settled")
+    )
+
+    context
+  end
+
+  step ~r/^the subagent is not armed to continue at (?<time>\d{1,2}:\d{2})$/,
+       %{args: [time]} = context do
+    at = next_clock(time)
+
+    for now <- [System.system_time(:millisecond), at - 1, at, at + 60_000],
+        do: assert(recoveries(context, "subagent", now) == [])
+
+    row = World.row(context, "subagent")
+    assert row["lastErrorClass"] == "usage_limit"
+    refute row["limitRecovery"]
+    refute row["snoozedUntil"]
+    refute continued?(context, "subagent")
+    context
+  end
+
+  step ~r/^the user unarchives the thread that delegated it before (?<time>\d{1,2}:\d{2})$/,
+       %{args: [_time]} = context do
+    id = World.thread_id(context, context.caller)
+    # Nothing arms the subagent while its caller is archived.
+    assert recoveries(context, "subagent", System.system_time(:millisecond)) == []
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{"type" => "thread.unarchive", "threadId" => id})
+
+    World.await_row(id, &(&1["archivedAt"] == nil))
+    context
+  end
+
+  step ~r/^the subagent continues on its own at (?<time>\d{1,2}:\d{2})$/,
+       %{args: [time]} = context do
+    at = next_clock(time)
+    # The sweep arms it now, and its reset is not here yet.
+    assert [%{"type" => "thread.metadata.update"}] =
+             recoveries(context, "subagent", System.system_time(:millisecond))
+
+    World.await_row(
+      World.thread_id(context, "subagent"),
+      &(&1["limitRecovery"]["autoResume"] == true)
+    )
+
+    assert resumes(context, "subagent", at - 1) == []
+    continues(context, "subagent", at)
+  end
+
+  # --- limited-threads.feature: a resume cut off by a restart ------------------------
+
+  # The sweep arms the stopped thread, sends its resume at the reset, and the agent
+  # answers it.
+  step ~r/^"(?<thread>[^"]+)" sent its automatic resume at (?<time>\d{1,2}:\d{2})$/,
+       %{args: [thread, time]} = context do
+    context = limit_stop(context, thread, time)
+    id = World.thread_id(context, thread)
+    at = next_clock(time)
+    assert [%{"type" => "thread.metadata.update"}] = recoveries(context, thread, at - 60_000)
+    World.await_row(id, &(&1["limitRecovery"]["autoResume"] == true))
+    assert [%{"usageLimitContinuationOfRunId" => limited}] = resumes(context, thread, at)
+
+    state =
+      World.await_thread(context, thread, fn state ->
+        case state |> HalC2.StreamState.list("run") |> Enum.sort_by(& &1["ordinal"]) do
+          [%{"id" => ^limited}, %{"status" => "completed"}] -> true
+          _ -> false
+        end
+      end)
+
+    [_, resume] = state |> HalC2.StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+    Map.merge(context, %{clock: at, resume_run: resume})
+  end
+
+  # The MC stops with the resume sent but not started, as it records the run in that
+  # moment: the agent never saw it.
+  step "the MC restarts before the agent starts that resume", context do
+    thread = context.thread
+    run = context.resume_run
+    assert continuations(context, thread) == 1
+
+    World.put_entity(context, thread, "run", run["id"], %{
+      "s" => %{"status" => "starting", "startedAt" => nil, "completedAt" => nil}
+    })
+
+    World.put_entity(context, thread, "run-attempt", run["activeAttemptId"], %{
+      "s" => %{"status" => "pending", "providerTurnId" => nil, "completedAt" => nil}
+    })
+
+    Map.merge(context, %{mc: Mc.restart(context.mc), clients: %{}})
+  end
+
+  step ~r/^"(?<thread>[^"]+)" continues on its own$/, %{args: [thread]} = context do
+    id = context.resume_run["id"]
+
+    state =
+      World.await_thread(context, thread, fn state ->
+        HalC2.StreamState.get(state, "run")[id]["status"] in ~w(completed failed interrupted cancelled)
+      end)
+
+    assert %{"status" => "completed", "startedAt" => started} =
+             HalC2.StreamState.get(state, "run")[id]
+
+    assert started
+
+    # It went out again as the run it was; the sweep sends no other.
+    assert resumes(context, thread, context.clock) == []
+    assert length(World.entities(context, thread, "run")) == 2
+    context
+  end
+
+  step "its timeline shows one continuation message", context do
+    assert continuations(context, context.thread) == 1
+    context
+  end
+
+  # The MC starts again after the agent answered the resume: nothing goes out again.
+  step "a resume the agent had already started is not sent again", context do
+    thread = context.thread
+    context = Map.merge(context, %{mc: Mc.restart(context.mc), clients: %{}})
+    runs = World.entities(context, thread, "run")
+    assert length(runs) == 2
+    assert Enum.all?(runs, &(&1["status"] in ~w(failed completed)))
+    assert resumes(context, thread, context.clock) == []
+    assert continuations(context, thread) == 1
+    context
+  end
+
+  defp continuations(context, thread) do
+    context
+    |> World.stream(thread)
+    |> HalC2.StreamState.list("message")
+    |> Enum.count(&(&1["role"] == "user" and &1["text"] == "Continue where you left off."))
+  end
+
   # Every command a sweep at `at` dispatches for the thread.
   defp recoveries(context, thread, at) do
     id = World.thread_id(context, thread)
