@@ -1,15 +1,17 @@
 defmodule HalC2.Checkpoint.Restores do
   @moduledoc """
-  The checkouts a rollback is putting files back in right now, so a turn starting in
+  The checkouts a restore is putting files back in right now, so a turn starting in
   one of them waits for the restore instead of working on files about to change
   under it (upstream #23671).
 
   Checkouts are compared by real path, and one inside another counts as the same: a
   thread reaching the checkout through a symlink, a parent folder or a folder inside it
-  waits too. A rollback `hold/2`s its checkout while it restores; a turn `await/1`s its
-  own before its provider starts. A hold ends when its function returns or raises, or
-  when the process holding it dies, so a failed or killed restore never leaves a turn
-  waiting.
+  waits too. A rollback `hold/2`s its checkout from the restore through the provider's
+  rewind, and each `HalC2.Checkpoint.restore/2` holds it for the guard that stops its
+  git; a turn `await/1`s its own before its provider starts. A hold ends when its
+  function returns or raises, or when its owner dies, so a failed or killed restore
+  never leaves a turn waiting, and a restore whose caller was killed holds on until
+  its guard has stopped the git still writing files.
   """
 
   use GenServer
@@ -19,23 +21,35 @@ defmodule HalC2.Checkpoint.Restores do
 
   @doc """
   Runs `fun` with `cwd` held: turns starting in an overlapping checkout wait until it
-  returns.
+  returns, or until `owner` dies if `fun` never returns (its caller killed). With no
+  registry running (an MC without one, a test) `fun` runs as it is; a registry that goes
+  away as the hold starts (restarting) could not hold it, so `fun` does not run and the
+  restore fails saying so, rather than change files under a turn that would not wait.
   """
-  @spec hold(Path.t(), (-> result)) :: result when result: var
-  def hold(cwd, fun) do
-    case Process.whereis(__MODULE__) do
+  @spec hold(Path.t(), (-> result), pid) :: result | {:error, String.t()} when result: var
+  def hold(cwd, fun, owner \\ self()) do
+    case register(cwd, owner) do
       nil ->
         fun.()
 
-      server ->
-        ref = GenServer.call(server, {:hold, real(cwd), self()})
+      :restarting ->
+        {:error,
+         "the checkout could not be marked as being restored (the registry was restarting); try again"}
 
+      {server, ref} ->
         try do
           fun.()
         after
           GenServer.cast(server, {:release, ref})
         end
     end
+  end
+
+  defp register(cwd, owner) do
+    with server when is_pid(server) <- Process.whereis(__MODULE__),
+         do: {server, GenServer.call(server, {:hold, real(cwd), owner})}
+  catch
+    :exit, _ -> :restarting
   end
 
   @doc """
@@ -62,24 +76,29 @@ defmodule HalC2.Checkpoint.Restores do
 
   defp inside?(path, dir), do: String.starts_with?(path, String.trim_trailing(dir, "/") <> "/")
 
-  @doc "`path` with its symlinks resolved (macOS temp paths go through /var -> /private/var)."
+  @doc """
+  `path` with its symlinks resolved (macOS temp paths go through /var -> /private/var).
+  Components resolve in order as realpath(3) does: a link first, then a `..` after it
+  steps out of where the link led.
+  """
   @spec real(Path.t()) :: Path.t()
-  def real(path), do: real(path, 40)
+  def real(path), do: path |> Path.absname() |> Path.split() |> walk("/", 40)
 
-  # A link's target is resolved in turn (it may itself pass through links); `hops` bounds
-  # a cycle the way the kernel's ELOOP does.
-  defp real(path, hops) do
-    path
-    |> Path.expand()
-    |> Path.split()
-    |> Enum.reduce("/", fn part, dir ->
-      next = Path.join(dir, part)
+  # `hops` is one budget for the whole path, spent on each link followed, so a cycle
+  # ends the way the kernel's ELOOP does and links naming links cost one hop each; a
+  # link left once it runs out is taken as a folder.
+  defp walk([], dir, _hops), do: dir
+  defp walk(["/" | rest], _dir, hops), do: walk(rest, "/", hops)
+  defp walk(["." | rest], dir, hops), do: walk(rest, dir, hops)
+  defp walk([".." | rest], dir, hops), do: walk(rest, Path.dirname(dir), hops)
 
-      case hops > 0 and :file.read_link_all(next) do
-        {:ok, target} -> real(Path.expand(to_string(target), dir), hops - 1)
-        _ -> next
-      end
-    end)
+  defp walk([part | rest], dir, hops) do
+    next = Path.join(dir, part)
+
+    case hops > 0 and :file.read_link_all(next) do
+      {:ok, target} -> walk(Path.split(to_string(target)) ++ rest, dir, hops - 1)
+      _ -> walk(rest, next, hops)
+    end
   end
 
   @impl true

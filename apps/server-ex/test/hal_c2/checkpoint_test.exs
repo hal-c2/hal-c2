@@ -554,6 +554,24 @@ defmodule HalC2.CheckpointTest do
     assert git!(fresh, ~w(status --porcelain)) == "?? file.txt\n"
   end
 
+  # The capture's private object directory was listed with a glob on its absolute path,
+  # so a checkout named like a pattern published nothing and the checkpoint was lost.
+  test "a capture in a checkout whose path holds glob characters is kept", %{tmp_dir: dir} do
+    repo = Path.join(dir, "project[1]")
+    File.mkdir_p!(repo)
+    git!(repo, ~w(init -q -b main))
+    File.write!(Path.join(repo, "file.txt"), "v1\n")
+
+    scope = Checkpoint.scope_id("t")
+    checkpoint = Checkpoint.capture_run(repo, scope, 1, "run-1", "n", "t", nil)
+    assert checkpoint["status"] == "ready"
+    File.write!(Path.join(repo, "file.txt"), "v2\n")
+
+    assert :ok = Checkpoint.restore(repo, checkpoint["ref"])
+    assert File.read!(Path.join(repo, "file.txt")) == "v1\n"
+    git!(repo, ~w(fsck --connectivity-only --no-dangling))
+  end
+
   test "outside a repository the checkpoint is missing" do
     # tmp_dir sits inside this repository's checkout, so use the system temp dir.
     outside =

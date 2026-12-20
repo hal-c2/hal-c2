@@ -286,6 +286,9 @@ defmodule HalC2.Orchestration.Rollback do
           {:error, {_status, detail}} ->
             {:error, "Could not restore the checkpoint: #{restore_detail(detail)}"}
 
+          {:error, reason} when is_binary(reason) ->
+            {:error, "Could not restore the checkpoint: #{reason}"}
+
           {:error, reason} ->
             {:error, "Could not restore the checkpoint: #{inspect(reason)}"}
         end

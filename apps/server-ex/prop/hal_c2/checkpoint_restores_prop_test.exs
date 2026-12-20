@@ -3,10 +3,12 @@ defmodule HalC2.CheckpointRestoresPropTest do
   The registry of checkouts a rollback is restoring (`HalC2.Checkpoint.Restores`,
   upstream #23671). A turn awaiting a checkout waits exactly while a restore holds one
   overlapping it: the same folder, one inside it or one around it, reached through any
-  chain of symlinks. A hold ends when its restore returns or its process dies, and that
-  wakes every turn no other hold still blocks, never one it does; a turn that gave up
-  waiting is forgotten with the rest. A registry that restarts holds nothing and lets
-  every waiting turn go.
+  chain of symlinks, and through a `..` after a link. A hold ends when its restore
+  returns or its owner dies, and that wakes every turn no other hold still blocks, never
+  one it does; a turn that gave up waiting is forgotten with the rest. A restore held for
+  its guard (`HalC2.Checkpoint.restore/2`) whose caller is killed holds on until the
+  guard has stopped its writer. A registry that restarts holds nothing and lets every
+  waiting turn go.
   """
 
   use ExUnit.Case, async: false
@@ -19,7 +21,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   # Each name, and the folder it really is. Links: "ab" -> w/a/b (absolute), "ab2" ->
   # "ab" (a link to a link), "wl" -> "w" (a linked parent), "wd" -> "wl/d" (a link
-  # through a linked parent).
+  # through a linked parent), "up" -> "ab/../.." (a `..` stepping out of where a link
+  # led: w/a/b, then w/a, then w, never the folder the link sits in).
   @canon %{
     "w" => "w",
     "w/a" => "w/a",
@@ -28,7 +31,10 @@ defmodule HalC2.CheckpointRestoresPropTest do
     "ab" => "w/a/b",
     "ab2" => "w/a/b",
     "wl/a" => "w/a",
-    "wd" => "w/d"
+    "wd" => "w/d",
+    "up" => "w",
+    "up/d" => "w/d",
+    "ab/../../d" => "w/d"
   }
 
   # How long a receipt the registry owes may take before the case fails instead of hanging.
@@ -47,6 +53,7 @@ defmodule HalC2.CheckpointRestoresPropTest do
             File.ln_s!("ab", Path.join(root, "ab2"))
             File.ln_s!("w", Path.join(root, "wl"))
             File.ln_s!("wl/d", Path.join(root, "wd"))
+            File.ln_s!("ab/../..", Path.join(root, "up"))
             Process.put(:root, root)
             Process.put(:holders, %{})
             Process.put(:waiters, %{})
@@ -86,45 +93,56 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   # --- the model ----------------------------------------------------------------------
 
-  # holds: a running restore's folder, and whether the registry still knows it (a
-  # restart forgets it). waiters: a waiting turn's folder, and whether its process lives.
+  # holds: a running restore's folder, whether the registry still knows it (a restart
+  # forgets it), whether it is held for a guard (`guarded`) and whether the restore's
+  # process still runs (`running`; a killed one's guard may still be stopping its git).
+  # waiters: a waiting turn's folder, and whether its process lives.
   def initial_state, do: %{next: 0, holds: %{}, waiters: %{}}
 
   def command(state) do
     names = elements(Map.keys(@canon))
-    holds = Map.keys(state.holds)
+    running = for {h, %{running: true}} <- state.holds, do: h
+    orphaned = for {h, %{running: false}} <- state.holds, do: h
     alive = for {w, %{alive: true}} <- state.waiters, do: w
 
     frequency(
       [
-        {4, {:call, __MODULE__, :hold, [state.next, names]}},
+        {4, {:call, __MODULE__, :hold, [state.next, names, boolean()]}},
         {4, {:call, __MODULE__, :await, [state.next, names]}},
         {1, {:call, __MODULE__, :restart, []}}
       ] ++
-        if(holds == [],
+        if(running == [],
           do: [],
           else: [
-            {3, {:call, __MODULE__, :finish, [elements(holds)]}},
-            {2, {:call, __MODULE__, :crash, [elements(holds)]}}
+            {3, {:call, __MODULE__, :finish, [elements(running)]}},
+            {2, {:call, __MODULE__, :crash, [elements(running)]}}
           ]
+        ) ++
+        if(orphaned == [],
+          do: [],
+          else: [{3, {:call, __MODULE__, :stop_writer, [elements(orphaned)]}}]
         ) ++
         if(alive == [], do: [], else: [{3, {:call, __MODULE__, :abandon, [elements(alive)]}}])
     )
   end
 
   def precondition(state, {:call, _, op, [h]}) when op in [:finish, :crash],
-    do: Map.has_key?(state.holds, h)
+    do: match?(%{running: true}, state.holds[h])
+
+  def precondition(state, {:call, _, :stop_writer, [h]}),
+    do: match?(%{running: false}, state.holds[h])
 
   def precondition(state, {:call, _, :abandon, [w]}),
     do: match?(%{alive: true}, state.waiters[w])
 
-  def precondition(state, {:call, _, op, [id, _name]}) when op in [:hold, :await],
-    do: id == state.next
+  def precondition(state, {:call, _, :hold, [id, _name, _guarded]}), do: id == state.next
+  def precondition(state, {:call, _, :await, [id, _name]}), do: id == state.next
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :hold, [h, name]}) do
-    %{state | next: h + 1, holds: Map.put(state.holds, h, %{path: @canon[name], live: true})}
+  def next_state(state, _result, {:call, _, :hold, [h, name, guarded]}) do
+    hold = %{path: @canon[name], live: true, guarded: guarded, running: true}
+    %{state | next: h + 1, holds: Map.put(state.holds, h, hold)}
   end
 
   def next_state(state, _result, {:call, _, :await, [w, name]}) do
@@ -136,14 +154,15 @@ defmodule HalC2.CheckpointRestoresPropTest do
       else: state
   end
 
-  def next_state(state, _result, {:call, _, op, [h]}) when op in [:finish, :crash] do
-    state = %{state | holds: Map.delete(state.holds, h)}
-
-    %{
-      state
-      | waiters: Map.filter(state.waiters, fn {_w, %{path: path}} -> blocked?(state, path) end)
-    }
+  # A guarded restore's caller killed: its guard still holds while it stops the git.
+  def next_state(state, _result, {:call, _, :crash, [h]} = call) do
+    if state.holds[h].guarded,
+      do: put_in(state.holds[h].running, false),
+      else: ends(state, call)
   end
+
+  def next_state(state, _result, {:call, _, op, [_h]} = call) when op in [:finish, :stop_writer],
+    do: ends(state, call)
 
   def next_state(state, _result, {:call, _, :abandon, [w]}),
     do: put_in(state.waiters[w].alive, false)
@@ -153,18 +172,29 @@ defmodule HalC2.CheckpointRestoresPropTest do
     %{state | holds: holds, waiters: %{}}
   end
 
+  defp ends(state, {:call, _, _, [h]}) do
+    state = %{state | holds: Map.delete(state.holds, h)}
+
+    %{
+      state
+      | waiters: Map.filter(state.waiters, fn {_w, %{path: path}} -> blocked?(state, path) end)
+    }
+  end
+
   def postcondition(_state, {:call, _, :hold, _}, result), do: result == :ok
 
   def postcondition(state, {:call, _, :await, [_w, name]}, result),
     do: result == if(blocked?(state, @canon[name]), do: :blocked, else: :returned)
 
-  def postcondition(state, {:call, _, op, [_h]} = call, result) when op in [:finish, :crash] do
+  def postcondition(state, {:call, _, op, [h]} = call, result)
+      when op in [:finish, :crash, :stop_writer] do
     after_state = next_state(state, nil, call)
+    ended = if Map.has_key?(after_state.holds, h), do: :held, else: :ok
 
     woken =
       for {w, %{alive: true}} <- state.waiters, not Map.has_key?(after_state.waiters, w), do: w
 
-    result == {:ok, MapSet.new(woken), map_size(after_state.waiters)}
+    result == {ended, MapSet.new(woken), map_size(after_state.waiters)}
   end
 
   def postcondition(_state, {:call, _, :abandon, _}, result), do: result == :ok
@@ -183,26 +213,46 @@ defmodule HalC2.CheckpointRestoresPropTest do
 
   # --- the commands -------------------------------------------------------------------
 
-  # A restore holding `name`: its process says so once the hold is registered.
-  def hold(h, name) do
+  # A restore holding `name`: its process says so once the hold is registered. A
+  # guarded one holds for its writer (a guard that stops the restore's git), which the
+  # restore stops once it returns, as `HalC2.Checkpoint`'s guard is.
+  def hold(h, name, guarded) do
     test = self()
     path = Path.join(Process.get(:root), name)
+    # The writer outlives any case; the case ends it.
+    writer =
+      if guarded,
+        do:
+          spawn(fn ->
+            receive do
+              :never -> :ok
+            after
+              :timer.minutes(10) -> :ok
+            end
+          end)
 
     pid =
       spawn(fn ->
-        Restores.hold(path, fn ->
-          send(test, {:held, h})
+        Restores.hold(
+          path,
+          fn ->
+            send(test, {:held, h})
 
-          # A restore outlives any case; the case ends it.
-          receive do
-            :go -> :ok
-          after
-            :timer.minutes(10) -> :ok
-          end
-        end)
+            # A restore outlives any case; the case ends it.
+            receive do
+              :go -> :ok
+            after
+              :timer.minutes(10) -> :ok
+            end
+          end,
+          writer || self()
+        )
+
+        if writer, do: Process.exit(writer, :kill)
       end)
 
-    Process.put(:holders, Map.put(Process.get(:holders), h, %{pid: pid, live: true}))
+    holder = %{pid: pid, writer: writer, live: true}
+    Process.put(:holders, Map.put(Process.get(:holders), h, holder))
 
     receive do
       {:held, ^h} -> :ok
@@ -234,15 +284,47 @@ defmodule HalC2.CheckpointRestoresPropTest do
     end
   end
 
-  def finish(h), do: end_hold(h, fn pid -> send(pid, :go) end)
+  def finish(h), do: end_hold(h, :pid, fn pid -> send(pid, :go) end)
 
-  def crash(h), do: end_hold(h, fn pid -> Process.exit(pid, :kill) end)
+  # A guarded restore's caller killed: the registry hears nothing, its writer still runs.
+  def crash(h) do
+    case Process.get(:holders)[h] do
+      %{writer: nil} ->
+        end_hold(h, :pid, fn pid -> Process.exit(pid, :kill) end)
 
-  # Ends the restore `h`; once the registry says its hold is gone, the turns it woke
-  # report back, and the rest are still registered.
-  defp end_hold(h, stop) do
-    {%{pid: pid, live: live}, holders} = Map.pop(Process.get(:holders), h)
+      %{pid: pid} ->
+        ref = Process.monitor(pid)
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          @receipt_ms -> :ok
+        end
+
+        # Anything the registry did on the death reaches this process before its reply.
+        _ = :sys.get_state(Restores)
+
+        held =
+          receive do
+            {:restore_released, _path} -> :released_early
+          after
+            0 -> :held
+          end
+
+        {held, woken(%{}), length(registered())}
+    end
+  end
+
+  # The guard of a restore whose caller was killed has stopped its git.
+  def stop_writer(h), do: end_hold(h, :writer, fn pid -> Process.exit(pid, :kill) end)
+
+  # Ends the restore `h` by stopping its `key` process; once the registry says its hold
+  # is gone, the turns it woke report back, and the rest are still registered.
+  defp end_hold(h, key, stop) do
+    {%{live: live} = holder, holders} = Map.pop(Process.get(:holders), h)
     Process.put(:holders, holders)
+    pid = Map.fetch!(holder, key)
     ref = Process.monitor(pid)
     stop.(pid)
 
@@ -262,7 +344,7 @@ defmodule HalC2.CheckpointRestoresPropTest do
       end
 
     Process.demonitor(ref, [:flush])
-    registered = for {{pid, _tag}, _path} <- :sys.get_state(Restores).waiters, do: pid
+    registered = registered()
 
     {free, waiting} =
       Enum.split_with(Process.get(:waiters), fn {_w, pid} -> pid not in registered end)
@@ -270,6 +352,8 @@ defmodule HalC2.CheckpointRestoresPropTest do
     Process.put(:waiters, Map.new(waiting))
     {released, woken(free), length(registered)}
   end
+
+  defp registered, do: for({{pid, _tag}, _path} <- :sys.get_state(Restores).waiters, do: pid)
 
   # A turn that stops waiting (its effect cancelled) dies where it waits.
   def abandon(w) do
@@ -307,7 +391,11 @@ defmodule HalC2.CheckpointRestoresPropTest do
   end
 
   defp stop_all do
-    for {_h, %{pid: pid}} <- Process.get(:holders), do: Process.exit(pid, :kill)
+    for {_h, holder} <- Process.get(:holders),
+        pid <- [holder.pid, holder.writer],
+        pid != nil,
+        do: Process.exit(pid, :kill)
+
     for {_w, pid} <- Process.get(:waiters), do: Process.exit(pid, :kill)
   end
 end

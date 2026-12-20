@@ -310,10 +310,18 @@ defmodule HalC2.Checkpoint do
          :ok <- index_unlocked(real) do
       index = Path.join(Path.dirname(real), "hal-c2-restore-index-#{Entities.new_id("i")}")
 
-      guarded(:restore, index, nil, fn ->
-        with :ok <- copy_index(real, index) do
-          restore_through(cwd, commit, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
-        end
+      # A turn starting in this checkout waits while the files change, and while the
+      # guard stops the git a killed caller left writing them.
+      guarded(:restore, index, nil, fn guard ->
+        HalC2.Checkpoint.Restores.hold(
+          cwd,
+          fn ->
+            with :ok <- copy_index(real, index) do
+              restore_through(cwd, commit, [{"GIT_INDEX_FILE", index}], {__MODULE__, index})
+            end
+          end,
+          guard
+        )
       end)
     else
       {:error, _} = error -> error
@@ -419,7 +427,8 @@ defmodule HalC2.Checkpoint do
   # and the objects (a pack git was part way through writing among them) and says so
   # with a receipt naming the operation, `[:hal_c2, :checkpoint, :capture_stopped |
   # :restore_stopped]`, metadata `%{index: index, objects: objects, operation:
-  # operation}`. One that ends kills its guard.
+  # operation}`. One that ends kills its guard. `fun` is handed the guard, which a
+  # restore holds its checkout for (`HalC2.Checkpoint.Restores.hold/3`).
   defp guarded(operation, index, objects, fun) do
     guard =
       HalC2.Pump.spawn(__MODULE__, %{
@@ -431,7 +440,7 @@ defmodule HalC2.Checkpoint do
       })
 
     try do
-      fun.()
+      fun.(guard)
     after
       remove_index(index)
       remove_objects(objects)
@@ -616,7 +625,10 @@ defmodule HalC2.Checkpoint do
   # The capture writes its objects into a private object directory that reads the
   # repository's as an alternate, and moves them into the repository's once the
   # commit is whole, before the ref names it. A capture stopped part way (a large
-  # file streaming into a temporary pack, say) leaves nothing in the repository's.
+  # file streaming into a temporary pack, say) leaves nothing in the repository's; one
+  # stopped between the move and the ref leaves at most unreachable objects, which
+  # git's gc removes. Those are not taken back: another capture may have found the
+  # same object there and kept it.
   defp capture_once(cwd, ref, durable) do
     with {:ok, paths} <-
            git(cwd, ~w(rev-parse --path-format=absolute --git-common-dir --git-path objects)),
@@ -637,7 +649,7 @@ defmodule HalC2.Checkpoint do
       opts = [env: env, stop_children: {__MODULE__, index}]
       sparse = sparse_checkout?(cwd)
 
-      guarded(:capture, index, objects, fn ->
+      guarded(:capture, index, objects, fn _guard ->
         with :ok <- make_objects(objects),
              :ok <- seed_index(cwd, index, opts, sparse),
              :ok <- stage(cwd, opts, sparse, durable),
@@ -671,15 +683,18 @@ defmodule HalC2.Checkpoint do
   # Both are the capture's own paths under the repository's object directory.
   # sobelow_skip ["Traversal.FileModule"]
   defp publish(objects, shared) do
+    # Listed, not globbed: the checkout's own path may hold `[`, `*`, `?` or `{`.
     loose =
-      for dir <- Path.wildcard(Path.join(objects, "[0-9a-f][0-9a-f]")),
-          file <- Path.wildcard(Path.join(dir, "*")),
-          not String.starts_with?(Path.basename(file), "tmp_"),
-          do: Path.join(Path.basename(dir), Path.basename(file))
+      for dir <- names(objects),
+          String.match?(dir, ~r/^[0-9a-f]{2}$/),
+          file <- names(Path.join(objects, dir)),
+          not String.starts_with?(file, "tmp_"),
+          do: Path.join(dir, file)
 
     packs =
-      for idx <- Path.wildcard(Path.join(objects, "pack/pack-*.idx")),
-          base = Path.rootname(Path.basename(idx)),
+      for idx <- names(Path.join(objects, "pack")),
+          String.starts_with?(idx, "pack-") and Path.extname(idx) == ".idx",
+          base = Path.rootname(idx),
           ext <- ~w(.pack .rev .idx),
           File.exists?(Path.join([objects, "pack", base <> ext])),
           do: Path.join("pack", base <> ext)
@@ -700,6 +715,15 @@ defmodule HalC2.Checkpoint do
            {:error, "could not publish checkpoint object #{name}: #{:file.format_error(reason)}"}}
       end
     end)
+  end
+
+  # The entries of one of the capture's own folders, none when it is not one.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp names(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> Enum.sort(names)
+      {:error, _} -> []
+    end
   end
 
   # Whether the worktree is a sparse checkout this git can stage sparsely

@@ -22,6 +22,28 @@ defmodule HalC2.Checkpoint.RestoresTest do
     assert Restores.real(Path.join(root, "wd2/x")) == Path.join(root, "w/d/x")
   end
 
+  # `..` was taken out of a link's target before the links before it were followed:
+  # "alias" -> "wl/../d" with "wl" -> "w/a" is w/d on disk, not the folder "d".
+  test "a `..` after a link steps out of where the link led", %{root: root} do
+    File.mkdir_p!(Path.join(root, "w/a"))
+    File.ln_s!("w/a", Path.join(root, "wa"))
+    File.ln_s!("wa/../d", Path.join(root, "alias"))
+    assert Restores.real(Path.join(root, "alias")) == Path.join(root, "w/d")
+    assert Restores.real(Path.join(root, "wa/../d/x")) == Path.join(root, "w/d/x")
+  end
+
+  # Each component followed the links before it again with a fresh budget, so links
+  # naming links twice over took exponential work.
+  test "links naming links twice over cost one budget", %{root: root} do
+    File.ln_s!(".", Path.join(root, "s0"))
+
+    for i <- 1..30,
+        do: File.ln_s!("s#{i - 1}/s#{i - 1}", Path.join(root, "s#{i}"))
+
+    # 2^30 lookups before; the case's own timeout is what failed it.
+    assert is_binary(Restores.real(Path.join(root, "s30")))
+  end
+
   test "a cycle of links resolves without looping", %{root: root} do
     File.ln_s!("loop-b", Path.join(root, "loop-a"))
     File.ln_s!("loop-a", Path.join(root, "loop-b"))
@@ -66,5 +88,29 @@ defmodule HalC2.Checkpoint.RestoresTest do
     refute_received :awaited
     send(holder, :go)
     assert_receive :awaited
+  end
+
+  # The registry going away between finding it and registering the hold crashed the
+  # rollback. Running the restore unheld would change files under a turn that does not
+  # wait, so the restore fails saying why.
+  test "a registry that goes away as the hold starts fails the restore", %{root: root} do
+    test = self()
+
+    pid =
+      spawn(fn ->
+        Process.register(self(), Restores)
+        send(test, :registered)
+
+        receive do
+          {:"$gen_call", _from, _request} -> exit(:restarting)
+        end
+      end)
+
+    assert_receive :registered
+    ref = Process.monitor(pid)
+    assert {:error, reason} = Restores.hold(Path.join(root, "w"), fn -> send(test, :ran) end)
+    assert reason =~ "restarting"
+    refute_received :ran
+    assert_receive {:DOWN, ^ref, :process, ^pid, :restarting}
   end
 end
