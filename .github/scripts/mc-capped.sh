@@ -25,7 +25,9 @@
 #   writes HAL_C2_TEST_TRACE (HalC2.Test.TraceFormatter). The scenario shard holding
 #   mc/platform took runners down, logs and all, every main check since 2026-12-14
 #   (#2579), so the notes and the report also go to a check run (MC_REPORT_TOKEN), which
-#   GitHub keeps when it loses the runner.
+#   GitHub keeps when it loses the runner. Those notes stop when it is lost, as the
+#   watchdog is the runner's: runner-guard.sh watches the runner's processes as root
+#   beside it, and posts what ended them, with the signals they were sent and by whom.
 # The cgroup's setup fails the step when it doesn't take: round one's cap was never seen
 # to apply.
 set -uo pipefail
@@ -71,6 +73,7 @@ for old in "$root"/mc-capped.*; do
   echo "::warning::mc-capped: an earlier run left $old${left:+ holding $left}; killing it"
   [ -n "$left" ] && ps -o pid,ppid,pgid,sid,etimes,rss,args -p "$left" | cut -c1-200 | head -n 60
   drop "$old" || fail "can't remove $old"
+  rm -f "$notes/${old##*/}.guard"
   apart=$(cat "$notes/${old##*/}.apart" 2>/dev/null)
   [ -n "$apart" ] && kill "$apart" 2>/dev/null
   rm -f "$notes/${old##*/}.apart"
@@ -194,6 +197,8 @@ progress() {
 stop_run() {
   local procs report sockets_now
   echo "$1" >"$stopped"
+  # The watchdog ends once it has stopped the run, which is no loss for the guard to report.
+  rm -f "$guard"
   # Read before the kill, but bounded: reading a process's command line waits on its
   # memory map, which a process stuck in reclaim holds.
   procs=$(timeout -k 1 10 ps -o pid,ppid,etimes,time,rss,args --sort=-time \
@@ -262,6 +267,7 @@ watch() {
       # mid-test leaves only the last note to say what took it.
       now=$(failed)
       line=$(
+        [ "$next" = "$every" ] && [ -f "$trace" ] && awk -F'\t' '$1 == "seed" { print "mc-capped: seed " $2 }' "$trace"
         progress $((elapsed / 60))
         [ "$now" -gt "$noted" ] && failures $((noted + 1)) "$now"
         running | head -n 3 | cut -c1-300 | sed 's/^ */mc-capped: running /'
@@ -283,10 +289,32 @@ apart=$!
 echo "$apart" >"$notes/${cg##*/}.apart"
 pids=$(mktemp)
 
+# Removed when the run is over, which ends the guard.
+guard=$notes/${cg##*/}.guard
+touch "$guard"
+
 # The watchdog runs outside the cgroup, beside the run; the run stays in the foreground,
 # as a background job would ignore SIGINT and pass that on to every program it starts.
 watch &
 watchdog=$!
+
+# The guard watches the watchdog, the sentinel apart and every process from this shell up
+# to the runner's agent. It runs as root in a session of its own, which nothing of the
+# runner's user can signal, and sudo leaves at once (`setsid -f`), so that no signal it
+# relays reaches the guard.
+guarded=$watchdog,$apart
+p=$$
+while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+  guarded+=,$p
+  p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)
+done
+echo "mc-capped: the guard watches $guarded"
+# The log is this shell's to write, not root's.
+# shellcheck disable=SC2024
+printf '%s\n' "$token" | sudo env GITHUB_SHA="${GITHUB_SHA:-}" GITHUB_API_URL="${GITHUB_API_URL:-}" \
+  GITHUB_REPOSITORY="${GITHUB_REPOSITORY:-}" setsid -f "$(dirname "$0")/runner-guard.sh" "$guard" \
+  "$guarded" "$trace" "Runner lost (${MC_REPORT_NAME:-mc-capped})" >"$guard.log" 2>&1 ||
+  echo "::warning::mc-capped: the runner guard didn't start: $(cat "$guard.log")"
 
 # The shell moves itself into the cgroup, starts the run's sentinel in its own session
 # and group, and becomes the command, so all it starts is in here too.
@@ -304,6 +332,7 @@ setsid -w bash -c '
   exec "${@:2}"
 ' "$cg" "$pids" "$@"
 status=$?
+rm -f "$guard"
 # A watchdog that stopped the run reports after its kill, so it is let finish; any other
 # ends once the step it is on, such as a post, has.
 [ -s "$stopped" ] || kill "$watchdog" 2>/dev/null
