@@ -5,8 +5,13 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   Codex transcripts of one project folder are written one at a time, each of a
   kind: `:ok`, `:empty` (a session never used: no prompt or reply), or past one of
-  its own budgets (`:records`, `:history`, `:deep`, test-sized through config). The
-  commands write a transcript; continue one in the
+  its own budgets (`:records`, `:history`, `:deep`, test-sized through config). An
+  `:ok` one may be the newest rollout of a Codex session rewound twice, building on
+  older rollouts outside the import's window: whole (`:chain`), with the rollout it
+  names missing (`:missing`), looping back on itself (`:cycle`), holding more
+  history than the budget leaves (`:over`), or naming a rollout that ran in another
+  folder (`:foreign`) or is of another session (`:stranger`). The commands write a
+  transcript; continue one in the
   agent's own CLI (a new prompt); drop the record that certifies an import thread
   (an import cut short, or one from before the record); import the project; import
   it while one transcript changes as it is read; import it while one transcript's
@@ -15,7 +20,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
   import:
 
   - every `:ok` transcript not changed during this read is imported, never as a
-    second thread; each import its thread is certified after counts it imported, and
+    second thread; a whole rewind chain's thread holds the history the newest rollout
+    builds on ahead of its own, and a broken one (missing, looping, past the history
+    budget, or another folder's or session's) holds the newest rollout's alone; each import its thread is certified after counts it imported, and
     the import that made the thread counts it created too, never again;
   - an `:empty` transcript is no thread and counts neither way, and takes no slot;
   - an import thread is certified for its transcript as it is on disk only while it
@@ -43,6 +50,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   @kinds [:ok, :ok, :empty, :records, :history, :deep]
   @max_records 20
   @max_history 200
+  @bases [:chain, :missing, :cycle, :over, :foreign, :stranger]
 
   property "each transcript is imported once, or skipped whole past its budget",
     numtests: HalC2.Prop.numtests(30),
@@ -115,7 +123,11 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
     frequency(
       [
-        {3, {:call, __MODULE__, :write, [map_size(m.transcripts), elements(@kinds)]}},
+        {3,
+         let(
+           {kind, base} <- oneof([{elements(@kinds), :none}, {:ok, elements(@bases)}]),
+           do: {:call, __MODULE__, :write, [map_size(m.transcripts), kind, base]}
+         )},
         {2, {:call, __MODULE__, :import, []}},
         {1, {:call, __MODULE__, :import_twice, []}},
         {2, {:call, __MODULE__, :import_capped, [new_count(m)]}}
@@ -138,7 +150,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
     )
   end
 
-  def precondition(m, {:call, _, :write, [n, _]}), do: n == map_size(m.transcripts)
+  def precondition(m, {:call, _, :write, [n, kind, base]}),
+    do: n == map_size(m.transcripts) and (base == :none or kind == :ok)
+
   def precondition(m, {:call, _, :continue, [n, k]}), do: m.transcripts[n][:messages] == k
   def precondition(m, {:call, _, :uncertify, [n]}), do: m.transcripts[n][:imported] == true
   def precondition(m, {:call, _, :import_changing, [n]}), do: Map.has_key?(m.transcripts, n)
@@ -156,11 +170,17 @@ defmodule HalC2.AgentSessionsImportPropTest do
   defp new_count(m),
     do: Enum.count(m.transcripts, fn {_n, t} -> not t.imported and t.kind != :empty end)
 
-  def next_state(m, _result, {:call, _, :write, [n, kind]}),
+  # A whole rewind chain adds the two prompts its older rollouts keep.
+  def next_state(m, _result, {:call, _, :write, [n, kind, base]}),
     do:
       put_in(m, [:transcripts, n], %{
         kind: kind,
-        messages: if(kind == :empty, do: 0, else: 1),
+        messages:
+          cond do
+            kind == :empty -> 0
+            base == :chain -> 3
+            true -> 1
+          end,
         imported: false,
         held: 0,
         certified: false,
@@ -278,7 +298,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # Commands.
 
   @doc false
-  def write(n, kind) do
+  def write(n, kind, base) do
     %{agents: agents, app: app} = Process.get(:case)
     prompt = event("Task #{n}")
 
@@ -304,7 +324,15 @@ defmodule HalC2.AgentSessionsImportPropTest do
           ]
       end
 
-    meta = %{"type" => "session_meta", "payload" => %{"id" => "s#{n}", "cwd" => app}}
+    payload = %{"id" => "s#{n}", "cwd" => app}
+
+    payload =
+      case history_base(agents, app, n, base) do
+        nil -> payload
+        history_base -> Map.put(payload, "history_base", history_base)
+      end
+
+    meta = %{"type" => "session_meta", "payload" => payload}
     path = path(agents, n)
     File.mkdir_p!(Path.dirname(path))
 
@@ -317,6 +345,53 @@ defmodule HalC2.AgentSessionsImportPropTest do
     File.touch!(path, System.os_time(:second) - 1_000 + n)
     :ok
   end
+
+  # The `history_base` of session `n`'s newest rollout, with the older rollouts it
+  # builds on written: two in a chain, two looping back, two holding more history than
+  # the budget leaves, two of which the one it names ran elsewhere or is of another
+  # session, or none at all.
+  defp history_base(_agents, _app, _n, :none), do: nil
+
+  defp history_base(_agents, _app, n, :missing),
+    do: %{"thread_id" => link_id(n, 9), "end_byte_offset" => 10}
+
+  defp history_base(agents, app, n, base) do
+    old = if base == :over, do: String.duplicate("o", @max_history), else: "Old #{n}.0"
+    first = if base == :cycle, do: %{"thread_id" => link_id(n, 1), "end_byte_offset" => 1}
+    second = link(agents, app, n, 0, first, old)
+    named = %{"id" => "s#{n}", "cwd" => app}
+
+    named =
+      case base do
+        :foreign -> %{named | "cwd" => Path.join(Path.dirname(app), "elsewhere")}
+        :stranger -> %{named | "id" => "other-s#{n}"}
+        _ -> named
+      end
+
+    link(agents, named, n, 1, second, "Old #{n}.1")
+  end
+
+  # Rollout `k` of session `n` (or of the session and folder in `payload`), building
+  # on `base`, keeping prompt `text` and then a turn a rewind undid: the
+  # `history_base` of the rollout that replaces it. Older than the import's window, it
+  # is read only as the history a newer one builds on.
+  defp link(agents, app, n, k, base, text) when is_binary(app),
+    do: link(agents, %{"id" => "s#{n}", "cwd" => app}, n, k, base, text)
+
+  defp link(agents, payload, n, k, base, text) do
+    payload = if base, do: Map.put(payload, "history_base", base), else: payload
+    records = [%{"type" => "session_meta", "payload" => payload}, event(text)]
+    kept = Enum.map_join(records, &(JSON.encode!(&1) <> "\n"))
+    name = "rollout-2026-08-01T00-00-0#{k}-#{link_id(n, k)}.jsonl"
+    path = Path.join(agents, ".codex/sessions/2026/08/01/#{name}")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, [kept, JSON.encode!(event("Gone #{n}.#{k}")), "\n"])
+    File.touch!(path, System.os_time(:second) - 40 * 86_400)
+    %{"thread_id" => link_id(n, k), "end_byte_offset" => byte_size(kept)}
+  end
+
+  defp link_id(n, k),
+    do: "00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(n), 11, "0")}#{k}"
 
   # The user goes on with session `n` in Codex: its prompt `k` (short, to stay well
   # inside the history budget).
@@ -449,7 +524,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   defp threads do
     %{agents: agents} = Process.get(:case)
 
-    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/**/*.jsonl"), match_dot: true),
+    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/2026/09/20/*.jsonl")),
         n = path |> Path.basename(".jsonl") |> String.trim_leading("rollout-"),
         {id, provider_thread_id} = ids(n),
         state = HalC2.Streams.state(id),
@@ -475,7 +550,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   defp threads_by_number do
     %{agents: agents} = Process.get(:case)
 
-    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/**/*.jsonl"), match_dot: true),
+    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/2026/09/20/*.jsonl")),
         n = path |> Path.basename(".jsonl") |> String.trim_leading("rollout-"),
         {id, _} = ids(n),
         HalC2.Streams.state(id) |> HalC2.StreamState.get("thread") |> Map.has_key?(id),

@@ -49,6 +49,10 @@ defmodule HalC2.AgentSessions do
   @claude_session ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   # A Codex rollout's file name ends in its thread's id (and a fork's, after `_`).
   @codex_rollout ~r/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl$/i
+  # The rollout's own id: its thread's, or for one a rewind wrote, the id after `_`.
+  @codex_rollout_id ~r/[-_]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+  # Setup Codex writes as user text ahead of the request: left out of a title only.
+  @codex_preamble ~r/^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/
   # The project roots of Codex's chats, newest chat first, in Codex's state database.
   @codex_roots """
   SELECT threads.id, project_roots.path FROM threads
@@ -110,7 +114,7 @@ defmodule HalC2.AgentSessions do
           "path" => path,
           "title" => Path.basename(path),
           "sources" => group |> Enum.map(& &1.source) |> Enum.uniq(),
-          "threadCount" => length(group),
+          "threadCount" => group |> Enum.uniq_by(&import_thread/1) |> length(),
           "lastActiveAt" => iso(last),
           "alreadyImported" => project_id != nil,
           "git" => git
@@ -248,25 +252,7 @@ defmodule HalC2.AgentSessions do
   end
 
   defp read_headers(transcripts) do
-    {:ok, tasks} = Task.Supervisor.start_link()
-
-    results =
-      try do
-        tasks
-        |> Task.Supervisor.async_stream_nolink(transcripts, &Map.merge(&1, read_header(&1)),
-          max_concurrency: 16,
-          ordered: false,
-          timeout: config(:agent_sessions_header_timeout, @header_timeout),
-          on_timeout: :kill_task,
-          zip_input_on_exit: true
-        )
-        |> Enum.to_list()
-      after
-        # Not waited for: a killed read may still be stuck in the kernel.
-        Process.unlink(tasks)
-        Process.exit(tasks, :shutdown)
-      end
-
+    results = isolated(transcripts, &Map.merge(&1, read_header(&1)))
     read = for {:ok, transcript} <- results, do: transcript
 
     unreadable =
@@ -276,6 +262,29 @@ defmodule HalC2.AgentSessions do
 
     {for(%{cwd: cwd, child: false} = t <- read, is_binary(cwd), do: t),
      unreadable != [] or Enum.any?(read, & &1.out_of_budget)}
+  end
+
+  # `fun` over each of `items`, a few at a time and each in a task of its own: `{:ok,
+  # result}`, or `{:exit, {item, reason}}` for one that crashed or took longer than a
+  # header read may (a stalled network disk, say), so one transcript costs only itself.
+  defp isolated(items, fun) do
+    {:ok, tasks} = Task.Supervisor.start_link()
+
+    try do
+      tasks
+      |> Task.Supervisor.async_stream_nolink(items, fun,
+        max_concurrency: 16,
+        ordered: false,
+        timeout: config(:agent_sessions_header_timeout, @header_timeout),
+        on_timeout: :kill_task,
+        zip_input_on_exit: true
+      )
+      |> Enum.to_list()
+    after
+      # Not waited for: a killed read may still be stuck in the kernel.
+      Process.unlink(tasks)
+      Process.exit(tasks, :shutdown)
+    end
   end
 
   # The working directory and, as far as the header tells, the session id (Claude
@@ -291,12 +300,13 @@ defmodule HalC2.AgentSessions do
       budget: transcript[:budget]
     }
 
-    initial = %{cwd: nil, session_id: nil, child: false}
+    initial = %{cwd: nil, session_id: nil, child: false, history_base: nil}
 
     case each_record(path, initial, read, fn record, acc ->
            acc = %{
              acc
              | session_id: acc.session_id || session_id(record),
+               history_base: if(acc.session_id, do: acc.history_base, else: rollout_base(record)),
                child: acc.child or child?(record)
            }
 
@@ -319,6 +329,12 @@ defmodule HalC2.AgentSessions do
     do: is_map(source)
 
   defp child?(_), do: false
+
+  # The rollout a Codex rewind's own session metadata says it builds on.
+  defp rollout_base(%{"type" => "session_meta", "payload" => %{} = p}),
+    do: history_base(p["history_base"])
+
+  defp rollout_base(_record), do: nil
 
   defp session_id(%{"type" => "session_meta", "payload" => %{} = p}),
     do: trimmed(p["id"]) || trimmed(p["session_id"])
@@ -500,12 +516,12 @@ defmodule HalC2.AgentSessions do
     |> elem(1)
   end
 
-  # A config's lines, trimmed, with continued lines joined and a section header
+  # A config's lines, trimmed, with continued values joined and a section header
   # split from a key written after it on the same line.
   defp config_lines(config) do
     config
-    |> String.replace(~r/\\\r?\n[ \t]*/, "")
     |> String.split(~r/\r?\n/)
+    |> join_continued([], nil)
     |> Enum.flat_map(fn raw ->
       line = String.trim(raw)
 
@@ -515,6 +531,48 @@ defmodule HalC2.AgentSessions do
       end
     end)
   end
+
+  # Joins a value ending in a backslash with the next line, as git does: `pending` is
+  # the line so far and whether it ends inside quotes. A backslash in a comment or a
+  # section header continues nothing.
+  defp join_continued([], acc, nil), do: Enum.reverse(acc)
+  defp join_continued([], acc, {line, _quoted}), do: Enum.reverse([line | acc])
+
+  defp join_continued([line | rest], acc, pending) do
+    {head, quoted, value} =
+      case pending do
+        nil -> {"", false, value_part(line)}
+        {head, quoted} -> {head, quoted, line}
+      end
+
+    case continues(value, quoted) do
+      {:continues, quoted} ->
+        join_continued(rest, acc, {head <> binary_part(line, 0, byte_size(line) - 1), quoted})
+
+      :ends ->
+        join_continued(rest, [head <> line | acc], nil)
+    end
+  end
+
+  # The part of a line a backslash could continue: none of a comment, and what follows
+  # a section header.
+  defp value_part(line) do
+    trimmed = String.trim_leading(line)
+
+    cond do
+      String.starts_with?(trimmed, ["#", ";"]) -> ""
+      header = Regex.run(~r/^\[[^\]]*\](.*)$/s, trimmed) -> Enum.at(header, 1)
+      String.starts_with?(trimmed, "[") -> ""
+      true -> line
+    end
+  end
+
+  defp continues("\\", quoted), do: {:continues, quoted}
+  defp continues(<<"\\", _, rest::binary>>, quoted), do: continues(rest, quoted)
+  defp continues(<<"\"", rest::binary>>, quoted), do: continues(rest, not quoted)
+  defp continues(<<c, _::binary>>, false) when c in [?#, ?;], do: :ends
+  defp continues(<<_, rest::binary>>, quoted), do: continues(rest, quoted)
+  defp continues(<<>>, _quoted), do: :ends
 
   @doc "The origin's URL in a `.git/config`, else the first remote's."
   def origin_url(config) do
@@ -738,6 +796,7 @@ defmodule HalC2.AgentSessions do
       placed
       |> in_checkout(root, Map.put(projects_by_root(), root, nil))
       |> Enum.sort_by(& &1.mtime, :desc)
+      |> heads_first()
 
     # Other threads' sessions only matter to a session without its import row.
     owned =
@@ -775,7 +834,8 @@ defmodule HalC2.AgentSessions do
           slots: config(:agent_sessions_max_imports, @max_imports),
           left: config(:agent_sessions_max_import_total_bytes, @max_import_total_bytes),
           whole: done,
-          stale: []
+          stale: [],
+          rollouts: codex_rollouts(transcripts)
         },
         &import_one(Map.put(&1, :saved_name, names[&1.session_id]), &2, project_id, root)
       )
@@ -790,19 +850,64 @@ defmodule HalC2.AgentSessions do
   end
 
   # One transcript of an import `run`: each import thread it holds certified is `seen`,
-  # each it creates `created` too. One past the run's slots or budget counts skipped
-  # unread.
-  defp import_one(_transcript, %{slots: 0} = run, _project_id, _root),
+  # each it creates `created` too. Another transcript of a session already `seen` (a
+  # copy, or a rollout a Codex rewind replaced) is passed over unread. One past the
+  # run's slots or budget counts skipped unread.
+  defp import_one(transcript, run, project_id, root) do
+    if MapSet.member?(run.seen, import_thread(transcript)),
+      do: run,
+      else: import_unseen(transcript, run, project_id, root)
+  end
+
+  # `transcripts`, newest first, with each session's head ahead of its other
+  # transcripts: the rollout a Codex rewind wrote last, which no other rollout of the
+  # session builds on. A session where that is not exactly one (a link broken or
+  # forked, or no rewind at all) keeps the newest first: rollouts written within one
+  # second have the same time.
+  defp heads_first(transcripts) do
+    built_on =
+      for %{history_base: %{id: id}} = t <- transcripts, into: MapSet.new(), do: {t.home, id}
+
+    heads =
+      for {thread, [_, _ | _] = rollouts} <- Enum.group_by(transcripts, &import_thread/1),
+          [head] <- [Enum.reject(rollouts, &MapSet.member?(built_on, {&1.home, rollout_id(&1)}))],
+          into: %{},
+          do: {thread, head}
+
+    {ordered, _placed} =
+      Enum.flat_map_reduce(transcripts, MapSet.new(), fn t, placed ->
+        thread = import_thread(t)
+
+        case heads[thread] do
+          nil -> {[t], placed}
+          ^t -> {if(thread in placed, do: [], else: [t]), MapSet.put(placed, thread)}
+          head -> {if(thread in placed, do: [t], else: [head, t]), MapSet.put(placed, thread)}
+        end
+      end)
+
+    ordered
+  end
+
+  # The import thread a transcript becomes: its session's, shared by every rollout of a
+  # rewound Codex session (whole chain or broken) and by a copy. One without a session
+  # id is a thread of its own, if any.
+  defp import_thread(%{session_id: id} = transcript) when is_binary(id), do: thread_id(transcript)
+  defp import_thread(transcript), do: {:path, transcript.path}
+
+  defp import_unseen(_transcript, %{slots: 0} = run, _project_id, _root),
     do: %{run | skipped: run.skipped + 1}
 
-  defp import_one(transcript, %{left: left} = run, _project_id, _root)
+  defp import_unseen(transcript, %{left: left} = run, _project_id, _root)
        when transcript.size > left,
        do: %{run | skipped: run.skipped + 1}
 
-  defp import_one(transcript, run, project_id, root) do
+  defp import_unseen(transcript, run, project_id, root) do
     run = %{run | left: run.left - transcript.size}
+    links = %{rollouts: run.rollouts, left: run.left}
+    {parsed, inherited} = read_transcript(transcript, root, links)
+    run = %{run | left: run.left - inherited}
 
-    case parse(transcript, root) do
+    case parsed do
       # Never used: no prompt or reply at all, so neither imported nor failed.
       :empty ->
         run
@@ -1308,28 +1413,142 @@ defmodule HalC2.AgentSessions do
   assistant messages (the last #{@max_messages}, keeping the first prompt);
   `:empty` when it holds no message at all (a session never used); or nil when it
   has no resumable session or no prompt, ran somewhere other than `root` (or the
-  linked worktree of `root` it was listed in, `worktree`), is past one of its
-  budgets, or changed since it was listed or while it was read.
+  linked worktree of `root` it was listed in, `worktree`; both with links followed),
+  is past one of its budgets, or changed since it was listed or while it was read.
   """
-  def parse(%{source: source, path: path, mtime: mtime} = transcript, root) do
+  def parse(transcript, root),
+    do: transcript |> read_transcript(real_path(root), nil) |> elem(0)
+
+  # `{parse/2's result, bytes read from the rollouts it builds on}`. With `links`
+  # (`rollouts` by `{home, id}`, and the bytes the import has `left`), a rollout a
+  # Codex rewind wrote is read after the history it inherits.
+  defp read_transcript(%{source: source, path: path, mtime: mtime} = transcript, root, links) do
+    with {:ok, acc} <- fold_transcript(source, transcript, parse_initial(source, path), :infinity),
+         true <- unchanged?(transcript),
+         true <- ran_in?(transcript, acc.cwd, root) do
+      {acc, inherited} = inherit(acc, transcript, root, links)
+      {thread(source, mtime, transcript, acc), inherited}
+    else
+      _ -> {nil, 0}
+    end
+  end
+
+  # The first `max_bytes` of a transcript's records folded into `acc`.
+  defp fold_transcript(source, %{path: path, mtime: mtime}, acc, max_bytes) do
     read = %{
+      max_bytes: max_bytes,
       max_records: config(:agent_sessions_max_records, @max_records),
       on_open: fn -> :telemetry.execute([:hal_c2, :agent_sessions, :read], %{}, %{path: path}) end
     }
 
-    with {:ok, acc} <-
-           each_record(
-             path,
-             parse_initial(source, path),
-             read,
-             &parse_record(source, &1, &2, iso(mtime))
-           ),
-         true <- unchanged?(transcript),
-         true <- ran_in?(transcript, acc.cwd, root) do
-      thread(source, mtime, transcript, acc)
-    else
-      _ -> nil
+    each_record(path, acc, read, &parse_record(source, &1, &2, iso(mtime)))
+  end
+
+  # The rollouts of every Codex account by `{home, rollout id}`.
+  defp codex_rollouts(transcripts) do
+    for %{source: "codex"} = t <- transcripts,
+        id = rollout_id(t),
+        id != nil,
+        into: %{},
+        do: {{t[:home], id}, t}
+  end
+
+  # A Codex rollout's own id, from its file name.
+  defp rollout_id(%{path: path}),
+    do: with([_, id] <- Regex.run(@codex_rollout_id, path), do: String.downcase(id))
+
+  # A rollout a Codex rewind wrote names the one it replaces in `history_base`, and
+  # holds only what came after the first `end_byte_offset` bytes of that one, which
+  # may itself build on another. `acc` gains those messages ahead of its own, oldest
+  # first, within the transcript's history budget and the import's bytes `left`:
+  # `{acc, bytes read}`. Each rollout it builds on must be of the same session and have
+  # run where `transcript` did. A chain with a link missing, changed, looping back, past
+  # a budget, of another session or folder, or whose read fails or stalls leaves `acc`
+  # as it is, the newest rollout alone.
+  defp inherit(%{history_base: base} = acc, transcript, root, %{rollouts: rollouts, left: left})
+       when base != nil do
+    own = rollout_id(transcript)
+
+    chain = %{
+      home: transcript[:home],
+      rollouts: rollouts,
+      left: left,
+      visited: MapSet.new([own]),
+      session_id: acc.session_id,
+      transcript: transcript,
+      root: root
+    }
+
+    case prefixes(base, acc.history, chain, [], 0) do
+      {:ok, older, read} -> {Enum.reduce(older, typed_prompts(acc), &prepend/2), read}
+      {:broken, read} -> {acc, read}
     end
+  end
+
+  defp inherit(acc, _transcript, _root, _links), do: {acc, 0}
+
+  # The inherited prefixes, newest first, each read with what is left of the `history`
+  # budget: `{:ok, prefixes, bytes read}` or `{:broken, bytes read}`. Each is read in a
+  # task of its own, as a header is, so one stuck in the kernel holds up no import.
+  defp prefixes(nil, _history, _chain, acc, read), do: {:ok, Enum.reverse(acc), read}
+
+  defp prefixes(%{id: id, offset: offset}, history, chain, acc, read) do
+    rollout = chain.rollouts[{chain.home, id}]
+
+    cond do
+      rollout == nil or MapSet.member?(chain.visited, id) ->
+        {:broken, read}
+
+      offset > rollout.size or offset > max_import_bytes() or offset > chain.left - read ->
+        {:broken, read}
+
+      true ->
+        initial = %{parse_initial("codex", rollout.path) | history: history}
+        read = read + offset
+        chain = %{chain | visited: MapSet.put(chain.visited, id)}
+        fold = &fold_transcript("codex", &1, initial, offset)
+
+        with [{:ok, {:ok, prefix}}] <- isolated([rollout], fold),
+             true <- unchanged?(rollout),
+             true <- prefix.session_id == chain.session_id,
+             true <- ran_in?(chain.transcript, prefix.cwd, chain.root) do
+          prefixes(prefix.history_base, prefix.history, chain, [prefix | acc], read)
+        else
+          _ -> {:broken, read}
+        end
+    end
+  end
+
+  # `acc` after the messages of `older`, the history it inherits; both read each by
+  # how it recorded its own prompts (`typed_prompts/1`).
+  defp prepend(older, acc) do
+    older = typed_prompts(older)
+
+    %{
+      acc
+      | messages: Enum.take(acc.messages ++ older.messages, 2 * @max_messages + 1),
+        first_user: older.first_user || acc.first_user,
+        first_prompt: older.first_prompt || acc.first_prompt,
+        model: acc.model || older.model
+    }
+  end
+
+  # A rollout of a chain as `thread/4` reads one alone: when it records the prompts the
+  # user typed as events, those are its prompts. Rollouts that Codex versions wrote
+  # differently each keep their own prompts.
+  defp typed_prompts(%{codex_events: false} = acc), do: acc
+
+  defp typed_prompts(acc) do
+    plain = &Map.put(&1, :codex_response_user, false)
+    first = acc.first_prompt && plain.(acc.first_prompt)
+
+    %{
+      acc
+      | messages: for(m <- acc.messages, not m.codex_response_user, do: plain.(m)),
+        first_user: first,
+        first_prompt: first,
+        codex_events: false
+    }
   end
 
   # Whether the session ran where the import expects it: in `root`, or in the linked
@@ -1370,7 +1589,8 @@ defmodule HalC2.AgentSessions do
       count: 0,
       first_user: nil,
       first_prompt: nil,
-      codex_events: false
+      codex_events: false,
+      history_base: nil
     }
   end
 
@@ -1409,12 +1629,9 @@ defmodule HalC2.AgentSessions do
           end
 
         derived =
-          first_user.text
-          |> String.trim()
-          |> String.split("\n")
-          |> hd()
-          |> String.slice(0, 100)
-          |> String.trim()
+          [first_user | messages]
+          |> Enum.filter(&(&1.role == "user"))
+          |> Enum.find_value("", &title_line(source, &1.text))
 
         %{
           source: source,
@@ -1432,6 +1649,18 @@ defmodule HalC2.AgentSessions do
           branch: transcript[:worktree] && worktree_branch(transcript[:worktree]),
           messages: kept
         }
+    end
+  end
+
+  # A prompt's first line, up to 100 characters, past any setup Codex wrote ahead of
+  # it; nil when that leaves nothing.
+  defp title_line(source, text) do
+    text = if source == "codex", do: String.replace(text, @codex_preamble, ""), else: text
+    line = text |> String.trim() |> String.split("\n") |> hd() |> String.slice(0, 100)
+
+    case String.trim(line) do
+      "" -> nil
+      line -> line
     end
   end
 
@@ -1455,9 +1684,13 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  # The first session metadata is the rollout's own; a fork's ancestors' follow it.
   defp record("codex", %{"type" => "session_meta", "payload" => p}, acc, _) when is_map(p) do
     id = trimmed(p["id"]) || trimmed(p["session_id"])
-    if acc.session_id == nil and id, do: %{acc | session_id: id}, else: acc
+
+    if acc.session_id == nil and id,
+      do: %{acc | session_id: id, history_base: history_base(p["history_base"])},
+      else: acc
   end
 
   defp record("codex", %{"type" => "turn_context", "payload" => %{"model" => m}}, acc, _),
@@ -1492,6 +1725,12 @@ defmodule HalC2.AgentSessions do
   end
 
   defp record(_source, _record, acc, _fallback), do: acc
+
+  defp history_base(%{"thread_id" => id, "end_byte_offset" => offset})
+       when is_binary(id) and is_integer(offset) and offset >= 0,
+       do: %{id: String.downcase(id), offset: offset}
+
+  defp history_base(_base), do: nil
 
   # Keeps a bounded tail of messages, plus the first prompt: the first user message,
   # and for Codex the first one typed (an event rather than a response item).

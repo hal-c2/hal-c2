@@ -810,6 +810,31 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  # Upstream #31090: Codex desktop writes the page it had open ahead of the prompt.
+  step "a Codex desktop session begins with an injected page-context record before the user's real prompt",
+       context do
+    page = ~s(<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>)
+    prompt = page <> "\nFix the import titles"
+    records = [typed(prompt), codex_item("assistant", "Done.")]
+
+    single(context, source: "codex", records: records)
+    |> Map.merge(%{expected_title: "Fix the import titles", prompt: prompt})
+  end
+
+  step "the MC derives a title while importing that session", context do
+    import_sessions(context, "demo")
+  end
+
+  step "it skips the injected page-context preamble and derives the title from the user's actual prompt",
+       context do
+    [{_id, row}] = imported(context, "demo")
+    assert row["title"] == context.expected_title
+    # The message itself keeps the block.
+    assert [%{"text" => text} | _] = messages(context)
+    assert text == context.prompt
+    context
+  end
+
   step "a Codex conversation the user renamed {string}, then {string}, then to a blank name",
        %{args: [first, second]} = context do
     id = "019f3efa-0b5d-7c63-b7fd-d961f1277744"
@@ -863,6 +888,80 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "the thread resumes the id the transcript names first", context do
     assert [{"import:codex:forked-session", _}] = imported(context, "demo")
+    context
+  end
+
+  # --- rewound Codex sessions ------------------------------------------------------------
+
+  # A Codex rewind writes a new rollout, named after the session and its own id, whose
+  # first record names the rollout it replaces and how many of its bytes it keeps. Each
+  # rollout's turns past what the next one keeps are the ones the rewind undid. The
+  # budgets are set to exactly what the chain holds.
+  step "a Codex session was rewound four times, leaving five transcripts that each build on the last",
+       context do
+    cwd = mkdir(dir(context, "~/code/app"))
+    session = HalC2.Environment.uuid4()
+    now = System.os_time(:second)
+
+    {_base, paths, offsets} =
+      Enum.reduce(0..4, {nil, [], []}, fn k, {base, paths, offsets} ->
+        own = if k == 0, do: session, else: HalC2.Environment.uuid4()
+        kept = [typed("Prompt #{k}"), codex_item("assistant", "Reply #{k}")]
+        undone = if k < 4, do: [typed("Undone #{k}"), codex_item("assistant", "Gone #{k}")]
+
+        {path, offset} =
+          rollout(context, cwd, {session, own, base}, kept, undone || [], now - 4 + k)
+
+        {%{"thread_id" => own, "end_byte_offset" => offset}, [path | paths], [offset | offsets]}
+      end)
+
+    kept = for k <- 0..4, text <- ["Prompt #{k}", "Reply #{k}"], do: text
+    [newest | _] = paths
+    inherited = offsets |> tl() |> Enum.sum()
+
+    World.put_app_env(
+      :agent_sessions_max_history_bytes,
+      kept |> Enum.map(&byte_size/1) |> Enum.sum()
+    )
+
+    World.put_app_env(:agent_sessions_max_import_total_bytes, File.stat!(newest).size + inherited)
+
+    test = self()
+    for path <- paths, do: on_read(path, fn -> send(test, {:rollout_read, path}) end)
+
+    context |> project("demo", cwd) |> Map.merge(%{kept: kept, rollouts: paths})
+  end
+
+  step "one thread is imported with the messages from before the rewinds, then those after",
+       context do
+    assert [{"import:codex:" <> _, _}] = imported(context, "demo")
+    assert Enum.map(messages(context), & &1["text"]) == context.kept
+    context
+  end
+
+  step "the import stays within its usual history and size budgets", context do
+    assert counts(context.import) == %{"importedCount" => 1, "skippedCount" => 0}
+    # Each rollout was read once: the older ones only as the newest's history.
+    assert Enum.frequencies(rollout_reads()) == Map.new(context.rollouts, &{&1, 1})
+    context
+  end
+
+  step "the five transcripts count as one thread", context do
+    assert [%{"title" => "app", "threadCount" => 1}] = context.scan["candidates"]
+    context
+  end
+
+  step "a rewound Codex session whose earlier transcript is missing", context do
+    cwd = mkdir(dir(context, "~/code/app"))
+    base = %{"thread_id" => HalC2.Environment.uuid4(), "end_byte_offset" => 400}
+    kept = [typed("Pick up here"), codex_item("assistant", "Picked up.")]
+    ids = {HalC2.Environment.uuid4(), HalC2.Environment.uuid4(), base}
+    rollout(context, cwd, ids, kept, [], System.os_time(:second))
+    context |> project("demo", cwd) |> Map.put(:kept, ["Pick up here", "Picked up."])
+  end
+
+  step "the thread holds the newest transcript's messages", context do
+    assert Enum.map(messages(context), & &1["text"]) == context.kept
     context
   end
 
@@ -992,6 +1091,35 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   end
 
   # --- repository identity -------------------------------------------------------------
+
+  # Upstream #31788: a backslash ending a comment does not continue it onto the header.
+  step "a Git configuration lists another remote before a comment ending in a backslash",
+       context do
+    path = mkdir(dir(context, "~/code/app"))
+    mkdir(Path.join(path, ".git"))
+
+    File.write!(Path.join(path, ".git/config"), """
+    [remote "upstream"]
+    \turl = https://github.com/other/fork.git
+    # the fork we pull from \\
+    [remote "origin"]
+    \turl = https://github.com/acme/repo.git
+    """)
+
+    session(context, path, source: "codex")
+    context
+  end
+
+  step "the import scan reads the origin section immediately after that comment", context do
+    {result, context} = World.call!(context, "agentSessions.scan")
+    Map.put(context, :scan, result)
+  end
+
+  step "it associates the checkout with origin", context do
+    assert [%{"git" => git}] = context.scan["candidates"]
+    assert git["remoteKey"] == HalC2.AgentSessions.remote_key("https://github.com/acme/repo.git")
+    context
+  end
 
   step ~r/^"(?<folder>[^"]+)" has the git config line '(?<line>[^']+)' followed by an "(?<next>[^"]+)" remote$/,
        %{args: [folder, line, next]} = context do
@@ -1214,8 +1342,8 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
 
   step "both imports finish with their own results", context do
     assert context.results == [
-             %{"importedCount" => 1, "skippedCount" => 0},
-             %{"importedCount" => 1, "skippedCount" => 0}
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0},
+             %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0}
            ]
 
     context
@@ -2330,6 +2458,41 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
       "timestamp" => timestamp,
       "message" => %{"role" => role, "content" => text}
     }
+  end
+
+  # A prompt as Codex records what the user typed.
+  defp typed(text),
+    do: %{"type" => "event_msg", "payload" => %{"type" => "user_message", "message" => text}}
+
+  # Writes one rollout of the Codex session `session` with its own id `own`, building on
+  # `base` (a `history_base`, or nil), and returns its path and the bytes up to the end
+  # of its `kept` records, which a rewind replacing it keeps. `undone` follows them.
+  defp rollout(context, cwd, {session, own, base}, kept, undone, mtime) do
+    payload = %{"id" => session, "cwd" => cwd, "source" => "cli"}
+    payload = if base, do: Map.put(payload, "history_base", base), else: payload
+
+    head = [
+      %{"type" => "session_meta", "payload" => payload},
+      %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.4"}}
+    ]
+
+    lines = fn records -> Enum.map(records, &(JSON.encode!(&1) <> "\n")) end
+    name = if own == session, do: session, else: "#{session}_#{own}"
+    folder = Path.join(context.agent_home, ".codex/sessions/2026/09/20")
+    path = Path.join(mkdir(folder), "rollout-2026-09-20T10-00-00-#{name}.jsonl")
+    keep = lines.(head ++ kept)
+    File.write!(path, [keep | lines.(undone)])
+    File.touch!(path, mtime)
+    {path, IO.iodata_length(keep)}
+  end
+
+  # The paths `on_read` reported read, in order, as `{:rollout_read, path}`.
+  defp rollout_reads do
+    receive do
+      {:rollout_read, path} -> [path | rollout_reads()]
+    after
+      0 -> []
+    end
   end
 
   defp codex_item(role, text) do
