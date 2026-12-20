@@ -616,9 +616,11 @@ defmodule HalC2.Vcs do
   defp parse_changed(["? " <> path | rest], acc), do: parse_changed(rest, [path | acc])
   defp parse_changed([_ | rest], acc), do: parse_changed(rest, acc)
 
+  @top_relative ~w(-c diff.relative=false)
+
   # Line counts against HEAD; before the first commit, staged plus unstaged.
   defp numstat(cwd) do
-    case Git.run(cwd, ~w(diff HEAD --numstat -z --)) do
+    case Git.run(cwd, @top_relative ++ ~w(diff HEAD --numstat -z --)) do
       {:ok, %{status: 0, out: out}} ->
         parse_numstat(out)
 
@@ -631,8 +633,10 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Counts are keyed by status's paths, which are from the repository's top; a user's
+  # `diff.relative` would make diff's paths the project folder's instead.
   defp numstat_of(cwd, args) do
-    case Git.ok(cwd, args) do
+    case Git.ok(cwd, @top_relative ++ args) do
       {:ok, out} -> parse_numstat(out)
       _ -> %{}
     end

@@ -119,6 +119,23 @@ defmodule HalC2.VcsTest do
   end
 
   # A new worktree started from origin bases on the default branch, wherever the checkout is.
+  test "a project in a subfolder counts lines by the paths status lists, whatever diff.relative says",
+       %{repo: repo} do
+    sub = Path.join(repo, "sub")
+    File.mkdir_p!(sub)
+    File.write!(Path.join(sub, "b.txt"), "one\n")
+    git!(repo, ~w(add sub/b.txt))
+    commit!(repo, "sub")
+    git!(repo, ~w(config diff.relative true))
+    File.write!(Path.join(sub, "b.txt"), "one\ntwo\nthree\n")
+
+    assert %{"workingTree" => %{"files" => files, "insertions" => 2, "rootPath" => root}} =
+             Vcs.local_status(sub)
+
+    assert Enum.map(files, &{&1["path"], &1["insertions"]}) == [{"sub/b.txt", 2}]
+    assert File.exists?(Path.join(root, "sub/b.txt"))
+  end
+
   test "local status names the default branch from another branch", %{repo: repo} do
     git!(repo, ~w(switch -q -c feature/tax))
 
