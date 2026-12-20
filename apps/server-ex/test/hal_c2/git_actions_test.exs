@@ -362,6 +362,26 @@ defmodule HalC2.GitActionsTest do
     assert git!(repo, ~w(show --name-only --format= HEAD)) =~ "d.txt"
   end
 
+  # `rev-parse --verify MERGE_HEAD` also finds a branch of that name, which read as a
+  # merge in progress and refused every partial commit.
+  test "a branch named like a pseudoref is not an operation in progress", %{repo: repo} do
+    git!(repo, ~w(branch MERGE_HEAD))
+    git!(repo, ~w(branch CHERRY_PICK_HEAD))
+    File.write!(Path.join(repo, "a.txt"), "two\n")
+    File.write!(Path.join(repo, "b.txt"), "b\n")
+
+    assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+             run(%{
+               "cwd" => repo,
+               "action" => "commit",
+               "commitMessage" => "Only b",
+               "filePaths" => ["b.txt"]
+             })
+
+    assert git!(repo, ~w(show --name-only --format= HEAD)) == "b.txt\n"
+    assert git!(repo, ~w(status --porcelain)) == " M a.txt\n"
+  end
+
   # Review of #3106: `checkout -b` ended the merge, so a merge committed on a new
   # branch had one parent.
   test "a merge with every file picked is finished on a new branch", %{repo: repo} do

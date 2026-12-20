@@ -260,6 +260,7 @@ Feature: Committing with written or generated messages
     And the result is the existing pull request #42 with its link
 
   # Legacy: apps/server/src/git/GitManager.ts (runPrStep)
+  # Create PR pushes an unpublished branch first; keep or drop: #3292.
   @mc @backlog
   Scenario: A pull request is not created for a branch that was never pushed
     Given the branch "feature/tax" has commits and no upstream
@@ -475,7 +476,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #34595: preparing a generated commit message stored a copy of every changed file in
   # the repository, kept until git cleaned it up even when no commit followed.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Generating a commit message stores nothing in the repository
     Given "shop" has a large changed data file
     When the user asks for a commit message and then cancels the commit
@@ -496,7 +497,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #35128: staging or committing thousands of selected files passed every path as a CLI
   # argument and failed with E2BIG; file paths are now passed over stdin with --pathspec-from-file.
-  @backlog @mc
+  @mc
   Scenario: Committing a very large selection of files passes paths via stdin instead of hitting E2BIG
     Given the user selects thousands of files whose combined paths exceed the OS argument length limit
     When the user commits the selected files
@@ -512,7 +513,7 @@ Feature: Committing with written or generated messages
     But a resolved file that contains a standalone "=======" heading line is accepted for commit
   # Upstream 49b858b807faf994569bd435c942abee478adcaf: selected-file commits resolved git's
   # index and object paths against the symlinked cwd instead of the physical path.
-  @backlog @mc
+  @mc
   Scenario: Selected-file commits work when the project is opened through a symlinked subdirectory
     Given a project's path is a symlink to a nested directory inside a git repository
     And "sub/dir/a.txt" and "b.txt" are both changed
@@ -521,7 +522,7 @@ Feature: Committing with written or generated messages
     And "b.txt" remains uncommitted
 
   # Upstream #35778: Commit finishes a merge resolved to the current branch's tree.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Commit finishes a merge resolved entirely in favour of the current branch
     Given a resolved merge has no changes against HEAD
     When the user commits
@@ -558,7 +559,7 @@ Feature: Committing with written or generated messages
   # Upstream #28912: partial commits with selected files went through during a conflicted
   # multi-commit cherry-pick (--no-commit, which writes .git/sequencer) and during a stopped
   # cherry-pick or revert in a reftable repository, erasing conflict state or ending the operation.
-  @backlog @mc
+  @mc
   Scenario Outline: Selected-file commits are refused during conflicted multi-commit or reftable cherry-picks and reverts
     Given the repository is stopped in <operation>
     When the user tries to commit only a subset of selected files
@@ -573,7 +574,7 @@ Feature: Committing with written or generated messages
 
   # Upstream #28850: staging selected files via --pathspec-from-file failed on Git older than
   # 2.25, breaking every selected-file commit on those servers.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Selected-file commits still work when the host runs Git older than 2.25
     Given the environment's Git binary is older than 2.25
     When the user commits only a subset of selected files
