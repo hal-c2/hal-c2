@@ -63,8 +63,18 @@ defmodule HalC2.SourceControl do
        "versionControlSystems" => for({:ok, item} <- vcs, do: item),
        "sourceControlProviders" =>
          github_gitlab ++
-           [Task.await(forgejo, 60_000)] ++ azure ++ [Task.await(bitbucket, :infinity)]
+           [Task.await(forgejo, 60_000)] ++ azure ++ [bitbucket_result(bitbucket)]
      }}
+  end
+
+  # The probe's own timeout bounds the check; a task still running past it (waiting on
+  # the Bitbucket gate behind another request, say) is stopped and the sign-in is left
+  # unchecked rather than holding up the scan.
+  defp bitbucket_result(task) do
+    case Task.yield(task, bitbucket_probe_timeout() + 2_000) || Task.shutdown(task, :brutal_kill) do
+      {:ok, item} -> item
+      _ -> bitbucket(false)
+    end
   end
 
   @bitbucket_hint "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN on the server (use a Bitbucket API token with pull request, repository, and user read scopes)."
@@ -73,11 +83,13 @@ defmodule HalC2.SourceControl do
   # environment (an access token, or an email with an API token), which `/user` checks.
   # The check gets `bitbucket_probe_timeout/0`, not a request's 30 seconds: a Bitbucket
   # that does not answer leaves its sign-in unknown rather than holding up the scan.
-  defp bitbucket do
+  # `probe?` false skips the check, for a probe that did not finish in time.
+  defp bitbucket(probe? \\ true) do
     %{token: token, email: email, authorization: authorization} = bitbucket_config()
 
     auth =
-      case authorization && bitbucket_get("/user", timeout: bitbucket_probe_timeout()) do
+      case authorization && probe? &&
+             bitbucket_get("/user", timeout: bitbucket_probe_timeout()) do
         %{} = user ->
           account = user["username"] || user["display_name"] || user["account_id"]
           auth_json("authenticated", account, "bitbucket.org", nil)
