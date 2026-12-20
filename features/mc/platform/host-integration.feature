@@ -924,10 +924,17 @@ Feature: The MC working with its host machine
   # Upstream #26030: when the MC ran inside WSL, Windows drive paths (C:\..., C:/..., file:///C:/...)
   # were rejected or unresolved instead of mapping to the WSL mount path.
   @mc
-  Scenario: Windows drive paths open and resolve when the MC runs under WSL
+  Scenario: Windows drive paths open when the MC runs under WSL
     Given the MC runs inside a WSL distribution with Windows drives mounted
-    When a client opens or resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
+    When a client opens a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
     Then the MC translates the path to its WSL mount path and opens the file
+
+  # hal-c2#3236: resolving a drive path without opening it is the other half of upstream #26030.
+  @backlog @mc
+  Scenario: Windows drive paths resolve when the MC runs under WSL
+    Given the MC runs inside a WSL distribution with Windows drives mounted
+    When a client resolves a Windows drive path such as "C:\work\app\README.md" or "file:///C:/work/app/README.md"
+    Then the MC answers with the path's WSL mount path
 
   # Upstream #33064: revealing a local Windows drive-letter file in File Explorer spawned PowerShell
   # instead of using the desktop shell's native reveal call.

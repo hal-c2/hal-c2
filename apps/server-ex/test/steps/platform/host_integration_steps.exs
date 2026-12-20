@@ -925,7 +925,7 @@ defmodule HalC2.Steps.Platform.HostIntegration do
     context |> wsl_host() |> install("code")
   end
 
-  step ~r/^a client opens or resolves a Windows drive path such as "(?<plain>[^"]+)" or "(?<url>[^"]+)"$/,
+  step ~r/^a client opens a Windows drive path such as "(?<plain>[^"]+)" or "(?<url>[^"]+)"$/,
        %{args: paths} = context do
     opened =
       for path <- paths do
