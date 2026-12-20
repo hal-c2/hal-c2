@@ -64,4 +64,47 @@ defmodule HalC2.SourceControlNamesTest do
                "repository" => "https://github.com/acme/web.git?tab=readme"
              })
   end
+
+  test "an Azure repository is created in the project its name gives", %{tmp_dir: dir} do
+    log = Path.join(dir, "az.log")
+    az = Path.join(dir, "az-create")
+
+    File.write!(az, """
+    #!/bin/sh
+    echo "$*" >> #{log}
+    echo '{}'
+    """)
+
+    File.chmod!(az, 0o755)
+    Application.put_env(:hal_c2, :az_command, az)
+
+    HalC2.SourceControl.publish(%{
+      "cwd" => dir,
+      "provider" => "azure-devops",
+      "repository" => "shop/notes"
+    })
+
+    assert [create | _] = log |> File.read!() |> String.split("\n", trim: true)
+    assert create =~ "repos create --detect true --name notes --project shop "
+  end
+
+  test "an Azure repository name with no name, or a part az would read as an option, is refused",
+       %{tmp_dir: dir} do
+    log = Path.join(dir, "az.log")
+    az = Path.join(dir, "az-create")
+    File.write!(az, "#!/bin/sh\necho \"$*\" >> #{log}\n")
+    File.chmod!(az, 0o755)
+    Application.put_env(:hal_c2, :az_command, az)
+
+    for name <- ["/", "///", "shop/-repo", "-org/shop/notes", "org/-shop/notes"] do
+      assert {:error, %{"_tag" => "SourceControlRepositoryError"}} =
+               HalC2.SourceControl.publish(%{
+                 "cwd" => dir,
+                 "provider" => "azure-devops",
+                 "repository" => name
+               })
+    end
+
+    refute File.exists?(log)
+  end
 end

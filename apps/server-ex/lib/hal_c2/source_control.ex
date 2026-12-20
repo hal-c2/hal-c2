@@ -704,19 +704,40 @@ defmodule HalC2.SourceControl do
   # Azure Repos have no visibility of their own: a repository is as visible as its
   # project, so none is asked. `project/name` names the project to create it in.
   defp create_on_host("azure-devops", cwd, name, _visibility) do
-    {project, [name]} = name |> String.split("/", trim: true) |> Enum.split(-1)
-    project = if project != [], do: ["--project", List.last(project)], else: []
+    case azure_repository(name) do
+      {:ok, project, name} ->
+        project = if project, do: ["--project", project], else: []
 
-    cmd(
-      "az",
-      ~w(repos create --detect true --name) ++
-        [name | project] ++ ~w(--only-show-errors --output json),
-      cd: cwd
-    )
+        cmd(
+          "az",
+          ~w(repos create --detect true --name) ++
+            [name | project] ++ ~w(--only-show-errors --output json),
+          cd: cwd
+        )
+
+      :error ->
+        {:error, "invalid repository name"}
+    end
   end
 
   defp create_on_host(other, _cwd, _name, _visibility),
     do: {:error, "#{other} repositories are not supported here yet."}
+
+  # `name` or `project/name` (an organization before them is the checkout's). Every part is
+  # a value after an `az` option, so none may be empty or read as an option itself.
+  defp azure_repository(spec) do
+    parts = String.split(spec, "/", trim: true)
+
+    case Enum.split(parts, -1) do
+      {project, [name]} ->
+        if Enum.any?(parts, &String.starts_with?(&1, "-")),
+          do: :error,
+          else: {:ok, List.last(project), name}
+
+      _ ->
+        :error
+    end
+  end
 
   defp repo(provider, name, url, ssh),
     do: %{"provider" => provider, "nameWithOwner" => name, "url" => url, "sshUrl" => ssh || url}
