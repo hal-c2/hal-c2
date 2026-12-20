@@ -495,6 +495,7 @@ defmodule HalC2.Streams.Server do
 
     case appended do
       {:ok, last} ->
+        if stream_kind == :thread, do: HalC2.ProviderLog.made(state.id, changes)
         {:reply, {:ok, last}, state, timeout} = commit_events(state, changes, at, last)
         {:reply, {:ok, last, receipt != nil}, state, timeout}
 

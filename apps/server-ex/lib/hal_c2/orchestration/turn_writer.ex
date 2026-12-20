@@ -1456,11 +1456,17 @@ defmodule HalC2.Orchestration.TurnWriter do
     # The thread is idle now: its next queued message can start. Off this process,
     # since starting a turn calls back into the runtime that is finishing this one.
     thread_id = state.thread_id
+    # A turn with no known start (abandoned, with nothing persisted saying when it
+    # began) is left out of the turn metric rather than counted as taking no time.
+    if started_ms = state.turn[:started_ms],
+      do: HalC2.Metrics.turn(Entities.driver(ids), state.turn[:model], status, started_ms)
+
+    started_ms = state.turn[:started_ms] || System.system_time(:millisecond)
 
     HalC2.Traces.finished(
       "provider.turn",
       Map.put(trace_attributes(state), "turn.status", status),
-      Map.get(state.turn, :started_ms, System.system_time(:millisecond)),
+      started_ms,
       if(status == "failed",
         do: %{"_tag" => "Failure", "cause" => failure_cause(failure)},
         else: %{"_tag" => "Success"}
@@ -1907,10 +1913,22 @@ defmodule HalC2.Orchestration.TurnWriter do
         cwd: cwd,
         run_ordinal: run["ordinal"],
         sandbox: sandbox,
-        review_sandbox: review_sandbox
+        review_sandbox: review_sandbox,
+        started_ms: started_ms(attempt["startedAt"] || run["startedAt"]),
+        model: get_in(run, ["modelSelection", "model"])
       }
     }
   end
+
+  # When an abandoned turn began, as its attempt (or run) recorded it.
+  defp started_ms(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> DateTime.to_unix(at, :millisecond)
+      {:error, _} -> nil
+    end
+  end
+
+  defp started_ms(_at), do: nil
 
   # The session a run ran in, as its provider thread names it: one made before instances
   # had their own is under the driver's id.

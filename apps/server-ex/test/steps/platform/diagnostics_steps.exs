@@ -478,8 +478,9 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   step ~r/^a process with a reading of (?<earlier>\d+) and then a reading of (?<later>\d+) taken (?<apart>\d+) seconds$/,
        %{args: [earlier, later, apart]} = context do
-    row = provider_row()
+    # Started before the hour asked for: only the interval between its readings is counted.
     now = System.system_time(:millisecond)
+    row = %{provider_row() | started: now - 2 * @hour}
     reading = fn bytes -> [%{row | io: {String.to_integer(bytes), 0}}] end
 
     seed_samples([
@@ -988,6 +989,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
     case :os.type() do
       {:unix, :linux} ->
+        # A reading of its own, not the one shared with the request before it.
+        put_env(:host_reading_ttl_ms, 0)
         before = meminfo()
         {host, context} = rpc!(context, "server.getHostResources")
         after_ = meminfo()
@@ -1050,6 +1053,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   step "writing one of its events to the log fails", context do
+    # A new run of the MC: no failure streak is open.
+    HalC2.ProviderLog.prepare()
     path = HalC2.ProviderLog.path("thread-logged")
     File.rm_rf!(path)
     # A directory at the log file path causes File.write!/3 to fail with :eisdir even as root.
@@ -1081,7 +1086,8 @@ defmodule HalC2.Steps.Platform.Diagnostics do
   end
 
   step "the MC logs a warning about the write", context do
-    assert context.provider_log_warning =~ "Failed to log a provider event:"
+    # The turn's two events both fail to write; a streak of failures warns once.
+    assert [_] = Regex.scan(~r/Failed to log a provider event:/, context.provider_log_warning)
     context
   end
 
@@ -1628,6 +1634,587 @@ defmodule HalC2.Steps.Platform.Diagnostics do
 
   step "other requests still do", context do
     assert "ws.rpc.server.getSettings" in Enum.map(rpc_spans(), & &1["name"])
+    context
+  end
+
+  # --- request metrics, shared host readings, history windows, starts and exits -----
+
+  # `event`'s measurements and metadata, sent to the scenario as `{:metric, event, m, meta}`.
+  defp metrics(context, event) do
+    test = self()
+    handler = "diagnostics-metrics-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn event, measurements, meta, _ -> send(test, {:metric, event, measurements, meta}) end,
+        nil
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
+    context
+  end
+
+  @request [:hal_c2, :request, :stop]
+
+  step ~r/^a client's request (?<ending>.+)$/, %{args: [ending]} = context do
+    context |> metrics(@request) |> request(ending)
+  end
+
+  defp request(context, "is answered") do
+    {_, context} = rpc!(context, "server.getSettings")
+    Map.put(context, :request, {:rpc, "server.getSettings"})
+  end
+
+  defp request(context, "fails") do
+    {{:error, "unknown environment", _}, client} =
+      Mc.call(World.client(context), "env-missing", "server.getSettings")
+
+    context |> World.put_client(client) |> Map.put(:request, {:rpc, "server.getSettings"})
+  end
+
+  defp request(context, "is stopped because the client left") do
+    context
+    |> follow()
+    |> World.disconnect()
+    |> Map.put(:request, {:subscription, "resourceTelemetry"})
+  end
+
+  defp request(context, "is a subscription that ends with an error") do
+    client =
+      World.client(context) |> Mc.sub(11, %{"type" => "config", "environment" => "env-missing"})
+
+    {%{"reason" => "unknown environment"}, client} =
+      Mc.await(client, &(&1["t"] == "error" and &1["id"] == 11))
+
+    context |> World.put_client(client) |> Map.put(:request, {:subscription, "config"})
+  end
+
+  # A git action that commits a change: its last event ends the subscription.
+  defp request(context, "is a subscription that ends in success") do
+    Mc.ensure(
+      Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
+        id: HalC2.Vcs.Registry
+      )
+    )
+
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    root = World.git_repo(context, "counted")
+    File.write!(Path.join(root, "counted.txt"), "counted\n")
+
+    input = %{
+      "actionId" => "counted-action",
+      "cwd" => root,
+      "action" => "commit",
+      "commitMessage" => "Counted"
+    }
+
+    shape = %{"type" => "gitAction", "mc" => Atom.to_string(node()), "input" => input}
+    client = World.client(context) |> Mc.sub(12, shape)
+    last = &(&1["id"] == 12 and &1["event"]["kind"] in ~w(action_finished action_failed))
+    {%{"event" => %{"kind" => "action_finished"}}, client} = Mc.await(client, last, 10_000)
+    context |> World.put_client(client) |> Map.put(:request, {:subscription, "gitAction"})
+  end
+
+  step "the MC counts it with the outcome {string}", %{args: [outcome]} = context do
+    {kind, method} = context.request
+
+    assert_receive {:metric, @request, %{duration: duration},
+                    %{kind: ^kind, method: ^method} = meta},
+                   5_000
+
+    assert meta.outcome == outcome
+    Map.put(context, :duration, duration)
+  end
+
+  step "its duration is recorded", context do
+    assert is_integer(context.duration) and context.duration >= 0
+    context
+  end
+
+  @turn [:hal_c2, :provider, :turn, :stop]
+
+  step "a turn runs on the model {string}", %{args: [model]} = context do
+    context =
+      context
+      |> metrics(@turn)
+      |> World.create_thread("modelled", "widgets", %{
+        "modelSelection" => %{"instanceId" => "codex", "model" => model}
+      })
+
+    assert World.finish_turn(context, "modelled", "hello")["status"] == "completed"
+    context
+  end
+
+  step "its metrics carry the model label {string}", %{args: [label]} = context do
+    assert_receive {:metric, @turn, %{duration: _}, meta}, 5_000
+    assert meta.model_family == label
+    assert meta.provider == "codex"
+    context
+  end
+
+  step "three clients ask for the host's resources within five seconds", context do
+    # Every read of the host's CPU counters, counted; one reading reads them twice.
+    {:ok, reads} = Agent.start_link(fn -> 0 end)
+
+    put_env(:cpu_counters, fn ->
+      n = Agent.get_and_update(reads, &{&1, &1 + 1})
+      {:ok, {100 + n * 40, 1_000 + n * 100, 8}}
+    end)
+
+    ask = fn context, name ->
+      id = System.unique_integer([:positive])
+
+      client =
+        World.client(context, name)
+        |> Mc.rpc(context.mc.environment, id, "server.getHostResources", %{})
+
+      {World.put_client(context, name, client), id}
+    end
+
+    answer = fn context, name, id ->
+      {frame, client} =
+        Mc.await(World.client(context, name), &(&1["t"] == "rpc.result" and &1["id"] == id))
+
+      {frame["result"], World.put_client(context, name, client)}
+    end
+
+    # Two ask while the host is being read; the third asks after they have their answer.
+    {context, first} = ask.(context, "first")
+    {context, second} = ask.(context, "second")
+    {one, context} = answer.(context, "first", first)
+    {two, context} = answer.(context, "second", second)
+    {context, third} = ask.(context, "third")
+    {three, context} = answer.(context, "third", third)
+    Map.merge(context, %{host_reads: reads, readings: [one, two, three]})
+  end
+
+  step "the host is read once and all three get that reading", context do
+    assert Agent.get(context.host_reads, & &1) == 2
+    assert [reading, reading, reading] = context.readings
+    assert reading["cpuUtilization"] == 0.6
+    context
+  end
+
+  # Processes around the window's start (`from`), each a copy of the provider's row, all
+  # started before the window but "started": "before" did most of its work before the
+  # window, "straddling" has a reading on either side of its start, "absent" is missing
+  # from the sample between two of its readings, and "started" began in the window and
+  # was first read more than a minute later.
+  @window 10 * 60_000
+  @pids %{before: 90_000_001, straddling: 90_000_002, absent: 90_000_003, started: 90_000_005}
+
+  step "a process whose counters were read before and during the window", context do
+    from = System.system_time(:millisecond) - @window
+    row = %{provider_row() | started: from - @window}
+
+    read = fn name, cpu_ms, read_mib ->
+      %{row | pid: @pids[name], cpu_time: cpu_ms, io: {read_mib * @mib, 0}}
+    end
+
+    fresh = fn cpu_ms, read_mib ->
+      %{read.(:started, cpu_ms, read_mib) | started: from + 5_000}
+    end
+
+    seed_samples([
+      {from + 100_000, [fresh.(800, 5)]},
+      {from + 90_000, [fresh.(700, 4)]},
+      {from + 40_000, [read.(:before, 5_600, 6), read.(:absent, 1_600, 3)]},
+      {from + 20_000, [read.(:straddling, 2_000, 10)]},
+      {from + 10_000, [read.(:before, 5_000, 5), read.(:absent, 1_000, 1)]},
+      {from - 20_000, [read.(:straddling, 1_000, 0)]},
+      {from - 30_000, [read.(:before, 5_000, 5)]},
+      {from - 50_000, [read.(:before, 0, 0)]}
+    ])
+
+    context
+  end
+
+  step "a client asks for resource history over that window", context do
+    {history, context} =
+      rpc!(context, "server.getResourceTelemetryHistory", %{
+        "windowMs" => @window,
+        "bucketMs" => 60_000
+      })
+
+    # Every byte a process is counted with is in one of the buckets too.
+    counted = fn key -> history[key] |> Enum.map(& &1["ioReadBytes"]) |> Enum.sum() end
+    assert counted.("buckets") == counted.("topProcesses")
+    Map.put(context, :history, history)
+  end
+
+  defp windowed(context, name) do
+    process =
+      Enum.find(context.history["topProcesses"], &(&1["identity"]["pid"] == @pids[name]))
+
+    assert process, "no #{name} process in #{inspect(context.history["topProcesses"])}"
+    {process["cpuTimeMs"], process["ioReadBytes"]}
+  end
+
+  step "what the process did before the window started is not attributed to the window",
+       context do
+    assert windowed(context, :before) == {600, @mib}
+    context
+  end
+
+  step "a reading that straddles the window's start is shared out by the time that falls inside",
+       context do
+    # Half its interval falls inside the window, less the moments the request took to arrive.
+    {cpu, read} = windowed(context, :straddling)
+    assert_in_delta cpu, 500, 25
+    assert_in_delta read, 5 * @mib, div(@mib, 4)
+    context
+  end
+
+  step "a process missing from one sample keeps its earlier reading as its baseline for the next",
+       context do
+    assert windowed(context, :absent) == {600, 2 * @mib}
+    context
+  end
+
+  step "a process that started inside the window counts what it did before its first reading",
+       context do
+    # Its counters started at zero inside the window, so all of them count, though its
+    # first reading came more than a minute after it started.
+    assert windowed(context, :started) == {800, 5 * @mib}
+    # One started before the window is counted only from its first reading in it.
+    assert windowed(context, :absent) == {600, 2 * @mib}
+    context
+  end
+
+  step "the MC saw an agent process start and exit between two samples", context do
+    # The sample before this one had an agent that has since exited, and not the provider.
+    {_, context} = rpc!(context, "server.retryResourceTelemetry")
+    %{samples: [{at, rows} | _]} = :sys.get_state(HalC2.Diagnostics)
+    provider = provider_row()
+    exited = %{provider | pid: 90_000_004, started: provider.started - 60_000}
+    earlier = [exited | List.delete(rows, provider)]
+
+    :sys.replace_state(
+      HalC2.Diagnostics,
+      &Map.merge(&1, %{samples: [{at, earlier}], lifecycle: {0, 0}})
+    )
+
+    context
+  end
+
+  step "a client reads the resource telemetry", context do
+    follow(context)
+  end
+
+  step "the backend group shows one start and one exit", context do
+    group = context.telemetry["groups"]["backend"]
+    assert {group["processStarts"], group["processExits"]} == {1, 1}
+    context
+  end
+
+  step "the total across everything HAL-C2 runs shows them too", context do
+    group = context.telemetry["groups"]["allHalC2"]
+    assert {group["processStarts"], group["processExits"]} == {1, 1}
+    context
+  end
+
+  step "the MC started a provider that started two helpers", context do
+    # The helpers read their stdin, so they end with the provider that holds it.
+    context =
+      scripted_provider(context, ~S"""
+      import json, subprocess, sys
+      helpers = [subprocess.Popen(["cat"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) for _ in range(2)]
+      sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "helpers", "params": {}}) + "\n")
+      sys.stdout.flush()
+      for line in sys.stdin:
+          pass
+      """)
+
+    conn = context.conn
+    assert_receive {:json_rpc, ^conn, {:notification, "helpers", _}}, 10_000
+    Map.put(context, :helpers_parent, HalC2.JsonRpc.Connection.os_pid(conn))
+  end
+
+  step "each process is listed right after its parent, followed by that process's own children",
+       context do
+    # Walked in order, a process's parent is the last one listed a level up.
+    Enum.reduce(context.processes, [], fn process, above ->
+      above = Enum.drop(above, length(above) - process["depth"])
+      assert length(above) == process["depth"]
+      if above != [], do: assert(process["ppid"] == hd(above)["pid"])
+      [process | above]
+    end)
+
+    pids = Enum.map(context.processes, & &1["pid"])
+    at = Enum.find_index(pids, &(&1 == context.helpers_parent))
+    parent = Enum.at(context.processes, at)
+    assert length(parent["childPids"]) == 2
+    assert Enum.slice(pids, at + 1, 2) == parent["childPids"]
+    context
+  end
+
+  step "a process's children are ordered by id", context do
+    for process <- context.processes do
+      children = for child <- context.processes, child["ppid"] == process["pid"], do: child["pid"]
+      assert children == Enum.sort(children)
+      assert process["childPids"] == children
+    end
+
+    context
+  end
+
+  step "the list starts at the MC's own process", context do
+    assert [%{"depth" => 0, "pid" => pid} | rest] = context.processes
+    assert pid == String.to_integer(System.pid())
+    refute Enum.any?(rest, &(&1["depth"] == 0))
+    context
+  end
+
+  # --- provider event logging: start-up, HAL-C2's events, settled tools, frames ------
+
+  # Every record of a log, `{stream, record}`, in order: "NTIVE" as the provider sent it,
+  # "CANON" what HAL-C2 made of it.
+  defp streams(path) do
+    path
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(fn line ->
+      assert [_, stream, json] = Regex.run(~r/^\[[^\]]+\] (NTIVE|CANON): (.*)$/, line)
+      {stream, JSON.decode!(json)}
+    end)
+  end
+
+  defp prompt(context) do
+    reply =
+      HalC2.JsonRpc.Connection.call(context.conn, "session/prompt", %{"sessionId" => "acp-1"})
+
+    assert {:ok, %{"stopReason" => "end_turn"}} = reply
+    context
+  end
+
+  step "the provider log folder cannot be created", context do
+    # Running, with its folder there, so the MC's restart starts it again.
+    Mc.ensure(HalC2.ProviderLog.Retention)
+    dir = HalC2.ProviderLog.dir()
+    File.rm_rf!(dir)
+    # A file where the folder goes: no folder can be made there, even as root.
+    File.mkdir_p!(Path.dirname(dir))
+    File.write!(dir, "")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)
+    World.capture_log(context)
+  end
+
+  step "the MC starts without provider event logging", context do
+    assert Process.alive?(Process.whereis(HalC2.ProviderLog.Retention))
+    refute HalC2.ProviderLog.enabled?()
+    provider_event("thread-unlogged", "turn/started")
+    refute File.exists?(HalC2.ProviderLog.path("thread-unlogged"))
+    context
+  end
+
+  step "a warning says why", context do
+    logged = World.logged(context)
+    # A regular file stands where the folder goes.
+    assert logged =~
+             "Provider event logging is off: its folder #{HalC2.ProviderLog.dir()} cannot be created (not a directory)"
+
+    # The hourly check has no folder to look in: it does not run, so the folder's warning stands alone.
+    refute logged =~ "Failed to check the provider logs"
+    assert [_] = Regex.scan(~r/Provider event logging is off/, logged)
+
+    context
+  end
+
+  step "a provider runs a turn", context do
+    context =
+      context
+      |> World.create_thread("logged", "widgets")
+      |> World.socket_message("logged", "say hello")
+
+    World.await_run(context, "logged", &(&1["status"] == "completed"))
+    Map.put(context, :logged, HalC2.ProviderLog.path(World.thread_id(context, "logged")))
+  end
+
+  step "the log holds the events as the provider sent them", context do
+    methods = for {"NTIVE", %{"method" => method}} <- streams(context.logged), do: method
+    assert "turn/started" in methods
+    assert "item/completed" in methods
+    assert "turn/completed" in methods
+    context
+  end
+
+  step "the events HAL-C2 made of them", context do
+    records = Enum.with_index(streams(context.logged))
+
+    assert Enum.any?(records, fn {{stream, record}, _} ->
+             stream == "CANON" and record["kind"] == "message" and is_map(record["patch"])
+           end)
+
+    # The run ends after the provider said its turn ended, made of what it said.
+    [ended] = for {{"NTIVE", %{"method" => "turn/completed"}}, at} <- records, do: at
+
+    assert Enum.any?(records, fn
+             {{"CANON", %{"kind" => "run", "patch" => %{"s" => %{"status" => "completed"}}}}, at} ->
+               at > ended
+
+             _ ->
+               false
+           end)
+
+    context
+  end
+
+  step "a provider reports a tool's output growing while the tool runs", context do
+    context
+    |> scripted_provider(~S"""
+    import json, sys
+    def update(u):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+            "params": {"sessionId": "acp-1", "update": u}}) + "\n")
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "session/prompt":
+            update({"sessionUpdate": "tool_call", "toolCallId": "tc-grow", "title": "Run",
+                    "status": "pending"})
+            for n in range(1, 4):
+                update({"sessionUpdate": "tool_call_update", "toolCallId": "tc-grow",
+                        "status": "in_progress",
+                        "content": [{"type": "content",
+                                     "content": {"type": "text", "text": "line\n" * n}}]})
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "tc-grow",
+                    "status": "completed",
+                    "content": [{"type": "content",
+                                 "content": {"type": "text", "text": "line\n" * 4}}]})
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                "result": {"stopReason": "end_turn"}}) + "\n")
+            sys.stdout.flush()
+    """)
+    |> prompt()
+  end
+
+  defp tool_records do
+    for {_, %{"params" => %{"update" => %{"toolCallId" => "tc-grow"} = update}}} <-
+          log_records(),
+        do: update
+  end
+
+  step "the log keeps the tool's start and its final result", context do
+    assert [
+             %{"sessionUpdate" => "tool_call", "status" => "pending"},
+             %{"sessionUpdate" => "tool_call_update", "status" => "completed"} = final
+           ] = tool_records()
+
+    assert [%{"content" => %{"text" => "line\nline\nline\nline\n"}}] = final["content"]
+    context
+  end
+
+  step "not each intermediate snapshot", context do
+    refute Enum.any?(tool_records(), &(&1["status"] == "in_progress"))
+    context
+  end
+
+  step "a provider's raw frame is decoded", context do
+    context
+    |> scripted_provider(~S"""
+    import json, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("method") == "session/prompt":
+            sys.stdout.write('{"jsonrpc": "2.0", "method": "session/update", "params": {"apiKey": "sk-cut\n')
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": "acp-1",
+                           "update": {"sessionUpdate": "plan", "entries": []}}}) + "\n")
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"],
+                "result": {"stopReason": "end_turn"}}) + "\n")
+            sys.stdout.flush()
+    """)
+    |> prompt()
+  end
+
+  step "the log keeps the decoded frame", context do
+    assert Enum.any?(log_records(), fn {_, record} ->
+             match?(%{"params" => %{"update" => %{"sessionUpdate" => "plan"}}}, record)
+           end)
+
+    # Decoded, never as the text it came in.
+    refute Enum.any?(log_records(), fn {_, record} -> is_binary(record) end)
+    context
+  end
+
+  step "a frame that failed to decode is logged as a failure", context do
+    assert [failure] = for({_, %{"stage" => "decode_failed"} = r} <- log_records(), do: r)
+    assert failure["frame"] =~ ~s("method": "session/update")
+    assert failure["frame"] =~ ~s("apiKey": "[REDACTED]")
+    refute failure["frame"] =~ "sk-cut"
+    assert failure["byteLength"] > 0
+    context
+  end
+
+  # --- git status without a remote -----------------------------------------------------
+
+  step "a project's repository has no remote", context do
+    put_env(:trace, true)
+    Mc.ensure({Registry, keys: :duplicate, name: HalC2.Traces.Registry})
+    context = World.create_project(context, "unshared")
+    assert World.git!(World.project(context, "unshared").root, ["remote"]) == ""
+    context
+  end
+
+  step "its git status refreshes", context do
+    :ok = HalC2.Traces.subscribe("ws.rpc.vcs.refreshStatus")
+    cwd = World.project(context, "unshared").root
+    {status, context} = rpc!(context, "vcs.refreshStatus", %{"cwd" => cwd})
+    assert %{"isRepo" => true, "refName" => "main"} = status
+    assert_receive {:hal_c2_span, "ws.rpc.vcs.refreshStatus", _}, 5_000
+    context
+  end
+
+  step "diagnostics count no failure for it", context do
+    {traces, context} = rpc!(context, "server.getTraceDiagnostics")
+
+    assert %{"count" => 1, "failureCount" => 0} =
+             Enum.find(traces["topSpansByCount"], &(&1["name"] == "ws.rpc.vcs.refreshStatus"))
+
+    assert traces["failureCount"] == 0
+    context
+  end
+
+  # --- a full disk under the log output ----------------------------------------------
+
+  @full_disk :hal_c2_full_disk
+
+  step "the filesystem holding the MC's log output becomes completely full", context do
+    device = HalC2.Test.FullDevice.start()
+    # A handler as the MC's console is at boot, moved as `HalC2.LogFile.install/0` moves it.
+    :ok = :logger.add_handler(@full_disk, :logger_std_h, %{config: %{type: {:device, device}}})
+    ExUnit.Callbacks.on_exit(fn -> :logger.remove_handler(@full_disk) end)
+    :ok = HalC2.LogOutput.guard(@full_disk)
+    assert {:ok, %{module: HalC2.LogOutput}} = :logger.get_handler_config(@full_disk)
+    context
+  end
+
+  # A request handler's process that logs a line and ends: how it ended.
+  defp logging_request(line) do
+    {pid, ref} = spawn_monitor(fn -> require(Logger) && Logger.warning(line) end)
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+    reason
+  end
+
+  step "the MC writes log lines while handling requests", context do
+    handler = Process.whereis(:"#{HalC2.LogOutput}_#{@full_disk}")
+    ref = Process.monitor(handler)
+    first = logging_request("a log line on a full disk")
+    # The failed write ends the handler's process, as a full disk does.
+    assert_receive {:DOWN, ^ref, :process, ^handler, _}, 5_000
+    later = for n <- 1..3, do: logging_request("log line #{n} on a full disk")
+    {_, context} = rpc!(context, "server.getSettings")
+    Map.put(context, :logging_requests, [first | later])
+  end
+
+  step "the MC absorbs the log-write failure and stays running instead of crashing", context do
+    assert Enum.all?(context.logging_requests, &(&1 == :normal))
+    # The handler stays as it is, its lines lost. Removing it is what crashes: `:logger`
+    # reports the removal on stderr from the process that logged, and on a full disk
+    # that report raises there.
+    assert {:ok, %{module: HalC2.LogOutput}} = :logger.get_handler_config(@full_disk)
+    {_, context} = rpc!(context, "server.getSettings")
     context
   end
 

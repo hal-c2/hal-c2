@@ -187,8 +187,9 @@ defmodule HalC2.AgentSandbox.Paths do
   @spec git(String.t()) :: %{writable: [String.t()], protected: [String.t()]}
   def git(workspace) do
     case System.cmd(
-           "git",
-           ~w(rev-parse --path-format=absolute --git-common-dir --git-dir),
+           "env",
+           HalC2.Git.env_prefix_args() ++
+             ~w(git rev-parse --path-format=absolute --git-common-dir --git-dir),
            cd: workspace,
            stderr_to_stdout: true
          ) do
