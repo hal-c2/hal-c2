@@ -865,6 +865,21 @@ defmodule HalC2.UsageTest do
     assert output_tokens(summary()) == 444 + 7
   end
 
+  # An older WSL's `wslpath -w` writes a distro's files under `\\wsl$\`, Windows reads
+  # them under `\\wsl.localhost\`: both name the same folder, so they fingerprint alike.
+  test "a distro's folder is named alike under \\\\wsl$\\ and \\\\wsl.localhost\\" do
+    named = &HalC2.Usage.windows_path(&1, {:win32, :nt}, false)
+    home = ~S(\\wsl.localhost\Ubuntu\home\ada\.claude)
+
+    assert named.(~S(\\wsl$\Ubuntu\home\ada\.claude)) == home
+    assert named.(~S(\\WSL$\Ubuntu\home\ada\.claude)) == home
+    assert named.("//wsl$/Ubuntu/home/ada/.claude") == home
+    assert named.(home) == home
+    # Only the `wsl$` host is renamed, not a share that merely starts with it.
+    assert named.(~S(\\wsl$x\share)) == ~S(\\wsl$x\share)
+    assert named.(~S(\\server\wsl$\x)) == ~S(\\server\wsl$\x)
+  end
+
   defp real(path) do
     {out, 0} = System.cmd("realpath", [path])
     String.trim(out)

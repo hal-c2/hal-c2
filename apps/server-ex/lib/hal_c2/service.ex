@@ -1,9 +1,11 @@
 defmodule HalC2.Service do
   @moduledoc """
   The MC as a background service for the operator's user (`mix hal_c2.service`):
-  a systemd user unit on Linux, a LaunchAgent on macOS. The unit runs the release's
-  `bin/hal-c2-service` (or
-  `mix hal_c2.server` from a checkout). It names a home only when the user chose one:
+  a systemd user unit on Linux, a LaunchAgent on macOS, and on Windows a Task Scheduler
+  task that starts at the user's logon (its definition is kept beside the user's other
+  HAL-C2 files, `unit_path/1`). The unit runs the release's `bin/hal-c2-service` (on
+  Windows `bin\\hal-c2-service.cmd`, in a console no one sees) or
+  `mix hal_c2.server` from a checkout. It names a home only when the user chose one:
   with the `--home-dir` or `--base-dir` the command was given (`HalC2.Paths.home_flags/1`),
   which the unit passes on to the MC, else with `HAL_C2_MC_HOME`, or a `HAL_C2_HOME` that is
   not an old home; otherwise the service uses the XDG directories (`HalC2.Paths`). A unit written before, by
@@ -12,7 +14,7 @@ defmodule HalC2.Service do
   still found by its path; `status` and `uninstall` see it, and installing again
   replaces it.
 
-  `systemctl`, `loginctl` and `launchctl` are looked up as `:<exe>_command` in the
+  `systemctl`, `loginctl`, `launchctl` and `schtasks` are looked up as `:<exe>_command` in the
   app env first, so tests can stand in for the service manager; `:service_user_home`
   replaces the user's home directory the unit is written under.
 
@@ -34,6 +36,8 @@ defmodule HalC2.Service do
 
   @unit "hal-c2.service"
   @label "io.github.halc2.service"
+  # The Task Scheduler task's name, at the library's root.
+  @task "HAL-C2"
   # Units written before the rename (T3 Code's, and HAL-C2's first launchd label).
   @old_units ["t3code.service"]
   @old_labels ["com.t3tools.t3code.service", "io.github.halc2.halc2.service"]
@@ -117,7 +121,7 @@ defmodule HalC2.Service do
     with manager when manager != nil <- manager(),
          path = unit_path(manager),
          {:ok, text} <- File.read(path) do
-      text |> unit_argv(manager) |> argv_home()
+      text |> unit_text() |> unit_argv(manager) |> argv_home()
     else
       _ -> nil
     end
@@ -150,6 +154,14 @@ defmodule HalC2.Service do
     else
       _ -> []
     end
+  end
+
+  # Every word of the task's command is quoted (`render/2`); only the home's flag and
+  # directory are wanted from it.
+  defp unit_argv(text, :schtasks) do
+    for [_, flag, dir] <- Regex.scan(~r/"(--home-dir|--base-dir)" "([^"]*)"/, xml_text(text)),
+        word <- [flag, String.replace(dir, "\\", "/")],
+        do: word
   end
 
   defp unquote_word(~s(") <> _ = word) do
@@ -413,11 +425,17 @@ defmodule HalC2.Service do
   defp running?(:launchd, label),
     do: probe("launchctl", ["print", "gui/#{uid()}/#{label}"]) != :error
 
+  # Task Scheduler says whether the task runs only in words of the system's language, so
+  # a task it has counts as running, as a loaded agent does.
+  defp running?(:schtasks, task), do: probe("schtasks", ["/Query", "/TN", task]) != :error
+
   defp pause(:systemd, unit), do: [{"systemctl", ["--user", "stop", unit]}]
   defp pause(:launchd, label), do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"]}]
+  defp pause(:schtasks, task), do: [{"schtasks", ["/End", "/TN", task]}]
 
   defp resume(:systemd, unit, _path), do: [{"systemctl", ["--user", "start", "--no-block", unit]}]
   defp resume(:launchd, _label, path), do: [{"launchctl", ["bootstrap", "gui/#{uid()}", path]}]
+  defp resume(:schtasks, task, _path), do: [{"schtasks", ["/Run", "/TN", task]}]
 
   @doc """
   Marks the running service as behind `version`, which was installed without
@@ -479,6 +497,17 @@ defmodule HalC2.Service do
   # server wrote, neither of which kept programs through a restart, so it has none to
   # stop. The path is one `installed/1` built under the user's home, never a caller's.
   # sobelow_skip ["Traversal.FileModule"]
+  defp unit_state(:schtasks, path) do
+    case Regex.run(
+           ~r/>> "([^"]+)\\logs\\boot-service\.log"/,
+           xml_text(unit_text(File.read!(path)))
+         ) do
+      [_, dir] -> String.replace(dir, "\\", "/")
+      nil -> nil
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
   defp unit_state(manager, path) do
     case Regex.run(
            ~r{(?:StandardOutput=append:|<key>StandardOutPath</key>\s*<string>)([^\n<]+)/logs/boot-service\.log},
@@ -526,7 +555,7 @@ defmodule HalC2.Service do
 
   # What keeps the installed service from running.
   defp problems(:systemd), do: systemd_problems(true) ++ restart_pending()
-  defp problems(:launchd), do: restart_pending()
+  defp problems(_manager), do: restart_pending()
 
   defp restart_pending,
     do: if(File.exists?(restart_pending_path()), do: ["restart-pending"], else: [])
@@ -558,7 +587,7 @@ defmodule HalC2.Service do
   # linger, is refused; lingering that is only switched off is switched on. The
   # OpenShell gateway's unit (`HalC2.OpenShell.Service`) needs the same.
   @doc false
-  def prerequisites(:launchd), do: :ok
+  def prerequisites(manager) when manager in [:launchd, :schtasks], do: :ok
 
   def prerequisites(:systemd) do
     problems = systemd_problems(false)
@@ -612,11 +641,13 @@ defmodule HalC2.Service do
     case Application.get_env(:hal_c2, :service_platform) || :os.type() do
       {:unix, :linux} -> :systemd
       {:unix, :darwin} -> :launchd
+      {:win32, _} -> :schtasks
       _ -> nil
     end
   end
 
-  defp unsupported, do: "Background services are supported on Linux (systemd) and macOS only."
+  defp unsupported,
+    do: "Background services are supported on Linux (systemd), macOS and Windows only."
 
   defp manager_or_unsupported do
     case manager() do
@@ -630,9 +661,11 @@ defmodule HalC2.Service do
 
   defp name(:systemd), do: @unit
   defp name(:launchd), do: @label
+  defp name(:schtasks), do: @task
 
   defp old_names(:systemd), do: @old_units
   defp old_names(:launchd), do: @old_labels
+  defp old_names(:schtasks), do: []
 
   defp unit_path(manager), do: unit_path(manager, name(manager))
 
@@ -640,6 +673,10 @@ defmodule HalC2.Service do
 
   defp unit_path(:launchd, label),
     do: Path.join([user_home(), "Library", "LaunchAgents", label <> ".plist"])
+
+  # Task Scheduler keeps its own copy, which it does not give back as written.
+  defp unit_path(:schtasks, task),
+    do: Path.join([user_home(), "AppData", "Local", "hal-c2", "service", task <> ".xml"])
 
   defp log_path, do: Path.join([HalC2.Paths.state_dir(), "logs", "boot-service.log"])
 
@@ -665,6 +702,16 @@ defmodule HalC2.Service do
     ]
   end
 
+  # A running task is ended first: `/Run` does nothing while it runs. The MC it ended may
+  # still be on its way down, which the next one waits for (`HalC2.HomeLock`).
+  defp activate(:schtasks, path) do
+    [
+      {"schtasks", ["/Create", "/F", "/TN", @task, "/XML", path]},
+      {"schtasks", ["/End", "/TN", @task], :ignore},
+      {"schtasks", ["/Run", "/TN", @task]}
+    ]
+  end
+
   defp activate(:launchd, path) do
     domain = "gui/#{uid()}"
 
@@ -679,6 +726,12 @@ defmodule HalC2.Service do
   defp deactivate(:launchd, label),
     do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"], :ignore}]
 
+  defp deactivate(:schtasks, task),
+    do: [
+      {"schtasks", ["/End", "/TN", task], :ignore},
+      {"schtasks", ["/Delete", "/F", "/TN", task]}
+    ]
+
   @doc false
   def uid do
     {out, 0} = System.cmd("id", ["-u"])
@@ -691,11 +744,13 @@ defmodule HalC2.Service do
     {argv, cwd} =
       case System.get_env("RELEASE_ROOT") do
         nil -> {[System.find_executable("mix") || "mix", "hal_c2.server"], File.cwd!()}
-        root -> {[Path.join([root, "bin", "hal-c2-service"])], user_home()}
+        root -> {[Path.join([root, "bin", launcher()])], user_home()}
       end
 
     {argv ++ HalC2.Paths.home_args(home), cwd}
   end
+
+  defp launcher, do: if(manager() == :schtasks, do: "hal-c2-service.cmd", else: "hal-c2-service")
 
   # The home variables the unit sets: none when a flag names the home, since the flag
   # wins over them.
@@ -744,6 +799,66 @@ defmodule HalC2.Service do
       ]),
       "\n"
     )
+  end
+
+  # A task for the user's own logon, which runs while they are logged on. Its command
+  # runs in a console no one sees (`conhost --headless`), whose `cmd` sets the unit's
+  # variables, appends the output to the log and runs the program, every word quoted.
+  # Task Scheduler starts no second copy of a running task (`IgnoreNew`); a second MC
+  # on the same home, the task's own after an `/End`, waits for the first's to exit
+  # (`HalC2.HomeLock`). Task Scheduler reads the definition as UTF-16.
+  defp render(:schtasks, home) do
+    {argv, cwd} = program(home)
+    user = xml(System.get_env("USERNAME") || System.get_env("USER") || "")
+
+    set =
+      for {name, value} <- [{"HAL_C2_WAIT_FOR_HOME", "1"} | unit_home(home)],
+          do: ~s(set "#{name}=#{windows_path(value)}" &&)
+
+    words = Enum.map(argv, &~s("#{windows_path(&1)}"))
+    log = ~s("#{windows_path(log_path())}")
+    command = Enum.join(set ++ words ++ [">>", log, "2>&1"], " ")
+
+    """
+    <?xml version="1.0" encoding="UTF-16"?>
+    <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+      <RegistrationInfo>
+        <Description>HAL-C2 server</Description>
+      </RegistrationInfo>
+      <Triggers>
+        <LogonTrigger>
+          <Enabled>true</Enabled>
+          <UserId>#{user}</UserId>
+        </LogonTrigger>
+      </Triggers>
+      <Principals>
+        <Principal id="Author">
+          <UserId>#{user}</UserId>
+          <LogonType>InteractiveToken</LogonType>
+          <RunLevel>LeastPrivilege</RunLevel>
+        </Principal>
+      </Principals>
+      <Settings>
+        <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+        <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+        <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+        <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+        <RestartOnFailure>
+          <Interval>PT1M</Interval>
+          <Count>999</Count>
+        </RestartOnFailure>
+      </Settings>
+      <Actions Context="Author">
+        <Exec>
+          <Command>conhost.exe</Command>
+          <Arguments>#{xml(~s(--headless cmd.exe /d /s /c "#{command}"))}</Arguments>
+          <WorkingDirectory>#{xml(windows_path(cwd))}</WorkingDirectory>
+        </Exec>
+      </Actions>
+    </Task>
+    """
+    |> String.replace("\n", "\r\n")
+    |> then(&(<<0xFF, 0xFE>> <> :unicode.characters_to_binary(&1, :utf8, {:utf16, :little})))
   end
 
   defp render(:launchd, home) do
@@ -798,6 +913,28 @@ defmodule HalC2.Service do
     </plist>
     """
   end
+
+  defp windows_path(path), do: String.replace(path, "/", "\\")
+
+  defp xml(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
+  defp xml_text(text) do
+    text
+    |> String.replace("&lt;", "<")
+    |> String.replace("&gt;", ">")
+    |> String.replace("&amp;", "&")
+  end
+
+  # A unit's text: a task's definition is UTF-16 (`render/2`).
+  defp unit_text(<<0xFF, 0xFE, utf16::binary>>),
+    do: :unicode.characters_to_binary(utf16, {:utf16, :little}, :utf8)
+
+  defp unit_text(text), do: text
 
   @doc """
   `value` as a systemd unit setting reads it. systemd expands `%` specifiers in

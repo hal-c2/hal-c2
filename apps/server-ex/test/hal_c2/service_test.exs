@@ -38,8 +38,8 @@ defmodule HalC2.ServiceTest do
   end
 
   test "a platform with no service manager refuses install, restart and uninstall" do
-    Application.put_env(:hal_c2, :service_platform, {:win32, :nt})
-    message = "Background services are supported on Linux (systemd) and macOS only."
+    Application.put_env(:hal_c2, :service_platform, {:unix, :freebsd})
+    message = "Background services are supported on Linux (systemd), macOS and Windows only."
     assert Service.install() == {:error, message}
     assert Service.restart() == {:error, message}
     assert Service.uninstall() == {:error, message}

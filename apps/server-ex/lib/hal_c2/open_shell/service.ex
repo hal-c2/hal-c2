@@ -49,7 +49,13 @@ defmodule HalC2.OpenShell.Service do
   def reap_name(:timer, instance), do: "hal-c2-openshell-#{instance}-reap.timer"
   def reap_name(:launchd, instance), do: "io.github.halc2.openshell.#{instance}.reap"
 
-  def manager, do: Service.manager()
+  # The gateway's service runs under systemd or launchd; Windows has none yet.
+  def manager do
+    case Service.manager() do
+      :schtasks -> nil
+      manager -> manager
+    end
+  end
 
   def unit_path(manager, instance \\ OpenShell.instance())
 
