@@ -1359,7 +1359,8 @@ defmodule HalC2.Orchestration do
                   target,
                   message["id"],
                   message,
-                  "promoted_queued_to_steer",
+                  # A steer sent before its turn started (`steer_prepared/2`) was one.
+                  if(queued["steersRunId"], do: "steer", else: "promoted_queued_to_steer"),
                   at
                 ),
               &is_nil/1
@@ -3608,6 +3609,7 @@ defmodule HalC2.Orchestration do
     case HalC2.Streams.transact(thread_id, :thread, decide) do
       {:ok, turn} ->
         begin_turn(thread_id, turn)
+        steer_prepared(thread_id, run_id)
 
         started(
           thread_id,
@@ -3618,6 +3620,22 @@ defmodule HalC2.Orchestration do
       {:error, _} = error ->
         error
     end
+  end
+
+  # The steers the user sent while run `run_id` prepared its workspace, promoted into
+  # its turn now that it started, in the order sent. One whose turn already ended (or
+  # never started) goes first in the queue instead (`restart_promoted/2`).
+  defp steer_prepared(thread_id, run_id) do
+    for %{"steersRunId" => ^run_id, "id" => id} <- queued_runs(HalC2.Streams.state(thread_id)) do
+      dispatch(%{
+        "type" => "queued-message.promote-to-steer",
+        "threadId" => thread_id,
+        "queuedRunId" => id,
+        "targetRunId" => run_id
+      })
+    end
+
+    :ok
   end
 
   # An agent that cannot start fails its run before `start_turn` returns. A provider
@@ -7074,6 +7092,15 @@ defmodule HalC2.Orchestration do
               {:error, message} -> {[], {:error, message}}
             end
 
+          # Its turn has not started (upstream #34581): the steer waits in the queue,
+          # and joins the turn once it runs (`steer_prepared/2`).
+          steer and active["status"] == "preparing" and command["steerOnly"] != true and
+              steerable?(active, instance) ->
+            {[{"run", id, %{"s" => run}} | rest], result} =
+              queue_run(state, thread, runs, command, nil)
+
+            {[{"run", id, %{"s" => Map.put(run, "steersRunId", active["id"])}} | rest], result}
+
           (steer or auto_steer) and steerable?(active, instance) ->
             reserve_steer(state, active, command)
 
@@ -7119,9 +7146,33 @@ defmodule HalC2.Orchestration do
 
           {[{"run", id, %{"s" => Map.put(run, "queueHeld", true)}} | rest], result}
         else
-          {changes, result} = new_run(released_state, thread, runs, command)
-          {released ++ changes, result}
+          case behind_ready_queue(released_state, thread, runs, command) do
+            {changes, {:ok, _turn} = result} ->
+              {released ++ changes, result}
+
+            nil ->
+              {changes, result} = new_run(released_state, thread, runs, command)
+              {released ++ changes, result}
+          end
         end
+    end
+  end
+
+  # A send that lands after a run ended but before its queue advanced (`start_next/1`
+  # runs apart from the run's end) waits behind the messages already queued, which
+  # start first (upstream #33857). A queue the send itself released is not ahead of
+  # it (#21473), nor is a queue a continuation or a steer that missed its turn
+  # belongs before. Nil when the send starts now as before.
+  defp behind_ready_queue(state, thread, runs, command) do
+    if Enum.any?(runs, &(&1["status"] == "queued" and &1["queueHeld"] != true)) and
+         command["fromSteer"] != true and command["resumedRunId"] == nil and
+         command["usageLimitContinuationOfRunId"] == nil do
+      {queued, _} = queue_run(state, thread, runs, command, nil)
+
+      case pick_next(applied(state, queued), thread["id"], nil) do
+        {changes, {:ok, %{} = turn}} -> {queued ++ changes, {:ok, turn}}
+        _ -> nil
+      end
     end
   end
 

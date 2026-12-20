@@ -519,6 +519,8 @@ export const OrchestrationV2Run = Schema.Struct({
   restartContinuationOfRunId: Schema.optional(RunId),
   /** The run whose message (a steer or restart) interrupted this one to go first. */
   steeredByRunId: Schema.optional(RunId),
+  /** A queued steer's: the run, still preparing, whose turn it joins once that turn starts. */
+  steersRunId: Schema.optional(RunId),
   sourcePlanRef: Schema.optional(
     Schema.Struct({
       threadId: ThreadId,
